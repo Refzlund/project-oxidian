@@ -13,6 +13,8 @@ import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './
 import { saveExtension } from './view/save-wiring'
 import { selectionItemsExtension } from './view/selection-items'
 import { snippetsExtension } from './view/snippets-wiring'
+import { registerPdfTools } from './tools/register'
+import { registerToolViewActions, toolsExtension } from './view/tools-wiring'
 import { registerMemoryStore } from './view/view-memory'
 
 /**
@@ -47,6 +49,11 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	// Snippets (the palette above the tools, *Sign*) and the save tools (the more menu).
 	plugin.register(registerPdfViewExtension(snippetsExtension(app, registerSnippets(plugin))))
 	plugin.register(registerPdfViewExtension(saveExtension))
+	// The PDF tools: their page, ribbon icon and commands, a more-menu section in the view, and how *Sign* and
+	// *Redact* open a PDF in the view.
+	registerPdfTools(plugin)
+	plugin.register(registerPdfViewExtension(toolsExtension))
+	plugin.register(registerToolViewActions(app))
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null

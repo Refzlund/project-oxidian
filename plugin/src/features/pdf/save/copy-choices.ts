@@ -41,11 +41,11 @@ export function defaultInclude(kind: CopyKind = 'annotated'): CopyInclude {
 	return include
 }
 
-/** What the person typed about the original's password. */
+/** What the person typed about the original's password (sorted by `copy-passwords.ts` before use). */
 export interface PasswordChoices {
 	/** Keep the copy protected like the original (the default, per the design), or write it open. */
 	keep: boolean
-	/** The original's open password ('' for a file that opens without one). */
+	/** The original's open password ('' for a file that opens without one, or while it isn't known). */
 	open: string
 	/** Its owner (permissions) password: needed to keep its limits; without it they are lost. */
 	owner: string
@@ -74,11 +74,28 @@ export function defaultChoices(kind: CopyKind, pdfName: string, knownPassword = 
 	}
 }
 
-/** The original's password as `buildCopy` takes it; undefined for an unprotected original. */
+/**
+ * The original's password as `buildCopy` takes it; undefined for an unprotected original. A copy written
+ * open may be opened with the owner password when the open one isn't known; one that keeps the
+ * protection needs the open password itself (`passwordProblem`).
+ */
 export function copyPassword(choices: PasswordChoices, encrypted: boolean): CopyPassword | undefined {
 	if (!encrypted) return undefined
-	if (!choices.keep) return { drop: true, open: choices.open }
+	if (!choices.keep) return { drop: true, open: choices.open || choices.owner }
 	return { keep: { user: choices.open, ...(choices.owner ? { owner: choices.owner } : {}) } }
+}
+
+/**
+ * Why the passwords don't do yet, in words; null when they do.
+ *
+ * @param needsOpenPassword - the original doesn't open without a password
+ */
+export function passwordProblem(kind: CopyKind, needsOpenPassword: boolean, choices: PasswordChoices): string | null {
+	if (!needsOpenPassword) return null
+	if (!choices.open && !choices.owner) return 'Type the PDF’s password.'
+	// A copy keeping the protection keeps the open password, so the owner password alone won't do.
+	if (kind !== 'print' && choices.keep && !choices.open) return 'That is its owner password. Type the password it opens with too, so the copy keeps it.'
+	return null
 }
 
 /**

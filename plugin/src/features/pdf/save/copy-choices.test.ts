@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -45,6 +45,21 @@ describe('choices as buildCopy options', () => {
 		const options = copyOptions('annotated', { ...choices, mode: 'flatten', outside: 'leave', covers: 'redact' }, false, comments)
 		expect(options).toEqual({ include: choices.include, mode: 'flatten', outside: 'leave', covers: 'redact', password: undefined, comments })
 		expect(options.include).not.toBe(choices.include)
+	})
+
+	test('written open, the owner password may open the original when the open one isn’t known', () => {
+		expect(copyOptions('annotated', { ...choices, password: { keep: false, open: '', owner: 'boss' } }, true).password).toEqual({ drop: true, open: 'boss' })
+	})
+
+	test('the passwords do once there is one to open with, and an open password for a protected copy', () => {
+		const typed = (open: string, owner: string, keep = true) => ({ keep, open, owner })
+		expect(passwordProblem('annotated', false, typed('', ''))).toBeNull()
+		expect(passwordProblem('annotated', true, typed('', ''))).toBe('Type the PDF’s password.')
+		expect(passwordProblem('print', true, typed('', ''))).toBe('Type the PDF’s password.')
+		expect(passwordProblem('annotated', true, typed('', 'boss'))).toContain('Type the password it opens with')
+		expect(passwordProblem('annotated', true, typed('', 'boss', false))).toBeNull()
+		expect(passwordProblem('print', true, typed('', 'boss'))).toBeNull()
+		expect(passwordProblem('annotated', true, typed('open-me', ''))).toBeNull()
 	})
 
 	test('a print is flattened, grows its pages and never keeps the password, whatever was chosen', () => {

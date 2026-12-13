@@ -1,0 +1,325 @@
+/*
+	──────────────────────────────
+	     What each tool's button does
+	──────────────────────────────
+	The work behind each dialog's action: read the options the dialog already checked, run the tool on
+	the bytes (`engine.ts`), and put the result in the vault (`apply.ts`), with one notice saying what
+	happened. Dialogs call these and show their errors; nothing here knows about the dialog's markup.
+
+	→ KEY: a protected PDF's result keeps its password unless the person removes it on purpose (*Remove
+	  password*): every action goes through `passwordChoice` with `keep` true.
+	→ KEY: Apply (in place) is only offered for what `checkInPlace` allowed; these functions trust that.
+*/
+
+import { Notice, type App, type TFile } from 'obsidian'
+import { pdfToMarkdown } from '../convert/markdown'
+import { emptyCompanion } from '../core/companion'
+import type { HighlightAnnotation, PageNumber, UserRect } from '../core/types'
+import type { Preset } from '../write/compress'
+import type { PasswordOptions } from '../write/encrypt'
+import type { OrganiseStep, PageChoice, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
+import { applyInPlace, retireOriginal, saveNewPdf, type CompanionChange, type CompanionPlan } from './apply'
+import { takeCrops, withCropsKept } from './companion-ops'
+import type { PageMap } from './map'
+import { firstCover, retireBlockers } from './retire'
+import * as engine from './engine'
+import { extractPdf, type SavePicture } from './markdown-extract'
+import { derivedBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
+import { formatSize } from './options'
+import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
+import { canvasReencoder } from './reencode'
+import type { InputPdf } from './session.svelte'
+import { besideOf, ensureFolder, freePath, openResult, readCompanion, writeNewFile } from './vault-io'
+import { loadPdfLib } from '../render/pdfjs'
+
+/** The passwords a result of `input` is written with: kept, as the original had them. */
+const keep = (input: InputPdf) => engine.passwordChoice(input.encryption.encrypted, input.passwords, true)
+
+/** Shows what the writer noted about a result, when it noted anything (a page whose content it couldn't read, and so kept whole). */
+function showWriterNotes(name: string, result: { notes?: readonly string[] }) {
+	if (result.notes?.length) new Notice(`${name}: ${result.notes.join(' ')}`, 15_000)
+}
+
+/** Where a page tool's result goes: in place of the original, or a new file next to it. */
+export type PagesTarget = 'apply' | 'new'
+
+/** Writes a page tool's output in place or as a new file, and says so. */
+async function finishPages(app: App, input: InputPdf, output: engine.PagesOutput, pages: number, target: PagesTarget, label: string, companionChange?: CompanionChange): Promise<void> {
+	showWriterNotes(input.file.name, output)
+	if (target === 'apply') {
+		await applyInPlace(app, input.file, input.bytes, { ...output, pages }, companionChange)
+		new Notice(`Changed ${input.file.name}. Its old version is in the trash.`)
+		return
+	}
+	const { folder, base } = besideOf(input.file)
+	const file = await saveNewPdf(app, { folder, base: derivedBase(base, label), bytes: output.bytes, pages }, { kind: 'pages', sources: [{ file: input.file, map: output.map }] }, true, companionChange)
+	new Notice(`Saved ${file.name}.`)
+}
+
+/** *Organise pages*: the steps applied, in place or as a new file. */
+export async function organiseAction(app: App, input: InputPdf, steps: OrganiseStep[], pageCount: number, target: PagesTarget): Promise<void> {
+	const output = await engine.organise(input.bytes, steps, keep(input))
+	await finishPages(app, input, output, pageCount, target, outputLabels.organise)
+}
+
+/** *Rotate pages*. */
+export async function rotateAction(app: App, input: InputPdf, pages: PageNumber[], by: 90 | 180 | 270, target: PagesTarget): Promise<void> {
+	const output = await engine.rotate(input.bytes, pages, by, keep(input))
+	await finishPages(app, input, output, input.pages, target, outputLabels.rotate)
+}
+
+/** *Crop*: the boxes from before it kept in the companion note for *Remove crop*, in place or on the new file. */
+export async function cropAction(app: App, input: InputPdf, pages: PageChoice, box: UserRect, target: PagesTarget): Promise<void> {
+	const output = await engine.crop(input.bytes, pages, box, keep(input))
+	await finishPages(app, input, output, input.pages, target, outputLabels.crop, (companion) => withCropsKept(companion ?? emptyCompanion(), output.previous))
+}
+
+/** The pages whose box from before a crop is kept, so *Remove crop* can be offered. */
+export async function croppedPages(app: App, file: TFile): Promise<PageNumber[]> {
+	const { companion } = await readCompanion(app, file.path)
+	return Object.keys(companion?.header.crops ?? {}).map(Number)
+}
+
+/** *Remove crop*: the kept boxes put back, in place. */
+export async function removeCropAction(app: App, input: InputPdf, pages?: PageNumber[]): Promise<void> {
+	const { companion } = await readCompanion(app, input.file.path)
+	if (!companion) throw new Error('This PDF has no crop to remove.')
+	const { restore } = takeCrops(companion, pages)
+	if (!Object.keys(restore).length) throw new Error('None of these pages was cropped here.')
+	const output = await engine.removeCrop(input.bytes, restore, keep(input))
+	showWriterNotes(input.file.name, output)
+	await applyInPlace(app, input.file, input.bytes, { ...output, pages: input.pages }, (current) => (current ? takeCrops(current, pages).companion : current))
+	new Notice(`Removed the crop from ${Object.keys(restore).length === 1 ? 'one page' : `${Object.keys(restore).length} pages`} of ${input.file.name}.`)
+}
+
+/** Saves a same-pages result next to its input, with its companion note copied. */
+async function saveCopy(app: App, input: InputPdf, bytes: Uint8Array, label: string): Promise<TFile> {
+	const { folder, base } = besideOf(input.file)
+	const plan: CompanionPlan = { kind: 'copy', from: input.file }
+	return saveNewPdf(app, { folder, base: derivedBase(base, label), bytes, pages: input.pages }, plan)
+}
+
+/** *Page numbers*. */
+export async function pageNumbersAction(app: App, input: InputPdf, numbering: PageNumberOptions): Promise<void> {
+	const output = await engine.pageNumbers(input.bytes, numbering, keep(input))
+	showWriterNotes(input.file.name, output)
+	new Notice(`Saved ${(await saveCopy(app, input, output.bytes, outputLabels['page-numbers'])).name}.`)
+}
+
+/** *Watermark*. */
+export async function watermarkAction(app: App, input: InputPdf, mark: WatermarkOptions): Promise<void> {
+	const output = await engine.watermark(input.bytes, mark, keep(input))
+	showWriterNotes(input.file.name, output)
+	new Notice(`Saved ${(await saveCopy(app, input, output.bytes, outputLabels.watermark)).name}.`)
+}
+
+/** *Add a password*: a protected copy (an already protected input is opened with its password first). */
+export async function addPasswordAction(app: App, input: InputPdf, options: PasswordOptions): Promise<void> {
+	const bytes = await engine.protect(input.bytes, options, input.password)
+	new Notice(`Saved ${(await saveCopy(app, input, bytes, outputLabels.addPassword)).name}, protected by its new password.`)
+}
+
+/** *Remove password*: an open copy. */
+export async function removePasswordAction(app: App, input: InputPdf): Promise<void> {
+	if (!input.password) throw new Error('This PDF has no password to remove.')
+	const bytes = await engine.unprotect(input.bytes, input.password)
+	new Notice(`Saved ${(await saveCopy(app, input, bytes, outputLabels.removePassword)).name}, without a password.`)
+}
+
+/** What compressing did, for the dialog's before and after. */
+export interface CompressOutcome {
+	before: number
+	after: number
+	/** The file written; null when the result wasn't smaller (nothing is written then). */
+	file: TFile | null
+	reencoded: number
+}
+
+/** *Compress*: a smaller copy, never over the original; nothing written when it isn't smaller. */
+export async function compressAction(app: App, input: InputPdf, preset: Preset): Promise<CompressOutcome> {
+	const result = await engine.compress(input.bytes, preset, canvasReencoder, keep(input))
+	if (!result.smaller) {
+		new Notice(`${input.file.name} couldn’t be made smaller with this preset, so nothing was saved.`)
+		return { before: result.before, after: result.after, file: null, reencoded: result.reencoded }
+	}
+	const file = await saveCopy(app, input, result.bytes, outputLabels.compress)
+	new Notice(`Saved ${file.name}: ${formatSize(result.before)} → ${formatSize(result.after)}.`)
+	return { before: result.before, after: result.after, file, reencoded: result.reencoded }
+}
+
+/** One file to merge, as the merge dialog holds it. */
+export interface MergeEntry {
+	input: InputPdf
+	/** Pages to take, in order. */
+	pages: PageNumber[]
+}
+
+/**
+ * *Merge*: the files joined into a new one next to the first, their annotations carried along. The
+ * merged file takes one input's protection (`engine.mergeProtection`).
+ *
+ * @param retire - point links at the merged file and move the originals to the trash; refused before
+ *   anything is written when an original would lose something (`retire.ts`)
+ */
+export async function mergeAction(app: App, entries: MergeEntry[], name: string, retire: boolean): Promise<void> {
+	const merged = await engine.merge(
+		entries.map(({ input, pages }) => ({ bytes: input.bytes, password: input.password, pages, title: input.file.basename })),
+		engine.mergeProtection(entries.map((entry) => entry.input))
+	)
+	const { bytes, maps } = merged
+	const originals = originalsOf(entries, maps)
+	if (retire) await refuseLossyRetire(app, originals, 'Trash the originals')
+	showWriterNotes(name, merged)
+	const pages = entries.reduce((sum, entry) => sum + entry.pages.length, 0)
+	const { folder } = besideOf(entries[0].input.file)
+	const file = await saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
+	if (retire) for (const { file: original, map } of originals) await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)))
+	new Notice(`Saved ${file.name}${retire ? '. The originals are in the trash and links point at it.' : '.'}`)
+}
+
+/** Each original of a merge once, however often it was added, with one map: its pages follow to where they first went. */
+function originalsOf(entries: readonly MergeEntry[], maps: readonly PageMap[]): { file: TFile; map: PageMap }[] {
+	const byPath = new Map<string, { file: TFile; pages: number; maps: PageMap[] }>()
+	for (const [i, { input }] of entries.entries()) {
+		const original = byPath.get(input.file.path) ?? { file: input.file, pages: input.pages, maps: [] }
+		original.maps.push(maps[i])
+		byPath.set(input.file.path, original)
+	}
+	return [...byPath.values()].map(({ file, pages, maps }) => ({ file, map: firstCover(maps, pages) }))
+}
+
+/**
+ * Throws, before anything is written, when an original can't go to the trash without losing something.
+ *
+ * @param toggle - the dialog's toggle, which the message says to turn off
+ */
+async function refuseLossyRetire(app: App, originals: readonly { file: TFile; map: PageMap }[], toggle: string): Promise<void> {
+	const blockers: string[] = []
+	for (const { file, map } of originals) blockers.push(...retireBlockers(file.name, map, (await readCompanion(app, file.path)).text))
+	if (blockers.length) throw new Error(`${blockers.join(' ')} Nothing was written. Turn off “${toggle}” to keep ${originals.length === 1 ? 'it' : 'them'}.`)
+}
+
+/**
+ * *Split*: each part a new file next to the original, with its annotations; the first one opens.
+ *
+ * @param retire - point links at the parts and move the original to the trash; refused before anything
+ *   is written when it would lose something (`retire.ts`)
+ */
+export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, retire: boolean): Promise<void> {
+	const parts = await engine.split(input.bytes, plan, keep(input))
+	// Each page follows to the first part that holds it.
+	const map = firstCover(parts.map((part) => part.map), input.pages)
+	const partOf = map.map((_, old) => parts.findIndex((part) => part.map[old] != null))
+	if (retire) await refuseLossyRetire(app, [{ file: input.file, map }], 'Trash the original')
+	for (const part of parts) showWriterNotes(input.file.name, part)
+	const { folder, base } = besideOf(input.file)
+	const files: TFile[] = []
+	for (const [i, part] of parts.entries()) {
+		files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
+	}
+	if (retire) await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))
+	new Notice(`Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}${retire ? '; the original is in the trash and links point at the parts' : ''}.`)
+}
+
+/** What *PDF to images* writes. */
+export interface ImagesOptions {
+	pages: PageNumber[]
+	format: 'png' | 'jpeg'
+	dpi: number
+	annotations: boolean
+}
+
+/** *PDF to images*: each page a picture in a new folder next to the PDF (`Paper p3.png`). */
+export async function imagesAction(app: App, input: InputPdf, options: ImagesOptions, progress: (text: string) => void): Promise<TFile[]> {
+	const { folder, base } = besideOf(input.file)
+	// The folder is made with the first picture (`writeNewFile`), so a run that fails first leaves nothing.
+	const target = freePath(app, folder, `${base} (pages)`, '')
+	const preview = await openPreview(input.bytes, input.password)
+	const files: TFile[] = []
+	try {
+		for (const [i, page] of options.pages.entries()) {
+			progress(`Page ${page} (${i + 1} of ${options.pages.length})`)
+			const { canvas } = await renderPage(preview.doc, page, { scale: options.dpi / 72, annotations: options.annotations, path: input.file.path })
+			const bytes = await canvasBytes(canvas, options.format === 'png' ? 'image/png' : 'image/jpeg', 0.92)
+			files.push(await writeNewFile(app, target, pageImageBase(base, page, input.pages), options.format === 'png' ? 'png' : 'jpg', bytes))
+		}
+	} finally {
+		preview.close()
+	}
+	new Notice(`Saved ${files.length} ${files.length === 1 ? 'picture' : 'pictures'} in ${pathParts(target).base}.`)
+	return files
+}
+
+/** What *PDF to Markdown* includes. */
+export interface MarkdownChoices {
+	/** A `p. N` link back to the PDF at each page. */
+	pageLinks: boolean
+	/** Pictures saved as attachments and embedded. */
+	pictures: boolean
+	/** The companion note's highlights, as quote callouts with their links. */
+	highlights: boolean
+}
+
+/** Pictures in a note are rendered at this resolution: sharp on screen, not huge. */
+const pictureDpi = 150
+
+/** *PDF to Markdown*: a new note next to the PDF, opened. */
+export async function markdownAction(app: App, input: InputPdf, choices: MarkdownChoices, progress: (text: string) => void): Promise<TFile> {
+	const { folder, base } = besideOf(input.file)
+	const notePath = freePath(app, folder, base, 'md')
+	const lib = await loadPdfLib()
+	const preview = await openPreview(input.bytes, input.password)
+	try {
+		const savePicture: SavePicture = async (page, rect, index) => {
+			const rendered = await renderPage(preview.doc, page, { scale: pictureDpi / 72, turn: 0, annotations: false })
+			const canvas = rect ? cropCanvas(rendered.canvas, rendered.viewport.convertToViewportRectangle(rect)) : rendered.canvas
+			const bytes = await canvasBytes(canvas, rect ? 'image/png' : 'image/jpeg', 0.85)
+			const name = `${base} p${page}${rect ? ` ${index + 1}` : ''}.${rect ? 'png' : 'jpg'}`
+			const path = await app.fileManager.getAvailablePathForAttachment(name, notePath)
+			const file = await app.vault.createBinary(path, bytes.slice().buffer as ArrayBuffer)
+			return app.metadataCache.fileToLinktext(file, notePath, false)
+		}
+		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`))
+		const highlights = choices.highlights ? await companionHighlights(app, input.file) : []
+		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
+		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(highlights.length ? { annotations: { highlights } } : {}) })
+		const note = await app.vault.create(notePath, text)
+		openResult(app, note)
+		const scans = extracted.textless.length
+		new Notice(`Saved ${note.name}.${scans ? ` ${scans === 1 ? 'One page has' : `${scans} pages have`} no text and ${scans === 1 ? 'is' : 'are'} included as ${scans === 1 ? 'a picture' : 'pictures'}.` : ''}`)
+		return note
+	} finally {
+		preview.close()
+	}
+}
+
+/** The highlights in a PDF's companion note, for *PDF to Markdown*. */
+async function companionHighlights(app: App, pdf: TFile): Promise<HighlightAnnotation[]> {
+	const { companion } = await readCompanion(app, pdf.path)
+	return (companion?.annotations ?? []).filter((a): a is HighlightAnnotation => a.type === 'highlight')
+}
+
+/** A part of a canvas as its own canvas. */
+function cropCanvas(source: HTMLCanvasElement, rect: number[]): HTMLCanvasElement {
+	const [x1, y1, x2, y2] = rect
+	const x = Math.max(0, Math.floor(Math.min(x1, x2)))
+	const y = Math.max(0, Math.floor(Math.min(y1, y2)))
+	const width = Math.max(1, Math.min(source.width - x, Math.ceil(Math.abs(x2 - x1))))
+	const height = Math.max(1, Math.min(source.height - y, Math.ceil(Math.abs(y2 - y1))))
+	const canvas = createEl('canvas')
+	canvas.width = width
+	canvas.height = height
+	canvas.getContext('2d')?.drawImage(source, x, y, width, height, 0, 0, width, height)
+	return canvas
+}
+
+/** *Scan to PDF*: the PDF saved in the attachments folder (as for a pasted file) and opened. */
+export async function saveScan(app: App, bytes: Uint8Array): Promise<TFile> {
+	const stamp = window.moment().format('YYYY-MM-DD HH.mm.ss')
+	const path = await app.fileManager.getAvailablePathForAttachment(`Scan ${stamp}.pdf`, app.workspace.getActiveFile()?.path ?? '')
+	await ensureFolder(app, pathParts(path).folder)
+	const file = await app.vault.createBinary(path, bytes.slice().buffer as ArrayBuffer)
+	openResult(app, file)
+	new Notice(`Saved ${file.name}.`)
+	return file
+}
