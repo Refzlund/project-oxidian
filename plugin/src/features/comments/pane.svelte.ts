@@ -80,7 +80,8 @@ export class PaneComments {
 		return this.ctx.shownIn(this.paneKey)
 	}
 
-	readonly mode: LayoutMode = $derived.by(() => layoutMode(this.host.presentation, this.width, this.ctx.ports.phone))
+	// (Pins never read the width: a drawing or sheet then reads no layout on each pan frame.)
+	readonly mode: LayoutMode = $derived.by(() => (this.host.presentation === 'pins' ? 'pins' : layoutMode(this.host.presentation, this.width, this.ctx.ports.phone)))
 
 	/**
 	 * The anchors whose thread is drawn: on screen, with lines in the file, and open, unless resolved threads are

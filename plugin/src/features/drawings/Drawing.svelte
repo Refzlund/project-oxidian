@@ -216,6 +216,10 @@
 	const commenting = $derived(!!host.comments && session.options.comments)
 	/** The tools the host leaves out; the Comment tool too where comments aren't offered (`commenting`). */
 	const hiddenTools: readonly string[] = $derived([...(host.hiddenTools ?? []), ...(commenting ? [] : ['comment'])])
+	// Comments turned off with the Comment tool picked: back to Select (it would stay picked, hidden, doing nothing).
+	$effect(() => {
+		if (!commenting && untrack(() => tool) === 'comment') tool = 'select'
+	})
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
 	/** The bottom bar (`toolbarWith`). */

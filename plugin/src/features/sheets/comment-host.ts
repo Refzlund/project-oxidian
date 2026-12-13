@@ -41,7 +41,7 @@ export interface CellCommenting {
 	 * @param inCell - the point picked, from the cell's (its merge's) top-left corner; null for the whole cell
 	 */
 	commentAt(at: CellPosition, inCell: Point | null): void
-	/** Shift+C and the toolbar's button: hides or shows comments in this pane. */
+	/** The toolbar's button: hides or shows comments in this pane. */
 	toggle(): void
 	/** Whether this pane shows comments now. Reactive. */
 	shown(): boolean

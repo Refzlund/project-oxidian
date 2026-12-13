@@ -199,3 +199,12 @@ test('the pins call the pane on a press, and the open card focuses its reply box
 	expect(await read('ThreadCard.svelte')).toContain('focus={!thread || pane.focusReply}')
 	expect(await read('Popover.svelte')).toMatch(/\{#key pane\.draft \? null : pane\.open\}\s*<ThreadCard/)
 })
+
+test("pins never read the content layer's width (a drawing pans without a layout read per frame)", () => {
+	const { pane, host } = setup([at('tttttt1', 10)], { presentation: 'pins' })
+	let reads = 0
+	Object.defineProperty(host.layers.content, 'clientWidth', { get: () => (reads++, 300) })
+	expect(pane.mode).toBe('pins')
+	expect(pane.placed.map((p) => p.id)).toEqual(['tttttt1'])
+	expect(reads).toBe(0)
+})

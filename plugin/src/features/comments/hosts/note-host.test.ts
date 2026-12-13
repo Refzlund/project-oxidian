@@ -223,6 +223,14 @@ describe('typing in a note', () => {
 		expect(view.state.field(commentsPresent)).toBe(false)
 		view.destroy()
 	})
+
+	test('words with "oc-" in them ("doc-", "ad-hoc-") are not marks: such a note costs nothing per keystroke either', () => {
+		const { view } = noteEditor('See the doc-string and an ad-hoc-fix')
+		expect(view.state.field(commentsPresent)).toBe(false)
+		typeAtFirstLineEnd(view, ' proc-')
+		expect(view.state.field(commentsPresent)).toBe(false)
+		view.destroy()
+	})
 })
 
 describe('with comments turned off', () => {
