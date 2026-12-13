@@ -1,6 +1,7 @@
 import { claimEdits, localLinesBy } from '@oxidian/comments/claim'
-import { applyEdits } from '@oxidian/comments/section'
+import type { Edit } from '@oxidian/comments/section'
 import { Modal, Notice, type App } from 'obsidian'
+import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './hosts/note-comments'
 
 /*
 	──────────────────────────────
@@ -29,8 +30,11 @@ export interface ClaimDeps {
 	/** The paths that hold comments (the comment index), or null before the index has read the vault. */
 	paths(): readonly string[] | null
 	read(path: string): Promise<string>
-	/** Rewrites a file's text with `fn` (Obsidian's `vault.process`). */
-	write(path: string, fn: (text: string) => string): Promise<void>
+	/**
+	 * Writes section edits into a file, worked out against its text when applied: through its open editor
+	 * outside undo, else on disk (`writeNoteComments`). Rejects with `NotOnDevice` for sync's placeholder.
+	 */
+	write(path: string, edits: (text: string) => readonly Edit[]): Promise<void>
 	/** Whether the person already answered for `personId` on this device. */
 	answered(personId: string): boolean
 	/** Remembers that they answered. */
@@ -77,15 +81,28 @@ export async function offerClaim(deps: ClaimDeps): Promise<ClaimOutcome> {
 	if (!files.length) return 'nothing'
 	const answer = await deps.ask(files, me.name)
 	if (answer === null) return 'dismissed'
-	deps.remember(me.personId)
-	if (!answer) return 'declined'
+	if (!answer) {
+		deps.remember(me.personId)
+		return 'declined'
+	}
 
 	let claimed = 0
+	const notHere: string[] = []
 	for (const { path } of files) {
-		await deps.write(path, (text) => applyEdits(text, claimEdits(text, me.name, me.personId)))
-		claimed++
+		try {
+			await deps.write(path, (text) => claimEdits(text, me.name, me.personId))
+			claimed++
+		} catch (error) {
+			// RECOVER: sync keeps that file on demand here; it is offered again once it's downloaded (next start).
+			if (!(error instanceof NotOnDevice)) throw error
+			notHere.push(path)
+		}
 	}
-	deps.tell(`Your comments in ${claimed} ${claimed === 1 ? 'file are' : 'files are'} now signed with your sync account.`)
+	// (Remembered only once every file is claimed: a file left out is offered again, alone, next time.)
+	if (!notHere.length) deps.remember(me.personId)
+	const told = [`Your comments in ${claimed} ${claimed === 1 ? 'file are' : 'files are'} now signed with your sync account.`]
+	if (notHere.length) told.push(`${notHere.join(', ')} ${notHere.length === 1 ? "isn't" : "aren't"} downloaded on this device yet; you'll be asked again once ${notHere.length === 1 ? 'it is' : 'they are'}.`)
+	deps.tell(told.join(' '))
 	return 'claimed'
 }
 
@@ -93,11 +110,23 @@ export async function offerClaim(deps: ClaimDeps): Promise<ClaimOutcome> {
 const ANSWERED_KEY = 'oxidian-comments-claim-answered'
 
 /**
+ * @description How a claim writes into a file: the shared note writer (`writeNoteComments`), so a note open in an
+ *   editor gets the lines outside its undo (Ctrl+Z there can't put them back to `local` once the offer is gone),
+ *   as whole-line edits; on disk otherwise, never into sync's placeholder.
+ */
+export function claimWrite(plugin: NoteCommentsPlugin): ClaimDeps['write'] {
+	return async (path, edits) => {
+		await writeNoteComments(plugin, path, edits)
+	}
+}
+
+/**
  * @description Offers the claim whenever sync changes or the comment index updates, until the person answers; at most
  *   one notice per session.
  * @returns a function that looks again (call it on sync and index changes)
  */
-export function claimOffers(app: App, deps: Omit<ClaimDeps, 'answered' | 'remember' | 'ask' | 'tell'>): () => void {
+export function claimOffers(plugin: NoteCommentsPlugin, deps: Omit<ClaimDeps, 'answered' | 'remember' | 'ask' | 'tell' | 'write'>): () => void {
+	const { app } = plugin
 	let running = false
 	const shown = new Set<string>()
 	const answeredIds = () => {
@@ -106,6 +135,7 @@ export function claimOffers(app: App, deps: Omit<ClaimDeps, 'answered' | 'rememb
 	}
 	const full: ClaimDeps = {
 		...deps,
+		write: claimWrite(plugin),
 		answered: (personId) => shown.has(personId) || answeredIds().includes(personId),
 		remember: (personId) => app.saveLocalStorage(ANSWERED_KEY, [...answeredIds(), personId]),
 		ask: (files, name) => {

@@ -24,7 +24,7 @@
 	→ NOTE: comments on the cells show here too (`comment-host.ts`), their threads in the comments section of
 	  the note holding the spreadsheet (the embedded note, or the note holding the block). New comments are
 	  placed while editing in place. The lines go first, outside the note's undo (through its open editor, or
-	  on disk: `drawings/note-comments.ts`), then the cells' own save, so a thread's lines and its anchor are
+	  on disk: `comments/hosts/note-comments.ts`), then the cells' own save, so a thread's lines and its anchor are
 	  two writes here, not one.
 */
 
@@ -64,7 +64,7 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence } from '@oxidian/comments/section'
-import { noteEditorRefusal, writeNoteComments } from '../drawings/note-comments'
+import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -264,6 +264,8 @@ export class InlineSheet {
 	 * open editor, or on disk), then an anchor's change to the cells, saved.
 	 */
 	async #writeComments(change: SheetCommentWrite) {
+		// (Never into sync's placeholder of the note: the cells' save below writes it on disk too.)
+		await ensureWholeOnDevice(this.plugin, this.source.path)
 		this.#noteText = await writeNoteComments(this.plugin, this.source.path, change.section)
 		const cells = change.cells
 		if (!cells) return

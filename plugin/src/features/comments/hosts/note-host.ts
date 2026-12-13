@@ -1,5 +1,5 @@
 import { isolateHistory } from '@codemirror/commands'
-import { ChangeSet, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
+import { ChangeSet, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension, type TransactionSpec } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
 import { findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
@@ -164,7 +164,7 @@ export function highlightDecorations(state: EditorState, settings: CommentsSetti
  *   is written then
  */
 export function writeToEditor(view: EditorView, change: CommentWrite, ports: Pick<NoteHostPorts, 'writeUntracked' | 'startUndoStep'>): void {
-	let { state } = view
+	const { state } = view
 	if (!change.undoable) {
 		ports.writeUntracked(view, [...change.section(state.doc.toString())])
 		return
@@ -181,24 +181,44 @@ export function writeToEditor(view: EditorView, change: CommentWrite, ports: Pic
 	} else if (change.anchor?.kind === 'remove') {
 		anchor = anchorRemovals(state.field(anchorField), change.anchor.thread)
 	}
+	writeOneStep(view, { kind: change.anchor?.kind ?? 'add', changes: anchor }, change.section, ports)
+}
 
-	// The note's first comment: the empty section goes in first, outside undo, so undoing the comment takes back
-	// only its tags and its own lines. A reply written meanwhile then stays inside a section that still reads
-	// (its thread detached), never a bare line of JSON in the note.
+/**
+ * @description Writes a thread's anchor and its section edits as ONE undo step of the note (a new thread, or a
+ *   deleted one), in both histories (CodeMirror's, and Yjs's with sync on). A note's first comment puts the empty
+ *   section in first, outside undo, so undoing the comment takes back only its anchor and its own lines: a reply
+ *   written meanwhile then stays inside a section that still reads (its thread detached), never a bare line of
+ *   JSON in the note.
+ * @param anchor - the anchor's changes in the editor's positions now (tags in the text, or a drawing's or a
+ *   sheet's block rewritten with its pin or cell), and whether the thread is made or deleted
+ * @param section - the section edits, worked out against the text when they're applied
+ * @param specs - how the changes become the transaction: `commentSpecs` (tags nested around the marks they
+ *   cross) unless given; a block's rewrite needs no nesting
+ */
+export function writeOneStep(
+	view: EditorView,
+	anchor: { kind: 'add' | 'remove'; changes: readonly ChangeSpec[] },
+	section: CommentWrite['section'],
+	ports: Pick<NoteHostPorts, 'writeUntracked' | 'startUndoStep'>,
+	specs: (state: EditorState, anchor: readonly ChangeSpec[], section: readonly ChangeSpec[]) => TransactionSpec[] = commentSpecs
+): void {
+	let { state } = view
+	let changes: ChangeSpec[] = [...anchor.changes]
 	const before = state.doc.toString()
-	if (change.anchor?.kind === 'add' && !findSections(before).length && change.section(before).length) {
+	if (anchor.kind === 'add' && !findSections(before).length && section(before).length) {
 		const wrapper = newSectionEdit(before, [])
-		const moved = ChangeSet.of(anchor, state.doc.length).map(ChangeSet.of([wrapper], state.doc.length), true)
+		const moved = ChangeSet.of(changes, state.doc.length).map(ChangeSet.of([wrapper], state.doc.length), true)
 		ports.writeUntracked(view, [wrapper])
 		state = view.state
-		anchor = []
-		moved.iterChanges((from, to, _fromB, _toB, inserted) => anchor.push({ from, to, insert: inserted.toString() }))
+		changes = []
+		moved.iterChanges((from, to, _fromB, _toB, inserted) => changes.push({ from, to, insert: inserted.toString() }))
 	}
-	const section: TextEdit[] = [...change.section(state.doc.toString())]
-	if (!anchor.length && !section.length) return
+	const edits: TextEdit[] = [...section(state.doc.toString())]
+	if (!changes.length && !edits.length) return
 
-	const [first, ...rest] = commentSpecs(state, anchor, section)
-	const userEvent = change.anchor?.kind === 'remove' ? `${commentsEvent}.delete` : `${commentsEvent}.add`
+	const [first, ...rest] = specs(state, changes, edits)
+	const userEvent = anchor.kind === 'remove' ? `${commentsEvent}.delete` : `${commentsEvent}.add`
 	ports.startUndoStep(view)
 	view.dispatch({ ...first, userEvent, annotations: isolateHistory.of('full') }, ...rest)
 	ports.startUndoStep(view)

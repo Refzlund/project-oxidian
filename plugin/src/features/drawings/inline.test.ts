@@ -5,7 +5,7 @@ import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, findDrawingBlocks, type ParsedDrawing } from './format'
 
 /*
-	An `oxidian-drawing` block's comments (`BlockDrawing`) go into the note holding it (`note-comments.ts`):
+	An `oxidian-drawing` block's comments (`BlockDrawing`) go into the note holding it (`comments/hosts/note-comments.ts`):
 	while the note is open in an editor, through it and outside its undo, never on disk under it nor as an
 	ordinary edit; and a note this person may only read (its editor read-only, as sync binds such a share)
 	refuses them, as the note host does. The editor (`mount.ts`) and the session's runes can't run here, so

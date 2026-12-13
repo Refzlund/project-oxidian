@@ -190,18 +190,16 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	// Links in comments follow this device's renames; the index says which files may hold comments.
 	registerCommentRenames(plugin, () => index.candidates())
 	// Once this device has joined a sync server, the person may claim the comments they wrote before.
-	const lookForClaims = claimOffers(app, {
-		identity: () => plugin.sync?.identity() ?? null,
+	const lookForClaims = claimOffers(plugin, {
+		// (Offered only while comments are on: the setting turned on looks again.)
+		identity: () => (plugin.settings.data.comments.enabled ? (plugin.sync?.identity() ?? null) : null),
 		paths: () => (index.loaded ? index.files().map((file) => file.path) : null),
 		read: (path) => {
 			const file = app.vault.getFileByPath(path)
 			return file ? app.vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
-		},
-		write: async (path, fn) => {
-			const file = app.vault.getFileByPath(path)
-			if (file) await app.vault.process(file, fn)
 		}
 	})
+	plugin.register(plugin.settings.onChange(lookForClaims))
 	plugin.register(index.subscribe(lookForClaims))
 	const offSync = plugin.sync?.onChange(lookForClaims)
 	if (offSync) plugin.register(offSync)

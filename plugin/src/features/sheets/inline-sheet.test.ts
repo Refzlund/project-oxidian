@@ -330,7 +330,7 @@ describe('turning a block into a Markdown table', () => {
 })
 
 /*
-	A block's comments go into the note holding it (`drawings/note-comments.ts`): while the note is open in an
+	A block's comments go into the note holding it (`comments/hosts/note-comments.ts`): while the note is open in an
 	editor, through it and outside its undo, never on disk under it nor as an ordinary edit; and a note this
 	person may only read (its editor read-only, as sync binds such a share) refuses them, as the note host does.
 */

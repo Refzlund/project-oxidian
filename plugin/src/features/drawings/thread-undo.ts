@@ -8,7 +8,7 @@ import type { AnchorChange } from '../comments/host'
 	──────────────────────────────
 	In a drawing or a sheet a thread's anchor (a pin, a cell's comment) is an edit of the drawing or the sheet,
 	taken back by their own undo, while the thread's lines are in the note's comments section, which that undo
-	never reaches (they are written outside every undo: `note-comments.ts`, the views' `writeComments`). So the
+	never reaches (they are written outside every undo: `comments/hosts/note-comments.ts`, the views' `writeComments`). So the
 	lines of a thread created or deleted HERE follow its anchor through undo and redo:
 
 	- An undo or redo that takes the anchor away (undoing a new comment, redoing Delete thread) takes the

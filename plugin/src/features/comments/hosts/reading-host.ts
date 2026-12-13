@@ -50,6 +50,8 @@ export function sourceLineOf(text: string, thread: string): number | null {
 /** What a Reading view host needs beyond the note host's ports. */
 export interface ReadingHostPorts extends Pick<NoteHostPorts, 'settings' | 'gate' | 'color' | 'writeUntracked' | 'startUndoStep'> {
 	app: App
+	/** Refuses writing the note on disk while it is only sync's placeholder here (`ensureWholeOnDevice`). */
+	onDevice?(path: string): Promise<void>
 }
 
 /** The space between the text and the gutter column, and between the column and the pane's edge. */
@@ -251,6 +253,7 @@ export class ReadingHost implements CommentHost {
 		} else {
 			// No editor behind this view: the file itself, tags of a deleted thread removed with its lines.
 			const removed = change.anchor?.kind === 'remove' ? change.anchor.thread : null
+			await this.#ports.onDevice?.(this.path)
 			await this.#ports.app.vault.process(this.file, (text) => {
 				const written = applyEdits(text, change.section(text))
 				return removed ? written.split(`<oc-${removed}>`).join('').split(`</oc-${removed}>`).join('') : written

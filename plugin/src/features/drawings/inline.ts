@@ -23,7 +23,7 @@ import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
-import { noteEditorRefusal, writeNoteComments } from './note-comments'
+import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -270,6 +270,8 @@ export class InlineDrawing {
 				write: async (section, block) => {
 					const reason = comments.cannotWrite()
 					if (reason) throw new Error(reason)
+					// (Never into sync's placeholder of the note: the pin's save below writes it on disk too.)
+					await ensureWholeOnDevice(this.plugin, this.source.path)
 					// The pin (an undo step in the editor). An embed saves its drawing now, before the lines; a
 					// block in a note goes out with Done, as every change to it does.
 					block?.()
@@ -410,7 +412,7 @@ export class DrawingEmbed extends Component {
 							if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
 							return noteEditorRefusal(app, this.file.path)
 						},
-						// Through the drawing note's editor when it is also open as Markdown, outside its undo (`note-comments.ts`).
+						// Through the drawing note's editor when it is also open as Markdown, outside its undo (`comments/hosts/note-comments.ts`).
 						write: async (section) => {
 							this.#text = this.#written = await writeNoteComments(this.plugin, this.file.path, section)
 						}
@@ -494,7 +496,7 @@ export class BlockDrawing extends MarkdownRenderChild {
 					if (!this.#locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
 					return noteEditorRefusal(plugin.app, ctx.sourcePath)
 				},
-				// Through the note's open editor outside its undo, or on disk (`note-comments.ts`).
+				// Through the note's open editor outside its undo, or on disk (`comments/hosts/note-comments.ts`).
 				write: async (section) => {
 					this.#text = await writeNoteComments(plugin, ctx.sourcePath, section)
 				}
