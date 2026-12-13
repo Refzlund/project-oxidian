@@ -50,8 +50,17 @@ export function loadDevice(app: Pick<App, 'loadLocalStorage'>): DeviceState | nu
 	return state.device?.deviceId && state.keys?.publicKey ? state : null
 }
 
-export function saveDevice(app: App, state: DeviceState | null): void {
+/**
+ * @description Saves this device's pairing (null: forgets it), and reads it back: Obsidian's `saveLocalStorage`
+ *   swallows a failure, and a pairing that didn't stick mustn't be reported as joined.
+ * @throws for a pairing without its own database (`newPairing` makes one), and when it can't be read back
+ */
+export function saveDevice(app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>, state: DeviceState | null): void {
+	if (state && !state.store) throw new Error("Oxidian: a new pairing needs a sync database of its own (newPairing).")
 	app.saveLocalStorage(KEY, state)
+	const saved = loadDevice(app)
+	const stuck = state ? saved?.device.deviceId === state.device.deviceId && saved.store === state.store : saved === null
+	if (!stuck) throw new Error("Oxidian couldn't save this device's pairing in Obsidian's storage.")
 }
 
 /**

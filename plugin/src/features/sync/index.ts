@@ -5,7 +5,9 @@ import {
 	keysFrom,
 	setupVault,
 	SyncEngine,
+	StoreOfAnotherDevice,
 	type EngineEvents,
+	type LocalStore,
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
@@ -45,7 +47,7 @@ export class SyncController {
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
 	onDemand: OnDemand | null = null
 	state: SyncState = 'off'
-	private store: IndexedDbStore | null = null
+	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
 	private readonly bindings: EditorBindings
 	private readonly status: SyncStatusBar
@@ -53,7 +55,17 @@ export class SyncController {
 	private pluginSync: PluginSync | null = null
 	private localPluginTimer: number | null = null
 
-	constructor(private readonly plugin: OxidianPlugin) {
+	/**
+	 * @param databases - the engine's databases by name: IndexedDB in Obsidian; stand-ins in tests (which also see
+	 *   which names were opened and deleted)
+	 */
+	constructor(
+		private readonly plugin: OxidianPlugin,
+		private readonly databases: { open(name: string): LocalStore & { close(): Promise<void> }; remove(name: string): Promise<void> } = {
+			open: (name) => new IndexedDbStore(name),
+			remove: deleteDatabase
+		}
+	) {
 		this.bindings = new EditorBindings(plugin.app, () => this.engine)
 		this.status = new SyncStatusBar(plugin)
 	}
@@ -160,7 +172,7 @@ export class SyncController {
 		if (!state || this.engine) return
 		const { app } = this.plugin
 		const settings = this.plugin.settings.data.sync
-		this.store = new IndexedDbStore(storeOf(state))
+		this.store = this.databases.open(storeOf(state))
 		const engine = new SyncEngine({
 			...engineOptions(state, settings, app.vault.configDir),
 			fs: new ObsidianVaultFs(app),
@@ -236,6 +248,11 @@ export class SyncController {
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
 			engine.on('note-created', () => void this.bindings.refresh()),
+			engine.on('folder-reset', ({ reason, files }) =>
+				console.warn(
+					`Oxidian: ${reason === 'emptied' ? `every synced file (${files}) is gone from this folder` : `the sync database listed another folder's ${files} files`}; nothing was deleted, and the folder is filled from the vault again.`
+				)
+			),
 			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]
 		try {
@@ -244,6 +261,13 @@ export class SyncController {
 			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine. Only
 			// this one: an unpair or a restart meanwhile may have replaced it.
 			if (this.engine === engine) await this.stop()
+			// A database from before pairings had their own, which another device of this person (another vault
+			// folder) took first: this pairing gets one of its own, and starts from the server (nothing is deleted).
+			if (e instanceof StoreOfAnotherDevice && !state.store) {
+				console.warn(`Oxidian: this vault's sync database is another device's (${e.owner}); this device gets its own.`)
+				saveDevice(this.plugin.app, newPairing(state))
+				return this.start()
+			}
 			throw e
 		}
 		await this.bindings.refresh()
@@ -548,7 +572,7 @@ export class SyncController {
 		await this.stop()
 		saveDevice(this.plugin.app, null)
 		if (state?.store)
-			await deleteDatabase(state.store).catch((e: unknown) => {
+			await this.databases.remove(state.store).catch((e: unknown) => {
 				// RECOVER: the name is this pairing's alone, so a leftover is never found again; it only takes space.
 				console.error('Oxidian: could not delete the sync database after unpairing', e)
 			})

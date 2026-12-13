@@ -1,4 +1,5 @@
-export { SyncEngine, type DeviceModeResult } from './engine';
+export { StoreOfAnotherDevice, SyncEngine, type DeviceModeResult } from './engine';
+export { FOLDER_ID_FILE } from './folder-identity';
 export { modeFor, settingFor, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 export { Api, setupVault, claimInvite, type FileVersion, type HeldFile } from './api';
 export { generateKeys, keysFrom, type StoredKeys } from './keys';

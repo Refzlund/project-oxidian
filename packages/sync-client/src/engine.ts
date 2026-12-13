@@ -1,4 +1,4 @@
-import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, SyncError, type CommitOp, type ErrorCode, type FileMeta, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/paths';
 import { Api } from './api';
@@ -12,7 +12,8 @@ import { brakeTripped } from './planner';
 import { realClock, type Ports } from './ports';
 import { Progress, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
-import { TreeStore, unchanged, type TreeRecord } from './tree';
+import { trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
+import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { joinTexts } from '@oxidian/notes';
@@ -41,6 +42,22 @@ const NOTE_HEADS_SERVER = '0.1.29';
 const DEMAND_DAYS = 'device-demand-days';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
+/** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
+const STORE_DEVICE = 'store-device';
+/** Store key: the id of the folder whose file list the store holds (see `folder-identity.ts`). */
+const STORE_FOLDER = 'store-folder';
+/** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
+const KEPT_FOR_ANOTHER_FOLDER = new Set([DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE]);
+
+/**
+ * `start` was given a store another device keeps its state in (two pairings sharing one, from before each pairing
+ * had its own). The engine refuses it rather than read the other device's file list as this folder's.
+ */
+export class StoreOfAnotherDevice extends Error {
+	constructor(readonly owner: string) {
+		super('This sync database belongs to another device.');
+	}
+}
 const DAY_MS = 86_400_000;
 
 const noPieces = async function* (): AsyncIterable<Uint8Array> {};
@@ -207,6 +224,8 @@ export class SyncEngine {
 		if (this.started) return;
 		this.started = true;
 		this.ready = (async () => {
+			await this.claimStore();
+			await this.checkFolder();
 			await this.tree.load();
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
@@ -246,6 +265,46 @@ export class SyncEngine {
 	}
 
 	/**
+	 * Marks the store as this device's, or refuses one another device already marked.
+	 * @throws StoreOfAnotherDevice
+	 */
+	private async claimStore(): Promise<void> {
+		const owner = await this.ports.store.get<string>(STORE_DEVICE);
+		if (owner && owner !== this.ports.device.deviceId) throw new StoreOfAnotherDevice(owner);
+		if (!owner) await this.ports.store.set(STORE_DEVICE, this.ports.device.deviceId);
+	}
+
+	/**
+	 * Before anything is loaded: whether the store's file list is this folder's (`folder-identity.ts`). When it isn't,
+	 * the folder's state is forgotten (nothing deleted anywhere), and the folder fills from the server. Then the store
+	 * records this folder's id, writing one into the folder first if it has none.
+	 */
+	private async checkFolder(): Promise<void> {
+		const { store, fs } = this.ports;
+		const here = await this.folderIdHere();
+		const known = (await store.get<string>(STORE_FOLDER)) ?? null;
+		const tracked = await trackedPaths(store);
+		const verdict = await folderVerdict(tracked.length, known, here, async () => {
+			const onDisk = new Set((await fs.list()).map((e) => e.path.toLowerCase()));
+			return tracked.filter((p) => onDisk.has(p.toLowerCase())).length;
+		});
+		if (verdict === 'other-folder' || verdict === 'not-here') {
+			for (const key of await store.keys('')) if (!KEPT_FOR_ANOTHER_FOLDER.has(key)) await store.delete(key);
+			this.events.emit('folder-reset', { reason: verdict, files: tracked.length });
+		}
+		const id = here ?? randomId(16);
+		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
+		if (known !== id) await store.set(STORE_FOLDER, id);
+	}
+
+	/** This folder's id (`FOLDER_ID_FILE`), or null when it has none, or not a usable one. */
+	private async folderIdHere(): Promise<string | null> {
+		if (!(await this.ports.fs.stat(FOLDER_ID_FILE))) return null;
+		const text = (await this.ports.fs.readText(FOLDER_ID_FILE)).trim();
+		return FOLDER_ID.test(text) ? text : null;
+	}
+
+	/**
 	 * Whether loading (and the join choices) finished, waiting for it. A full pass asks first, so nothing
 	 * comes down before the choices are in place, nor at all after a failed start (whose caller has the error).
 	 */
@@ -275,6 +334,8 @@ export class SyncEngine {
 
 	async stop(): Promise<void> {
 		this.started = false;
+		// A start still loading finishes first (it then stays stopped), so its store isn't closed under it.
+		await this.ready?.catch(() => undefined);
 		this.conn.stop();
 		await this.idle();
 	}
@@ -1010,6 +1071,18 @@ export class SyncEngine {
 	/** Clears files on demand unused for the quiet period (see `evictIdle`); nothing when it's "never". */
 	clearIdle(): Promise<number> {
 		return this.quietDays > 0 ? this.evictIdle(this.quietDays * DAY_MS) : Promise.resolve(0);
+	}
+
+	/**
+	 * Forgets the listed files that are gone from the disk, without deleting them anywhere, and fetches them from
+	 * the server's list (what this device keeps of each, as chosen). Returns what's left to delete: nothing.
+	 */
+	private async refill(gone: TreeRecord[]): Promise<TreeRecord[]> {
+		for (const rec of gone) await this.tree.delete(rec.path);
+		await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...gone.map((r) => r.path)])]);
+		this.events.emit('folder-reset', { reason: 'emptied', files: gone.length });
+		await this.fetchPending();
+		return [];
 	}
 
 	/** Every placeholder on this device (for the cloud marks). */
@@ -1829,6 +1902,9 @@ export class SyncEngine {
 		// Carried and still a placeholder (offline): neither half is sent; the next scan tries again.
 		const waiting = (r: TreeRecord) => sorted.carried.has(r) && !!this.tree.byFile(r.fileId)?.placeholder;
 		gone = gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !sorted.rewritten.has(r) && !waiting(r));
+		// Every listed file gone at once is a folder emptied or replaced, never the vault's whole content deleted on
+		// purpose: whatever the brake's thresholds, none of it is deleted; the files come down again instead.
+		if (gone.length && gone.length === this.tree.size) gone = await this.refill(gone);
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, LIMITS.deleteBrakeShare, LIMITS.deleteBrakeMin);
 		this.deletesAllowed = false;

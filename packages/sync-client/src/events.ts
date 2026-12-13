@@ -8,6 +8,11 @@ export interface EngineEvents {
 	conflict: { path: string; copy: string };
 	'file-removed': { path: string; reason: 'hidden' | 'deleted' };
 	paused: { reason: 'delete-brake'; deletes: number };
+	/**
+	 * The store's file list wasn't this folder's, or every listed file vanished at once: nothing was deleted, and the
+	 * folder is filled from the server again (`files`: how many were listed). See `folder-identity.ts`.
+	 */
+	'folder-reset': { reason: 'other-folder' | 'not-here' | 'emptied'; files: number };
 	/** Something this person should know: a device joined as them with their recovery link. */
 	notice: PersonNotice;
 	/** A device that joined took the vault's settings; its own differing ones were moved to `backup`. */

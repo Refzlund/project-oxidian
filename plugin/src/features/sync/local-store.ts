@@ -2,7 +2,10 @@ import type { LocalStore } from '@oxidian/sync-client'
 
 const STORE = 'kv'
 
-/** The engine's offline state in IndexedDB: one database per vault and person, outside the vault folder. */
+/**
+ * The engine's offline state in IndexedDB, outside the vault folder: one database per pairing (`storeOf`). IndexedDB
+ * is shared by every vault on the computer, so its name, not the folder, tells pairings apart.
+ */
 export class IndexedDbStore implements LocalStore {
 	private readonly db: Promise<IDBDatabase>
 

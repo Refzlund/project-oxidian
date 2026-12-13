@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { engineOptions, newPairing, storeOf, type DeviceState } from './device-store'
+import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 
 const state: DeviceState = {
 	device: { server: 'https://sync.example.com', vault: 'family', personId: 'p', deviceId: 'd' },
@@ -43,5 +43,32 @@ describe("the engine's database", () => {
 
 	test('a device paired before pairings had one keeps its old database, so an upgrade resyncs nothing', () => {
 		expect(storeOf(state)).toBe('oxidian-sync/family/p')
+	})
+})
+
+describe('saving the pairing', () => {
+	/** Obsidian's local storage; `sticks: false` drops what's saved, as a full or blocked storage would, silently. */
+	const storage = (sticks = true) => {
+		const local = new Map<string, unknown>()
+		return {
+			loadLocalStorage: (key: string) => local.get(key) ?? null,
+			saveLocalStorage: (key: string, value: unknown) => void (sticks && (value === null ? local.delete(key) : local.set(key, value)))
+		}
+	}
+
+	test('a new pairing is saved with its database and read back', () => {
+		const app = storage()
+		saveDevice(app, newPairing(state))
+		expect(loadDevice(app)?.store).toBe('oxidian-sync/family/p/d')
+		saveDevice(app, null)
+		expect(loadDevice(app)).toBeNull()
+	})
+
+	test('a pairing without a database of its own is refused, loudly', () => {
+		expect(() => saveDevice(storage(), state)).toThrow('a sync database of its own')
+	})
+
+	test("a pairing that didn't stick is an error, not a joined device", () => {
+		expect(() => saveDevice(storage(false), newPairing(state))).toThrow("couldn't save this device's pairing")
 	})
 })

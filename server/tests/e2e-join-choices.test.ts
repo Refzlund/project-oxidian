@@ -134,7 +134,7 @@ describe('the choices hold whatever happens around the first start', () => {
 		const first = engine();
 		await expect(first.start()).rejects.toThrow('disk full');
 		await first.syncNow();
-		expect([...fs.files.keys()]).toEqual([]);
+		expect([...fs.files.keys()].filter((p) => !p.startsWith('.oxidian/'))).toEqual([]);
 		await first.stop();
 
 		// The next start (a new engine, as after restarting Obsidian): the choices go in first.
@@ -172,12 +172,15 @@ describe('the choices hold whatever happens around the first start', () => {
 		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Gus', deviceName: "Gus's laptop" }, keys);
 		const fs = new MemoryFs(undefined, true);
 		const engine = new SyncEngine({ fs, store: new SlowChoicesStore(), keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Gus', color: '#ff0' } });
-		const starting = engine.start();
+		let loaded = false;
+		const starting = engine.start().then(() => (loaded = true));
 		await engine.stop();
+		// Stopping waits for the load, so a store closed next isn't closed under it.
+		expect(loaded).toBe(true);
 		await starting;
 		await Bun.sleep(300);
 		expect(engine.connected).toBe(false);
-		expect([...fs.files.keys()]).toEqual([]);
+		expect([...fs.files.keys()].filter((p) => !p.startsWith('.oxidian/'))).toEqual([]);
 	});
 
 	test("the done-mark is this device's: a store marked for another device still gets this one's choices", async () => {

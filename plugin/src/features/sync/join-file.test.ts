@@ -124,6 +124,8 @@ function world(opts: {
 	const did = { asked: [] as string[], fetched: [] as string[], joined: [] as string[], told: [] as string[], removed: [] as string[] }
 	/** The names each `ask` filled the form with. */
 	const askedNames: unknown[] = []
+	/** Whether each notice stays until dismissed. */
+	const sticky: boolean[] = []
 	const ports: JoinFilePorts = {
 		app: { loadLocalStorage: () => stored },
 		adapter: {
@@ -152,9 +154,12 @@ function world(opts: {
 			did.asked.push(message)
 			askedNames.push(names)
 		},
-		notify: (message) => void did.told.push(message)
+		notify: (message, stays) => {
+			did.told.push(message)
+			sticky.push(!!stays)
+		}
 	}
-	return { ports, files, did, askedNames }
+	return { ports, files, did, askedNames, sticky }
 }
 
 describe('the join file at startup, through the steps the plugin runs', () => {
@@ -223,7 +228,7 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 	})
 
 	test("joined, but sync couldn't start: says so, and doesn't offer the join form (there's nothing to join)", async () => {
-		const { ports, did } = world({ pairedThenFails: new Error('disk full') })
+		const { ports, did, sticky } = world({ pairedThenFails: new Error('disk full') })
 		const quiet = console.error
 		console.error = () => {}
 		try {
@@ -234,6 +239,7 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 		expect(did.asked).toEqual([])
 		expect(did.told).toEqual([joinedNotStartedMessage('New laptop', 'disk full', 'Family')])
 		expect(did.told[0]).toContain('tries again when Obsidian next starts')
+		expect(sticky).toEqual([true])
 	})
 
 	test('an unreadable file is reported and left alone, without asking any server', async () => {
