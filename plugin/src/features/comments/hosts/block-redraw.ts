@@ -11,7 +11,8 @@
 	→ GOTCHA: the old block is destroyed DURING the write (Live Preview redraws as the editor's change lands), so
 	  the note is left before writing, never after.
 	→ NOTE: an unclaimed note expires, so a block drawn much later with the same text (the note reopened)
-	  doesn't start editing by itself.
+	  doesn't start editing by itself. Expired notes are dropped when the next is left: one never taken (its
+	  block never drawn anew, as when a hover preview closes) doesn't stay for the session.
 */
 
 /** How long a block's note waits for the block drawn anew. */
@@ -33,12 +34,18 @@ const keyOf = (path: string, source: string) => `${path}\n${source.trim()}`
  * @param now - the clock, in ms
  */
 export function expectRedraw(path: string, source: string, redraw: Redraw, now = Date.now()): void {
+	for (const [key, left] of waiting) if (left.until < now) waiting.delete(key)
 	waiting.set(keyOf(path, source), { ...redraw, until: now + WAIT_MS })
 }
 
 /** Takes back a note whose write failed (no block will be drawn anew with that text). */
 export function forgetRedraw(path: string, source: string): void {
 	waiting.delete(keyOf(path, source))
+}
+
+/** How many notes are left now, expired ones included until the next is left (tests). */
+export function redrawsLeft(): number {
+	return waiting.size
 }
 
 /**

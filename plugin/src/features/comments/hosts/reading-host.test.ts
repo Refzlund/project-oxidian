@@ -67,3 +67,42 @@ describe('a Reading view whose note is not read yet (its `data` is null)', () =>
 		}
 	})
 })
+
+describe('a Reading view with no editor behind it, whose note is only sync’s placeholder here', () => {
+	test('refuses before writing the file on disk (mutant: the guard on the disk write dropped)', async () => {
+		const { doc } = await import('../../../testing/obsidian-dom')
+		const { ReadingHost } = await import('./reading-host')
+		const { NotOnDevice } = await import('./note-comments')
+		const container = doc.createElement('div')
+		const view = { data: 'Plan\n', previewMode: { containerEl: container } }
+		let writes = 0
+		const ports = {
+			app: { vault: { on: () => ({}), offref: () => {}, process: async () => void writes++ } },
+			settings: () => ({ enabled: true, side: 'right', highlight: true }),
+			gate: () => null,
+			color: () => '#000',
+			writeUntracked: () => {},
+			startUndoStep: () => {},
+			onDevice: async (path: string) => {
+				throw new NotOnDevice(path)
+			}
+		}
+		const saved = { raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame, observer: globalThis.MutationObserver }
+		globalThis.requestAnimationFrame = (() => 1) as never
+		globalThis.cancelAnimationFrame = (() => {}) as never
+		globalThis.MutationObserver ??= class {
+			observe() {}
+			disconnect() {}
+		} as never
+		try {
+			const host = new ReadingHost(view as never, { path: 'Plan.md' } as never, ports as never)
+			await expect(host.write({ section: () => [{ from: 5, to: 5, insert: 'x' }], anchor: { kind: 'remove', thread: 't1' }, undoable: true } as never)).rejects.toBeInstanceOf(NotOnDevice)
+			expect(writes).toBe(0)
+			host.destroy()
+		} finally {
+			globalThis.requestAnimationFrame = saved.raf
+			globalThis.cancelAnimationFrame = saved.caf
+			globalThis.MutationObserver = saved.observer
+		}
+	})
+})

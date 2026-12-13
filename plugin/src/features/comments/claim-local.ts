@@ -93,7 +93,10 @@ export async function offerClaim(deps: ClaimDeps): Promise<ClaimOutcome> {
 			await deps.write(path, (text) => claimEdits(text, me.name, me.personId))
 			claimed++
 		} catch (error) {
-			// RECOVER: sync keeps that file on demand here; it is offered again once it's downloaded (next start).
+			// RECOVER: it turned into sync's placeholder after the offer listed it. This person isn't remembered, so
+			// it is offered again at a later start once it is downloaded (the index holds it again). A file already a
+			// placeholder when the offer was made isn't listed at all (the index holds nothing for it): once every
+			// listed file is claimed, this person is remembered and it is never offered.
 			if (!(error instanceof NotOnDevice)) throw error
 			notHere.push(path)
 		}

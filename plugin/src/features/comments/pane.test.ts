@@ -184,6 +184,11 @@ test("a pin pressed opens its card with the reply box focused (typing goes on th
 	expect([pane.open, pane.focusReply]).toEqual(['tttttt2', true])
 	pane.pinPressed('tttttt2')
 	expect(pane.open).toBeNull()
+	// A finger's tap (a phone): the card opens to read, without raising the keyboard.
+	pane.pinPressed('tttttt2', 'touch')
+	expect([pane.open, pane.focusReply]).toEqual(['tttttt2', false])
+	pane.pinPressed('tttttt1', 'pen')
+	expect([pane.open, pane.focusReply]).toEqual(['tttttt1', true])
 	// Opened any other way (the panel, < and >), the focus stays where it is.
 	pane.openCard('tttttt1')
 	expect(pane.focusReply).toBe(false)
@@ -195,7 +200,8 @@ test("a pin pressed opens its card with the reply box focused (typing goes on th
 
 test('the pins call the pane on a press, and the open card focuses its reply box as the pane says', async () => {
 	const read = (name: string) => Bun.file(new URL(`./components/${name}`, import.meta.url)).text()
-	expect(await read('PinLayer.svelte')).toContain('onopen={() => pane.pinPressed(placed.id)}')
+	expect(await read('PinLayer.svelte')).toContain('onopen={(pointer) => pane.pinPressed(placed.id, pointer)}')
+	expect(await read('Pin.svelte')).toContain('.pointerType ?? ')
 	expect(await read('ThreadCard.svelte')).toContain('focus={!thread || pane.focusReply}')
 	expect(await read('Popover.svelte')).toMatch(/\{#key pane\.draft \? null : pane\.open\}\s*<ThreadCard/)
 })

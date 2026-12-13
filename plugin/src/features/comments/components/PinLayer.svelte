@@ -30,7 +30,7 @@
 				unread={placed.unread}
 				resolved={placed.thread.resolved}
 				active={placed.id === pane.open}
-				onopen={() => pane.pinPressed(placed.id)}
+				onopen={(pointer) => pane.pinPressed(placed.id, pointer)}
 				onhover={(inside) => pane.setHover(inside ? placed.id : null)}
 				ondrop={pane.host.movePin && !box ? (dx, dy) => pane.host.movePin!(placed.id, { x: placed.at.x + dx, y: placed.at.y + dy }) : undefined}
 			/>

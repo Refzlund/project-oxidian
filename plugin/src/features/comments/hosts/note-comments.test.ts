@@ -71,7 +71,7 @@ const NOTE = 'Plan\n\n```oxidian-drawing\n{"type":"header","version":1}\n```\n'
 function pluginWith(
 	view: View | null,
 	bindings?: { writeUntracked(cm: View, edits: readonly { from: number; to: number; insert: string }[]): void; startUndoStep(cm: View): void },
-	engine?: { placeholderOf(path: string): unknown; downloadNow(path: string): Promise<boolean> }
+	engine?: { placeholderOf(path: string): unknown; placeholderMayChange(path: string): boolean; downloadNow(path: string): Promise<boolean> }
 ) {
 	const disk = { text: view ? view.state.doc.toString() : NOTE, writes: 0 }
 	const file = { path: 'Plan.md' }
@@ -244,7 +244,7 @@ describe('claiming and renames write an open note through its editor, outside un
 describe('a note sync keeps on demand (only its placeholder here) is never written on disk', () => {
 	test('a placeholder sync’s record shows refuses; nothing is written, and sync isn’t asked to download it', async () => {
 		let downloads = 0
-		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => ({ size: 10 }), downloadNow: async () => (downloads++, true) })
+		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => ({ size: 10 }), placeholderMayChange: () => true, downloadNow: async () => (downloads++, true) })
 		await expect(writeNoteComments(plugin, 'Plan.md', newThread('First').section)).rejects.toBeInstanceOf(NotOnDevice)
 		expect([disk.writes, downloads]).toEqual([0, 0])
 	})
@@ -253,6 +253,7 @@ describe('a note sync keeps on demand (only its placeholder here) is never writt
 		let placeholder = false
 		const engine = {
 			placeholderOf: () => (placeholder ? { size: 10 } : null),
+			placeholderMayChange: (path: string) => path === 'Plan.md',
 			// The queue runs the move first (now a placeholder), then can't download it (offline).
 			downloadNow: async () => ((placeholder = true), false)
 		}
@@ -261,8 +262,17 @@ describe('a note sync keeps on demand (only its placeholder here) is never writt
 		expect(disk.writes).toBe(0)
 	})
 
-	test('a note whole here (the queue agrees) is written', async () => {
-		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => null, downloadNow: async () => true })
+	test('a move in sync’s queue that left a whole file is written once the queue has run it', async () => {
+		let asked = 0
+		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => null, placeholderMayChange: () => true, downloadNow: async () => (asked++, true) })
+		await writeNoteComments(plugin, 'Plan.md', newThread('First').section)
+		expect([asked, disk.writes]).toEqual([1, 1])
+	})
+
+	test('a note whole here, nothing queued for it, is written without waiting behind sync’s queue (mutant: the queue always asked)', async () => {
+		// Sync's queue is busy with other files (a first sync, a big upload): asking it would hang the Send.
+		const busy = { placeholderOf: () => null, placeholderMayChange: (path: string) => path !== 'Plan.md', downloadNow: () => new Promise<boolean>(() => {}) }
+		const { plugin, disk } = pluginWith(null, undefined, busy)
 		await writeNoteComments(plugin, 'Plan.md', newThread('First').section)
 		expect(disk.writes).toBe(1)
 	})

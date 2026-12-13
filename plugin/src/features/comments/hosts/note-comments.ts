@@ -26,14 +26,16 @@ import { noteStateRefusal } from './note-refusal'
 	  too: what reaches a bound editor is Obsidian's re-diff of the file, which can splice mid-line.
 	→ GOTCHA: a note sync keeps on demand is only a placeholder here (its frontmatter). Written into, sync merges
 	  the write below the real text when it comes down, so the lines land in a second section nobody reads.
-	  Sync's record of a placeholder lags a move until its queue gets to it, so the queue is asked too
-	  (`wholeOnDevice`).
+	  Sync's record of a placeholder lags a move until its queue gets to it, so the queue is asked too then,
+	  and only then (`wholeOnDevice`): a Send never waits behind unrelated uploads and downloads.
 */
 
 /** What sync's files on demand answer for a write (the plugin's `SyncEngine`). */
 export interface OnDemandEngine {
 	/** Non-null when the path is only sync's placeholder on this device (as sync's record has it now). */
 	placeholderOf(path: string): unknown
+	/** Whether work in sync's queue may still make the path a placeholder (a move to it, a clearing pass). */
+	placeholderMayChange(path: string): boolean
 	/** Downloads a placeholder in sync's own queue, after what is queued; resolves false when it couldn't. */
 	downloadNow(path: string): Promise<boolean>
 }
@@ -53,14 +55,16 @@ export class NotOnDevice extends Error {
 
 /**
  * @description Whether the file at `path` is whole on this device, so it may be written on disk: true without
- *   sync. A placeholder sync's record shows is not; otherwise sync's queue is asked (`downloadNow`, which answers
- *   after a move still waiting there and downloads the file if the move made it a placeholder), and its record
- *   is read again after.
+ *   sync. A placeholder sync's record shows is not. Only while queued work may still change that record for this
+ *   path (`placeholderMayChange`: a move to it, a clearing pass) is sync's queue asked (`downloadNow`, which
+ *   answers after that work and downloads the file if it made it a placeholder), and the record read again
+ *   after; otherwise the record is the answer, and nothing waits behind the queue.
  * @returns false when it is a placeholder (or couldn't be downloaded): it must not be written
  */
 export async function wholeOnDevice(engine: OnDemandEngine | null | undefined, path: string): Promise<boolean> {
 	if (!engine) return true
 	if (engine.placeholderOf(path)) return false
+	if (!engine.placeholderMayChange(path)) return true
 	if (!(await engine.downloadNow(path))) return false
 	return !engine.placeholderOf(path)
 }
