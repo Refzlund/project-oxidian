@@ -17,7 +17,7 @@ const { fieldIn, fieldTarget } = await import('./field-widget')
 const { fieldScope } = await import('./field-scope')
 const { floatingClass, popoverPlace } = await import('./floating-field')
 const { blocksOf } = await import('./formula-state')
-const { insertMaths } = await import('./insert-maths')
+const { insertIntoField, insertMaths } = await import('./insert-maths')
 const { editor, focusLeavesFieldsForNote, hostsOf, keyInField, pressInField, readOnlySwitch, runtime, shown, typeInField, typeInNote } = await import('./test-editor')
 const { mathsPalette } = await import('./palette/palette-button')
 const { focusIsText, onFocusLeavingText } = await import('../drawings/markdown-editor')
@@ -240,6 +240,18 @@ describe('a callout being edited', () => {
 		await settle()
 		expect(!!popover()).toBe(true)
 		void view
+	})
+
+	test('what was just put in it outlives an update that changed nothing in the note (a focus change), and is written', async () => {
+		const view = calloutEditor(callout)
+		press(hostsOf(view)[0])
+		const field = floatingField()
+		insertIntoField(field, '\\pm')
+		// CodeMirror's update for a focus change, before MathLive's `input` (from a timer) has written the pick.
+		view.update([])
+		expect(field.getValue('latex')).toBe('\\pi r^2\\pm')
+		await settle()
+		expect(view.state.doc.toString()).toContain('$\\pi r^2\\pm$')
 	})
 
 	test('clicking away closes it, with what was typed written', async () => {
