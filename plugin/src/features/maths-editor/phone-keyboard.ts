@@ -6,7 +6,8 @@
 	phone, or a tablet used by touch, when a field is focused (`showsMathsKeyboard`, and
 	`mathlive-runtime.ts`: `mathVirtualKeyboardPolicy`). Set up here:
 	- its layouts: numbers, then the palette's groups (Maple's: calculus, operators, relations, sets,
-	  logic), then letters and Greek;
+	  logic, and the calculations' functions), each key drawn as the palette's popover draws it, then
+	  letters and Greek;
 	- a key that switches to the system keyboard, for handwriting and input methods: it lets the field's
 	  hidden input take text (`inputmode`) and hides the maths keyboard; leaving the field undoes that;
 	- a class on the body while the keyboard shows, which hides the palette button (`palette-css.ts`).
@@ -27,7 +28,7 @@ import type {
 } from 'mathlive'
 import { refocusField } from './field-widget'
 import { keyboardShownClass } from './palette/palette-css'
-import { paletteGroups } from './palette/palette-items'
+import { functionRow, paletteGroups, previewOf, type PaletteItem } from './palette/palette-items'
 
 /** The class of the key that switches to the system keyboard. */
 export const systemKeyboardClass = 'oxidian-system-keyboard'
@@ -76,16 +77,34 @@ const controlRow: (string | Partial<VirtualKeyboardKeycap>)[] = [
 	'[hide-keyboard]'
 ]
 
+/** How wide a function's key is, in keys: its name is a word (`INTEGRAL`), written as text. */
+const functionKeyWidth = 2
+
+/**
+ * @description A palette item's key, showing what the palette's popover shows: a template with its
+ * examples in its boxes (`previewOf`), inserting the template; a function by its name as text, which as
+ * maths was wider than a key.
+ * @param item - the palette's item
+ */
+function keyOf(item: PaletteItem): Partial<VirtualKeyboardKeycap> {
+	if (item.functionName) return { label: item.name, insert: item.latex, tooltip: functionRow(item)?.description ?? item.name, class: 'small', width: functionKeyWidth }
+	return { latex: previewOf(item), insert: item.latex, tooltip: item.name, class: 'small' }
+}
+
 /**
  * @description The maths keyboard's layouts: MathLive's numbers, the palette's groups as Maple groups
- * them (each template with its boxes), then MathLive's letters and Greek.
+ * them (each template with an example in each box), then MathLive's letters and Greek.
  */
 export function keyboardLayouts(): (VirtualKeyboardName | VirtualKeyboardLayout)[] {
 	const fromPalette = groupLayouts.map((name): VirtualKeyboardLayout => {
-		const items = paletteGroups.find((group) => group.name === name)!.items
+		const keys = paletteGroups.find((group) => group.name === name)!.items.map(keyOf)
 		const rows: Partial<VirtualKeyboardKeycap>[][] = []
-		for (let start = 0; start < items.length; start += keysPerRow) {
-			rows.push(items.slice(start, start + keysPerRow).map((item) => ({ latex: item.latex, tooltip: item.name, class: 'small' })))
+		// A row holds keys as wide as `keysPerRow` single keys at most.
+		for (const key of keys) {
+			const last = rows.at(-1)
+			const used = last?.reduce((sum, placed) => sum + (placed.width ?? 1), 0) ?? keysPerRow
+			if (last && used + (key.width ?? 1) <= keysPerRow) last.push(key)
+			else rows.push([key])
 		}
 		return { id: `oxidian-${name.toLowerCase()}`, label: name, tooltip: name, rows: [...rows, controlRow] }
 	})

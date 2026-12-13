@@ -5,9 +5,14 @@
 	Turning what Google Sheets, Excel and Markdown notes put on the clipboard into rows of cell texts,
 	and rows back into what they read. Pure apart from `DOMParser`, which can be passed in.
 
-	→ KEY: `escapeTableCell` / `unescapeTableCell` are the one place Markdown table cells are escaped.
-	  The generated values section (`format.ts`) uses them too, so a cell reads the same there as in a
-	  copied table.
+	→ KEY: `escapeTableCell` / `unescapeTableCell` escape a cell's Markdown for a table cell. The generated
+	  values section (`format.ts`) uses them too, so a cell reads the same there as in a copied table.
+	  `escapeTextCell` is the other way, for words that are never Markdown (risky text read from another
+	  note). A PDF quote's words need neither: they are stored in a form `escapeTableCell` leaves as it is
+	  (`quote-words.ts`).
+	→ KEY: a copy holding a quote cell says so (`data-oxidian-sheet` on the table, `data-oxidian-quote` on the
+	  cell), so a note's paste of it is Oxidian's own (`formatting/table-paste.ts`). Any other copy is written
+	  exactly as before.
 	→ GOTCHA: Sheets puts `color:#000000` and a white fill on every cell it copies. Those are dropped,
 	  or every pasted cell would stay black on white in a dark theme.
 */
@@ -16,6 +21,7 @@ import { withAlpha } from '../../shared/colors'
 import type { Emphasis } from './emphasis'
 import type { CellStyle, ColorName } from './model'
 import { parseDelimited, toDelimited } from './csv'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 
 // ─── Tab-separated text ───────────────────────────────────────────────────────────────────
 
@@ -41,6 +47,8 @@ export interface PastedCell {
 	text: string
 	/** Bold, italic, underline, strike, text colour and fill, when every bit of the cell's text had them. Absent when plain. */
 	style?: CellStyle
+	/** An Oxidian sheet's quote cell (`data-oxidian-quote`, `CopiedCell.quote`): its text is a PDF's words, stored safe. */
+	quote?: true
 }
 
 /** `DOMParser`'s one method used here, so a test can pass happy-dom's. */
@@ -80,7 +88,8 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
 			while (grid[r][c]) c++
 			const colspan = span(cell.getAttribute('colspan'), maxColspan)
 			const rowspan = span(cell.getAttribute('rowspan'), maxRowspan)
-			const read = readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr))
+			const look = readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr))
+			const read: PastedCell = cell.hasAttribute('data-oxidian-quote') ? { ...look, quote: true } : look
 			for (let dr = 0; dr < rowspan; dr++) {
 				grid[r + dr] ??= []
 				for (let dc = 0; dc < colspan; dc++) grid[r + dr][c + dc] = dr === 0 && dc === 0 ? read : { text: '' }
@@ -100,6 +109,8 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
  * → The first row is a header row (`<thead>`/`<th>`): pasted into a note, Obsidian turns HTML into a
  *   Markdown table, and without a header row it puts an empty one on top. Its cells say
  *   `font-weight: normal`, so spreadsheets (ours included, `parseHtmlTableCells`) don't paste them bold.
+ * → A copy holding a quote cell (`CopiedCell.quote`) says `data-oxidian-sheet` on the table, so it is
+ *   spreadsheet HTML even when the quote is alone (`isSpreadsheetHtml`). Any other copy is written as before.
  */
 export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonly (readonly Emphasis[])[] = [], cells: readonly (readonly (CopiedCell | undefined)[])[] = []): string {
 	const text = (value: string, r: number, c: number) => withTags(escapeHtml(value).replace(/\r?\n/g, '<br>'), value ? looks[r]?.[c] : undefined)
@@ -107,7 +118,8 @@ export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonl
 		`<tr>${row.map((value, c) => (cells[r]?.[c]?.covered ? '' : cell(value, c))).join('')}</tr>`
 	const [head, ...body] = rows
 	const thead = head ? `<thead>${tr(head, 0, (v, c) => `<th${cellAttributes(cells[0]?.[c], 'font-weight: normal')}>${text(v, 0, c)}</th>`)}</thead>` : ''
-	return `<table>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td${cellAttributes(cells[i + 1]?.[c])}>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
+	const ours = cells.some((row) => row.some((cell) => cell?.quote)) ? ' data-oxidian-sheet' : ''
+	return `<table${ours}>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td${cellAttributes(cells[i + 1]?.[c])}>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
 }
 
 /**
@@ -126,6 +138,8 @@ export interface CopiedCell {
 	value?: number
 	/** The Excel format code of its number format; absent for automatic. */
 	code?: string
+	/** A quote cell (`quote-words.ts`), written `data-oxidian-quote`: a note's paste of it is Oxidian's own. */
+	quote?: true
 }
 
 /**
@@ -142,6 +156,7 @@ function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
 	if (cell?.value !== undefined) data.value = cell.value
 	if (cell?.code) data.code = cell.code
 	if (Object.keys(data).length) parts.push(`data-oxidian-cell="${escapeHtml(JSON.stringify(data))}"`)
+	if (cell?.quote) parts.push('data-oxidian-quote')
 	const css = [extraCss, cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
 	if (css) parts.push(`style="${css}"`)
 	return parts.length ? ` ${parts.join(' ')}` : ''
@@ -474,6 +489,18 @@ export function escapeTableCell(text: string): string {
 		else out += ch
 	}
 	return out
+}
+
+/**
+ * Escapes words that are never Markdown (risky text read from another note, `Workbook.readsOutsideText`) for a
+ * Markdown table cell: once as words (`escapeQuoted`: no HTML, embed, link, code span, maths, comment or tag),
+ * then only what a table needs, `|` as `\|` and a line break as `<br>`. Never through `escapeTableCell` as
+ * well: that reads a backslash as text and doubles it, so `\<` would come out a backslash and then live HTML.
+ */
+export function escapeTextCell(text: string): string {
+	return escapeQuoted(text)
+		.replace(/\r\n?|\n/g, '<br>')
+		.replace(/\|/g, '\\|')
 }
 
 /** Reads a cell escaped by `escapeTableCell` (or written by hand the same way) back into its text. */

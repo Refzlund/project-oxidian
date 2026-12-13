@@ -8,13 +8,14 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField } = await import('./math-cell')
+const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
 const { paletteBarClass, palettePopoverClass } = await import('../maths-editor/palette/palette-css')
 const { paletteGroups } = await import('../maths-editor/palette/palette-items')
 type PaletteItem = import('../maths-editor/palette/palette-items').PaletteItem
 const { body, keyInField, pressInField, runtime, sinkOf, typeInField } = await import('../maths-editor/test-editor')
 type EditState = import('./session.svelte').EditState
 type Field = import('../maths-editor/test-editor').Field
+type MathfieldElement = import('mathlive').MathfieldElement
 
 /** The maths editor as started, on the test runtime. */
 const editor = { runtime, mathsKeyboard: () => false }
@@ -76,8 +77,8 @@ describe('which edit is in a maths field', () => {
 		expect(mathsEditStart(edit('$x$', { original: 'x' }), editor)).toBeNull()
 		expect(mathsEditStart(edit('=A1'), editor)).toBeNull()
 		expect(mathsEditStart(edit('$x$ cm'), editor)).toBeNull()
-		// In the formula bar, the textarea stays.
-		expect(mathsEditStart(edit('$x^2$', { place: 'bar' }), editor)).toBeNull()
+		// In the formula bar too, which has a field of its own.
+		expect(mathsEditStart(edit('$x^2$', { place: 'bar' }), editor)).toBe('$x^2$')
 		// Already in one.
 		expect(mathsEditStart(edit('$x^2$', { maths: true }), editor)).toBeNull()
 	})
@@ -119,13 +120,86 @@ describe('which edit is in a maths field', () => {
 		expect(heldInMathsField(null, 'b', false)).toBe(false)
 	})
 
-	test('the field shows while the edit is in one, in the cell, and the text is still a formula', () => {
+	test('the field shows while the edit is in one, where the typing is, and the text is still a formula', () => {
 		expect(showsMathsField(edit('$x$', { maths: true }), editor)).toBe(true)
 		expect(showsMathsField(edit('', { original: null, maths: true }), editor)).toBe(true)
 		expect(showsMathsField(edit('$x$'), editor)).toBe(false)
-		expect(showsMathsField(edit('$x$', { maths: true, place: 'bar' }), editor)).toBe(false)
-		// The formula bar made it something else.
+		// The cell's editor or the formula bar, never both.
+		expect(showsMathsField(edit('$x$', { maths: true, place: 'bar' }), editor, 'cell')).toBe(false)
+		expect(showsMathsField(edit('$x$', { maths: true, place: 'bar' }), editor, 'bar')).toBe(true)
+		expect(showsMathsField(edit('$x$', { maths: true }), editor, 'bar')).toBe(false)
+		// No longer a formula a field keeps: the textareas again.
 		expect(showsMathsField(edit('$x$ cm', { maths: true }), editor)).toBe(false)
+		expect(showsMathsField(edit('$x$ cm', { maths: true, place: 'bar' }), editor, 'bar')).toBe(false)
+	})
+})
+
+describe('the formula drawn as maths where its field isn’t', () => {
+	test('the formula bar draws a cell holding one formula a field would edit; nothing else', () => {
+		expect(drawnFormula('bar', null, '$x^2$', editor)).toBe('x^2')
+		expect(drawnFormula('bar', null, '$\\operatorname{SOLVE}(x^2=16, x)$', editor)).toBe('\\operatorname{SOLVE}(x^2=16, x)')
+		// Plain text, an `=` formula, more than one formula, nothing: the bar's text as before.
+		for (const input of ['area', '=SUM(A1:A3)', '$x$ cm', '$$x$$', '']) expect([input, drawnFormula('bar', null, input, editor)]).toEqual([input, null])
+		// A formula a field wouldn't keep as written is edited in the textarea, so it is shown as text there.
+		expect(drawnFormula('bar', null, '$\\boldsymbol{x}$', editor)).toBeNull()
+		// The cell's editor is only on the page while the cell is edited.
+		expect(drawnFormula('cell', null, '$x^2$', editor)).toBeNull()
+	})
+
+	test('while the edit is in one place’s field, the other draws the same formula as it is typed', () => {
+		const inCell = edit('$x^3$', { original: '$x^2$', maths: true })
+		const inBar = edit('$x^3$', { original: '$x^2$', maths: true, place: 'bar' })
+		// What is typed, not what the cell held (the active cell's input).
+		expect([drawnFormula('bar', inCell, '$x^2$', editor), drawnFormula('cell', inCell, '', editor)]).toEqual(['x^3', null])
+		expect([drawnFormula('cell', inBar, '', editor), drawnFormula('bar', inBar, '$x^2$', editor)]).toEqual(['x^3', null])
+		// An empty field (`$$` typed, or every box deleted) draws nothing, still standing for the field.
+		expect(drawnFormula('bar', edit('', { original: null, maths: true }), '', editor)).toBe('')
+	})
+
+	test('not while the typing is in a textarea: that place shows the text being typed', () => {
+		expect(drawnFormula('bar', edit('$x^2$'), '$x^2$', editor)).toBeNull()
+		expect(drawnFormula('bar', edit('=A1+', { original: '=A1' }), '=A1', editor)).toBeNull()
+		expect(drawnFormula('cell', edit('$x$ cm', { maths: true, place: 'bar' }), '', editor)).toBeNull()
+	})
+
+	test('a screen reader hears it as MathLive speaks a field’s formula, without its speech markup', () => {
+		expect(spokenFormula(editor, '\\frac12')).toBe('half')
+		expect(spokenFormula(editor, '\\sqrt{16}+2^3')).toBe('the square root of 16. End square root plus 2 cubed')
+		expect(spokenFormula(editor, '')).toBe('')
+		// MathLive's own speech of a pause carries markup a screen reader would read out.
+		expect(spokenFormula(editor, 'a\\quad b')).not.toMatch(/[<>]/)
+	})
+
+	test('a press on it moves the typing there, into a maths field at once (no textarea first)', () => {
+		/** A stand-in session on A1 holding `input`, editing as given, and the edits it went through. */
+		function standIn(editing: EditState | null, input = '$x^2$') {
+			const seen: EditState[] = []
+			const session = {
+				editing,
+				startEdit(options: { place?: 'cell' | 'bar' }) {
+					session.editing = edit(input, { place: options.place })
+					seen.push(session.editing)
+				},
+				editIn(place: 'cell' | 'bar') {
+					if (session.editing && session.editing.place !== place) session.editing = { ...session.editing, place }
+				},
+				editAsMaths(text: string) {
+					if (session.editing) session.editing = { ...session.editing, maths: true, text }
+				}
+			}
+			return { session, seen }
+		}
+		// Nothing edited: the cell's edit starts in the formula bar's field.
+		const fresh = standIn(null)
+		typeMathsIn(fresh.session, 'bar', editor)
+		expect(fresh.session.editing).toMatchObject({ place: 'bar', maths: true, text: '$x^2$', original: '$x^2$' })
+		// An edit in the cell's field: what is typed so far moves with it, to the bar and back.
+		const typed = standIn(edit('$x^3$', { original: '$x^2$', maths: true }))
+		typeMathsIn(typed.session, 'bar', editor)
+		expect(typed.session.editing).toMatchObject({ place: 'bar', maths: true, text: '$x^3$' })
+		typeMathsIn(typed.session, 'cell', editor)
+		expect(typed.session.editing).toMatchObject({ place: 'cell', maths: true, text: '$x^3$' })
+		expect(typed.seen).toEqual([])
 	})
 })
 
@@ -180,6 +254,12 @@ describe('losing the focus, as the session hears it', () => {
 		}
 	}
 	const doc = window.document as unknown as Document
+	/** The cell's field, as the blur names it: on the page until a test takes it off. */
+	function fieldOnPage(): MathfieldElement {
+		const field = doc.createElement('span')
+		body().appendChild(field as never)
+		return field as unknown as MathfieldElement
+	}
 	/** Something outside the sheet that takes the focus, inside `within` if given. */
 	function focusOutside(within?: string): HTMLElement {
 		const host = doc.createElement('div')
@@ -194,29 +274,44 @@ describe('losing the focus, as the session hears it', () => {
 	test('ends the typing once the focus has landed outside the sheet, as the textarea’s does', async () => {
 		const { session: open, told } = session()
 		const host = focusOutside()
-		sessionCallbacks(open, () => {}, doc).blur()
+		const field = fieldOnPage()
+		sessionCallbacks(open, () => {}, doc).blur(field)
 		expect(told).toEqual([])
 		await settle()
 		expect(told).toEqual(['commit null'])
 		host.remove()
+		field.remove()
+	})
+
+	test('not for a field taken off the page: Chrome blurs it as it goes, the edit moving to the formula bar or the cell', async () => {
+		// The focus is nowhere for a while (MathLive focuses the next field 60 ms after being asked), so
+		// only the field's being gone keeps the edit.
+		const { session: open, told } = session()
+		const field = fieldOnPage()
+		sessionCallbacks(open, () => {}, doc).blur(field)
+		field.remove()
+		await settle()
+		expect(told).toEqual([])
 	})
 
 	test('not for the sheet’s own focus (the formula bar), nor the maths palette, nor an edit already over', async () => {
 		// Each with the focus outside the sheet, so only what the case names keeps the edit.
 		const elsewhere = focusOutside()
+		const field = fieldOnPage()
 		const inSheet = session(true)
-		sessionCallbacks(inSheet.session, () => {}, doc).blur()
+		sessionCallbacks(inSheet.session, () => {}, doc).blur(field)
 		const over = session()
 		;(over.session as { editing: unknown }).editing = null
-		sessionCallbacks(over.session, () => {}, doc).blur()
+		sessionCallbacks(over.session, () => {}, doc).blur(field)
 		await settle()
 		elsewhere.remove()
 		const palette = session()
 		const host = focusOutside(palettePopoverClass)
-		sessionCallbacks(palette.session, () => {}, doc).blur()
+		sessionCallbacks(palette.session, () => {}, doc).blur(field)
 		await settle()
 		expect([inSheet.told, palette.told, over.told]).toEqual([[], [], []])
 		host.remove()
+		field.remove()
 	})
 
 	test('typing, Escape and a commit go to the session', () => {
@@ -495,7 +590,7 @@ describe('the maths palette on a sheet', () => {
 		page.remove()
 	})
 
-	test('the pick that started the edit (`startWithPick`) goes in as the field mounts, after the cell’s formula, its first box selected', async () => {
+	test('the pick that started the edit goes in as the field mounts, after the cell’s formula, its first box selected', async () => {
 		const doc = window.document as unknown as Document
 		const sheet = doc.createElement('div')
 		sheet.className = 'oxidian-sheet'

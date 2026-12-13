@@ -11,6 +11,7 @@
 	  whole column bolds the column's cells that hold something.
 */
 
+import { sheetPdfPaste, withPdfPart, withQuoteCell } from './pdf-parts'
 import { formatCell, formatRange, maxCols, maxRows, parseSheetRangeReference, quoteSheetName, rangeOf, type CellPosition, type CellRange } from './address'
 import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell } from './clipboard'
 import { numberFormatCode } from './xlsx-styles'
@@ -26,6 +27,7 @@ import { moveCells } from './move'
 import { formatCodeDecimals, withFormatCodeDecimals } from './format-code'
 import { formatCellValue } from './number-format'
 import { readTypedInput } from './engine/typed-maths'
+import { isQuoteCell, quoteWords } from './quote-words'
 import { isRich, type Rich } from '../math/value'
 import { exactText } from '../math/value-text'
 import { sameValue } from '../math/compare'
@@ -409,7 +411,7 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 		const line: string[] = []
 		const lineLooks: Emphasis[] = []
 		for (let col = range.start.col; col <= range.end.col; col++) {
-			line.push(shownText(session, row, col))
+			line.push(copiedText(session, row, col))
 			lineLooks.push(emphasisOf(session.cellAt(row, col)?.input))
 		}
 		shown.push(line)
@@ -425,7 +427,17 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 }
 
 /**
- * Each copied cell's merge, style, number and format code, row by row as `copySelection` copies them
+ * A cell's text as a copy carries it: what it shows, but text read from another note that could fetch or run as
+ * Markdown (`Workbook.readsOutsideText`) in a quote's stored form (`quoteWords`), so wherever it is pasted (a
+ * note, another sheet) it is Markdown that shows it as written. Any other cell's text is copied as before.
+ */
+function copiedText(session: SheetSession, row: number, col: number): string {
+	const shown = shownText(session, row, col)
+	return session.workbook.readsOutsideText(session.sheetId, row, col) ? quoteWords(shown) : shown
+}
+
+/**
+ * Each copied cell's merge, style, number, format code and whether it is a quote cell, row by row as `copySelection` copies them
  * (hidden rows left out), for the HTML a note reads its looks from (`toHtmlTable`).
  * → NOTE: a merge cut by the copied range spans only its part inside; its anchor is its top-left cell there.
  */
@@ -441,7 +453,8 @@ function copiedLooks(session: SheetSession, range: CellRange, hidden: ReadonlySe
 			line.push({
 				...(cell?.style && Object.keys(cell.style).length ? { style: cell.style } : {}),
 				...(typeof value === 'number' ? { value } : {}),
-				...(code && cell?.format?.kind !== 'automatic' ? { code } : {})
+				...(code && cell?.format?.kind !== 'automatic' ? { code } : {}),
+				...(isQuoteCell(cell) ? { quote: true as const } : {})
 			})
 		}
 		return line
@@ -469,10 +482,15 @@ export function shownText(session: SheetSession, row: number, col: number): stri
 	return session.shown(row, col)
 }
 
-/** A cell's value written so it can be typed back (for pasting values only): text that would read as something else gets a leading `'`. */
+/**
+ * A cell's value written so it can be typed back (for pasting values only): text that would read as something
+ * else gets a leading `'`. Text read from another note that could fetch or run as Markdown is written in a quote's
+ * stored form first (`copiedText`), as a copy carries it.
+ */
 function valueInput(session: SheetSession, row: number, col: number): string {
-	const value = session.value(row, col)
-	if (value === null) return ''
+	const read = session.value(row, col)
+	if (read === null) return ''
+	const value = typeof read === 'string' && session.workbook.readsOutsideText(session.sheetId, row, col) ? quoteWords(read) : read
 	// (Read as typing reads it, typed maths included: `$\frac12$` kept as text would otherwise paste as 0.5.)
 	if (typeof value === 'string') return value && (readTypedInput(value).value !== value || splitInput(value).kind !== 'literal') ? `'${value}` : value
 	if (isRich(value)) return richInput(value)
@@ -523,6 +541,20 @@ export function pasteData(session: SheetSession, data: { text: string; html: str
 		const single = area.start.row === area.end.row && area.start.col === area.end.col
 		const target = single ? { start: at, end: { row: at.row + height, col: at.col + width } } : area
 		session.apply((s) => pasteCopied(s, own.cells, sheetId, at, mode, single ? undefined : area, copyThreadOf(session)), { selection: selectionOf(target), keepCopied: true })
+		return null
+	}
+
+	// A PDF region or page embed floats as a PDF part; a quote callout or footnote with its source becomes a quote
+	// cell. Pasted as values, a quote is its stored words alone (`quote-words.ts`): never the words as copied,
+	// which a table writer would make live (`\<img` → `\\<img`).
+	const pdf = mode === 'formats' ? null : sheetPdfPaste(data.text)
+	if (pdf?.kind === 'quote' && mode === 'values') {
+		session.apply((s) => setInputs(s, sheetId, [{ ...at, input: pdf.text }]), { selection: selectionOf({ start: at, end: at }) })
+		return null
+	}
+	if (pdf && mode === 'all') {
+		if (pdf.kind === 'part') session.apply((s) => withPdfPart(s, sheetId, at, pdf))
+		else session.apply((s) => withQuoteCell(s, sheetId, at, pdf), { selection: selectionOf({ start: at, end: at }) })
 		return null
 	}
 

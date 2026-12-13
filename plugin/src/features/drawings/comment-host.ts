@@ -68,6 +68,8 @@ export interface DrawingCommentsDeps {
 	notify(message: string): void
 	/** Ids for new pins; the drawing's `newId` unless a test passes its own. */
 	makeId?(): string
+	/** Opens the comments panel (`openCommentsPanel`). */
+	openPanel(): void
 }
 
 /** How near the edge (CSS px) a revealed pin may be and still count as in view. */
@@ -174,12 +176,18 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 		const draft: Draft = { at: screen, spot }
 		const picking = this.#picking
 		this.#picking = null
+		// (Placed, the tool goes back to Select, so the next click selects rather than starting another thread.)
+		this.#deps.session().setTool?.('select')
 		if (picking) picking(draft)
 		else this.#deps.ui.draft(this, draft)
 	}
 
 	toggle(): void {
 		this.#deps.ui.toggle(this)
+	}
+
+	openPanel(): void {
+		this.#deps.openPanel()
 	}
 
 	deleteHovered(): boolean {

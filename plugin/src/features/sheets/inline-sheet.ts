@@ -36,6 +36,7 @@ import { changedRange, lineOffset } from '../drawings/format'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { renameNotice } from '../drawings/rename-notice'
 import type { CellRange } from './address'
+import { renderCellMarkdown } from './cell-markdown'
 import type { SheetCells } from './cells-service'
 import { resolveEmbedTarget, shownArea, type EmbedTarget } from './embed-target'
 import { Workbook, type ExternalResolver } from './engine/workbook'
@@ -67,6 +68,7 @@ import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
+import { openCommentsPanel } from '../comments/components/open-panel'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -256,7 +258,8 @@ export class InlineSheet {
 				return noteEditorRefusal(this.plugin.app, this.source.path)
 			},
 			write: (change) => this.#writeComments(change),
-			notify: (message) => new Notice(`Oxidian: ${message}`)
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			openPanel: () => openCommentsPanel(this.plugin.app, this.plugin.manifest.id)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments
@@ -546,11 +549,7 @@ export class InlineSheet {
 		const component = new Component()
 		component.load()
 		this.#component.addChild(component)
-		const el = createDiv()
-		const done = MarkdownRenderer.render(this.plugin.app, text, el, this.source.path, component).catch((error: unknown) => {
-			console.error('[Oxidian] Spreadsheet: could not render a cell', error)
-			el.setText(text)
-		})
+		const { el, done } = renderCellMarkdown(this.plugin.app, text, this.source.path, component)
 		return { el, done, dispose: () => this.#component.removeChild(component) }
 	}
 }

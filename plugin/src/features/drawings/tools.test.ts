@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { HostTool } from './session.svelte'
-import { clashingIds, clashingKeys, toolbar, toolbarWith, toolForKey, tools, toolTitle } from './tools'
+import { bareKey, clashingIds, clashingKeys, toolbar, toolbarWith, toolForKey, tools, toolTitle } from './tools'
 
 /** A host tool with just what these tests look at. */
 const hostTool = (id: string, key?: string, group?: string): HostTool => ({ id, icon: 'lucide-circle', label: id, key, group })
@@ -20,13 +20,30 @@ describe("the editor's tool keys and a host's", () => {
 		expect(clashingKeys(['z', 'x', 's', 'u'].map((key) => hostTool(`pdf-${key}`, key)))).toEqual([])
 	})
 
-	test('Q is the Comment tool, in drawings and in the PDF view alike', () => {
-		// (`Comments (design).md` → Turning comments on and off: Figma's C is the Chart tool here.)
-		expect(toolForKey('q', [], [])).toBe('comment')
-		expect(toolForKey('Q', [], [])).toBe('comment')
-		expect(clashingKeys([hostTool('pdf-comment', 'q')])).toEqual(['q'])
-		// Where the host shows no comments the editor hides the tool, and Q picks nothing.
-		expect(toolForKey('q', [], ['comment'])).toBeNull()
+	test('C is the Comment tool and Q the Chart, in drawings and in the PDF view alike', () => {
+		// (The owner's feedback, comments round 1: C as in Figma; the Chart tool moved to Q, which was free.)
+		expect(toolForKey('c', [], [])).toBe('comment')
+		expect(toolForKey('C', [], [])).toBe('comment')
+		expect(toolForKey('q', [], [])).toBe('chart')
+		expect(toolTitle(tools.find((t) => t.id === 'comment')!)).toBe('Comment (C)')
+		expect(toolTitle(tools.find((t) => t.id === 'chart')!)).toBe('Chart (Q)')
+		expect(clashingKeys([hostTool('pdf-comment', 'c')])).toEqual(['c'])
+		// The PDF view's own keys (Z, X, S, U) still clash with neither.
+		expect(clashingKeys(['z', 'x', 's', 'u'].map((key) => hostTool(`pdf-${key}`, key)))).toEqual([])
+		// Where the host shows no comments the editor hides the tool, and C picks nothing.
+		expect(toolForKey('c', [], ['comment'])).toBeNull()
+	})
+
+	test('Shift+C hides or shows comments and never picks the Comment tool; C alone picks it (mutant: Shift+C a tool key)', () => {
+		expect(bareKey('C', true, [], [], true)).toEqual({ kind: 'toggle-comments' })
+		expect(bareKey('c', true, [], [], true)).toEqual({ kind: 'toggle-comments' })
+		expect(bareKey('c', false, [], [], true)).toEqual({ kind: 'tool', tool: 'comment' })
+		expect(bareKey('q', false, [], [], true)).toEqual({ kind: 'tool', tool: 'chart' })
+		// Without comments: Shift+C does nothing, and neither does C (the tool is hidden).
+		expect(bareKey('C', true, [], ['comment'], false)).toBeNull()
+		expect(bareKey('c', false, [], ['comment'], false)).toBeNull()
+		// Shift with any other key picks its tool, as before.
+		expect(bareKey('P', true, [], [], true)).toEqual({ kind: 'tool', tool: 'pen' })
 	})
 
 	test("a host key the editor uses clashes, in any case, and so does one two host tools share", () => {
@@ -62,19 +79,18 @@ describe("the bottom bar with a host's tools", () => {
 			{ tool: 'mindmap' },
 			{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-			{ tool: 'frame' },
-			// (Added with comments in drawings; hidden where the host shows none.)
-			{ tool: 'comment' }
+			{ tool: 'frame' }
+			// (The Comment tool is the shared "Add comment" button at the bar's end, not a slot.)
 		]
 		expect(toolbar).toEqual(before)
 		expect(toolbarWith([], [])).toEqual(before)
-		// And the keys, as they were.
+		// And the keys, as they were (but C and Q: the Comment tool took C, and the Chart tool moved to Q).
 		expect(Object.fromEntries(tools.map((t) => [t.id, t.key]))).toEqual({
-			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'c', plot: 'y', arrow: 'a', line: 'l',
-			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'q'
+			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'q', plot: 'y', arrow: 'a', line: 'l',
+			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'c'
 		})
-		// (Without comments the bar is exactly the one before them.)
-		expect(toolbarWith([], ['comment'])).toEqual(before.slice(0, -1))
+		// (With comments hidden or not, the slots are the same: the button stands for the tool.)
+		expect(toolbarWith([], ['comment'])).toEqual(before)
 	})
 
 	test('host tools join their group after its own tools, or stand alone at the end', () => {

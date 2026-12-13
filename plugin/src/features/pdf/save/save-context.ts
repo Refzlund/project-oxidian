@@ -1,0 +1,47 @@
+import type { App, TFile } from 'obsidian'
+import type { Companion } from '../core/types'
+import type { PageTexts } from '../render/page-text'
+import type { ExportComment } from '../write/annotations'
+
+/*
+	──────────────────────────────
+	    What the save tools need
+	──────────────────────────────
+	The narrow view of a PDF pane that *Save a copy*, *Print* and *Redact* take, so they don't depend on the
+	view itself (its extension API wires them in). A `CompanionStore` (`store/companion-store.svelte.ts`) is
+	a `SaveStore` as it is.
+*/
+
+/** The parts of a PDF's companion store the save tools use. */
+export interface SaveStore {
+	/** The annotations now (replaced on every change, never mutated). */
+	readonly companion: Companion
+	/** Changes are refused (the annotations wait for their PDF, or are still being read). */
+	readonly readOnly: boolean
+	/** The PDF's page texts, from a pane showing it; null when none can read them. */
+	readonly texts: PageTexts | null
+	/** Writes unsaved changes now. */
+	flush(): Promise<void>
+	/** Changes the companion (one save for the whole change); false when changes are refused. */
+	change(edit: (companion: Companion) => Companion, origin?: unknown): boolean
+}
+
+/** A PDF pane, as the save tools see it. */
+export interface SaveContext {
+	app: App
+	/** The original PDF; never changed. */
+	pdfFile: TFile
+	store: SaveStore
+	/**
+	 * The password the view opened the PDF with, when it asked for one: its open password OR its owner
+	 * password (either opens it). The save tools sort out which (`copy-passwords.ts`).
+	 */
+	password?: string
+	/** The comment threads on the PDF's pages, from the shared comments system, for the copy. */
+	comments?: () => ExportComment[]
+	/**
+	 * The box colour (`#rrggbb`) and label new redaction marks get (Settings → PDFs → Redaction), which *Redact
+	 * every match* starts from; black and unlabelled when not given.
+	 */
+	redaction?: { color: string; label: string }
+}

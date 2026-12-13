@@ -25,10 +25,11 @@
 	  the row numbers and column letters stay the sheet's own.
 */
 
+import { quoteSourceOf, type QuoteSource } from './pdf-parts'
 import { columnName, formatCell, inRange, maxCols, maxRows, type CellPosition, type CellRange } from './address'
 import { mergesOf } from './edit'
 import { typesetCell } from './cell-typeset'
-import { cellCss, drawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
+import { cellCss, cellDrawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
 import type { JobRef } from '../math/jobs'
 import { coloredRanges } from './formula-editing'
 import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, rowHeaderWidth } from './layout'
@@ -71,6 +72,8 @@ export interface CellView {
 	numeric: boolean
 	/** Why its formula breaks its neighbours' pattern, for the corner mark's hover (`formula-consistency.ts`); null when it doesn't. */
 	inconsistent: string | null
+	/** A quote cell's source, drawn small in its corner (`pdf-parts.ts`); null for other cells. */
+	source: QuoteSource | null
 	/** An error's code and reason, for hovering. */
 	error: string | null
 	/** Its formula's step-by-step working as hover text (`math/steps`), null when it has none. */
@@ -482,7 +485,7 @@ export class GridView {
 			text,
 			typeset,
 			answer,
-			markdown: typeset !== null || (this.markdown.enabled && drawnAsMarkdown(cell?.input, value, shown)),
+			markdown: typeset !== null || (this.markdown.enabled && cellDrawnAsMarkdown(session.workbook, session.sheetId, row, col, cell, value, shown)),
 			align,
 			valign: style?.valign ?? 'bottom',
 			wrap,
@@ -492,6 +495,7 @@ export class GridView {
 			pending: shownJob(value),
 			// (Worked out here, once per drawn cell, and cached by its inputs: see `formula-consistency.ts`.)
 			inconsistent: cell?.input && !this.readonly ? (formulaInconsistency((r, c) => session.cellAt(r, c)?.input, row, col)?.reason ?? null) : null,
+			source: quoteSourceOf(cell),
 			css: cellCss(color ? { ...style, color } : style),
 			emphasis: emphasisOf(cell?.input),
 			colored: !!(color ?? style?.color),

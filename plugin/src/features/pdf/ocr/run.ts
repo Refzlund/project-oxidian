@@ -1,0 +1,101 @@
+/*
+	──────────────────────────────
+	   Starting OCR in Obsidian
+	──────────────────────────────
+	What every OCR entry point does first (*Make searchable*, *Scan to PDF*, *PDF to Markdown*): read the
+	languages, make sure the files are in the plugin's folder (asking first on a metered connection on
+	Android), start the engine, and picture pages for it.
+
+	→ KEY: OCR is unavailable until its release is published (`assets.ts`); callers check `ocrAvailable()`
+	  before offering it, and `startOcr` refuses with `OcrUnavailable('not-published')` otherwise.
+	→ KEY: the engine (`engine.ts`, which pulls in tesseract.js) is reached through `import()`.
+*/
+
+import { Platform, requestUrl, type App } from 'obsidian'
+import { confirmChoice } from '../../../shared/confirm-choice'
+import type { PageNumber } from '../core/types'
+import type { PdfDocument } from '../render/pdfjs-types'
+import { canvasBytes, renderPage } from '../tools/pdfjs-pages'
+import { formatSize } from '../tools/options'
+import { assetsNeeded, ocrAvailable, readLanguages, wasmSimd } from './assets'
+import { missingAssets, ocrFiles, ocrFolder, OcrUnavailable, onMeteredConnection } from './download'
+import { ocrPlace } from './place'
+import type { PagePicture } from './searchable'
+import type { Recognise } from './words'
+
+/** Pictures are read at 300 dpi: Tesseract's own advice for text of ordinary size. */
+export const ocrDpi = 300
+
+/** A started OCR session: reads pictures until it is stopped. */
+export interface OcrSession {
+	/** The languages it reads. */
+	languages: string[]
+	recognise: Recognise
+	stop(): Promise<void>
+}
+
+/**
+ * The languages the *Languages* setting names.
+ *
+ * @throws Error naming the languages Oxidian can't read, or when the setting names none
+ */
+export function settingLanguages(): string[] {
+	const read = readLanguages(ocrPlace()?.languages ?? '')
+	if (read.error !== undefined) throw new Error(`${read.error} (Settings → PDFs → Text recognition)`)
+	return read.value
+}
+
+/** Downloads a release asset through Obsidian (no CORS limits, and a failed status throws). */
+async function fetchAsset(url: string): Promise<Uint8Array> {
+	return new Uint8Array((await requestUrl({ url, throw: true })).arrayBuffer)
+}
+
+/**
+ * Starts OCR: the files made ready (downloaded once, each checked) and the engine started.
+ *
+ * @param languages - Tesseract codes Oxidian has models for (`readLanguages`, `settingLanguages`)
+ * @param progress - told each stage, in words for the person
+ * @returns null when the person declined the download (on a metered connection)
+ * @throws {OcrUnavailable} when OCR isn't published yet, a download fails or a file isn't the pinned one
+ * @throws Error when the plugin hasn't registered its folder
+ */
+export async function startOcr(app: App, languages: readonly string[], progress: (text: string) => void): Promise<OcrSession | null> {
+	if (!ocrAvailable()) throw new OcrUnavailable('not-published', 'Text recognition isn’t available yet.')
+	const place = ocrPlace()
+	if (!place) throw new Error('Text recognition isn’t set up: Oxidian’s PDF tools haven’t started.')
+	const needed = assetsNeeded(languages, wasmSimd())
+	const folder = ocrFolder(place.pluginDir)
+
+	// Only a metered connection asks, so only then is what's missing worked out (it reads every file).
+	const missing = Platform.isAndroidApp && onMeteredConnection() ? await missingAssets(app.vault.adapter, folder, needed) : []
+	if (missing.length) {
+		const size = formatSize(missing.reduce((sum, asset) => sum + asset.size, 0))
+		const go = await confirmChoice(app, {
+			title: 'Download text recognition?',
+			message: `Text recognition needs ${size} of files once, and this connection may be paid for by the byte. They are kept in Oxidian’s folder afterwards.`,
+			confirm: 'Download'
+		})
+		if (!go) return null
+	}
+
+	const files = await ocrFiles(app.vault.adapter, folder, needed, fetchAsset, (asset) => progress(`Downloading ${asset.name} (${formatSize(asset.size)})`))
+	progress('Starting text recognition')
+	const { startEngine } = await import('./engine')
+	const engine = await startEngine(files, languages, (status, done) => progress(`${status.charAt(0).toUpperCase()}${status.slice(1)} ${Math.round(done * 100)}%`))
+	return { languages: [...languages], recognise: engine.recognise, stop: engine.stop }
+}
+
+/**
+ * A page as a reader shows it, for the recogniser: PDF.js's picture of it at `ocrDpi`, white under
+ * transparent parts, without annotations (their text isn't the page's).
+ */
+export async function pagePicture(doc: PdfDocument, page: PageNumber): Promise<PagePicture> {
+	const { canvas } = await renderPage(doc, page, { scale: ocrDpi / 72, annotations: false })
+	return { png: await canvasBytes(canvas, 'image/png'), width: canvas.width, height: canvas.height }
+}
+
+/** Whether a page already has text a reader can find (PDF.js's text content isn't empty). */
+export async function pageHasText(doc: PdfDocument, page: PageNumber): Promise<boolean> {
+	const content = await (await doc.getPage(page)).getTextContent()
+	return content.items.some((item) => 'str' in item && item.str.trim() !== '')
+}

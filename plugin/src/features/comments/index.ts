@@ -2,11 +2,13 @@ import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, WorkspaceL
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
+import { companionStandIn } from '../pdf/core/companion'
 import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
 import { claimOffers } from './claim-local'
+import { followSync, peopleOf } from './follow-sync'
 import { registerCommentRenames } from './hosts/note-renames'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
@@ -91,11 +93,12 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			displayName: plugin.settings.data.sync.displayName || plugin.sync?.device?.deviceName || plugin.sync?.defaultDeviceName() || 'Me',
 			color: plugin.settings.data.sync.color
 		}),
-		people: async () => {
-			const engine = plugin.sync?.engine
-			return engine ? (await engine.api.people()).people : []
-		},
-		builds: syncBuilds(() => plugin.sync?.engine ?? null),
+		people: () => peopleOf(plugin.sync),
+		// (A PDF's companion note not made yet is asked about through its PDF: `gate.ts`'s KEY.)
+		builds: syncBuilds(
+			() => plugin.sync?.engine ?? null,
+			companionStandIn((path) => !!app.vault.getAbstractFileByPath(path))
+		),
 		render: (el, markdown, path) => {
 			el.empty()
 			const component = new Component()
@@ -125,6 +128,8 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	})
 
 	plugin.register(() => ctx.gate.dispose())
+	// Sync starts after comments mount: who the user is, their colour and the people list follow it as it comes.
+	followSync(plugin, ctx.syncChanged)
 
 	const registry = new CommentsRegistry<object>({
 		inMainArea: (leaf) => {

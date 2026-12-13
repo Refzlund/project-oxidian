@@ -1,0 +1,125 @@
+import { describe, expect, test } from 'bun:test'
+import { pdfPathForCompanion } from './companion'
+import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove } from './companion-parts'
+import type { Annotation, Companion } from './types'
+
+const stroke = (id: string, page: number): Annotation => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
+const companion = (annotations: Annotation[], extra: Partial<Companion> = {}): Companion => ({ header: { version: 1, pageMap: 2, remaps: [], sha256: 'abc' }, annotations, unplaced: [], broken: [], ...extra })
+
+describe('a companion in parts', () => {
+	test('pages 1–50 stay in the main note; each next 50 pages are a part', () => {
+		expect([1, 50, 51, 100, 101, 299, 300].map(partOfPage)).toEqual([mainPart, mainPart, '51-100', '51-100', '101-150', '251-300', '251-300'])
+		expect(partPath('Papers/Paper.pdf', mainPart)).toBe('Papers/Paper.pdf.annotations.md')
+		expect(partPath('Papers/Paper.pdf', '51-100')).toBe('Papers/Paper.pdf.annotations 51-100.md')
+	})
+
+	test('a part’s path is known as its PDF’s, and no other file is', () => {
+		const pdf = 'Papers/Paper.pdf'
+		expect(partOfPath(pdf, 'Papers/Paper.pdf.annotations.md')).toBe(mainPart)
+		expect(partOfPath(pdf, 'Papers/Paper.pdf.annotations 51-100.md')).toBe('51-100')
+		expect(partOfPath(pdf, 'Papers/Paper.pdf.annotations 51-100 (conflict).md')).toBeNull()
+		expect(partOfPath(pdf, 'Papers/Paper.pdf.annotations notes.md')).toBeNull()
+		expect(partOfPath(pdf, 'Other/Paper.pdf.annotations 51-100.md')).toBeNull()
+		// Moving and hiding go by the same names.
+		expect(pdfPathForCompanion(partPath(pdf, '51-100'))).toBe(pdf)
+	})
+
+	test('are laid out by page and joined back to the same companion', () => {
+		const whole = companion([stroke('a', 3), stroke('b', 70), stroke('c', 12), stroke('d', 160), stroke('e', 99)], { unplaced: [{ ...stroke('u', 80), unplaced: 'page-deleted' } as Annotation], broken: ['not json'] })
+		const notes = layoutCompanion(whole, true)
+		expect([...notes.keys()]).toEqual([mainPart, '51-100', '151-200'])
+		expect(notes.get(mainPart)).toMatchObject({ header: whole.header, unplaced: whole.unplaced, broken: ['not json'] })
+		expect(notes.get(mainPart)!.annotations.map((a) => a.id)).toEqual(['a', 'c'])
+		expect(notes.get('51-100')).toMatchObject({ header: { part: '51-100', pageMap: 2, remaps: [] }, unplaced: [], broken: [] })
+		expect(notes.get('51-100')!.annotations.map((a) => a.id)).toEqual(['b', 'e'])
+
+		const joined = joinCompanion(notes)
+		expect(joined.header).toBe(whole.header)
+		expect(joined.annotations.map((a) => a.id)).toEqual(['a', 'c', 'b', 'e', 'd'])
+		expect(joined.unplaced).toEqual(whole.unplaced!)
+		// Each annotation's order within its page is kept: what's drawn later is still over what's drawn earlier.
+		expect(layoutCompanion(whole, false)).toEqual(new Map([[mainPart, whole]]))
+	})
+
+	test('an annotation found in two notes (a part not emptied yet) is taken once, from the main note', () => {
+		const moved = { ...stroke('b', 70), x: 9 } as Annotation
+		const joined = joinCompanion(new Map([['51-100', companion([stroke('b', 70)])], [mainPart, companion([moved])]]))
+		expect(joined.annotations).toEqual([moved])
+	})
+
+	test('split past one sync segment, and join only well below it', () => {
+		expect(keepsSplit(splitAbove, false)).toBe(false)
+		expect(keepsSplit(splitAbove + 1, false)).toBe(true)
+		expect(keepsSplit(joinBelow, true)).toBe(true)
+		expect(keepsSplit(joinBelow - 1, true)).toBe(false)
+	})
+
+	test('a note is unchanged while it holds the same annotation objects', () => {
+		const a = stroke('a', 1)
+		const before = companion([a])
+		expect(sameNote(before, { ...before, annotations: [a] })).toBe(true)
+		expect(sameNote(before, { ...before, annotations: [{ ...a }] })).toBe(false)
+		expect(sameNote(before, { ...before, broken: ['x'] })).toBe(false)
+		expect(sameNote(before, { ...before, header: { ...before.header, pageMap: 3 } })).toBe(false)
+		expect(sameNote(before, { ...before, header: { ...before.header } })).toBe(true)
+	})
+})
+
+describe('an annotation found in two notes', () => {
+	/** `stroke` in numbering `map`, with a colour that tells its copies apart. */
+	const copy = (id: string, page: number, map: number, colour: string) => ({ ...stroke(id, page), map, colour }) as Annotation
+	const colourOf = (joined: Companion, id: string) => joined.annotations.find((a) => a.id === id)?.colour
+
+	test('the copy in the newest numbering is taken, even from the note written before the other', () => {
+		// A page tool moved `x` from page 1 to page 60 (numbering 1); the main note, still holding the old copy, was
+		// written after the part (an edit elsewhere in it).
+		const notes = new Map([
+			[mainPart, companion([copy('x', 1, 0, 'old')])],
+			['51-100', companion([copy('x', 60, 1, 'moved')])]
+		])
+		const written = new Map([
+			[mainPart, 20],
+			['51-100', 10]
+		])
+		expect(colourOf(joinCompanion(notes, written), 'x')).toBe('moved')
+	})
+
+	test('in one numbering, the copy from the note written last is taken, whichever note comes first', () => {
+		const notes = new Map([
+			[mainPart, companion([copy('x', 60, 1, 'before')])],
+			['51-100', companion([copy('x', 60, 1, 'edited')])]
+		])
+		expect(colourOf(joinCompanion(notes, new Map([[mainPart, 10], ['51-100', 20]])), 'x')).toBe('edited')
+		expect(colourOf(joinCompanion(notes, new Map([[mainPart, 20], ['51-100', 10]])), 'x')).toBe('before')
+	})
+})
+
+describe('writing notes in an order that loses nothing', () => {
+	test('a note gaining lines it couldn’t read is written before the part giving them up', () => {
+		// A part's unreadable lines (from a newer version on another device) move into the main note when laid out.
+		const held = new Map([
+			[mainPart, companion([stroke('a', 1)])],
+			['51-100', companion([stroke('b', 60)], { broken: ['{"from":"a newer version"}'] })]
+		])
+		const whole = joinCompanion(held)
+		const order = noteWrites(held, layoutCompanion(whole, true)).map((write) => [write.key, write.companion.broken.length])
+		expect(order).toEqual([
+			[mainPart, 1],
+			['51-100', 0]
+		])
+	})
+
+	test('a note gaining annotations and giving up others is first written with both', () => {
+		const held = new Map([
+			[mainPart, companion([stroke('a', 1), stroke('b', 2)])],
+			['51-100', companion([stroke('c', 60)])]
+		])
+		// `b` moved to page 70, `c` to page 3: each note gains one and gives one up.
+		const moved = { ...joinCompanion(held), annotations: [stroke('a', 1), stroke('c', 3), stroke('b', 70)] }
+		const writes = noteWrites(held, layoutCompanion(moved, true)).map((write) => `${write.key || 'main'}: ${allIds(write.companion)}`)
+		expect(writes).toEqual(['main: a b c', '51-100: c b', '51-100: b', 'main: a c'])
+	})
+})
+
+/** A companion's annotation ids, placed and not, in order. */
+const allIds = (c: Companion) => [...c.annotations, ...(c.unplaced ?? [])].map((a) => a.id).join(' ')

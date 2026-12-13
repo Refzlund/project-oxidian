@@ -220,6 +220,37 @@ describe('saving an embed while things change elsewhere', () => {
 		expect(b1(disk)).toBe('theirs')
 	})
 
+	test('a save that throws keeps the change unsaved: the save as the embed goes away writes it', async () => {
+		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		// The first write fails (a full disk, a file locked by sync); later ones work.
+		let failures = 1
+		const realProcess = vault.app.vault.process
+		vault.app.vault.process = async (file: TFile, fn: (text: string) => string) => {
+			if (failures-- > 0) throw new Error('EBUSY: resource busy or locked')
+			return realProcess(file, fn)
+		}
+		const shown = new SheetEmbed(vault.plugin as never, vault.cells as never, { containerEl: new ElementStandIn() as never }, vault.file('Budget'), '')
+		await shown.loadFile()
+		const session = sessions.at(-1)! as SessionStandIn & { onChange: () => void }
+		const a1 = (s: Spreadsheet) => s.cells.find((c) => c.cell === 'A1')?.input
+		const errors = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			// We type A1; its save fails.
+			session.spreadsheet = setInput(session.spreadsheet, 's1', { row: 0, col: 0 }, 'ours')
+			session.onChange()
+			flush()
+			await settle()
+			expect(a1(readSheetNote(vault.text('Budget')).spreadsheet)).toBe('1')
+			expect(errors).toHaveBeenCalledTimes(1)
+		} finally {
+			errors.mockRestore()
+		}
+		// Nothing else is typed; the note closes.
+		shown.onunload()
+		await settle()
+		expect(a1(readSheetNote(vault.text('Budget')).spreadsheet)).toBe('ours')
+	})
+
 	test('a reload overlapping a save still shows another device’s change later', async () => {
 		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1', B1: 'b' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
 		// A save's write lands, then the save is still finishing (disk flush, Obsidian bookkeeping).

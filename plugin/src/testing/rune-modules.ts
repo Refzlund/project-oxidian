@@ -13,7 +13,7 @@
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { compile, compileModule } from 'svelte/compiler'
 
 /** Compiled rune modules: where they are, and a way to remove them. */
@@ -38,6 +38,9 @@ export async function compileRunes(here: string, names: readonly string[]): Prom
 		const linked = code.replace(/from\s*["']([^"']+)["']/g, (_, specifier: string) => {
 			const rune = names.find((other) => specifier === `./${other}.svelte`)
 			if (rune) return `from './${rune}.svelte.js'`
+			// Obsidian's package has no code for bun to find: left bare, the import gets the test preload's stand-in
+			// (`obsidian-module.ts`), as the test file's own imports do.
+			if (specifier === 'obsidian') return `from 'obsidian'`
 			// The path exactly as bun resolves it: rewritten (`C:/…`, no extension) it is a SECOND instance of the
 			// module on Windows, so module state (RAND's source, the running job watches) set through one is
 			// unseen through the other.
@@ -57,11 +60,13 @@ let svelteExports: { folder: string; exports: Record<string, string | Record<str
 /**
  * @description Where a component's import is, as a browser resolves it: `svelte` and its subpaths by the
  * package's `browser` export (bun's own resolution takes the server's, whose `onMount` never runs and
- * which has no `mount`), anything else as bun resolves it.
+ * which has no `mount`), `obsidian` as it is (the tests' stand-in), anything else as bun resolves it.
  * @param specifier - the import, as written
  * @param here - the folder the component is in
  */
 function browserPath(specifier: string, here: string): string {
+	// (Obsidian's module has no code to resolve: kept bare, it is the tests' stand-in, `obsidian-module.ts`.)
+	if (specifier === 'obsidian') return specifier
 	if (specifier !== 'svelte' && !specifier.startsWith('svelte/')) return Bun.resolveSync(specifier, here)
 	if (!svelteExports) {
 		const manifest = Bun.resolveSync('svelte/package.json', here)
@@ -82,19 +87,98 @@ export interface CompiledComponent<Props> {
 	remove(): void
 }
 
+/** Components and rune modules compiled together for a test, on one Svelte client runtime. */
+export interface CompiledSvelte {
+	/** Imports a compiled rune module by its name (`session` for `session.svelte.ts`). */
+	load<T>(name: string): Promise<T>
+	/** Mounts a compiled component (`CellEditor`) into `target` with `props`, its effects run: what unmounts it. */
+	mount(name: string, target: Element, props: Record<string, unknown>): () => void
+	/** Runs Svelte's pending updates and effects now. */
+	flush(): void
+	/** Deletes the temporary folder. */
+	remove(): void
+}
+
+/**
+ * @description Compiles components (`CellEditor` for `CellEditor.svelte`) and rune modules (`session` for
+ * `session.svelte.ts`) from the folder `here` for bun, linked to each other and to one Svelte client runtime
+ * (`browserPath`); every other import as bun resolves it, so the rest of the plugin's modules are the ones the
+ * test loads. Their `<style>` is left out.
+ * → GOTCHA: a component this imports must be listed too (an unlisted `./X.svelte` throws), and a plain module
+ *   importing a rune module's VALUES gets bun's uncompiled copy: list only trees where those imports are types.
+ * @param here - the folder they are in (a test's `import.meta.dir`)
+ * @param names - the components and the rune modules to compile
+ */
+export async function compileSvelte(here: string, names: { components: readonly string[]; runes?: readonly string[] }): Promise<CompiledSvelte> {
+	const runes = names.runes ?? []
+	const folder = mkdtempSync(join(tmpdir(), 'oxidian-svelte-'))
+	const link = (code: string) =>
+		code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => {
+			const local = /^\.\/(.+)\.svelte$/.exec(specifier)?.[1]
+			if (local && runes.includes(local)) return `${lead}'./${local}.svelte.js'`
+			if (local && names.components.includes(local)) return `${lead}'./${local}.component.js'`
+			if (local) throw new Error(`${specifier} isn't compiled: list it (\`compileSvelte\`)`)
+			return `${lead}${JSON.stringify(browserPath(specifier, here))}`
+		})
+	for (const name of runes) {
+		const source = await Bun.file(join(here, `${name}.svelte.ts`)).text()
+		const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(source)
+		await Bun.write(join(folder, `${name}.svelte.js`), link(compileModule(javascript, { filename: `${name}.svelte.js`, generate: 'client' }).js.code))
+	}
+	for (const name of names.components) {
+		const source = await Bun.file(join(here, `${name}.svelte`)).text()
+		await Bun.write(join(folder, `${name}.component.js`), link(compile(source, { filename: `${name}.svelte`, generate: 'client', css: 'external' }).js.code))
+	}
+	const svelte = await import(browserPath('svelte', here))
+	const components = new Map<string, unknown>()
+	for (const name of names.components) components.set(name, (await import(join(folder, `${name}.component.js`))).default)
+	return {
+		load: async <T>(name: string) => (await import(join(folder, `${name}.svelte.js`))) as T,
+		mount: (name, target, props) => {
+			const mounted = svelte.mount(components.get(name), { target, props })
+			svelte.flushSync()
+			return () => void svelte.unmount(mounted)
+		},
+		flush: () => svelte.flushSync(),
+		remove: () => rmSync(folder, { recursive: true, force: true })
+	}
+}
+
+/**
+ * @description Where a compiled component's import points: as a browser resolves it (`browserPath`), except
+ *   `obsidian`, which has no code to resolve and is left to the tests' stand-in (`obsidian-module.ts`).
+ */
+function linkTo(specifier: string, from: string): string {
+	return specifier === 'obsidian' ? specifier : browserPath(specifier, from)
+}
+
 /**
  * @description Compiles one component (`name`, as `MathCellEditor` for `MathCellEditor.svelte`) from the
  * folder `here` for bun, its imports resolved as a browser does (`browserPath`); its `<style>` is left out.
+ * The components it imports by a relative path (`./Pin.svelte`) are compiled with it, the same way.
  * @param here - the folder the component is in (a test's `import.meta.dir`)
  * @param name - the component's file name, without `.svelte`
  */
 export async function compileComponent<Props extends Record<string, unknown>>(here: string, name: string): Promise<CompiledComponent<Props>> {
 	const folder = mkdtempSync(join(tmpdir(), 'oxidian-component-'))
-	const source = await Bun.file(join(here, `${name}.svelte`)).text()
-	const code = compile(source, { filename: `${name}.svelte`, generate: 'client', css: 'external' }).js.code
-	const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(browserPath(specifier, here))}`)
-	await Bun.write(join(folder, `${name}.svelte.js`), linked)
-	const component = (await import(join(folder, `${name}.svelte.js`))).default
+	const written = new Map<string, string>()
+	/** Compiles the component at `path` (and those it imports) into `folder`; returns where it was written. */
+	const write = async (path: string): Promise<string> => {
+		const known = written.get(path)
+		if (known) return known
+		const out = join(folder, `${written.size}-${basename(path)}.js`)
+		written.set(path, out)
+		const from = dirname(path)
+		const code = compile(await Bun.file(path).text(), { filename: basename(path), generate: 'client', css: 'external' }).js.code
+		const children = new Map<string, string>()
+		for (const [, , specifier] of code.matchAll(/(from\s*|import\s+)["']([^"']+)["']/g)) {
+			if (specifier.startsWith('.') && specifier.endsWith('.svelte')) children.set(specifier, await write(join(from, specifier)))
+		}
+		const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(children.get(specifier) ?? linkTo(specifier, from))}`)
+		await Bun.write(out, linked)
+		return out
+	}
+	const component = (await import(await write(join(here, `${name}.svelte`)))).default
 	const svelte = await import(browserPath('svelte', here))
 	return {
 		mount: (target, props) => {

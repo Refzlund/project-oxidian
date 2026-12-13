@@ -14,8 +14,6 @@
 	import { applyColor } from '../formatting/commands'
 	import { themeColors } from '../formatting/extended'
 	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
-	import { insertLatex } from '../maths-editor/insert-maths'
-	import { viewPalette } from '../maths-editor/palette/palette-button'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
@@ -23,6 +21,7 @@
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
 	import { touchedBy } from './marquee'
+	import { selectableIds, withoutHidden } from './host-hidden'
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
 	import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 	import { drawSwatch, opacitySection } from '../../shared/picker-swatches'
@@ -34,13 +33,13 @@
 		drawnElements,
 		eraseElements,
 		moveSnapping,
-		selectableIds,
 		copiesWithPins,
 		frameNamed,
 		toClipboard,
 		type ClipboardComments,
 		group,
 		moveBy as moveElements,
+		relocateHeld,
 		movingIds,
 		remove as removeElements,
 		reroute as rerouteElements,
@@ -50,8 +49,8 @@
 		update as updateElements,
 		type AttachTargets
 	} from './edit'
-	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
-	import { DrawingHistory, followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
+	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -114,10 +113,11 @@
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { DrawingSession, HostTool, PinEditing } from './session.svelte'
-	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
+	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
-	import { paperClass, paperOf } from './paper'
-	import { isPdfPart, linkLabel } from './pdf-element'
+	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
+	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
+	import DrawingPdf from './DrawingPdf.svelte'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -192,6 +192,7 @@
 	import { isPenOf, maxBrushes, newBrushName, withBrush, type PenSetup } from './brushes'
 	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
+	import CommentButton from '../comments/components/CommentButton.svelte'
 	import { drawingPlot } from './plot-element'
 	import { defaultPlotSource } from '../plots/plot-source'
 
@@ -230,6 +231,8 @@
 	$effect(() => {
 		if (!commenting && untrack(() => tool) === 'comment') tool = 'select'
 	})
+	/** The host's test for elements it hides now (`DrawingHost.hides`, `host-hidden.ts`). */
+	const hostHides = host.hides ? (el: DrawingElement) => host.hides!(el) : undefined
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
 	/** The bottom bar (`toolbarWith`). */
@@ -323,8 +326,6 @@
 	let selectOnOpen = false
 	/** Where the text was clicked to edit it (client coordinates): the next editor opened puts the cursor there. */
 	let caretOnOpen: { x: number; y: number } | null = null
-	/** A maths palette pick that made a new text (`newTextWithMaths`): its editor, as it opens, gets the formula. */
-	let pickOnOpen: { id: string; latex: string } | null = null
 	let guides: { x?: number; y?: number }[] = $state.raw([])
 	let marquee: Rect | null = $state.raw(null)
 	let liveStroke: [number, number, number][] = $state.raw([])
@@ -548,6 +549,8 @@
 			bind: values ? (el) => applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : undefined,
 			// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
 			layout: (out) => layoutMindMaps(out, mindHeld),
+			// Nor what the host hides (a PDF's ink turned off): drawn, picked, boxed by a marquee, all go by `shown`.
+			hides: hostHides,
 			// Arrows follow their shapes as shown, including shapes moved by values.
 			route: reroute
 		})
@@ -731,9 +734,14 @@
 	}
 
 	function hostSelect(ids: string[]) {
-		const known = new Set(elements.map((el) => el.id))
-		selected = new Set(ids.filter((id) => known.has(id)))
+		selected = selectableIds(elements, hostHides, ids)
 	}
+
+	// What the host hides while it's selected leaves the selection, so no key or menu acts on what can't be seen.
+	$effect(() => {
+		const kept = withoutHidden(selected, elements, hostHides)
+		if (kept !== selected) selected = kept
+	})
 
 	$effect(() => {
 		if (mode !== 'edit') return
@@ -741,13 +749,37 @@
 		session.setCamera = hostSetCamera
 		session.setTool = hostSetTool
 		session.select = hostSelect
+		session.relocate = hostRelocate
+		session.insert = hostInsert
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
 			if (session.setTool === hostSetTool) session.setTool = null
 			if (session.select === hostSelect) session.select = null
+			if (session.relocate === hostRelocate) session.relocate = null
+			if (session.insert === hostInsert) session.insert = null
 		}
 	})
+
+	/** `DrawingSession.insert`: elements added as one undoable step, each as the host has it (`created`). */
+	function hostInsert(added: DrawingElement[], options?: { select?: boolean }) {
+		if (!added.length) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const made = added.map((el) => hostCreated(el))
+		commit([...elements, ...made])
+		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
+
+	/**
+	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
+	 * which is kept. Not a change of the drawing, so nothing is saved.
+	 */
+	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
+		if (gesture) cancelGesture()
+		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
+		;({ elements, editBefore } = relocateHeld({ elements, editBefore }, history, move))
+	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {
 		if (mode === 'edit') session.camera = { x: camera.x, y: camera.y, zoom: camera.zoom }
@@ -992,7 +1024,7 @@
 		switch (tool) {
 			case 'comment': {
 				// A new thread on what's under the press (Alt: on the canvas); nothing is written until its first
-				// message is sent. The tool stays, as Figma's does.
+				// message is sent. The host puts the tool back to Select (`DrawingCommentHost.place`).
 				if (e.button !== 0 || !host.comments) return
 				const r = svg!.getBoundingClientRect()
 				host.comments.place(pinSpotAt(shown, world, e.altKey), { x: e.clientX - r.left, y: e.clientY - r.top })
@@ -1561,7 +1593,7 @@
 					// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
 					tolerance: 0.05 / camera.zoom
 				})
-				commit([...elements, hostCreated(stroke)])
+				commit([...elements, hostCreated(host.drawn ? host.drawn(stroke) : stroke)])
 				return
 			}
 			case 'erase':
@@ -1656,6 +1688,8 @@
 		gesture.last = world
 		// (Never a comment pin: `eraseElements`.)
 		const next = eraseElements(elements, (el) => {
+			// What the host hides can't be seen, so it isn't erased.
+			if (hostHides?.(el)) return null
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
 			if (isStroke(el) && !el.bind) return eraseFromStroke(el, world, radius, from)
@@ -1699,6 +1733,12 @@
 				enterChart(hit)
 				return
 			}
+			// A PDF part opens its PDF at the region or passage it shows.
+			if (isPdfPart(hit)) {
+				const target = pdfPartTarget(hit.link)
+				if (target) host.openLink(target, e.ctrlKey || e.metaKey)
+				return
+			}
 			// An embed: its content is already live (`DrawingEmbed.svelte`); a double-click on its title bar
 			// or caption points it at something else.
 			if (isEmbed(hit)) {
@@ -1709,7 +1749,7 @@
 				startCrop(hit.id)
 				return
 			}
-			if (isIcon(hit) || isPdfPart(hit)) return
+			if (isIcon(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -1850,26 +1890,6 @@
 		selected = new Set([id])
 		tool = 'select'
 	}
-
-	/**
-	 * A maths palette pick with nothing edited (`viewPalette`): a new text in the middle of the view, the pick
-	 * a formula in it, its field open in the first box (`mountTextEditor`).
-	 */
-	function newTextWithMaths(latex: string) {
-		const at = viewCentre()
-		const w = 240
-		const el: BoxElement = { id: newId(), type: 'text', x: at.x - w / 2, y: at.y - style.fontSize * 0.75, w, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke }
-		remember()
-		elements = [...elements, el]
-		pickOnOpen = { id: el.id, latex }
-		startEditing(el.id, true)
-	}
-
-	// The maths palette while the drawing has the focus and no text is edited (that text's editor has its own).
-	$effect(() => {
-		if (!root) return
-		return viewPalette(root, { editing: () => editing !== null, start: newTextWithMaths })
-	})
 
 	/** Edits a line's label; a line without one gets one where it was clicked. */
 	function labelLine(line: PathElement, world: Point, clicked?: MouseEvent) {
@@ -2196,8 +2216,6 @@
 						tableVersion++
 					})
 			})
-			const pick = pickOnOpen?.id === editingId ? pickOnOpen.latex : null
-			pickOnOpen = null
 			if (!created) {
 				plainField = true
 				return
@@ -2208,8 +2226,6 @@
 			if (caretAtStart) created.view.dispatch({ selection: { anchor: 0 } })
 			caretAtStart = false
 			created.focus()
-			// The palette's pick that made this text: a formula, its field open in its first box.
-			if (pick !== null) insertLatex(created.view, pick)
 
 			const win = container.ownerDocument.defaultView ?? window
 			// (Once it's laid out: until then nothing of it is at the point clicked.)
@@ -2641,9 +2657,10 @@
 		// (after the shapes, so `made[i]` is still the copy of `source[i]`).
 		const comments = host.comments?.writable() ? host.comments : null
 		const copied = comments ? copiesWithPins([...source, ...pinsOn(elements, new Set(source.map((el) => el.id)))], 20, 20) : null
-		const made = (copied?.elements ?? copies(source, 20, 20)).map(hostCreated)
+		// (A host keeping pins itself gets them handed over, to add after their lines: `pinsHandedOver`.)
+		const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(source, 20, 20)).map(hostCreated), comments?.ownPins)
 		commit([...elements, ...made])
-		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept })
+		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept, ...(pins.length ? { pins } : {}) })
 		// (The copies of what was selected; ideas copied along with them aren't.)
 		const copyOf = new Map(source.map((el, i) => [el.id, made[i].id]))
 		selected = new Set([...selected].map((id) => copyOf.get(id)!).filter(Boolean))
@@ -3027,7 +3044,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = selectableIds(elements)
+				selected = selectableIds(elements, hostHides)
 				return true
 			case 'd':
 				duplicateSelected()
@@ -3134,16 +3151,12 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
-		} else if (!mod && !e.altKey && e.shiftKey && key === 'c' && commenting && host.comments) {
-			// Shift+C hides or shows comments in this pane, as in Figma (C alone is the Chart tool).
-			e.preventDefault()
-			host.comments.toggle()
 		} else if (!mod && !e.altKey) {
-			const match = toolForKey(key, hostTools, hiddenTools)
-			if (match) {
-				e.preventDefault()
-				pickTool(match)
-			}
+			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
+			const action = bareKey(key, e.shiftKey, hostTools, hiddenTools, commenting)
+			if (action) e.preventDefault()
+			if (action?.kind === 'toggle-comments') host.comments?.toggle()
+			else if (action) pickTool(action.tool)
 		}
 		e.stopPropagation()
 	}
@@ -3276,7 +3289,7 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		const selectable = selectableIds(elements)
+		const selectable = selectableIds(elements, hostHides)
 		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.size).onClick(() => (selected = selectable)))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
@@ -3315,6 +3328,9 @@
 		}
 	}
 
+	/** Text selected in the host's background (a PDF's pages): a copy or cut is the text's, never the shapes'. */
+	const copiesBackgroundText = () => textSelectedIn(backgroundEl, root?.ownerDocument.getSelection() ?? null)
+
 	/** Set while the menu's Cut copies, so the copy records the cut. */
 	let cutting = false
 
@@ -3337,7 +3353,7 @@
 	}
 
 	function onCopy(e: ClipboardEvent, cut = false) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		e.preventDefault()
 		const copied = selectionWithIdeas()
 		const comments = commentsOf(copied, cut || cutting)
@@ -3347,7 +3363,7 @@
 	}
 
 	function onCut(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		onCopy(e, true)
 		deleteSelected()
 	}
@@ -3952,14 +3968,20 @@
 				// other paste copies them under new ids (`keptByPaste`).
 				copied = copiesWithPins([...pasted, ...carried.pins], dx, dy, { keep: keptByPaste(carried, comments.anchored()) })
 			}
-			const made = (copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated)
+			const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated), comments?.ownPins)
 			const madeIds = new Set(made.filter((el) => !isComment(el)).map((el) => el.id))
 			const tops = made.filter((el) => mindOf(el) && !madeIds.has(mindOf(el)!.parent ?? '')).map((el) => el.id)
 			const next = [...elements, ...made]
 			commit(into && tops.length ? attach(next, tops, into, measureIdea) : next)
 			selected = into && tops.length ? new Set(tops) : madeIds
 			// (Lines of a thread moved within this file are already here; the host adds only what's missing.)
-			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines })
+			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines, ...(pins.length ? { pins } : {}) })
+			return
+		}
+		// A PDF region or page embed, or a quote callout with its source: a `pdf` or `quote` element.
+		const part = pdfPartFromPaste(text)
+		if (part) {
+			pastePdfPart(part, point)
 			return
 		}
 		if (into && text.trim() && !parseChartEmbed(text)) {
@@ -4021,6 +4043,17 @@
 		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke })
 		commit([...elements, el])
 		selected = new Set([el.id])
+	}
+
+	/** A pasted PDF part, centred where asked (`point`, world) or in the middle of the view, and picked. */
+	function pastePdfPart(part: PastedPdfPart, point?: Point) {
+		if (!svg) return
+		const at = point ?? viewCentre()
+		const box = { id: newId(), x: at.x - part.w / 2, y: at.y - part.h / 2, w: part.w, h: part.h }
+		const el: DrawingElement = hostCreated(part.type === 'pdf' ? { ...box, type: 'pdf', link: part.link } : { ...box, type: 'quote', text: part.text, link: part.link, fontSize: 16 })
+		commit([...elements, el])
+		selected = new Set([el.id])
+		tool = 'select'
 	}
 
 	/**
@@ -5375,8 +5408,11 @@
 
 {#snippet element(el: DrawingElement)}
 	{@const errors = bindErrors.get(el.id)}
+	{@const paper = paperOf(el, session.host)}
+	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
+	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, highlightPaperOf(el, session.host)) : null}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
-	<g class={['oxidian-drawing-el', paperClass(paperOf(el, session.host)), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={el.opacity ?? 1}>
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1}>
 		{#if el.type === 'rectangle'}
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
@@ -5428,12 +5464,8 @@
 		{:else if isPlot(el)}
 			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if isPdf(el)}
-			<!-- A region of a PDF's page. → TODO(PDFs epic, "Rectangles, pages and page ranges"): drawn from the
-			     PDF; until then, a place showing what it links to. -->
-			<g transform={transformOf(el)} class="oxidian-drawing-pdf">
-				<rect x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} rx="4" />
-				<text x={el.x + el.w / 2} y={el.y + el.h / 2} text-anchor="middle" dominant-baseline="middle">{linkLabel(el.link)}</text>
-			</g>
+			<!-- A region or page of a PDF, drawn from the PDF at the density it's shown at. -->
+			<DrawingPdf element={el} sourcePath={session.path ?? ''} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
 		{:else if isQuote(el)}
 			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
 			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
@@ -5530,7 +5562,8 @@
 				{/if}
 				<path
 					d={strokeD(el, savedById.get(el.id))}
-					fill={strokeCss(el.stroke)}
+					fill={highlighter?.fill ?? strokeCss(el.stroke)}
+					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
 					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
 					mask={dashes ? `url(#${uid}-dash-${el.id})` : undefined}
@@ -5704,8 +5737,9 @@
 				{/if}
 				{#if liveD}
 					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved.) -->
-					{@const paper = session.host.paperAt ? paperClass(paperOf(liveBounds(), session.host)) : null}
-					<path d={liveD} fill={strokeCss(tool === 'highlighter' ? highlighterInk(style.stroke) : style.stroke)} class={[paper, { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
+					{@const paper = session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
+					{@const ink = tool === 'highlighter' ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null).fill : strokeCss(style.stroke)}
+					<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
 				{/if}
 			</g>
 
@@ -5892,8 +5926,8 @@
 
 		<div class="oxidian-drawing-corner is-top-left">
 			<div class="oxidian-drawing-bar" role="toolbar" aria-labelledby={`${uid}-history`}>
-				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
-				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
 			</div>
 		</div>
 
@@ -6003,6 +6037,17 @@
 					></button>
 				{/if}
 			{/each}
+			{#if commenting}
+				<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
+				<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
+				<CommentButton
+					look="bar"
+					does={toolTitle({ ...toolById.get('comment')!, label: 'Add comment' })}
+					active={tool === 'comment'}
+					onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
+					onpanel={() => host.comments?.openPanel()}
+				/>
+			{/if}
 		</div>
 
 		{#if toolMenu}

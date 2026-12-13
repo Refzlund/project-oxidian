@@ -449,3 +449,100 @@ describe('unknowns in spreadsheets: a $name nothing assigns is an unknown to a s
 		expect(resolver.isUnknown?.('nowhere')).toBe(true)
 	})
 })
+
+const { readSheetNote } = await import('./format')
+const { sheetValuesSection } = await import('./note-values')
+const { cellDrawnAsMarkdown, shownText } = await import('./display')
+
+describe('another note’s quote cell, read by a formula, stays text', () => {
+	/** The tags a line of Markdown opens as raw HTML, read as CommonMark reads them (nothing is rendered). */
+	const liveTags = (markdown: string) => [...markdown.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?][^\s>]*)/g)].map((m) => m[2])
+	const words = 'Results <img src="https://example.invalid/VERIFY-pdfsec4.png"> shown'
+	// Each cross-note form a sheet reads another note by, and formulas passing it on.
+	const forms = {
+		A1: '={{Quotes:A1}}',
+		A2: "={{Quotes:'Sheet 1'!A1}}",
+		A3: '=INDEX({{Quotes:A1:A2}}, 1, 1)',
+		A4: '={{Quotes$quoted}}',
+		A5: '=UPPER({{Quotes:A1}})',
+		A6: '=A1'
+	}
+
+	test('in every form: the grid draws it as written, the values section writes it as text', async () => {
+		// Quotes: a quote cell (its words kept as text by `'`, as a pasted quote's are) and a named cell over it,
+		// whose value Variables' sync saved to the note's `variables` (what `{{Quotes$quoted}}` reads).
+		const quotes = { cells: { A1: `'${words}`, B1: '$quoted =A1' }, frontmatter: { variables: { $quoted: words } } }
+		const { cells, ready, cell } = setup({ Quotes: quotes, Report: { cells: forms } })
+		await ready()
+		expect(cell('Quotes', 'A1')).toEqual({ value: words, from: 'Quotes.md' })
+		// Report's workbook, as `SheetCells` builds a spreadsheet note's.
+		const sheet = readSheetNote(sheetNote(forms)).spreadsheet
+		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
+		const section = sheetValuesSection(sheet, workbook)
+		for (const [address, input] of Object.entries(forms)) {
+			const row = Number(address.slice(1)) - 1
+			const value = workbook.value('s1', row, 0)
+			const drawn = cellDrawnAsMarkdown(workbook, 's1', row, 0, { input }, value, shownText(input, value, undefined))
+			const line = section.split('\n').find((l) => l.startsWith(`| ${row + 1} |`))!
+			expect({ input, reads: String(value).toLowerCase().includes('<img src="https://example.invalid/verify-pdfsec4.png">'), drawn, live: liveTags(line) }).toEqual({ input, reads: true, drawn: false, live: [] })
+		}
+	})
+
+	test('a {{Quotes:A1}} in a cell’s text isn’t calculated by the sheet: the cell holds the brace, which Variables renders', async () => {
+		const { cells, ready } = setup({ Quotes: { cells: { A1: `'${words}` } } })
+		await ready()
+		const sheet = spreadsheetWith({ A1: 'See {{Quotes:A1}} here' })
+		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
+		expect(workbook.value('s1', 0, 0)).toBe('See {{Quotes:A1}} here')
+		expect(liveTags(sheetValuesSection(sheet, workbook).split('\n').find((line) => line.startsWith('| 1 |'))!)).toEqual([])
+	})
+
+	test('a block’s formula reading its note’s $variable (which may hold a quote’s words) is text too', () => {
+		const sheet = spreadsheetWith({ A1: '=$fromNote' })
+		const workbook = new Workbook(sheet, { variable: (name) => (name === 'fromNote' ? words : undefined), reference: () => null })
+		const value = workbook.value('s1', 0, 0)
+		expect(value).toBe(words)
+		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, { input: '=$fromNote' }, value, shownText('=$fromNote', value, undefined))).toBe(false)
+	})
+
+	test('another note’s ordinary link or bold is drawn as Markdown, as before; only text that could fetch or run is text', async () => {
+		const { cells, ready } = setup({ Contacts: { cells: { B2: '[[Alice]]', B3: 'a **bold** word', B4: 'a `$= x` span', B5: "'see {{$secret}}", B6: '~~~js' } } })
+		await ready()
+		const forms = { A1: '={{Contacts:B2}}', A2: '={{Contacts:B3}}', A3: '={{Contacts:B4}}', A4: '={{Contacts:B5}}', A5: '={{Contacts:B6}}' }
+		const sheet = spreadsheetWith(forms)
+		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
+		const drawn = Object.values(forms).map((input, row) => {
+			const value = workbook.value('s1', row, 0)
+			return cellDrawnAsMarkdown(workbook, 's1', row, 0, { input }, value, shownText(input, value, undefined))
+		})
+		expect(drawn).toEqual([true, true, false, false, false])
+		// The values section keeps the link a link (a backlink), unescaped.
+		expect(sheetValuesSection(sheet, workbook)).toContain('| 1 | [[Alice]] |')
+	})
+
+	test('a {{ written another way that still shows as {{ counts: backslash escapes and character references are read away', () => {
+		// Each shows `{{$secret}}` once drawn, which Variables would fill in.
+		const respellings = ['\\{\\{$secret}}', '{\\{$secret}}', '&#123;&#123;$secret}}', '&lbrace;{$secret}}']
+		// Control: a PDF's escaped braces (`escapeQuoted`: a zero-width non-joiner between them) never show as `{{`.
+		const values = [...respellings, '\\{\u200c\\{$secret}}']
+		// (Named `$said_a`…, not `$v1`, which reads as the cell V1.)
+		const sheet = spreadsheetWith(Object.fromEntries(values.map((_, i) => [`A${i + 1}`, `=$said_${'abcde'[i]}`])))
+		const workbook = new Workbook(sheet, { variable: (name) => values['abcde'.indexOf(name.slice('said_'.length))], reference: () => null })
+		expect(values.map((_, row) => workbook.readsOutsideText('s1', row, 0))).toEqual([true, true, true, true, false])
+	})
+
+	test('asking whether a free $x is an unknown (SOLVE, SIMPLIFY, D) reads nothing from outside', () => {
+		const forms = ['=SOLVE($x^2=4, $x)', '=SIMPLIFY($x+$x)', '=D($x^2, $x)', '=SIMPLIFY($y+$y)&" **ok**"']
+		const sheet = spreadsheetWith(Object.fromEntries(forms.map((input, i) => [`A${i + 1}`, input])))
+		const workbook = new Workbook(sheet, { variable: () => undefined, reference: () => null })
+		expect(forms.map((_, row) => workbook.readsOutsideText('s1', row, 0))).toEqual([false, false, false, false])
+	})
+
+	test('a formula reading nothing from outside is still drawn as Markdown', async () => {
+		const { cells } = setup({ Report: { cells: { A1: '="<b>"&"own"&"</b>"' } } })
+		const sheet = spreadsheetWith({ A1: '="<b>"&"own"&"</b>"' })
+		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
+		const value = workbook.value('s1', 0, 0)
+		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, { input: '="<b>"&"own"&"</b>"' }, value, shownText('="<b>"&"own"&"</b>"', value, undefined))).toBe(true)
+	})
+})

@@ -17,6 +17,9 @@ import { splitInput, unwrapEmphasis } from './engine/input'
 import { currencySource, parseLiteral } from './engine/literal'
 import { keepingEmphasis } from './emphasis'
 import type { Spreadsheet } from './model'
+import { isQuoteCell, quoteInput, quoteWords, shownQuoteWords } from './quote-words'
+import type { CellRange } from './address'
+import type { SheetSession } from './session.svelte'
 
 /** A separator the split offers by name. */
 export interface NamedSeparator {
@@ -115,6 +118,8 @@ function closingQuote(text: string, from: number): number {
 export interface SplitRow {
 	row: number
 	parts: string[]
+	/** The row's cell is a quote cell (`quote-words.ts`): its parts are a PDF's words, written in a quote's stored form. */
+	quote?: boolean
 }
 
 /** What splitting a column would do, for the dialog's preview and warning. */
@@ -133,13 +138,20 @@ export interface SplitPlan {
  * @param texts - Each row's text to split, by sheet row: a typed value inside its emphasis, or what a formula shows.
  * @param separator - What to split at.
  * @param filledAt - Whether a cell holds something, for counting the cells the split would write over.
+ * @param quotes - The rows whose cell is a quote cell, their texts its shown words (`splitSource`).
  */
-export function planSplit(texts: ReadonlyMap<number, string>, col: number, separator: string, filledAt: (row: number, col: number) => boolean): SplitPlan {
+export function planSplit(
+	texts: ReadonlyMap<number, string>,
+	col: number,
+	separator: string,
+	filledAt: (row: number, col: number) => boolean,
+	quotes: ReadonlySet<number> = new Set()
+): SplitPlan {
 	const rows: SplitRow[] = []
 	let width = 1
 	for (const [row, text] of texts) {
 		const parts = splitText(text, separator)
-		rows.push({ row, parts })
+		rows.push(quotes.has(row) ? { row, parts, quote: true } : { row, parts })
 		width = Math.max(width, parts.length)
 	}
 	let overwritten = 0
@@ -154,11 +166,12 @@ export function planSplit(texts: ReadonlyMap<number, string>, col: number, separ
  */
 export function applySplit(spreadsheet: Spreadsheet, sheetId: string, col: number, plan: SplitPlan): Spreadsheet {
 	const entries: { row: number; col: number; input: string | undefined }[] = []
-	for (const { row, parts } of plan.rows) {
+	for (const { row, parts, quote } of plan.rows) {
 		for (let i = 0; i < plan.width; i++) {
 			const part = parts[i] ?? ''
 			const at = { row, col: col + i }
-			const text = splitInput(part).kind === 'literal' ? part : `'${part}`
+			// (A quote's words go back in its stored form, as the cell held them: a part of them is never raw.)
+			const text = quote ? quoteInput(quoteWords(part)) : splitInput(part).kind === 'literal' ? part : `'${part}`
 			entries.push({ ...at, input: part ? keepingEmphasis(cellAt(spreadsheet, sheetId, at)?.input, text) : undefined })
 		}
 	}
@@ -166,16 +179,42 @@ export function applySplit(spreadsheet: Spreadsheet, sheetId: string, col: numbe
 }
 
 /**
- * The text a cell offers to a split: a typed value inside its emphasis (`**a,b**` splits `a,b`), or for a
- * formula, what it shows.
+ * The texts a column offers to a split within some rows (`splitSource`), rows hidden by the filter left out, and
+ * which of those rows hold a quote cell (whose text is its shown words, and whose parts are stored as a quote's).
+ * @param range - The rows split (only its rows count).
+ */
+export function columnSplitTexts(
+	session: Pick<SheetSession, 'filterHidden' | 'cellAt' | 'shown'>,
+	col: number,
+	range: CellRange
+): { texts: Map<number, string>; quotes: Set<number> } {
+	const hidden = session.filterHidden()
+	const texts = new Map<number, string>()
+	const quotes = new Set<number>()
+	for (let row = range.start.row; row <= range.end.row; row++) {
+		if (hidden.has(row)) continue
+		const cell = session.cellAt(row, col)
+		const text = splitSource(cell?.input, session.shown(row, col), isQuoteCell(cell))
+		if (!text.trim()) continue
+		texts.set(row, text)
+		if (isQuoteCell(cell)) quotes.add(row)
+	}
+	return { texts, quotes }
+}
+
+/**
+ * The text a cell offers to a split: a typed value inside its emphasis (`**a,b**` splits `a,b`), for a
+ * formula what it shows, and for a quote cell the words it shows (its stored form's references end in `;`,
+ * which a split would cut).
  *
  * @param shown - What the cell shows, for formulas.
+ * @param quote - Whether the cell is a quote cell (`isQuoteCell`).
  */
-export function splitSource(input: string | undefined, shown: string): string {
+export function splitSource(input: string | undefined, shown: string, quote = false): string {
 	if (!input) return ''
-	if (splitInput(input).kind !== 'literal') return shown
+	if (!quote && splitInput(input).kind !== 'literal') return shown
 	const { start, end } = unwrapEmphasis(input)
-	return input.slice(start, end)
+	return quote ? shownQuoteWords(input.slice(start, end).replace(/^'/, '')) : input.slice(start, end)
 }
 
 /*

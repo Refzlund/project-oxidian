@@ -9,7 +9,7 @@ import { settle, useTestDom, window } from './test-dom'
 useTestDom()
 const { keyboardLayouts, mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, systemKeyboardClass } = await import('./phone-keyboard')
 const { keyboardShownClass } = await import('./palette/palette-css')
-const { paletteGroups } = await import('./palette/palette-items')
+const { functionRow, paletteGroups, previewOf } = await import('./palette/palette-items')
 const { body, editor, fieldsOf, focusLeaves, keyInNote, runtime, sinkOf, typeInNote } = await import('./test-editor')
 type Field = import('./test-editor').Field
 type Keycap = import('mathlive').VirtualKeyboardKeycap
@@ -97,14 +97,20 @@ describe('the layouts', () => {
 		])
 	})
 
-	test('each group has every palette item once, with its boxes, and rows that fit a phone', () => {
+	test('each group has every palette item once, drawn as the palette draws it, and rows that fit a phone', () => {
 		for (const layout of ours) {
 			const keys = layout.rows.slice(0, -1).flat() as Partial<Keycap>[]
 			const group = paletteGroups.find((candidate) => candidate.name === layout.label)!
-			expect(keys.map((key) => key.latex)).toEqual(group.items.map((item) => item.latex))
-			expect(keys.map((key) => key.tooltip)).toEqual(group.items.map((item) => item.name))
-			for (const row of layout.rows) expect(row.length).toBeLessThanOrEqual(8)
+			expect(keys.map((key) => key.insert)).toEqual(group.items.map((item) => item.latex))
+			for (const [index, item] of group.items.entries()) {
+				const key = keys[index]
+				// A function by its name as text, on a key twice as wide; anything else its tile's maths.
+				if (item.functionName) expect([key.label, key.latex, key.width, key.tooltip]).toEqual([item.name, undefined, 2, functionRow(item)!.description])
+				else expect([key.latex, key.label, key.tooltip]).toEqual([previewOf(item), undefined, item.name])
+			}
+			for (const row of layout.rows) expect(row.reduce((width, key) => width + ((key as Partial<Keycap>).width ?? 1), 0)).toBeLessThanOrEqual(8)
 		}
+		expect(ours.find((layout) => layout.label === 'Functions')!.rows.map((row) => row.length)).toEqual([4, 1, 5])
 	})
 
 	test('each group ends with the moving keys, backspace and the system keyboard', () => {

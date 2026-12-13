@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { parseCell } from './address'
 import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
+import { quoteWords } from './quote-words'
 import { applySplit, guessSeparator, pastedSplitSeparator, planSplit, readsAsOneValue, splitSource, splitText } from './split-text'
 
 /** The input at an A1 address on Sheet 1. */
@@ -86,6 +87,22 @@ describe('planning and writing a split', () => {
 		const split = applySplit(s, 's1', 0, planSplit(new Map([[0, splitSource('**a,=b**', '')]]), 0, ',', () => false))
 		expect(inputAt(split, 'A1')).toBe('**a**')
 		expect(inputAt(split, 'B1')).toBe("'=b")
+	})
+
+	test('a quote cell offers the words it shows, and its parts are stored as a quote’s', () => {
+		const words = ['Oslo; costs $5 <b>net</b>', 'Rome; costs $7 <b>net</b>']
+		const quotes = new Set([0, 1])
+		const inputs = words.map((text) => quoteWords(text))
+		const texts = new Map(inputs.map((input, row) => [row, splitSource(input, '', true)]))
+		expect([...texts.values()]).toEqual(words)
+		// (The stored form's references end in `;`, which would win the guess and cut them; the shown words don't.)
+		const prices = ['costs $5 net', 'costs $7 net'].map((text) => quoteWords(text))
+		expect(guessSeparator(prices.map((input) => splitSource(input, '')))).toBe(';')
+		expect(guessSeparator(prices.map((input) => splitSource(input, '', true)))).toBe(' ')
+		const s = spreadsheetWith({ A1: inputs[0], A2: inputs[1] })
+		const split = applySplit(s, 's1', 0, planSplit(texts, 0, ';', () => false, quotes))
+		expect([inputAt(split, 'A1'), inputAt(split, 'B1')]).toEqual(['Oslo', quoteWords('costs $5 <b>net</b>')])
+		expect(splitSource("'1990", '', true)).toBe('1990')
 	})
 
 	test('a formula offers what it shows; typed text what is inside its emphasis', () => {

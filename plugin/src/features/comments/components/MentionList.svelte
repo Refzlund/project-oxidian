@@ -36,6 +36,6 @@
 			{#if blind}<span class="oxidian-comments-mention-blind">can't see this file</span>{/if}
 		</button>
 	{:else}
-		<span class="oxidian-comments-empty">{ctx.people.length ? 'Nobody by that name' : 'Mentions need Oxidian sync'}</span>
+		<span class="oxidian-comments-empty">{ctx.canMention ? 'Nobody by that name' : 'Mentions need Oxidian sync'}</span>
 	{/each}
 </div>

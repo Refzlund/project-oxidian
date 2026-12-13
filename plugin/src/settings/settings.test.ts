@@ -28,6 +28,14 @@ describe('withDefaults', () => {
 		expect(settings.imageProperties.pictureProperty).toBe('Picture')
 	})
 
+	test('embed layers saved as one list become every kind of embed’s; a saved kind is kept, a missing one defaulted', () => {
+		const all = defaultSettings.pdf.embedLayers.region
+		expect(withDefaults({ pdf: { embedLayers: 'highlights,ink' } }).pdf.embedLayers).toEqual({ region: 'highlights,ink', page: 'highlights,ink', range: 'highlights,ink', whole: 'highlights,ink' })
+		expect(withDefaults({ pdf: { embedLayers: { region: 'none', page: 7 } } }).pdf.embedLayers).toEqual({ region: 'none', page: all, range: all, whole: all })
+		expect(withDefaults({ pdf: { embedLayers: 3 } }).pdf.embedLayers).toEqual(defaultSettings.pdf.embedLayers)
+		expect(withDefaults({ pdf: {} }).pdf.embedLayers).toEqual(defaultSettings.pdf.embedLayers)
+	})
+
 	test('a saved server repository is kept, unless it is the public release repository', () => {
 		expect(withDefaults({ updates: { serverRepo: 'me/oxidian-sync' } }).updates.serverRepo).toBe('me/oxidian-sync')
 		expect(withDefaults({ updates: { serverRepo: SERVER_REPO } }).updates.serverRepo).toBe('')
@@ -80,6 +88,18 @@ describe('mind map defaults', () => {
 	})
 })
 
+describe('snapping the highlighter to text lines (PDFs)', () => {
+	test('on by default, and when saved settings lack it or hold anything else', () => {
+		expect(defaultSettings.pdf.snapToLines).toBe(true)
+		expect(withDefaults({ pdf: { layout: 'grid' } }).pdf.snapToLines).toBe(true)
+		expect(withDefaults({ pdf: { snapToLines: 'no' } }).pdf.snapToLines).toBe(true)
+	})
+
+	test('kept off when turned off', () => {
+		expect(withDefaults({ pdf: { snapToLines: false } }).pdf.snapToLines).toBe(false)
+	})
+})
+
 describe('calendar settings', () => {
 	test('both devices ring by default, snooze is 5 minutes, the clock follows the language', () => {
 		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' })
@@ -97,6 +117,14 @@ describe('typeset answers', () => {
 		expect(withDefaults({ math: { typesetAnswers: 'always' } }).math.typesetAnswers).toBe('always')
 		expect(withDefaults({ math: { typesetAnswers: 'never' } }).math.typesetAnswers).toBe('never')
 		expect(withDefaults({ math: { typesetAnswers: 'sometimes' } }).math.typesetAnswers).toBe('needed')
+	})
+})
+
+describe('redaction boxes', () => {
+	test('black and unlabelled by default; a saved colour is kept only when it is #rrggbb', () => {
+		expect(withDefaults({}).pdf).toMatchObject({ redactColour: '#000000', redactLabel: '' })
+		expect(withDefaults({ pdf: { redactColour: '#B22222', redactLabel: 'Redacted' } }).pdf).toMatchObject({ redactColour: '#B22222', redactLabel: 'Redacted' })
+		for (const redactColour of ['red', '#fff', 'url(x)', 3]) expect(withDefaults({ pdf: { redactColour } }).pdf.redactColour).toBe('#000000')
 	})
 })
 
