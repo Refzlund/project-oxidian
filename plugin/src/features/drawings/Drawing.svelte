@@ -106,7 +106,7 @@
 	import type { DrawingSession, HostTool } from './session.svelte'
 	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
-	import { paperClass, paperOf } from './paper'
+	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
 	import { titleWithShortcut } from './menu-shortcut'
@@ -4835,8 +4835,11 @@
 
 {#snippet element(el: DrawingElement)}
 	{@const errors = bindErrors.get(el.id)}
+	{@const paper = paperOf(el, session.host)}
+	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
+	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, highlightPaperOf(el, session.host)) : null}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
-	<g class={['oxidian-drawing-el', paperClass(paperOf(el, session.host)), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={el.opacity ?? 1}>
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1}>
 		{#if el.type === 'rectangle'}
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
@@ -4976,7 +4979,8 @@
 				{/if}
 				<path
 					d={strokeD(el, savedById.get(el.id))}
-					fill={strokeCss(el.stroke)}
+					fill={highlighter?.fill ?? strokeCss(el.stroke)}
+					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
 					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
 					mask={dashes ? `url(#${uid}-dash-${el.id})` : undefined}
@@ -5144,8 +5148,9 @@
 				{/if}
 				{#if liveD}
 					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved.) -->
-					{@const paper = session.host.paperAt ? paperClass(paperOf(liveBounds(), session.host)) : null}
-					<path d={liveD} fill={strokeCss(tool === 'highlighter' ? highlighterInk(style.stroke) : style.stroke)} class={[paper, { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
+					{@const paper = session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
+					{@const ink = tool === 'highlighter' ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null).fill : strokeCss(style.stroke)}
+					<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
 				{/if}
 			</g>
 

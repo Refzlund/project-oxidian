@@ -1,5 +1,6 @@
 import type { PdfThemeMode } from '../../../settings/settings'
 import { strokeCss } from '../../../shared/colors'
+import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
@@ -10,7 +11,7 @@ import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
 import { drawThumbnailMarks } from './thumbnail-marks'
-import { cssColour, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
+import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
 /*
@@ -271,6 +272,11 @@ export class PageLayer implements DrawingBackground {
 		return slotAt(this.#slots, x, y) >= 0 ? paperOf(this.options.mode, this.options.theme.dark) : null
 	}
 
+	/** The paper under a world point as a highlight's palette has it (sepia apart from other light paper); null beside the pages. */
+	highlightPaperAt(x: number, y: number): HighlightPaper | null {
+		return slotAt(this.#slots, x, y) >= 0 ? highlightPaperOf(this.options.mode, this.options.theme.dark) : null
+	}
+
 	/** The PDF link under a world point, on a page whose links have been read (every page near the view). */
 	linkAt(x: number, y: number): PageLink | null {
 		const index = slotAt(this.#slots, x, y)
@@ -404,7 +410,7 @@ export class PageLayer implements DrawingBackground {
 		const matrix = this.matrixOf(page)
 		if (!matrix) return
 		const redactions = redactionMarks(this.#annotations, page, matrix).map((mark) => mark.box)
-		drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, this.options.theme.dark && this.options.mode === 'theme', redactions)
+		drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, highlightPaperOf(this.options.mode, this.options.theme.dark), redactions)
 	}
 
 	/** Drawing settings for this device. */
@@ -664,6 +670,7 @@ export class PageLayer implements DrawingBackground {
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
 		const paper = paperOf(this.options.mode, this.options.theme.dark)
+		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
 		const doc = shown.annotations.ownerDocument
 		let lines: SVGSVGElement | null = null
 		const line = (d: string, width: number, colour: string, cls: string) => {
@@ -691,7 +698,8 @@ export class PageLayer implements DrawingBackground {
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
 			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(mark.id === this.#selected ? ['is-selected'] : [])]
 			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
-			el.style.setProperty('--oxidian-pdf-mark-colour', strokeCss(mark.color))
+			// (A highlight's box in its paper's highlight palette, `shared/highlight-colors.ts`; a line's in the ink's.)
+			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
 		}
 		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {

@@ -65,7 +65,7 @@ import { watch } from './watch.svelte'
 	Opening a PDF never writes anything.
 
 	→ KEY: the editor's host contract (`DrawingHost.background`, `hostTools`, `hiddenTools`, `paperAt`,
-	  `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
+	  `highlightPaperAt`, `drawn`, `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
 	  under it and lets the view move its camera.
 	→ KEY: an embed's editor and a view of the same PDF share one companion store (`CompanionStore.open`), so
 	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
@@ -212,6 +212,10 @@ export class PdfEditor extends Component {
 			paperAt: (x, y) => {
 				void this.#controls.paper
 				return opened()?.layer.paperAt(x, y) ?? null
+			},
+			highlightPaperAt: (x, y) => {
+				void this.#controls.paper
+				return opened()?.layer.highlightPaperAt(x, y) ?? null
 			},
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
 			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),

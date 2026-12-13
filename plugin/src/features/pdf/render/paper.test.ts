@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { lightnessFlip, paperColour, paperFilter, paperOf, parseColour, type PaperFilter, type Rgb, type ThemeColours } from './paper'
+import { highlightPaperOf, lightnessFlip, paperColour, paperFilter, paperOf, parseColour, type PaperFilter, type Rgb, type ThemeColours } from './paper'
 
 /** Runs a colour (0–255) through a filter as the SVG filter would, in sRGB, rounded. */
 function apply(filter: PaperFilter, colour: Rgb): Rgb {
@@ -46,6 +46,14 @@ test('Original has no filter, and Sepia warms white and black alike in either th
 	const [r, , b] = apply(sepia, [255, 255, 255])
 	expect(r).toBeGreaterThan(b)
 	expect(apply(sepia, [255, 255, 255])).toEqual(paperColour('sepia', dark))
+})
+
+test("a highlight's palette is its paper's, with Sepia's its own in either theme", () => {
+	expect(highlightPaperOf('sepia', true)).toBe('sepia')
+	expect(highlightPaperOf('sepia', false)).toBe('sepia')
+	expect(highlightPaperOf('theme', true)).toBe('dark')
+	expect(highlightPaperOf('theme', false)).toBe('light')
+	expect(highlightPaperOf('original', true)).toBe('light')
 })
 
 test("the paper is dark only in Theme mode in a dark theme, and a page's unrendered colour is its paper's", () => {
