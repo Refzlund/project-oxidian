@@ -20,8 +20,16 @@ describe("a PDF part's source line", () => {
 		expect(linkLabel('[[Paper.pdf#page=2|300x200]]')).toBe('Paper, p. 2')
 	})
 
-	test("a link that isn't a wikilink is shown as it's written", () => {
-		expect(linkLabel(' [Smith](Paper.pdf#page=3) ')).toBe('[Smith](Paper.pdf#page=3)')
+	test('a Markdown link (a vault without wikilinks) reads as a wikilink does', () => {
+		// As *Copy quote* writes it there (`view/link-format.ts`), the alias escaped by `escapeQuoted`.
+		expect(linkLabel('[Halliday, Physics, p. 3](Physics.pdf#page=3&selection=12,0,14,30&id=q7k2m9xa)')).toBe('Halliday, Physics, p. 3')
+		expect(linkLabel(' [Smith \\[ed.\\] 2020, p. 3](Paper.pdf#page=3) ')).toBe('Smith [ed.] 2020, p. 3')
+		expect(linkLabel('![](Papers/My%20Paper.pdf#page=4&rect=1,2,3,4)')).toBe('My Paper, p. 4')
+		expect(linkLabel('[Fig](<My Paper.pdf#page=2>)')).toBe('Fig')
+	})
+
+	test("text that isn't one link to a PDF is shown as it's written", () => {
+		expect(linkLabel(' Smith, p. 3 ')).toBe('Smith, p. 3')
 		expect(linkLabel('')).toBe('')
 	})
 })

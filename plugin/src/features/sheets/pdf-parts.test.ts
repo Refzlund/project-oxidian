@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseCell, parseRange } from './address'
 import { pasteData } from './commands'
-import { cellAt, clearRanges } from './edit'
+import { cellAt, clearRanges, pasteBlock, setInput, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { parseSheet, serializeSheet, valuesSection } from './format'
 import { mergeSheets } from './merge'
@@ -107,6 +107,22 @@ describe('a quote cell', () => {
 	test('clearing its contents takes the source with the words', () => {
 		const cleared = clearRanges(sheet, 's1', [parseRange('B2')!], 'contents')
 		expect(cellAt(cleared, 's1', at('B2'))).toBeUndefined()
+	})
+
+	test('new words typed or pasted over it take the source with the old words', () => {
+		const typed = setInput(sheet, 's1', at('B2'), 'Total')
+		expect(cellAt(typed, 's1', at('B2'))).toEqual({ sheet: 's1', cell: 'B2', input: 'Total' })
+		// Emptied and typed into again: the old quote's source doesn't come back.
+		const retyped = setInput(setInput(sheet, 's1', at('B2'), undefined), 's1', at('B2'), 'Total')
+		expect(quoteSourceOf(cellAt(retyped, 's1', at('B2')))).toBeNull()
+		const pasted = pasteBlock(sheet, 's1', at('B2'), [[{ input: 'Pasted' }]])
+		expect(cellAt(pasted, 's1', at('B2'))).toEqual({ sheet: 's1', cell: 'B2', input: 'Pasted' })
+	})
+
+	test('the same words written again keep it, and a style kept on new words stays', () => {
+		expect(cellAt(setInput(sheet, 's1', at('B2'), 'Energy is conserved.'), 's1', at('B2'))).toEqual(cell)
+		const styled = withQuoteCell(setStyle(sheet, 's1', [parseRange('B2')!], { bold: true }), 's1', at('B2'), { text: 'Words.', source: '[[Physics.pdf#page=3]]' })
+		expect(cellAt(setInput(styled, 's1', at('B2'), 'Other'), 's1', at('B2'))).toEqual({ sheet: 's1', cell: 'B2', input: 'Other', style: { bold: true } })
 	})
 })
 

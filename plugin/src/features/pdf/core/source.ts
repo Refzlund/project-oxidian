@@ -99,8 +99,18 @@ const sourceLink = (link: string, label: string) => `[[${link}|${safeAlias(label
  * @param label - the source as shown (`sourceLabel`)
  */
 export function quoteCallout(text: string, link: string, label: string): string {
+	return calloutWithSource(text, sourceLink(link, label))
+}
+
+/**
+ * A quote callout around a source link already written: what `quoteCallout` writes, for a quote that kept its
+ * link as it was pasted (a drawing's quote, whose link may be a vault's Markdown link).
+ * @param text - the quoted words, already Markdown (escaped where they were first written)
+ * @param source - the whole link, wikilink or Markdown link (`[[Physics.pdf#page=3|Halliday, p. 3]]`)
+ */
+export function calloutWithSource(text: string, source: string): string {
 	const lines = text.split(/\r?\n/).map((line) => (line.trim() ? `> ${line}` : '>'))
-	return ['> [!quote]', ...lines, `> — ${sourceLink(link, label)}`].join('\n')
+	return ['> [!quote]', ...lines, `> — ${source}`].join('\n')
 }
 
 /** Text as a footnote name may hold it: letters and digits, lower case, accents dropped, anything else one `-`. */
