@@ -102,9 +102,25 @@ describe('Shift+F2 comments on the cell; F2 still edits it (mutant: Shift+F2 han
 		expect(asked.comments).toHaveLength(1)
 	})
 
-	test('without comments, Shift+F2 is left to Obsidian', () => {
-		const { input } = open(false)
-		expect(input.handleShortcut('F2', true, false)).toBe(false)
+	test('without comments here, Shift+F2 is F2', () => {
+		const { session, input } = open(false)
+		expect(input.handleShortcut('F2', true, false)).toBe(true)
+		expect(session.editing).not.toBeNull()
+	})
+
+	test('with the Comments setting off, Shift+F2 is F2 and comments on nothing (mutant: taken, doing nothing)', () => {
+		const { session, input, asked } = open()
+		session.options = { ...session.options, comments: false }
+		expect(input.handleShortcut('F2', true, false)).toBe(true)
+		expect(session.editing).not.toBeNull()
+		expect(asked.comments).toEqual([])
+	})
+
+	test('with the Comments setting off, the sheet offers no comments host to its buttons and menus', () => {
+		const { session } = open()
+		expect(session.commenting).toBe(session.host.comments)
+		session.options = { ...session.options, comments: false }
+		expect(session.commenting).toBeUndefined()
 	})
 
 	test('the view’s scope takes Shift+F2 apart from F2', () => {

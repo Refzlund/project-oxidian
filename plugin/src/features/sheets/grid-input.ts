@@ -781,9 +781,9 @@ export class GridInput {
 				typeNow(session, shift)
 				return true
 			case 'F2':
-				// Shift+F2 comments on the cell, as in Excel (the edit is finished first).
-				if (shift) {
-					if (!session.host.comments) return false
+				// Shift+F2 comments on the cell, as in Excel (the edit is finished first); with comments off or
+				// none here, it is F2.
+				if (shift && session.commenting) {
 					this.commentOnActive()
 					return true
 				}

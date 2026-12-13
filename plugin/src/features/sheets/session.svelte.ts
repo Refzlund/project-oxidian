@@ -214,6 +214,14 @@ export class SheetSession {
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
+
+	/**
+	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
+	 * comment buttons, the menu's comment items and Shift+F2 are offered only then. Reactive.
+	 */
+	get commenting(): CellCommenting | undefined {
+		return this.options.comments ? this.host.comments : undefined
+	}
 	/** Rows each sheet's filter hides, worked out once per spreadsheet, recalculation and sheet. */
 	#filtered: { spreadsheet: Spreadsheet; version: number; rows: Map<string, ReadonlySet<number>> } | null = null
 	/** Cell texts rendered as Markdown, kept between scroll frames. */
