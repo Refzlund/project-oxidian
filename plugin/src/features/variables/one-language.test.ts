@@ -11,8 +11,12 @@ import { scan } from './scan'
 	     One maths language: the oracle
 	──────────────────────────────
 	Every example of the census in `Tasks/One maths language.md` (rules 1–27 and "What already agrees"),
-	run through the real engine in every form a text can take, each form asserting the ONE answer the rule
-	states. Written from the census, not from the code that carries it out: that independence is the point.
+	run through the real engine in the forms it lists, each form asserting the ONE answer the rule states.
+	Written from the census, not from the code that carries it out: that independence is the point.
+
+	Which forms a row runs in (`formsOf`): the ones it lists, by default the note forms and the cell forms
+	(`noteForms`, `cellForms`); `plain` and `cell typed` only where it lists them; and LaTeX (`latex`) where it
+	lists it or gives its LaTeX spelling (`Row.latex`, as every rule 3 and rule 4 row does: LaTeX spells `%` `\%`).
 
 	A test is named `rule N · form · text`. A name ending in `· unchanged` is a form whose answer the census
 	says is already the rule's today, so it passes before the change as well as after; every other test of
@@ -108,6 +112,11 @@ interface Row {
 	cells?: CellInputs
 	/** Where the expected answer or form is my reading rather than the census's words. */
 	inferred?: string
+	/**
+	 * The text as LaTeX writes it, where that differs (`150 + 20\%`: LaTeX spells `%` as `\%`). Given, the row runs
+	 * in the `latex` form too, with this text, expecting the same answer (`byForm` aside).
+	 */
+	latex?: string
 }
 
 /** A value expectation. */
@@ -290,7 +299,7 @@ function cellInput(form: Form, text: string): string {
  * (assignments), or the brace's value there. Several on the line: the last.
  */
 function inNote(form: Form, row: Row): Outcome {
-	const line = noteLine(form, row.text)
+	const line = noteLine(form, form === 'latex' ? (row.latex ?? row.text) : row.text)
 	const note = [...noteSetup, ...(row.note ?? []), line].join('\n')
 	const lineStart = note.length - line.length
 	const found = scan(note)
@@ -316,7 +325,8 @@ function inCell(form: Form, row: Row): Outcome {
 
 /** The forms a row runs in: its own, or every default form `{{$v = …}}` can take (see the banner). */
 function formsOf(row: Row): Form[] {
-	const chosen = row.forms ?? [...noteForms, ...cellForms]
+	const listed = row.forms ?? [...noteForms, ...cellForms]
+	const chosen = row.latex !== undefined && !listed.includes('latex') ? [...listed, 'latex' as const] : listed
 	const opensLatex = /\S\$/.test(row.text)
 	return opensLatex ? chosen.filter((form) => form !== '{{$v =}}') : chosen
 }
@@ -338,22 +348,22 @@ const rows: Row[] = [
 	{ rule: '2', text: '2^3^2', expect: is(512), unchanged: calculationSide },
 
 	// 3. % is percent everywhere, binding tighter than ^; the remainder is MOD.
-	{ rule: '3', text: '50%', expect: is(0.5), forms: [...noteForms.filter((form) => !asking.includes(form)), ...cellForms], unchanged: ['bold =', '{{=}}', '{{$v =}}', 'cell =X', 'cell $v =X'] },
-	{ rule: '3', text: '10 % 3', expect: { errorNaming: 'MOD(10, 3)' } },
-	{ rule: '3', text: '10% + 1', expect: is(1.1), unchanged: formulaSide },
-	{ rule: '3', text: '(1+2)%', expect: is(0.03), unchanged: formulaSide },
-	{ rule: '3', text: '$a%3', expect: error(), inferred: 'like 10 % 3, a % between two values is no maths: an error, not 0' },
-	{ rule: '3', text: '50%^2', expect: is(0.25), inferred: '% binds tighter than ^: (50%)^2' },
-	{ rule: '3', text: '20% of 150', expect: is(30), unchanged: calculationSide },
+	{ rule: '3', text: '50%', latex: '50\\%', expect: is(0.5), forms: [...noteForms.filter((form) => !asking.includes(form)), ...cellForms], unchanged: ['bold =', '{{=}}', '{{$v =}}', 'cell =X', 'cell $v =X'] },
+	{ rule: '3', text: '10 % 3', latex: '10\\%3', expect: { errorNaming: 'MOD(10, 3)' } },
+	{ rule: '3', text: '10% + 1', latex: '10\\% + 1', expect: is(1.1), unchanged: formulaSide },
+	{ rule: '3', text: '(1+2)%', latex: '(1+2)\\%', expect: is(0.03), unchanged: formulaSide },
+	{ rule: '3', text: '$a%3', latex: '\\$a\\%3', expect: error(), inferred: 'like 10 % 3, a % between two values is no maths: an error, not 0' },
+	{ rule: '3', text: '50%^2', latex: '50\\%^2', expect: is(0.25), inferred: '% binds tighter than ^: (50%)^2' },
+	{ rule: '3', text: '20% of 150', latex: '20\\% \\text{ of } 150', expect: is(30), unchanged: calculationSide },
 
 	// 4. A trailing lone percentage after + or - takes that share; anywhere else % only divides by 100.
-	{ rule: '4', text: '150 + 20%', expect: is(180), unchanged: calculationSide },
-	{ rule: '4', text: '150 - 20%', expect: is(120), unchanged: calculationSide },
-	{ rule: '4', text: '150 + 20% + 5', expect: is(155.2), unchanged: formulaSide },
-	{ rule: '4', text: '(150 + 20%)', expect: is(150.2), unchanged: formulaSide },
-	{ rule: '4', text: '150 + (20%)', expect: is(150.2), unchanged: formulaSide },
-	{ rule: '4', text: 'SUM(150 + 20%)', expect: is(150.2), unchanged: formulaSide },
-	{ rule: '4', text: '$a + 50%', expect: is(4.5), inferred: 'a variable before the trailing percentage: 3 and half of it' },
+	{ rule: '4', text: '150 + 20%', latex: '150 + 20\\%', expect: is(180), unchanged: calculationSide },
+	{ rule: '4', text: '150 - 20%', latex: '150 - 20\\%', expect: is(120), unchanged: calculationSide },
+	{ rule: '4', text: '150 + 20% + 5', latex: '150 + 20\\% + 5', expect: is(155.2), unchanged: formulaSide },
+	{ rule: '4', text: '(150 + 20%)', latex: '(150 + 20\\%)', expect: is(150.2), unchanged: formulaSide },
+	{ rule: '4', text: '150 + (20%)', latex: '150 + (20\\%)', expect: is(150.2), unchanged: formulaSide },
+	{ rule: '4', text: 'SUM(150 + 20%)', latex: '\\operatorname{SUM}(150 + 20\\%)', expect: is(150.2), unchanged: formulaSide },
+	{ rule: '4', text: '$a + 50%', latex: '\\$a + 50\\%', expect: is(4.5), inferred: 'a variable before the trailing percentage: 3 and half of it' },
 
 	// 5. & joins everywhere, looser than + and -, tighter than the comparisons.
 	{ rule: '5', text: '"a" & "b"', expect: is('ab'), unchanged: formulaSide },
