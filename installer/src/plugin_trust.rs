@@ -598,7 +598,9 @@ mod tests {
 
         // Chromium empties the database and starts a new one (setup's create stands in for it: no marker, no copy).
         fs::remove_dir_all(&db).unwrap();
-        assert!(matches!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Created { .. }));
+        assert!(matches!(turn_on_plugins(&appdata.0, "bbbbbbbbbbbbbbbb").unwrap(), Trusted::Created { .. }));
+        // The premise that makes a replaced copy visible: the new database isn't A's bytes.
+        assert_ne!(files(&db), copy_a, "the emptied-and-new database differs from what A holds");
 
         let third_vault = "aaaaaaaaaaaaaaaa";
         let Trusted::Added { backup, .. } = turn_on_plugins(&appdata.0, third_vault).unwrap() else { panic!("the new database exists") };
