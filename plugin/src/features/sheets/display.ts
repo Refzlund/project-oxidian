@@ -210,11 +210,22 @@ export function drawnAsMarkdown(input: string | undefined, value: CellValue, sho
 /**
  * Whether the grid draws a workbook cell's text as Markdown: as `drawnAsMarkdown` says, but never risky text read
  * from another note, however a formula passed it on (`=A1`, `=UPPER(A1)`, a range, a named cell): those words
- * are drawn as written (`Workbook.readsOutsideText`). A PDF quote's words need no such rule: they are stored
- * escaped, so drawn as Markdown they show as written (`quote-words.ts`).
+ * are drawn as written (`Workbook.readsOutsideText`). A quote cell's stored words are always drawn as Markdown,
+ * which shows them as the PDF has them, unless a `'` keeps them as written (`quote-words.ts`).
+ * @param quote - the cell is a quote cell (`isQuoteCell`)
  */
-export function cellDrawnAsMarkdown(workbook: Pick<Workbook, 'readsOutsideText'>, sheetId: string, row: number, col: number, input: string | undefined, value: CellValue, shown: ShownText): boolean {
-	return drawnAsMarkdown(input, value, shown) && !workbook.readsOutsideText(sheetId, row, col)
+export function cellDrawnAsMarkdown(
+	workbook: Pick<Workbook, 'readsOutsideText'>,
+	sheetId: string,
+	row: number,
+	col: number,
+	input: string | undefined,
+	value: CellValue,
+	shown: ShownText,
+	quote = false
+): boolean {
+	const markdown = quote ? !!input && !keptAsText(input) : drawnAsMarkdown(input, value, shown)
+	return markdown && !workbook.readsOutsideText(sheetId, row, col)
 }
 
 /**

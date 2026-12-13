@@ -120,9 +120,17 @@ class Edge {
 	}
 }
 
+/** One value Flash Fill writes into an empty cell. */
+export interface FlashWrite {
+	row: number
+	value: string
+	/** The input to save instead of `plainInput(value)`: a quote's stored form, for a value made from a quote cell (`quoteFlashWrites`). */
+	input?: string
+}
+
 /** What Flash Fill writes: each empty cell's value, and the pattern in words. */
 export interface FlashWrites {
-	writes: { row: number; value: string }[]
+	writes: FlashWrite[]
 	describe: string
 }
 
@@ -175,7 +183,7 @@ function learn(block: FlashBlock, run: (sources: string[][], examples: Map<numbe
 function writesOf(block: FlashBlock, { result, heading }: Learnt, typing?: number): FlashWrites {
 	const examples = [...block.filled.keys()].filter((i) => !(heading && i === 0))
 	const first = Math.min(...examples, typing ?? Number.POSITIVE_INFINITY)
-	const writes: { row: number; value: string }[] = []
+	const writes: FlashWrite[] = []
 	result.outputs.forEach((value, i) => {
 		if (i <= first || value === null || value === '' || block.filled.has(i) || i === typing) return
 		writes.push({ row: block.top + i, value })
@@ -198,9 +206,9 @@ export function plainInput(value: string): string {
 
 /**
  * Writes Flash Fill's values into a column: into empty cells only (a cell holding anything, even typed
- * since the values were worked out, stays), each as plain input (`plainInput`).
+ * since the values were worked out, stays), each as plain input (`plainInput`), or as the input a write gives.
  */
-export function writeFlashFill(spreadsheet: Spreadsheet, sheetId: string, col: number, writes: readonly { row: number; value: string }[]): Spreadsheet {
-	const entries = writes.filter(({ row }) => !cellAt(spreadsheet, sheetId, { row, col })?.input).map(({ row, value }) => ({ row, col, input: plainInput(value) }))
+export function writeFlashFill(spreadsheet: Spreadsheet, sheetId: string, col: number, writes: readonly FlashWrite[]): Spreadsheet {
+	const entries = writes.filter(({ row }) => !cellAt(spreadsheet, sheetId, { row, col })?.input).map(({ row, value, input }) => ({ row, col, input: input ?? plainInput(value) }))
 	return entries.length ? setInputs(spreadsheet, sheetId, entries) : spreadsheet
 }
