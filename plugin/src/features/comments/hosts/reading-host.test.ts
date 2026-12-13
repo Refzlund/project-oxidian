@@ -23,3 +23,47 @@ describe('a thread’s source line', () => {
 		expect(sourceLineOf('no tags', 'k3a9x2m1')).toBeNull()
 	})
 })
+
+describe('a Reading view whose note is not read yet (its `data` is null)', () => {
+	test('reads as empty text, and measuring does not throw (mutant: `view.data` read as is)', async () => {
+		const { doc } = await import('../../../testing/obsidian-dom')
+		const { ReadingHost } = await import('./reading-host')
+		const container = doc.createElement('div')
+		const view = { data: null as string | null, previewMode: { containerEl: container } }
+		const ports = {
+			app: { vault: { on: () => ({}), offref: () => {} } },
+			settings: () => ({ enabled: true, side: 'right', highlight: true }),
+			gate: () => null,
+			color: () => '#000',
+			writeUntracked: () => {},
+			startUndoStep: () => {}
+		}
+		const errors: unknown[] = []
+		const frames: (() => void)[] = []
+		const saved = { raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame, observer: globalThis.MutationObserver }
+		globalThis.requestAnimationFrame = ((run: () => void) => (frames.push(run), 1)) as never
+		globalThis.cancelAnimationFrame = (() => {}) as never
+		globalThis.MutationObserver ??= class {
+			observe() {}
+			disconnect() {}
+		} as never
+		try {
+			const host = new ReadingHost(view as never, { path: 'Plan.md' } as never, ports as never)
+			expect(host.text()).toBe('')
+			try {
+				for (const run of frames.splice(0)) run()
+			} catch (error) {
+				errors.push(error)
+			}
+			expect(errors).toEqual([])
+			// Read later: what the view now holds.
+			view.data = 'Plan'
+			expect(host.text()).toBe('Plan')
+			host.destroy()
+		} finally {
+			globalThis.requestAnimationFrame = saved.raf
+			globalThis.cancelAnimationFrame = saved.caf
+			globalThis.MutationObserver = saved.observer
+		}
+	})
+})
