@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { tools } from '../../drawings/tools'
 import { clearAreaToolId, redactToolId } from './area-marks'
 import { markTools, selectTextTool } from './host-tools'
-import { hiddenClass, layerOfTool, readHidden, toggled, viewLayers } from './view-layers'
+import type { DrawingElement } from '../../drawings/model'
+import type { Annotation } from '../core/types'
+import { hiddenClass, layerOfMark, layerOfTool, readHidden, toggled, viewLayers } from './view-layers'
 
 describe('the tools that draw on each layer', () => {
 	test('marking text draws highlights, Clear area cleared areas, and every editor tool but the pointers ink', () => {
@@ -18,6 +20,17 @@ describe('the tools that draw on each layer', () => {
 		for (const tool of ['select', 'hand', selectTextTool.id, 'pdf-zoom-area', redactToolId]) expect(layerOfTool(tool)).toBeNull()
 		expect(layerOfTool('pdf-snippets')).toBeNull()
 		expect(layerOfTool('pdf-snippets', ['pdf-snippets'])).toBe('ink')
+	})
+})
+
+describe('the layer each mark is on', () => {
+	test('highlights (every style), cleared areas, and every drawing element as ink; the PDF’s other kinds on none', () => {
+		const mark = (type: string) => ({ id: type, type }) as unknown as Annotation
+		expect(layerOfMark({ ...mark('highlight'), style: 'squiggly' } as Annotation)).toBe('highlights')
+		expect(layerOfMark(mark('cover'))).toBe('covers')
+		for (const type of ['stroke', 'rectangle', 'text', 'image', 'arrow']) expect(layerOfMark({ id: type, type } as unknown as DrawingElement)).toBe('ink')
+		// (Redaction marks stay clickable whatever is hidden: no toggle hides them.)
+		for (const type of ['redaction', 'bookmark', 'quote', 'field']) expect(layerOfMark(mark(type))).toBeNull()
 	})
 })
 

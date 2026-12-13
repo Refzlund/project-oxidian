@@ -3,7 +3,7 @@ import type OxidianPlugin from '../../../main'
 import { registerPdfViewExtension, type PdfMenuItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 import { snippetsTool } from './snippets-wiring'
 import { followPaths } from './view-memory'
-import { hiddenClass, layerNames, layerOfTool, readHidden, toggled, viewLayers, type ViewLayer } from './view-layers'
+import { hiddenClass, layerNames, layerOfMark, layerOfTool, readHidden, toggled, viewLayers, type ViewLayer } from './view-layers'
 import { watch } from './watch.svelte'
 
 /*
@@ -11,26 +11,35 @@ import { watch } from './watch.svelte'
 	   Show and hide layers
 	──────────────────────────────
 	The display menu's *Show* toggles (design → The controls), through the extension API: highlights, ink (with
-	shapes and text boxes), cleared areas and form fields. A hidden layer gets a class on the view's element
-	(`view-layers.ts`), so its CSS (the end of `styles.css`) leaves it undrawn. Each PDF remembers its hidden
-	layers on this device, as its other display choices are (`view-memory.ts`).
+	shapes and text boxes), cleared areas and form fields. Each PDF remembers its hidden layers on this device,
+	as its other display choices are (`view-memory.ts`).
 
-	→ NOTE: the editor still finds hidden ink under a click with *Select* (it hit-tests its elements, not what
-	  is drawn), as it finds a hidden highlight; picking any tool that DRAWS on a layer shows it first.
+	→ KEY: two halves, both needed. The view hides the marks (`ctx.hide`): the editor neither draws nor picks,
+	  selects or erases hidden ink, and hidden highlights and cleared areas can't be clicked, so Delete never
+	  reaches what can't be seen. What the page layer draws (highlights, cleared areas) and the form fields are
+	  left undrawn by a class on the view's element and its CSS (the end of `styles.css`).
 */
 
 /** Where a PDF's hidden layers are kept, before its path (local storage: this vault, this device). */
 const prefix = 'oxidian-pdf-layers:'
 
-/** Each open view's PDF and its hidden layers. */
-const states = new WeakMap<PdfViewContext, { path: string | null; hidden: ViewLayer[] }>()
+/** Each open view's PDF, its hidden layers, and the removal of the test hiding their marks (`ctx.hide`). */
+const states = new WeakMap<PdfViewContext, { path: string | null; hidden: ViewLayer[]; unhide: (() => void) | null }>()
 
 /** A view's hidden layers now: none before its PDF is shown. */
 const hiddenIn = (ctx: PdfViewContext): ViewLayer[] => states.get(ctx)?.hidden ?? []
 
-/** Draws a view's layers as hidden or shown. */
+/** Shows a view's layers as hidden or shown: their marks to the view (`ctx.hide`), and their classes. */
 function apply(ctx: PdfViewContext, path: string | null, hidden: ViewLayer[]): void {
-	states.set(ctx, { path, hidden })
+	states.get(ctx)?.unhide?.()
+	// (A new test each change: the view follows its list of tests as `$state`, not what a test reads.)
+	const unhide = hidden.length
+		? ctx.hide((mark) => {
+				const layer = layerOfMark(mark)
+				return !!layer && hidden.includes(layer)
+			})
+		: null
+	states.set(ctx, { path, hidden, unhide })
 	for (const layer of viewLayers) ctx.el.toggleClass(hiddenClass(layer), hidden.includes(layer))
 }
 
