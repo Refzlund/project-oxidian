@@ -246,6 +246,16 @@ describe('a cell’s formula on its way to an xlsx file', () => {
 	test('a top-level = compares after a formula’s own =, and not in a cell asking as a note does', () => {
 		expect(excelFormula('=A1=B1', 1, new Map())).toBe('A1=B1')
 		expect(excelFormula('A1 + 1', 0, new Map(), { comparesAtTop: false })).toBe('A1 + 1')
+		// `{{$ok = A1 = 3}}` is no maths here (#ERROR!), so it goes out as that value, not as Excel's comparison.
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: 's1', cell: 'A1', input: '3' },
+			{ sheet: 's1', cell: 'A2', input: '{{$ok = A1 = 3}}' },
+			{ sheet: 's1', cell: 'A3', input: '=A1 = 3' }
+		]
+		const sheet = strFromU8(unzipSync(writeXlsx(spreadsheet, new Workbook(spreadsheet)).bytes)['xl/worksheets/sheet1.xml'])
+		expect(sheet).not.toMatch(/<c r="A2"[^>]*><f>/)
+		expect(sheet).toContain('<f>A1 = 3</f>')
 	})
 })
 
