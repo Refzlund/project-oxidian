@@ -24,6 +24,9 @@ import { variableNameSource } from '../../variables/reference'
 	  calculation, never for a reference (`{{$a|64}}`), and an odd run (`{{{`) puts the `\` before a lone `{`.
 	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
 	  can't then make one. An assignment's or a bold equation's `=` is written `\=` (`escapeStatements`).
+	→ GOTCHA: the scanner is one of two readers of `{{…}}`. Reading view reads the RENDERED page, where `\{\{`
+	  shows as `{{` again; it leaves a `{{…}}` the note's own text doesn't hold as text
+	  (`variables/reading-view.ts` `replaceReferences`), and that is what keeps these escaped ones text there.
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
@@ -33,13 +36,16 @@ import { variableNameSource } from '../../variables/reference'
 
 /**
  * The `=` after a variable's name and any spaces (`$total =`, `\$a=`), where Oxidian's note variables read an
- * assignment: a plain one starting a line, a bold one (`**$x = 3**`) and one in braces (`variables/scan.ts`
- * `plainAssignment` and `boldAssignmentHead`, `variables/brace.ts` `assignment`). Group 1 is what comes before
- * the `=`. Built from the variables' own name pattern, so a name they read is a name this finds.
+ * assignment: a plain one starting a line, a bold one (`**$x = 3**`), a plain code block's line and one in braces
+ * (`variables/scan.ts` `plainAssignment` and `boldAssignmentHead`, `variables/equation.ts` `assignmentLine`,
+ * `variables/brace.ts` `assignment`; a test lists them). Group 1 is what comes before the `=`. Built from the
+ * variables' own name pattern, so a name they read is a name this finds.
  * → NOTE: every such `=`, also one before `>` or `=` (`$a => b`, `$a == b`), which the plain and brace patterns
  *   refuse and the bold one doesn't: an escape too many shows nothing, one too few assigns.
+ * → GOTCHA: the spaces are the widest reader's, `assignmentLine`'s `\s` (no-break, ideographic, a vertical tab,
+ *   …) but for a line break, not the `[ \t]` of the others: a code block's line reads `$total<NBSP>= 0`.
  */
-const assignmentEquals = new RegExp(String.raw`(\$${variableNameSource}[ \t]*)=`, 'gu')
+const assignmentEquals = new RegExp(String.raw`(\$${variableNameSource}[^\S\r\n]*)=`, 'gu')
 
 /**
  * Text with each `=` after a variable's name written `\=` (see `assignmentEquals`), so Oxidian's note variables
@@ -48,8 +54,11 @@ const assignmentEquals = new RegExp(String.raw`(\$${variableNameSource}[ \t]*)=`
  * @example escapeAssignments('\\$total = 0, a = b') === '\\$total \\= 0, a = b'
  */
 export function escapeAssignments(text: string): string {
-	return text.replace(assignmentEquals, '$1\\=')
+	return escapeEqualsAt(text, assignmentEqualsIn(text))
 }
+
+/** Where in `text` the `=` of each assignment is (see `assignmentEquals`), in order. */
+const assignmentEqualsIn = (text: string) => [...text.matchAll(assignmentEquals)].map((m) => m.index + m[1].length)
 
 /**
  * Where in one line the `=` of an equation Oxidian's note variables would solve is (`**$total + 1 = 3**`, or
@@ -71,23 +80,49 @@ function equationEquals(line: string): number[] {
  * @example escapeEquations('**\\$total + 1 = 3**, **a = b**') === '**\\$total + 1 \\= 3**, **a = b**'
  */
 export function escapeEquations(text: string): string {
-	return text.replace(/[^\n]+/g, (line) => {
-		const at = [...new Set(equationEquals(line))].sort((a, b) => a - b)
-		let written = ''
-		let from = 0
-		for (const equals of at) {
-			written += `${line.slice(from, equals)}\\=`
-			from = equals + 1
-		}
-		return written + line.slice(from)
-	})
+	return escapeEqualsAt(text, equationEqualsIn(text))
+}
+
+/** Where in `text` the `=` of each equation is (see `equationEquals`), line by line, in order. */
+function equationEqualsIn(text: string): number[] {
+	const found: number[] = []
+	let lineStart = 0
+	for (const line of text.split('\n')) {
+		// (A whole line that is an equation has one `=`, which a bold span in it may name again.)
+		for (const at of [...new Set(equationEquals(line))].sort((a, b) => a - b)) found.push(lineStart + at)
+		lineStart += line.length + 1
+	}
+	return found
 }
 
 /**
- * Text holding no statement Oxidian's note variables would read (`escapeAssignments`, `escapeEquations`): what
- * the PDF's words and metadata are written as wherever bold can wrap them.
+ * Where in `text` each `=` is that an assignment or an equation Oxidian's note variables read would take
+ * (`assignmentEquals`, `equationEquals`), in order: what `escapeStatements` escapes, and what a custom format
+ * escapes of it where the PDF's fields are (`view/quote-text.ts` `fillCopyFormat`).
  */
-export const escapeStatements = (text: string) => escapeEquations(escapeAssignments(text))
+export function statementEquals(text: string): number[] {
+	return [...new Set([...assignmentEqualsIn(text), ...equationEqualsIn(text)])].sort((a, b) => a - b)
+}
+
+/**
+ * `text` with the `=` at each of `offsets` written `\=`, which Markdown shows as `=`.
+ * @param offsets - in order, each the offset of an `=` in `text`
+ */
+export function escapeEqualsAt(text: string, offsets: readonly number[]): string {
+	let written = ''
+	let from = 0
+	for (const at of offsets) {
+		written += `${text.slice(from, at)}\\=`
+		from = at + 1
+	}
+	return written + text.slice(from)
+}
+
+/**
+ * Text holding no statement Oxidian's note variables would read (`statementEquals`): what the PDF's words and
+ * metadata are written as wherever bold can wrap them.
+ */
+export const escapeStatements = (text: string) => escapeEqualsAt(text, statementEquals(text))
 
 /**
  * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,
@@ -104,17 +139,20 @@ const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
  * load, hide, typeset or work anything out. Escapes backslashes, square brackets (and the `!` of an embed) but
  * for a numeric citation's (`[12]`, which stays searchable), backticks, `$`, `{` (so no `{{…}}` is a note
  * variable's), the `=` of an assignment or an equation (so nothing gives a variable a value: `escapeStatements`),
- * `%%`, `<` before a tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. `unescapeQuoted` undoes
- * it.
+ * `%%`, `~~` (so `~~~` opens no code block, which a plugin may run: Dataview JS, Execute Code), `<` before a tag
+ * name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. Its line breaks are `\n`: a lone `\r` is one
+ * to Obsidian's editor, and the escapes go by lines as the note variables read them. `unescapeQuoted` undoes it.
  * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
 	const escaped = text
+		.replace(/\r\n?/g, '\n')
 		.replace(/\\/g, '\\\\')
 		.replace(/!(?=\[)/g, '\\!')
 		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
 		.replace(/([`${])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')
+		.replace(/~~/g, '\\~\\~')
 		.replace(/<%/g, '<\\%')
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
@@ -134,10 +172,10 @@ export function noteJson(value: unknown): string {
 /**
  * Words `escapeQuoted` escaped, as the PDF has them: for where they're shown as plain text, not read as
  * Markdown (a spreadsheet cell that draws its text as written), so no backslashes show.
- * @example unescapeQuoted(escapeQuoted(words)) === words
+ * @example unescapeQuoted(escapeQuoted(words)) === words // when its line breaks are `\n`
  */
 export function unescapeQuoted(text: string): string {
-	return text.replace(/\\([\\!\[\]`$%<#{=])/g, '$1')
+	return text.replace(/\\([\\!\[\]`$%<#{=~])/g, '$1')
 }
 
 /** Line breaks of every kind and the other control characters (C0, DEL, C1, U+2028/2029), with the spaces around them. */

@@ -10,8 +10,11 @@ import { plainLine } from '../core/markdown-escape'
 	with a name before its site, `https://www.bank.com@example.invalid/`); others are refused.
 
 	→ KEY: the site is what the person judges, so it is always shown whole and first: only the path and query
-	  after it are shortened (a long host could otherwise push the real one out of view). A mail address shows
-	  its recipient whole and the names of its fields (`subject`, `body`, `attach`…), so none is hidden.
+	  after it are shortened (a long host could otherwise push the real one out of view). In the menu it has a
+	  line of its own that wraps (`addressTitle`): a phone's menu cuts a title at its end, which is where a site
+	  says where it goes. A mail address shows its recipients (shortened in the middle only past 90 characters;
+	  the mail app shows them all before anything is sent) and the names of its fields (`subject`, `body`,
+	  `attach`…), so none is hidden.
 	→ NOTE: the address shown is the one that opens, as the URL parser wrote it (`safeUrl`): a host in another
 	  script is in its `xn--` form and the path's other characters are percent-encoded, so direction controls
 	  can't turn it round on screen. `plainLine` also cleans an address that is only shown (a refused one).
@@ -39,23 +42,45 @@ function parsed(text: string): URL | null {
 }
 
 /**
- * An address as a menu or notice shows it, one plain line: a web address's scheme and site whole, then its
- * path and query, shortened in the middle when long; a mail address's recipient whole, then its fields' names;
- * anything else (a refused address) its start and end.
- * @example shownAddress('https://www.example.invalid/a/very/long/path') // site whole, path shortened if long
+ * An address as shown, in two parts, each one plain line: `site`, a web address's scheme and site whole (or a
+ * mail address's recipients), and `rest`, what follows it, its path and query shortened in the middle when long
+ * (or a mail address's fields' names). Anything else (a refused address) is all `site`, its start and end.
+ * @example addressParts('https://www.example.invalid/a/b') // { site: 'https://www.example.invalid', rest: '/a/b' }
  */
-export function shownAddress(url: string): string {
+export function addressParts(url: string): { site: string; rest: string } {
 	const line = plainLine(url).trim()
 	const address = parsed(line)
 	if (address?.protocol === 'mailto:') {
 		const fields = [...new Set([...address.searchParams.keys()].map(plainLine))]
-		return `mailto:${shortened(address.pathname, longest)}${fields.length ? `?${fields.map((name) => `${name}=…`).join('&')}` : ''}`
+		return { site: `mailto:${shortened(address.pathname, longest)}`, rest: fields.length ? `?${fields.map((name) => `${name}=…`).join('&')}` : '' }
 	}
-	if (!address?.host) return shortened(line, longest)
+	if (!address?.host) return { site: shortened(line, longest), rest: '' }
 	// (`host`, not the address as written: a name before the site, `user@`, is never shown as if it were one.)
 	const site = `${address.protocol}//${address.host}`
 	const rest = `${address.pathname}${address.search}${address.hash}`
-	return rest === '/' ? `${site}/` : site + shortened(rest, longest - site.length)
+	return { site, rest: rest === '/' ? '/' : shortened(rest, longest - site.length) }
+}
+
+/**
+ * An address as a notice shows it, one plain line: `addressParts`, site then the rest.
+ * @example shownAddress('https://www.example.invalid/a/very/long/path') // site whole, path shortened if long
+ */
+export function shownAddress(url: string): string {
+	const { site, rest } = addressParts(url)
+	return site + rest
+}
+
+/**
+ * The link menu's address as an item's title: the site on a line of its own, which wraps rather than being cut
+ * (`styles.css`: a phone's menu cuts a title at its end, and the site's end is what tells where it goes), then
+ * the rest. For `MenuItem.setTitle`.
+ */
+export function addressTitle(url: string): DocumentFragment {
+	const { site, rest } = addressParts(url)
+	const title = createFragment()
+	title.append(createSpan({ cls: 'oxidian-link-site', text: site }))
+	if (rest) title.append(createSpan({ cls: 'oxidian-link-rest', text: rest }))
+	return title
 }
 
 /** What the menu for a web or mail link offers: the address, and the words of the item that opens it. */

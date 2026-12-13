@@ -1,6 +1,6 @@
 import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } from '../core/source'
 import { writeTarget } from '../core/link'
-import { escapeQuoted, plainLine } from '../core/markdown-escape'
+import { escapeEqualsAt, escapeQuoted, plainLine, statementEquals } from '../core/markdown-escape'
 import { labelOf } from '../own/labels'
 import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
@@ -198,17 +198,43 @@ export function parseCopyFormats(setting: string): CopyFormat[] {
 const fromThePdf = new Set(['text', 'source', 'title', 'author', 'page'])
 
 /**
+ * Escaped text's last character when it is a `<`, `!` or `%` no backslash escapes (an even run of them before it
+ * is escaped backslashes): group 1 what comes before the run, 2 the run, 3 the character.
+ */
+const openEnd = /(^|[^\\])((?:\\\\)*)([<!%])$/
+
+/**
  * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the
  * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are. What comes
  * from the PDF is escaped (`escapeQuoted`, and `|` too, as a format may be a table row), and its metadata is one
  * plain line (`plainLine`: a line break in it would end the table row, or the line, it's written into).
+ * → KEY: each field is escaped alone, so two side by side (`{author} {title}`), or the format's own bold around
+ *   them (`**{author} {title}**`), could still make an assignment or an equation the note variables read
+ *   (`**$total` and `= 0**`). So the filled format is read as they read it, and an `=` of one that lies in a
+ *   field from the PDF is escaped (`markdown-escape.ts` `statementEquals`); one the format itself wrote stays.
+ *   And a field's last `<`, `!` or `%`, which what follows it could make a tag, an embed or a comment (`see <`
+ *   then `img src=…>`), is escaped too (`openEnd`).
  */
 export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number | string; file: string; title?: string; author?: string }): string {
-	return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
-		const value = (values as Record<string, unknown>)[key]
-		if (value === undefined) return whole
-		if (!fromThePdf.has(key)) return String(value)
-		const text = key === 'text' ? String(value) : plainLine(String(value))
-		return escapeQuoted(text).replace(/\|/g, '\\|')
-	})
+	let filled = ''
+	/** Where each field from the PDF sits in `filled`: from its first character to just after its last. */
+	const fromPdf: { from: number; to: number }[] = []
+	let last = 0
+	for (const m of template.matchAll(/\{(\w+)\}/g)) {
+		filled += template.slice(last, m.index)
+		last = m.index + m[0].length
+		const value = (values as Record<string, unknown>)[m[1]]
+		if (value === undefined || !fromThePdf.has(m[1])) {
+			filled += value === undefined ? m[0] : String(value)
+			continue
+		}
+		const text = m[1] === 'text' ? String(value) : plainLine(String(value))
+		const escaped = escapeQuoted(text).replace(/\|/g, '\\|').replace(openEnd, '$1$2\\$3')
+		fromPdf.push({ from: filled.length, to: filled.length + escaped.length })
+		filled += escaped
+	}
+	filled += template.slice(last)
+
+	const inPdfField = (at: number) => fromPdf.some(({ from, to }) => at >= from && at < to)
+	return escapeEqualsAt(filled, statementEquals(filled).filter(inPdfField))
 }

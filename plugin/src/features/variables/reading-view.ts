@@ -3,7 +3,7 @@ import type OxidianPlugin from '../../main'
 import { isCellShaped } from '../sheets/address'
 import type { Answer, Evaluation } from './evaluate'
 import { findRendered, renderedEndsWith } from './query'
-import { braceTarget, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
+import { braceTarget, hasOptionBar, type BraceTarget } from './brace'
 import {
 	bracePlaces,
 	bracesBetween,
@@ -462,9 +462,10 @@ function sectionStartOnPage(plugin: OxidianPlugin, path: string, el: HTMLElement
 
 /**
  * Replaces each `{{…}}` with its value as seen at its place in the note. The page's `{{…}}` are paired in
- * order with the note's (`braces`), by their text: a calculation paired with an escaped one, or with none
- * (it was in code or maths, say), stays text, and so does any `{{…}}` paired with one in a raw HTML block.
- * A reference with no pair shows its end-of-note value, as before.
+ * order with the note's (`braces`), by their text: one paired with none (it was in code or maths, or written
+ * `\{\{`, say) stays text, and so does a calculation paired with an escaped one and any `{{…}}` paired with one
+ * in a raw HTML block. Only when the note's text is unknown (`braces.braces` null: a canvas card rendered
+ * without it) is a `{{…}}` worked out unpaired, a reference at its end-of-note value.
  * @param root - the section, or one of the page's footnotes
  * @param inCalculation - whether a reference at a source position is part of a calculation or formula
  *   (a range then shows as its values instead of a table)
@@ -490,7 +491,9 @@ function replaceReferences(
 		const target = braceTarget(raw)
 		if (!target) return null
 		if (pair && braces.escaped.has(pair)) return null
-		if (isInlineCalculation(target) && !pair && braces.braces) return null
+		// A `{{…}}` the note's text doesn't hold (an escaped `\{\{`, which renders as `{{`: a PDF's words are
+		// written so) is text, a reference as a calculation: what the page shows isn't what the note wrote.
+		if (!pair && braces.braces) return null
 		if (braces.atEnd) {
 			const counted: BraceTarget = target.kind === 'assignment' && !hasOptionBar(target.expression) ? { kind: 'variable', name: target.name } : target
 			return renderReference(service, evaluation.resolve(counted, atEnd), raw, target, sourcePath)

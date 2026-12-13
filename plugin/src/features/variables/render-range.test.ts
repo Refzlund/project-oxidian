@@ -474,4 +474,32 @@ describe('Reading view', () => {
 		void postProcess(el, ctx)
 		expect(shownValues(el.innerHTML)).toEqual(['5', '5'])
 	})
+
+	describe('a {{…}} the page shows but the note never wrote (an escaped `\\{\\{`, which renders as `{{`) stays text', () => {
+		// A quote of a PDF's words as *Copy quote* writes them: every `{` escaped, so the note holds no `{{…}}`.
+		// Inert references shaped as the page shows them (nothing here reads another note but the fake Budget).
+		const note = '**\\$total = 100**\n\n> [!quote]\n> Price \\{\\{\\$total}}, cell \\{\\{Budget:A6}}, picture \\{\\{\\$total|64}}, sum \\{\\{=1+1}}\n> — [[P.pdf#page=1|p. 1]]\n\n**\\$total = 200**'
+		const page = '<div class="callout"><div class="callout-content"><p>Price {{$total}}, cell {{Budget:A6}}, picture {{$total|64}}, sum {{=1+1}}<br>— <a>p. 1</a></p></div></div>'
+
+		test('in a note: neither a reference nor a calculation is worked out', () => {
+			const shown = render(note, 2, page, 4)
+			expect(shown).not.toContain('oxidian-ref')
+			expect(shown).toContain('Price {{$total}}, cell {{Budget:A6}}, picture {{$total|64}}, sum {{=1+1}}')
+		})
+
+		test('in an embed or a hover preview too', async () => {
+			const embedApp = { ...app, vault: { getFileByPath: () => here, cachedRead: async () => note } } as unknown as App
+			const embedPlugin = { app: embedApp, settings: plugin.settings } as unknown as OxidianPlugin
+			const el = doc.createElement('div')
+			el.innerHTML = page
+			const ctx = { sourcePath: here.path, getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext
+			await variablesReadingView(embedPlugin, new VariablesService(embedApp))(el, ctx)
+			expect(el.innerHTML).not.toContain('oxidian-ref')
+		})
+
+		test('a reference the note writes still shows; the one beside it that the note only shows does not', () => {
+			const written = '**\\$total = 100**\n\nNow {{\\$total}} and \\{\\{\\$total}}'
+			expect(shownValues(render(written, 2, '<p>Now {{$total}} and {{$total}}</p>'))).toEqual(['100'])
+		})
+	})
 })

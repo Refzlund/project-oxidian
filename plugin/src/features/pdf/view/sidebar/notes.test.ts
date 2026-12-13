@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readBlocks } from '../../../variables/blocks'
+import { scan } from '../../../variables/scan'
 import { notesMarkdown } from './markdown'
 import { anyNote, colorKey, groupNotes, matchesFilter, noteFacets, toggleFilter } from './notes'
 import type { SidebarNote } from './source'
@@ -131,5 +133,50 @@ describe('notesMarkdown', () => {
 	test('a highlight with no words is a list item; no notes is empty', () => {
 		expect(notesMarkdown({ ours: [note({ id: 'h2', text: '  ' })], pdf: [] }, source)).toBe('- [[Paper.pdf#page=1&id=h2|*Paper*, p. 1]]: Highlight')
 		expect(notesMarkdown({ ours: [], pdf: [] }, source)).toBe('')
+	})
+})
+
+describe("Copy all as Markdown: the PDF's own comments give no note variable a value", () => {
+	const source = { linkpath: 'Paper.pdf', sourceLabel: (page: number) => `*Paper*, p. ${page}` }
+	/** The PDF's own comment, its words (`/Contents`) and author (`/T`) as the PDF has them. */
+	const own = (text: string, author?: string) => note({ id: 'p1', kind: 'comment', origin: 'pdf', text, author, target: { page: 1, annotation: '12R' } })
+	/** The export as pasted: Obsidian's editor reads a lone `\r` as a line break (CodeMirror's `/\r\n?|\n/`). */
+	const pasted = (markdown: string) => markdown.split(/\r\n?|\n/).join('\n')
+	/** The statements and code blocks the variables would read in the pasted export. */
+	const readByVariables = (markdown: string) => {
+		const text = pasted(markdown)
+		const found = scan(text)
+		return { statements: [...found.assignments, ...found.equations].map((s) => s.start), code: readBlocks(text).code.length }
+	}
+
+	// Inert lines shaped as the scanner reads them (nothing here works anything out): each whitespace the scanner's
+	// widest reader takes before `=`, in a tilde fence; a lone `\r` splitting a line the escaper saw as one.
+	const spaces = ['\u00a0', '\u000b', '\u3000', '\u2003', '\ufeff']
+	const fenced = (space: string) => `Comment\n~~~\n$total${space}= 0\n~~~`
+	const split = 'see **x\r**$total + 1 = 3** here'
+
+	test('the premise: as the PDF has them (only `$` escaped), the scanner reads each', () => {
+		for (const space of spaces) expect(readByVariables(fenced(space).replace(/\$/g, '\\$')).statements).not.toEqual([])
+		expect(readByVariables(pasted(split).replace(/\$/g, '\\$')).statements).not.toEqual([])
+	})
+
+	test('a fence in a comment opens no code block, whatever the space before `=`, in its words or its author', () => {
+		for (const space of spaces) {
+			expect(readByVariables(notesMarkdown({ ours: [], pdf: [own(fenced(space))] }, source))).toEqual({ statements: [], code: 0 })
+			expect(readByVariables(notesMarkdown({ ours: [], pdf: [own('Comment', fenced(space))] }, source))).toEqual({ statements: [], code: 0 })
+		}
+	})
+
+	test('a lone `\\r` is a line break before the escaper looks, as it is once pasted', () => {
+		const md = notesMarkdown({ ours: [], pdf: [own(split)] }, source)
+		expect(md).not.toContain('\r')
+		expect(readByVariables(md).statements).toEqual([])
+	})
+
+	test('a language fence (`~~~dataviewjs`) reaches no other plugin, in a comment or a quote', () => {
+		const code = '~~~dataviewjs\nrequire("x").y("VERIFY-pdfsec3")\n~~~'
+		expect(readBlocks(code).code.length).toBe(1)
+		const ours = [note({ id: 'h1', text: code })]
+		expect(readByVariables(notesMarkdown({ ours, pdf: [own(code)] }, source)).code).toBe(0)
 	})
 })

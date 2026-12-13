@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { safeUrl } from '../render/pdf-links'
-import { shownAddress, webLinkChoices } from './web-link'
+import '../../../testing/obsidian-dom'
+import { addressParts, addressTitle, shownAddress, webLinkChoices } from './web-link'
 
 /*
 	The PDF's own web and mail links open only from a menu that shows the address (design → The PDF's own links):
@@ -62,4 +63,36 @@ test('the view opens a web link only from that menu, never on the click itself',
 	const askToOpen = source.slice(source.indexOf('#askToOpen(e: MouseEvent, url: string): void {'))
 	expect(askToOpen.slice(0, askToOpen.indexOf('\n\t}'))).toContain('.onClick(() => window.open(url))')
 	expect(source).toMatch(/if \(target\.kind === 'url'\) this\.#askToOpen\(e, target\.url\)/)
+})
+
+describe("on a phone too, the menu shows the site whole (Obsidian's phone menu cuts a title at its end)", () => {
+	const host = 'www.paypal.com.account-security-verification-center-login.example.invalid'
+	const url = `https://${host}/signin/${'a'.repeat(120)}/continue`
+
+	test('the address is its site, always whole, and what follows it, which alone may be shortened', () => {
+		const { site, rest } = addressParts(url)
+		expect(site).toBe(`https://${host}`)
+		expect(rest.startsWith('/signin/')).toBe(true)
+		expect(rest).toContain('…')
+		expect(site + rest).toBe(shownAddress(url))
+		expect(addressParts('mailto:a@example.invalid?subject=Hi')).toEqual({ site: 'mailto:a@example.invalid', rest: '?subject=…' })
+	})
+
+	test("the menu item's title puts the site on a line of its own, and the view uses it", async () => {
+		const title = addressTitle(url)
+		expect(title.querySelector('.oxidian-link-site')?.textContent).toBe(`https://${host}`)
+		expect(title.querySelector('.oxidian-link-rest')?.textContent).toBe(addressParts(url).rest)
+		const source = await Bun.file(join(import.meta.dir, 'pdf-view.ts')).text()
+		const askToOpen = source.slice(source.indexOf('#askToOpen(e: MouseEvent, url: string): void {'))
+		expect(askToOpen.slice(0, askToOpen.indexOf('\n\t}'))).toContain('item.setTitle(addressTitle(url))')
+	})
+
+	test('the stylesheet lets the site wrap where the phone menu would cut it, and never cuts it itself', async () => {
+		const css = (await Bun.file(join(import.meta.dir, '../../../../styles.css')).text()).replace(/\s+/g, ' ')
+		const rule = /\.menu-item-title \.oxidian-link-site \{([^}]*)\}/.exec(css)?.[1] ?? ''
+		expect(rule).toContain('display: block;')
+		expect(rule).toContain('white-space: normal;')
+		expect(rule).toContain('overflow-wrap: anywhere;')
+		expect(rule).not.toMatch(/overflow: hidden|text-overflow|line-clamp/)
+	})
 })
