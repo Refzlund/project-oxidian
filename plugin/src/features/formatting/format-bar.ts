@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension } from '@codemirror/state'
+import { Facet, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { editorInfoField, editorLivePreviewField, Menu, setIcon, type Events } from 'obsidian'
 import { openPalette } from '../maths-editor/palette/palette-opener'
@@ -296,6 +296,35 @@ const items: Item[] = [
 /** The bar's options, in order (`group` changes where a separator goes). */
 export const formatItems: readonly FormatItem[] = items
 
+/**
+ * What the "Add comment thread" button runs: given by the comments' note host (`comments/hosts/note-host.ts`)
+ * in the editors it hosts, absent elsewhere (the button then doesn't show). Separate from `%%` Comment, which
+ * writes an Obsidian comment into the text. Not in `formatItems`: drawings' text boxes host no threads.
+ */
+export interface CommentThreadAction {
+	/** Whether the button shows at all: comments are turned on (Settings → Comments). */
+	offered(view: EditorView): boolean
+	/** Whether a thread can be started on the selection now (text selected, not code, maths or a heading). */
+	available(view: EditorView): boolean
+	/** Opens a new thread's card on the selection. */
+	run(view: EditorView): void
+}
+
+/** The note host's `CommentThreadAction` for an editor, if it has one. */
+export const commentThreadAction = Facet.define<CommentThreadAction, CommentThreadAction | null>({
+	combine: (values) => values[0] ?? null
+})
+
+/**
+ * @description How the "Add comment thread" button shows in an editor: hidden where no note host gives the action
+ *   or comments are turned off, dimmed when nothing selected can be commented.
+ */
+export function threadButtonState(view: EditorView): { hidden: boolean; disabled: boolean } {
+	const action = view.state.facet(commentThreadAction)
+	if (!action || !action.offered(view)) return { hidden: true, disabled: true }
+	return { hidden: false, disabled: !action.available(view) }
+}
+
 /** The table cell being edited in this note, if any (see table-options.ts). */
 function tableCellIn(view: EditorView) {
 	return tableCellOf(view.state.field(editorInfoField, false)?.editor)
@@ -350,6 +379,7 @@ class FormatBar {
 			this.press(button, run, item.clear && (() => item.clear!(view, formatState(view.state))))
 			if (item.menu) this.hoverMenu(item, button)
 			this.buttons.set(item.id, button)
+			if (item.id === 'comment') this.threadButton = this.createThreadButton(list)
 		}
 		this.tableDom = this.createTableBar(doc)
 		this.styleBar = new TableStyleBar(doc, {
@@ -372,6 +402,29 @@ class FormatBar {
 		view.dom.appendChild(this.styleBar.dom)
 		bars.add(this)
 		this.refresh()
+	}
+
+	/** The "Add comment thread" button, after `%%` Comment (see `CommentThreadAction`). */
+	threadButton: HTMLElement | null = null
+
+	createThreadButton(list: HTMLElement): HTMLElement {
+		const button = list.createEl('button', {
+			cls: ['oxidian-format-item', 'clickable-icon', 'is-hidden'],
+			attr: { 'aria-label': 'Add comment thread', 'data-tooltip-position': 'top', 'data-format': 'comment-thread' }
+		})
+		setIcon(button, 'message-square-plus')
+		this.press(button, () => this.view.state.facet(commentThreadAction)?.run(this.view))
+		return button
+	}
+
+	/** Shows the thread button as `threadButtonState` says. */
+	refreshThreadButton() {
+		const button = this.threadButton
+		if (!button) return
+		const { hidden, disabled } = threadButtonState(this.view)
+		button.toggleClass('is-hidden', hidden)
+		button.toggleClass('is-disabled', disabled)
+		button.setAttr('aria-disabled', disabled ? 'true' : null)
 	}
 
 	/** The table bar: its options (a separator between groups) to the left of its button. */
@@ -599,6 +652,7 @@ class FormatBar {
 			anyActive ||= active
 		}
 		this.dom.toggleClass('has-active', showActive && anyActive)
+		this.refreshThreadButton()
 		// The heading option shows the heading's level (H1–H6).
 		const headingIcon = state.heading ? `heading-${state.heading}` : 'heading'
 		const headingButton = this.buttons.get('heading')!

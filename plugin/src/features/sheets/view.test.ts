@@ -1,11 +1,17 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
 import type { TFile } from 'obsidian'
+import { compileRunes } from '../../testing/rune-modules'
+import type { CommentsStore as Store } from '../comments/store.svelte'
 import { parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { readSheetNote, sheetBlock } from './format'
 import type { Spreadsheet } from './model'
+import { appendLines, readLines } from '@oxidian/comments/section'
+import type { CommentLine } from '@oxidian/comments/lines'
+import { withThreadOn } from './comment-cells'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -114,11 +120,17 @@ class SessionStandIn {
 	/** A cell being typed in, not committed yet. */
 	typing: { cell: string; text: string } | null = null
 	markdown = { clear() {}, clearValues() {} }
+	/** The next save's values section throws (as a stack overflow in it once did). */
+	failNextSave = false
 	constructor(
 		public host: unknown,
 		public onChange: (spreadsheet: Spreadsheet) => void
 	) {}
 	get workbook() {
+		if (this.failNextSave) {
+			this.failNextSave = false
+			throw new RangeError('Maximum call stack size exceeded')
+		}
 		return new Workbook(this.spreadsheet)
 	}
 	load(spreadsheet: Spreadsheet, _fresh: boolean) {
@@ -128,6 +140,12 @@ class SessionStandIn {
 	type(cell: string, text: string) {
 		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
 		this.onChange(this.spreadsheet)
+	}
+	/** A change made through the session (a comment's anchor). */
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		this.spreadsheet = change(this.spreadsheet)
+		this.onChange(this.spreadsheet)
+		return true
 	}
 	commitEdit(_then: unknown) {
 		const typing = this.typing
@@ -266,6 +284,18 @@ describe('the selection’s sum', () => {
 	})
 })
 
+describe('a save that throws', () => {
+	test('leaves the change unsaved, so the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		await expect(view.save()).rejects.toThrow('Maximum call stack size exceeded')
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBeUndefined()
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+	})
+})
+
 describe('closing the view', () => {
 	test('saves what was changed and what is being typed, as Obsidian’s own close does', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
@@ -360,5 +390,162 @@ describe('saving while a change arrives from elsewhere', () => {
 		await settle()
 		expect(loads).toEqual([])
 		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+})
+
+describe('writing comments through the view’s own save path', () => {
+	/** A thread's line, or a message in it, by `name` (another device's or ours). */
+	const thread = (id: string): CommentLine => ({ type: 'thread', id, by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' })
+	const message = (id: string, threadId: string, text: string): CommentLine => ({ type: 'message', id, thread: threadId, by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z', text })
+	/** Messages in the note's comments section, by text. */
+	const messages = (text: string) => readLines(text).flatMap((line) => (line.type === 'message' ? [line.text] : []))
+	/** Counts the vault's writes. */
+	const countWrites = (vault: ReturnType<typeof fakeApp>) => {
+		const counter = { writes: [] as string[] }
+		const modify = vault.app.vault.modify
+		vault.app.vault.modify = async (file, text) => {
+			counter.writes.push(text)
+			await modify(file, text)
+		}
+		return counter
+	}
+	const withThread = (cells: Record<string, string>) => `${noteText(cells)}
+<!-- oxidian-comments
+{"type":"thread","id":"t0000001","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z"}
+-->
+`
+
+	test('a reply goes out in a save of its own, after unsaved cell changes went out in theirs', async () => {
+		const { vault, view, session } = await openView({ Budget: withThread({ A1: '1' }) }, 'Budget')
+		const counter = countWrites(vault)
+		session.type('A1', '2')
+		await view.writeComments({ section: (text) => [appendLines(text, [message('m0000001', 't0000001', 'ours')])] })
+		expect(counter.writes).toHaveLength(2)
+		expect(inputIn(counter.writes[0], 'A1')).toBe('2')
+		expect(messages(counter.writes[0])).toEqual([])
+		expect(messages(counter.writes[1])).toEqual(['ours'])
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+
+	test('a new thread’s anchor and its lines go out in one save', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const counter = countWrites(vault)
+		await view.writeComments({
+			section: (text) => [appendLines(text, [thread('t0000002'), message('m0000002', 't0000002', 'first')])],
+			cells: (s) => withThreadOn(s, { sheet: 's1', cell: 'B2' }, 't0000002')
+		})
+		expect(counter.writes).toHaveLength(1)
+		expect(messages(counter.writes[0])).toEqual(['first'])
+		expect(readSheetNote(counter.writes[0]).spreadsheet.cells.find((c) => c.cell === 'B2')?.comments).toEqual([{ thread: 't0000002' }])
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B2')?.comments).toEqual([{ thread: 't0000002' }])
+	})
+
+	test('two devices replying: each reply is written against the text the other’s arrived in, and both are kept', async () => {
+		const { vault, view, session } = await openView({ Budget: withThread({ A1: '1' }) }, 'Budget')
+		// Another device's reply arrives (sync wrote it into the note) while this one has a cell change unsaved.
+		session.type('A1', 'ours')
+		vault.outside('Budget', applyAppend(vault.disk('Budget'), message('mtheirs1', 't0000001', 'theirs')))
+		// Our reply, sent at once: it waits for the outside change to be read, then is applied to that text.
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours001', 't0000001', 'ours')])] })
+		await settle()
+		expect(messages(vault.disk('Budget'))).toEqual(['theirs', 'ours'])
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('ours')
+
+		// And a reply landing while our reply's save is under way is taken in, not written over.
+		vault.state.duringWrite = async () => vault.outside('Budget', applyAppend(vault.disk('Budget'), message('mtheirs2', 't0000001', 'theirs again')))
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours002', 't0000001', 'ours again')])] })
+		await settle()
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours003', 't0000001', 'last')])] })
+		await settle()
+		expect(messages(vault.disk('Budget'))).toEqual(['theirs', 'ours', 'ours again', 'theirs again', 'last'])
+	})
+
+	test('a note whose sheet block is unclosed refuses, writing nothing', async () => {
+		const unclosed = '---\noxidian-sheet: true\n---\n```oxidian-sheet\n{"type":"header","version":1}\n\nAfter the block\n'
+		const { vault, view } = await openView({ Budget: unclosed }, 'Budget')
+		const counter = countWrites(vault)
+		await expect(view.writeComments({ section: (text) => [appendLines(text, [thread('t0000003')])] })).rejects.toThrow(/closing/)
+		expect(counter.writes).toEqual([])
+		expect(vault.disk('Budget')).toBe(unclosed)
+	})
+})
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments, writing nothing', async () => {
+		const text = `${noteText({ A1: '1' })}\nSome code:\n\n\`\`\`js\nlet x = 1\n`
+		const { vault, view } = await openView({ Budget: text }, 'Budget')
+		await expect(view.writeComments({ section: (t) => [appendLines(t, [{ type: 'thread', id: 't0000004', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }])] })).rejects.toThrow(/never closed/)
+		expect(vault.disk('Budget')).toBe(text)
+	})
+})
+
+/** `text` with `line` added to its comments section. */
+function applyAppend(text: string, line: CommentLine): string {
+	const edit = appendLines(text, [line])
+	return text.slice(0, edit.from) + edit.insert + text.slice(edit.to)
+}
+
+/*
+	The comments store keys a host by its path when it attaches (`CommentsStore.attach`), and Obsidian opens a
+	view before it reads the note into it: these use the REAL store, so a host attached under '' (or under the
+	old name after a rename) shows and saves nothing.
+*/
+
+const runes = await compileRunes(join(import.meta.dir, '../comments'), ['store'])
+const { CommentsStore } = await runes.load<{ CommentsStore: typeof Store }>('store')
+afterAll(() => runes.remove())
+
+/** A spreadsheet view opened with comments set up (before its note is read, as Obsidian does), over the real store. */
+async function openWithStore(notes: Record<string, string>, name: string) {
+	const store = new CommentsStore({ author: () => ({ by: 'p1', name: 'Ann' }), gate: () => null })
+	const attached: string[] = []
+	const ui = {
+		attach: (host: { path: string }) => {
+			attached.push(host.path)
+			return store.attach(host as never)
+		},
+		gate: () => null
+	}
+	const vault = fakeApp(notes)
+	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} }, comments: ui }
+	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} }) as InstanceType<typeof SheetView> & LoadsFiles
+	// (The comment layers are made in the view's own element.)
+	const element = () => ({ className: '', remove() {} })
+	Object.assign(view.contentEl, { ownerDocument: { createElement: element }, appendChild() {} })
+	await view.onOpen()
+	vault.watch(view)
+	await view.loadFile(vault.file(name))
+	/** The ids of the threads the store holds for `path`, or null when it holds nothing there. */
+	const threadsAt = (path: string) => store.fileFor(path)?.threads.map((t) => t.id) ?? null
+	return { vault, view, store, attached, threadsAt }
+}
+
+describe('the comments of the note shown (mutant: the host attached under the path it had when the view opened)', () => {
+	const withThread = (id: string) => `${noteText({ A1: '1' })}\n<!-- oxidian-comments\n{"type":"thread","id":"${id}","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z"}\n-->\n`
+
+	test('a thread is found under the note’s path once it is read, and nothing is kept under no path', async () => {
+		const { threadsAt, attached } = await openWithStore({ Budget: withThread('t0000001') }, 'Budget')
+		expect(threadsAt('Budget.md')).toEqual(['t0000001'])
+		expect(threadsAt('')).toBeNull()
+		expect(attached).toEqual(['Budget.md'])
+	})
+
+	test('renamed, its threads follow it to the new path', async () => {
+		const { vault, view, threadsAt } = await openWithStore({ Budget: withThread('t0000001') }, 'Budget')
+		const file = vault.file('Budget') as unknown as { path: string; basename: string }
+		file.path = 'Money/Budget 2026.md'
+		file.basename = 'Budget 2026'
+		await view.onRename(file as never)
+		expect(threadsAt('Money/Budget 2026.md')).toEqual(['t0000001'])
+		expect(threadsAt('Budget.md')).toBeNull()
+	})
+
+	test('another note opened in the same tab shows its own threads, and the first note’s are let go untouched', async () => {
+		const { vault, view, store, threadsAt } = await openWithStore({ Budget: withThread('t0000001'), Costs: withThread('t0000009') }, 'Budget')
+		const first = store.fileFor('Budget.md')!
+		await view.loadFile(vault.file('Costs'))
+		expect(threadsAt('Costs.md')).toEqual(['t0000009'])
+		expect(threadsAt('Budget.md')).toBeNull()
+		expect(first.threads.map((t) => t.id)).toEqual(['t0000001'])
 	})
 })

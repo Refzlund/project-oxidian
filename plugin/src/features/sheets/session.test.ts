@@ -6,6 +6,7 @@ import { compileModule } from 'svelte/compiler'
 import { parseRange } from './address'
 import { copySelection, fillTyped } from './commands'
 import { cellAt } from './edit'
+import { mathsEditStart, startWithPick } from './math-cell'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { Spreadsheet } from './model'
 import type { SheetSession as Session } from './session.svelte'
@@ -105,6 +106,37 @@ describe('typing in a cell with Markdown emphasis (the real session)', () => {
 	})
 })
 
+describe('a maths palette pick with no cell edited (the real session)', () => {
+	/** The maths editor a cell may use, on a stand-in runtime that keeps any LaTeX as written. */
+	const maths = { runtime: { carries: () => true } } as unknown as Parameters<typeof mathsEditStart>[1]
+
+	test('a cell holding one formula is edited, a maths field from the start, the pick held for it once', () => {
+		const session = sessionOn(spreadsheetWith({ A1: '$x+1$' }), 'A1')
+		startWithPick(session, '\\frac{#?}{#?}')
+		expect(session.editing?.text).toBe('$x+1$')
+		expect(mathsEditStart(session.editing!, maths)).toBe('$x+1$')
+		expect(session.takePick()).toBe('\\frac{#?}{#?}')
+		// Taken: a field opened again for this edit (the formula bar and back) doesn't put it in twice.
+		expect(session.takePick()).toBeNull()
+		// Escape leaves the cell as it was.
+		session.cancelEdit()
+		expect(inputAt(session, 'A1')).toBe('$x+1$')
+	})
+
+	test('any other cell, empty or not, is typed over with a new formula, as `$$` typed into it starts one', () => {
+		for (const input of [undefined, '42']) {
+			const session = sessionOn(spreadsheetWith(input === undefined ? {} : { A1: input }), 'A1')
+			startWithPick(session, '\\sqrt{#?}')
+			expect([input, session.editing?.text, mathsEditStart(session.editing!, maths)]).toEqual([input, '$$', ''])
+			// The edit goes on in its maths field, the pick still held for it.
+			session.editAsMaths('')
+			expect(session.takePick()).toBe('\\sqrt{#?}')
+			session.cancelEdit()
+			expect(inputAt(session, 'A1')).toBe(input)
+		}
+	})
+})
+
 describe('outside values', () => {
 	/** A session whose outside variables answer nothing, `bad` being assigned (an error) and every other name unknown. */
 	const withOutside = (cells: Record<string, string>) => {
@@ -121,5 +153,65 @@ describe('outside values', () => {
 		expect(session.workbook.value('s1', 1, 0)).toMatchObject({ error: '#N/A', message: 'The maths engine isn’t running.' })
 		// A plot's copy reads the same outside values.
 		expect(session.copyWorkbook().value('s1', 0, 0)).toEqual({ error: '#NAME?', message: "Unknown variable: '$bad'." })
+	})
+})
+
+/*
+	The cells' comment anchors through undo and redo: the session tells its comments host which threads'
+	anchors an undo or redo takes away or brings back (`travelled`), and which an ordinary edit takes away
+	(`anchorsTaken`), so a thread's lines can follow its anchor (`drawings/thread-undo.ts`).
+*/
+describe('comment anchors through undo and redo (mutant: the comments never told)', () => {
+	/** A real session whose comments host records what it was told. */
+	function withComments() {
+		const told: string[] = []
+		const comments = {
+			following: true,
+			travelled: (gone: readonly string[], back: readonly string[]) => void told.push(`travelled -${gone.join(',')} +${back.join(',')}`),
+			anchorsTaken: (threads: readonly string[]) => void told.push(`taken ${threads.join(',')}`)
+		}
+		const session = new SheetSession({ openLink() {}, notify() {}, comments } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: '1' }), true)
+		return { session, comments, told }
+	}
+	const withThread = (spreadsheet: Spreadsheet, thread: string): Spreadsheet => ({ ...spreadsheet, cells: [...spreadsheet.cells, { sheet: 's1', cell: 'B2', comments: [{ thread }] }] })
+	const withoutThreads = (spreadsheet: Spreadsheet): Spreadsheet => ({ ...spreadsheet, cells: spreadsheet.cells.filter((cell) => !cell.comments) })
+
+	test('undoing a comment’s anchor takes it away; redoing brings it back', () => {
+		const { session, told } = withComments()
+		session.apply((s) => withThread(s, 't0000001'))
+		session.undo()
+		session.redo()
+		expect(told).toEqual(['travelled -t0000001 +', 'travelled - +t0000001'])
+	})
+
+	test('an edit taking an anchor away says so; one that doesn’t, nothing', () => {
+		const { session, told } = withComments()
+		session.apply((s) => withThread(s, 't0000001'))
+		session.apply((s) => s)
+		session.apply((s) => withoutThreads(s))
+		expect(told).toEqual(['taken t0000001'])
+	})
+
+	test('while no thread follows its anchor, nothing is worked out or told', () => {
+		const { session, comments, told } = withComments()
+		comments.following = false
+		session.apply((s) => withThread(s, 't0000001'))
+		session.undo()
+		session.apply((s) => withoutThreads(withThread(s, 't0000002')))
+		expect(told).toEqual([])
+	})
+})
+
+describe('the Comment tool and the Comments setting', () => {
+	test('armed, then comments turned off: no longer armed (its button is hidden); never armed while off', () => {
+		const session = new SheetSession({ openLink() {}, notify() {}, comments: {} } as unknown as ConstructorParameters<typeof Session>[0])
+		session.options = { ...session.options, comments: true }
+		session.commentTool = true
+		expect(session.commentTool).toBe(true)
+		session.options = { ...session.options, comments: false }
+		expect(session.commentTool).toBe(false)
+		session.commentTool = true
+		expect(session.commentTool).toBe(false)
 	})
 })

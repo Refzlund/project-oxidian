@@ -1,6 +1,6 @@
 {
 	"name": "@oxidian/plugin",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -35,6 +35,7 @@
 		"@formulajs/formulajs": "^4.6.1",
 		"@oxidian/access": "workspace:*",
 		"@oxidian/calendar": "workspace:*",
+		"@oxidian/comments": "workspace:*",
 		"@oxidian/content": "workspace:*",
 		"@oxidian/drawing": "workspace:*",
 		"@oxidian/filters": "workspace:*",

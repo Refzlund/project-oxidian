@@ -30,7 +30,7 @@
 		const field = mathCellField(maths, doc, cellFormula(session.editing?.text ?? '') ?? '', sessionCallbacks(session, oncommit, doc))
 		field.setAttribute('aria-label', label)
 		box.append(field)
-		const stopPalette = cellPalette(maths, field)
+		const stopPalette = cellPalette(maths, field, session.takePick())
 		return () => {
 			stopPalette()
 			field.remove()

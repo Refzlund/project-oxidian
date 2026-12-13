@@ -9,7 +9,7 @@ import {
 	EditorView,
 	type ViewUpdate
 } from '@codemirror/view'
-import { editorLivePreviewField } from 'obsidian'
+import { editorLivePreviewField, Platform } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { notePath } from '../../shared/editor'
 import { valueKey } from '../math/value-key'
@@ -35,11 +35,11 @@ import {
 	interactiveClass,
 	keepRenderedAttr,
 	renderReference,
-	resizeHandleClass,
-	answerToWrite
+	resizeHandleClass
 } from './render'
-import { paragraphAbove } from './escape'
 import { latexToWrite, setAnswerContent, typesetLatex } from './typeset'
+import { answerInsertChange } from './answer-actions'
+import { bindAnswerMenu, editorSite } from './answer-menu'
 import type { TypesetMode } from './typeset-modes'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
@@ -191,12 +191,23 @@ export class AnswerWidget extends WidgetType {
 		const el = view.dom.ownerDocument.createElement('span')
 		el.className = answerClass
 		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
-		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
+		const help = `${this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'}; right-click for more`
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
-			insertAnswer(view, this.answer, event.altKey)
+			// The right button (and Ctrl-click on a Mac, the same press there) opens the answer's menu instead (`answer-menu.ts`).
+			if (event.button === 0 && !(event.ctrlKey && Platform.isMacOS)) insertAnswer(view, this.answer, event.altKey)
 		})
+		const { answer, writesLatex } = this
+		bindAnswerMenu(el, answer, () =>
+			editorSite(view, answer, {
+				evaluation: drawnEvaluations.get(view),
+				inCode: !!answer.query.inCode || isInsideSkippedNode(view.state, answer.query.answerAt),
+				writesLatex,
+				sourcePath: notePath(view.state),
+				insert: (current, asLatex) => insertAnswer(view, current, asLatex)
+			})
+		)
 		return el
 	}
 
@@ -215,7 +226,8 @@ class NoticeWidget extends WidgetType {
 	}
 
 	eq(other: NoticeWidget) {
-		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt
+		const reason = ({ result }: Answer) => ('error' in result ? result.error : '')
+		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt && reason(other.answer) === reason(this.answer)
 	}
 
 	toDOM() {
@@ -249,39 +261,40 @@ class PendingAnswerWidget extends WidgetType {
 	}
 }
 
-/** How many lines above an answer's are read for its paragraph, as auto-escape reads them. */
-const paragraphLookBack = 50
-
 /**
  * Writes an answer into the note after its `=`: as note text, with `\$` where the note would read a `$` as
- * maths (see `answerToWrite`), or as LaTeX, `$\frac{1}{2}$` (`latexToWrite`), which in code it never is.
+ * maths, or as LaTeX, `$\frac{1}{2}$`, which in code it never is (`answerInsertChange`). The answer menu's
+ * "Insert the answer" writes it this way too (`answer-menu.ts`).
  */
-function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
+export function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
 	const { answerAt } = answer.query
-	const line = view.state.doc.lineAt(answerAt)
-	const linesAbove: string[] = []
-	for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
 	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
-	const latex = asLatex && !inCode ? latexToWrite(answer) : null
-	const insert = latex ?? answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
-	if (insert === null) return
+	const change = answerInsertChange(answer, { text: view.state.doc.toString(), query: answer.query, inCode }, asLatex)
+	if (change === null) return
 	view.dispatch({
-		changes: { from: answerAt, insert },
-		selection: { anchor: answerAt + insert.length },
+		changes: change,
+		// (After the answer: a formula's own `=` moved out makes the change start before `answerAt`.)
+		selection: { anchor: change.from + change.insert.length },
 		userEvent: 'input'
 	})
 	view.focus()
 }
 
-/** The shown answer the cursor is right after (only spaces between it and the calculation's `=`), if any. */
+/**
+ * The shown answer the cursor is right after (only spaces between it and the calculation's `=`), if any; for a
+ * formula asking with its own `=` (`$\frac12=$`), the cursor may also be between that `=` and the closing `$`.
+ */
 function answerAtCursor(view: EditorView): Answer | null {
 	const cursor = view.state.selection.main
 	if (!cursor.empty || view.state.selection.ranges.length !== 1) return null
 	const line = view.state.doc.lineAt(cursor.head)
 	const answer = shownAnswers.get(view)?.find(({ query }) => {
-		if (query.end < line.from || query.end > line.to || cursor.head < query.end) return false
-		return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
+		if (query.end < line.from || query.end > line.to) return false
+		if (cursor.head >= query.end) return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
+		// Inside the maths, after its own `=`: only spaces and the closing `$` to come.
+		const inside = query.equalsInMaths
+		return !!inside && cursor.head >= inside.to && view.state.doc.sliceString(cursor.head, query.end).replace(/\$/g, '').trim() === ''
 	})
 	return answer ?? null
 }
@@ -382,7 +395,8 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				if (showAnswers) {
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
 					shownAnswers.set(view, answers)
-					ranges.push(...answerDecorations(view, answers, math.typesetAnswers))
+					// Failures too: each shows its notice, a "?" or "no rates yet" (`answerNotice`); Tab takes only answers.
+					ranges.push(...answerDecorations(view, evaluation.answers, math.typesetAnswers))
 					ranges.push(...pendingAnswerDecorations(view, evaluation.answers))
 					ranges.push(...formulaErrorDecorations(view, evaluation.answers))
 				}

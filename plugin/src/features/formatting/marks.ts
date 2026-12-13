@@ -35,6 +35,7 @@ import {
 } from './extended'
 import { imageStyleParts, readImagePart } from '../image-bar/image-look'
 import { cellStyleParts, readCellPart, splitRuleParts } from './cell-look'
+import { anyMarkTag, hasMarkTag, tagPattern, threadOf } from './mark-tags'
 
 /** A mark's opening tag. */
 export const markOpen = (id: number) => `<o-${id}>`
@@ -48,31 +49,54 @@ export function markId(tag: string): number | null {
 }
 
 /**
- * Text with its marks' tags taken out (an escaped `\<o-1>` is text and stays): what a styled table cell's
- * value is to anything reading it as data (a chart, say), `<o-3>1234.5</o-3>` being 1234.5.
+ * Text with its tags taken out, marks' and comment anchors' alike (an escaped `\<o-1>` is text and stays):
+ * what a styled or commented table cell's value is to anything reading it as data (a chart, say),
+ * `<o-3>1234.5</o-3>` being 1234.5.
  */
-export const withoutMarkTags = (text: string) => text.replace(/(?<!\\)<\/?o-\d{1,6}>/g, '')
+export const withoutMarkTags = (text: string) => text.replace(new RegExp(`(?<!\\\\)</?${tagPattern}>`, 'g'), '')
 
-/** A mark in a line: a styled span whose look comes from the formatting section. */
-export interface MarkSpan extends StyledSpan {
-	id: number
+/** A pair of tags of either family in a line (see `mark-tags.ts`): a mark or a comment anchor. */
+export interface TagSpan extends StyledSpan {
+	/** The tags' name: `o-3`, `oc-k3a9x2m1`. Pairing compares names. */
+	tag: string
+	/** A mark's number; null for an anchor. */
+	id: number | null
+	/** An anchor's thread id; null for a mark. */
+	thread: string | null
 }
 
-const tagAt = /<(\/?)o-(\d{1,6})>/y
+/** A mark in a line: a styled span whose look comes from the formatting section. */
+export interface MarkSpan extends TagSpan {
+	id: number
+	thread: null
+}
+
+/** A comment anchor in a line: the text a thread is about. Never styled (its `style` is empty). */
+export interface AnchorSpan extends TagSpan {
+	id: null
+	thread: string
+}
+
+const tagAt = new RegExp(`<(\\/?)${tagPattern}>`, 'y')
 
 /**
  * The marks in `text` (one line), in the order they open. A closing tag closes the innermost open mark with
- * its number; tags without a partner aren't marks. `styleOf(id)`: the mark's look (missing: unstyled, but
+ * its name; tags without a partner aren't marks. `styleOf(id)`: the mark's look (missing: unstyled, but
  * still a mark). `skip(i)`: true where the text isn't Markdown (code, maths), so tags there don't count.
+ * `families`: 'style' (the default) gives formatting marks only, so comment anchors never take part in
+ * style matching; 'all' gives anchors too, paired and nested by the same rules.
  */
+export function findMarkSpans(text: string, styleOf: (id: number) => TextStyle | undefined, skip?: (i: number) => boolean, families?: 'style'): MarkSpan[]
+export function findMarkSpans(text: string, styleOf: (id: number) => TextStyle | undefined, skip: ((i: number) => boolean) | undefined, families: 'all'): (MarkSpan | AnchorSpan)[]
 export function findMarkSpans(
 	text: string,
 	styleOf: (id: number) => TextStyle | undefined,
-	skip: (i: number) => boolean = () => false
-): MarkSpan[] {
-	const spans: MarkSpan[] = []
-	const open: { id: number; from: number; openTo: number; index: number }[] = []
-	if (!text.includes('o-')) return spans
+	skip: (i: number) => boolean = () => false,
+	families: 'style' | 'all' = 'style'
+): (MarkSpan | AnchorSpan)[] {
+	const spans: (MarkSpan | AnchorSpan)[] = []
+	const open: { tag: string; from: number; openTo: number; index: number }[] = []
+	if (!hasMarkTag(text)) return spans
 	for (let i = 0; i < text.length; ) {
 		if (skip(i)) {
 			i++
@@ -92,28 +116,32 @@ export function findMarkSpans(
 			i++
 			continue
 		}
-		const id = Number(m[2])
+		const tag = m[2]
 		const end = i + m[0].length
 		if (m[1]) {
-			// Innermost open mark with this number (a tag can't close a different mark).
+			// Innermost open tag with this name (a tag can't close a different mark).
 			let k = open.length - 1
-			while (k >= 0 && open[k].id !== id) k--
+			while (k >= 0 && open[k].tag !== tag) k--
 			if (k >= 0) {
 				const o = open.splice(k, 1)[0]
-				spans[o.index] = { from: o.from, openTo: o.openTo, closeFrom: i, to: end, id, spec: `o-${id}`, style: styleOf(id) ?? {} }
+				const at = { from: o.from, openTo: o.openTo, closeFrom: i, to: end, tag, spec: tag }
+				const thread = threadOf(tag)
+				spans[o.index] = thread ? { ...at, id: null, thread, style: {} } : { ...at, id: Number(tag.slice(2)), thread: null, style: styleOf(Number(tag.slice(2))) ?? {} }
 			}
 		} else {
-			open.push({ id, from: i, openTo: end, index: spans.length })
+			open.push({ tag, from: i, openTo: end, index: spans.length })
 			spans.length++
 		}
 		i = end
 	}
-	return spans.filter(Boolean)
+	const found = spans.filter(Boolean)
+	return families === 'all' ? found : found.filter((s) => s.thread === null)
 }
 
 /** A tag without its partner on the line: an opening tag never closed, or a closing tag never opened. */
 interface LoneTag {
-	id: number
+	/** Its name: `o-3`, `oc-k3a9x2m1`. */
+	tag: string
 	/** Where the tag is in the line. */
 	from: number
 	to: number
@@ -135,11 +163,11 @@ function loneTags(text: string, skip: (i: number) => boolean): LoneTag[] {
 			i++
 			continue
 		}
-		const tag = { id: Number(m[2]), from: i, to: i + m[0].length, closing: !!m[1] }
+		const tag = { tag: m[2], from: i, to: i + m[0].length, closing: !!m[1] }
 		if (!tag.closing) open.push(tag)
 		else {
 			let k = open.length - 1
-			while (k >= 0 && open[k].id !== tag.id) k--
+			while (k >= 0 && open[k].tag !== tag.tag) k--
 			if (k >= 0) open.splice(k, 1)
 			else lone.push(tag)
 		}
@@ -156,6 +184,7 @@ function loneTags(text: string, skip: (i: number) => boolean): LoneTag[] {
  * `broken(tag)`: which lone tags to mend (those an edit just left alone; a tag written by hand is left).
  * The edits are in `text`'s offsets, sorted. Tags added at one spot nest with each other and with the tags
  * already there: an opening tag goes after closing tags at its spot, a closing tag before opening tags.
+ * Comment anchors (`<oc-…>`) are mended the same way, each piece keeping the thread's name.
  */
 export function mendMarks(
 	text: string,
@@ -167,7 +196,7 @@ export function mendMarks(
 	if (!lone.length) return []
 	const textStart = /^(\s*(?:>\s*)*)((?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?|#{1,6}\s+)?/.exec(text)![0].length
 	/** Whether a stretch holds no text but tags and spaces. */
-	const blank = (from: number, to: number) => !text.slice(from, to).replace(/<\/?o-\d{1,6}>/g, '').trim()
+	const blank = (from: number, to: number) => !text.slice(from, to).replace(anyMarkTag, '').trim()
 	/** Past the closing tags starting at `at` (an added opening tag goes after what closes there). */
 	const afterClosers = (at: number) => {
 		for (let m = closersAt.exec(text.slice(at)); m; m = closersAt.exec(text.slice(at))) at += m[0].length
@@ -184,11 +213,11 @@ export function mendMarks(
 		if (tag.closing) {
 			const at = Math.min(afterClosers([...cuts].reverse().find((c) => c <= tag.from) ?? Math.min(textStart, tag.from)), tag.from)
 			if (blank(at, tag.from)) removed.push({ from: tag.from, to: tag.to, insert: '' })
-			else added.push({ from: at, to: at, insert: markOpen(tag.id), closer: false, partner: tag.from })
+			else added.push({ from: at, to: at, insert: `<${tag.tag}>`, closer: false, partner: tag.from })
 		} else {
 			const at = Math.max(beforeOpeners(cuts.find((c) => c >= tag.to) ?? text.length), tag.to)
 			if (blank(tag.to, at)) removed.push({ from: tag.from, to: tag.to, insert: '' })
-			else added.push({ from: at, to: at, insert: markClose(tag.id), closer: true, partner: tag.from })
+			else added.push({ from: at, to: at, insert: `</${tag.tag}>`, closer: true, partner: tag.from })
 		}
 	}
 	// Where several land on one spot, they nest: closers before openers, the mark opened last closed first, and
@@ -204,8 +233,8 @@ export function mendMarks(
 	return [...edits, ...removed].sort((a, b) => a.from - b.from || a.to - b.to)
 }
 
-const closersAt = /^<\/o-\d{1,6}>/
-const openersBefore = /<o-\d{1,6}>$/
+const closersAt = new RegExp(`^</${tagPattern}>`)
+const openersBefore = new RegExp(`<${tagPattern}>$`)
 
 /** The tags of one line that have no partner on it, as `mendMarks` reads them (positions in the line). */
 export function loneTagsOf(text: string, skip: (i: number) => boolean = () => false): { from: number; to: number; closing: boolean }[] {
@@ -226,6 +255,8 @@ export function usedMarkIds(text: string): Set<number> {
 	In the editor two marks (or a mark and `**bold**`) may cross, but rendered HTML can't: an end tag closes
 	everything opened inside it, so Reading view and PDF would end a style early. So after every edit a mark
 	that crosses another stretch is split around that stretch's edge (closed before it, opened again after).
+	Comment anchors (`<oc-…>`) are split the same way, and an anchor left holding nothing is removed, which
+	detaches its thread.
 */
 
 /** A stretch a mark must nest with: its opening marker is `from`–`openTo`, its closing `closeFrom`–`to`. */
@@ -302,7 +333,7 @@ export function nestMarks(
 	for (let guard = 0; guard < 200; guard++) {
 		// (Stretches an edit took apart, e.g. a `==highlight==` that became a mark, are no longer stretches.)
 		foreign = foreign.filter(isStretch)
-		const marks = findMarkSpans(current, () => ({}), skipNow)
+		const marks = findMarkSpans(current, () => ({}), skipNow, 'all')
 		const split = findCrossing(marks, [...marks, ...foreign], current)
 		if (!split) {
 			settled = true
@@ -316,7 +347,7 @@ export function nestMarks(
 		return { text, map: (pos) => pos }
 	}
 	for (let guard = 0; guard < 50; guard++) {
-		const empty = findMarkSpans(current, () => ({}), skipNow).filter((m) => m.openTo === m.closeFrom)
+		const empty = findMarkSpans(current, () => ({}), skipNow, 'all').filter((m) => m.openTo === m.closeFrom)
 		if (!empty.length) break
 		apply(empty.flatMap((m) => [{ from: m.from, to: m.openTo, insert: '' }, { from: m.closeFrom, to: m.to, insert: '' }]))
 	}
@@ -343,7 +374,7 @@ function unmap(pos: number, edits: readonly LineEdit[]): number {
 const isStretch = (s: Stretch) => s.from < s.openTo && s.openTo <= s.closeFrom && s.closeFrom < s.to
 
 /** The edits that split the first mark found crossing another stretch, or null when none cross. */
-function findCrossing(marks: readonly MarkSpan[], all: readonly Stretch[], text: string): LineEdit[] | null {
+function findCrossing(marks: readonly TagSpan[], all: readonly Stretch[], text: string): LineEdit[] | null {
 	for (const m of marks) {
 		const open = text.slice(m.from, m.openTo)
 		const close = text.slice(m.closeFrom, m.to)

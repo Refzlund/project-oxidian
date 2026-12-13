@@ -613,23 +613,10 @@ function listenToHost(host: HTMLElement) {
 	host.addEventListener(
 		'keydown',
 		(event) => {
-			const { binding, view: editor, context, anchor } = hostState()
+			const { binding, view: editor, context } = hostState()
 			// Shift on its way to a character: the character's key is the one that counts.
 			if (!binding || isModifierKey(event.key)) return
 			const { field } = binding
-			// Escape leaves a floating field for the note, after the formula, and a field in place where its
-			// editor, or one it sits in, asks for that (`escapeLeavesIn`: a drawing's text). (In LaTeX entry it is MathLive's,
-			// which ends the entry; in a note's field in place, MathLive's too: it starts LaTeX entry.)
-			const escapeLeaves = anchor !== null || escapeLeavesIn(editor)
-			if (escapeLeaves && event.key === 'Escape' && field.mode !== 'latex') {
-				event.preventDefault()
-				event.stopPropagation()
-				// (Each keystroke is in the note already: nothing to write.)
-				const formula = formulaOfHost(editor, host)
-				if (formula) leaveFormula(editor, formula, 'forward')
-				closeFloatingField(editor)
-				return
-			}
 			// MathLive's own "Backspace after a shortcut undoes it" never fires in 0.111.4 (the snapshot taken
 			// after a shortcut clears `lastOp`), so it is done here: one step back in the field's own stack,
 			// which holds the typed characters (`x>=`) just before the conversion. Only one step is ever taken,
@@ -704,8 +691,8 @@ function listenToHost(host: HTMLElement) {
 /**
  * @description Wires a field into the note's editor, for as long as it is the formula's open field.
  * Side effects: the field's listeners. Each keystroke is written into the note, and so is what reaches
- * the field another way (the phone's maths keyboard, commands); leaving it with the arrow keys puts the
- * note's cursor beside the formula.
+ * the field another way (the phone's maths keyboard, commands); leaving it with the arrow keys, or with
+ * Escape where Escape leaves, puts the note's cursor beside the formula.
  * @param host - the widget's element
  * @param field - the new field
  * @returns the field's state, for `HostState.binding`
@@ -762,6 +749,31 @@ function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
 		event.preventDefault()
 		leaveFormula(editor, formula, event.detail.direction)
 	})
+
+	// Escape leaves a floating field for the note, after the formula, and a field in place where its editor, or
+	// one it sits in, asks for that (`escapeLeavesIn`: a drawing's text). (In LaTeX entry it is MathLive's, which
+	// ends the entry; in a note's field in place, MathLive's too: it starts LaTeX entry.)
+	// → GOTCHA: heard on the field, not on the widget's element around it, whose listener runs before every
+	//   listener on the field. Stopped there, the key never reached the word conversions (`conversions.ts`, on
+	//   the field since it was made, so before this one), and the last word (`cm` in `2 in in cm`) ended only
+	//   if the focus then moved out of the field.
+	field.addEventListener(
+		'keydown',
+		(event) => {
+			if (!isOpen() || event.key !== 'Escape' || field.mode === 'latex') return
+			const { view: editor, anchor } = hostState()
+			if (anchor === null && !escapeLeavesIn(editor)) return
+			event.preventDefault()
+			event.stopPropagation()
+			// The word the key ended (a conversion) isn't in the note yet: stopped here, the key never reaches the
+			// keyboard's listener that writes each keystroke.
+			commit()
+			const formula = formulaOfHost(editor, host)
+			if (formula) leaveFormula(editor, formula, 'forward')
+			closeFloatingField(editor)
+		},
+		{ capture: true }
+	)
 
 	return binding
 }

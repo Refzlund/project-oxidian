@@ -503,6 +503,28 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, '=$fromNote', value, shownText('=$fromNote', value, undefined))).toBe(false)
 	})
 
+	test('another note’s ordinary link or bold is drawn as Markdown, as before; only text that could fetch or run is text', async () => {
+		const { cells, ready } = setup({ Contacts: { cells: { B2: '[[Alice]]', B3: 'a **bold** word', B4: 'a `$= x` span', B5: "'see {{$secret}}", B6: '~~~js' } } })
+		await ready()
+		const forms = { A1: '={{Contacts:B2}}', A2: '={{Contacts:B3}}', A3: '={{Contacts:B4}}', A4: '={{Contacts:B5}}', A5: '={{Contacts:B6}}' }
+		const sheet = spreadsheetWith(forms)
+		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
+		const drawn = Object.values(forms).map((input, row) => {
+			const value = workbook.value('s1', row, 0)
+			return cellDrawnAsMarkdown(workbook, 's1', row, 0, input, value, shownText(input, value, undefined))
+		})
+		expect(drawn).toEqual([true, true, false, false, false])
+		// The values section keeps the link a link (a backlink), unescaped.
+		expect(sheetValuesSection(sheet, workbook)).toContain('| 1 | [[Alice]] |')
+	})
+
+	test('asking whether a free $x is an unknown (SOLVE, SIMPLIFY, D) reads nothing from outside', () => {
+		const forms = ['=SOLVE($x^2=4, $x)', '=SIMPLIFY($x+$x)', '=D($x^2, $x)', '=SIMPLIFY($y+$y)&" **ok**"']
+		const sheet = spreadsheetWith(Object.fromEntries(forms.map((input, i) => [`A${i + 1}`, input])))
+		const workbook = new Workbook(sheet, { variable: () => undefined, reference: () => null })
+		expect(forms.map((_, row) => workbook.readsKeptText('s1', row, 0))).toEqual([false, false, false, false])
+	})
+
 	test('a formula reading nothing from outside is still drawn as Markdown', async () => {
 		const { cells } = setup({ Report: { cells: { A1: '="<b>"&"own"&"</b>"' } } })
 		const sheet = spreadsheetWith({ A1: '="<b>"&"own"&"</b>"' })

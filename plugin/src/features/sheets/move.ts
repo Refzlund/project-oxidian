@@ -5,11 +5,15 @@
 	Cells cut and pasted move, as in Sheets: what was typed stays exactly as it was (formulas don't
 	shift), and every reference to the moved cells, anywhere in the spreadsheet, follows them. What
 	was at the destination is replaced, and references to it become `#REF!`.
+
+	→ KEY: a destination cell's comments are not replaced: the cell landing there gets them as well as
+	  its own, and where nothing lands a line holding only them stays. A comment is a conversation, not
+	  content, so a paste must never detach one.
 */
 
 import { formatCell, formatRange, inRange, parseCell, type CellPosition, type CellRange } from './address'
 import { mergesOf, overlaps, sheetById, withMerges } from './edit'
-import type { CellData, Spreadsheet } from './model'
+import { unionComments, type CellComment, type CellData, type Spreadsheet } from './model'
 import { qualifyReferences, relocateReferences, rewriteRangeText, withRewrittenRanges, type Relocation } from './relocate'
 
 /** Moves the cells of `range` on one sheet so its top-left cell lands at `at` on another (or the same) sheet. */
@@ -25,16 +29,27 @@ export function moveCells(spreadsheet: Spreadsheet, fromSheetId: string, range: 
 
 	const moved: CellData[] = []
 	const kept: CellData[] = []
+	const destinationComments = new Map<string, CellComment[]>()
 	for (const cell of spreadsheet.cells) {
 		const position = parseCell(cell.cell)
 		if (cell.sheet === fromSheetId && position && inRange(range, position)) {
 			moved.push({ ...cell, sheet: toSheetId, cell: formatCell({ row: position.row + dRow, col: position.col + dCol }) })
 			continue
 		}
-		// Replaced by what lands there.
-		if (cell.sheet === toSheetId && position && inRange(target, position)) continue
+		// Replaced by what lands there, all but its comments.
+		if (cell.sheet === toSheetId && position && inRange(target, position)) {
+			if (cell.comments?.length) destinationComments.set(formatCell(position), cell.comments)
+			continue
+		}
 		kept.push(cell)
 	}
+	for (const [i, cell] of moved.entries()) {
+		const own = destinationComments.get(cell.cell)
+		if (!own) continue
+		moved[i] = { ...cell, comments: unionComments(own, cell.comments) }
+		destinationComments.delete(cell.cell)
+	}
+	for (const [address, comments] of destinationComments) kept.push({ sheet: toSheetId, cell: address, comments })
 	const follow = (cell: CellData, formulaSheet: string, qualify: boolean): CellData => {
 		if (!cell.input?.includes('=')) return cell
 		let input = relocateReferences(cell.input, formulaSheet, move)

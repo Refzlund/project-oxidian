@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { attachPoint, boundsOf, elementAt, fitTo, hits, outlinedShapeAround, resizeBox, rotate, routeArrow, snapToOthers, squareFrom, turned } from './geometry'
-import type { BoxElement, PathElement, StrokeElement } from './model'
+import type { BoxElement, CommentElement, PathElement, StrokeElement } from './model'
 
 const rect = (over: Partial<BoxElement> = {}): BoxElement => ({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 100, h: 50, ...over })
 
@@ -18,6 +18,8 @@ describe('hit testing', () => {
 		expect(hits(rect({ type: 'image', src: 'a.png' }), { x: 50, y: 25 })).toBe(true)
 		expect(hits(rect({ type: 'image', src: 'a.png' }), { x: 150, y: 25 })).toBe(false)
 		expect(hits(rect({ type: 'icon', icon: 'lucide-star' }), { x: 50, y: 25 })).toBe(true)
+		// (An embed draws no outline to pick it by: its whole box is it.)
+		expect(hits(rect({ type: 'embed', src: 'Note' }), { x: 50, y: 25 })).toBe(true)
 	})
 
 	test('ellipses and diamonds use their real outline', () => {
@@ -154,5 +156,12 @@ describe('icons dragged out', () => {
 		expect(squareFrom({ x: 10, y: 10 }, { x: 40, y: 20 })).toEqual({ x: 10, y: 10, w: 30, h: 30 })
 		expect(squareFrom({ x: 10, y: 10 }, { x: 0, y: -30 })).toEqual({ x: -30, y: -30, w: 40, h: 40 })
 		expect(squareFrom({ x: 10, y: 10 }, { x: 10, y: 10 })).toEqual({ x: 10, y: 10, w: 0, h: 0 })
+	})
+})
+
+describe('comment pins fitted to a box', () => {
+	test('a pin, which has no size and no points, only moves to the corner', () => {
+		const pin: CommentElement = { id: 'pz81q0ad', type: 'comment', x: 10, y: 20, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r', fx: 0.5, fy: 0.5 } }
+		expect(fitTo(pin, { x: 40, y: 60, w: 200, h: 100 })).toEqual({ ...pin, x: 40, y: 60 })
 	})
 })

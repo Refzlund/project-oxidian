@@ -1,0 +1,2 @@
+# Byte-exact LevelDB files from Chromium: never convert line endings (CURRENT ends in a bare \n).
+* -text

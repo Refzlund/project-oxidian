@@ -21,9 +21,10 @@ import type { TextStylesSettings, WysiwygSettings } from '../../settings/setting
 import { styleAttributes, type StyledSpan } from './extended'
 import { dragSelectionWithImages } from './drag-selection'
 import { formatSectionExtension, keepMarksWhole } from './format-section'
+import { hasMarkTag } from './mark-tags'
 import { calloutsIn, quoteLineAbove, quoteMarks, type Callout } from './callouts'
 import { lazyQuoteIndent } from './lazy-quotes'
-import { formattingOf, nativeKinds, type NativeKind } from './spans'
+import { formattingOf, nativeKinds, type LineFormatting, type NativeKind } from './spans'
 import type { Span } from './toggle'
 
 export interface FormattingOptions {
@@ -197,18 +198,21 @@ function lineBreakInStyles(pasted: boolean) {
 		const { fromA, toA, text } = pasted ? change : trimmedChange(replaced, change)
 		if (!text.includes('\n')) return tr
 		const line = start.doc.lineAt(fromA)
-		if (toA > line.to || (!line.text.includes('o-') && !line.text.includes('~={'))) return tr
+		if (toA > line.to || (!hasMarkTag(line.text) && !line.text.includes('~={'))) return tr
 		const isStyle = (s: StyledSpan) => !(s.style as { caption?: true }).caption
-		if (!formattingOf(start, line.from, line.to).styled.some(isStyle)) return tr
+		// Comment anchors too: each piece of a line split inside one keeps the thread's name.
+		const tagged = (f: LineFormatting) => [...f.styled, ...f.anchors]
+		const before = tagged(formattingOf(start, line.from, line.to))
+		if (!before.some(isStyle)) return tr
 
 		// First what a selection takes away, keeping markers whose partner stays (and dropping the markers of a
 		// style whose whole text goes); then the break, as if typed at a cursor where the selection started.
-		const deleted = ChangeSet.of(textOfSelection(formattingOf(start, line.from, line.to).styled, fromA, toA), start.doc.length)
+		const deleted = ChangeSet.of(textOfSelection(before, fromA, toA), start.doc.length)
 		const mid = start.update({ changes: deleted, filter: false }).state
 		const cursor = deleted.mapPos(fromA, -1)
 		const midLine = mid.doc.lineAt(cursor)
 		const found = formattingOf(mid, midLine.from, midLine.to)
-		const styled = found.styled.filter(isStyle)
+		const styled = tagged(found).filter(isStyle)
 		const edges: Span[] = [...styled, ...found.native.bold, ...found.native.italic, ...found.native.strikethrough, ...found.native.highlight]
 
 		// Out past markers that end right here (the end of a styled word) or, failing that, that start right
@@ -304,20 +308,52 @@ interface Hidden {
 	callouts: Callout[]
 }
 
-/** The markers the settings keep hidden on the lines from `from` to `to`. */
+/**
+ * The markers kept hidden on the lines from `from` to `to`: comment anchors' tags always (in Live Preview,
+ * whatever the settings say), and the rest as the settings say.
+ */
 export function hiddenMarkers(state: EditorState, from: number, to: number, options: FormattingOptions): Hidden {
 	const settings = options.wysiwyg()
 	const hidden: Hidden = { ranges: [], faded: [], prefixes: [], spans: [], callouts: [] }
-	if (!settings.enabled || !isLivePreview(state)) return hidden
+	if (!isLivePreview(state)) return hidden
 	const start = state.doc.lineAt(from).from
 	const end = state.doc.lineAt(to).to
+	// (With the settings off only anchors are hidden: lines without one cost nothing more than before.)
+	if (!settings.enabled && !state.doc.sliceString(start, end).includes('<oc-')) return hidden
 	const formatting = formattingOf(state, start, end)
-	const spans: Span[] = []
-	for (const kind of Object.keys(nativeKinds) as NativeKind[]) if (settings[kind]) spans.push(...formatting.native[kind])
-	const styles = options.textStyles()
-	if (settings.textStyles && styles.enabled && styles.livePreview) spans.push(...formatting.styled)
+	// Comment anchors are hidden, protected and stepped over like any hidden marker, with any settings.
+	const spans: Span[] = [...formatting.anchors]
 	const ranges: [number, number][] = []
+	if (settings.enabled) addSettingsMarkers(state, start, end, formatting, settings, options.textStyles(), spans, ranges, hidden)
 	for (const s of spans) ranges.push([s.from, s.openTo], [s.closeFrom, s.to])
+	ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+	// Overlaps joined; ranges that only touch stay apart, so the cursor can sit between them (`**|**`).
+	for (const r of ranges) {
+		const last = hidden.ranges[hidden.ranges.length - 1]
+		if (last && r[0] < last[1]) last[1] = Math.max(last[1], r[1])
+		else if (r[0] < r[1]) hidden.ranges.push([...r])
+	}
+	hidden.spans = spans
+	return hidden
+}
+
+/**
+ * The markers the WYSIWYG settings hide, added to `spans` (stretches whose two markers are hidden), `ranges`
+ * (other hidden marks: headings, callout headers) and `hidden` (faded quote marks, line prefixes, callouts).
+ */
+function addSettingsMarkers(
+	state: EditorState,
+	start: number,
+	end: number,
+	formatting: LineFormatting,
+	settings: WysiwygSettings,
+	styles: TextStylesSettings,
+	spans: Span[],
+	ranges: [number, number][],
+	hidden: Hidden
+) {
+	for (const kind of Object.keys(nativeKinds) as NativeKind[]) if (settings[kind]) spans.push(...formatting.native[kind])
+	if (settings.textStyles && styles.enabled && styles.livePreview) spans.push(...formatting.styled)
 	if (settings.headings) {
 		ranges.push(...formatting.headings)
 		hidden.prefixes.push(...formatting.headings)
@@ -343,15 +379,6 @@ export function hiddenMarkers(state: EditorState, from: number, to: number, opti
 			hidden.prefixes.push(mark)
 		}
 	}
-	ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-	// Overlaps joined; ranges that only touch stay apart, so the cursor can sit between them (`**|**`).
-	for (const r of ranges) {
-		const last = hidden.ranges[hidden.ranges.length - 1]
-		if (last && r[0] < last[1]) last[1] = Math.max(last[1], r[1])
-		else if (r[0] < r[1]) hidden.ranges.push([...r])
-	}
-	hidden.spans = spans
-	return hidden
 }
 
 const hideMarker = Decoration.replace({})

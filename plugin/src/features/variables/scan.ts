@@ -9,7 +9,7 @@ import { assignmentLine, boldSpan, parseEquation } from './equation'
 import { parseStrict } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
-import { answerPlaceAfterMaths } from './latex/calculate'
+import { answerPlaceAfterMaths, equalsInMaths, operandText, type Operand } from './latex/calculate'
 import { variableNameSource } from './reference'
 
 /**
@@ -84,6 +84,13 @@ export interface Query {
 	 * around it (`display` for `$$…$$`), and `start` is its opening `$` ([[Calculate LaTeX formulas]]).
 	 */
 	latex?: 'inline' | 'display'
+	/**
+	 * A maths region asking with an `=` of its own, its last character (`$\frac12=$`): that `=` and the spaces
+	 * before it. `end` is just after the closing `$`; writing the answer moves the `=` out (`answerChange`).
+	 */
+	equalsInMaths?: { from: number; to: number }
+	/** A calculation with `$…$` formulas inside it (`$\frac12$ + 1 =`), each the value it works out to (`calculateQuery`). */
+	maths?: MathsRegion[]
 	/**
 	 * In a line of a plain code block: Reading view shows the code as written, so the answer goes into the
 	 * rendered code, at this line of the block, and an answer written into the note there needs no `\`
@@ -179,6 +186,8 @@ const sectionPatterns = [textSectionPattern, valuesSectionPattern]
 // even on a later line: Obsidian shows such a pair's text, but reading more as a comment only assigns less.
 // None of these starts inside a code span (`` `%%` `` is code): the search goes on after the span.
 const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$\$/g]
+// A line ending as a calculation asks: `=`, maybe the closing `$` of a formula holding it, then what may follow any asking `=`.
+const endsAsking = /=\s*\$?\s*(?:\*\*|__|\*|_)?\s*\|?\s*$/
 
 /**
  * An assignment's expression. When it is maths followed by another `=` (outside quotes and `{{…}}`), only the
@@ -418,7 +427,10 @@ export function scan(text: string): Scan {
 	const maths = [...inline.maths.filter(({ from, to }) => !isSkipped(from, to)), ...displayMaths].sort((a, b) => a.from - b.from)
 	queries.push(...latexQueries(text, maths))
 
-	// Calculations ending a line with `=`, and `=` formulas, outside code.
+	// Calculations ending a line with `=`, and `=` formulas, outside code. A calculation may hold inline formulas.
+	const inlineFormulas = maths.filter((region) => !region.display)
+	const formulaCalculationEnds = new Set<number>()
+	let nextFormula = 0
 	let offset = 0
 	for (const line of text.split('\n')) {
 		const lineStart = offset
@@ -429,10 +441,22 @@ export function scan(text: string): Scan {
 			.map((match) => toFormulaQuery(match, lineStart))
 			.filter((f) => !isSkipped(f.start, f.end) && (!isStatement(f.start, f.end) || isShownFormula(f)))
 		queries.push(...formulas)
-		const query = findQuery(content)
-		if (!query || isSkipped(lineStart + query.expressionStart, lineStart + query.equals + 1)) continue
-		queries.push(toQuery(query, lineStart))
+		const plain = findQuery(content)
+		// The formulas from this line on (lines come in order): reading them all for every line would be quadratic.
+		while (nextFormula < inlineFormulas.length && inlineFormulas[nextFormula].from < lineStart) nextFormula++
+		const lineFormulas: MathsRegion[] = []
+		for (let i = nextFormula; i < inlineFormulas.length && inlineFormulas[i].to <= lineStart + content.length; i++) lineFormulas.push(inlineFormulas[i])
+		// (Only a line ending in an asking `=`, inside its last formula or not, can hold one: the cheap test first.)
+		const asks = lineFormulas.length > 0 && endsAsking.test(content)
+		const withFormulas = asks ? formulaCalculation(content, lineStart, lineFormulas) : null
+		// The longer calculation: `$\frac12$ + $a =` is the half plus $a, not $a alone.
+		const query = withFormulas && (!plain || lineStart + plain.expressionStart > withFormulas.start) ? withFormulas : plain && toQuery(plain, lineStart)
+		if (!query || isSkipped(query.start, query.end)) continue
+		queries.push(query)
+		if (query.maths) formulaCalculationEnds.add(query.end)
 	}
+	// A formula asking by itself (`$x$ =`) that is the end of a longer calculation (`3 + $x$ =`) is part of it.
+	removeWhere(queries, (query) => !!query.latex && formulaCalculationEnds.has(query.end))
 
 	// Plain code blocks: one assignment, equation or calculation per line. Each block's lines come one note
 	// line after another (blank ones too), so a gap starts the next block.
@@ -656,16 +680,22 @@ function displayRegion(text: string, from: number, to: number): MathsRegion {
 }
 
 /**
- * Maths regions asking for their answer (`$\frac12$ =`, `$$\sqrt{2}$$ =`; see `answerPlaceAfterMaths`), as
- * queries whose expression is the region's LaTeX ([[Calculate LaTeX formulas]]). Maths that holds nothing
- * asks for nothing.
+ * Maths regions asking for their answer (`$\frac12$ =`, `$$\sqrt{2}$$ =`; see `answerPlaceAfterMaths`), or with
+ * an `=` of their own at their end (`$\frac12=$`; `equalsInMaths`), as queries whose expression is the region's
+ * LaTeX ([[Calculate LaTeX formulas]]). Maths that holds nothing asks for nothing.
  * @param maths - the note's maths regions outside code and comments
  */
 function latexQueries(text: string, maths: MathsRegion[]): Query[] {
 	const queries: Query[] = []
-	for (const { from, to, latex, display } of maths) {
+	for (const region of maths) {
+		const { from, to, latex, display } = region
 		// Only spaces come between the maths and its `=`, so what hides the `=` hides the maths too.
 		const place = answerPlaceAfterMaths(text, to)
+		const inside = place ? null : equalsInMaths(text, region)
+		if (inside) {
+			const { expression, equals, answerAt, needsSpace } = inside
+			queries.push({ expression, start: from, end: to, answerAt, needsSpace, latex: display ? 'display' : 'inline', equalsInMaths: equals })
+		}
 		if (!place || !latex.trim()) continue
 		queries.push({
 			expression: latex,
@@ -677,6 +707,45 @@ function latexQueries(text: string, maths: MathsRegion[]): Query[] {
 		})
 	}
 	return queries
+}
+
+/**
+ * A calculation ending the line with `=` that holds inline formulas, each read as the value it works out to
+ * (`EXACTLY($\frac12*\frac13$) =`, `$\frac12$ + 1 =`; `latex/calculate.ts`), or null. A formula alone before the
+ * `=` asks by itself (`latexQueries`), so it is none.
+ * @param content - the line, without its line break
+ * @param lineStart - where the line starts in the note
+ * @param formulas - the inline maths regions within the line, in order
+ */
+function formulaCalculation(content: string, lineStart: number, formulas: MathsRegion[]): Query | null {
+	const inLine: (MathsRegion & Operand)[] = formulas.map((region) => ({ ...region, from: region.from - lineStart, to: region.to - lineStart }))
+	// The last formula may ask with its own `=` (`1 + $\frac12=$`, as the editor's paired `$` leaves it): the
+	// calculation then reads up to it, and its `=` moves out when the answer is written.
+	const last = inLine[inLine.length - 1]
+	const asking = equalsInMaths(content, last)
+	if (asking) inLine[inLine.length - 1] = { ...last, latex: asking.expression, asks: true }
+	const { text, operands } = operandText(content, inLine)
+	const match = operands.size ? findQuery(text) : null
+	if (!match) return null
+	const start = match.expressionStart
+	const end = asking && match.equals === last.to - 1 ? last.to : start + match.expression.length
+	// (A calculation starting or ending inside a formula is no reading of it.)
+	if (inLine.some(({ from, to }) => from < end && to > start && (from < start || to > end))) return null
+	const inside = inLine.filter(({ from, to }) => from >= start && to <= end)
+	if (!inside.length || (inside.length === 1 && inside[0].from === start && inside[0].to === end)) return null
+	// Right after an assignment's `=` (`**$r = $\frac12$ + 1 =**`) the formulas would show a value the variable never gets.
+	if (/\\?\$[\p{L}_][\p{L}\p{N}_]*[ \t]*=[ \t]*$/u.test(content.slice(0, start))) return null
+	const maths = inside.map((region) => ({ ...region, from: region.from + lineStart, to: region.to + lineStart }))
+	const query = { ...toQuery({ ...match, expression: content.slice(start, end) }, lineStart), maths }
+	if (end !== last.to || !asking) return query
+	const at = (offset: number) => lineStart + offset
+	return {
+		...query,
+		end: at(last.to),
+		answerAt: at(asking.answerAt),
+		needsSpace: asking.needsSpace,
+		equalsInMaths: { from: at(asking.equals.from), to: at(asking.equals.to) }
+	}
 }
 
 /** Answers "is anything in [from, to) marked (non-zero)?" in constant time, from prefix sums of `marked`. */

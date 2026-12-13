@@ -27,6 +27,7 @@ import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
 import { wholeMaths } from '../variables/inline'
 import { tokenize } from './engine/tokens'
+import { isTypedFormula } from './engine/typed-maths'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
 import type { Workbook } from './engine/workbook'
@@ -137,10 +138,11 @@ export function shownValue(input: string | undefined, value: CellValue, format: 
 
 /**
  * The formula a cell's input is wholly made of (`$\frac12$`, `**$$x^2$$**`), as written inside any emphasis
- * round it; null for any other input, a formula kept as text by a leading `'` included.
+ * round it; null for any other input, a formula kept as text by a leading `'` included, and a typed formula
+ * (`$\operatorname{SOLVE}(x^2=4, x)$`, `isTypedFormula`), which shows its answer as a `=` formula does.
  */
 export function typedMaths(input: string | undefined): string | null {
-	if (!input || splitInput(input).kind !== 'literal') return null
+	if (!input || splitInput(input).kind !== 'literal' || isTypedFormula(input)) return null
 	const { start, end } = unwrapEmphasis(input)
 	const written = input.slice(start, end).trim()
 	return wholeMaths(written) === null ? null : written

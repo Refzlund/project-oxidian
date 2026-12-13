@@ -17,6 +17,7 @@ import {
 	stringLines,
 	styleText,
 	usedMarkIds,
+	withoutMarkTags,
 	type FormatSection
 } from './marks'
 import type { TextStyle } from './extended'
@@ -31,7 +32,7 @@ const sectionOf = (text: string) => findSection(stringLines(text))
 describe('finding marks on a line', () => {
 	test('a mark, its parts and its style', () => {
 		expect(findMarkSpans('a <o-1>red</o-1> b', styleOf)).toEqual([
-			{ from: 2, openTo: 7, closeFrom: 10, to: 16, id: 1, spec: 'o-1', style: { color: 'red' } }
+			{ from: 2, openTo: 7, closeFrom: 10, to: 16, tag: 'o-1', id: 1, thread: null, spec: 'o-1', style: { color: 'red' } }
 		])
 	})
 
@@ -416,5 +417,69 @@ describe('mendMarks', () => {
 
 	test('tags inside code are text', () => {
 		expect(mendMarks('`<o-1>` x', [], (i) => i < 7)).toEqual([])
+	})
+})
+
+describe('comment anchors (`oc-` tags)', () => {
+	const A = 'k3a9x2m1'
+	const B = 'zz00aa11'
+	const open = (id: string) => `<oc-${id}>`
+	const close = (id: string) => `</oc-${id}>`
+
+	test('never take part in style matching, but are found with every family', () => {
+		const text = `a ${open(A)}b <o-1>c</o-1>${close(A)} d`
+		expect(findMarkSpans(text, styleOf).map((s) => s.tag)).toEqual(['o-1'])
+		const all = findMarkSpans(text, styleOf, undefined, 'all')
+		expect(all.map((s) => [s.tag, s.id, s.thread, s.from, s.to])).toEqual([
+			[`oc-${A}`, null, A, 2, 43],
+			['o-1', 1, null, 17, 29]
+		])
+		// No look for an anchor, whatever a numbered rule says.
+		expect(all[0].style).toEqual({})
+	})
+
+	test('a line holding only anchors is not skipped by the quick check', () => {
+		expect(findMarkSpans(`${open(A)}x${close(A)}`, styleOf, undefined, 'all')).toHaveLength(1)
+	})
+
+	test('pair by name: two threads crossing are two anchors; a wrong-length id is not an anchor', () => {
+		const text = `${open(A)}a${open(B)}b${close(A)}c${close(B)}`
+		expect(findMarkSpans(text, styleOf, undefined, 'all').map((s) => s.thread)).toEqual([A, B])
+		expect(findMarkSpans('<oc-short>a</oc-short>', styleOf, undefined, 'all')).toEqual([])
+	})
+
+	test('withoutMarkTags strips both families, not escaped ones', () => {
+		expect(withoutMarkTags(`${open(A)}<o-3>1234.5</o-3>${close(A)}`)).toBe('1234.5')
+		expect(withoutMarkTags(`\\${open(A)}x`)).toBe(`\\${open(A)}x`)
+	})
+
+	test('mending: a cut anchor is closed and reopened under the same name', () => {
+		// The second half of a commented phrase dragged away: its closing tag left alone at the line's start.
+		const text = `moved ${close(A)} rest`
+		expect(mendMarks(text, [0])).toEqual([{ from: 0, to: 0, insert: open(A) }])
+		// A lone opener whose anchor would hold nothing is removed.
+		expect(mendMarks(`a ${open(A)}`, [])).toEqual([{ from: 2, to: 15, insert: '' }])
+		// A lone opener (the rest moved away) is closed at the cut, before the mark's lone closer there.
+		expect(mendMarks(`${open(A)}ab</o-1>cd`, [15], () => false, (t) => t.from === 0)).toEqual([{ from: 15, to: 15, insert: close(A) }])
+	})
+
+	test('nesting: an anchor crossing bold or a mark is split, each piece keeping its name', () => {
+		const text = `${open(A)}a **b${close(A)} c**`
+		expect(nestMarks(text, markerPairs(text, '**')).text).toBe(`${open(A)}a ${close(A)}**${open(A)}b${close(A)} c**`)
+		const crossing = `<o-1>a${open(A)}b</o-1>c${close(A)}`
+		const nested = nestMarks(crossing, []).text
+		expect(findMarkSpans(nested, styleOf, undefined, 'all').every((m, _, all) => all.every((o) => o === m || o.to <= m.from || m.to <= o.from || (o.from >= m.openTo && o.to <= m.closeFrom) || (m.from >= o.openTo && m.to <= o.closeFrom)))).toBe(true)
+		expect(withoutMarkTags(nested)).toBe('abc')
+	})
+
+	test('an emptied anchor is removed, which detaches its thread', () => {
+		expect(nestMarks(`a${open(A)}${close(A)}b`, []).text).toBe('ab')
+	})
+
+	test('anchors get no number: renumbering, used ids and the allocator ignore them', () => {
+		const text = `${open(A)}a${close(A)} <o-2>b</o-2>`
+		expect([...usedMarkIds(text)]).toEqual([2])
+		expect(renumberMarks(text, new Map([[2, 5]]))).toBe(`${open(A)}a${close(A)} <o-5>b</o-5>`)
+		expect(new MarkAllocator(new Map(), usedMarkIds(text)).idFor({ color: 'red' })).toBe(3)
 	})
 })

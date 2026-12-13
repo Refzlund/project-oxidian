@@ -5,15 +5,16 @@
 	`*.svelte.ts` modules only run once Svelte's compiler has turned their runes into its runtime's calls.
 	This compiles some of them into a temporary folder, their imports pointing at the paths bun resolves
 	them to (and at each other), so a test can use the real classes, sharing every other module with it.
+	A component (`compileComponent`) the same way, for a test to mount the real thing on happy-dom.
 
 	→ NOTE: `editor-assist.test.ts`, `session.test.ts` and `fill-options.test.ts` each carry their own copy
 	  of this; they can move onto it when next touched.
 */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compileModule } from 'svelte/compiler'
+import { compile, compileModule } from 'svelte/compiler'
 
 /** Compiled rune modules: where they are, and a way to remove them. */
 export interface CompiledRunes {
@@ -49,6 +50,61 @@ export async function compileRunes(here: string, names: readonly string[]): Prom
 	}
 	return {
 		load: async <T>(name: string) => (await import(join(folder, `${name}.svelte.js`))) as T,
+		remove: () => rmSync(folder, { recursive: true, force: true })
+	}
+}
+
+/** The `svelte` package's folder and its exports, read once: a component's imports are resolved as a browser does. */
+let svelteExports: { folder: string; exports: Record<string, string | Record<string, string>> } | null = null
+
+/**
+ * @description Where a component's import is, as a browser resolves it: `svelte` and its subpaths by the
+ * package's `browser` export (bun's own resolution takes the server's, whose `onMount` never runs and
+ * which has no `mount`), anything else as bun resolves it.
+ * @param specifier - the import, as written
+ * @param here - the folder the component is in
+ */
+function browserPath(specifier: string, here: string): string {
+	if (specifier !== 'svelte' && !specifier.startsWith('svelte/')) return Bun.resolveSync(specifier, here)
+	if (!svelteExports) {
+		const manifest = Bun.resolveSync('svelte/package.json', here)
+		const folder = join(manifest, '..')
+		svelteExports = { folder, exports: JSON.parse(readFileSync(manifest, 'utf8')).exports }
+	}
+	const entry = svelteExports.exports[specifier === 'svelte' ? '.' : `./${specifier.slice('svelte/'.length)}`]
+	const target = typeof entry === 'string' ? entry : (entry?.browser ?? entry?.default)
+	if (!target) throw new Error(`no browser export for ${specifier}`)
+	return join(svelteExports.folder, target)
+}
+
+/** A component compiled for a test, and Svelte's client runtime to mount it with. */
+export interface CompiledComponent<Props> {
+	/** Mounts it into `target` with `props`, its effects (`onMount`) run: what unmounts it again. */
+	mount(target: Element, props: Props): () => void
+	/** Deletes the temporary folder. */
+	remove(): void
+}
+
+/**
+ * @description Compiles one component (`name`, as `MathCellEditor` for `MathCellEditor.svelte`) from the
+ * folder `here` for bun, its imports resolved as a browser does (`browserPath`); its `<style>` is left out.
+ * @param here - the folder the component is in (a test's `import.meta.dir`)
+ * @param name - the component's file name, without `.svelte`
+ */
+export async function compileComponent<Props extends Record<string, unknown>>(here: string, name: string): Promise<CompiledComponent<Props>> {
+	const folder = mkdtempSync(join(tmpdir(), 'oxidian-component-'))
+	const source = await Bun.file(join(here, `${name}.svelte`)).text()
+	const code = compile(source, { filename: `${name}.svelte`, generate: 'client', css: 'external' }).js.code
+	const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(browserPath(specifier, here))}`)
+	await Bun.write(join(folder, `${name}.svelte.js`), linked)
+	const component = (await import(join(folder, `${name}.svelte.js`))).default
+	const svelte = await import(browserPath('svelte', here))
+	return {
+		mount: (target, props) => {
+			const mounted = svelte.mount(component, { target, props })
+			svelte.flushSync()
+			return () => void svelte.unmount(mounted)
+		},
 		remove: () => rmSync(folder, { recursive: true, force: true })
 	}
 }

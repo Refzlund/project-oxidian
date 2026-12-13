@@ -33,6 +33,8 @@ import { selectionStats, statusText } from './stats'
 import { savedRanges, type SavedSheetView } from './view-store'
 import { sortedSheets } from './tabs'
 import type { CopiedCells } from './copy'
+import type { CellCommenting } from './comment-host'
+import { cellThreadsMoved } from './comment-cells'
 import { MarkdownCells } from './markdown-cells.svelte'
 import { defaultSheetOptions, type SheetOptions } from './sheet-options'
 import type { SortChoice } from './sort-modal'
@@ -107,6 +109,8 @@ export interface SheetHost {
 	notify(message: string): void
 	/** Obsidian, for the dialogs the cleanup commands open (`cleanup-commands.ts`); absent, they are not offered. */
 	app?: App
+	/** Comments on cells (`comment-host.ts`); absent where none are shown, and then copies carry none. */
+	comments?: CellCommenting
 }
 
 /** What the command palette asks of the grid shown (its charts and filter panel live there). */
@@ -155,6 +159,8 @@ export interface EditState {
 	completion?: { text: string; entry: string } | null
 	/** Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`. */
 	maths?: boolean
+	/** A maths palette pick that started the edit (`math-cell.ts`, `startWithPick`): the maths field takes it as it opens, once (`takePick`). */
+	pick?: string
 }
 
 /** What was copied, kept beside the clipboard so pasting it again keeps formulas and styles. */
@@ -199,6 +205,17 @@ export class SheetSession {
 	pendingScroll: { top: number; left: number } | null = $state.raw(null)
 	/** The settings the sheet follows (`sheet-options.ts`): the style bar's, and the fill handle's and Flash Fill's. */
 	options: SheetOptions = $state(defaultSheetOptions())
+	#commentArmed = $state(false)
+	/**
+	 * The Comment tool is armed: the next click on a cell places a comment there (Escape disarms it). Never while
+	 * comments are off (`commenting`): the tool would stay picked with its button hidden, and clicks do nothing.
+	 */
+	get commentTool(): boolean {
+		return this.#commentArmed && !!this.commenting
+	}
+	set commentTool(armed: boolean) {
+		this.#commentArmed = armed
+	}
 	/** Rows in one screen, set by the grid (Page Up and Page Down). */
 	pageRows = 20
 	/** Set by the grid: whether the keyboard focus is in it (its cells or its editors). */
@@ -208,6 +225,14 @@ export class SheetSession {
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
+
+	/**
+	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
+	 * comment buttons, the menu's comment items and Shift+F2 are offered only then. Reactive.
+	 */
+	get commenting(): CellCommenting | undefined {
+		return this.options.comments ? this.host.comments : undefined
+	}
 	/** Rows each sheet's filter hides, worked out once per spreadsheet, recalculation and sheet. */
 	#filtered: { spreadsheet: Spreadsheet; version: number; rows: Map<string, ReadonlySet<number>> } | null = null
 	/** Cell texts rendered as Markdown, kept between scroll frames. */
@@ -306,6 +331,12 @@ export class SheetSession {
 			if (after.selection) this.selection = after.selection
 			return false
 		}
+		// Anchors this edit takes away: their threads no longer follow them through undo (`comment-host.ts`).
+		const comments = this.host.comments
+		if (comments?.following) {
+			const { gone } = cellThreadsMoved(before, next)
+			if (gone.length) comments.anchorsTaken(gone)
+		}
 		this.history.push(this.#snapshot())
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
@@ -344,11 +375,14 @@ export class SheetSession {
 		this.editing = null
 		const target = step(this.#snapshot())
 		if (!target) return
+		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
+		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		this.historyVersion++
 		this.#setSpreadsheet(target.spreadsheet, false)
 		this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
 		this.selection = target.selection
 		this.onChange(target.spreadsheet)
+		if (moved && (moved.gone.length || moved.back.length)) this.host.comments?.travelled(moved.gone, moved.back)
 	}
 
 	#snapshot(): Snapshot {
@@ -542,9 +576,10 @@ export class SheetSession {
 
 	/**
 	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
-	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar).
+	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `pick`: a
+	 * maths palette pick the edit starts with (`math-cell.ts`, `startWithPick`).
 	 */
-	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number } = {}) {
+	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string } = {}) {
 		const { row, col } = this.selection.active
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
 		const shown = this.inputText(row, col)
@@ -562,8 +597,18 @@ export class SheetSession {
 			caret,
 			caretEnd: caret,
 			picked: null,
-			point: null
+			point: null,
+			...(options.pick === undefined ? {} : { pick: options.pick })
 		}
+	}
+
+	/** The maths palette pick the edit started with, once: the maths field takes it as it opens (`MathCellEditor.svelte`). */
+	takePick(): string | null {
+		const editing = this.editing
+		if (editing?.pick === undefined) return null
+		const { pick, ...rest } = editing
+		this.editing = rest
+		return pick
 	}
 
 	/** The editor's text or caret changed. Typing ends any picking (the next pick goes at the caret). */
@@ -752,7 +797,7 @@ function changedInputs(a: Spreadsheet, b: Spreadsheet): { sheet: string; cell: s
 
 /**
  * Gives the grid Ctrl/Cmd + Z, Y, C, X, V, A, B, I, U, D, R, H, F, \, ;, arrows, Home, End, Enter and Space (and
- * Alt+Shift+5, and F2, which is Obsidian's "Rename file") before Obsidian's own hotkeys, while it has the focus.
+ * Alt+Shift+5, and F2, which is Obsidian's "Rename file", and Shift+F2) before Obsidian's own hotkeys, while it has the focus.
  *
  * → GOTCHA: in Obsidian a handler registered for a key ends the search whatever it returns, so a key the
  *   grid doesn't take (the focus is elsewhere, or it means nothing here) is passed on to Obsidian's own
@@ -778,4 +823,6 @@ export function registerShortcuts(scope: Scope, session: SheetSession, obsidian:
 	scope.register(['Alt', 'Shift'], '5', handler('5', true, true))
 	// Edit the cell, as in Sheets (Obsidian's hotkeys would rename the note).
 	scope.register([], 'F2', handler('F2', false, false))
+	// Comment on the cell, as in Excel (and not "edit the cell" as F2 is).
+	scope.register(['Shift'], 'F2', handler('F2', true, false))
 }

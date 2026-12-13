@@ -263,3 +263,65 @@ describe('merging spreadsheets', () => {
 		expect(text.split('\n').slice(-5).map((l) => JSON.parse(l).cell)).toEqual(['A1', 'B1', 'A2', 'A3', 'Z9'])
 	})
 })
+
+describe('merging cell comments per thread', () => {
+	const withThreads = (from: Spreadsheet, address: string, comments: CellData['comments']) =>
+		edited(from, (s) => {
+			const cell = cellOf(s, address)
+			if (cell) cell.comments = comments
+			else s.cells.push({ sheet: 's1', cell: address, comments })
+		})
+
+	test('two people placing threads on one cell at once both keep theirs, in either order', () => {
+		const b = base()
+		const ours = withThreads(b, 'A1', [{ thread: 'mine' }])
+		const theirs = withThreads(b, 'A1', [{ thread: 'yours', x: ['left', 4], y: ['top', 6] }])
+		for (const [first, second] of [[ours, theirs], [theirs, ours]]) {
+			const { spreadsheet, conflicts } = mergeSheets(b, first, second)
+			expect(cellOf(spreadsheet, 'A1')?.comments?.map((c) => c.thread).sort()).toEqual(['mine', 'yours'])
+			expect(conflicts).toEqual([])
+		}
+	})
+
+	test('a thread moved on one side and another added on the other: both', () => {
+		const b = withThreads(base(), 'A1', [{ thread: 't1', x: ['left', 2], y: ['top', 2] }])
+		const ours = withThreads(b, 'A1', [{ thread: 't1', x: ['right', -3], y: ['top', 2] }])
+		const theirs = withThreads(b, 'A1', [{ thread: 't1', x: ['left', 2], y: ['top', 2] }, { thread: 't2' }])
+		for (const [first, second] of [[ours, theirs], [theirs, ours]]) {
+			const { spreadsheet, conflicts } = mergeSheets(b, first, second)
+			const comments = cellOf(spreadsheet, 'A1')?.comments ?? []
+			expect(comments.find((c) => c.thread === 't1')).toEqual({ thread: 't1', x: ['right', -3], y: ['top', 2] })
+			expect(comments.map((c) => c.thread).sort()).toEqual(['t1', 't2'])
+			expect(conflicts).toEqual([])
+		}
+	})
+
+	test('a thread removed on one side while the other types into the cell: removed, and the typing kept', () => {
+		const b = withThreads(base(), 'A1', [{ thread: 't1' }, { thread: 't2' }])
+		const ours = withThreads(b, 'A1', [{ thread: 't2' }])
+		const theirs = edited(b, (s) => (cellOf(s, 'A1')!.input = '9'))
+		for (const [first, second] of [[ours, theirs], [theirs, ours]]) {
+			const { spreadsheet } = mergeSheets(b, first, second)
+			expect(cellOf(spreadsheet, 'A1')).toEqual({ sheet: 's1', cell: 'A1', input: '9', comments: [{ thread: 't2' }] })
+		}
+	})
+
+	test('the last thread removed on one side leaves no empty field', () => {
+		const b = withThreads(base(), 'A1', [{ thread: 't1' }])
+		const ours = edited(b, (s) => delete cellOf(s, 'A1')!.comments)
+		const theirs = edited(b, (s) => (cellOf(s, 'A1')!.input = '9'))
+		for (const [first, second] of [[ours, theirs], [theirs, ours]]) {
+			const { spreadsheet } = mergeSheets(b, first, second)
+			expect(cellOf(spreadsheet, 'A1')).toEqual({ sheet: 's1', cell: 'A1', input: '9' })
+		}
+	})
+
+	test('one thread placed differently on both sides keeps ours and reports the cell', () => {
+		const b = withThreads(base(), 'A1', [{ thread: 't1' }])
+		const ours = withThreads(b, 'A1', [{ thread: 't1', x: ['left', 1], y: ['top', 1] }])
+		const theirs = withThreads(b, 'A1', [{ thread: 't1', x: ['right', -1], y: ['bottom', -1] }])
+		const { spreadsheet, conflicts } = mergeSheets(b, ours, theirs)
+		expect(cellOf(spreadsheet, 'A1')?.comments).toEqual([{ thread: 't1', x: ['left', 1], y: ['top', 1] }])
+		expect(conflicts).toEqual(['cell s1!A1'])
+	})
+})

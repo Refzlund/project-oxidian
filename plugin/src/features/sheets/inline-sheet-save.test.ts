@@ -99,8 +99,14 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => { const d: { pending: boolean } = { pending: false }; const call = Object.assign(() => { d.pending = true; queued.add(run) }, { cancel() { d.pending = false; queued.delete(run) }, run() { run() } }); const run = () => { if (!d.pending) return; d.pending = false; queued.delete(run); fn() }; return call }
 }))
-// (By their full paths, from this file's folder: whichever checkout the tests run in.)
-const here = (path: string) => join(import.meta.dir, path)
+/**
+ * @description An absolute path to a file beside this test. The mocks name modules by absolute path, built from
+ *   this file's own folder so the test runs in any checkout (it once hard-coded the main checkout's path).
+ * @param relative - the module's path relative to this test's folder
+ */
+function here(relative: string): string {
+	return join(import.meta.dir, relative)
+}
 mock.module(here('mount.ts'), () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
 mock.module(here('session.svelte.ts'), () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
 mock.module(here('SheetChartView.svelte'), () => ({ default: {} }))

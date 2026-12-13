@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { parseDrawing, sectionTexts, serializeDrawing } from './format';
+import { parseDrawing, sectionTexts, serializeDrawing, textSection } from './format';
 import { mergeDrawings } from './merge';
-import { elementTypes, isElement, isPdf, isQuote, textsOf, type Drawing, type DrawingElement } from './model';
+import { elementTypes, isAttachable, isBox, isComment, isElement, isPdf, isQuote, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
 
 /*
 	The PDF parts a drawing holds (`pdf`, a region of a page; `quote`, a passage with its source), and
@@ -24,11 +24,13 @@ describe('PDF parts in drawings', () => {
 		expect(isElement({ ...quote, link: 3 })).toBe(false);
 	});
 
-	test('the element kinds are the ones drawings had, and the two PDF parts; an unknown kind is refused', () => {
+	test('the element kinds are the ones drawings had, the two PDF parts and comment pins; an unknown kind is refused', () => {
 		// (Written out: a kind dropped from the list would turn every element of it into a broken line.)
-		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'pdf', 'quote', 'line', 'arrow', 'stroke']);
+		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote', 'line', 'arrow', 'stroke', 'comment']);
 		for (const type of elementTypes) {
-			const el = { id: 'e', type, x: 0, y: 0, w: 1, h: 1, points: [[0, 0]], plot: '', chart: {}, link: '', text: '' };
+			// (A pin has no size and belongs to a thread.)
+			const size = type === 'comment' ? { w: 0, h: 0, thread: 'k3a9x2m1' } : { w: 1, h: 1 };
+			const el = { id: 'e', type, x: 0, y: 0, ...size, points: [[0, 0]], plot: '', chart: {}, src: '', link: '', text: '' };
 			expect(isElement(el)).toBe(true);
 		}
 		expect(isElement({ ...region, type: 'pdf-page' })).toBe(false);
@@ -82,5 +84,56 @@ describe("drawing elements in a PDF's companion note", () => {
 		const ours: Drawing = { version: 1, elements: elements.map((el) => (el.id === 'r' ? { ...el, page: 4 } : el)) };
 		const theirs: Drawing = { version: 1, elements: elements.map((el) => (el.id === 'r' ? { ...el, x: 30 } : el)) };
 		expect(mergeDrawings(base, ours, theirs).drawing.elements[0]).toEqual({ ...elements[0], page: 4, x: 30 });
+	});
+});
+
+describe('comment pins', () => {
+	// As `Comments (design).md` → In drawings writes them: on a shape, on a line, and on the bare canvas.
+	const onShape: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 412, y: -80, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'a7c2kd0s', fx: 0.92, fy: 0.15 } };
+	const onLine: DrawingElement = { id: 'pz81q0ae', type: 'comment', x: 50, y: 50, w: 0, h: 0, thread: 'k3a9x2m2', on: { id: 'l1', t: 0.4 } };
+	const onCanvas: DrawingElement = { id: 'pz81q0af', type: 'comment', x: -10, y: 300, w: 0, h: 0, thread: 'k3a9x2m3' };
+
+	test('a pin is an element: on a shape, on a line, on the canvas, and on a PDF page', () => {
+		for (const pin of [onShape, onLine, onCanvas, { ...onCanvas, page: 2 }]) expect(isElement(pin)).toBe(true);
+		expect(isComment(onShape)).toBe(true);
+	});
+
+	test('a pin without a thread, with a size, or with `on` naming no element is a line kept as it is', () => {
+		const { thread: _t, ...noThread } = onCanvas;
+		for (const bad of [noThread, { ...onCanvas, thread: '' }, { ...onCanvas, thread: 3 }, { ...onCanvas, w: 4 }, { ...onCanvas, h: 1 }, { ...onShape, on: {} }, { ...onShape, on: { id: 7 } }, { ...onShape, on: 'a7c2kd0s' }, { ...onShape, on: null }, { ...onShape, on: ['a7c2kd0s'] }]) {
+			expect(isElement(bad)).toBe(false);
+		}
+		const line = JSON.stringify({ ...onCanvas, w: 4 });
+		expect(parseDrawing(`{"version":1}\n${line}`).broken).toEqual([line]);
+	});
+
+	test('a pin is not a box, so nothing that takes shapes (arrows, a text) takes it', () => {
+		expect(isBox(onShape)).toBe(false);
+		expect(isAttachable(onShape)).toBe(false);
+		// The other kinds are as they were.
+		expect(isBox({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1 })).toBe(true);
+		expect(isBox(region)).toBe(true);
+	});
+
+	test('a pin loads and saves as every element does, with what newer versions add', () => {
+		const drawing: Drawing = { version: 1, elements: [onShape, onLine, { ...onCanvas, color: 'red' }] };
+		const back = parseDrawing(serializeDrawing(drawing));
+		expect(back.elements).toEqual(drawing.elements);
+		expect(back.broken).toBeUndefined();
+	});
+
+	test('neither the text section nor Variables lists a pin, even one carrying a text', () => {
+		const text: DrawingElement = { id: 't', type: 'text', x: 0, y: 0, w: 100, h: 30, text: '$x = 1' };
+		const drawing: Drawing = { version: 1, elements: [{ ...onCanvas, text: 'Not words of the drawing' }, text] };
+		expect(sectionTexts(drawing)).toEqual(['$x = 1']);
+		expect(textsOf(drawing).map((el) => el.id)).toEqual(['t']);
+	});
+
+	test("a commented passage's `oc-` tags are left out where only a text's words count", () => {
+		expect(withoutFormatting('The figures <oc-k3a9x2m1>were <o-2>revised</o-2></oc-k3a9x2m1> in March')).toBe('The figures were revised in March');
+		// An escaped one is the text's own, and a tag that isn't a thread's id is left as it is.
+		expect(withoutFormatting('\\<oc-k3a9x2m1> and <oc-short>')).toBe('\\<oc-k3a9x2m1> and <oc-short>');
+		const drawing: Drawing = { version: 1, elements: [{ id: 't', type: 'text', x: 0, y: 0, w: 100, h: 30, text: 'Ship <oc-k3a9x2m1>it</oc-k3a9x2m1>' }] };
+		expect(textSection(drawing)).toContain('\nShip it\n');
 	});
 });

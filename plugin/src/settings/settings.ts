@@ -1,6 +1,7 @@
 import { pictureStyles, type PictureStyle } from '../features/image-properties/parse'
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
+import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
@@ -50,6 +51,8 @@ export interface MathSettings {
 	currencyRates: boolean
 	/** When an answer is drawn as typeset maths: only when that reads better, always, or never (`variables/typeset.ts`). */
 	typesetAnswers: TypesetMode
+	/** Where "Open maths examples" wrote its note (`variables/examples-note.ts`); '' before it first did. Not shown in settings. */
+	examplesNote: string
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -131,6 +134,8 @@ export interface DrawingsSettings {
 	mindLineColour: string
 	/** And its opacity, in percent: one of `opacityLevels`. */
 	mindLineOpacity: number
+	/** The person's own brushes, picked from the pen's style menu (`drawings/brushes.ts`). */
+	brushes: SavedBrush[]
 }
 
 export interface SpreadsheetsSettings {
@@ -201,6 +206,22 @@ export interface PdfSettings {
 /** Every layer an embed can show, as the `embedLayers` setting writes them: what each kind shows by default. */
 const allEmbedLayers = 'highlights,ink,shapes,text,comments,bookmarks,covers'
 
+/** Which side of a note's text the comments gutter is on. */
+export const commentSides = ['right', 'left'] as const
+export type CommentSide = (typeof commentSides)[number]
+
+/** Comments (`features/comments`). Which panes hide them is per device, in local storage. */
+export interface CommentsSettings {
+	/** Off: no comment UI anywhere and no highlight; comments in files are left untouched (and stay hidden). */
+	enabled: boolean
+	/** Where the gutter of cards sits beside a note's text. */
+	side: CommentSide
+	/** Commented text in notes is tinted. */
+	highlight: boolean
+	/** Resolved threads show as faded pins and cards, not only in the comments panel. */
+	showResolved: boolean
+}
+
 export interface AutoScrollSettings {
 	/** The middle mouse button scrolls like in a web browser, instead of selecting text in the editor. */
 	enabled: boolean
@@ -265,6 +286,7 @@ export interface OxidianSettings {
 	spreadsheets: SpreadsheetsSettings
 	autoScroll: AutoScrollSettings
 	pdf: PdfSettings
+	comments: CommentsSettings
 	integrations: IntegrationsSettings
 	calendar: CalendarPluginSettings
 	/** Property names (lowercase) the plugin has given a type once; it never sets them again. Not shown in settings. */
@@ -292,7 +314,8 @@ export const defaultSettings: OxidianSettings = {
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
 		currencyRates: true,
-		typesetAnswers: 'needed'
+		typesetAnswers: 'needed',
+		examplesNote: ''
 	},
 	variables: {
 		enabled: true,
@@ -358,7 +381,8 @@ export const defaultSettings: OxidianSettings = {
 		mindColours: defaultLook.colors,
 		// (The text colour at 40%: `singleColour`, as a name and an opacity.)
 		mindLineColour: 'default',
-		mindLineOpacity: 40
+		mindLineOpacity: 40,
+		brushes: []
 	},
 	spreadsheets: {
 		enabled: true,
@@ -390,6 +414,7 @@ export const defaultSettings: OxidianSettings = {
 		redactColour: '#000000',
 		redactLabel: ''
 	},
+	comments: { enabled: true, side: 'right', highlight: true, showResolved: false },
 	integrations: {
 		notebookNavigator: true
 	},
@@ -421,17 +446,21 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		}),
 		wysiwyg: section(data.wysiwyg, defaultSettings.wysiwyg),
 		textStyles: section(data.textStyles, defaultSettings.textStyles),
-		drawings: section(data.drawings, defaultSettings.drawings, {
-			gridSize: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 4 && v <= 200,
-			mindLayout: oneOf(mindLayouts),
-			mindBranch: oneOf(branchStyles),
-			mindIdeas: oneOf(nodeStyles),
-			mindCentre: oneOf(centerStyles),
-			mindSpacing: oneOf(mindSpacings),
-			mindColours: oneOf(mindColorModes),
-			mindLineColour: oneOf(colorNames),
-			mindLineOpacity: oneOf(opacityLevels)
-		}),
+		drawings: {
+			...section(data.drawings, defaultSettings.drawings, {
+				gridSize: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 4 && v <= 200,
+				mindLayout: oneOf(mindLayouts),
+				mindBranch: oneOf(branchStyles),
+				mindIdeas: oneOf(nodeStyles),
+				mindCentre: oneOf(centerStyles),
+				mindSpacing: oneOf(mindSpacings),
+				mindColours: oneOf(mindColorModes),
+				mindLineColour: oneOf(colorNames),
+				mindLineOpacity: oneOf(opacityLevels)
+			}),
+			// (Each brush checked on its own: one a newer version wrote doesn't lose the others.)
+			brushes: savedBrushesOf(isRecord(data.drawings) ? data.drawings.brushes : undefined)
+		},
 		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
@@ -444,6 +473,7 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			snippetsSharing: isSharingRecords,
 			redactColour: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 		}),
+		comments: section(data.comments, defaultSettings.comments, { side: oneOf(commentSides) }),
 		integrations: section(data.integrations, defaultSettings.integrations),
 		calendar: section(data.calendar, defaultSettings.calendar, {
 			remindOnThisDevice: oneOf(remindModes),

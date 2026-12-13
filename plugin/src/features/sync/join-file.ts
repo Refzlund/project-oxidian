@@ -7,6 +7,10 @@
 	`obsidian://oxidian-invite` link would, then deletes it. The decisions and their steps live here, behind small
 	ports (`JoinFilePorts`), so they can be tested; `SyncController` only supplies the ports.
 
+	The setup program also writes what the person chose while installing (`JoinChoices`): a new person's name and
+	this device's name, so it joins by itself without the join form, and what this device keeps of each folder,
+	which is in place before the first sync (`joinChoicesFor`), so a folder left out never comes down.
+
 	→ KEY: it never runs on a device that is already paired. A paired device only tidies a join file left over
 	  from its own join (same server and vault), and leaves any other one alone.
 	→ GOTCHA: a failed join keeps the file, so the next start (or the form in settings) can try again; only a
@@ -14,13 +18,15 @@
 */
 
 import type { App, DataAdapter } from 'obsidian'
-import { JOIN_FILE, joinTarget, SyncError, type JoinFile, type JoinInfo } from '@oxidian/protocol'
-import { loadDevice } from './device-store'
+import { JOIN_FILE, joinFileChoices, joinTarget, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
+import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
+import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
 
 /**
  * @description Reads the join file's text. Null when it isn't JSON or its server, vault or code can't be used (the
- *   same checks a join page address gets), so a hand-edited or damaged file never reaches the server.
+ *   same checks a join page address gets), so a hand-edited or damaged file never reaches the server. The choices
+ *   are read field by field (`joinFileChoices`): a bad one is left out, the rest of the file still joins.
  */
 export function readJoinFile(text: string): JoinFile | null {
 	let raw: unknown
@@ -31,11 +37,12 @@ export function readJoinFile(text: string): JoinFile | null {
 		return null
 	}
 	if (!raw || typeof raw !== 'object') return null
-	const { server, vault, code, vaultName } = raw as Record<string, unknown>
+	const fields = raw as Record<string, unknown>
+	const { server, vault, code, vaultName } = fields
 	if (typeof server !== 'string' || typeof vault !== 'string' || typeof code !== 'string') return null
 	const target = joinTarget(server, vault, code)
 	if (!target) return null
-	return typeof vaultName === 'string' && vaultName ? { ...target, vaultName } : target
+	return { ...target, ...(typeof vaultName === 'string' && vaultName ? { vaultName } : {}), ...joinFileChoices(fields) }
 }
 
 /**
@@ -94,24 +101,31 @@ export async function checkJoinCode(fetcher: InfoFetch, target: Invite): Promise
 
 /**
  * What a checked join file leads to:
- * - 'join': join now, with this device's default name and no questions (a device code);
+ * - 'join': join now, with no questions: a device code, or a person code whose file carries the new person's
+ *   name (`personName`, from the setup program);
  * - 'ask': open the join form, filled in, for the person to finish (`why` says what they're asked for);
  * - 'unusable': tell the person the link no longer works.
  */
-export type JoinFileAction = { do: 'join'; by: string } | { do: 'ask'; why: 'name' | 'yaos' | 'unknown' } | { do: 'unusable' }
+export type JoinFileAction =
+	| { do: 'join'; by: string; personName?: string }
+	| { do: 'ask'; why: 'name' | 'yaos' | 'unknown' }
+	| { do: 'unusable' }
 
 /**
  * @description Decides how to join with a checked join file.
  * @param check - what the server said about its code
  * @param yaosEnabled - YAOS is switched on in this vault: two sync tools mustn't run at once, so the person
  *   finishes in settings, where switching from YAOS is explained
+ * @param personName - the new person's name from the join file, when the setup program asked it; only a person
+ *   code uses it (a device joins as the person its code is for)
  */
-export function afterCheck(check: JoinCheck, yaosEnabled: boolean): JoinFileAction {
+export function afterCheck(check: JoinCheck, yaosEnabled: boolean, personName?: string): JoinFileAction {
 	if (check.state === 'unusable') return { do: 'unusable' }
 	if (check.state === 'unknown') return { do: 'ask', why: 'unknown' }
 	if (yaosEnabled) return { do: 'ask', why: 'yaos' }
-	// A new person types their own name; a device of an existing person needs nothing more.
-	return check.info.kind === 'device' ? { do: 'join', by: check.info.by } : { do: 'ask', why: 'name' }
+	// A device of an existing person needs nothing more; a new person, their name, asked unless the file has it.
+	if (check.info.kind === 'device') return { do: 'join', by: check.info.by }
+	return personName ? { do: 'join', by: check.info.by, personName } : { do: 'ask', why: 'name' }
 }
 
 /**
@@ -120,6 +134,11 @@ export function afterCheck(check: JoinCheck, yaosEnabled: boolean): JoinFileActi
  */
 export function unusableJoinMessage(by?: string): string {
 	return `This vault's join link has been used or has expired. Ask ${by ? by : 'whoever invited you'} for a new one, and open it on this device.`
+}
+
+/** @description What the person reads when this device joined, but syncing couldn't start (`why`). */
+export function joinedNotStartedMessage(deviceName: string, why: string, vaultName?: string): string {
+	return `Oxidian: this device ("${deviceName}") joined the vault${vaultName ? ` "${vaultName}"` : ''}, but sync couldn't start (${why}). It tries again when Obsidian next starts.`
 }
 
 /**
@@ -145,12 +164,15 @@ export interface JoinFilePorts {
 	/** Asks the server about the code (`checkJoinCode`). */
 	fetch: InfoFetch
 	yaosEnabled: () => boolean
-	/** The name a device joining by itself gets. */
+	/** The name a device joining by itself gets when the join file names none. */
 	deviceName: () => string
-	/** Joins with an invite link, as the join form does; throws what claiming throws. */
-	join: (link: string, deviceName: string) => Promise<void>
-	/** Opens the join form with the link filled in, telling the person what's left. */
-	ask: (link: string, message: string) => void
+	/**
+	 * Joins with an invite link, as the join form does (a new person with `personName`); throws what claiming
+	 * throws. The join file's folder choices are its own to read (`joinChoicesFor`), as for a join from the form.
+	 */
+	join: (link: string, deviceName: string, personName?: string) => Promise<void>
+	/** Opens the join form with the link, and any names the join file has, filled in, telling the person what's left. */
+	ask: (link: string, message: string, names: Pick<JoinFile, 'personName' | 'deviceName'>) => void
 	/** Tells the person something; `sticky` stays until dismissed. */
 	notify: (message: string, sticky?: boolean) => void
 }
@@ -176,25 +198,77 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 		return
 	}
 
-	const action = afterCheck(await checkJoinCode(ports.fetch, file), ports.yaosEnabled())
+	const action = afterCheck(await checkJoinCode(ports.fetch, file), ports.yaosEnabled(), file.personName)
 	// Joined by hand while the server was being asked: nothing left to do.
 	if (pairedVault(ports)) return
 	const link = inviteLink(file.server, file.vault, file.code)
+	const names = { personName: file.personName, deviceName: file.deviceName }
 	if (action.do === 'unusable') return ports.notify(unusableJoinMessage(), true)
-	if (action.do === 'ask') return ports.ask(link, askJoinMessage(action.why, file.vaultName))
+	if (action.do === 'ask') return ports.ask(link, askJoinMessage(action.why, file.vaultName), names)
 
-	const deviceName = ports.deviceName()
+	const deviceName = file.deviceName ?? ports.deviceName()
 	try {
-		await ports.join(link, deviceName)
+		await ports.join(link, deviceName, action.personName)
 	} catch (e) {
 		// Used up between the check and the join (by another device, or cancelled): say who to ask.
 		if (e instanceof SyncError && e.code === 'invite-used') return ports.notify(unusableJoinMessage(action.by), true)
+		const why = e instanceof Error ? e.message : String(e)
+		// The code was claimed and the pairing kept, but syncing couldn't start: joining again can't help.
+		if (pairedVault(ports)) {
+			console.error('Oxidian: joined with the join file, but sync could not start', e)
+			return ports.notify(joinedNotStartedMessage(deviceName, why, file.vaultName), true)
+		}
 		// RECOVER: the form, filled in, lets the person retry; the file stays for the next start too.
 		console.error('Oxidian: joining with the join file failed', e)
-		const why = e instanceof Error ? e.message : String(e)
-		return ports.ask(link, `Oxidian couldn't join this vault by itself (${why}). Press Join in Oxidian's settings → Sync to try again.`)
+		return ports.ask(link, `Oxidian couldn't join this vault by itself (${why}). Press Join in Oxidian's settings → Sync to try again.`, names)
 	}
-	ports.notify(`Oxidian: this device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+	const welcome = action.personName ? `Welcome, ${action.personName}! This` : 'Oxidian: this'
+	ports.notify(`${welcome} device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+}
+
+/** What `joinWith` may do: read the vault's join file, claim the code, and keep the pairing (then start syncing). */
+export interface JoinPorts {
+	adapter: Pick<DataAdapter, 'exists' | 'read'>
+	/** Claims the code with a new key pair; throws what claiming throws. */
+	claim: (invite: Invite, deviceName: string, personName?: string) => Promise<{ device: DeviceInfo; keys: StoredKeys }>
+	/** Saves the pairing and starts syncing with it. */
+	paired: (state: DeviceState) => Promise<void>
+}
+
+/**
+ * @description Joins with an invite: claims its code, then keeps the pairing together with what the join file for
+ *   this very code says this device keeps (`joinChoicesFor`), so the engine has the choices from its first start on.
+ * @param invite - the link's server, vault and code
+ * @param deviceName - this device's name
+ * @param personName - a new person's name (a person code)
+ * @throws what reading the join file or claiming throws: nothing is paired then
+ */
+export async function joinWith(ports: JoinPorts, invite: Invite, deviceName: string, personName?: string): Promise<void> {
+	// Read before the code is used: the join file goes once this device has joined.
+	const joinChoices = await joinChoicesFor(ports, invite)
+	const { device, keys } = await ports.claim(invite, deviceName, personName)
+	await ports.paired({ device, keys, deviceName, joined: true, ...(joinChoices ? { joinChoices } : {}) })
+}
+
+/** The join form's first values: a join file's names when it brought any, else empty and this device's own name. */
+export function joinFormNames(names: Pick<JoinFile, 'personName' | 'deviceName'>, defaultDeviceName: string): { personName: string; deviceName: string } {
+	return { personName: names.personName ?? '', deviceName: names.deviceName ?? defaultDeviceName }
+}
+
+/**
+ * @description What the join file says this device keeps, for a join with `target`: only when the file is for that
+ *   very code (same server, vault and code), whether the join runs by itself or from the form the file opened.
+ *   Null without a usable file, for another link, or when it chose nothing.
+ * @param target - the link being joined with
+ * @returns the choices in the engine's shape (`Ports.joinChoices`)
+ * @throws what reading the file throws: the join stops before its code is used, rather than syncing without them
+ */
+export async function joinChoicesFor(ports: { adapter: Pick<DataAdapter, 'exists' | 'read'> }, target: JoinTarget): Promise<Ports['joinChoices'] | null> {
+	if (!(await ports.adapter.exists(JOIN_FILE))) return null
+	const file = readJoinFile(await ports.adapter.read(JOIN_FILE))
+	if (!file || !sameVault(file, target) || file.code !== target.code) return null
+	if (!file.folders?.length && file.quietDays === undefined) return null
+	return { folders: file.folders ?? [], ...(file.quietDays === undefined ? {} : { quietDays: file.quietDays }) }
 }
 
 /**

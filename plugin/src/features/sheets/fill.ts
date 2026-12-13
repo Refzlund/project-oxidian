@@ -13,6 +13,8 @@
 	comes along; the Series dialog (`seriesDialog`) fills a range by a step the user types.
 
 	→ NOTE: a series keeps the emphasis of the cell it repeats (bold `1, 2` → bold `3, 4`), as its style does.
+	→ KEY: comments are never filled, as in Google Sheets, and a filled-over cell keeps its own: every
+	  path here that writes a whole new line carries the target's `comments` across.
 */
 
 import { formatCell, maxCols, maxRows, type CellPosition, type CellRange } from './address'
@@ -63,6 +65,7 @@ export function fillRange(spreadsheet: Spreadsheet, sheetId: string, source: Cel
 			const origin = position(line, startAlong + j)
 			const shifted = () => from?.input && shiftFormula(from.input, target.row - origin.row, target.col - origin.col)
 			const next: CellData = { sheet: sheetId, cell: formatCell(target) }
+			if (existing?.comments) next.comments = existing.comments
 
 			if (mode === 'formatsOnly') return withLook(existing, next, from)
 			if (mode === 'withoutFormats') return withValue(existing, next, series ? series(k) : contentOf(shifted() || ''))
@@ -113,12 +116,12 @@ function contentOf(input: string): string {
 	return input.slice(start, end)
 }
 
-/** Dragging back into the selection: the cells of `source` outside `to` are cleared. */
+/** Dragging back into the selection: the cells of `source` outside `to` are cleared, all but their comments. */
 function clearOutside(spreadsheet: Spreadsheet, sheetId: string, source: CellRange, to: CellRange): Spreadsheet {
 	const outside: CellRange[] = []
 	if (to.end.row < source.end.row) outside.push({ start: { row: to.end.row + 1, col: source.start.col }, end: source.end })
 	if (to.end.col < source.end.col) outside.push({ start: { row: source.start.row, col: to.end.col + 1 }, end: { row: to.end.row, col: source.end.col } })
-	return outside.length ? clearRanges(spreadsheet, sheetId, outside, 'all') : spreadsheet
+	return outside.length ? clearRanges(spreadsheet, sheetId, outside, 'all', { keepComments: true }) : spreadsheet
 }
 
 /*
@@ -178,6 +181,8 @@ export function seriesDialog(spreadsheet: Spreadsheet, sheetId: string, range: C
 			if (series.past(value)) break
 			const address = formatCell(at(k))
 			const cell: CellData = { sheet: sheetId, cell: address, input: withContent(seed.input ?? '', series.write(value)) }
+			const own = cells.get(address)?.comments
+			if (own) cell.comments = own
 			if (seed.style) cell.style = seed.style
 			if (seed.format) cell.format = seed.format
 			writes.set(address, { at: at(k), cell })

@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
+import { isSpreadsheetHtml, readSpreadsheetTable, styledTableMarkdown } from '../formatting/spreadsheet-table'
+import type { HtmlParser } from './clipboard'
+import type { SheetSession } from './session.svelte'
 import { parseCell, parseRange } from './address'
-import { pasteData } from './commands'
+import { copySelection, pasteData } from './commands'
 import { cellAt, clearRanges, pasteBlock, setInput, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
@@ -174,6 +178,50 @@ describe('a formula over a quote cell passes the words on as text', () => {
 		expect(workbook.readsKeptText('s1', 0, 9)).toBe(false)
 		expect(drawn('J1')).toBe(true)
 	})
+})
+
+describe('a quote cell copied out of a sheet and pasted into a note', () => {
+	const htmlParser = new new Window().DOMParser() as unknown as HtmlParser
+	const words = 'Results <img src="https://example.invalid/c.png"> shown'
+
+	/** The cells as `copySelection` copies them (a stand-in for the grid's session), pasted as a note's table is. */
+	function copiedAndPasted(cells: Record<string, string>, selected: string, styled?: string) {
+		const pasted = sheetPdfPaste(copiedQuote(words))
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		const spreadsheet = withQuoteCell(spreadsheetWith(cells), 's1', at('A1'), pasted)
+		if (styled) spreadsheet.cells.find((cell) => cell.cell === styled)!.style = { fill: 'yellow' }
+		const workbook = new Workbook(spreadsheet)
+		const session = {
+			sheetId: 's1',
+			spreadsheet,
+			workbook,
+			sheet: spreadsheet.sheets[0],
+			copied: null as unknown,
+			targetRanges: () => [parseRange(selected)!],
+			filterHidden: () => new Set<number>(),
+			cellAt: (row: number, col: number) => cellAt(spreadsheet, 's1', { row, col }),
+			value: (row: number, col: number) => workbook.value('s1', row, col),
+			shown: (row: number, col: number) => String(workbook.value('s1', row, col) ?? '')
+		}
+		const { html } = copySelection(session as unknown as SheetSession, false)
+		// (Read as Oxidian's own table, even for one plain cell: what makes the paste escape it.)
+		expect(isSpreadsheetHtml(html)).toBe(true)
+		const table = readSpreadsheetTable(html, htmlParser)!
+		return styledTableMarkdown(table, () => ['', ''])
+	}
+
+	for (const [kind, cells, selected, styled] of [
+		['with its page number', { B1: '3' }, 'A1:B1', undefined],
+		['with a styled cell', { B1: 'note' }, 'A1:B1', 'B1'],
+		['with a formula over it', { B1: '=A1' }, 'A1:B1', undefined],
+		['alone', {}, 'A1', undefined]
+	] as const) {
+		test(`${kind}: the words go in as text, no live HTML`, () => {
+			const markdown = copiedAndPasted(cells, selected, styled)
+			expect(liveTags(markdown)).toEqual([])
+			expect(readAway(markdown)).toContain(words)
+		})
+	}
 })
 
 describe('a floating PDF part', () => {

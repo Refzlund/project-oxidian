@@ -69,6 +69,14 @@ export interface Binder {
 	 * literals are made exact by the caller (`exactLiterals`), not here.
 	 */
 	exactly(node: Node): Value
+	/**
+	 * The same binder with `names` as unknowns that nothing assigns: `variable` gives undefined for them, and
+	 * `value` and `exactly` work an argument out as though nothing assigned them, so a function reading trees
+	 * nested in it (SIMPLIFY inside D) takes them as unknowns too. What a function that binds a name reads
+	 * where the name is its own (`math/functions/formula-of.ts` `argumentBinder`). Without it, only `variable`
+	 * hides them.
+	 */
+	withUnknowns?(names: readonly string[]): Binder
 }
 
 /** A function that takes values the caller has worked out. */
