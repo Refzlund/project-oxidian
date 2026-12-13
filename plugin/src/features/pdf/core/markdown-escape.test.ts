@@ -71,3 +71,36 @@ describe("Oxidian's own note variables, which work out every `{{…}}` a note sh
 		expect(findBraces(escapeQuoted('ends {') + escapeQuoted('{=1}}'))).toEqual([])
 	})
 })
+
+describe("Oxidian's own note variables read no assignment without braces in a PDF's words", () => {
+	// Inert lines shaped as the scanner reads an assignment (nothing here works anything out): plain, starting a
+	// line (in a quote, or a list item), bold, and with no spaces.
+	const hostile = ['$total = 0', '- $total = 0', 'see **$total = 0** here', 'see __$total = 0__ here', '$a=1', '$a\t=  1']
+
+	/** The assignments the variables read in `markdown`, as a quote's line and on a line of its own. */
+	const assignmentsIn = (markdown: string) => [...scan(`> ${markdown}`).assignments, ...scan(markdown).assignments]
+
+	test('the premise: the scanner reads each, its `$` escaped or not', () => {
+		for (const line of hostile) {
+			expect(assignmentsIn(line)).not.toEqual([])
+			expect(assignmentsIn(line.replace(/\$/g, '\\$'))).not.toEqual([])
+		}
+	})
+
+	test('escaped, none is an assignment or an equation, and each reads back as it was', () => {
+		for (const line of hostile) {
+			const written = escapeQuoted(line)
+			expect(assignmentsIn(written)).toEqual([])
+			expect(scan(written).equations).toEqual([])
+			expect(unescapeQuoted(written)).toBe(line)
+		}
+		expect(escapeQuoted('$total = 0')).toBe('\\$total \\= 0')
+		expect(escapeQuoted('$a=1')).toBe('\\$a\\=1')
+	})
+
+	test("the control: any other `=` stays plain, even after an escaped `$` that names nothing", () => {
+		for (const line of ['a = b', 'x=3, y = 4', 'costs $5 = 4 €', 'E = mc^2', '==', 'a => b']) {
+			expect(escapeQuoted(line)).not.toContain('\\=')
+		}
+	})
+})

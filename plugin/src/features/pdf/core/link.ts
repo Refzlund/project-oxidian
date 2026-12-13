@@ -1,4 +1,4 @@
-import { plainLine } from './markdown-escape'
+import { escapeAssignments, plainLine } from './markdown-escape'
 import { embedLayers, type EmbedLayer, type PageNumber, type PdfTarget, type UserRect } from './types'
 
 /*
@@ -258,15 +258,19 @@ export const aliasLine = (alias: string) => plainLine(alias).replace(/\[/g, '(')
 
 /**
  * An alias made safe inside `[[…]]`: `aliasLine`, with Templater's opener `<%` as `<\%` (copied text can become
- * a new note, where Templater would run it: `markdown-escape.ts`), and curly braces as parentheses, so no
- * `{{…}}` in it is one Oxidian's note variables work out (an alias shows, so theirs would). Not `\{` as in
- * `escapeQuoted`: Obsidian shows an alias's Markdown as written, so the backslash would show.
+ * a new note, where Templater would run it: `markdown-escape.ts`), curly braces as parentheses, so no `{{…}}`
+ * in it is one Oxidian's note variables work out (an alias shows, so theirs would), and an `=` after a
+ * variable's name as `\=` (`escapeAssignments`), so no `**$x = 3**` in it assigns one. Braces aren't `\{` as in
+ * `escapeQuoted`: Obsidian shows an alias's Markdown as written, so the backslash would show. An `=` has no
+ * stand-in, so its backslash shows, as `<\%`'s does.
  */
 export const safeAlias = (alias: string) =>
-	aliasLine(alias)
-		.replace(/<%/g, '<\\%')
-		.replace(/\{/g, '(')
-		.replace(/\}/g, ')')
+	escapeAssignments(
+		aliasLine(alias)
+			.replace(/<%/g, '<\\%')
+			.replace(/\{/g, '(')
+			.replace(/\}/g, ')')
+	)
 
 /**
  * A wikilink to a place in a PDF.

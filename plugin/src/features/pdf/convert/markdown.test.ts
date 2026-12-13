@@ -417,6 +417,16 @@ describe('links', () => {
 		expect(escapeInline('{{=1}}')).toBe('\\{\\{=1}}')
 	})
 
+	test("Oxidian's own note variables read no assignment without braces in the note PDF to Markdown creates; another `=` stays", () => {
+		// Inert lines shaped as the scanner reads an assignment (nothing here works anything out).
+		for (const line of ['$total = 0', 'see __$total = 0__ here', '$a=1']) {
+			expect(scan(line).assignments).not.toEqual([])
+			expect(scan(pdfToMarkdown([{ items: [t(line, 72, 700)] }])).assignments).toEqual([])
+		}
+		expect(escapeInline('$total = 0')).toBe('\\$total \\= 0')
+		expect(pdfToMarkdown([{ items: [t('where E = mc^2 and a=b', 72, 700)] }])).toBe('where E = mc^2 and a=b\n')
+	})
+
 	test('a real link’s words keep their brackets escaped once', () => {
 		const items = [t('See [1] here.', 72, 700)]
 		const links = [{ rect: span(items[0], '[1]'), url: 'https://example.com/ref' }]

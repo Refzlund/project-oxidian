@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import { linkText } from '../core/link'
-import { parseQuoteFooter } from '../core/source'
+import { calloutWithSource, parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
 import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
@@ -298,5 +298,32 @@ describe("Oxidian's own note variables never work out a `{{…}}` from a PDF's w
 	test('a quote pasted into a drawing keeps its words escaped there', () => {
 		const pasted = pdfPartFromPaste(quoteMarkdown(hostile, target, titled))
 		expect(readByVariables((pasted as { text: string }).text)).toEqual([])
+	})
+})
+
+describe("Oxidian's own note variables read no assignment without braces from a copy", () => {
+	// Inert lines shaped as the scanner reads an assignment (nothing here works anything out).
+	const lines = '$total = 0\nsee **$total = 0** here\n$a=1'
+	const assigning: PdfTextSelection = { parts: [part], text: lines }
+	const target = passageTarget(part, 'q1')
+	// A title and a page label are the PDF's text too, and a wikilink's alias shows (so a bold one would assign).
+	const titled: QuoteSource = { ...source, template: '{title}, p. {page}', title: '**$total = 0**', labels: ['i', 'ii', '__$a=1__'] }
+
+	test('the premise: with only their `$` escaped (unescaped, two `$` on a paragraph are maths), the scanner reads them', () => {
+		expect(scan(calloutWithSource(lines.replace(/\$/g, '\\$'), '[[Physics.pdf#page=3|p. 3]]')).assignments).toHaveLength(3)
+		expect(scan(`see [[Physics.pdf#page=3|${labelFor(titled, 3)}]]`).assignments).toHaveLength(2)
+	})
+
+	test('Copy quote, Copy as footnote, Copy link and the custom formats', () => {
+		expect(scan(quoteMarkdown(assigning, target, titled)).assignments).toEqual([])
+		expect(scan(footnoteMarkdown(assigning, target, titled)).assignments).toEqual([])
+		expect(scan(`see ${linkText('Physics.pdf', target, labelFor(titled, 3))}`).assignments).toEqual([])
+		const values = { text: lines, link: '', source: '$total = 0', page: '$a=1', file: 'P.pdf', title: '**$total = 0**', author: '$a = 1' }
+		expect(scan(fillCopyFormat('{text}\n{source}\n{page}\n{title} {author}', values)).assignments).toEqual([])
+	})
+
+	test("the control: a quote's ordinary `=` stays as written", () => {
+		const plain: PdfTextSelection = { parts: [part], text: 'where E = mc^2 and a=b' }
+		expect(quoteMarkdown(plain, target, source).split('\n')[1]).toBe('> where E = mc^2 and a=b')
 	})
 })
