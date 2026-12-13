@@ -15,6 +15,9 @@ import { linksToLabel, pdfLinkLabel } from './label'
 
 	→ GOTCHA: the widget takes its own clicks (`ignoreEvent`): Obsidian's link handling reads the text under the
 	  pointer, which the widget has replaced.
+	→ NOTE: a click opens the link ONCE, though the widget carries Obsidian's `cm-hmd-internal-link` class:
+	  Obsidian's editor click handler (`onEditorClick`, 1.15) stops at any `contentEditable="false"` element on
+	  the way up, and CodeMirror gives every widget that isn't `editable` one. `editable` must stay false.
 */
 
 /** Syntax-tree node names the link's text must sit in: Obsidian's internal link (never code, maths, comments). */
@@ -37,10 +40,15 @@ class LabelWidget extends WidgetType {
 		super()
 	}
 
+	/** The same label for the same link, from the same note: CodeMirror keeps the DOM drawn already. */
 	eq(other: LabelWidget): boolean {
 		return other.label === this.label && other.linktext === this.linktext && other.sourcePath === this.sourcePath
 	}
 
+	/**
+	 * The label as Obsidian draws a link's text (`cm-underline` in `cm-hmd-internal-link`): a click opens the
+	 * link (in a new tab with Ctrl/Cmd, as Obsidian's own), a middle click in a new tab, a hover previews it.
+	 */
 	toDOM(): HTMLElement {
 		const el = createSpan({ cls: 'cm-hmd-internal-link oxidian-pdf-link-label' })
 		el.createSpan({ cls: 'cm-underline', text: this.label })
@@ -59,6 +67,7 @@ class LabelWidget extends WidgetType {
 		return el
 	}
 
+	/** True: the editor leaves the widget's events to it (a press must not move the cursor into the link). */
 	ignoreEvent(): boolean {
 		return true
 	}
@@ -75,14 +84,18 @@ type PageOfAnnotation = (pdf: TFile, id: string) => number | null
 export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId: PageOfAnnotation): Extension {
 	return ViewPlugin.fromClass(
 		class {
+			/** The labels drawn now. */
 			decorations: DecorationSet
+			/** The note the editor shows, as last seen: links resolve from it. */
 			#path: string
 
+			/** Labels the links visible when the editor opens. */
 			constructor(view: EditorView) {
 				this.#path = notePath(view.state)
 				this.decorations = labels(app, view, enabled, pageOfId)
 			}
 
+			/** Labels again when what's shown, edited, selected or parsed changed, or the note or mode did. */
 			update(update: ViewUpdate) {
 				// Obsidian can attach the note to the editor after its first draw; links resolve from the note.
 				const path = notePath(update.state)
@@ -98,8 +111,12 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId
 	)
 }
 
-/** The labels for the unaliased PDF links in the visible part of the note, except the one being edited. */
-function labels(app: App, view: EditorView, enabled: () => boolean, pageOfId: PageOfAnnotation): DecorationSet {
+/**
+ * The labels for the unaliased PDF links in the visible part of the note, except the one being edited.
+ * Exported for tests (`live-preview.test.ts`).
+ * @param view - what's read of the editor: its state and the parts on screen
+ */
+export function labels(app: App, view: Pick<EditorView, 'state' | 'visibleRanges'>, enabled: () => boolean, pageOfId: PageOfAnnotation): DecorationSet {
 	const { state } = view
 	if (!enabled() || !state.field(editorLivePreviewField, false)) return Decoration.none
 	const sourcePath = notePath(state)

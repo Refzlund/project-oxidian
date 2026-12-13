@@ -1,4 +1,5 @@
 import type { Modifier, Scope } from 'obsidian'
+import { registerShortcuts, type DrawingSession } from '../../drawings/session.svelte'
 
 /*
 	The PDF view's own keys (`Docs/PDFs (design).md` → Keys). The drawing editor runs over the pages and keeps
@@ -54,4 +55,15 @@ export function bareKey(e: KeyboardEvent, key: string): boolean {
  */
 export function takeSharedKeys(scope: Pick<Scope, 'register'>): void {
 	for (const { modifiers, key } of pdfKeys.filter((k) => k.shared)) scope.register(modifiers, key, () => true)
+}
+
+/**
+ * The keys of a PDF view's scope, in the order Obsidian must ask them: the view's shared keys first
+ * (`takeSharedKeys`), then the editor's shortcuts (`registerShortcuts`). The other way round, Ctrl/Cmd+Shift+C
+ * would run the editor's frame-embed copy and never reach *Copy embed*.
+ * @param obsidian - Obsidian's own scope, the view scope's parent: keys the editor hands on go there
+ */
+export function registerViewKeys(scope: Scope, session: DrawingSession, obsidian: Scope): void {
+	takeSharedKeys(scope)
+	registerShortcuts(scope, session, obsidian)
 }

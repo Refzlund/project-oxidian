@@ -4,8 +4,6 @@ import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { registerPdfEmbeds } from './embed/register'
 import { registerPdfLinkLabels } from './link-labels/register'
-import { regionExtension } from './region/region-tool'
-import { formsExtension } from './forms/register'
 import { closeDocuments, untestedPdfJsNotice, watchPdfJsVersion } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { openAnnotationPage } from './store/companion-store.svelte'
@@ -15,14 +13,13 @@ import { registerPdfViewExtension } from './view/extensions'
 import { mountPdfEditor, PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
 import { registerLayerToggles } from './view/layer-toggles'
-import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
+import { copyFormatsExtension, registerFootnotePaste } from './view/quotes'
 import { registerRedact } from './view/redact'
 import { saveExtension } from './view/save-wiring'
-import { selectionItemsExtension } from './view/selection-items'
+import { ownViewExtensions } from './view/own-extensions'
 import { snippetsExtension, snippetsTool } from './view/snippets-wiring'
 import { registerPdfTools } from './tools/register'
 import { registerToolViewActions, toolsExtension } from './view/tools-wiring'
-import { textValuesExtension } from './text-values/extension'
 import type { VariablesService } from '../variables/service'
 import { registerMemoryStore } from './view/view-memory'
 
@@ -49,14 +46,9 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	)
 	// What the view gets through its extensions (`view/extensions.ts`), registered before the view type: on a reload
 	// the view switch reopens PDF panes at once, and a view reads extensions' tools as it opens.
-	// The view's own pop-up items and quoted passages, through the same API later features use.
-	plugin.register(registerPdfViewExtension(selectionItemsExtension))
-	plugin.register(registerPdfViewExtension(quotesExtension))
-	plugin.register(registerPdfViewExtension(formsExtension))
-	// `{{variables}}` and answers in text boxes, read in the companion note (`text-values/note.ts`).
-	plugin.register(registerPdfViewExtension(textValuesExtension(variables)))
-	// The *Region* pointer tool (copy an embed of a dragged region or a picture, save a picture) and Ctrl/Cmd+Shift+C.
-	plugin.register(registerPdfViewExtension(regionExtension))
+	// The view's own pop-up items, quoted passages, form fields, `{{variables}}` in text boxes and the *Region*
+	// tool, through the same API later features use (`view/own-extensions.ts`).
+	for (const extension of ownViewExtensions(variables)) plugin.register(registerPdfViewExtension(extension))
 	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
 	let formats = plugin.settings.data.pdf.copyFormats
 	let removeFormats = registerPdfViewExtension(copyFormatsExtension(formats))

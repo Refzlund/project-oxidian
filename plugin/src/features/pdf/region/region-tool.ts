@@ -79,6 +79,7 @@ export class RegionTool {
 	/** Each page's picture boxes, once read (a promise while being read). */
 	#pictures = new Map<number, UserRect[] | Promise<UserRect[]>>()
 
+	/** The tool of one view: it draws, outlines and copies over that view's pages (`ctx`). */
 	constructor(private ctx: PdfViewContext) {}
 
 	/** The tool, for the toolbar's pointer group. */

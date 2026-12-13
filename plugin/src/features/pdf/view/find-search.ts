@@ -2,7 +2,7 @@ import type { DrawingElement } from '@oxidian/drawing/model'
 import { findInPages, findInTextBoxes, type SearchedTextBox } from '../core/find'
 import type { Annotation, UserRect } from '../core/types'
 import { matchRects } from '../render/page-text'
-import { plainText } from '../write/drawing-items'
+import { placer, plainText } from '../write/drawing-items'
 import type { CameraNav } from './camera-nav'
 import type { PdfControls } from './controls.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
@@ -23,9 +23,22 @@ export function textBoxesOf(annotations: readonly Annotation[]): SearchedTextBox
 		if (a.type !== 'text' || a.unplaced) continue
 		const el = a as unknown as DrawingElement
 		if (typeof el.text !== 'string' || !el.text.trim()) continue
-		boxes.push({ id: a.id, page: a.page, rect: [el.x, el.y, el.x + el.w, el.y + el.h], text: plainText(el.text) })
+		boxes.push({ id: a.id, page: a.page, rect: turnedBox(el), text: plainText(el.text) })
 	}
 	return boxes
+}
+
+/**
+ * The user-space box around an element as it lies on its page. Its stored `w`/`h` are the editor's, around its
+ * middle, and `angle` carries the page's `/Rotate` and the person's own turn (`core/coords.ts`): so on a turned
+ * page, or for a turned box, `x..x+w, y..y+h` is not where it is.
+ */
+function turnedBox(el: DrawingElement): UserRect {
+	const at = placer(el)
+	const corners = [at(0, 0), at(el.w, 0), at(el.w, el.h), at(0, el.h)]
+	const xs = corners.map((p) => p.x)
+	const ys = corners.map((p) => p.y)
+	return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
 }
 
 /** What find needs from the view. */

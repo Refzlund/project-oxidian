@@ -53,6 +53,23 @@ test('a saved picture is named after the PDF and the page as it’s labelled, sa
 	expect(imageFileName('Notes #3 [draft]', 'A/1')).toBe('Notes -3 -draft- p. A-1.png')
 })
 
+test('a page label from the PDF (untrusted) can’t put line breaks, control or direction marks into the name', () => {
+	// A line break would split `![[…]]` across lines; U+202E would show the name reversed.
+	expect(imageFileName('Paper', '1\n- [x] done')).toBe('Paper p. 1 - -x- done.png')
+	expect(imageFileName('Paper', 'a\r\tb\u0000c\u0085d\u007f')).toBe('Paper p. a b c d.png')
+	expect(imageFileName('Paper', 'x\u202Egnp.exe\u2066\u200F')).toBe('Paper p. xgnp.exe.png')
+	expect(imageFileName('Paper', '\n\n')).toBe('Paper p..png')
+})
+
+test('a long page label is cut, so the name stays one a file system takes', () => {
+	const name = imageFileName('Paper', 'x'.repeat(5000))
+	expect(name.length).toBeLessThanOrEqual(124)
+	expect(name.startsWith('Paper p. xxx')).toBe(true)
+	expect(name.endsWith('x.png')).toBe(true)
+	// Cut between characters, never inside one (an emoji is two UTF-16 units).
+	expect(imageFileName('Paper', '😀'.repeat(200)).endsWith('😀.png')).toBe(true)
+})
+
 test('Save image copies the picture’s embed, then the source line a quote ends with', () => {
 	expect(savedImageText('![[Paper p2.png]]', '[[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]')).toBe(
 		'![[Paper p2.png]]\n— [[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]'

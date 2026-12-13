@@ -3,7 +3,7 @@ import { registerShortcuts, type DrawingCamera } from '../../drawings/session.sv
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
 import { markTools, selectTextTool, ZoomArea } from './host-tools'
 import { RegionTool } from '../region/region-tool'
-import { pdfKeys, takeSharedKeys } from './keys'
+import { pdfKeys, registerViewKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
 function shortcutKeys(): string[] {
@@ -51,8 +51,8 @@ test('the view takes a shared key before the editor does', () => {
 	const handlers: { combo: string; run: () => unknown }[] = []
 	const scope = { register: (modifiers: string[], key: string, run: () => unknown) => void handlers.push({ combo: `${[...modifiers].sort().join('+')}+${key}`, run }) }
 	const asked: string[] = []
-	takeSharedKeys(scope as never)
-	registerShortcuts(scope as never, { handleShortcut: (key: string, shift: boolean) => (asked.push(`${shift ? 'Shift+' : ''}${key}`), true) } as never)
+	// (The view's own setup, as `PdfEditor` calls it.)
+	registerViewKeys(scope as never, { handleShortcut: (key: string, shift: boolean) => (asked.push(`${shift ? 'Shift+' : ''}${key}`), true) } as never, {} as never)
 	const first = handlers.find((h) => h.combo === 'Mod+Shift+c')!
 	// True: Obsidian doesn't stop the key, so it reaches the view's element (`onKey`), where Copy embed hears it.
 	expect(first.run()).toBe(true)
