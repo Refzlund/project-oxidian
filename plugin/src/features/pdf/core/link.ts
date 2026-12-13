@@ -15,16 +15,11 @@ import { embedLayers, type EmbedLayer, type PageNumber, type PdfTarget, type Use
 	  `writeTarget` writes it after the known ones: such a link isn't written back byte for byte.
 	→ GOTCHA: a bare parameter without `=` (`#foo`) is read as `foo` with an empty value and written back as
 	  `foo=`. Link rewriting (`rewrite.ts`) edits parameters in place, so it never re-writes those.
+	→ NOTE: ranges are written as `page=3-5`. The design kept `page=3&to=5` in reserve in case Obsidian's own
+	  viewer broke on a range; checked in Obsidian 1.15.1 (2026-12-13), links and embeds with `#page=3-5`,
+	  `#page=3,5` and `#page=3&to=5` all open page 3, so the reserve form was never needed and isn't written.
+	  It is still read (`to=`), and kept right when pages move (`rewrite.ts`).
 */
-
-/** How a target is written. */
-export interface WriteOptions {
-	/**
-	 * Write a run of pages as `page=3&to=5` instead of `page=3-5`, for a viewer that misreads ranges. A list
-	 * that isn't one ascending run (`3,5,9-11`) has no such form and is written as a list.
-	 */
-	rangeFallback?: boolean
-}
 
 /** A link to a PDF, as found in Markdown. */
 export interface PdfLink {
@@ -200,7 +195,7 @@ export function parseTarget(subpath: string): PdfTarget {
 	const target: PdfTarget = {}
 	const unknown: [string, string][] = []
 	const body = subpath.startsWith('#') ? subpath.slice(1) : subpath
-	/** The first `to=` (the fallback range form), read once `page` is known, and where it stood. */
+	/** The first `to=` (a range as `page=3&to=5`), read once `page` is known, and where it stood. */
 	let to: { value: string; at: number } | null = null
 
 	for (const part of body.split('&')) {
@@ -233,11 +228,10 @@ function readRangeEnd(target: PdfTarget, value: string): boolean {
  * @returns the subpath with its `#`, or `''` when there is nothing to write
  * @example writeTarget({ page: 1, selection: [76, 15, 76, 16], color: 'yellow' }) === '#page=1&selection=76,15,76,16&color=yellow'
  */
-export function writeTarget(target: PdfTarget, options: WriteOptions = {}): string {
+export function writeTarget(target: PdfTarget): string {
 	const params: string[] = []
 	const pages = target.pages && target.pages.length > 1 ? target.pages : null
-	if (pages && options.rangeFallback && isPageRun(pages)) params.push(`page=${pages[0]}`, `to=${pages.at(-1)}`)
-	else if (pages) params.push(`page=${writePageList(pages)}`)
+	if (pages) params.push(`page=${writePageList(pages)}`)
 	else if (target.page !== undefined) params.push(`page=${target.page}`)
 
 	if (target.selection) params.push(`selection=${target.selection.join(',')}`)
@@ -270,9 +264,9 @@ export const safeAlias = (alias: string) =>
  * @param options.embed - `![[…]]` instead of `[[…]]`
  * @example linkText('Paper.pdf', { page: 3 }, 'p. 3') === '[[Paper.pdf#page=3|p. 3]]'
  */
-export function linkText(fileLinkpath: string, target: PdfTarget, alias?: string, options: WriteOptions & { embed?: boolean } = {}): string {
+export function linkText(fileLinkpath: string, target: PdfTarget, alias?: string, options: { embed?: boolean } = {}): string {
 	const shown = alias ? `|${safeAlias(alias)}` : ''
-	return `${options.embed ? '!' : ''}[[${fileLinkpath}${writeTarget(target, options)}${shown}]]`
+	return `${options.embed ? '!' : ''}[[${fileLinkpath}${writeTarget(target)}${shown}]]`
 }
 
 /** Decodes a Markdown link's destination the way Obsidian does, keeping text that isn't valid encoding. */

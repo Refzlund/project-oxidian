@@ -109,6 +109,10 @@ export function registerOrganiseInSidebar(plugin: OxidianPlugin): void {
 				return () => {
 					gone = true
 					cleanup?.()
+					// (The sidebar closed for good: its organising goes too, its documents closed.)
+					organising()
+						.then((module) => module.releaseSidebar(source))
+						.catch(report('closing Organise pages'))
 				}
 			}
 		})

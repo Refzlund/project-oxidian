@@ -1,8 +1,10 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
 import { findQuote } from '../core/anchor'
 import { pageText } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
+import { corpusFile } from '../testing/corpus'
+import { readWithPdfjs } from '../write/pdfjs-in-tests'
 import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText } from './text-selection'
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
@@ -91,4 +93,119 @@ test("a quote's context is cut to its length, cleaned up as quotes are compared"
 	expect(quote.exact).toBe('example')
 	expect(quote.prefix).toHaveLength(32)
 	expect(quote.suffix).toHaveLength(32)
+})
+
+/*
+	──────────────────────────────
+	  Captured from Obsidian's viewer
+	──────────────────────────────
+	Selections made in Obsidian 1.15.1's own PDF viewer (Oxidian off) on corpus PDFs, by real presses
+	(drags, double- and triple-clicks), with what its copy-link wrote for each (`getTextSelectionRangeStr`,
+	the source of its `&selection=`), the text it had selected, and where the browser put the selection's ends.
+	Captured 2026-12-13; the PDFs are the corpus's `text` and `mixed`, page 1.
+
+	→ NOTE: a triple-click ends the selection on an ELEMENT (the next span's start, or the span itself after its
+	  text). Obsidian then counts the whole span: it wrote `4,0,5,14` for "HIDDEN OCR TEXT", reaching through the
+	  next run, and `2,0,2,30` for a 29-character run. Oxidian writes what was selected (`5,0`, `2,29`); both
+	  read each other's numbers the same way (a run and an offset, clamped to the run).
+*/
+
+/** Where the browser put one end of a selection: in a span's text, or on a span (an element) before its `child`. */
+type CapturedEnd = { span: number; text: number } | { span: number; child: number }
+
+/** One selection made in Obsidian's viewer. */
+interface CapturedSelection {
+	pdf: 'text' | 'mixed'
+	how: string
+	start: CapturedEnd
+	end: CapturedEnd
+	/** What Obsidian's copy-link wrote after `selection=`. */
+	obsidian: string
+	/** What Oxidian writes for the same selection, where it differs (an end on an element: see the notes). */
+	oxidian?: string
+	/** The selected text, as the browser gave it. */
+	selected: string
+}
+
+/** The runs Obsidian's text layer showed on page 1 (span `data-idx`, text): empty runs have no span. */
+const capturedSpans: Record<CapturedSelection['pdf'], [number, string][]> = {
+	text: [
+		[0, 'Quarterly report'],
+		[2, 'Account number 1234-5678-9012'],
+		[4, 'Contact: Jane Doe, jane@example.com']
+	],
+	mixed: [
+		[0, 'Account number 1234-5678-9012'],
+		[2, 'Kept line above the picture'],
+		[4, 'HIDDEN OCR TEXT'],
+		[5, 'Form secret 42'],
+		[7, 'JD']
+	]
+}
+
+const captured: CapturedSelection[] = [
+	{ pdf: 'mixed', how: 'a double-click on a word', start: { span: 2, text: 10 }, end: { span: 2, text: 16 }, obsidian: '2,10,2,16', selected: 'above ' },
+	{ pdf: 'mixed', how: 'a drag over three lines', start: { span: 2, text: 3 }, end: { span: 5, text: 7 }, obsidian: '2,3,5,7', selected: 't line above the picture\nHIDDEN OCR TEXTForm se' },
+	{ pdf: 'text', how: 'a drag over empty runs', start: { span: 0, text: 5 }, end: { span: 4, text: 27 }, obsidian: '0,5,4,27', selected: 'erly report\nAccount number 1234-5678-9012\nContact: Jane Doe, jane@exa' },
+	{ pdf: 'mixed', how: 'a triple-click ending on the next span', start: { span: 4, text: 0 }, end: { span: 5, child: 0 }, obsidian: '4,0,5,14', oxidian: '4,0,5,0', selected: 'HIDDEN OCR TEXT' },
+	{ pdf: 'text', how: 'a triple-click ending after its span’s text', start: { span: 2, text: 0 }, end: { span: 2, child: 1 }, obsidian: '2,0,2,30', oxidian: '2,0,2,29', selected: 'Account number 1234-5678-9012' }
+]
+
+/** A page's text as Oxidian reads it, from the corpus PDF read by PDF.js. */
+async function corpusPage(name: CapturedSelection['pdf']) {
+	const pdf = await readWithPdfjs((await corpusFile(name)).bytes)
+	const content = await (await pdf.getPage(1)).getTextContent()
+	await pdf.destroy()
+	return { text: pageText(content as never), items: content.items as TextItem[] }
+}
+
+/** The selection's numbers as written (`run,offset,run,offset`). */
+const numbers = (selection: string) => selection.split(',').map(Number)
+
+/** Text without its whitespace: the browser's selection breaks lines at the layer's `<br>`s, a page's text at its runs. */
+const letters = (text: string) => text.replace(/\s+/g, '')
+
+describe('selections captured from Obsidian’s own viewer', () => {
+	test('its spans are PDF.js’s runs, numbered with the empty ones counted, as Oxidian numbers them', async () => {
+		for (const name of ['text', 'mixed'] as const) {
+			const { items } = await corpusPage(name)
+			const runs = items.map((item, idx): [number, string] => [idx, item.str]).filter(([, str]) => str !== '')
+			expect(runs).toEqual(capturedSpans[name])
+		}
+	})
+
+	test('the numbers it wrote, read by Oxidian, are the text it had selected (ends inside text)', async () => {
+		for (const selection of captured.filter((s) => 'text' in s.end)) {
+			const { text } = await corpusPage(selection.pdf)
+			const [run, offset, endRun, endOffset] = numbers(selection.obsidian)
+			const part = selectionPart(1, text, { run, offset }, { run: endRun, offset: endOffset })!
+			expect(letters(text.text.slice(part.start, part.end))).toBe(letters(selection.selected))
+		}
+	})
+
+	test('Oxidian numbers the same DOM selections as it does wherever both ends are in text', () => {
+		for (const selection of captured) {
+			const el = layer(capturedSpans[selection.pdf])
+			const at = (end: CapturedEnd): [Node, number] => {
+				const span = el.querySelector(`span[data-idx="${end.span}"]`)!
+				return 'text' in end ? [span.firstChild!, end.text] : [span, end.child]
+			}
+			const range = doc.createRange()
+			range.setStart(...at(selection.start))
+			range.setEnd(...at(selection.end))
+			const ours = rangeInLayer(range, el)!
+			const written = [ours.begin.run, ours.begin.offset, ours.end.run, ours.end.offset].join(',')
+			// (Ending on an element, Oxidian writes the end of what was selected; Obsidian over-counts: see the notes.)
+			expect(written).toBe(selection.oxidian ?? selection.obsidian)
+			expect(!!selection.oxidian).toBe('child' in selection.end)
+			el.remove()
+		}
+	})
+
+	test('ending on an element, Obsidian’s numbers and Oxidian’s still read as runs and offsets clamped to them', async () => {
+		const { text } = await corpusPage('text')
+		// `2,0,2,30` on a 29-character run reads as the whole run, which is what was selected.
+		const part = selectionPart(1, text, { run: 2, offset: 0 }, { run: 2, offset: 30 })!
+		expect(text.text.slice(part.start, part.end)).toBe('Account number 1234-5678-9012')
+	})
 })

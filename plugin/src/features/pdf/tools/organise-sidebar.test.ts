@@ -87,3 +87,16 @@ describe('the page menu collects into the sidebar’s grid', () => {
 		expect(organise.session).toBe(held)
 	})
 })
+
+describe('a sidebar closing for good', () => {
+	test('lets its organising go: the session closed, and a new one made for a sidebar opened again', async () => {
+		const { v, source, link } = await sidebarOver()
+		const organise = organising.organiseFor(v.app as never, source)
+		expect(await organising.collect(v.app as never, source, link, [1], 'delete')).toBe('collected')
+		organising.releaseSidebar(source)
+		expect(organise.session).toBeNull()
+		expect(organising.organiseFor(v.app as never, source)).not.toBe(organise)
+		// (Twice, or for a sidebar that never organised: nothing to do.)
+		organising.releaseSidebar(source)
+	})
+})

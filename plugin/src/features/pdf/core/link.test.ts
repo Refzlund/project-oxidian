@@ -124,17 +124,15 @@ describe('parseTarget keeps what it does not know', () => {
 	})
 })
 
-describe('the range fallback (page=3&to=5)', () => {
+describe('a range as page=3&to=5', () => {
 	test('is read', () => {
 		expect(parseTarget('#page=3&to=5')).toEqual({ page: 3, pages: [3, 4, 5] })
 		expect(parseTarget('#to=5&page=3')).toEqual({ page: 3, pages: [3, 4, 5] })
 		expect(parseTarget('#page=3&to=3')).toEqual({ page: 3 })
 	})
 
-	test('is written for a run, and not for a list', () => {
-		expect(writeTarget({ page: 3, pages: [3, 4, 5] }, { rangeFallback: true })).toBe('#page=3&to=5')
-		expect(writeTarget({ page: 3, pages: [3, 5, 9, 10, 11] }, { rangeFallback: true })).toBe('#page=3,5,9-11')
-		expect(writeTarget({ page: 3 }, { rangeFallback: true })).toBe('#page=3')
+	test('is written back as the range it means (Obsidian’s own viewer reads `page=3-5` as page 3, as it reads this)', () => {
+		expect(writeTarget(parseTarget('#page=3&to=5'))).toBe('#page=3-5')
 	})
 
 	test('a to= that cannot apply is kept where it stood', () => {
@@ -190,11 +188,10 @@ describe('property: targets survive a write and a read', () => {
 			if (maybe()) target.annotations = maybe() ? [] : [...new Set([pick(embedLayers), pick(embedLayers)])]
 			if (maybe()) target.color = pick(['yellow', 'red', '255,0,0'])
 			if (maybe()) target.unknown = [['zoom', String(Math.floor(random() * 300))], ['view', 'FitH']]
-			const fallback = maybe()
-			const written = writeTarget(target, { rangeFallback: fallback })
+			const written = writeTarget(target)
 			expect(parseTarget(written)).toEqual(target)
 			// And a written subpath is already in its canonical form.
-			expect(writeTarget(parseTarget(written), { rangeFallback: fallback })).toBe(written)
+			expect(writeTarget(parseTarget(written))).toBe(written)
 		}
 	})
 })
@@ -204,7 +201,6 @@ describe('linkText', () => {
 		expect(linkText('Paper.pdf', {})).toBe('[[Paper.pdf]]')
 		expect(linkText('Paper.pdf', { page: 3 }, 'p. 3')).toBe('[[Paper.pdf#page=3|p. 3]]')
 		expect(linkText('Papers/Paper.pdf', { page: 3, pages: [3, 4, 5] }, undefined, { embed: true })).toBe('![[Papers/Paper.pdf#page=3-5]]')
-		expect(linkText('Paper.pdf', { page: 3, pages: [3, 4, 5] }, undefined, { embed: true, rangeFallback: true })).toBe('![[Paper.pdf#page=3&to=5]]')
 	})
 
 	test('keeps an alias from breaking the link', () => {
