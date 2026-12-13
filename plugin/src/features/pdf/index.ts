@@ -3,6 +3,7 @@ import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { registerPdfEmbeds } from './embed/register'
+import { regionExtension } from './region/region-tool'
 import { formsExtension } from './forms/register'
 import { closeDocuments } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
@@ -34,6 +35,8 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))
 	plugin.register(registerPdfViewExtension(formsExtension))
+	// The *Region* pointer tool (copy an embed of a dragged region or a picture, save a picture) and Ctrl/Cmd+Shift+C.
+	plugin.register(registerPdfViewExtension(regionExtension))
 	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
 	let formats = plugin.settings.data.pdf.copyFormats
 	let removeFormats = registerPdfViewExtension(copyFormatsExtension(formats))

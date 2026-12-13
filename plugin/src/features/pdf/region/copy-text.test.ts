@@ -1,0 +1,60 @@
+import { expect, test } from 'bun:test'
+import type { App, TFile } from 'obsidian'
+import { pdfLink } from '../view/link-format'
+import { embedChoice, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
+
+/** A vault as `pdfLink` reads it: wikilinks, or Markdown links when `markdown`. */
+function vault(markdown = false): App {
+	return {
+		vault: { getConfig: (key: string) => (key === 'useMarkdownLinks' ? markdown : undefined) },
+		metadataCache: { fileToLinktext: (file: TFile) => file.name },
+		fileManager: { generateMarkdownLink: (file: TFile, _from: string, subpath = '', alias = '') => `[${alias || file.basename}](${encodeURI(file.name)}${subpath})` }
+	} as unknown as App
+}
+
+const paper = { name: 'Paper.pdf', basename: 'Paper', path: 'Read/Paper.pdf', extension: 'pdf' } as TFile
+
+test('a region’s embed is the design’s link: page then rect, in the vault’s own link format', () => {
+	const region = { page: 3, rect: [72, 300, 410, 460] as [number, number, number, number] }
+	expect(pdfLink(vault(), paper, region, undefined, true)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460]]')
+	expect(pdfLink(vault(true), paper, region, undefined, true)).toBe('![Paper](Paper.pdf#page=3&rect=72,300,410,460)')
+	// A picture's exact box keeps its hundredths.
+	expect(pdfLink(vault(), paper, { page: 2, rect: [72, 300.12, 410.5, 460] }, undefined, true)).toBe('![[Paper.pdf#page=2&rect=72,300.12,410.5,460]]')
+})
+
+test('Copy embed takes the region just drawn, else the selection, else the page in view', () => {
+	const region = { page: 3, rect: [72, 300, 410, 460] as [number, number, number, number] }
+	const selected = { page: 5, rect: [70, 690, 400, 715] as [number, number, number, number] }
+	expect(embedChoice(region, selected, 7)).toEqual({ target: { page: 3, rect: [72, 300, 410, 460] }, what: 'Region embed copied' })
+	expect(embedChoice(null, selected, 7)).toEqual({ target: { page: 5, rect: [70, 690, 400, 715] }, what: 'Embed of the selection copied' })
+	expect(embedChoice(null, null, 7)).toEqual({ target: { page: 7 }, what: 'Embed of page 7 copied' })
+	expect(embedChoice(null, null, null)).toBeNull()
+})
+
+test('Copy embed is Ctrl+Shift+C (Cmd on a Mac), and not in a field', () => {
+	const key = (over: Partial<KeyboardEvent> = {}) => ({ key: 'C', ctrlKey: true, metaKey: false, shiftKey: true, altKey: false, target: null, ...over }) as KeyboardEvent
+	expect(isCopyEmbedKey(key(), false)).toBe(true)
+	expect(isCopyEmbedKey(key({ key: 'c' }), false)).toBe(true)
+	expect(isCopyEmbedKey(key({ ctrlKey: false, metaKey: true }), true)).toBe(true)
+	// Ctrl on a Mac, Cmd elsewhere, no Shift, Alt too, another letter: not it.
+	expect(isCopyEmbedKey(key(), true)).toBe(false)
+	expect(isCopyEmbedKey(key({ ctrlKey: false, metaKey: true }), false)).toBe(false)
+	expect(isCopyEmbedKey(key({ shiftKey: false }), false)).toBe(false)
+	expect(isCopyEmbedKey(key({ altKey: true }), false)).toBe(false)
+	expect(isCopyEmbedKey(key({ key: 'v' }), false)).toBe(false)
+	// Typed in a field (the find box): the field's.
+	const field = { closest: (selector: string) => (selector.includes('input') ? {} : null) }
+	expect(isCopyEmbedKey(key({ target: field as unknown as EventTarget }), false)).toBe(false)
+})
+
+test('a saved picture is named after the PDF and the page as it’s labelled, safe as a file name', () => {
+	expect(imageFileName('Paper', '2')).toBe('Paper p2.png')
+	expect(imageFileName('Paper', 'iv')).toBe('Paper p. iv.png')
+	expect(imageFileName('Notes #3 [draft]', 'A/1')).toBe('Notes -3 -draft- p. A-1.png')
+})
+
+test('Save image copies the picture’s embed, then the source line a quote ends with', () => {
+	expect(savedImageText('![[Paper p2.png]]', '[[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]')).toBe(
+		'![[Paper p2.png]]\n— [[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]'
+	)
+})

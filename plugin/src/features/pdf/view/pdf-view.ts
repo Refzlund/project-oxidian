@@ -29,7 +29,7 @@ import { attachView, extensionTools, menuItemsFor, type PdfViewContext } from '.
 import { FindSearch } from './find-search'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
-import { bareKey } from './keys'
+import { bareKey, takeSharedKeys } from './keys'
 import { KeyCapture } from './keys-capture'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
 import { PagePointer } from './page-pointer'
@@ -233,6 +233,8 @@ export class PdfView extends FileView implements FallbackView {
 		this.#host = host
 
 		this.scope = new Scope(this.app.scope)
+		// (First: Ctrl/Cmd+Shift+C is the view's *Copy embed*, not the editor's frame-embed copy.)
+		takeSharedKeys(this.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
 		this.scope.register(['Mod'], 'f', () => {
 			this.#controls.openFind()

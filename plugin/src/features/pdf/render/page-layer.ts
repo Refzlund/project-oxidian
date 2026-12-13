@@ -261,6 +261,16 @@ export class PageLayer implements DrawingBackground {
 		return text
 	}
 
+	/**
+	 * Where a page's pictures are (user space, `pictures.ts`), read once with its other facts: for the *Region*
+	 * tool's *Copy image* and *Save image* (`region/`). A scan's whole-page picture is among them.
+	 * @throws what PDF.js throws reading the page
+	 */
+	async pictures(page: number): Promise<UserRect[]> {
+		const pdfPage = await this.#page(page - 1)
+		return (await this.#factsOf(page - 1, pdfPage)).pictures
+	}
+
 	/** Marks find matches on their pages; the current one stands out. */
 	setMarks(marks: PageMark[]): void {
 		this.#marks = marks
