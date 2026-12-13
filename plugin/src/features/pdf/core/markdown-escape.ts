@@ -141,14 +141,7 @@ export interface WrittenPiece {
  * escapes it (an even run of them before it is escaped backslashes): what follows it could finish the opener.
  * Group 1 what comes before the run, 2 the run, 3 the character.
  */
-export const openEnd = /(^|[^\\])((?:\\\\)*)([<!%~&])$/
-
-/**
- * A piece from the PDF's first character when it is one that FINISHES a two-character opener `escapeQuoted`
- * escapes whole (`<%`, `%%`, `<!--`, `~~`), so text written before it (a sheet's `"<"&A1`) could start one.
- * Group 1 the character. (A `#`, `[` or `{` there is escaped already.)
- */
-export const openStart = /^([%!~])/
+const openEnd = /(^|[^\\])((?:\\\\)*)([<!%~&])$/
 
 /** Text ending in an `&` no backslash escapes: the PDF's words after it could finish an entity (`lbrace;`). */
 const bareAmpersandEnd = /(^|[^\\])(?:\\\\)*&$/

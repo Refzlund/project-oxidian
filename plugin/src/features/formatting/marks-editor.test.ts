@@ -1090,7 +1090,7 @@ describe('pasting spreadsheet cells', async () => {
 		test('inside a code block: tab-separated text, the words escaped so no fence or tag can close it', () => {
 			const v = view('```\n|\n```')
 			expect(pasteTable(asView(v), quoteHtml, parser)).toBe(true)
-			expect(v.state.doc.toString()).toBe('```\nResults &lt;img src\\="https://example.invalid/t.png"> shown\t3\n```')
+			expect(v.state.doc.toString()).toBe('```\nResults &lt;img src&#61;"https://example.invalid/t.png"> shown\t3\n```')
 		})
 
 		test('in a Live Preview table cell’s editor: one cell’s text, rows joined by <br>, no line break or bare |', () => {
@@ -1098,7 +1098,7 @@ describe('pasting spreadsheet cells', async () => {
 			Object.assign(v, { dom: { closest: (selector: string) => (selector === '.table-cell-wrapper' ? {} : null) } })
 			const html = toHtmlTable([[words, '3'], ['a | b', '4']], [], [[{ quote: true }]])
 			expect(pasteTable(asView(v), html, parser)).toBe(true)
-			expect(v.state.doc.toString()).toBe('Results &lt;img src\\="https://example.invalid/t.png"> shown\t3<br>a \\| b\t4')
+			expect(v.state.doc.toString()).toBe('Results &lt;img src&#61;"https://example.invalid/t.png"> shown\t3<br>a \\| b\t4')
 		})
 
 		test('text styles off, the paste event is still taken (`registerTablePaste`)', async () => {

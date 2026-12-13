@@ -480,7 +480,7 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		for (const [address, input] of Object.entries(forms)) {
 			const row = Number(address.slice(1)) - 1
 			const value = workbook.value('s1', row, 0)
-			const drawn = cellDrawnAsMarkdown(workbook, 's1', row, 0, input, value, shownText(input, value, undefined))
+			const drawn = cellDrawnAsMarkdown(workbook, 's1', row, 0, { input }, value, shownText(input, value, undefined))
 			const line = section.split('\n').find((l) => l.startsWith(`| ${row + 1} |`))!
 			expect({ input, reads: String(value).toLowerCase().includes('<img src="https://example.invalid/verify-pdfsec4.png">'), drawn, live: liveTags(line) }).toEqual({ input, reads: true, drawn: false, live: [] })
 		}
@@ -500,7 +500,7 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		const workbook = new Workbook(sheet, { variable: (name) => (name === 'fromNote' ? words : undefined), reference: () => null })
 		const value = workbook.value('s1', 0, 0)
 		expect(value).toBe(words)
-		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, '=$fromNote', value, shownText('=$fromNote', value, undefined))).toBe(false)
+		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, { input: '=$fromNote' }, value, shownText('=$fromNote', value, undefined))).toBe(false)
 	})
 
 	test('another note’s ordinary link or bold is drawn as Markdown, as before; only text that could fetch or run is text', async () => {
@@ -511,7 +511,7 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
 		const drawn = Object.values(forms).map((input, row) => {
 			const value = workbook.value('s1', row, 0)
-			return cellDrawnAsMarkdown(workbook, 's1', row, 0, input, value, shownText(input, value, undefined))
+			return cellDrawnAsMarkdown(workbook, 's1', row, 0, { input }, value, shownText(input, value, undefined))
 		})
 		expect(drawn).toEqual([true, true, false, false, false])
 		// The values section keeps the link a link (a backlink), unescaped.
@@ -541,6 +541,6 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		const sheet = spreadsheetWith({ A1: '="<b>"&"own"&"</b>"' })
 		const workbook = new Workbook(sheet, cells.resolver('Report.md'))
 		const value = workbook.value('s1', 0, 0)
-		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, '="<b>"&"own"&"</b>"', value, shownText('="<b>"&"own"&"</b>"', value, undefined))).toBe(true)
+		expect(cellDrawnAsMarkdown(workbook, 's1', 0, 0, { input: '="<b>"&"own"&"</b>"' }, value, shownText('="<b>"&"own"&"</b>"', value, undefined))).toBe(true)
 	})
 })

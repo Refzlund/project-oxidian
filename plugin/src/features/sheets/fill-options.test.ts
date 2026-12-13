@@ -8,9 +8,10 @@ import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { canRefill, dragFill, fillChoices, refill } from './fill-options'
 import { flashFillColumn } from './flash-fill-command'
+import { fillTyped } from './commands'
 import { sheetValuesSection } from './note-values'
 import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
-import { shownQuoteWords } from './quote-words'
+import { quoteWords, shownQuoteWords } from './quote-words'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { writeFlashFill } from './flash-fill-wiring'
 import type { Spreadsheet } from './model'
@@ -216,6 +217,48 @@ describe('Flash Fill over quote cells', () => {
 		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
 		return withQuoteCell(sheet, 's1', parseRange(address)!.start, pasted)
 	}
+
+	test('a number it makes from quotes is written as a number, so a SUM over them counts it', () => {
+		let sheet = spreadsheetWith({ B1: '5', B2: '7', C1: '=SUM(B1:B4)' })
+		;['The price is $5 each', 'The price is $7 each', 'The price is $9 each', 'The price is $12 each'].forEach((words, row) => {
+			sheet = quoted(sheet, `A${row + 1}`, words)
+		})
+		const { session } = sessionOn(sheet, 'B1')
+		expect(flashFillColumn(session)).toBe(true)
+		expect(column(session, 'B', 4)).toEqual(['5', '7', '9', '12'])
+		expect(session.value(0, 2)).toBe(33)
+	})
+
+	test('a quote cell is edited as the words it shows, and stays a quote cell holding them safe', () => {
+		const sheet = quoted(spreadsheetWith({}), 'A1', 'Results <img src=https://example.invalid/ed.png> shown')
+		const { session } = sessionOn(sheet, 'A1')
+		session.startEdit()
+		expect(session.editing?.text).toBe('Results <img src=https://example.invalid/ed.png> shown')
+		// Opened and left as it was: nothing written.
+		session.commitEdit()
+		expect(session.spreadsheet).toBe(sheet)
+		session.select({ row: 0, col: 0 })
+		session.startEdit()
+		session.updateEdit('Results <img src=https://example.invalid/ed.png> shown here', 10)
+		session.commitEdit()
+		const edited = cellAt(session.spreadsheet, 's1', { row: 0, col: 0 })!
+		expect(edited.input).toBe(quoteWords('Results <img src=https://example.invalid/ed.png> shown here'))
+		expect(edited.source).toBe('[[Paper.pdf#page=1|Paper, p. 1]]')
+		// Typed over, it is the person's own words: an ordinary cell.
+		session.select({ row: 0, col: 0 })
+		session.startEdit({ text: 'my words' })
+		session.commitEdit()
+		expect(cellAt(session.spreadsheet, 's1', { row: 0, col: 0 })).toEqual({ sheet: 's1', cell: 'A1', input: 'my words' })
+	})
+
+	test('Ctrl/Cmd+Enter from a quote cell’s words writes them stored, never as they show', () => {
+		const sheet = quoted(spreadsheetWith({}), 'A1', 'Results <img src=https://example.invalid/ce.png> shown')
+		const { session } = sessionOn(sheet, 'A1')
+		session.selection = { ...session.selection, ranges: [parseRange('A1:A3')!] }
+		session.startEdit()
+		session.commitToSelection(fillTyped)
+		expect(column(session, 'A', 3).every((input) => !input.includes('<'))).toBe(true)
+	})
 
 	test('learns from the words the grid shows, and what it writes from them is stored safe', () => {
 		let sheet = spreadsheetWith({ B1: '[sic] here', B2: '[sic] here' })
