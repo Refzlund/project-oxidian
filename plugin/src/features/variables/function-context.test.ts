@@ -160,7 +160,6 @@ describe('Ctrl+Space for the function list', () => {
 		expect(at('Hello there')).toBeNull()
 		expect(at('The total is EXA')).toBeNull()
 		expect(at('- one ')).toBeNull()
-		expect(at('Hello there')).toBeNull()
 		expect(at('a = ')).toBeNull()
 		expect(at('=SUM(1)')).toBeNull()
 		expect(at('**$v = 5')).toBeNull()

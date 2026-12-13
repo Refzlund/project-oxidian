@@ -71,6 +71,16 @@ describe('`½ of 150`: a fraction or a decimal takes `of` as a percentage does',
 		['½ of 150 + 5', '80'],
 		['5 + ½ of 150', '80'],
 		['½ of $list', '50, 100'],
+		// The share is the operand written before `of`, also at the end of a product, quotient or sign.
+		['2 * ½ of 150', '150'],
+		['3 * 1/2 of 150', '225'],
+		['2 * ⅓ of $price', '100'],
+		['$tax * 0.5 of $price', '1875'],
+		['$price / ½ of 6', '50'],
+		['$price / 1/2 of 6', '50'],
+		['-½ of 150', '-75'],
+		['-1/2 of 150', '-75'],
+		['2/3 of 150', '100'],
 		['EXACTLY(⅓ of 10)', '10/3'],
 		['½ of $when', 'error A date takes no share: add or take away days instead, as in 2026-12-24 + 3']
 	])('%s is %s', (text, answer) => {
@@ -78,7 +88,8 @@ describe('`½ of 150`: a fraction or a decimal takes `of` as a percentage does',
 	})
 
 	test('not after a whole number, which counts things ("2 of 150"), and only as a whole word', () => {
-		for (const text of ['2 of 150', '$price of 150', '½ of', '½ off 150', '½ often', '½ of150', '(1/2) of 150']) expect(shown(text)).toBe('not maths')
+		for (const text of ['2 of 150', '$price of 150', '½ of', '½ off 150', '½ often', '½ of150', '(1/2) of 150', '2 * 3 of 150', '$price/3 of 150', '1.5/2 of 150'])
+			expect(shown(text)).toBe('not maths')
 		expect(findQuery('Page 2 of 10 =')).toBeNull()
 	})
 

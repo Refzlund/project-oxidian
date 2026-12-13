@@ -248,6 +248,8 @@ class ExcelPrinter {
 	print(node: Node): Printed {
 		// Sheets reads a bare `e` as a name, but with no range of that name it is the constant (`evaluate.ts` `namedConstant`).
 		if (node.type === 'name' && node.name === 'e' && !this.options.hasNamedRange?.('e')) return { text: 'EXP(1)', level: level.primary }
+		// (So is a bare `pi`, in any case, as `PI()`.)
+		if (node.type === 'name' && node.name.toLowerCase() === 'pi' && !this.options.hasNamedRange?.(node.name)) return { text: 'PI()', level: level.primary }
 		const written = this.text.slice(node.start, node.end)
 		if (this.readsTheSame(node, written)) return { text: written, level: isWrapped(written) ? level.primary : nodeLevel(node) }
 		return this.rebuild(node)
@@ -313,6 +315,8 @@ class ExcelPrinter {
 
 	/** A call, by its name; `π` as `PI()` and `e` as `EXP(1)`. Any other call not written as its name has no Excel formula (`c₀`). */
 	private call(node: Extract<Node, { type: 'call' }>): Printed {
+		// A named range called as the constant is written (`pi`, `e`) wins over it (rule 8, `evaluate.ts`), and Excel reads the name.
+		if (node.symbol !== undefined && this.options.hasNamedRange?.(node.symbol)) return { text: node.symbol, level: level.primary }
 		const written = this.text.slice(node.start, node.end).replace(/^[\s(]+/, '')
 		if (written.slice(0, node.name.length).toUpperCase() === node.name) {
 			return { text: `${node.name}(${node.args.map((arg) => this.print(arg).text).join(',')})`, level: level.primary }

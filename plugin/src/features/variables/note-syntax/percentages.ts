@@ -59,13 +59,56 @@ const shareReader: TokenReader = {
 }
 
 /**
- * Whether a node, as written, is a share a whole is taken `of`: a set fraction (`½`, `1½`, `3⁄4`, `fractions.ts`),
- * a fraction of two numbers (`1/2`) or a decimal (`0.25`). Not a whole number: "2 of 150" counts things.
+ * Whether a node, as written, is a share a whole is taken `of` by itself: a set fraction (`½`, `1½`, `3⁄4`,
+ * `fractions.ts`) or a decimal (`0.25`). Not a whole number: "2 of 150" counts things. (`1/2` is two numbers,
+ * which `shareTaken` finds at the end of a division.)
  */
 function isShare(node: Node, written: string): boolean {
-	if (writtenFraction(written)) return true
-	if (node.type === 'number') return written.includes('.')
-	return node.type === 'binary' && node.op === '/' && node.left.type === 'number' && node.right.type === 'number'
+	return writtenFraction(written) !== null || (node.type === 'number' && written.includes('.'))
+}
+
+/**
+ * `left of right` with the share taken of `right` where it is written: the operand just before `of`, at the end of
+ * `left`'s products, quotients and signs, so `2 * ½ of 150` is 2 × 75 and `$a / ½ of 150` is $a ÷ 75, as `*` and
+ * `/` read left to right would otherwise make `(2 * ½) of 150` and `($a / ½) of 150`. A fraction written with
+ * `/` (`1/2 of 150`, `3 * 1/2 of 150`) is the last number over the one before it. Null when no share ends `left`,
+ * so the text is no maths rather than `of` taken of something else.
+ * @param source - the text the nodes were read from, to tell how an operand was written
+ */
+function shareTaken(left: Node, right: Node, source: (node: Node) => string): Node | null {
+	const taken = (share: Node): Node => {
+		const whole: Node = { type: 'postfix', op: 'share of', operand: right, start: right.start, end: right.end }
+		return { type: 'binary', op: '*', left: share, right: whole, start: share.start, end: right.end }
+	}
+	return atRightmost(left, (operand) => {
+		if (isShare(operand, source(operand))) return taken(operand)
+		// `… 1/2`: the division's whole-number denominator and the number before it are the fraction.
+		const writtenDivision = operand.type === 'binary' && operand.op === '/' && operand.right.type === 'number' && /^\d+$/.test(source(operand.right))
+		if (!writtenDivision) return null
+		const denominator = operand.right
+		return atRightmost(operand.left, (numerator) => {
+			if (numerator.type !== 'number' || !/^\d+$/.test(source(numerator))) return null
+			return taken({ type: 'binary', op: '/', left: numerator, right: denominator, start: numerator.start, end: denominator.end })
+		})
+	})
+}
+
+/**
+ * `node` with the operand at its right end, down products, quotients and signs, replaced by what `replace` makes of
+ * it; `replace` is asked at each level first, the whole node included. Null when it takes none.
+ */
+function atRightmost(node: Node, replace: (operand: Node) => Node | null): Node | null {
+	const replaced = replace(node)
+	if (replaced) return replaced
+	if (node.type === 'binary' && (node.op === '*' || node.op === '/')) {
+		const right = atRightmost(node.right, replace)
+		return right && { ...node, right, end: right.end }
+	}
+	if (node.type === 'unary') {
+		const operand = atRightmost(node.operand, replace)
+		return operand && { ...node, operand, end: operand.end }
+	}
+	return null
 }
 
 /** `% of`, read before the core `%` (order 700) so it wins where `of` follows as a whole word. */
@@ -90,11 +133,8 @@ const infix: InfixRule[] = [
 		symbol: shareOf,
 		power: 30,
 		parse(left, _token, parser) {
-			if (!isShare(left, parser.source(left.start, left.end).trim())) return null
 			const right = parser.expression(30)
-			if (!right) return null
-			const whole: Node = { type: 'postfix', op: 'share of', operand: right, start: right.start, end: right.end }
-			return { type: 'binary', op: '*', left, right: whole, start: left.start, end: right.end }
+			return right && shareTaken(left, right, (node) => parser.source(node.start, node.end).trim())
 		}
 	},
 	{

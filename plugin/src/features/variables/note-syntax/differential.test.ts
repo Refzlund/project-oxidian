@@ -59,7 +59,7 @@ import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
 import { findQuery, mistakeRefusal, refusedValue } from '../query'
 import { equationRefused } from './equations'
-import type { ReferenceTarget } from '../reference'
+import { variableNameSource, type ReferenceTarget } from '../reference'
 import { calculateQuery } from '../latex/calculate'
 import { asksForFormulaAnswer, assignedExpression, parseEquation, scan, type Query } from '../scan'
 import { evaluateNote as oldEvaluateNote } from './base/evaluate'
@@ -768,18 +768,21 @@ function changedRefusal(old: string): boolean {
 	return / is a cell; write \{\{\$/.test(old) || old === 'A note has no cells to refer to.'
 }
 
+/** A `$variable` and the spaces after it, ending a text: what the variable-then-number refusal covers (`query.ts`). */
+const variableThenSpace = new RegExp(String.raw`\\?\$(?:${variableNameSource})[ \t]+$`, 'u')
+
 /**
  * Whether a calculation the one language refuses (`now`, rules 3 and 16) replaces only what the refusal is
  * for: the old parser answered nothing, or a remainder (`10 % 3`), or the stretch straight after a number's
  * comma (`5 + 1` of `1,5 + 1`), or after a `$variable` and a space (`2 + 1` of `$a 2 + 1`, which answered
  * without the variable), which the refusal now covers to the same end.
  */
-function refusalReplaces(old: Item | null | undefined, now: Item): boolean {
+function refusalReplaces(old: Item | null | undefined, now: Item & { refused?: string }): boolean {
 	if (!old) return true
 	const [oldExpression, nowExpression] = [old.expression ?? '', now.expression ?? '']
 	if (refusedRemainder(oldExpression)) return true
 	const lead = nowExpression.slice(0, old.start - now.start)
-	const afterVariable = /^\\?\$[\p{L}_][\p{L}\p{N}_]*[ \t]+$/u.test(lead)
+	const afterVariable = variableThenSpace.test(lead) && /^A number after /.test(now.refused ?? '')
 	return old.start > now.start && (/\d,$/.test(lead) || afterVariable) && nowExpression.endsWith(oldExpression)
 }
 
@@ -795,7 +798,7 @@ function startedInsideTime(text: string, start: number | undefined): boolean {
 /** `refusalReplaces` for a line's calculation found, old and new (`findQuery`'s matches); false when the new one isn't refused. */
 function refusalExplains(old: ReturnType<typeof oldFindQuery>, now: ReturnType<typeof findQuery>): boolean {
 	if (!now?.refused) return false
-	const asItem = (match: { expression: string; expressionStart: number }): Item => ({ start: match.expressionStart, expression: match.expression })
+	const asItem = (match: { expression: string; expressionStart: number; refused?: string }) => ({ start: match.expressionStart, expression: match.expression, refused: match.refused })
 	return refusalReplaces(old && asItem(old), asItem(now))
 }
 
@@ -1060,8 +1063,12 @@ describe('the old note parser against the new one', () => {
 		expect(refusalReplaces({ start: 0, expression: '10 % 3' }, { start: 0, expression: '10 % 3' })).toBe(true)
 		expect(refusalReplaces({ start: 13, expression: '$total' }, { start: 11, expression: '5 $total' })).toBe(false)
 		expect(refusalReplaces({ start: 0, expression: '2 + 2' }, { start: 0, expression: '2 + 2' })).toBe(false)
-		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1' })).toBe(true)
-		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '$a + 2 + 1' })).toBe(false)
+		const besideRefused = "A number after $a isn't multiplied by it: write $a * 2"
+		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1', refused: besideRefused })).toBe(true)
+		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '2 $a 2 + 1', refused: besideRefused })).toBe(true)
+		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '$a + 2 + 1', refused: besideRefused })).toBe(false)
+		// Only that refusal: another at the same place explains nothing.
+		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1', refused: 'Some other reason' })).toBe(false)
 		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
 		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through. A sign on a
 		// date stands in for them too (`- 2026-12-01` was (-2026) - 12 - 1), but not past an operator before it.

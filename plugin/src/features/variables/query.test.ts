@@ -66,10 +66,16 @@ describe('findQuery', () => {
 	})
 
 	test('a $variable starting the line, then a number, is refused with the product to write, never answered without it', () => {
-		const why = (number: string) => `A number after a $variable isn't multiplied by it: write $a * ${number}`
+		const why = (number: string) => `A number after $a isn't multiplied by it: write $a * ${number}`
 		expect(findQuery('$a 2 + 1 =')).toMatchObject({ expression: '$a 2 + 1', expressionStart: 0, refused: why('2') })
 		expect(findQuery('- \\$a 2.5 * 2 =')).toMatchObject({ expression: '\\$a 2.5 * 2', refused: why('2.5') })
 		expect(findQuery('| x | $a ½ = |')).toMatchObject({ expression: '$a ½', refused: why('½') })
+		// Maths before the variable, or an assignment's `=`, is no sentence: the refusal takes it in.
+		expect(findQuery('2 $a ½ of 4 =')).toMatchObject({ expression: '2 $a ½ of 4', refused: why('½') })
+		expect(findQuery('**$b = $a 2 + 1 =**')).toMatchObject({ expression: '$a 2 + 1', refused: why('2') })
+		// The number as the maths reads it: with its unit, or a whole date.
+		expect(findQuery('$a 5 km + 1 km =')?.refused).toBe(why('5 km'))
+		expect(findQuery('$a 2026-12-24 + 3 =')?.refused).toBe(why('2026-12-24'))
 		// With words before it, the variable is the sentence's, as `Week 3 $sales =` is the other way round.
 		expect(findQuery('Rent $a 2 + 1 =')).toMatchObject({ expression: '2 + 1' })
 		expect(findQuery('Rent $a 2 + 1 =')?.refused).toBeUndefined()

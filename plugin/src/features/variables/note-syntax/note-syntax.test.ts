@@ -291,4 +291,11 @@ describe('common input that used to get nothing, through a whole note', () => {
 			['=IF($a == 3, 1, 2)', `error ${equationRefused}`]
 		])
 	})
+
+	test('a refusal names an inline formula as written, never the stand-in it was read as', () => {
+		expect(answers('$\\frac12$ 2 + 1 =', '$\\frac12$ % 3 + 1 =')).toEqual([
+			['$\\frac12$ 2 + 1', "error A number after $\\frac12$ isn't multiplied by it: write $\\frac12$ * 2"],
+			['$\\frac12$ % 3 + 1', 'error % is a percentage (50% is 0.5). For the remainder, write MOD($\\frac12$, 3)']
+		])
+	})
 })

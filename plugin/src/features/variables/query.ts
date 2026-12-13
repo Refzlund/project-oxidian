@@ -1,8 +1,8 @@
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
-import { readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
-import { writtenFractionAt } from './note-syntax/fractions'
+import { noteTokens, readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
+import type { Token } from './note-syntax/tokens'
 import { holdsQuestionInWords } from './note-syntax/words'
 import { variableNameSource } from './reference'
 import { isFormula, readsTrees } from './spreadsheet-functions'
@@ -164,11 +164,12 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths. In a cell,
 		// a bare word is prose too (`Total: 2 * 3 =`), as it is in a note: only a formula reads named ranges.
 		if (!isCalculation(node) || callsUnknownFunction(node) || holdsName(node)) continue
-		// A `$variable` starting the line, then a number (`$a 2 + 1 =`, `$a ½ =`): implicit × never goes before a
-		// number, so the maths would start after the variable and answer without it. Refused with how to write the
+		// A `$variable` in maths, then a number (`$a 2 + 1 =`, `$a ½ =`, `2 $a ½ of 4 =`): implicit × never goes before
+		// a number, so the maths would start after the variable and answer without it. Refused with how to write the
 		// product. With words before the variable it is the sentence's, as `Week 3 $sales =` is the other way round.
 		const beside = variableBeside(before, i, from)
-		if (beside && startsLine(before, from, beside.start)) return placed(beside.start, beside.why)
+		const besideFrom = beside && mathsReachingVariable(before, from, beside.start, beside.end)
+		if (beside && besideFrom !== null) return placed(besideFrom, beside.why)
 		const match = placed(i)
 		if (startsLine(before, from, i)) return match
 		if (holdsQuestionInWords(node)) continue
@@ -181,21 +182,40 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 // A `$variable` (or `\$variable`, as typed) and the spaces after it, ending the text.
 const variableThenSpace = new RegExp(String.raw`\\?\$(${variableNameSource})[ \t]+$`, 'u')
 
-// A number as written: digits with a decimal point or without.
-const writtenNumber = /\d*\.?\d+/y
+/** The tokens a number may start the maths with after a `$variable`: a number, a set fraction or a date. */
+const numberKinds: ReadonlySet<Token['kind']> = new Set(['number', 'fraction', 'date'])
 
 /**
- * The `$variable` written straight before `i`, a space between, when a number or a set fraction starts at `i`
- * (`$a 2`, `$a ½`): where the variable starts, and how to write the product meant. Null otherwise.
+ * Where the maths that a `$variable` (from `start` to `end`) ends starts, when nothing but maths comes before it:
+ * the variable itself when it starts the line or a table cell (markup aside) or an assignment's value, or the
+ * start of the line's or cell's text when all of it up to the variable is maths (`2 $a`). Null when words come
+ * first ("Rent $a"): the variable is then the sentence's.
  * @param from - where the line's text starts (after list, quote and heading markers)
  */
-function variableBeside(text: string, i: number, from: number): { start: number; why: string } | null {
-	writtenNumber.lastIndex = i
-	const end = writtenFractionAt(text, i)?.end ?? (writtenNumber.test(text) ? writtenNumber.lastIndex : null)
-	if (end === null) return null
+function mathsReachingVariable(text: string, from: number, start: number, end: number): number | null {
+	if (startsLine(text, from, start)) return start
+	const lead = text.slice(from, start)
+	const cell = from + lead.lastIndexOf('|') + 1
+	const own = text.slice(cell, start).trimEnd()
+	if (own.endsWith('=') && assignmentEquals.test(own.slice(0, -1))) return start
+	const begin = cell + (/^[\s*_]*/.exec(text.slice(cell, start))?.[0].length ?? 0)
+	return parseStrict(text.slice(begin, end)) ? begin : null
+}
+
+/**
+ * The `$variable` written straight before `i`, a space between, when a number, a set fraction or a date starts the
+ * maths at `i` (`$a 2`, `$a ½`, `$a 5 km`): where the variable starts and ends, and how to write the product meant,
+ * the number with its unit. Null otherwise.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function variableBeside(text: string, i: number, from: number): { start: number; end: number; why: string } | null {
+	const tokens = noteTokens(text.slice(i)) ?? []
+	if (!numberKinds.has(tokens[0]?.kind)) return null
+	const end = i + (tokens[1]?.kind === 'unit' ? tokens[1].end : tokens[0].end)
 	const variable = variableThenSpace.exec(text.slice(from, i))
 	if (!variable) return null
-	return { start: from + variable.index, why: `A number after a $variable isn't multiplied by it: write $${variable[1]} * ${text.slice(i, end)}` }
+	const start = from + variable.index
+	return { start, end: start + variable[0].trimEnd().length, why: `A number after $${variable[1]} isn't multiplied by it: write $${variable[1]} * ${text.slice(i, end)}` }
 }
 
 /**
