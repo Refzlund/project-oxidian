@@ -280,9 +280,10 @@ export class SheetView extends TextFileView {
 	/** Writes the spreadsheet (and its values section, made afresh) into the note's text, when it changed. */
 	#writeData() {
 		if (!this.#dirty) return
-		this.#dirty = false
 		const spreadsheet = this.#session.spreadsheet
 		this.data = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+		// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+		this.#dirty = false
 	}
 
 

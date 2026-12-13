@@ -66,6 +66,8 @@ interface OxidianCell {
 	style?: CellStyle
 	value?: number
 	code?: string
+	/** Its text is words kept as text (a quote from a PDF): written escaped as words (`TableCell.asText`). */
+	text?: boolean
 }
 
 /** Excel's names for its built-in number formats, as `mso-number-format` writes them. */
@@ -134,6 +136,7 @@ function readCell(el: Element, pasted: PastedCell, css: Map<string, string>, col
 	const look: CellLook = {}
 	const style: TextStyle = {}
 	const cell: TableCell = { text: pasted.text }
+	if (own?.text === true) cell.asText = true
 
 	// Text: emphasis and colour.
 	const weight = css.get('font-weight')

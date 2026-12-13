@@ -127,6 +127,11 @@ export interface CopiedCell {
 	value?: number
 	/** The Excel format code of its number format; absent for automatic. */
 	code?: string
+	/**
+	 * Its text is words kept as text (`Workbook.readsKeptText`: a quote from a PDF, or a formula passing one on):
+	 * a note pasting it writes them escaped as words (`escapeTextCell`), never as Markdown or HTML.
+	 */
+	text?: true
 }
 
 /**
@@ -138,10 +143,12 @@ function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
 	const parts: string[] = []
 	if (cell?.colspan && cell.colspan > 1) parts.push(`colspan="${cell.colspan}"`)
 	if (cell?.rowspan && cell.rowspan > 1) parts.push(`rowspan="${cell.rowspan}"`)
-	const data: { style?: CellStyle; value?: number; code?: string } = {}
+	const data: { style?: CellStyle; value?: number; code?: string; text?: true } = {}
 	if (cell?.style && Object.keys(cell.style).length) data.style = cell.style
 	if (cell?.value !== undefined) data.value = cell.value
 	if (cell?.code) data.code = cell.code
+	// (Always written for such a cell, even alone: it makes the paste Oxidian's own, which escapes it.)
+	if (cell?.text) data.text = true
 	if (Object.keys(data).length) parts.push(`data-oxidian-cell="${escapeHtml(JSON.stringify(data))}"`)
 	const css = [extraCss, cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
 	if (css) parts.push(`style="${css}"`)

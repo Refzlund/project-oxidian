@@ -177,6 +177,8 @@ interface CellNode {
 	volatile: boolean
 	/** Read an outside variable on its last calculation. */
 	readsExternal: boolean
+	/** Read text from outside on its last calculation that could fetch or run something (`risksMarkdown`). */
+	readsOutsideText: boolean
 	/** Calls OFFSET or INDIRECT, so it has dynamic dependencies once calculated. */
 	resolvesReferences: boolean
 	dependencies: Dependencies
@@ -262,8 +264,8 @@ export class Workbook {
 	private current: CellNode | null = null
 	/** The ranges OFFSET and INDIRECT resolved to while calculating `current`. */
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
-	/** `readsKeptText`'s answers since the last calculation (a calculation can change what reads what). */
-	private keptText = new Map<CellNode, boolean>()
+	/** The cells `readsKeptText` answers true for, worked out once after each calculation; null until asked. */
+	private keptText: Set<CellNode> | null = null
 	private readonly now: () => Date
 	private readonly random: () => number
 	private readonly volatileAt: WorkbookOptions['volatileAt']
@@ -291,7 +293,7 @@ export class Workbook {
 
 	/** Replace the whole spreadsheet (outside change), recalculating everything. */
 	load(spreadsheet: Spreadsheet): void {
-		this.keptText.clear()
+		this.keptText = null
 		this.sheets = []
 		this.sheetsById.clear()
 		this.sheetsByName.clear()
@@ -392,38 +394,44 @@ export class Workbook {
 	 * OFFSET/INDIRECT targets, spills or named cells. Such a value is words: drawn and written as text, never
 	 * as Markdown (`display.ts` `cellDrawnAsMarkdown`, the values section).
 	 *
-	 * → KEY: a value read from OUTSIDE the workbook counts too, on its last calculation (`readsExternal`: another
-	 *   note's cells `{{Quotes:A1}}`, its variables `{{Quotes$x}}`, a note's `$x` read by a block). Whether
-	 *   the other note's cell was kept as text isn't known here (a resolver answers values only), and it may
-	 *   well be a pasted quote, so all of it is taken as words.
+	 * → KEY: text read from OUTSIDE the workbook counts too, on its last calculation, when it holds anything that
+	 *   could fetch or run as Markdown (`risksMarkdown`: another note's cells `{{Quotes:A1}}`, its variables
+	 *   `{{Quotes$x}}`, a note's `$x` read by a block). Whether the other note's cell was kept as text isn't
+	 *   known here (a resolver answers values only), and it may be a pasted quote. Ordinary links and bold
+	 *   read from another note are drawn as Markdown, as before (the owner's ruling). Asking whether a free
+	 *   `$x` is an unknown (SOLVE, SIMPLIFY, D: `isUnknown`) reads no value, and never counts.
 	 */
 	readsKeptText(sheetId: string, row: number, col: number): boolean {
 		const sheet = this.sheetsById.get(sheetId)
 		const key = positionKey(row, col)
 		const node = sheet?.cells.get(key) ?? sheet?.spillOwners.get(key)
-		return node ? this.feedsKeptText(node, new Set()) : false
+		return !!node && (this.keptText ??= this.keptTextCells()).has(node)
 	}
 
-	/** `readsKeptText` for a cell with input, `seen` holding the cells this walk entered (a cycle ends there). */
-	private feedsKeptText(node: CellNode, seen: Set<CellNode>): boolean {
-		const known = this.keptText.get(node)
-		if (known !== undefined) return known
-		if (seen.has(node)) return false
-		const root = seen.size === 0
-		seen.add(node)
-		const read = (other: CellNode | null | undefined) => !!other && this.feedsKeptText(other, seen)
-		const inRange = (sheet: SheetState, range: CellRange) =>
-			[...sheet.cells.values()].some((other) => other.row >= range.start.row && other.row <= range.end.row && other.col >= range.start.col && other.col <= range.end.col && read(other))
-		const { cells, ranges, variables, dynamic } = node.dependencies
-		const feeds =
-			keptAsText(node.input) ||
-			node.readsExternal ||
-			cells.some(({ sheet, row, col }) => read(sheet.cells.get(positionKey(row, col))) || read(sheet.spillOwners.get(positionKey(row, col)))) ||
-			[...ranges, ...dynamic].some(({ sheet, dependency }) => inRange(sheet, dependency.range)) ||
-			variables.some((name) => read(this.ownerOf(name)))
-		// (A false is kept only for the cell the walk began at: inside, a cycle cut short may have hidden a feed.)
-		if (root || feeds) this.keptText.set(node, feeds)
-		return feeds
+	/**
+	 * Every cell carrying kept text, worked out forward from the cells that hold or read it (`readsKeptText`),
+	 * through the readers indexes recalculation uses (cells, ranges, OFFSET/INDIRECT targets, spills, named
+	 * cells), with a worklist.
+	 *
+	 * → GOTCHA: never by recursion, nor walked again per cell asked: the values section asks of every cell on
+	 *   every save, and a running balance thousands of rows long overflowed V8's stack (so the save threw)
+	 *   and took time growing with the square of its length.
+	 */
+	private keptTextCells(): Set<CellNode> {
+		const kept = new Set<CellNode>()
+		const stack: CellNode[] = []
+		for (const sheet of this.sheets) for (const node of sheet.cells.values()) if (keptAsText(node.input) || node.readsOutsideText) stack.push(node)
+		const readers = new Set<CellNode>()
+		while (stack.length > 0) {
+			const node = stack.pop() as CellNode
+			if (kept.has(node) || node.sheet.cells.get(positionKey(node.row, node.col)) !== node) continue
+			kept.add(node)
+			readers.clear()
+			node.sheet.readers.readersOf(node.spill ?? cellArea(node.row, node.col), readers)
+			if (node.name !== undefined) for (const reader of this.variableReaders.get(node.name) ?? []) readers.add(reader)
+			for (const reader of readers) if (!kept.has(reader)) stack.push(reader)
+		}
+		return kept
 	}
 
 	/** The value shown in a cell: its own value, a spilled value, or null for blank. */
@@ -552,6 +560,7 @@ export class Workbook {
 			value: null,
 			volatile: false,
 			readsExternal: false,
+			readsOutsideText: false,
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
@@ -856,7 +865,7 @@ export class Workbook {
 
 	/** Recalculates the seeds and everything that reads them, repeating for spills that moved under readers. */
 	private recalculate(seeds: Iterable<CellNode>): void {
-		this.keptText.clear()
+		this.keptText = null
 		let pending = new Set(seeds)
 		for (let round = 0; pending.size > 0 && round < 20; round++) pending = this.calculate(this.dirtyFrom(pending))
 	}
@@ -1046,6 +1055,7 @@ export class Workbook {
 			}
 		}
 		node.readsExternal = false
+		node.readsOutsideText = false
 		const watch = jobWatch()
 		const { result } = watching(watch, () => this.evaluateTracked(node))
 		if (node.volatile || node.readsExternal) this.externalReaders.add(node)
@@ -1434,6 +1444,7 @@ export class Workbook {
 				if (owner) return book.read(owner.template ? (owner.nameValue ?? null) : owner.spill && owner.array ? owner.array : owner.value)
 				cell().readsExternal = true
 				const value = book.external?.variable(name)
+				if (risksMarkdown(value)) cell().readsOutsideText = true
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
 			isUnknown: (name) => {
@@ -1446,7 +1457,9 @@ export class Workbook {
 			reference: (raw) => {
 				cell().readsExternal = true
 				if (!book.external) return err('#REF!', `{{${raw}}} can't be read here.`)
-				return externalValue(book.read(book.external.reference(raw), true))
+				const value = book.external.reference(raw)
+				if (risksMarkdown(value)) cell().readsOutsideText = true
+				return externalValue(book.read(value, true))
 			},
 			now: () => book.clock(),
 			random: () => book.draw()
@@ -1588,4 +1601,14 @@ function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 /** A cell's place for `WorkbookOptions.volatileAt`: its sheet, row and column. */
 function placeOf(node: CellNode): string {
 	return `${node.sheet.id}!${node.row}:${node.col}`
+}
+
+/**
+ * Whether a value read from outside holds text that could fetch or run something drawn as Markdown: HTML or a
+ * Templater command (`<`), an embed (`![`), a code span (a backtick: Dataview's inline queries), a `{{…}}`
+ * reference, or a fenced block (`~~~`). Checked in every cell of a range.
+ */
+export function risksMarkdown(value: CellValue | CellValue[][] | undefined): boolean {
+	if (Array.isArray(value)) return value.some((row) => row.some((cell) => risksMarkdown(cell)))
+	return typeof value === 'string' && /<|!\[|`|\{\{|~~~/.test(value)
 }
