@@ -7,7 +7,7 @@ import { closeDocuments } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { registerCompanionNotes } from './store/pair'
 import { registerPdfViewExtension } from './view/extensions'
-import { PdfView, pdfViewType } from './view/pdf-view'
+import { mountPdfEditor, PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
 import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
 import { saveExtension } from './view/save-wiring'
@@ -66,7 +66,9 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	registerCompanionNotes(plugin, pdfViewType, enabled)
 	registerMemoryStore(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
-	registerPdfEmbeds(plugin)
+	const embeds = registerPdfEmbeds(plugin)
+	// An embed's pencil: the view's editor in its place, limited to its pages.
+	embeds.editInPlace = (el, file, embed) => mountPdfEditor(plugin, el, file, embed)
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
 	statusBarHidingViews.add(pdfViewType)
 	plugin.register(() => statusBarHidingViews.delete(pdfViewType))

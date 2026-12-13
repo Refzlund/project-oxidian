@@ -7,6 +7,8 @@ import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { placedAnnotations, type CommentLayer } from './layers'
 import { currentLook, type EmbedLook } from './look'
 import { canvasBudget } from './plan'
+import type { PdfEditorEmbed } from '../view/pdf-view'
+import { loadMemory, onModeChosen } from '../view/view-memory'
 
 /*
 	──────────────────────────────
@@ -35,11 +37,23 @@ export interface OpenedPdf {
 /** What changed for a PDF's embeds. */
 export type PdfChange = 'pdf' | 'companion'
 
+/**
+ * Puts the PDF editor in an embed's place, limited to its pages (`view/pdf-view.ts`, `mountPdfEditor`).
+ * @returns `close`, which writes what's unsaved and takes the editor out
+ */
+export type EditInPlace = (el: HTMLElement, file: TFile, embed: PdfEditorEmbed) => { close(): Promise<void> }
+
 export class PdfEmbeds {
 	/** The comments system's pins in embeds; none until it registers (see `CommentLayer`). */
 	commentLayer: CommentLayer | null = null
+	/**
+	 * Editing an embed in place; given by `registerPdf` (the view's editor isn't imported here, so embeds load
+	 * without it). Null until then: the pencil opens the PDF view instead.
+	 */
+	editInPlace: EditInPlace | null = null
 	#listeners = new Map<string, Set<(change: PdfChange) => void>>()
-	#lookListeners = new Set<() => void>()
+	/** Heard when how pages look changes: every one on a theme change, a PDF's own when its look is chosen. */
+	#lookListeners = new Map<string, Set<() => void>>()
 	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]> }>()
 
 	constructor(readonly plugin: OxidianPlugin) {
@@ -60,7 +74,8 @@ export class PdfEmbeds {
 		plugin.registerEvent(app.vault.on('create', (file) => changed(file)))
 		plugin.registerEvent(app.vault.on('delete', (file) => changed(file)))
 		plugin.registerEvent(app.vault.on('rename', (file, oldPath) => changed(file, oldPath)))
-		plugin.registerEvent(app.workspace.on('css-change', () => this.#lookListeners.forEach((listener) => listener())))
+		plugin.registerEvent(app.workspace.on('css-change', () => this.#lookListeners.forEach((set) => set.forEach((listener) => listener()))))
+		plugin.register(onModeChosen((path) => this.#lookListeners.get(path)?.forEach((listener) => listener())))
 	}
 
 	get app(): App {
@@ -82,15 +97,20 @@ export class PdfEmbeds {
 		return Platform.isMobile ? canvasBudget.mobile : canvasBudget.desktop
 	}
 
-	/** How pages look now (the settings' mode for the theme in use). */
-	look(el: HTMLElement): EmbedLook {
-		return currentLook(this.plugin.settings.data.pdf, el)
+	/** How a PDF's pages look now: the look chosen for it on this device, else the settings' for the theme in use. */
+	look(el: HTMLElement, pdfPath: string): EmbedLook {
+		return currentLook(this.plugin.settings.data.pdf, el, loadMemory(this.app, pdfPath)?.mode)
 	}
 
-	/** Hears the theme change; returns a function that stops listening. */
-	onLook(listener: () => void): () => void {
-		this.#lookListeners.add(listener)
-		return () => this.#lookListeners.delete(listener)
+	/** Hears how a PDF's pages look change (the theme, or the look chosen for it); returns a function that stops listening. */
+	onLook(pdfPath: string, listener: () => void): () => void {
+		const set = this.#lookListeners.get(pdfPath) ?? new Set()
+		set.add(listener)
+		this.#lookListeners.set(pdfPath, set)
+		return () => {
+			set.delete(listener)
+			if (!set.size && this.#lookListeners.get(pdfPath) === set) this.#lookListeners.delete(pdfPath)
+		}
 	}
 
 	/** Hears a PDF (or its companion note) change, by the PDF's path; returns a function that stops listening. */

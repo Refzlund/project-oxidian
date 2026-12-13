@@ -17,7 +17,13 @@ import type { PdfFit, PdfViewMemory } from './view-memory'
 	height, actual size) kept up on resize until the person zooms by hand, going to a page or a link's place
 	(and flashing it), the zoom menu, and where this device last looked.
 
-	→ GOTCHA: the camera is moved from `cameraMoved` only when the size changed: moving it calls it again.
+	→ GOTCHA: the camera is moved from `cameraMoved` only when the size changed, or when it went past an
+	  embed's pages (`bounds`): moving it calls it again. And only just after, never while `cameraMoved` runs:
+	  it runs inside the editor's own report of its camera, and a camera set there was shown by the editor
+	  but never reported, so the pages stayed where they were (seen on opening a PDF whose remembered zoom
+	  wasn't the fit's: the ink at 77%, the pages at 36%).
+	→ NOTE: an embed edited in place (`pdf-view.ts`, `PdfEditor`) gives `bounds` (its pages) and `focus` (its
+	  region, which the fits frame instead of the page).
 	→ KEY: world units are PDF points; 100% (actual size) is 96 dpi, so a zoom of 96/72 world units per pixel.
 */
 
@@ -43,6 +49,26 @@ export interface CameraNavHost {
 	set(change: Partial<PdfViewMemory>): void
 	/** The editor's background element (the pages' layer), for client to world coordinates. */
 	backgroundEl(): HTMLElement | null
+	/** The world box the middle of the view must stay over (an embed's pages); null or absent: anywhere. */
+	bounds?(): DisplayBox | null
+	/** The world box the fits frame instead of the page in view (an embed's region); null or absent: the page. */
+	focus?(): DisplayBox | null
+}
+
+/**
+ * The camera moved back so the middle of the view stays over `bounds`, at the same zoom; null when it does
+ * already, or is less than half a pixel past them.
+ */
+export function clampCamera(camera: DrawingCamera, size: { width: number; height: number }, bounds: DisplayBox): DrawingCamera | null {
+	const { zoom } = camera
+	const cx = (size.width / 2 - camera.x) / zoom
+	const cy = (size.height / 2 - camera.y) / zoom
+	const x = Math.min(bounds.x + bounds.w, Math.max(bounds.x, cx))
+	const y = Math.min(bounds.y + bounds.h, Math.max(bounds.y, cy))
+	const kept = { zoom, x: size.width / 2 - x * zoom, y: size.height / 2 - y * zoom }
+	// (A camera put back on the edge reads as a hair past it when worked out again: moving it again would never end.)
+	if (Math.abs(kept.x - camera.x) < 0.5 && Math.abs(kept.y - camera.y) < 0.5) return null
+	return kept
 }
 
 export class CameraNav {
@@ -79,6 +105,13 @@ export class CameraNav {
 
 	/** The editor's camera moved (or it resized): the pages follow, and a fit is kept up (see the file's notes). */
 	cameraMoved(camera: DrawingCamera, size: { width: number; height: number }): void {
+		// Past the pages an embed shows: moved back (just after, see the file's notes), and this runs again for it.
+		const bounds = size.width && this.host.session.setCamera ? this.host.bounds?.() : null
+		const kept = bounds ? clampCamera(camera, size, bounds) : null
+		if (kept) {
+			queueMicrotask(() => this.setCamera(kept))
+			return
+		}
 		const resized = size.width !== this.size.width || size.height !== this.size.height
 		this.camera = { ...camera }
 		this.size = { ...size }
@@ -88,7 +121,7 @@ export class CameraNav {
 		if (!opened || !size.width) return
 		if (resized) {
 			if (this.fit() !== 'free') this.#fitPending = true
-			this.#settle()
+			queueMicrotask(() => this.#settle())
 		} else if (this.#fitZoom !== null && Math.abs(camera.zoom - this.#fitZoom) > 1e-6) {
 			// Zoomed by hand: the fit lets go until it's chosen again.
 			this.#fitZoom = null
@@ -180,7 +213,8 @@ export class CameraNav {
 		if (!target && memory) return { cx: memory.cx, cy: memory.cy, zoom: memory.zoom }
 		const opened = this.host.opened()
 		const page = target?.page ?? (target?.id ? opened?.store.companion.annotations.find((a) => a.id === target.id)?.page : undefined)
-		const slot = opened?.arrangement.slots[(page ?? 1) - 1]?.page
+		// (Else the page in view: the first, or an embed's first.)
+		const slot = opened?.arrangement.slots[(page ?? this.host.controls.page) - 1]?.page
 		if (!slot) return null
 		// (The link's exact place, and its flash, follow once the editor has its size: `#applyPending`.)
 		return { cx: slot.x + slot.w / 2, cy: slot.y + slot.h / 2, zoom: fitted?.zoom ?? memory?.zoom ?? actualSize }
@@ -229,13 +263,18 @@ export class CameraNav {
 		void this.#applyPending()
 	}
 
-	/** Where the fit puts the camera for the page in view; null without a fit, pages or a size. */
+	/** Where the fit puts the camera for the page in view (or the focus, framed whole); null without a fit, pages or a size. */
 	#fitCamera(): DrawingCamera | null {
 		const opened = this.host.opened()
 		const fit = this.fit()
 		const slot = opened?.arrangement.slots[this.host.controls.page - 1]?.page
 		if (!opened || !slot || fit === 'free' || !this.size.width) return null
 		const { width, height } = this.size
+		const focus = this.host.focus?.()
+		if (focus && focus.w > 0 && focus.h > 0) {
+			const zoom = Math.min(maxZoom, Math.max(minZoom, Math.min((width - 2 * fitPadding) / focus.w, (height - 2 * fitPadding) / focus.h)))
+			return { zoom, x: width / 2 - (focus.x + focus.w / 2) * zoom, y: height / 2 - (focus.y + focus.h / 2) * zoom }
+		}
 		// A spread's width is its row's: every page beside this one.
 		const row = opened.arrangement.slots.map((s) => s.page).filter((s) => s.y < slot.y + slot.h && slot.y < s.y + s.h)
 		const left = Math.min(...row.map((s) => s.x))

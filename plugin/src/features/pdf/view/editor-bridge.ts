@@ -46,8 +46,8 @@ export interface EditorBridgeHost {
 	pagesChanged(): void
 	/** Whether some page has cleared areas now (the *Show originals* button). */
 	coversChanged(has: boolean): void
-	/** How the pages are laid out: the view's turn, the layout and *Room to write*. */
-	layoutOptions(): { rotation: number; mode: PdfLayout; roomToWrite: number }
+	/** How the pages are laid out: the view's turn, the layout, *Room to write*, and the pages shown (an embed's). */
+	layoutOptions(): { rotation: number; mode: PdfLayout; roomToWrite: number; only?: readonly number[] }
 	/** *Room to write* this device keeps while the PDF has no note (moved into the note on its first save). */
 	deviceRoom(): number | undefined
 	/** A change was taken back: the note can't be changed now (`why`: it waits for its PDF, or pages are being read). */
@@ -85,7 +85,7 @@ export class EditorBridge {
 		const placed = this.arrange(opened)
 		// Only when the ink itself changed is the editor given the drawing again, which clears its undo
 		// history: a highlight added by a tool leaves the editor as it is.
-		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length)
+		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
 		const sameInk = ink.length === this.#shown.size && ink.every((a) => sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
 			this.show(opened)
@@ -154,10 +154,10 @@ export class EditorBridge {
 	arrange(opened: OpenedPdf): Placed | null {
 		if (!opened.geometries.length) return null
 		const before = opened.arrangement
-		const { rotation, mode, roomToWrite } = this.host.layoutOptions()
+		const { rotation, mode, roomToWrite, only } = this.host.layoutOptions()
 		// (The same geometries and turn keep their matrices, so the outside boxes measured with them are reused.)
 		const reuse = before.matrices.length === opened.geometries.length && opened.rotation === rotation ? before.matrices : undefined
-		opened.arrangement = arrange(opened.geometries, rotation, { mode, roomToWrite }, opened.store.companion.annotations, reuse)
+		opened.arrangement = arrange(opened.geometries, rotation, { mode, roomToWrite, only }, opened.store.companion.annotations, reuse)
 		opened.rotation = rotation
 		if (samePages(before.slots, opened.arrangement.slots)) return null
 		opened.layer.setLayout(
