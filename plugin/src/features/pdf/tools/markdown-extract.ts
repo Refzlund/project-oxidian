@@ -12,7 +12,9 @@
 	→ KEY: a PDF can paint one image thousands of times, and each picture saved renders its page and writes a
 	  file that syncs. So a picture painted twice at one place is saved once, at most `maxPictures` are saved
 	  (the rest are counted for the notice), and the caller writes pictures with the same bytes once
-	  (`savedOnce`). A scanned page's one picture is its content and always kept.
+	  (`savedOnce`). A page without text is one picture of the whole page, and those are capped too
+	  (`maxPictures.wholePages`, their own limit, as they are the pages' content): a PDF can hold thousands of
+	  pages of drawn shapes with no text, each a different JPEG. Past it they are left out and counted.
 	→ NOTE: works on any PDF.js (Obsidian's in the plugin, `pdfjs-dist` in the tests); saving pictures is
 	  passed in, so the tests read text without a canvas.
 */
@@ -41,8 +43,11 @@ export function fontStyleOf(font: { name?: unknown; bold?: unknown; italic?: unk
 	}
 }
 
-/** The most pictures of parts of pages saved: on one page, and in the whole PDF. */
-export const maxPictures = { perPage: 50, perPdf: 500 }
+/**
+ * The most pictures saved: of parts of pages, on one page and in the whole PDF; and of whole pages (those
+ * without text), in the whole PDF.
+ */
+export const maxPictures = { perPage: 50, perPdf: 500, wholePages: 500 }
 
 /** Saves a picture of part of a page (or the whole page, `rect` null) and returns its name to embed. */
 export type SavePicture = (page: number, rect: UserRect | null, index: number) => Promise<string | null>
@@ -62,8 +67,10 @@ export interface ExtractedPdf {
 	textless: number[]
 	/** Pages with no text whose text OCR read (`readScan`). */
 	recognised: number[]
-	/** Pictures not saved, past `maxPictures`. */
+	/** Pictures of parts of pages not saved, past `maxPictures`. */
 	picturesLeftOut: number
+	/** Pages without text left out as pictures too, past `maxPictures.wholePages` (they are still `textless`). */
+	pagePicturesLeftOut: number
 }
 
 /** PDF.js objects a page shares, of which only fonts are read here. */
@@ -87,6 +94,8 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 	const recognised: number[] = []
 	let picturesKept = 0
 	let picturesLeftOut = 0
+	let pagePictures = 0
+	let pagePicturesLeftOut = 0
 	for (let number = 1; number <= doc.numPages; number++) {
 		progress?.(number, doc.numPages)
 		const page = await doc.getPage(number)
@@ -111,7 +120,9 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 		if (!hasText) textless.push(number)
 		// A read scan is text now; its pictures are the scan itself, so none is kept.
 		if (savePicture && !recognised.includes(number)) {
-			if (!hasText) {
+			if (!hasText && pagePictures >= maxPictures.wholePages) pagePicturesLeftOut++
+			else if (!hasText) {
+				pagePictures++
 				const name = await savePicture(number, null, 0)
 				if (name) images.push({ name, y: page.view[3] })
 			} else {
@@ -128,7 +139,7 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 		pages.push({ items, links, images })
 		page.cleanup()
 	}
-	return { pages, fonts, textless, recognised, picturesLeftOut }
+	return { pages, fonts, textless, recognised, picturesLeftOut, pagePicturesLeftOut }
 }
 
 /** Boxes without repeats: an image painted again at the same place (to half a point) is one picture. */

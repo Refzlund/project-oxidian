@@ -38,7 +38,7 @@ import { cellMap, mergeCells, mergesOf, overlaps } from './edit'
 import type { Workbook } from './engine/workbook'
 import { displayText } from './note-values'
 import { emphasisOf } from './emphasis'
-import { splitInput, unwrapEmphasis } from './engine/input'
+import { keptAsText, splitInput, unwrapEmphasis } from './engine/input'
 import { dateParts, timeParts } from './engine/dates'
 import type { UsedRange } from './format'
 import { formatCodeShows } from './format-code'
@@ -227,6 +227,7 @@ function tableCellOf(sheetId: string, row: number, col: number, header: boolean,
 	const number = looks ? numberOf(data, read.value(sheetId, row, col), shownText) : null
 	const shown = number?.text ?? shownText
 	const cell: TableCell = { text: shown && emphasis.highlight ? `==${shown}==` : shown }
+	if (keptAsText(data?.input)) cell.asText = true
 	const fromStyle = (key: 'bold' | 'italic' | 'strike') => !header && !!style[key]
 	if (emphasis.bold || fromStyle('bold')) cell.bold = true
 	if (emphasis.italic || fromStyle('italic')) cell.italic = true

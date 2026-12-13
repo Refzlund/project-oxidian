@@ -385,6 +385,19 @@ describe('links', () => {
 		expect(pdfToMarkdown([{ items: slashed, links: [{ rect: span(slashed[1], 'here'), url: 'https://example.invalid/p.png' }] }])).toBe('Look\\\\\\![here](https://example.invalid/p.png)\n')
 	})
 
+	test("the note PDF to Markdown creates never holds Templater's `<%`, even split across two text items", () => {
+		// Inert commands shaped as Templater reads them; it runs `<% … %>` in a note as it's created.
+		const whole = [t('Run <% tp.date.now() %> now', 72, 700)]
+		expect(pdfToMarkdown([{ items: whole }])).not.toContain('<%')
+		// A `<` ending one text item and a `%` starting the next, touching: merged into one piece, then escaped.
+		// (Only a link splits text into pieces, and its `[` or `)` stands between them.)
+		const split = [t('a <', 72, 680), t('% x %>', 87, 680)]
+		const links = [{ rect: span(split[1], '% x %>'), url: 'https://example.invalid/' }]
+		expect(pdfToMarkdown([{ items: split }])).toBe('a <\\% x %>\n')
+		expect(pdfToMarkdown([{ items: split, links }])).not.toContain('<%')
+		expect(escapeInline('<%* x %>')).toBe('<\\%\\* x %>')
+	})
+
 	test('a real link’s words keep their brackets escaped once', () => {
 		const items = [t('See [1] here.', 72, 700)]
 		const links = [{ rect: span(items[0], '[1]'), url: 'https://example.com/ref' }]

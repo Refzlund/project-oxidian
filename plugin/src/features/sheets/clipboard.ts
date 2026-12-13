@@ -16,6 +16,7 @@ import { withAlpha } from '../../shared/colors'
 import type { Emphasis } from './emphasis'
 import type { CellStyle, ColorName } from './model'
 import { parseDelimited, toDelimited } from './csv'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 
 // ─── Tab-separated text ───────────────────────────────────────────────────────────────────
 
@@ -474,6 +475,18 @@ export function escapeTableCell(text: string): string {
 		else out += ch
 	}
 	return out
+}
+
+/**
+ * Escapes text a cell keeps AS TEXT (its input starts with `'`, as a quote from a PDF does) for a Markdown table
+ * cell: once as words (`escapeQuoted`: no HTML, embed, link, code span, maths, comment or tag), then only what a
+ * table needs, `|` as `\|` and a line break as `<br>`. Never through `escapeTableCell` as well: that reads a
+ * backslash as text and doubles it, so `\<` would come out a backslash and then live HTML.
+ */
+export function escapeTextCell(text: string): string {
+	return escapeQuoted(text)
+		.replace(/\r\n?|\n/g, '<br>')
+		.replace(/\|/g, '\\|')
 }
 
 /** Reads a cell escaped by `escapeTableCell` (or written by hand the same way) back into its text. */

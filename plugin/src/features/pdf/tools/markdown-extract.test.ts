@@ -6,6 +6,7 @@ import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
 import { placeWords, textItemsOf } from '../ocr/placement'
 import type { OcrWord } from '../ocr/words'
+import { markdownOutcome } from './actions'
 import { extractPdf, fontStyleOf, maxPictures, savedOnce } from './markdown-extract'
 
 describe('font styles', () => {
@@ -114,6 +115,26 @@ describe('pictures', () => {
 		const many = await extractPdf(paintingPdf(100, maxPictures.perPage, maxPictures.perPage), ops, async (page) => (saves.push(page), 'x.png'))
 		expect(saves.length).toBe(maxPictures.perPdf)
 		expect(many.picturesLeftOut).toBe(100 * maxPictures.perPage - maxPictures.perPdf)
+	})
+
+	test('past the most page pictures a PDF keeps, pages without text are left out and counted for the notice', async () => {
+		// Every page without text, as a PDF of drawn shapes is: each would be a whole-page picture.
+		const blank = { view: [0, 0, 612, 792], getTextContent: async () => ({ items: [], styles: {} }), getOperatorList: async () => ({ fnArray: [], argsArray: [] }), getAnnotations: async () => [], cleanup: () => {} }
+		const pages = maxPictures.wholePages + 40
+		const doc = { numPages: pages, getPage: async () => blank } as unknown as PdfDocument
+		const saved: number[] = []
+		const extracted = await extractPdf(doc, ops, async (page, rect) => (rect ? null : (saved.push(page), `p${page}.jpg`)))
+		expect(saved).toEqual(Array.from({ length: maxPictures.wholePages }, (_, i) => i + 1))
+		expect(extracted.pagePicturesLeftOut).toBe(40)
+		// Every one is still a page without text.
+		expect(extracted.textless).toHaveLength(pages)
+	})
+
+	test('the notice says how many page pictures and pictures were left out', () => {
+		const said = markdownOutcome('Paper.md', { textless: Array.from({ length: 540 }, (_, i) => i + 1), recognised: [], picturesLeftOut: 3, pagePicturesLeftOut: 40 }, undefined)
+		expect(said).toBe(
+			`Saved Paper.md. 500 pages have no text and are included as pictures. 40 more pages without text were left out: a note keeps at most ${maxPictures.wholePages} page pictures. 3 pictures were left out: a note keeps at most ${maxPictures.perPage} a page and ${maxPictures.perPdf} in all.`
+		)
 	})
 
 	test('pictures with the same bytes are written once, and embedded under the one name', async () => {

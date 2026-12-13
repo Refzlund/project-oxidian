@@ -25,7 +25,7 @@ import type { PageMap } from './map'
 import { firstCover, retireBlockers } from './retire'
 import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
-import { extractPdf, maxPictures, savedOnce, type ReadScan, type SavePicture } from './markdown-extract'
+import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
@@ -366,13 +366,19 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 	}
 }
 
-/** What *PDF to Markdown* says when the note is saved: the scanned pages read, those that stay pictures, and pictures left out. */
-function markdownOutcome(name: string, extracted: { textless: number[]; recognised: number[]; picturesLeftOut: number }, problem: string | undefined): string {
+/**
+ * What *PDF to Markdown* says when the note is saved: the scanned pages read, those that stay pictures, and the
+ * pictures left out (past `maxPictures`).
+ * @param problem - why text recognition couldn't run, if it couldn't
+ */
+export function markdownOutcome(name: string, extracted: Pick<ExtractedPdf, 'textless' | 'recognised' | 'picturesLeftOut' | 'pagePicturesLeftOut'>, problem: string | undefined): string {
 	const parts = [`Saved ${name}.`]
 	const read = extracted.recognised.length
 	if (read) parts.push(`The text of ${read === 1 ? 'one scanned page was' : `${read} scanned pages was`} read by text recognition; check it against the PDF.`)
-	const scans = extracted.textless.length
+	const scans = extracted.textless.length - extracted.pagePicturesLeftOut
 	if (scans) parts.push(`${scans === 1 ? 'One page has' : `${scans} pages have`} no text and ${scans === 1 ? 'is' : 'are'} included as ${scans === 1 ? 'a picture' : 'pictures'}${problem ? ` (${problem})` : ''}.`)
+	const pages = extracted.pagePicturesLeftOut
+	if (pages) parts.push(`${pages === 1 ? 'One more page without text was' : `${pages} more pages without text were`} left out: a note keeps at most ${maxPictures.wholePages} page pictures.`)
 	const left = extracted.picturesLeftOut
 	if (left) parts.push(`${left === 1 ? 'One picture was' : `${left} pictures were`} left out: a note keeps at most ${maxPictures.perPage} a page and ${maxPictures.perPdf} in all.`)
 	return parts.join(' ')
