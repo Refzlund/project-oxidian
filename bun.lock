@@ -47,10 +47,18 @@
         "@oxidian/metadata": "workspace:*",
       },
     },
+    "packages/comments": {
+      "name": "@oxidian/comments",
+      "version": "0.1.0",
+      "devDependencies": {
+        "yjs": "^13.6.33",
+      },
+    },
     "packages/content": {
       "name": "@oxidian/content",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/comments": "workspace:*",
         "@oxidian/protocol": "workspace:*",
       },
     },
@@ -105,6 +113,7 @@
       "name": "@oxidian/sync-client",
       "version": "0.1.0",
       "dependencies": {
+        "@noble/curves": "^2.5.0",
         "@oxidian/content": "workspace:*",
         "@oxidian/metadata": "workspace:*",
         "@oxidian/notes": "workspace:*",
@@ -116,13 +125,14 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
         "@formulajs/formulajs": "^4.6.1",
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",
+        "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/drawing": "workspace:*",
         "@oxidian/filters": "workspace:*",
@@ -393,6 +403,10 @@
 
     "@napi-rs/canvas-win32-x64-msvc": ["@napi-rs/canvas-win32-x64-msvc@0.1.100", "", { "os": "win32", "cpu": "x64" }, "sha512-MyT1j3mHC2+Lu4pBi9mKyMJhtP6U7k7EldY7sj/uS5gJA65gTXt8MefJQXLJo5d/vZbuWmfxzkEUNc/urV3pHA=="],
 
+    "@noble/curves": ["@noble/curves@2.5.0", "", { "dependencies": { "@noble/hashes": "2.5.0" } }, "sha512-5PmvPl+TYtKIANX9oGbLxmwjRI2LDwO4jtu5KdHZxm+jVKpRcs8BGlBj3kZjIPkYnVMyEzEzdSXHtsuhcMuidQ=="],
+
+    "@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
+
     "@nodelib/fs.scandir": ["@nodelib/fs.scandir@2.1.5", "", { "dependencies": { "@nodelib/fs.stat": "2.0.5", "run-parallel": "^1.1.9" } }, "sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g=="],
 
     "@nodelib/fs.stat": ["@nodelib/fs.stat@2.0.5", "", {}, "sha512-RkhPPp2zrqDAQA/2jNhnztcPAlv64XdhIp7a7454A5ovI7Bukxgt7MX7udwAu3zg1DcpPU0rz3VV1SeaqvY4+A=="],
@@ -406,6 +420,8 @@
     "@oxidian/app": ["@oxidian/app@workspace:app"],
 
     "@oxidian/calendar": ["@oxidian/calendar@workspace:packages/calendar"],
+
+    "@oxidian/comments": ["@oxidian/comments@workspace:packages/comments"],
 
     "@oxidian/content": ["@oxidian/content@workspace:packages/content"],
 

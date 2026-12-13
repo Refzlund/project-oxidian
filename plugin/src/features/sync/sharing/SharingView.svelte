@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { setIcon } from 'obsidian'
+	import { Menu, setIcon } from 'obsidian'
 	import { onMount } from 'svelte'
 	import type { SharingModel } from './model.svelte'
 	import { toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
-	import { accessLines, countdown, folderLabel, lockedText, reasonText, statusLabel } from './wording'
-	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, nextChoice } from './device-choice'
+	import { accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, reasonText, SHARING_FILTERS, statusLabel } from './wording'
+	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
 
 	interface Props {
 		model: SharingModel
@@ -24,12 +24,89 @@
 	const last = $derived(Math.min(model.rows.length, Math.ceil((scrollTop + height) / ROW) + OVERSCAN))
 	const shown = $derived(model.rows.slice(first, last).map((row, i) => ({ row, index: first + i })))
 
-	const CHIPS = [
-		{ key: 'mine', label: 'Mine' },
-		{ key: 'private', label: 'Private' },
-		{ key: 'theirs', label: 'Shared with me' },
-		{ key: 'mixed', label: 'Mixed' }
-	] as const
+	const filtering = $derived(filterText(model.filter))
+
+	/** The filter's menu: each option checked or not; checking one keeps the others. */
+	function filterMenu(event: MouseEvent) {
+		const menu = new Menu()
+		menu.addItem((item) => item.setTitle('Show everything').setIcon('list').setChecked(!filtering).onClick(() => model.clearFilter()))
+		menu.addSeparator()
+		for (const option of SHARING_FILTERS)
+			menu.addItem((item) =>
+				item
+					.setTitle(option.label)
+					.setChecked(model.filter.sharing.includes(option.kind))
+					.onClick(() => model.toggleFilter('sharing', option.kind))
+			)
+		menu.addSeparator()
+		for (const option of DEVICE_FILTERS)
+			menu.addItem((item) =>
+				item
+					.setTitle(option.label)
+					.setChecked(model.filter.device.includes(option.mode))
+					.onClick(() => model.toggleFilter('device', option.mode))
+			)
+		menu.showAtMouseEvent(event)
+	}
+
+	/** Where a menu opens for a row's control: at the click, or under the control when chosen from the keyboard. */
+	function showMenu(menu: Menu, at: MouseEvent | HTMLElement) {
+		if (at instanceof MouseEvent) return menu.showAtMouseEvent(at)
+		const box = at.getBoundingClientRect()
+		menu.showAtPosition({ x: box.left, y: box.bottom })
+	}
+
+	/** A row's Shared / Private menu (the reader's own files and folders). */
+	function sharingMenu(node: TreeNode, at: MouseEvent | HTMLElement) {
+		const toggle = toggleOf(node)
+		if (toggle.state === 'none') return
+		const menu = new Menu()
+		if (toggle.locked) menu.addItem((item) => item.setTitle(`${lockedText(toggle.folder)}. Share that folder to change this.`).setIcon('lock').setDisabled(true))
+		menu.addItem((item) =>
+			item
+				.setTitle('Shared')
+				.setIcon('users')
+				.setChecked(toggle.state === 'off')
+				.setDisabled(toggle.locked)
+				.onClick(() => void model.setPrivate(node, false))
+		)
+		menu.addItem((item) =>
+			item
+				.setTitle('Private')
+				.setIcon('lock')
+				.setChecked(toggle.state === 'on')
+				.setDisabled(toggle.locked)
+				.onClick(() => void model.setPrivate(node, true))
+		)
+		showMenu(menu, at)
+	}
+
+	/** A row's "this device" menu: the three choices, and Download now where files on demand aren't here yet. */
+	function deviceMenu(node: TreeNode, at: MouseEvent | HTMLElement) {
+		const here = model.deviceChoice(node.path)
+		const menu = new Menu()
+		for (const choice of MODE_CHOICES)
+			menu.addItem((item) =>
+				item
+					.setTitle(choice.title)
+					.setIcon(choice.icon)
+					.setChecked(here.mode === choice.mode)
+					.onClick(() => {
+						if (here.mode !== choice.mode) void model.chooseDevice(node, choice.mode)
+					})
+			)
+		const waiting = model.placeholders(node.path)
+		if (waiting) {
+			menu.addSeparator()
+			menu.addItem((item) =>
+				item
+					.setTitle(waiting === 1 && node.kind === 'file' ? 'Download now' : `Download now (${waiting} files)`)
+					.setIcon('cloud-download')
+					.onClick(() => void model.download(node))
+			)
+		}
+		showMenu(menu, at)
+	}
 
 	onMount(() => {
 		const tick = window.setInterval(() => (model.now = Date.now()), 1000)
@@ -77,9 +154,12 @@
 				if (node?.kind === 'folder') model.setOpen(node.path, !model.expanded.has(node.path))
 				else if (node) model.open(node.path)
 				break
-			case ' ':
-				if (node) void model.toggle(node)
+			case ' ': {
+				// The row's Shared / Private menu, under its label.
+				const pillEl = node && listEl?.querySelector<HTMLElement>(`[data-pill="${CSS.escape(node.path)}"]`)
+				if (node && pillEl) sharingMenu(node, pillEl)
 				break
+			}
 			default:
 				return
 		}
@@ -119,15 +199,17 @@
 			aria-label="Search files and folders"
 			bind:value={model.filter.query}
 		/>
-		<div class="oxidian-sharing-chips" role="group" aria-label="Show only">
-			{#each CHIPS as chip (chip.key)}
-				<button
-					class={['oxidian-sharing-chip', { 'is-active': model.filter[chip.key] }]}
-					aria-pressed={model.filter[chip.key]}
-					onclick={() => (model.filter[chip.key] = !model.filter[chip.key])}>{chip.label}</button
-				>
-			{/each}
-		</div>
+		<button
+			class={['oxidian-sharing-filter', 'clickable-icon', { 'is-active': !!filtering }]}
+			aria-label={filtering ? `Showing only: ${filtering}` : 'Filter the list'}
+			aria-haspopup="menu"
+			onclick={filterMenu}
+			use:icon={'list-filter'}
+		></button>
+		{#if filtering}
+			<span class="oxidian-sharing-filtering">{filtering}</span>
+			<button class="oxidian-sharing-clear clickable-icon" aria-label="Show everything" onclick={() => model.clearFilter()} use:icon={'x'}></button>
+		{/if}
 	</div>
 
 	{#if model.error}
@@ -155,6 +237,7 @@
 					{@const node = row.node}
 					{@const toggle = toggleOf(node)}
 					{@const p = pill(node)}
+					{@const changeable = toggle.state !== 'none'}
 					{@const here = model.deviceChoice(node.path)}
 					<div
 						class={['oxidian-sharing-row', { 'is-selected': model.selected === node.path, 'is-not-here': here.mode === 'skip' }]}
@@ -183,41 +266,41 @@
 							<span class="oxidian-sharing-chevron"></span>
 						{/if}
 						<span class="oxidian-sharing-icon" use:icon={nodeIcon(node)}></span>
-						<span class="oxidian-sharing-name" title={node.path}>{node.name}</span>
+						<span class="oxidian-sharing-name" aria-label={node.path}>{node.name}</span>
 						{#if node.kind === 'file' && !node.mine}
-							<span class="oxidian-sharing-avatar" title={model.names.get(node.owner) ?? 'someone'}>{initial(node.owner)}</span>
+							<span class="oxidian-sharing-avatar" aria-label={model.names.get(node.owner) ?? 'someone'}>{initial(node.owner)}</span>
 						{/if}
-						<span class={['oxidian-sharing-pill', `is-${p.tone}`]}>{p.text}</span>
+						{#if changeable}
+							<button
+								class={['oxidian-sharing-pill', 'is-menu', `is-${p.tone}`, { 'is-locked': toggle.state === 'on' && toggle.locked }]}
+								data-pill={node.path}
+								aria-label={toggle.state === 'on' && toggle.locked ? `${lockedText(toggle.folder)}` : 'Shared or Private: click to choose'}
+								aria-haspopup="menu"
+								tabindex="-1"
+								disabled={model.busy}
+								onclick={(e) => {
+									e.stopPropagation()
+									select(node)
+									sharingMenu(node, e)
+								}}
+								>{p.text}<span class="oxidian-sharing-caret" use:icon={'chevron-down'}></span></button
+							>
+						{:else}
+							<span class={['oxidian-sharing-pill', `is-${p.tone}`]}>{p.text}</span>
+						{/if}
 						<button
 							class={['oxidian-sharing-device', 'clickable-icon', { 'is-not-here': here.mode === 'skip' }]}
-							aria-label={`${modeLabel(here.mode)}: ${node.name}. ${nextChoice(here).title}`}
-							title={`${modeLabel(here.mode)}. Click: ${nextChoice(here).title.toLowerCase()}.`}
+							aria-label={`${modeLabel(here.mode)}: click to choose`}
+							aria-haspopup="menu"
 							tabindex="-1"
 							disabled={model.busy}
 							onclick={(e) => {
 								e.stopPropagation()
-								void model.chooseDevice(node, nextChoice(here).mode)
+								select(node)
+								deviceMenu(node, e)
 							}}
 							use:icon={modeIcon(here.mode)}
 						></button>
-						{#if toggle.state !== 'none'}
-							<span
-								class={['oxidian-sharing-toggle', 'checkbox-container', { 'is-enabled': toggle.state === 'on', 'is-locked': toggle.locked }]}
-								role="switch"
-								aria-checked={toggle.state === 'on'}
-								aria-disabled={toggle.locked}
-								aria-label={toggle.locked ? lockedText(toggle.folder) : `Private: ${node.name}`}
-								title={toggle.locked ? lockedText(toggle.folder) : toggle.state === 'on' ? 'Private. Click to share.' : 'Shared. Click to make private.'}
-								tabindex="-1"
-								onclick={(e) => {
-									e.stopPropagation()
-									void model.toggle(node)
-								}}
-								onkeydown={() => {}}
-							></span>
-						{:else}
-							<span class="oxidian-sharing-toggle-gap"></span>
-						{/if}
 					</div>
 				{/each}
 			</div>
@@ -238,8 +321,9 @@
 				{@render deviceDetails(node)}
 			{:else}
 				<p class="oxidian-sharing-hint">
-					Pick a file or folder to see who can see it and why. Mark your own files and folders Private with the switch; a Private
-					folder makes every file of yours in it private, also files you add later.
+					Pick a file or folder to see who can see it and why. Make your own files and folders Private or Shared from the label on
+					each row; a Private folder makes every file of yours in it private, also files you add later. The icon next to it chooses what
+					this device keeps.
 				</p>
 			{/if}
 		</aside>
@@ -270,7 +354,7 @@
 	{/if}
 	{#if node.counts.others.size}
 		<p class="oxidian-sharing-note">
-			A folder's switch only changes your own files. Other people's files here keep the sharing their owners chose.
+			Making a folder Private or Shared only changes your own files. Other people's files here keep the sharing their owners chose.
 		</p>
 	{/if}
 	{#if node.marked && node.summary === 'empty'}
@@ -340,18 +424,16 @@
 	.oxidian-sharing-search {
 		flex: 1 1 14em;
 	}
-	.oxidian-sharing-chips {
-		display: flex;
-		gap: var(--size-2-2);
+	.oxidian-sharing-filter.is-active {
+		color: var(--interactive-accent);
 	}
-	.oxidian-sharing-chip {
+	.oxidian-sharing-filtering {
 		font-size: var(--font-ui-small);
-		border-radius: var(--radius-l);
-		padding: var(--size-2-1) var(--size-4-2);
+		color: var(--text-muted);
 	}
-	.oxidian-sharing-chip.is-active {
-		background: var(--interactive-accent);
-		color: var(--text-on-accent);
+	.oxidian-sharing-clear :global(svg) {
+		width: 14px;
+		height: 14px;
 	}
 	.oxidian-sharing-body {
 		display: grid;
@@ -452,12 +534,29 @@
 		background: rgba(var(--color-blue-rgb), 0.12);
 		color: var(--color-blue);
 	}
-	.oxidian-sharing-toggle {
-		flex: none;
+	.oxidian-sharing-pill.is-menu {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		height: auto;
+		box-shadow: none;
+		cursor: pointer;
+		line-height: inherit;
 	}
-	.oxidian-sharing-toggle.is-locked {
-		opacity: 0.5;
-		cursor: not-allowed;
+	.oxidian-sharing-pill.is-menu:hover {
+		filter: brightness(1.15);
+		outline: 1px solid var(--background-modifier-border-hover);
+	}
+	.oxidian-sharing-pill.is-locked {
+		cursor: default;
+	}
+	.oxidian-sharing-caret {
+		display: inline-flex;
+		opacity: 0.7;
+	}
+	.oxidian-sharing-caret :global(svg) {
+		width: 10px;
+		height: 10px;
 	}
 	.oxidian-sharing-device {
 		flex: none;
@@ -475,10 +574,6 @@
 	}
 	.oxidian-sharing-row.is-not-here .oxidian-sharing-name {
 		color: var(--text-faint);
-	}
-	.oxidian-sharing-toggle-gap {
-		width: 40px;
-		flex: none;
 	}
 	.oxidian-sharing-details {
 		overflow-y: auto;

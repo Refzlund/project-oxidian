@@ -524,7 +524,7 @@ export function pasteData(session: SheetSession, data: { text: string; html: str
 		const width = own.cells.range.end.col - own.cells.range.start.col
 		const single = area.start.row === area.end.row && area.start.col === area.end.col
 		const target = single ? { start: at, end: { row: at.row + height, col: at.col + width } } : area
-		session.apply((s) => pasteCopied(s, own.cells, sheetId, at, mode, single ? undefined : area), { selection: selectionOf(target), keepCopied: true })
+		session.apply((s) => pasteCopied(s, own.cells, sheetId, at, mode, single ? undefined : area, copyThreadOf(session)), { selection: selectionOf(target), keepCopied: true })
 		return null
 	}
 
@@ -557,6 +557,12 @@ export function blockFromClipboard(data: { text: string; html: string | null }, 
 	if (table) return table.rows.map((row) => row.map((text, c) => (looks && table.align[c] ? { input: text, style: { align: table.align[c] } } : { input: text })))
 	const rows = parseTsv(data.text)
 	return rows.map((row) => row.map((text) => ({ input: text })))
+}
+
+/** What makes copied comments' new threads (`comment-host.ts`); absent where no comments are shown, so copies carry none. */
+export function copyThreadOf(session: SheetSession): ((thread: string) => string | null) | undefined {
+	const comments = session.host.comments
+	return comments ? (thread) => comments.copyThread(thread) : undefined
 }
 
 /** A selection of a range, the active cell at its top left. */
@@ -615,7 +621,7 @@ export function deleteTab(session: SheetSession, sheetId: string) {
 export function duplicateTab(session: SheetSession, sheetId: string) {
 	let copy = ''
 	session.apply((s) => {
-		const result = duplicateSheet(s, sheetId)
+		const result = duplicateSheet(s, sheetId, undefined, copyThreadOf(session))
 		copy = result.sheetId
 		return result.spreadsheet
 	})

@@ -3,6 +3,7 @@ import type { EditorView } from '@codemirror/view'
 import { findStyledSpans, restyle, type StyledSpan, type TextStyle, type Underline } from './extended'
 import { hostOf, StyleWriter } from './format-section'
 import { ownEdit, pendingFormat, setPending, setTypingAt, typingAt, type MarkerPair, type PendingFormat } from './live-preview'
+import { hasMarkTag } from './mark-tags'
 import { findHighlightSpans, findMarkSpans, highlightEmoji, markerPairs, nestMarks, onlyHas, styleText } from './marks'
 import { sectionField, styleOfMarker } from './section-state'
 import { formattingOf, nativeMarkers, skippedStretches, toLine, type NativeKind } from './spans'
@@ -50,7 +51,7 @@ function spansOf(view: EditorView, kind: FormatKind, from: number, to: number, w
 }
 
 /** Where a line's text starts after list, quote, task and heading marks. */
-const contentStart = (text: string) =>
+export const contentStart = (text: string) =>
 	/^\s*(?:>\s*)*(?:\[![^\]]+\][+-]?(?:\s+|$))?(?:(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?)?(?:#{1,6}\s+)?/.exec(text)![0].length
 
 interface LineEdit {
@@ -74,7 +75,7 @@ const nestKinds: NativeKind[] = ['bold', 'italic', 'strikethrough', 'highlight']
  * selections on one line can't make overlapping changes. `changed`: the Markdown kind the command itself
  * changed, whose stretches are read from the new text rather than carried over.
  */
-function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSelection, changed?: NativeKind): TransactionSpec | null {
+export function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSelection, changed?: NativeKind): TransactionSpec | null {
 	if (changes.empty) return null
 	const doc = changes.apply(state.doc)
 	const lines = new Map<number, { from: number; to: number; text: string }>()
@@ -115,7 +116,7 @@ function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSe
 	})
 	const edits: { from: number; to: number; text: string; map: (pos: number, assoc: 1 | -1) => number }[] = []
 	for (const line of [...lines.values()].sort((a, b) => a.from - b.from)) {
-		if (!line.text.includes('o-')) continue
+		if (!hasMarkTag(line.text)) continue
 		const onLine = carried.filter((c) => c.span.from >= line.from && c.span.to <= line.to).map((c) => ({ kind: c.kind, span: toLine(c.span, line.from) }))
 		const code = [
 			...onLine.filter((c) => c.kind === 'code').map((c) => c.span),

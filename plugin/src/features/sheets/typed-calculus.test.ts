@@ -194,7 +194,7 @@ describe('a typed cell waiting for a job, against an engine answered by hand', (
 		const cells = {
 			A1: '$\\sum_{i=1}^{n} i$',
 			A2: '$\\int_a^b x^2\\,dx$',
-			A3: '$\\operatorname{SIMPLIFY}(x + x)$',
+			// (A SIMPLIFY written by name is a typed formula, whose letters are unknowns: `typed-formula.test.ts`.)
 			// An exact answer no job gave stays text, as it always did.
 			A4: '$\\operatorname{FACTORINT}(7)$'
 		}

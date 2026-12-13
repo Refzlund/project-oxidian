@@ -172,6 +172,16 @@ describe('reading Google Sheets cells', () => {
 		const { markdown } = write(readSpreadsheetTable(sheetsHtml(['<td>&lt;o-1&gt;x&lt;/o-1&gt;</td>']), parser)!)
 		expect(markdown.split('\n')[0]).toBe('| \\<o-1>x\\</o-1> |')
 	})
+
+	test('text that looks like a comment anchor is escaped too, so it never anchors a thread', () => {
+		const { markdown } = write(readSpreadsheetTable(sheetsHtml(['<td>&lt;oc-k3a9x2m1&gt;x&lt;/oc-k3a9x2m1&gt;</td>']), parser)!)
+		expect(markdown.split('\n')[0]).toBe('| \\<oc-k3a9x2m1>x\\</oc-k3a9x2m1> |')
+	})
+
+	test("a cell's comment anchors are written around all of it, outside its mark; a malformed id is left out", () => {
+		const table: StyledTable = { rows: [[{ text: 'a', style: { color: 'red' }, anchors: ['k3a9x2m1', 'zz00aa11'] }, { text: 'b', anchors: ['not an id'] }]], align: [undefined, undefined] }
+		expect(write(table).markdown.split('\n')[0]).toBe('| <oc-k3a9x2m1><oc-zz00aa11><o-1>a</o-1></oc-zz00aa11></oc-k3a9x2m1> | b |')
+	})
 })
 
 describe('reading Excel cells', () => {

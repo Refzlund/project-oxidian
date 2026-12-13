@@ -78,6 +78,10 @@ const functionCommands = new Map<string, string>([
 /** Function names also read without their `\` (`sin(x)`), as a whole run of letters only (see the GOTCHA). */
 const plainFunctionNames = new Set(['sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh', 'arcsin', 'arccos', 'arctan', 'ln', 'log', 'exp'])
 const longestFunctionName = Math.max(...[...plainFunctionNames].map((name) => name.length))
+/** A name note maths' functions could have, in capitals: `EXACTLY` (`capitalsCallAt`). Two letters at least, so `X(…)` stays x times. */
+const capitalsName = /^[A-Z]{2,}$/
+/** Longer than any function's name: a run of capitals past it is letters, however long it goes on. */
+const longestCapitalsName = 32
 /** What `^{-1}` after a function makes of it: its inverse (`\sin^{-1} x` is arcsin x, not 1/sin x). */
 const inverses = new Map([
 	['SIN', 'ASIN'],
@@ -150,6 +154,8 @@ const textCommands = new Set(['mathrm', 'text', 'textrm', 'textup', 'mathup', 'o
 const fontCommands = new Set(['mathbf', 'boldsymbol', 'bm', 'mathbfit', 'mathsf', 'mathtt'])
 /** Matrix environments; `vmatrix` is the determinant. */
 const matrixEnvironments = new Set(['matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'smallmatrix'])
+/** Environments writing a system of equations, one a row, in an argument of SOLVE and its kin (`equationList`). */
+const equationEnvironments = new Set(['cases', 'aligned', 'gathered'])
 
 /** Calculus commands this reader reads (see *Calculus*), and those it can't, by what to write instead. */
 const calculusCommands = new Set(['int', 'sum', 'prod', 'lim'])
@@ -413,6 +419,11 @@ class LatexReader {
 
 	/** A letter: a function name written without `\`, a constant (`e`, `i`, `π`), else a variable with its subscript. */
 	private letter(token: Extract<LatexToken, { kind: 'letter' }>): Node {
+		const capitals = this.capitalsCallAt(this.at - 1)
+		if (capitals) {
+			this.at = capitals.next
+			return this.functionCall(capitals.name, token)
+		}
 		const run = this.letterRun(token)
 		if (plainFunctionNames.has(run.text)) {
 			this.at = run.next
@@ -579,10 +590,12 @@ class LatexReader {
 	 * One argument of a function that reads trees (`call: 'nodes'`: SOLVE, DSOLVE, ODE…): an expression, or two
 	 * joined by `=` (or `==`, as note maths writes it) into an equation: `\operatorname{SOLVE}(x^2=4, x)`. Only
 	 * directly in such an argument, as F4 has `==` in the other parsers: anywhere else an `=` is an error
-	 * (`relation`). A system (a list of equations in one argument) isn't read yet.
+	 * (`relation`). A system is a list of them in one argument (`equationList`).
 	 * Comparisons (`\ge`, `<`) need nothing more: they are what SOLVE takes for an inequality.
 	 */
 	private treeArgument(): Node {
+		const list = this.equationList()
+		if (list) return list
 		const left = this.conversion(true)
 		if (!this.isSymbol(this.peek(), '=')) return left
 		this.at++
@@ -591,6 +604,60 @@ class LatexReader {
 		if (this.isSymbol(this.peek(), '=')) throw new LatexError(ownEquals)
 		const right = this.conversion()
 		return { type: 'equation', left, right, start: left.start, end: right.end }
+	}
+
+	/**
+	 * A list in an argument of a function that reads trees, as note maths writes `{…}`: the equations of a system
+	 * or its unknowns, `\{x+y=10, x-y=2\}` (or `\left\{ … \right\}`), or a `cases` or `aligned` environment, one
+	 * equation a row, where `&` only lines them up. Null when no list starts here.
+	 * @example \operatorname{SOLVE}(\{x+y=10, x-y=2\}, \{x, y\}) // SOLVE({$x+$y == 10, $x-$y == 2}, {$x, $y})
+	 */
+	private equationList(): Node | null {
+		const open = this.peek()
+		if (!open) return null
+		const sized = this.isCommand(open, 'left') && this.isCommand(this.tokens[this.at + 1], '{')
+		if (sized || this.isCommand(open, '{')) {
+			this.at += sized ? 2 : 1
+			const items = [this.treeArgument()]
+			while (this.isSymbol(this.peek(), ',')) {
+				this.at++
+				items.push(this.treeArgument())
+			}
+			if (sized) this.expectCommand('right')
+			const close = this.expectCommand('}')
+			return { type: 'array', rows: [items], start: open.start, end: close.end }
+		}
+		if (!this.isCommand(open, 'begin') || !this.isSymbol(this.tokens[this.at + 1], '{')) return null
+		const environment = this.groupText(this.at + 1)
+		if (!equationEnvironments.has(environment.text.trim())) return null
+		this.at = environment.next
+		this.dropAlignment()
+		const items: Node[] = []
+		for (;;) {
+			items.push(this.treeArgument())
+			// A comma or a full stop ending a row is punctuation, as people write a system.
+			if (this.isSymbol(this.peek(), ',') || this.isSymbol(this.peek(), '.')) this.at++
+			const token = this.next()
+			if (this.isCommand(token, '\\') && !this.isCommand(this.peek(), 'end')) continue
+			if (this.isCommand(token, '\\')) this.at++
+			else if (!this.isCommand(token, 'end')) throw new LatexError(`Can't read ${this.describe(token)} in a system of equations`)
+			break
+		}
+		const end = this.groupText(this.at)
+		if (end.text.trim() !== environment.text.trim()) throw new LatexError(`\\begin{${environment.text.trim()}} ends with \\end{${environment.text.trim()}}`)
+		this.at = end.next
+		return { type: 'array', rows: [items], start: open.start, end: this.lastEnd() }
+	}
+
+	/** Drops the `&` that line up the rows of the environment being read, up to its own `\end`. */
+	private dropAlignment() {
+		let depth = 0
+		for (let i = this.at; i < this.tokens.length; i++) {
+			const token = this.tokens[i]
+			if (this.isCommand(token, 'begin')) depth++
+			else if (this.isCommand(token, 'end') && depth-- === 0) return
+			else if (depth === 0 && this.isSymbol(token, '&')) this.tokens.splice(i--, 1)
+		}
 	}
 
 	/** `\operatorname{name}(…)`: any function note maths has, by its name in any case. */
@@ -607,6 +674,8 @@ class LatexReader {
 		const { text, next } = this.groupText(this.at)
 		this.at = next
 		const content = text.trim()
+		// `\mathrm{EXACTLY}(…)` and `\text{SOLVE}(…)`: a function's name in capitals, upright, before its bracket.
+		if (capitalsName.test(content) && isFunction(content) && this.bracketAhead(this.at)) return this.functionCall(content, token)
 		if (content === 'e') return constant('EXP', token)
 		if (content === 'i') return { type: 'value', value: complex(0, 1), start: token.start, end: this.lastEnd() }
 		if (content === 'd')
@@ -1078,14 +1147,83 @@ class LatexReader {
 	}
 
 	/**
-	 * A unit after a factor, `\mathrm{km}` or `\text{km}` (with its power, `\mathrm{m}^2`), and the token
-	 * after it; null when no unit follows. `e`, `i` and `d` are the constants and the differential, never units.
+	 * A function's name written in capitals at token `index`, as note maths writes it (`EXACTLY(…)`): a whole run of
+	 * two or more adjacent capital letters, nothing adjacent before it or after it but its bracket, `(` or
+	 * `\left(`, that is a function note maths has. Null for anything else, which stays letters: `AB(x)` is A·B·x.
+	 * @returns the name and the token after it, its bracket
+	 */
+	private capitalsCallAt(index: number): { name: string; next: number } | null {
+		const first = this.tokens[index]
+		if (first?.kind !== 'letter' || !/^[A-Z]$/.test(first.text)) return null
+		const before = this.tokens[index - 1]
+		if (before?.kind === 'letter' && before.end === first.start) return null
+		let name = ''
+		let next = index
+		// Capped, as `letterRun` is: a run longer than any name is none, and reading on would be quadratic.
+		for (let end = first.start; next < this.tokens.length && name.length <= longestCapitalsName; next++) {
+			const t = this.tokens[next]
+			if (t.kind !== 'letter' || t.start !== end) break
+			if (!/^[A-Z]$/.test(t.text)) return null
+			name += t.text
+			end = t.end
+		}
+		const after = this.tokens[next]
+		if (name.length < 2 || name.length > longestCapitalsName || (after?.kind === 'letter' && after.start === this.tokens[next - 1].end)) return null
+		return isFunction(name) && this.bracketAhead(next) ? { name, next } : null
+	}
+
+	/** Whether a function's bracket opens at token `index`: `(`, or `\left(`. */
+	private bracketAhead(index: number): boolean {
+		const token = this.tokens[index]
+		return this.isSymbol(token, '(') || (this.isCommand(token, 'left') && this.isSymbol(this.tokens[index + 1], '('))
+	}
+
+	/**
+	 * A unit after a factor, `\mathrm{km}` or `\text{km}` (with its power, `\mathrm{m}^2`), units joined by `/`
+	 * (`\mathrm{km}/\mathrm{h}`), or a fraction of units (`\frac{\mathrm{km}}{\mathrm{h}}`), and the token after
+	 * it; null when no unit follows.
 	 */
 	private unitAhead(): UnitAhead | null {
-		const token = this.peek()
+		const fraction = this.unitFractionAt(this.at)
+		if (fraction) return fraction
+		const first = this.unitGroupAt(this.at)
+		if (!first) return null
+		// `\mathrm{km}/\mathrm{h}` and `\mathrm{J}/\mathrm{kg}/\mathrm{K}`, as the maths editor writes a unit with a
+		// `/`: one unit, so the quantity is 100 km/h, never 100 km divided by an hour with no number before it.
+		let unit = first
+		while (!unit.rest && this.isSymbol(this.tokens[unit.next], '/')) {
+			const below = this.unitGroupAt(unit.next + 1)
+			if (!below || !readsAsUnit(`${unit.text}/${below.text}`)) break
+			unit = { ...below, text: `${unit.text}/${below.text}` }
+		}
+		return unit
+	}
+
+	/**
+	 * `\frac{\mathrm{km}}{\mathrm{h}}` at token `index`: a unit written as a fraction of two units, each upright
+	 * (with its power, `\mathrm{s}^2`), as hand-written LaTeX puts km/h. Null for any other fraction.
+	 */
+	private unitFractionAt(index: number): UnitAhead | null {
+		const token = this.tokens[index]
+		if (token?.kind !== 'command' || !fractionCommands.has(token.name) || !this.isSymbol(this.tokens[index + 1], '{')) return null
+		const top = this.groupText(index + 1)
+		if (!this.isSymbol(this.tokens[top.next], '{')) return null
+		const bottom = this.groupText(top.next)
+		const above = uprightUnit(top.text)
+		const below = uprightUnit(bottom.text)
+		if (above === null || below === null || !readsAsUnit(`${above}/${below}`)) return null
+		return { text: `${above}/${below}`, next: bottom.next }
+	}
+
+	/**
+	 * One upright unit at token `index`, `\mathrm{km}` or `\text{km}`, with its power (`\mathrm{m}^2`), and the
+	 * token after it; null when there is none. `e`, `i` and `d` are the constants and the differential, never units.
+	 */
+	private unitGroupAt(index: number): UnitAhead | null {
+		const token = this.tokens[index]
 		if (!token || token.kind !== 'command' || !textCommands.has(token.name) || token.name === 'operatorname') return null
-		if (!this.isSymbol(this.tokens[this.at + 1], '{')) return null
-		const { text, next } = this.groupText(this.at + 1)
+		if (!this.isSymbol(this.tokens[index + 1], '{')) return null
+		const { text, next } = this.groupText(index + 1)
 		const unit = text.trim()
 		if (['e', 'i', 'd'].includes(unit) || !readsAsUnit(unit)) return null
 		// `\mathrm{m}^2` and `\mathrm{m}^{-1}`: the power is the unit's.
@@ -1210,6 +1348,7 @@ class LatexReader {
 		const token = this.peek()
 		if (token?.kind === 'command') return functionCommands.has(token.name) || token.name === 'operatorname'
 		if (token?.kind !== 'letter') return false
+		if (this.capitalsCallAt(this.at)) return true
 		this.at++
 		const run = this.letterRun(token).text
 		this.at--
@@ -1345,6 +1484,17 @@ function bothSigns(operand: Node, first: 1 | -1, token: LatexToken): Node {
 		...at
 	}
 	return { type: 'binary', op: '*', left: operand, right: signs, start: operand.start, end: operand.end }
+}
+
+/**
+ * The unit a fraction's numerator or denominator writes upright, `\mathrm{km}`, or `\text{s}^2` as `s^2`; null for
+ * anything else.
+ */
+function uprightUnit(latex: string): string | null {
+	const unit = /^\s*\\(?:mathrm|text|textrm|textup|mathup)\s*\{\s*([^{}]+?)\s*\}\s*(?:\^\s*(?:\{\s*(-?\d+)\s*\}|(\d)))?\s*$/.exec(latex)
+	if (!unit || ['e', 'i', 'd'].includes(unit[1])) return null
+	const power = unit[2] ?? unit[3]
+	return power === undefined ? unit[1] : `${unit[1]}^${power}`
 }
 
 /** Whether text reads as a unit (`km`, `km/h`, `m^2`). */

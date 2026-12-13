@@ -7,8 +7,8 @@ import { settle, useTestDom, window } from '../test-dom'
 */
 
 useTestDom()
-const { mathsPalette } = await import('./palette-button')
-const { drawingBarClass, drawingPaletteRowRules, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
+const { mathsPalette, viewPalette } = await import('./palette-button')
+const { drawingBarClass, drawingPaletteRowRules, drawingStyleRowRule, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
 const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
@@ -517,7 +517,7 @@ describe('in a drawing', () => {
 
 describe('where the button stands in a drawing', () => {
 	/** A drawing's element holding the bars a test names, and the palette's bar: the rows it stands above the style button. */
-	function drawingWith(bars: { table?: boolean; tableStyle?: boolean }) {
+	function drawingWith(bars: { text?: boolean; table?: boolean; tableStyle?: boolean }) {
 		const doc = window.document as unknown as Document
 		const drawing = doc.createElement('div')
 		drawing.className = 'oxidian-drawing-editor'
@@ -528,7 +528,7 @@ describe('where the button stands in a drawing', () => {
 			return bar
 		}
 		add(drawing, 'oxidian-format-bar oxidian-drawing-style-bar')
-		add(drawing, 'oxidian-format-bar oxidian-drawing-text-bar')
+		if (bars.text !== false) add(drawing, 'oxidian-format-bar oxidian-drawing-text-bar')
 		if (bars.table) add(drawing, 'oxidian-format-bar oxidian-table-bar oxidian-drawing-table-bar')
 		if (bars.tableStyle !== undefined) {
 			const styleHost = add(drawing, 'oxidian-drawing-table-style-host')
@@ -541,11 +541,36 @@ describe('where the button stands in a drawing', () => {
 		return rows
 	}
 
-	test('on top of the text bar; above the table bar and the table’s style bar while they show', () => {
+	test('right above the style button; on top of the text bar, the table bar and the table’s style bar while they show', () => {
+		// Nothing selected or edited (the drawing's own button, `viewPalette`): no text bar, no rule, the
+		// stylesheet's own count.
+		expect(drawingWith({ text: false })).toBe(0)
+		expect(paletteCss).toMatch(new RegExp(`\\.oxidian-drawing-editor > \\.oxidian-format-bar\\.${paletteBarClass} \\{[^}]*--oxidian-palette-rows: 0;`))
 		expect(drawingWith({})).toBe(1)
 		expect(drawingWith({ table: true })).toBe(2)
 		expect(drawingWith({ table: true, tableStyle: false })).toBe(2)
 		expect(drawingWith({ table: true, tableStyle: true })).toBe(3)
+	})
+
+	test('with no style button (nothing selected, the select tool), it takes the style button’s place', () => {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const palette = doc.createElement('div')
+		palette.className = `oxidian-format-bar ${paletteBarClass}`
+		drawing.appendChild(palette)
+		doc.body.appendChild(drawing)
+		expect(palette.matches(drawingStyleRowRule)).toBe(false)
+		const style = doc.createElement('div')
+		style.className = 'oxidian-format-bar oxidian-drawing-style-bar'
+		drawing.insertBefore(style, palette)
+		expect(palette.matches(drawingStyleRowRule)).toBe(true)
+		drawing.remove()
+		// The stylesheet: none of the style button's row by default, its row while it shows.
+		expect(paletteCss).toMatch(new RegExp(`\\.oxidian-drawing-editor > \\.oxidian-format-bar\\.${paletteBarClass} \\{[^}]*--oxidian-palette-style-rows: 0;`))
+		expect(paletteCss).toContain(`\n${drawingStyleRowRule} {\n\t--oxidian-palette-style-rows: 1;`)
+		// (happy-dom lays nothing out, so the place's formula itself is what is checked.)
+		expect(paletteCss).toContain('bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-palette-style-rows) * var(--oxidian-drawing-style-row)')
 	})
 
 	test('a note’s rows don’t apply in a drawing, nor a drawing’s in a note', () => {
@@ -562,5 +587,182 @@ describe('where the button stands in a drawing', () => {
 		drawing.className = 'cm-editor'
 		expect(drawingPaletteRowRules.some((rule) => palette.matches(rule.when))).toBe(false)
 		drawing.remove()
+	})
+})
+
+describe('a drawing’s or a sheet’s own button, with nothing in it edited (`viewPalette`)', () => {
+	/** The palette as the started maths editor gives it, with the popover's stand-in. */
+	const source = {
+		runtime,
+		enabled: () => host.enabled,
+		onSettingsChange: (listener: () => void) => {
+			settingsListeners.add(listener)
+			return () => void settingsListeners.delete(listener)
+		},
+		openPopover: (target: HTMLElement, pick: (item: PaletteItem) => void) => {
+			const opened = { target, pick, closed: false }
+			latest = opened
+			return () => {
+				opened.closed = true
+			}
+		}
+	}
+
+	/** A view on the page (`className`: a sheet's or a drawing's element) in `parent`, a focusable grid in it, and what it was given. */
+	function viewIn(className: string, parent: Element = window.document.body as unknown as Element) {
+		const doc = window.document as unknown as Document
+		const element = doc.createElement('div')
+		element.className = className
+		const grid = doc.createElement('div')
+		grid.tabIndex = 0
+		element.appendChild(grid)
+		parent.appendChild(element)
+		const given = { picks: [] as string[], editing: false, editorOn: true }
+		const stop = viewPalette(element, { editing: () => given.editing, start: (latex) => given.picks.push(latex) }, () => (given.editorOn ? source : null))
+		const bar = () => element.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
+		const shown = () => !!bar() && !bar()!.classList.contains('is-hidden')
+		const press = () => bar()!.querySelector('button')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
+		return { element, grid, given, stop, bar, shown, press }
+	}
+
+	/** The focus going elsewhere on the page, once it has landed (`viewPalette` looks after it has). */
+	async function focusElsewhere() {
+		const doc = window.document as unknown as Document
+		const other = doc.createElement('input')
+		doc.body.appendChild(other)
+		other.focus()
+		await settle()
+		other.remove()
+	}
+
+	test('shows while the view has the focus and nothing in it is edited; not with the setting or the maths editor off', async () => {
+		const sheet = viewIn('oxidian-sheet')
+		expect(sheet.shown()).toBe(false)
+		sheet.grid.focus()
+		expect(sheet.shown()).toBe(true)
+		// Something edited (its own button, if any, serves it): this one hides.
+		sheet.given.editing = true
+		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		expect(sheet.shown()).toBe(false)
+		sheet.given.editing = false
+		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		expect(sheet.shown()).toBe(true)
+		host.enabled = false
+		settingsChanged()
+		expect(sheet.shown()).toBe(false)
+		host.enabled = true
+		settingsChanged()
+		expect(sheet.shown()).toBe(true)
+		await focusElsewhere()
+		expect(sheet.shown()).toBe(false)
+		// The maths editor turned off: no button, even with the focus back.
+		sheet.given.editorOn = false
+		sheet.grid.focus()
+		expect(sheet.bar()).toBeNull()
+		sheet.given.editorOn = true
+		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		expect(sheet.shown()).toBe(true)
+		sheet.stop()
+		expect(sheet.bar()).toBeNull()
+		sheet.element.remove()
+	})
+
+	test('a pick starts an edit with it, in the view; Escape from the popover gives the focus back where it was', async () => {
+		const drawing = viewIn('oxidian-drawing-editor')
+		drawing.grid.focus()
+		expect(drawing.shown()).toBe(true)
+		// On the drawing, marked as the drawing's: a note around it hides its own meanwhile (`hiddenForDrawing`).
+		expect(drawing.bar()!.classList.contains(drawingBarClass)).toBe(true)
+		drawing.press()
+		latest!.pick(itemNamed('Fraction'))
+		expect(latest!.closed).toBe(true)
+		expect(drawing.given.picks).toEqual([itemNamed('Fraction').latex])
+		drawing.press()
+		let focused = 0
+		drawing.grid.focus = () => void focused++
+		drawing.element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		expect([latest!.closed, focused, drawing.given.picks.length]).toEqual([true, 1, 1])
+		drawing.stop()
+		drawing.element.remove()
+	})
+
+	test('in a note’s editor a sheet has none, and the note’s button takes the pick for it; a drawing has its own', async () => {
+		const view = withPalette('Area | now')
+		const sheet = viewIn('oxidian-sheet', view.dom)
+		sheet.grid.focus()
+		expect(sheet.bar()).toBeNull()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		expect(sheet.given.picks).toEqual([itemNamed('Fraction').latex])
+		expect(view.state.doc.toString()).toBe('Area  now')
+		// Being edited, the sheet takes no pick from the note's button (its maths field, if any, does: `standaloneField`).
+		sheet.given.editing = true
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		expect(sheet.given.picks.length).toBe(1)
+		sheet.stop()
+		sheet.element.remove()
+		const drawing = viewIn('oxidian-drawing-editor', view.dom)
+		drawing.grid.focus()
+		expect(drawing.shown()).toBe(true)
+		drawing.stop()
+		drawing.element.remove()
+		view.destroy()
+	})
+
+	test('in a hover preview’s or a Canvas card’s editor, where no note’s button is, a sheet has its own', () => {
+		for (const around of ['hover-popover', 'canvas-node']) {
+			const doc = window.document as unknown as Document
+			const outer = doc.createElement('div')
+			outer.className = around
+			const note = doc.createElement('div')
+			note.className = 'cm-editor'
+			outer.appendChild(note)
+			doc.body.appendChild(outer)
+			const sheet = viewIn('oxidian-sheet', note)
+			sheet.grid.focus()
+			expect([around, sheet.shown()]).toEqual([around, true])
+			sheet.stop()
+			outer.remove()
+		}
+	})
+
+	test('a sheet in a drawing (an embed) with the focus has the one button, and takes a note’s pick', async () => {
+		const drawing = viewIn('oxidian-drawing-editor')
+		const sheet = viewIn('oxidian-sheet', drawing.element)
+		sheet.grid.focus()
+		expect([drawing.shown(), sheet.shown()]).toEqual([false, true])
+		drawing.grid.focus()
+		// (The sheet looks once the focus has left it: `viewPalette`.)
+		await settle()
+		expect([drawing.shown(), sheet.shown()]).toEqual([true, false])
+		sheet.stop()
+		drawing.stop()
+		drawing.element.remove()
+		// In a note, the note's button gives its pick to the innermost view with the focus.
+		const view = withPalette('Area | now')
+		const inNote = viewIn('oxidian-drawing-editor', view.dom)
+		const nested = viewIn('oxidian-sheet', inNote.element)
+		nested.grid.focus()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		expect([inNote.given.picks.length, nested.given.picks.length]).toEqual([0, 1])
+		nested.stop()
+		inNote.stop()
+		inNote.element.remove()
+		view.destroy()
+	})
+
+	test('stopped, a view is no note’s to find: the note’s pick goes to the note again', () => {
+		const view = withPalette('Area | now')
+		const sheet = viewIn('oxidian-sheet', view.dom)
+		sheet.stop()
+		sheet.grid.focus()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		expect(sheet.given.picks).toEqual([])
+		expect(view.state.doc.toString()).not.toBe('Area  now')
+		sheet.element.remove()
+		view.destroy()
 	})
 })

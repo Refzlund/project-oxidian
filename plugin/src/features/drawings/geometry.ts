@@ -1,4 +1,4 @@
-import { hasWords, isAttachable, isBox, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
+import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -150,8 +150,8 @@ export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
 		for (let i = 1; i < points.length; i++) if (distanceToSegment(p, points[i - 1], points[i]) <= reach) return true
 		return false
 	}
-	// (Text, images, icons, charts, plots and PDF parts are picked anywhere on them, not by an outline they don't draw.)
-	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'pdf' || el.type === 'quote') return insideShape(el, p) || nearOutline(el, p, tolerance)
+	// (Text, images, icons, charts, plots, embeds and PDF parts are picked anywhere on them, not by an outline they don't draw.)
+	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'embed' || el.type === 'pdf' || el.type === 'quote') return insideShape(el, p) || nearOutline(el, p, tolerance)
 	if (el.type === 'frame') {
 		// A frame is picked by its outline or its name above it, so clicks inside reach what's in it.
 		const q = local(el, p)
@@ -337,8 +337,12 @@ export function resizeBox(box: Rect & { angle?: number }, handle: Handle, p: Poi
 	return { ...next, x: next.x + fixedScreen.x - moved.x, y: next.y + fixedScreen.y - moved.y }
 }
 
-/** An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points. */
+/**
+ * An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points.
+ * A comment pin, which has no size and no points, only moves to the box's corner.
+ */
 export function fitTo<T extends DrawingElement>(el: T, to: Rect): T {
+	if (isComment(el)) return { ...el, x: to.x, y: to.y }
 	if (isBox(el)) return { ...el, ...to }
 	const sx = el.w ? to.w / el.w : 1
 	const sy = el.h ? to.h / el.h : 1

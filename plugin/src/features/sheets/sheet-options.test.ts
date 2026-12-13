@@ -19,6 +19,11 @@ describe('the settings a sheet follows', () => {
 
 	test('from the plugin’s settings', () => {
 		const options = sheetOptionsFrom({ wysiwyg: { formatBarHover: false, formatBarActive: true }, spreadsheets: { fillLists: 'a, b', flashFillPreview: false } }, 'de')
-		expect(options).toEqual({ menusOnHover: false, showActiveStyle: true, fill: { lists: [['a', 'b']], languages: ['de', 'en'], flashFillPreview: false }, typesetAnswers: 'needed' })
+		expect(options).toEqual({ menusOnHover: false, showActiveStyle: true, fill: { lists: [['a', 'b']], languages: ['de', 'en'], flashFillPreview: false }, typesetAnswers: 'needed', comments: true })
+	})
+
+	test('the Comments setting: off, the sheet offers no comment UI (mutant: comments always on)', () => {
+		expect(sheetOptionsFrom({ comments: { enabled: false } }, 'en').comments).toBe(false)
+		expect(sheetOptionsFrom({ comments: { enabled: true } }, 'en').comments).toBe(true)
 	})
 })

@@ -42,9 +42,9 @@ export function registerFormatting(plugin: OxidianPlugin) {
 	// Obsidian's parser reads `<o-1>` as marks, not HTML, from now on; notes it parsed before are reopened.
 	plugin.register(unwrapAll)
 	whenParserWrapped(() => {
-		// Every open note with marks (the parser is shared): parsed before, it read them as HTML.
+		// Every open note with marks or comment anchors (the parser is shared): parsed before, it read them as HTML.
 		plugin.app.workspace.iterateAllLeaves((leaf) => {
-			if (!(leaf.view instanceof MarkdownView) || !viewOf(leaf.view.editor)?.state.doc.toString().includes('<o-')) return
+			if (!(leaf.view instanceof MarkdownView) || !/<oc?-/.test(viewOf(leaf.view.editor)?.state.doc.toString() ?? '')) return
 			;(leaf as unknown as { rebuildView?: () => void }).rebuildView?.()
 		})
 	})

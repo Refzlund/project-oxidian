@@ -6,19 +6,36 @@ import { build, type Plugin } from 'vite'
 import { installIntoVault } from './install-into-vault'
 
 /*
-	Real Vite builds of a one-line plugin, so the hook's timing (after a failed build too, or not)
+	Real Vite builds of a small plugin, so the hook's timing (after a failed build too, or not)
 	is Vite's and Rolldown's own, not a stand-in's.
 */
 
 let root = ''
-const manifest = { id: 'test-plugin', version: '1.0.0' }
+const manifest = { id: 'test-plugin', version: '1.0.0', minAppVersion: '1.14.0' }
 const installed = () => join(root, 'vault', '.obsidian', 'plugins', manifest.id, 'main.js')
+
+/**
+ * A plugin as `src/main.ts` shapes one: the version check first, then starting (which ends by adding a settings
+ * tab). `top` is module code that runs as the bundle loads, before the check.
+ */
+const gated = (top: string, start: string) => `import { apiVersion, BasesView, Notice, Plugin, requireApiVersion } from 'obsidian'
+${top}
+export default class TestPlugin extends Plugin {
+	async onload() {
+		const needed = this.manifest.minAppVersion
+		if (!requireApiVersion(needed)) return void new Notice('needs ' + needed + ', this is ' + apiVersion)
+		${start}
+	}
+}
+`
 
 beforeAll(async () => {
 	root = mkdtempSync(join(tmpdir(), 'oxidian-install-'))
 	await Bun.write(join(root, 'manifest.json'), JSON.stringify(manifest))
 	await Bun.write(join(root, 'styles.css'), '')
-	await Bun.write(join(root, 'src', 'main.js'), 'export default class TestPlugin { async onload() {} }\n')
+	await Bun.write(join(root, 'src', 'main.js'), gated('', 'this.addSettingTab({})'))
+	// The field report's shape: a class extending Bases' view, built as the bundle loads, which Obsidian 1.7.6 lacks.
+	await Bun.write(join(root, 'src', 'eager.js'), gated('class MonthView extends BasesView {}', 'this.addSettingTab(new MonthView())'))
 	await Bun.write(join(root, 'vault', '.obsidian', 'app.json'), '{}')
 })
 
@@ -26,18 +43,19 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 beforeEach(() => rmSync(join(root, 'vault', '.obsidian', 'plugins'), { recursive: true, force: true }))
 
-/** Builds the test plugin with `extra` plugins added before the installer. */
-function buildWith(extra: Plugin[] = []) {
+/** Builds the test plugin (`src/<entry>`) with `extra` plugins added before the installer. */
+function buildWith(extra: Plugin[] = [], entry = 'main.js') {
 	return build({
 		configFile: false,
 		root,
 		logLevel: 'silent',
 		plugins: [...extra, installIntoVault({ root, outDir: join(root, 'dist'), vaultDir: join(root, 'vault'), manifest })],
 		build: {
-			lib: { entry: join(root, 'src', 'main.js'), formats: ['cjs'], fileName: () => 'main.js' },
+			lib: { entry: join(root, 'src', entry), formats: ['cjs'], fileName: () => 'main.js' },
 			outDir: join(root, 'dist'),
 			emptyOutDir: true,
-			rollupOptions: { output: { exports: 'default' } }
+			// Provided by Obsidian at runtime, as in the real build.
+			rollupOptions: { external: ['obsidian'], output: { exports: 'default' } }
 		}
 	})
 }
@@ -71,6 +89,11 @@ describe('installIntoVault', () => {
 			}
 		}
 		await expect(buildWith([extraFile])).rejects.toThrow('the build must be main.js alone, but it also wrote extra.txt')
+		expect(await Bun.file(installed()).exists()).toBe(false)
+	}, 60_000)
+
+	test('refuses a build that fails to load in an Obsidian older than its minAppVersion', async () => {
+		await expect(buildWith([], 'eager.js')).rejects.toThrow('throws while loading in Obsidian 1.7.6')
 		expect(await Bun.file(installed()).exists()).toBe(false)
 	}, 60_000)
 })

@@ -156,6 +156,11 @@ describe('readCell', () => {
 	test('unescapes Markdown escapes in text', () => {
 		expect(readCell('a\\*b', undefined)).toEqual({ value: 'a*b' })
 	})
+
+	test('a commented cell feeds a chart: its comment anchor and mark are taken off', () => {
+		expect(readCell('<oc-k3a9x2m1><o-3>1234.5</o-3></oc-k3a9x2m1>', undefined).value).toBe(1234.5)
+		expect(readCell('<oc-k3a9x2m1>Rent</oc-k3a9x2m1>', undefined).value).toBe('Rent')
+	})
 })
 
 test('a data source with nothing to read', () => {

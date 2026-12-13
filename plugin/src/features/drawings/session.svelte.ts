@@ -2,22 +2,28 @@ import type { Modifier, Scope } from 'obsidian'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
-import type { DrawingElement, StrokeElement } from './model'
+import type { CommentElement, DrawingElement, StrokeElement } from './model'
+import type { PinSpot, PlacedPin } from './comment-pins'
+import type { ClipboardComments } from './edit'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
 import type { PlacedSheetChart } from './chart-element'
 import type { DrawingsSettings } from '../../settings/settings'
+import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
+import type { SavedBrush } from './brushes'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
 	/**
 	 * Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up, removing what it
 	 * rendered: the editor renders into the same `el` again each time the text or its values change.
+	 * @param edit - changes the text, as one undo step: takes what to make of the text, or null to leave it
+	 *   (an answer's menu, `variables/answer-menu.ts`)
 	 */
-	renderText(el: HTMLElement, text: string, id: string): () => void
+	renderText(el: HTMLElement, text: string, id: string, edit?: (change: (text: string) => string | null) => void): () => void
 	/**
 	 * Opens Obsidian's Markdown editor for a text in `el` (`markdown-editor.ts`); null, or missing, where it
 	 * can't, and a plain field is shown instead.
@@ -45,8 +51,22 @@ export interface DrawingHost {
 	 * sheets can't be read.
 	 */
 	sheetChart?(note: string, name: string): Promise<PlacedSheetChart | null>
+	/** Draws a vault embed (a note, heading, block or sheet; `link` as inside `[[…]]`) into `el`. Returns a cleanup. */
+	renderEmbed?(el: HTMLElement, link: string): () => void
+	/** Asks for a note, and which part of it, to show on the canvas; the link (as inside `[[…]]`), or null when dismissed. */
+	pickEmbed?(): Promise<string | null>
+	/** Asks for a website or video's address (`initial` filled in, when changing one); null when dismissed. */
+	askWebAddress?(initial?: string): Promise<string | null>
+	/** Asks for Mermaid code to turn into shapes; null when dismissed. */
+	askMermaid?(initial?: string): Promise<string | null>
+	/** Saves the person's brushes (the plugin's settings), after one is added from the pen's style menu. */
+	saveBrushes?(brushes: SavedBrush[]): void
+	/** Asks for a short name (a new brush's, an embed's caption); null when dismissed. */
+	askName?(title: string, initial: string, options?: AskNameOptions): Promise<string | null>
 	/** The vault images being dragged in from Obsidian; empty when none are. */
 	draggedImages?(): string[]
+	/** The notes being dragged in from Obsidian's file list, as links (as inside `[[…]]`); empty when none are. */
+	draggedNotes?(): string[]
 	/** Opens a link from a text (`[[Note]]` or a web address). */
 	openLink(href: string, newTab: boolean): void
 	/** `![[Photo.png]]` for a vault file, written the way this vault writes links (for copies pasted into notes). */
@@ -133,7 +153,79 @@ export interface DrawingHost {
 	 *   hidden shape as if the shape weren't there.
 	 */
 	hides?(el: DrawingElement): boolean
+
+	/**
+	 * A layer the host draws ABOVE the canvas, fixed to the editor's box (not moving with the camera): what
+	 * stays a constant size on screen, such as comment pins and their cards, or a PDF's comment gutter. Only
+	 * in the editor (pictures have none). Optional: without it the editor is as it was.
+	 */
+	overlay?: DrawingOverlay
+	/**
+	 * The drawing's comments (`comment-host.ts`): the Comment tool (Q), Shift+C, pins kept through copies and
+	 * pastes. Without it there is no Comment tool, and copies leave pins behind.
+	 */
+	comments?: DrawingComments
 }
+
+/** A host's layer above the canvas (`DrawingHost.overlay`). */
+export interface DrawingOverlay {
+	/**
+	 * Called once with a div over the whole editor, above the canvas, fixed to the editor's box: its top-left
+	 * is the canvas's, so a world point is at `world * zoom + (camera.x, camera.y)` in it. It takes no presses
+	 * itself (`pointer-events: none`); what the host puts in it takes its own.
+	 */
+	mount(el: HTMLElement): void
+	unmount(): void
+}
+
+/** What the editor tells a host's comments, and asks of them (`DrawingHost.comments`). */
+export interface DrawingComments {
+	/**
+	 * The pins as the editor draws them now (live through a drag), and the camera: called when either changes,
+	 * from when the editor knows its size.
+	 */
+	view(pins: readonly PlacedPin[], camera: DrawingCamera): void
+	/** The Comment tool's click: a new thread on `spot` (world), whose card opens at `screen` (overlay pixels). */
+	place(spot: PinSpot, screen: { x: number; y: number }): void
+	/** Shift+C: hides or shows comments in this pane. */
+	toggle(): void
+	/** Delete or Backspace with nothing selected: deletes the pin under the pointer, asking first when its thread has messages. True when there was one. */
+	deleteHovered(): boolean
+	/** The threads anchored in the file now (pins of this drawing and anything else in its text). */
+	anchored(): ReadonlySet<string>
+	/** These threads' lines as the comments section has them, for the clipboard. */
+	linesOf(threads: readonly string[]): string[]
+	/** Whether threads can be written now (not refused by the file or the build gate): copies take pins along only then. */
+	writable(): boolean
+	/** The file a cut is recorded as coming from. */
+	readonly path: string
+	/**
+	 * Pins were added by a duplicate or a paste: writes their threads' lines (after the pins, saved first).
+	 * `threads`: old → new id of threads copied; `kept`: threads moved as they are (a cut's first paste);
+	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
+	 */
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	/**
+	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
+	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
+	 */
+	travelled(gone: readonly string[], back: readonly string[]): void
+}
+
+/** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
+export interface PinEditing {
+	/** The spot a point in the overlay (pixels) is over: the element there, or the canvas (`canvas`). */
+	spotAt(screen: { x: number; y: number }, canvas: boolean): PinSpot
+	/** Adds a pin (a thread created, or placed again). */
+	add(pin: CommentElement): void
+	/** Moves a thread's pins to a new spot (dragged and dropped). */
+	move(thread: string, spot: PinSpot): void
+	/** Takes away a thread's pins (the thread deleted, or its pin alone). */
+	remove(thread: string): void
+}
+
+/** What a copy puts on the clipboard beside its elements (`edit.ts`), re-exported for hosts. */
+export type { ClipboardComments }
 
 /** Where the editor's camera is: world to screen is `screen = world * zoom + (x, y)`, in CSS pixels of the editor. */
 export interface DrawingCamera {
@@ -205,6 +297,10 @@ export interface DrawingOptions {
 	textStyles: boolean
 	/** What new mind maps start with (the settings' mind map defaults). */
 	mapDefaults: MapDefaults
+	/** The Comments setting: off, no Comment tool, no Shift+C (and the comments UI draws no pins). */
+	comments: boolean
+	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
+	brushes: SavedBrush[]
 }
 
 /** The drawing options from the plugin's settings. */
@@ -212,9 +308,11 @@ export function drawingOptions(data: {
 	drawings: Pick<DrawingsSettings, 'grid' | 'gridSize' | 'palmRejection' | 'shapeSnap'> & Partial<DrawingsSettings>
 	wysiwyg: { formatBarHover: boolean; formatBarActive: boolean }
 	textStyles: { enabled: boolean }
+	comments?: { enabled: boolean }
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings) }
+	const comments = data.comments?.enabled ?? true
+	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), comments, brushes: data.drawings.brushes ?? [] }
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -287,7 +385,7 @@ export class DrawingSession {
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults })
+	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] })
 
 	/**
 	 * Set by the editor: handles a shortcut Obsidian would otherwise take (Ctrl+D deletes a paragraph,
@@ -333,6 +431,10 @@ export class DrawingSession {
 	 * them). `select` selects what was added. Text being typed is finished and a gesture in progress cancelled.
 	 */
 	insert: ((elements: DrawingElement[], options?: { select?: boolean }) => void) | null = null
+	/** Set by the editor: changes comment pins, each one undo step (`DrawingComments`). */
+	pins: PinEditing | null = null
+	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */
+	commentTarget: string | null = $state(null)
 
 	constructor(
 		public host: DrawingHost,

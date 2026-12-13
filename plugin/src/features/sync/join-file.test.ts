@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import { JOIN_FILE, SyncError, type JoinInfo } from '@oxidian/protocol'
+import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, SyncError, type JoinInfo } from '@oxidian/protocol'
+import manifest from '../../../manifest.json'
+import type { DeviceState } from './device-store'
 import { inviteLink } from './invite'
 import {
 	afterCheck,
 	askJoinMessage,
 	checkJoinCode,
+	joinChoicesFor,
+	joinedNotStartedMessage,
+	joinFormNames,
+	joinWith,
 	planJoinFile,
 	readJoinFile,
 	runJoinFile,
@@ -100,44 +106,63 @@ describe('asking the server about the code', () => {
 	})
 })
 
-describe('the join file at startup, through the steps the plugin runs', () => {
-	/** A vault with (or without) a join file, a device store, and a record of everything the steps did. */
-	function world(opts: { joinFile?: string | null; paired?: { server: string; vault: string } | null; answer?: Response; joinFails?: unknown }) {
-		const files = new Map<string, string>()
-		if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
-		let stored: unknown = opts.paired
-			? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
-			: null
-		const did = { asked: [] as string[], fetched: [] as string[], joined: [] as string[], told: [] as string[], removed: [] as string[] }
-		const ports: JoinFilePorts = {
-			app: { loadLocalStorage: () => stored },
-			adapter: {
-				exists: async (p) => files.has(p),
-				read: async (p) => files.get(p) ?? Promise.reject(new Error('missing')),
-				remove: async (p) => {
-					did.removed.push(p)
-					files.delete(p)
-				}
-			},
-			fetch: async (url) => {
-				did.fetched.push(url)
-				return opts.answer ?? new Response(JSON.stringify(info('device')))
-			},
-			yaosEnabled: () => false,
-			deviceName: () => 'New laptop',
-			// As SyncController.join does: claim, save the pairing, then tidy the join file.
-			join: async (link, deviceName) => {
-				did.joined.push(`${link} as ${deviceName}`)
-				if (opts.joinFails) throw opts.joinFails
-				stored = { device: { server: file.server, vault: file.vault, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName }
-				await tidyJoinFile(ports)
-			},
-			ask: (_link, message) => void did.asked.push(message),
-			notify: (message) => void did.told.push(message)
+/** A vault with (or without) a join file, a device store, and a record of everything the steps did. */
+function world(opts: {
+	joinFile?: string | null
+	paired?: { server: string; vault: string } | null
+	answer?: Response
+	joinFails?: unknown
+	/** The join claims and keeps the pairing, then fails (syncing couldn't start). */
+	pairedThenFails?: unknown
+	yaos?: boolean
+}) {
+	const files = new Map<string, string>()
+	if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
+	let stored: unknown = opts.paired
+		? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
+		: null
+	const did = { asked: [] as string[], fetched: [] as string[], joined: [] as string[], told: [] as string[], removed: [] as string[] }
+	/** The names each `ask` filled the form with. */
+	const askedNames: unknown[] = []
+	/** Whether each notice stays until dismissed. */
+	const sticky: boolean[] = []
+	const ports: JoinFilePorts = {
+		app: { loadLocalStorage: () => stored },
+		adapter: {
+			exists: async (p) => files.has(p),
+			read: async (p) => files.get(p) ?? Promise.reject(new Error('missing')),
+			remove: async (p) => {
+				did.removed.push(p)
+				files.delete(p)
+			}
+		},
+		fetch: async (url) => {
+			did.fetched.push(url)
+			return opts.answer ?? new Response(JSON.stringify(info('device')))
+		},
+		yaosEnabled: () => !!opts.yaos,
+		deviceName: () => 'New laptop',
+		// As SyncController.join does: claim, save the pairing, then tidy the join file.
+		join: async (link, deviceName, personName) => {
+			did.joined.push(`${link} as ${deviceName}${personName ? ` by ${personName}` : ''}`)
+			if (opts.joinFails) throw opts.joinFails
+			stored = { device: { server: file.server, vault: file.vault, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName }
+			if (opts.pairedThenFails) throw opts.pairedThenFails
+			await tidyJoinFile(ports)
+		},
+		ask: (_link, message, names) => {
+			did.asked.push(message)
+			askedNames.push(names)
+		},
+		notify: (message, stays) => {
+			did.told.push(message)
+			sticky.push(!!stays)
 		}
-		return { ports, files, did }
 	}
+	return { ports, files, did, askedNames, sticky }
+}
 
+describe('the join file at startup, through the steps the plugin runs', () => {
 	test('a joined device never uses the file: it asks no server and joins nothing', async () => {
 		const { ports, files, did } = world({ paired: { server: file.server, vault: 'another' } })
 		await runJoinFile(ports)
@@ -202,6 +227,21 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 		expect(files.has(JOIN_FILE)).toBe(true)
 	})
 
+	test("joined, but sync couldn't start: says so, and doesn't offer the join form (there's nothing to join)", async () => {
+		const { ports, did, sticky } = world({ pairedThenFails: new Error('disk full') })
+		const quiet = console.error
+		console.error = () => {}
+		try {
+			await runJoinFile(ports)
+		} finally {
+			console.error = quiet
+		}
+		expect(did.asked).toEqual([])
+		expect(did.told).toEqual([joinedNotStartedMessage('New laptop', 'disk full', 'Family')])
+		expect(did.told[0]).toContain('tries again when Obsidian next starts')
+		expect(sticky).toEqual([true])
+	})
+
 	test('an unreadable file is reported and left alone, without asking any server', async () => {
 		const { ports, files, did } = world({ joinFile: '{"server":"javascript:x"}' })
 		await runJoinFile(ports)
@@ -214,5 +254,146 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 		const { ports, did } = world({ joinFile: null })
 		await runJoinFile(ports)
 		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [], removed: [] })
+	})
+})
+
+describe("the setup program's choices in the join file", () => {
+	const link = inviteLink(file.server, file.vault, file.code)
+	const onboarded = {
+		...file,
+		personName: 'Basia',
+		deviceName: 'BASIA-LAPTOP',
+		folders: [
+			{ path: 'Archive', mode: 'skip' as const },
+			{ path: 'Library', mode: 'demand' as const }
+		],
+		quietDays: 3
+	}
+	const person = () => new Response(JSON.stringify(info('person')))
+
+	test('they are read with the file; a bad one is left out and the file still joins', () => {
+		expect(readJoinFile(JSON.stringify(onboarded))).toEqual(onboarded)
+		expect(readJoinFile(JSON.stringify({ ...onboarded, personName: '', quietDays: 'soon', folders: [{ path: '../x', mode: 'skip' }] }))).toEqual({
+			...file,
+			deviceName: 'BASIA-LAPTOP',
+			folders: []
+		})
+	})
+
+	test("a new person named in the file joins by itself; a device code ignores the name; YAOS or no answer still ask", () => {
+		const usable = (kind: JoinInfo['kind']) => ({ state: 'usable', info: info(kind) }) as const
+		expect(afterCheck(usable('person'), false, 'Basia')).toEqual({ do: 'join', by: 'Arthur', personName: 'Basia' })
+		expect(afterCheck(usable('device'), false, 'Basia')).toEqual({ do: 'join', by: 'Arthur' })
+		expect(afterCheck(usable('person'), true, 'Basia')).toEqual({ do: 'ask', why: 'yaos' })
+		expect(afterCheck({ state: 'unknown', reason: 'offline' }, false, 'Basia')).toEqual({ do: 'ask', why: 'unknown' })
+	})
+
+	test('with a person code it joins with no form, under the names typed in the setup program, and welcomes them', async () => {
+		const { ports, files, did } = world({ joinFile: JSON.stringify(onboarded), answer: person() })
+		await runJoinFile(ports)
+		expect(did.asked).toEqual([])
+		expect(did.joined).toEqual([`${link} as BASIA-LAPTOP by Basia`])
+		expect(did.told).toEqual(['Welcome, Basia! This device ("BASIA-LAPTOP") joined the vault "Family". Sync is starting.'])
+		expect(files.has(JOIN_FILE)).toBe(false)
+	})
+
+	test("a device code joins as the code's person, under the file's device name", async () => {
+		const { ports, did } = world({ joinFile: JSON.stringify(onboarded) })
+		await runJoinFile(ports)
+		expect(did.joined).toEqual([`${link} as BASIA-LAPTOP`])
+		expect(did.told.at(-1)).toStartWith('Oxidian: this device ("BASIA-LAPTOP") joined')
+	})
+
+	test('when the form has to open after all, it opens with the names filled in', async () => {
+		const yaos = world({ joinFile: JSON.stringify(onboarded), answer: person(), yaos: true })
+		await runJoinFile(yaos.ports)
+		expect(yaos.did.joined).toEqual([])
+		expect(yaos.askedNames).toEqual([{ personName: 'Basia', deviceName: 'BASIA-LAPTOP' }])
+
+		const failed = world({ joinFile: JSON.stringify(onboarded), answer: person(), joinFails: new SyncError('network', 0) })
+		const quiet = console.error
+		console.error = () => {}
+		try {
+			await runJoinFile(failed.ports)
+		} finally {
+			console.error = quiet
+		}
+		expect(failed.askedNames).toEqual([{ personName: 'Basia', deviceName: 'BASIA-LAPTOP' }])
+	})
+
+	test('what the device keeps goes to the engine only for a join with this very code', async () => {
+		const adapter = (text: string | null) => ({
+			adapter: {
+				exists: async () => text !== null,
+				read: async () => text ?? '',
+				remove: async () => {}
+			}
+		})
+		const target = { server: file.server, vault: file.vault, code: file.code }
+		expect(await joinChoicesFor(adapter(JSON.stringify(onboarded)), target)).toEqual({ folders: onboarded.folders, quietDays: 3 })
+		expect(await joinChoicesFor(adapter(JSON.stringify(onboarded)), { ...target, server: `${file.server}/` })).toEqual({
+			folders: onboarded.folders,
+			quietDays: 3
+		})
+		// Another link (another code, vault or server): its choices aren't this join's.
+		expect(await joinChoicesFor(adapter(JSON.stringify(onboarded)), { ...target, code: 'OtherCode123' })).toBeNull()
+		expect(await joinChoicesFor(adapter(JSON.stringify(onboarded)), { ...target, vault: 'work' })).toBeNull()
+		expect(await joinChoicesFor(adapter(JSON.stringify(onboarded)), { ...target, server: 'https://other.example.com' })).toBeNull()
+		// No file, an unreadable one, or one that chose nothing (the join page's and the phone app's): nothing to apply.
+		expect(await joinChoicesFor(adapter(null), target)).toBeNull()
+		expect(await joinChoicesFor(adapter('not json'), target)).toBeNull()
+		expect(await joinChoicesFor(adapter(JSON.stringify(file)), target)).toBeNull()
+		// Only a quiet period: it still applies, with no folder choices.
+		expect(await joinChoicesFor(adapter(JSON.stringify({ ...file, quietDays: 0 })), target)).toEqual({ folders: [], quietDays: 0 })
+	})
+})
+
+describe('joining with an invite keeps the join file\'s choices with the pairing', () => {
+	const invite = { server: file.server, vault: file.vault, code: file.code }
+	const onboarded = JSON.stringify({ ...file, folders: [{ path: 'Archive', mode: 'skip' }], quietDays: 3 })
+	const device = { server: file.server, vault: file.vault, personId: 'p', deviceId: 'd' }
+
+	/** A vault holding `joinFile`, and what claiming and pairing did. */
+	function joining(joinFile: string | null) {
+		const files = new Map<string, string>(joinFile === null ? [] : [[JOIN_FILE, joinFile]])
+		const did = { claimed: [] as string[], paired: [] as DeviceState[] }
+		const ports = {
+			adapter: { exists: async (p: string) => files.has(p), read: async (p: string) => files.get(p) ?? '' },
+			claim: async (inv: typeof invite, deviceName: string, personName?: string) => {
+				did.claimed.push(`${inv.code} as ${deviceName}${personName ? ` by ${personName}` : ''}`)
+				// Claiming is what makes the join file a leftover: the choices must have been read before.
+				files.delete(JOIN_FILE)
+				return { device, keys: { publicKey: 'k', secretKey: 's' } as never }
+			},
+			paired: async (state: DeviceState) => void did.paired.push(state)
+		}
+		return { ports, did }
+	}
+
+	test("the pairing carries what the file says this device keeps, read before the code is used", async () => {
+		const { ports, did } = joining(onboarded)
+		await joinWith(ports, invite, 'BASIA-LAPTOP', 'Basia')
+		expect(did.claimed).toEqual([`${file.code} as BASIA-LAPTOP by Basia`])
+		expect(did.paired).toEqual([
+			{ device, keys: { publicKey: 'k', secretKey: 's' } as never, deviceName: 'BASIA-LAPTOP', joined: true, joinChoices: { folders: [{ path: 'Archive', mode: 'skip' }], quietDays: 3 } }
+		])
+	})
+
+	test('without a join file for this code, the pairing has no choices at all', async () => {
+		for (const joinFile of [null, JSON.stringify(file), JSON.stringify({ ...JSON.parse(onboarded), code: 'OtherCode123' })]) {
+			const { ports, did } = joining(joinFile)
+			await joinWith(ports, invite, 'Laptop')
+			expect(did.paired).toHaveLength(1)
+			expect('joinChoices' in did.paired[0]).toBe(false)
+		}
+	})
+
+	test("the join form starts from the file's names, else empty and this device's name", () => {
+		expect(joinFormNames({ personName: 'Basia', deviceName: 'BASIA-LAPTOP' }, 'Computer')).toEqual({ personName: 'Basia', deviceName: 'BASIA-LAPTOP' })
+		expect(joinFormNames({}, 'Computer')).toEqual({ personName: '', deviceName: 'Computer' })
+	})
+
+	test("this plugin's own version takes the choices, so the server's gate lets a vault running it through", () => {
+		expect(olderVersion(manifest.version, JOIN_CHOICES_PLUGIN)).toBe(false)
 	})
 })

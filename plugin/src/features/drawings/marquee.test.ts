@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { touchedBy } from './marquee'
-import type { BoxElement, PathElement, StrokeElement } from './model'
+import type { BoxElement, CommentElement, PathElement, StrokeElement } from './model'
 
 const box = { x: 100, y: 100, w: 100, h: 100 }
 const shape = (x: number, y: number, over: Partial<BoxElement> = {}): BoxElement => ({ id: 's', type: 'rectangle', x, y, w: 50, h: 50, ...over })
@@ -56,5 +56,15 @@ describe('the selection box', () => {
 	test('frames only when wholly inside (a box dragged within a frame mustn’t pick the frame)', () => {
 		expect(touchedBy(box, shape(110, 110, { type: 'frame', w: 20, h: 20 }))).toBe(true)
 		expect(touchedBy(box, shape(50, 50, { type: 'frame', w: 300, h: 300 }))).toBe(false)
+	})
+})
+
+describe('comment pins and the selection box', () => {
+	test("a box over a pin doesn't select it, on a shape or on the canvas", () => {
+		const pin: CommentElement = { id: 'pz81q0ad', type: 'comment', x: 150, y: 150, w: 0, h: 0, thread: 'k3a9x2m1' }
+		expect(touchedBy(box, pin)).toBe(false)
+		expect(touchedBy(box, { ...pin, on: { id: 's', fx: 0.5, fy: 0.5 } })).toBe(false)
+		// (The shape under it still is.)
+		expect(touchedBy(box, shape(130, 130))).toBe(true)
 	})
 })

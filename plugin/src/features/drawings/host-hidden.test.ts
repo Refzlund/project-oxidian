@@ -20,6 +20,13 @@ describe('Select all and the host’s select', () => {
 		expect([...selectableIds(elements, undefined)]).toEqual(['s', 'r', 't'])
 		expect([...selectableIds(elements, undefined, ['r', 'gone'])]).toEqual(['r'])
 	})
+
+	test('a comment pin is never chosen, by Select all or by the host, even where the host hides nothing', () => {
+		const pin = { id: 'p', type: 'comment', x: 0, y: 0, w: 0, h: 0, thread: 'k3a9x2m1' } as unknown as DrawingElement
+		const withPin = [...elements, pin]
+		expect([...selectableIds(withPin, undefined)]).toEqual(['s', 'r', 't'])
+		expect([...selectableIds(withPin, undefined, ['p', 't'])]).toEqual(['t'])
+	})
 })
 
 describe('a selection when the host hides some of it', () => {

@@ -5,7 +5,9 @@ import {
 	keysFrom,
 	setupVault,
 	SyncEngine,
+	StoreOfAnotherDevice,
 	type EngineEvents,
+	type LocalStore,
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
@@ -13,11 +15,11 @@ import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/pro
 import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
 import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
-import { loadDevice, saveDevice, type DeviceState } from './device-store'
+import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
-import { personNoticeText } from './notice-text'
+import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
 import { HistoryModal, NoteHistoryModal } from './history'
@@ -30,6 +32,7 @@ import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
+import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
@@ -44,16 +47,29 @@ export class SyncController {
 	sharing: SharingFeature | null = null
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
 	onDemand: OnDemand | null = null
+	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
+	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'
-	private store: IndexedDbStore | null = null
+	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
-	private readonly bindings: EditorBindings
+	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
+	readonly bindings: EditorBindings
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
 	private pluginSync: PluginSync | null = null
 	private localPluginTimer: number | null = null
 
-	constructor(private readonly plugin: OxidianPlugin) {
+	/**
+	 * @param databases - the engine's databases by name: IndexedDB in Obsidian; stand-ins in tests (which also see
+	 *   which names were opened and deleted)
+	 */
+	constructor(
+		private readonly plugin: OxidianPlugin,
+		private readonly databases: { open(name: string): LocalStore & { close(): Promise<void> }; remove(name: string): Promise<void> } = {
+			open: (name) => new IndexedDbStore(name),
+			remove: deleteDatabase
+		}
+	) {
 		this.bindings = new EditorBindings(plugin.app, () => this.engine)
 		this.status = new SyncStatusBar(plugin)
 	}
@@ -115,10 +131,25 @@ export class SyncController {
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
+		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
+		// settles, not for each step of a drag; the engine skips a colour it already has.
+		let colorTimer: number | null = null
+		plugin.register(
+			plugin.settings.onChange(() => {
+				if (colorTimer !== null) window.clearTimeout(colorTimer)
+				colorTimer = window.setTimeout(() => {
+					colorTimer = null
+					this.engine?.setColor(plugin.settings.data.sync.color)
+				}, 1000)
+			})
+		)
+		plugin.register(() => colorTimer !== null && window.clearTimeout(colorTimer))
 		plugin.registerObsidianProtocolHandler('oxidian-invite', (params) => {
 			openSettings(this.plugin)
 			new Notice(`Oxidian invite for vault "${params.vault}": finish joining in Oxidian's settings → Sync.`)
 			this.pendingInvite = inviteLink(params.server, params.vault, params.code)
+			// A join file's names belong to its own link, not to this one.
+			this.pendingNames = {}
 			this.emit()
 		})
 		plugin.registerObsidianProtocolHandler('oxidian-setup', (params) => {
@@ -132,35 +163,54 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
-			void this.start()
+			this.start().catch((e: unknown) => {
+				// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
+				console.error('Oxidian: sync could not start', e)
+				new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again when Obsidian next starts.`, 0)
+			})
 			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
 			void this.joinFromFile()
+			// Setup's copy of Obsidian's localStorage goes once setup's own item reads back (see setup-backup.ts).
+			// Inside a promise and last, so nothing it throws can stop sync's start or the join above.
+			Promise.resolve()
+				.then(() => {
+					const backupPorts = this.setupBackupPorts()
+					return backupPorts ? removeSetupBackup(backupPorts) : undefined
+				})
+				// REPORT: a tidy-up only; the copy stays for the next start, or setup's 30-day removal.
+				.catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 		})
 	}
 
 	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */
 	pendingInvite = ''
+	/** Names a join file brought with `pendingInvite` (typed in the setup program), to fill the join form with. */
+	pendingNames: { personName?: string; deviceName?: string } = {}
 	/** A fresh server's "Open in Obsidian" link, waiting for the user to finish setting up in settings. */
 	pendingSetup: { server: string; code: string } | null = null
 
-	async start(): Promise<void> {
+	/**
+	 * Starts syncing, when this device has joined a vault.
+	 * @param takeFrom - a database this device shared with another one (moving to its own): its choices and the
+	 *   records this folder proves are taken from it (`Ports.adoptFrom`); it is only read
+	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
+	 */
+	async start(takeFrom?: string): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
 		const settings = this.plugin.settings.data.sync
-		this.store = new IndexedDbStore(`oxidian-sync/${state.device.vault}/${state.device.personId}`)
+		this.store = this.databases.open(storeOf(state))
+		const shared = takeFrom ? this.databases.open(takeFrom) : null
 		const engine = new SyncEngine({
+			...engineOptions(state, settings, app.vault.configDir),
 			fs: new ObsidianVaultFs(app),
 			store: this.store,
 			keys: keysFrom(state.keys),
-			device: state.device,
 			fetch: (input, init) => fetch(input, init),
 			socket: (url) => new WebSocket(url) as unknown as SocketLike,
-			configDir: app.vault.configDir,
-			exclusions: settings.exclusions.split('\n').map((l) => l.trim()).filter(Boolean),
-			deviceFiles: settings.deviceFiles.split('\n').map((l) => l.trim()).filter(Boolean),
-			adoptConfig: state.joined === true,
-			presence: { name: settings.displayName || state.deviceName, color: settings.color }
+			build: this.plugin.manifest.version,
+			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine
 		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {
@@ -229,9 +279,29 @@ export class SyncController {
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
 			engine.on('note-created', () => void this.bindings.refresh()),
+			engine.on('folder-reset', (reset) => {
+				console.warn('Oxidian: sync started over for this folder', reset)
+				new Notice(startedOverText(reset))
+			}),
 			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]
-		await engine.start()
+		try {
+			await engine.start()
+		} catch (e) {
+			await shared?.close()
+			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine. Only
+			// this one: an unpair or a restart meanwhile may have replaced it.
+			if (this.engine === engine) await this.stop()
+			// A database from before pairings had their own, which another device of this person (another vault
+			// folder) took first: this pairing gets one of its own, and starts from the server (nothing is deleted).
+			if (e instanceof StoreOfAnotherDevice && !state.store) {
+				console.warn(`Oxidian: this vault's sync database is another device's (${e.owner}); this device gets its own.`)
+				saveDevice(this.plugin.app, newPairing(state))
+				return this.start(storeOf(state))
+			}
+			throw e
+		}
+		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
 	}
@@ -273,10 +343,24 @@ export class SyncController {
 	async join(link: string, deviceName: string, personName?: string): Promise<void> {
 		const invite = parseInvite(link)
 		if (!invite) throw new Error('That is not an Oxidian invite link.')
-		const keys = await generateKeys()
-		const device = await claimInvite(fetch, invite.server, invite.vault, { code: invite.code, personName, deviceName }, keysFrom(keys))
-		this.pendingInvite = ''
-		await this.paired({ device, keys, deviceName, joined: true })
+		await joinWith(
+			{
+				adapter: this.plugin.app.vault.adapter,
+				claim: async (inv, name, person) => {
+					const keys = await generateKeys()
+					const device = await claimInvite(fetch, inv.server, inv.vault, { code: inv.code, personName: person, deviceName: name }, keysFrom(keys))
+					return { device, keys }
+				},
+				paired: (state) => {
+					this.pendingInvite = ''
+					this.pendingNames = {}
+					return this.paired(state)
+				}
+			},
+			invite,
+			deviceName,
+			personName
+		)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
 		const recovery = await this.engine?.api.recovery().catch(() => null)
@@ -290,8 +374,9 @@ export class SyncController {
 
 	/**
 	 * On startup: when this vault holds a join file and this device hasn't joined a vault yet, joins with it as an
-	 * `oxidian-invite` link would — by itself for a device code, through the join form for a new person. Never
-	 * blocks startup, and does nothing on a paired device (except delete its own leftover join file).
+	 * `oxidian-invite` link would — by itself for a device code, or a new person whose name the setup program
+	 * asked; through the join form otherwise. Never blocks startup, and does nothing on a paired device (except
+	 * delete its own leftover join file).
 	 */
 	async joinFromFile(): Promise<void> {
 		if (this.joiningFromFile) return
@@ -328,15 +413,16 @@ export class SyncController {
 			fetch: (url) => fetch(url, { cache: 'no-store' }),
 			yaosEnabled: () => this.yaosEnabled(),
 			deviceName: () => this.defaultDeviceName(),
-			join: (link, deviceName) => this.join(link, deviceName),
-			ask: (link, message) => this.askToJoin(link, message),
+			join: (link, deviceName, personName) => this.join(link, deviceName, personName),
+			ask: (link, message, names) => this.askToJoin(link, message, names),
 			notify: (message, sticky) => void new Notice(message, sticky ? 0 : undefined)
 		}
 	}
 
-	/** Opens the join form with `link` filled in, and tells the person what's left to do. */
-	private askToJoin(link: string, message: string): void {
+	/** Opens the join form with `link` (and any names the join file has) filled in, and tells the person what's left. */
+	private askToJoin(link: string, message: string, names: { personName?: string; deviceName?: string }): void {
 		this.pendingInvite = link
+		this.pendingNames = names
 		openSettings(this.plugin)
 		new Notice(message, 0)
 		this.emit()
@@ -358,14 +444,7 @@ export class SyncController {
 			removeFolder: (p) => adapter.rmdir(p, true),
 			plugins: ((app as unknown as { plugins?: YaosDeps['plugins'] }).plugins ?? null) as YaosDeps['plugins'],
 			databases: typeof indexedDB !== 'undefined' && 'databases' in indexedDB ? () => indexedDB.databases() : undefined,
-			deleteDatabase: (name) =>
-				new Promise<void>((resolve, reject) => {
-					const req = indexedDB.deleteDatabase(name)
-					req.onsuccess = () => resolve()
-					req.onerror = () => reject(req.error)
-					// Another tab holding it open: it goes when that closes.
-					req.onblocked = () => resolve()
-				})
+			deleteDatabase
 		}
 	}
 
@@ -516,9 +595,19 @@ export class SyncController {
 		return Promise.all(vault.getMarkdownFiles().map(async (f) => ({ path: f.path, text: await vault.cachedRead(f) })))
 	}
 
+	/**
+	 * Leaves the vault on this device: stops syncing, forgets the pairing, and deletes the engine's database when it
+	 * is this pairing's own (an older shared one may still serve another vault folder of the same person).
+	 */
 	async unpair(): Promise<void> {
+		const state = this.device
 		await this.stop()
 		saveDevice(this.plugin.app, null)
+		if (state?.store)
+			await this.databases.remove(state.store).catch((e: unknown) => {
+				// RECOVER: the name is this pairing's alone, so a leftover is never found again; it only takes space.
+				console.error('Oxidian: could not delete the sync database after unpairing', e)
+			})
 		this.emit()
 	}
 
@@ -550,6 +639,16 @@ export class SyncController {
 		} catch {
 			return null
 		}
+	}
+
+	/**
+	 * This device's person, as comments write it (`by`, `name`): the sync person id and the name others see on the
+	 * cursor. Null when this device hasn't joined a vault (comments are then written as `local`).
+	 */
+	identity(): { personId: string; name: string } | null {
+		const state = this.device
+		if (!state) return null
+		return { personId: state.device.personId, name: this.plugin.settings.data.sync.displayName || state.deviceName }
 	}
 
 	/** What sync is doing now, or null when it's off. */
@@ -597,7 +696,7 @@ export class SyncController {
 	}
 
 	private async paired(state: DeviceState): Promise<void> {
-		saveDevice(this.plugin.app, state)
+		saveDevice(this.plugin.app, newPairing(state))
 		await this.start()
 	}
 
@@ -620,6 +719,16 @@ export function registerSync(plugin: OxidianPlugin): SyncController {
 	controller.sharing = registerSharing(plugin, controller)
 	plugin.register(() => void controller.stop())
 	return controller
+}
+
+/** Deletes an IndexedDB database (when another window still has it open, it goes once that closes). */
+function deleteDatabase(name: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const req = indexedDB.deleteDatabase(name)
+		req.onsuccess = () => resolve()
+		req.onerror = () => reject(req.error)
+		req.onblocked = () => resolve()
+	})
 }
 
 /** Obsidian has no public call for this; the settings modal is pp.setting. */

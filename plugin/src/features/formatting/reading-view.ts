@@ -1,5 +1,6 @@
 import { styleRenderedCells } from './cell-render'
 import { findStyledSpans, styleAttributes, type StyledSpan, type TextStyle } from './extended'
+import { isAnchorTag } from './mark-tags'
 
 /** Where markers don't count: code, maths and embeds keep their text. */
 const skipSelector = 'code, pre, .math, mjx-container, .internal-embed, .oxidian-styled-skip'
@@ -108,8 +109,11 @@ function wrap(doc: Document, block: HTMLElement, nodes: Text[], span: StyledSpan
 	sanitiser), and gets its look from the note's formatting section.
 */
 
-/** Whether an element is a mark (`<o-12>`). */
+/** Whether an element is a mark (`<o-12>`); not a comment anchor, which has no number and no look. */
 export const isMarkElement = (el: Element) => /^o-\d{1,6}$/.test(el.localName)
+
+/** Whether an element is a comment anchor (`<oc-k3a9x2m1>`, see `mark-tags.ts`). */
+export const isAnchorElement = (el: Element) => isAnchorTag(el.localName)
 
 /** The marks rendered inside `root` (and `root` itself, if it is one). */
 export function renderedMarks(root: Element): HTMLElement[] {
@@ -141,14 +145,14 @@ export interface Purifier {
 }
 
 /**
- * Lets `<o-N>` tags through Obsidian's HTML sanitiser, which otherwise drops tags it doesn't know (keeping
- * their text). Returns the undo. Once undone the hook passes everything by, even if another plugin's hook
- * was added after it and it can't be removed.
+ * Lets `<o-N>` marks and `<oc-…>` comment anchors through Obsidian's HTML sanitiser, which otherwise drops
+ * tags it doesn't know (keeping their text). Returns the undo. Once undone the hook passes everything by,
+ * even if another plugin's hook was added after it and it can't be removed.
  */
 export function allowMarkTags(purifier: Purifier): () => void {
 	let active = true
 	const hook = (_node: Node, data: { tagName: string; allowedTags: Record<string, boolean> }) => {
-		if (active && /^o-\d{1,6}$/.test(data.tagName)) data.allowedTags[data.tagName] = true
+		if (active && (/^o-\d{1,6}$/.test(data.tagName) || isAnchorTag(data.tagName))) data.allowedTags[data.tagName] = true
 	}
 	purifier.addHook('uponSanitizeElement', hook)
 	return () => {

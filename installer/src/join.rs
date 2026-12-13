@@ -42,7 +42,8 @@ fn js_space(c: char) -> bool {
     )
 }
 
-fn js_trim(s: &str) -> &str {
+/** @description `s` without JavaScript's `trim()` whitespace at either end (so a name is trimmed as the server trims it). */
+pub fn js_trim(s: &str) -> &str {
     s.trim_matches(js_space)
 }
 

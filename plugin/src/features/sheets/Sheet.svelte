@@ -21,6 +21,9 @@
 	import type { SheetSession } from './session.svelte'
 	import { icon } from './attachments'
 	import { shownText } from './commands'
+	import { cellMathsEditor, startWithPick } from './math-cell'
+	import { viewPalette } from '../maths-editor/palette/palette-button'
+	import { startedMathsEditor } from '../maths-editor/started-editor'
 
 	let { session }: { session: SheetSession } = $props()
 
@@ -42,6 +45,15 @@
 		session.handleShortcut = (key, shift, alt) => input.handleShortcut(key, shift, alt)
 		session.gridActions = { insertChart: () => view.charts.insert(), insertPlot: () => view.charts.insertPlot(), openFilter: () => input.openFilterAtActive() }
 	})
+	// The maths palette while the sheet has the focus and no cell is edited: a pick edits the selected cell
+	// (`math-cell.ts`). None in a window where no maths field can be made (`cellMathsEditor`).
+	onMount(() =>
+		viewPalette(
+			root!,
+			{ editing: () => session.editing !== null, start: (latex) => startWithPick(session, latex) },
+			() => cellMathsEditor(startedMathsEditor(), root?.ownerDocument)?.palette ?? null
+		)
+	)
 	onDestroy(() => {
 		session.handleShortcut = null
 		session.gridActions = null
@@ -78,6 +90,29 @@
 			<button type="button" class="clickable-icon" aria-label="Redo (Ctrl/Cmd+Y)" disabled={!canRedo} onmousedown={(e) => e.preventDefault()} onclick={() => session.redo()} {@attach icon('lucide-redo-2')}></button>
 		</div>
 		<FormulaBar {input} />
+		{#if session.commenting}
+			{@const comments = session.commenting}
+			<div class="oxidian-sheet-bar" role="toolbar" aria-labelledby={`${uid}-comments`}>
+				<button
+					type="button"
+					class={['clickable-icon', { 'is-active': session.commentTool }]}
+					aria-label="Comment: click a cell to place a comment (Shift+F2 comments on the cell)"
+					aria-pressed={session.commentTool}
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => (session.commentTool ? input.cancelComment() : (session.commentTool = true))}
+					{@attach icon('lucide-message-square-plus')}
+				></button>
+				<button
+					type="button"
+					class={['clickable-icon', { 'is-active': comments.shown() }]}
+					aria-label="Show comments"
+					aria-pressed={comments.shown()}
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => comments.toggle()}
+					{@attach icon('lucide-messages-square')}
+				></button>
+			</div>
+		{/if}
 		{#if session.host.done}
 			<div class="oxidian-sheet-bar" role="toolbar" aria-labelledby={`${uid}-place`}>
 				{#if session.host.moveToNote}
@@ -135,6 +170,7 @@
 	<span class="oxidian-sheet-sr-only" aria-hidden="true">
 		<span id={`${uid}-label`}>Spreadsheet</span>
 		<span id={`${uid}-history`}>History</span>
+		<span id={`${uid}-comments`}>Comments</span>
 		<span id={`${uid}-note`}>Note</span>
 		<span id={`${uid}-place`}>Editing in place</span>
 		<span id={`${uid}-properties-label`}>Properties</span>

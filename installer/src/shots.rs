@@ -35,7 +35,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage,
 };
 
-use crate::screens::Screen;
+use crate::join_choices::Mode;
+use crate::screens::{FolderRow, FoldersForm, NamesForm, Screen};
 use crate::ui::{Finished, Offer, Step, StepState};
 use crate::window::{self, Update};
 
@@ -70,7 +71,7 @@ fn sample_all(dir: &Path) -> std::io::Result<usize> {
         let look = if dark { "dark" } else { "light" };
         let scale = dpi * 100 / 96;
         for (index, (name, updates, step_text)) in samples().into_iter().enumerate() {
-            if !all && !["welcome", "working", "done"].contains(&name) {
+            if !all && !["welcome", "working", "done", "names", "folders", "folders-paged", "welcome-ticked", "done-plugins-on"].contains(&name) {
                 continue;
             }
             if let Some((text, fraction)) = step_text {
@@ -101,8 +102,28 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         who: "Arthur invited you to the Obsidian vault \u{ab}Family Home\u{bb}.".into(),
         folder: PathBuf::from(r"C:\Users\Basia\Documents\Family Home"),
         plain: String::new(),
+        trust: false,
+        more: true,
     };
-    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None };
+    let ticked = Offer { trust: true, ..offer.clone() };
+    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None };
+    let plugins_on = Finished { plugins_on: true, ..finished.clone() };
+    let trust_failed = Finished { trust_failed: Some("Obsidian's settings aren't in a shape setup knows, so it left them alone.".into()), ..finished.clone() };
+    let names = NamesForm { vault: "Family Home".into(), ask_person: true, person: "Basia".into(), device: "BASIA-LAPTOP".into(), missing: false, more: true };
+    let missing = NamesForm { person: String::new(), missing: true, ..names.clone() };
+    let device = NamesForm { ask_person: false, person: String::new(), more: false, ..names.clone() };
+    let row = |name: &str, files: u64, bytes: u64, mode: Mode| FolderRow { name: name.into(), files, bytes, mode };
+    let folders = FoldersForm {
+        vault: "Family Home".into(),
+        rows: vec![row("Archive", 1204, 3_400_000_000, Mode::Skip), row("Journal", 312, 0, Mode::Keep), row("Photos", 86, 412_000_000, Mode::Demand), row("Recipes", 41, 2_100_000, Mode::Keep)],
+        quiet_days: 7,
+        page: 0,
+    };
+    let many = FoldersForm { rows: (1..=11).map(|i| row(&format!("Project {i:02}"), i * 3, i << 20, Mode::Keep)).collect(), ..folders.clone() };
+    let kept_old = Finished {
+        old_obsidian: Some("Setup couldn't update this computer's Obsidian 1.7.6 to the newest, 1.15.1 (Couldn't download Obsidian: GitHub answered 503), so the vault opens in the one it has.".into()),
+        ..finished.clone()
+    };
     vec![
         ("checking", vec![Update::Show { ask: 0, screen: Screen::Checking { server: server.into() } }], None),
         ("welcome", vec![Update::Show { ask: 1, screen: Screen::Welcome(offer) }], None),
@@ -111,7 +132,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Running)],
             Some(("Downloading Obsidian: 41 of 98 MB", Some(0.42))),
         ),
-        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { still_open: true } }], None),
+        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::Asked, updating: false } }], None),
         ("done", vec![Update::Show { ask: 3, screen: Screen::Done(finished) }], None),
         (
             "error",
@@ -119,6 +140,27 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             None,
         ),
         ("ask-link", vec![Update::Show { ask: 5, screen: Screen::AskLink { again: true } }], None),
+        (
+            "working-update",
+            vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Updating)],
+            Some(("Obsidian 1.7.6 is older than the newest, 1.15.1. Downloading it: 141 of 324 MB", Some(0.44))),
+        ),
+        ("close-obsidian-update", vec![Update::Show { ask: 6, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::Closing, updating: true } }], None),
+        ("close-obsidian-did-not-close", vec![Update::Show { ask: 8, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::DidNotClose, updating: false } }], None),
+        (
+            "working-updated",
+            vec![Update::Step(Step::Obsidian, StepState::Updated), Update::Step(Step::List, StepState::Running)],
+            Some(("Writing the vault into C:\\Users\\Basia\\Documents\\Family Home", None)),
+        ),
+        ("done-old-obsidian", vec![Update::Show { ask: 7, screen: Screen::Done(kept_old) }], None),
+        ("welcome-ticked", vec![Update::Show { ask: 9, screen: Screen::Welcome(ticked) }], None),
+        ("names", vec![Update::Show { ask: 10, screen: Screen::Names(names) }], None),
+        ("names-missing", vec![Update::Show { ask: 11, screen: Screen::Names(missing) }], None),
+        ("names-device", vec![Update::Show { ask: 12, screen: Screen::Names(device) }], None),
+        ("folders", vec![Update::Show { ask: 13, screen: Screen::Folders(folders) }], None),
+        ("folders-paged", vec![Update::Show { ask: 14, screen: Screen::Folders(many) }], None),
+        ("done-plugins-on", vec![Update::Show { ask: 15, screen: Screen::Done(plugins_on) }], None),
+        ("done-trust-failed", vec![Update::Show { ask: 16, screen: Screen::Done(trust_failed) }], None),
     ]
 }
 

@@ -33,7 +33,15 @@ export const PONG = 'pong';
  * The newest server release this code knows. The server reports its own in /api/health; when it's older than the
  * plugin's, the plugin offers "Server update available". Bump it with each server release.
  */
-export const SERVER_VERSION = '0.1.29';
+export const SERVER_VERSION = '0.1.32';
+
+/**
+ * The first release of the plugin that applies a join file's choices (`JoinChoices`: joining by itself with the
+ * name typed in the setup program, and what the device keeps). A ready vault runs the vault's OWN synced copy of
+ * the plugin, so the server offers the setup program those choices (`/join/…/folders`) only when that copy is at
+ * least this; otherwise it answers `plugin-too-old`. Keep it at or below `plugin/manifest.json` (a plugin test checks).
+ */
+export const JOIN_CHOICES_PLUGIN = '0.1.1';
 
 /** Whether release `a` is older than `b` (both "major.minor.patch"). */
 export function olderVersion(a: string, b: string): boolean {
@@ -42,6 +50,25 @@ export function olderVersion(a: string, b: string): boolean {
 	for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
 	return false;
 }
+
+/** A build a device may report and be compared by: one to three whole numbers joined by dots ("0.2.0"). */
+const BUILD = /^\d{1,9}(\.\d{1,9}){0,2}$/;
+
+/**
+ * @description Whether a device's reported build is `min` or later. A device that reported nothing, or a build
+ *   that isn't numbered (a development build such as "0.2.0-dev"), counts as older: it can't be shown to keep
+ *   what `min` added.
+ * @param build - what the device reported at its last sign-in, or null when it never did
+ * @param min - the oldest build that qualifies, "major.minor.patch"
+ * @example buildAtLeast('0.2.1', '0.2.0') // true
+ * @example buildAtLeast(null, '0.2.0') // false
+ */
+export function buildAtLeast(build: string | null | undefined, min: string): boolean {
+	return !!build && BUILD.test(build) && !olderVersion(build, min);
+}
+
+/** Whether a text is a build `buildAtLeast` can compare (for a request naming the oldest build it asks about). */
+export const isBuild = (text: string): boolean => BUILD.test(text);
 
 /** The public repository Cloudflare's "Deploy to Cloudflare" button copies the server from. */
 export const SERVER_REPO = 'Refzlund/project-oxidian-server';
