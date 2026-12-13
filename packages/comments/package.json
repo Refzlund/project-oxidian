@@ -11,7 +11,8 @@
 		"./duplicate": "./src/duplicate.ts",
 		"./stack": "./src/stack.ts",
 		"./mentions": "./src/mentions.ts",
-		"./links": "./src/links.ts"
+		"./links": "./src/links.ts",
+		"./claim": "./src/claim.ts"
 	},
 	"scripts": {
 		"test": "bun test"

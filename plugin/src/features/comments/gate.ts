@@ -9,13 +9,16 @@ import { SvelteMap } from 'svelte/reactivity'
 	→ GOTCHA: an unknown answer (never asked, or the server unreachable before the first answer) REFUSES, with
 	  its own message: writing then could put comments into a file an older device drops when it merges. A
 	  known answer is kept through later failures.
+	→ GOTCHA: a file sync will sync but hasn't registered yet (made moments ago, or offline) has no server id to
+	  ask about. It REFUSES too, until sync registers it: its other devices aren't known yet either.
 */
 
 /**
- * → TODO(comments lead): the first release whose devices keep comments (release 1). Set it to that release's
- *   version when it is cut; until then every device that reports a build at all counts.
+ * The first release whose devices keep comments (release 1). Every earlier build counts as behind. `gate.test.ts`
+ * fails while it isn't newer than the last release without comments, or once `manifest.json` is bumped to a
+ * release older than it (that release's own devices would then count as behind).
  */
-export const COMMENTS_MIN_BUILD = '0.1.0'
+export const COMMENTS_MIN_BUILD = '0.2.0'
 
 /** How long a server answer is trusted before the next check asks again. */
 const FRESH_MS = 5 * 60 * 1000
@@ -44,8 +47,13 @@ export const unclosedFenceReason = "This note ends inside a code block that isn'
 
 /** What the gate asks sync. */
 export interface BuildsSource {
-	/** Whether the file is synced (has a file id on a server). Not synced: nobody else has it. */
+	/** Whether the file is synced (has a file id on a server). */
 	synced(path: string): boolean
+	/**
+	 * Whether sync will sync the file but hasn't registered it yet. Not synced and not pending (no sync, or a
+	 * path sync leaves out): nobody else has it.
+	 */
+	pending?(path: string): boolean
 	/** The server's count for the file; rejects when the server can't be reached. */
 	builds(path: string): Promise<FileBuilds>
 }
@@ -54,6 +62,12 @@ export interface BuildsSource {
 const UNCHECKED = 'Checking that every device can keep comments…'
 /** The server couldn't be asked, and never answered for this file. */
 const UNREACHABLE = "Can't reach the sync server to check that every device can keep comments"
+/** Sync hasn't registered the file yet. */
+export const UNREGISTERED = 'Waiting for sync to register this file'
+
+/** How often a file sync hasn't registered is looked at again, and for how many looks (5 minutes). */
+const PENDING_RETRY_MS = 2000
+const PENDING_LOOKS = 150
 
 /** The gate for each file: reactive, so a card shows the reason as soon as it's known. */
 export class BuildGate {
@@ -62,26 +76,45 @@ export class BuildGate {
 	/** Per path: the last reason (null: may write) and when the server last answered (null: it never has). */
 	#known = new SvelteMap<string, { reason: string | null; at: number | null }>()
 	#asking = new Map<string, Promise<void>>()
+	/** Per path waiting for sync to register it: how many looks are left. Read by `reason`, so a change re-renders. */
+	#waiting = new SvelteMap<string, number>()
+	#timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+	#retryMs: number
 
 	/**
 	 * @param source - sync's answers; null without sync (never waits)
 	 * @param now - the clock, in ms
+	 * @param retryMs - how often a file waiting for sync to register it is looked at again
 	 */
-	constructor(source: BuildsSource | null, now: () => number = Date.now) {
+	constructor(source: BuildsSource | null, now: () => number = Date.now, retryMs = PENDING_RETRY_MS) {
 		this.#source = source
 		this.#now = now
+		this.#retryMs = retryMs
 	}
 
 	/** Why comments can't be written into `path` now, or null. Reactive. */
 	reason(path: string): string | null {
-		if (!this.#source?.synced(path)) return null
+		const source = this.#source
+		if (!source) return null
+		void this.#waiting.get(path)
+		if (!source.synced(path)) return source.pending?.(path) ? UNREGISTERED : null
 		const known = this.#known.get(path)
 		return known ? known.reason : UNCHECKED
 	}
 
-	/** Asks the server again unless its answer is fresh; one question per file at a time. */
+	/**
+	 * Asks the server again unless its answer is fresh; one question per file at a time. A file sync hasn't
+	 * registered yet is looked at again every few seconds, and asked about once it is.
+	 */
 	check(path: string): Promise<void> {
 		const source = this.#source
+		if (source && !source.synced(path) && source.pending?.(path)) {
+			// (Looks used up on an earlier wait start again: someone is asking now.)
+			if (!this.#timers.has(path)) this.#waiting.delete(path)
+			this.#lookAgain(path)
+			return Promise.resolve()
+		}
 		if (!source?.synced(path)) return Promise.resolve()
 		const known = this.#known.get(path)
 		if (known?.at != null && this.#now() - known.at < FRESH_MS) return Promise.resolve()
@@ -101,5 +134,30 @@ export class BuildGate {
 			.finally(() => this.#asking.delete(path))
 		this.#asking.set(path, question)
 		return question
+	}
+
+	/** Stops looking at files waiting for sync to register them (the plugin unloading). */
+	dispose(): void {
+		for (const timer of this.#timers.values()) clearTimeout(timer)
+		this.#timers.clear()
+	}
+
+	/** Looks at a file waiting for sync again soon, while looks are left; once synced, asks the server. */
+	#lookAgain(path: string): void {
+		if (this.#timers.has(path)) return
+		const left = this.#waiting.get(path) ?? PENDING_LOOKS
+		if (left <= 0) return
+		this.#timers.set(
+			path,
+			setTimeout(() => {
+				this.#timers.delete(path)
+				this.#waiting.set(path, left - 1)
+				if (this.#source?.synced(path)) {
+					this.#waiting.delete(path)
+					void this.check(path)
+				} else if (this.#source?.pending?.(path)) this.#lookAgain(path)
+				else this.#waiting.delete(path)
+			}, this.#retryMs)
+		)
 	}
 }

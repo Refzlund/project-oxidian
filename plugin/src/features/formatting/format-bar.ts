@@ -302,6 +302,8 @@ export const formatItems: readonly FormatItem[] = items
  * writes an Obsidian comment into the text. Not in `formatItems`: drawings' text boxes host no threads.
  */
 export interface CommentThreadAction {
+	/** Whether the button shows at all: comments are turned on (Settings → Comments). */
+	offered(view: EditorView): boolean
 	/** Whether a thread can be started on the selection now (text selected, not code, maths or a heading). */
 	available(view: EditorView): boolean
 	/** Opens a new thread's card on the selection. */
@@ -312,6 +314,16 @@ export interface CommentThreadAction {
 export const commentThreadAction = Facet.define<CommentThreadAction, CommentThreadAction | null>({
 	combine: (values) => values[0] ?? null
 })
+
+/**
+ * @description How the "Add comment thread" button shows in an editor: hidden where no note host gives the action
+ *   or comments are turned off, dimmed when nothing selected can be commented.
+ */
+export function threadButtonState(view: EditorView): { hidden: boolean; disabled: boolean } {
+	const action = view.state.facet(commentThreadAction)
+	if (!action || !action.offered(view)) return { hidden: true, disabled: true }
+	return { hidden: false, disabled: !action.available(view) }
+}
 
 /** The table cell being edited in this note, if any (see table-options.ts). */
 function tableCellIn(view: EditorView) {
@@ -405,15 +417,14 @@ class FormatBar {
 		return button
 	}
 
-	/** Shows the thread button only where a note host gives the action, dimmed when nothing can be commented. */
+	/** Shows the thread button as `threadButtonState` says. */
 	refreshThreadButton() {
 		const button = this.threadButton
 		if (!button) return
-		const action = this.view.state.facet(commentThreadAction)
-		button.toggleClass('is-hidden', !action)
-		const available = !!action && action.available(this.view)
-		button.toggleClass('is-disabled', !available)
-		button.setAttr('aria-disabled', available ? null : 'true')
+		const { hidden, disabled } = threadButtonState(this.view)
+		button.toggleClass('is-hidden', hidden)
+		button.toggleClass('is-disabled', disabled)
+		button.setAttr('aria-disabled', disabled ? 'true' : null)
 	}
 
 	/** The table bar: its options (a separator between groups) to the left of its button. */

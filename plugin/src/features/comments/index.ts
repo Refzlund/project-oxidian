@@ -1,3 +1,4 @@
+import { classifyPath, type PathClass } from '@oxidian/paths'
 import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
@@ -7,6 +8,8 @@ import type { CommentHost, Draft } from './host'
 import { CommentIndex } from './inbox-index'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
+import { claimOffers } from './claim-local'
+import { registerCommentRenames } from './hosts/note-renames'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
 import { CommentsPanelView, commentsViewType } from './panel-view'
@@ -48,6 +51,9 @@ export interface CommentsUI {
 	/** An author's colour as cards show it (`authors.ts`): note hosts underline commented text in the starter's. */
 	authorColor(by: string, name: string): string
 }
+
+/** The kinds of path sync sends to the server (`@oxidian/paths`): the rest stay on the device. */
+const syncedKinds: ReadonlySet<PathClass> = new Set(['note', 'text', 'binary'])
 
 /** The leaf id the per-pane toggle remembers a pane by; null for an embed's `Component`. */
 function paneKeyOf(owner: object): string | null {
@@ -93,6 +99,13 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 		},
 		builds: {
 			synced: (path) => !!plugin.sync?.engine?.fileIdOf(path),
+			// A note sync will send but hasn't registered yet (made moments ago, or offline) waits for it.
+			pending: (path) => {
+				const engine = plugin.sync?.engine
+				if (!engine || engine.fileIdOf(path)) return false
+				const exclusions = plugin.settings.data.sync.exclusions.split('\n').map((line) => line.trim()).filter(Boolean)
+				return syncedKinds.has(classifyPath(path, { configDir: app.vault.configDir, exclusions }))
+			},
 			builds: async (path) => {
 				const engine = plugin.sync?.engine
 				const fileId = engine?.fileIdOf(path)
@@ -127,6 +140,8 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			}
 		}
 	})
+
+	plugin.register(() => ctx.gate.dispose())
 
 	const registry = new CommentsRegistry<object>({
 		inMainArea: (leaf) => {
@@ -191,6 +206,24 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	}
 
 	const index = startIndex(plugin)
+	// Links in comments follow this device's renames; the index says which files may hold comments.
+	registerCommentRenames(plugin, () => index.candidates())
+	// Once this device has joined a sync server, the person may claim the comments they wrote before.
+	const lookForClaims = claimOffers(app, {
+		identity: () => plugin.sync?.identity() ?? null,
+		paths: () => (index.loaded ? index.files().map((file) => file.path) : null),
+		read: (path) => {
+			const file = app.vault.getFileByPath(path)
+			return file ? app.vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
+		},
+		write: async (path, fn) => {
+			const file = app.vault.getFileByPath(path)
+			if (file) await app.vault.process(file, fn)
+		}
+	})
+	plugin.register(index.subscribe(lookForClaims))
+	const offSync = plugin.sync?.onChange(lookForClaims)
+	if (offSync) plugin.register(offSync)
 	const openThread = (path: string, thread: string) => openThreadIn(plugin, registry, ui, path, thread)
 	plugin.register(
 		announceMentions(index, {

@@ -57,6 +57,11 @@ export interface CommentHost {
 	text(): string
 	/** Threads anchored in this host, in reading order. */
 	anchors(): readonly AnchorView[]
+	/**
+	 * The content layer's free width (a gutter's column), as the host last measured it. Without it the pane reads
+	 * the layer's `clientWidth`, which forces a layout on every event.
+	 */
+	contentWidth?(): number
 	/** 'text' when text() changed; 'layout' on scroll, zoom, resize or re-render. Returns the unsubscribe. */
 	subscribe(changed: (what: 'text' | 'layout') => void): () => void
 	/** Brings a thread's anchor into view. Reading view scrolls to its source line, then resolves once the line is drawn. */

@@ -56,6 +56,8 @@ export class CommentIndex {
 	/** Per path, the number of the latest read; a read whose number is no longer the latest is dropped. */
 	#generation = new Map<string, number>()
 	#timers = new Map<string, ReturnType<typeof setTimeout>>()
+	/** Paths whose read is in flight, and how many reads of each are. */
+	#reading = new Map<string, number>()
 	#running = new Set<Promise<void>>()
 	#listeners = new Set<(change: IndexChange) => void>()
 	#loaded = false
@@ -80,6 +82,16 @@ export class CommentIndex {
 	/** A file's threads, or none. */
 	threadsOf(path: string): readonly Thread[] {
 		return this.#files.get(path) ?? []
+	}
+
+	/**
+	 * @description The paths that may hold comments now: every file holding threads, and every file changed or being
+	 *   read whose new text the index hasn't taken in yet (it may have just gained a comment). Null before the
+	 *   first full read, when the index can't tell.
+	 */
+	candidates(): string[] | null {
+		if (!this.#loaded) return null
+		return [...new Set([...this.#files.keys(), ...this.#timers.keys(), ...this.#reading.keys()])]
 	}
 
 	/** Calls `listener` after every update. Returns the unsubscribe. */
@@ -174,12 +186,17 @@ export class CommentIndex {
 		this.#generation.set(path, generation)
 
 		let text: string
+		this.#reading.set(path, (this.#reading.get(path) ?? 0) + 1)
 		try {
 			text = await this.#vault.read(path)
 		} catch (error) {
 			// RECOVER: the file's last threads stay; its next change (or a delete) brings it up to date.
 			console.warn(`Oxidian comments: could not read ${path} for the inbox`, error)
 			return
+		} finally {
+			const left = (this.#reading.get(path) ?? 1) - 1
+			if (left) this.#reading.set(path, left)
+			else this.#reading.delete(path)
 		}
 		if (this.#disposed || this.#generation.get(path) !== generation) return
 

@@ -2,7 +2,7 @@ import { isolateHistory } from '@codemirror/commands'
 import { ChangeSet, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
-import { endsInsideCodeFence, findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
+import { findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
 import type { CommentsSettings } from '../../../settings/settings'
 import { commentThreadAction } from '../../formatting/format-bar'
 import { commentsEvent } from '../../formatting/format-section'
@@ -10,7 +10,8 @@ import { noteTail } from '../../formatting/section-state'
 import type { TextEdit } from '../../sync/editor-binding'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../host'
 import { sectionBeforePaste } from './note-clipboard'
-import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, type AnchorMap } from './note-anchor'
+import { commentsWriteGate, noteStateRefusal } from './note-refusal'
+import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, commentsPresent, type AnchorMap } from './note-anchor'
 
 /*
 	──────────────────────────────
@@ -54,9 +55,6 @@ const spotOf = (draft: Draft): NoteSpot | null => {
 	return spot && typeof spot.from === 'number' && typeof spot.to === 'number' ? (spot as NoteSpot) : null
 }
 
-/** Why nothing is written while the note ends inside a code block: a section there would be part of the code. */
-export const unclosedFence = 'This note ends inside a code block that is never closed: close it to add comments.'
-
 /** Space between the text and the gutter column, and between the column and the pane's edge. */
 const COLUMN_GAP = 24
 const EDGE_GAP = 8
@@ -77,11 +75,18 @@ interface ThreadLook {
 const looksOf = (text: string): ReadonlyMap<string, ThreadLook> =>
 	new Map(foldThreads(readLines(text)).map((thread) => [thread.id, { by: thread.by, name: thread.name, resolved: thread.resolved }]))
 
-/** The threads' looks, read again only when an edit reaches the sections at the note's end (or could make one). */
-const threadLooks = StateField.define<ReadonlyMap<string, ThreadLook>>({
-	create: (state) => looksOf(state.doc.toString()),
+/** A note without comments has no looks: one map, so nothing that compares it redraws. */
+const NO_LOOKS: ReadonlyMap<string, ThreadLook> = new Map()
+
+/**
+ * The threads' looks, read again only when an edit reaches the sections at the note's end (or could make one).
+ * A note without comments (`commentsPresent`) is never read.
+ */
+export const threadLooks = StateField.define<ReadonlyMap<string, ThreadLook>>({
+	create: (state) => (state.field(commentsPresent) ? looksOf(state.doc.toString()) : NO_LOOKS),
 	update(looks, tr) {
 		if (!tr.docChanged) return looks
+		if (!tr.state.field(commentsPresent)) return NO_LOOKS
 		const watch = noteTail(tr.startState)?.from ?? tr.startState.doc.length
 		let reread = false
 		tr.changes.iterChanges((_fromA, toA, _fromB, _toB, inserted) => {
@@ -250,16 +255,19 @@ export class NoteHost implements CommentHost {
 		this.measure()
 	}
 
-	/** Follows the editor: text changes, spots mapped, and a new measure when anything moved. */
+	/**
+	 * Follows the editor: text changes, spots mapped, and a new measure when anything moved. A note without
+	 * comments, no draft open and nothing drawn is left alone: no text copied, nothing measured (`draftOf` measures).
+	 */
 	update(update: ViewUpdate): void {
-		if (update.docChanged) {
-			for (const spot of this.#spots) {
-				spot.from = update.changes.mapPos(spot.from, 1)
-				spot.to = Math.max(spot.from, update.changes.mapPos(spot.to, -1))
-			}
-			this.#emit('text')
+		for (const spot of this.#spots) {
+			spot.from = update.changes.mapPos(spot.from, 1)
+			spot.to = Math.max(spot.from, update.changes.mapPos(spot.to, -1))
 		}
 		const refreshed = update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshComments)))
+		const involved = update.startState.field(commentsPresent) || update.state.field(commentsPresent)
+		if (!involved && !this.#spots.size && !this.#views.length && !refreshed) return
+		if (update.docChanged) this.#emit('text')
 		if (update.docChanged || update.viewportChanged || update.geometryChanged || update.heightChanged || refreshed) this.measure()
 	}
 
@@ -350,6 +358,11 @@ export class NoteHost implements CommentHost {
 		return this.#views
 	}
 
+	/** The gutter column's width, as the editor's measure cycle last found it (no layout read here). */
+	contentWidth(): number {
+		return this.#column.width
+	}
+
 	subscribe(changed: (what: 'text' | 'layout') => void): () => void {
 		this.#listeners.add(changed)
 		return () => this.#listeners.delete(changed)
@@ -380,6 +393,8 @@ export class NoteHost implements CommentHost {
 		this.#spots.add(spot)
 		// (Abandoned drafts aren't told apart from open ones: the oldest go once there are many.)
 		if (this.#spots.size > 16) this.#spots.delete(this.#spots.values().next().value!)
+		// (A note without comments isn't measured while typing: the column is measured now, for the card.)
+		this.measure()
 		return { at: { x: 0, y: this.#contentY(from) }, spot }
 	}
 
@@ -392,15 +407,8 @@ export class NoteHost implements CommentHost {
 		return this.view.lineBlockAt(pos).top + this.view.documentTop - S.top + scroller.scrollTop
 	}
 
-	/** The text `#unclosedFence` was last worked out for, and its answer (pane reads this on every layout event). */
-	#fenceChecked: { doc: unknown; open: boolean } | null = null
-
 	cannotWrite(): string | null {
-		if (this.view.state.readOnly) return 'This note is read-only.'
-		const { doc } = this.view.state
-		if (this.#fenceChecked?.doc !== doc) this.#fenceChecked = { doc, open: endsInsideCodeFence(doc.toString()) }
-		if (this.#fenceChecked.open) return unclosedFence
-		return this.#ports.gate(this.path)
+		return noteStateRefusal(this.view.state) ?? this.#ports.gate(this.path)
 	}
 
 	async write(change: CommentWrite): Promise<void> {
@@ -438,6 +446,8 @@ export interface NoteCommentsServices extends NoteHostPorts {
 	hover(host: NoteHost, thread: string | null): void
 	/** The note an editor shows and the leaf that owns it, or null when it isn't a note's own editor. */
 	noteOf(view: EditorView): { path: string; owner: object } | null
+	/** The path of the note an editor state belongs to, or null (a cut's paste asks the build gate for it). */
+	notePathOf?(state: EditorState): string | null
 }
 
 /**
@@ -572,13 +582,25 @@ export function noteComments(services: NoteCommentsServices): Extension {
 	})
 
 	return [
+		commentsPresent,
 		anchorField,
 		threadLooks,
 		emphasisField,
 		hostPlugin,
 		highlight,
 		pointer,
-		commentThreadAction.of({ available: (view) => canAddComment(view, services.settings()), run: (view) => void addComment(view, services) })
+		commentThreadAction.of({
+			offered: () => services.settings().enabled,
+			available: (view) => canAddComment(view, services.settings()),
+			run: (view) => void addComment(view, services)
+		}),
+		commentsWriteGate.of({
+			gate: (state) => {
+				const path = services.notePathOf?.(state)
+				return path ? services.gate(path) : null
+			},
+			tell: services.tell
+		})
 	]
 }
 
