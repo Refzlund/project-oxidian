@@ -11,6 +11,9 @@ import { SvelteMap } from 'svelte/reactivity'
 	  known answer is kept through later failures.
 	→ GOTCHA: a file sync will sync but hasn't registered yet (made moments ago, or offline) has no server id to
 	  ask about. It REFUSES too, until sync registers it: its other devices aren't known yet either.
+	→ GOTCHA: a file sync keeps on demand that is still only its placeholder here (opened offline: only a notice
+	  says so) REFUSES as well, in every host: its view shows the placeholder (a drawing or sheet note: an empty
+	  one), and what is written there merges below the real text when it comes down, in a second section or block.
 */
 
 /**
@@ -54,6 +57,8 @@ export interface BuildsSource {
 	 * path sync leaves out): nobody else has it.
 	 */
 	pending?(path: string): boolean
+	/** Whether the file is only sync's placeholder on this device (on demand, not downloaded). */
+	placeholder?(path: string): boolean
 	/** The server's count for the file; rejects when the server can't be reached. */
 	builds(path: string): Promise<FileBuilds>
 }
@@ -64,6 +69,8 @@ export interface GateEngine {
 	fileIdOf(path: string): string | null
 	/** Whether sync sends the path to the server at all, by sync's own rule (`SyncEngine.willSync`). */
 	willSync(path: string): boolean
+	/** Non-null when the file is only sync's placeholder on this device (`SyncEngine.placeholderOf`). */
+	placeholderOf(path: string): unknown
 	api: { fileBuilds(fileId: string, minBuild: string): Promise<FileBuilds> }
 }
 
@@ -81,6 +88,7 @@ export function syncBuilds(engine: () => GateEngine | null): BuildsSource {
 			const running = engine()
 			return !!running && !running.fileIdOf(path) && running.willSync(path)
 		},
+		placeholder: (path) => !!engine()?.placeholderOf(path),
 		builds: async (path) => {
 			const running = engine()
 			const fileId = running?.fileIdOf(path)
@@ -96,6 +104,8 @@ const UNCHECKED = 'Checking that every device can keep comments…'
 const UNREACHABLE = "Can't reach the sync server to check that every device can keep comments"
 /** Sync hasn't registered the file yet. */
 export const UNREGISTERED = 'Waiting for sync to register this file'
+/** The file is only sync's placeholder here (kept on demand, not downloaded yet). */
+export const NOT_DOWNLOADED = 'Waiting for this file to download'
 
 /** How often a file sync hasn't registered is looked at again, and for how many looks (5 minutes). */
 const PENDING_RETRY_MS = 2000
@@ -130,6 +140,7 @@ export class BuildGate {
 		const source = this.#source
 		if (!source) return null
 		void this.#waiting.get(path)
+		if (source.placeholder?.(path)) return NOT_DOWNLOADED
 		if (!source.synced(path)) return source.pending?.(path) ? UNREGISTERED : null
 		const known = this.#known.get(path)
 		return known ? known.reason : UNCHECKED
@@ -137,11 +148,12 @@ export class BuildGate {
 
 	/**
 	 * Asks the server again unless its answer is fresh; one question per file at a time. A file sync hasn't
-	 * registered yet is looked at again every few seconds, and asked about once it is.
+	 * registered yet, or still only its placeholder here, is looked at again every few seconds, and asked about
+	 * once it is registered and downloaded.
 	 */
 	check(path: string): Promise<void> {
 		const source = this.#source
-		if (source && !source.synced(path) && source.pending?.(path)) {
+		if (source && (source.placeholder?.(path) || (!source.synced(path) && source.pending?.(path)))) {
 			// (Looks used up on an earlier wait start again: someone is asking now.)
 			if (!this.#timers.has(path)) this.#waiting.delete(path)
 			this.#lookAgain(path)
@@ -174,7 +186,7 @@ export class BuildGate {
 		this.#timers.clear()
 	}
 
-	/** Looks at a file waiting for sync again soon, while looks are left; once synced, asks the server. */
+	/** Looks at a file waiting for sync again soon, while looks are left; once synced and downloaded, asks the server. */
 	#lookAgain(path: string): void {
 		if (this.#timers.has(path)) return
 		const left = this.#waiting.get(path) ?? PENDING_LOOKS
@@ -184,7 +196,8 @@ export class BuildGate {
 			setTimeout(() => {
 				this.#timers.delete(path)
 				this.#waiting.set(path, left - 1)
-				if (this.#source?.synced(path)) {
+				if (this.#source?.placeholder?.(path)) this.#lookAgain(path)
+				else if (this.#source?.synced(path)) {
 					this.#waiting.delete(path)
 					void this.check(path)
 				} else if (this.#source?.pending?.(path)) this.#lookAgain(path)

@@ -54,7 +54,7 @@ function obsidianVault(files: Record<string, string>, candidates: () => string[]
 		}
 	}
 	// Sync keeps `placeholders` on demand: downloaded, they become ordinary files.
-	const engine = { placeholderOf: (path: string) => (placeholders.has(path) ? { size: 1 } : null), downloadNow: async (path: string) => !placeholders.has(path) }
+	const engine = { placeholderOf: (path: string) => (placeholders.has(path) ? { size: 1 } : null), placeholderMayChange: () => false, downloadNow: async (path: string) => !placeholders.has(path) }
 	const plugin = {
 		app: { vault, workspace: { getLeavesOfType: () => [] } },
 		sync: { bindings: {}, engine },

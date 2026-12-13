@@ -97,6 +97,10 @@ export class SyncEngine {
 	private lastProblem = '';
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
+	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
+	private readonly movesTo = new Map<string, number>();
+	/** Passes clearing unused files (`evictIdle`) queued or running. */
+	private evictions = 0;
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
@@ -329,7 +333,7 @@ export class SyncEngine {
 	 * anything at the new place, so the files there arrive already covered by their mark.
 	 */
 	folderRenamed(from: string, to: string): void {
-		this.enqueue(async () => {
+		this.enqueueMove(`${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
 			// `rec` null: a file this device doesn't keep, renamed on the server only.
@@ -415,7 +419,7 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
-		this.enqueue(async () => {
+		this.enqueueMove(to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
@@ -978,6 +982,18 @@ export class SyncEngine {
 		return rec?.placeholder ? { size: rec.placeholder.size } : null;
 	}
 
+	/**
+	 * Whether `placeholderOf(path)` may still turn non-null through work queued now, so the record can't be
+	 * trusted yet: a move to the path (a file or folder renamed in the vault: the record follows when the queue
+	 * gets to it) or a pass clearing unused files. Otherwise the record is the answer, and nothing needs to wait
+	 * behind the queue (uploads, downloads) to know it.
+	 */
+	placeholderMayChange(path: string): boolean {
+		if (this.evictions > 0) return true;
+		for (const to of this.movesTo.keys()) if (to.endsWith('/') ? path.startsWith(to) : path === to) return true;
+		return false;
+	}
+
 	private quietDays = DEFAULT_QUIET_DAYS;
 
 	/** How many days unused before a file on demand goes back to a placeholder on this device (0: never). */
@@ -1262,6 +1278,7 @@ export class SyncEngine {
 	 * Returns how many were cleared. Runs in the engine's queue.
 	 */
 	evictIdle(idleMs: number): Promise<number> {
+		this.evictions++;
 		return new Promise((resolve) => {
 			this.enqueue(async () => {
 				let cleared = 0;
@@ -1284,6 +1301,8 @@ export class SyncEngine {
 					await this.ports.store.set(USED, used);
 				} catch (e) {
 					this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+				} finally {
+					this.evictions--;
 				}
 				resolve(cleared);
 			});
@@ -1500,6 +1519,20 @@ export class SyncEngine {
 				if (!this.queued) this.drainAgain();
 				this.status();
 			});
+	}
+
+	/** Queues a move to `to` (a folder's ends in `/`), listed as pending there until it has run (`placeholderMayChange`). */
+	private enqueueMove(to: string, task: () => Promise<void>): void {
+		this.movesTo.set(to, (this.movesTo.get(to) ?? 0) + 1);
+		this.enqueue(async () => {
+			try {
+				await task();
+			} finally {
+				const left = (this.movesTo.get(to) ?? 1) - 1;
+				if (left > 0) this.movesTo.set(to, left);
+				else this.movesTo.delete(to);
+			}
+		});
 	}
 
 	private drainAgain(): void {
