@@ -2,6 +2,7 @@ import { rewriteLinks } from '@oxidian/comments/links'
 import { applyEdits, commentsOpener, findSections, type Edit } from '@oxidian/comments/section'
 import { TFile, type Plugin } from 'obsidian'
 import { syncRenames } from '../../sync/vault-fs'
+import { sectionsMayHoldComments } from '../inbox-index'
 import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './note-comments'
 
 /*
@@ -218,7 +219,12 @@ export function registerCommentRenames(
 	const { vault } = plugin.app
 	const batch = renameBatcher(
 		{
-			files: () => vault.getMarkdownFiles().map((file) => file.path),
+			// (Before the index has read the vault, or while Comments is off: only notes whose metadata may hold a section.)
+			files: () =>
+				vault
+					.getMarkdownFiles()
+					.map((file) => file.path)
+					.filter((path) => sectionsMayHoldComments(plugin.app.metadataCache?.getCache(path)?.sections)),
 			read: (path) => {
 				const file = vault.getFileByPath(path)
 				return file ? vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))

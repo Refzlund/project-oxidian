@@ -17,6 +17,10 @@ import type { IndexedFile } from './inbox'
 	  rename or a thread moved between files reports nothing either, since its ids are already known.
 	→ GOTCHA: changes to one path are debounced, and a read that a newer read of the same path overtook is
 	  dropped, so a slow read can't put an old version back.
+	→ KEY: it runs only while Comments is on (`start`/`stop`, from the setting): with it off nothing is read,
+	  and events are ignored. The first read reads only files that may hold a comments section by Obsidian's
+	  metadata (`mayHold`, `sectionsMayHoldComments`), a few at a time with a pause between, so a big vault
+	  doesn't hold up the start (or a phone).
 */
 
 /** What the index reads the vault through. */
@@ -25,6 +29,24 @@ export interface IndexVault {
 	files(): string[]
 	/** A file's text (Obsidian's `cachedRead`). Rejects when it can't be read (gone, or mid-write). */
 	read(path: string): Promise<string>
+	/** Whether a file may hold a comments section, by what is known without reading it; true when unsure. */
+	mayHold?(path: string): boolean
+	/** Waits before the first read's next batch (idle time); a microtask when not given. */
+	pause?(): Promise<void>
+}
+
+/** Section kinds that never hold an HTML comment: a note made only of these has no comments section. */
+const PLAIN_SECTIONS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'list', 'blockquote', 'callout', 'code', 'table', 'thematicBreak', 'yaml', 'math', 'footnoteDefinition'])
+
+/**
+ * @description Whether a note may hold a comments section, by Obsidian's metadata for it: a comments section is an
+ *   HTML comment block (`<!-- oxidian-comments`), which CommonMark never makes part of a paragraph, so a note
+ *   whose every section is a plain kind (`PLAIN_SECTIONS`) holds none. True when there is no metadata yet.
+ * @param sections - the note's sections (`CachedMetadata.sections`), or undefined when unknown
+ */
+export function sectionsMayHoldComments(sections: readonly { type: string }[] | undefined): boolean {
+	if (!sections) return true
+	return sections.some((section) => !PLAIN_SECTIONS.has(section.type))
 }
 
 /** A message the index met for the first time, and the file it is in. */
@@ -42,8 +64,8 @@ export interface IndexChange {
 
 /** The text that marks a file worth parsing. */
 const MARKER = 'oxidian-comments'
-/** How many files the first full read reads at once. */
-const LOAD_BATCH = 32
+/** How many files the first full read reads at once, before a pause. */
+const LOAD_BATCH = 8
 
 /** The vault's comment threads, per file, kept up to date. */
 export class CommentIndex {
@@ -62,6 +84,10 @@ export class CommentIndex {
 	#listeners = new Set<(change: IndexChange) => void>()
 	#loaded = false
 	#disposed = false
+	/** Whether the index runs (Comments on); while it doesn't, nothing is read and events are ignored. */
+	#on = false
+	/** Counts starts and stops: a first read from before the last stop stops itself. */
+	#session = 0
 
 	/** @param delayMs - how long a path's changes settle before it is read again */
 	constructor(vault: IndexVault, delayMs = 500) {
@@ -100,23 +126,54 @@ export class CommentIndex {
 		return () => this.#listeners.delete(listener)
 	}
 
+	/** Starts the index (Comments turned on, or on at the start): its first read runs, unless it is running. */
+	start(): void {
+		if (this.#disposed || this.#on) return
+		this.#on = true
+		void this.load()
+	}
+
 	/**
-	 * @description Reads every Markdown file, a batch at a time, without reporting any message as fresh; then reports
-	 *   one change listing every file that holds threads.
+	 * Stops the index (Comments turned off): what it held is dropped (reported as one change), reads in flight
+	 * change nothing, and nothing is read until it starts again.
+	 */
+	stop(): void {
+		if (!this.#on) return
+		this.#on = false
+		this.#session++
+		this.#loaded = false
+		for (const path of [...this.#timers.keys(), ...this.#reading.keys(), ...this.#files.keys()]) this.#cancel(path)
+		const held = [...this.#files.keys()]
+		this.#files.clear()
+		this.#known.clear()
+		if (held.length) this.#emit({ paths: held, fresh: [] })
+	}
+
+	/**
+	 * @description Reads every Markdown file that may hold comments, a batch at a time with a pause between,
+	 *   without reporting any message as fresh; then reports one change listing every file that holds threads.
+	 *   (`start` runs it; it starts the index too.)
 	 */
 	async load(): Promise<void> {
-		const paths = this.#vault.files()
-		for (let start = 0; start < paths.length && !this.#disposed; start += LOAD_BATCH) {
+		this.#on = true
+		const session = this.#session
+		const mayHold = this.#vault.mayHold ?? (() => true)
+		const paths = this.#vault.files().filter((path) => mayHold(path))
+		const pause = this.#vault.pause ?? (() => Promise.resolve())
+		const current = () => !this.#disposed && this.#session === session
+		for (let start = 0; start < paths.length && current(); start += LOAD_BATCH) {
+			if (start) await pause()
+			if (!current()) return
 			await Promise.all(paths.slice(start, start + LOAD_BATCH).map((path) => this.#refresh(path)))
 		}
-		if (this.#disposed) return
+		if (!current()) return
 		this.#loaded = true
 		this.#emit({ paths: [...this.#files.keys()], fresh: [] })
 	}
 
 	/** A file was created or changed: it is read again once its changes settle. */
 	changed(path: string): void {
-		if (this.#disposed) return
+		if (this.#disposed || !this.#on) return
 		clearTimeout(this.#timers.get(path))
 		this.#timers.set(
 			path,
@@ -129,7 +186,7 @@ export class CommentIndex {
 
 	/** A file was deleted: its threads leave the index. */
 	deleted(path: string): void {
-		if (this.#disposed) return
+		if (this.#disposed || !this.#on) return
 		this.#cancel(path)
 		if (this.#files.delete(path)) this.#emit({ paths: [path], fresh: [] })
 	}
@@ -139,7 +196,7 @@ export class CommentIndex {
 	 *   read again at its new path in case it changed too.
 	 */
 	renamed(from: string, to: string): void {
-		if (this.#disposed) return
+		if (this.#disposed || !this.#on) return
 		this.#cancel(from)
 		const threads = this.#files.get(from)
 		if (threads) {
@@ -219,4 +276,16 @@ export class CommentIndex {
 	#emit(change: IndexChange): void {
 		for (const listener of [...this.#listeners]) listener(change)
 	}
+}
+
+/**
+ * @description Runs the index only while `enabled` says so: started or stopped now, and again whenever the setting
+ *   changes.
+ * @param onChange - subscribes to setting changes; returns the unsubscribe
+ * @returns the unsubscribe
+ */
+export function runWhile(index: Pick<CommentIndex, 'start' | 'stop'>, enabled: () => boolean, onChange: (listener: () => void) => () => unknown): () => unknown {
+	const follow = () => (enabled() ? index.start() : index.stop())
+	follow()
+	return onChange(follow)
 }
