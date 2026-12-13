@@ -107,7 +107,7 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 			await withPreview((preview) => askWith(app, title, CropDialog, { app, input, preview, currentPage: start.currentPage }, wideClass))
 			return
 		case 'page-numbers':
-			await withPreview((preview) => askWith(app, title, NumbersDialog, { app, input, preview }, wideClass))
+			await withPreview((preview) => askWith(app, title, NumbersDialog, { app, input, preview, currentPage: start.currentPage }, wideClass))
 			return
 		case 'watermark':
 			await withPreview((preview) => askWith(app, title, WatermarkDialog, { app, input, preview }, wideClass))
