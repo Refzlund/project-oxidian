@@ -3,7 +3,7 @@ import { emptyCompanion } from '../core/companion'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
-import { anchorFor, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 const part: PdfSelectionPart = { page: 3, selection: [12, 0, 14, 30], start: 100, end: 160, quads: [[72, 697, 400, 712]], quote: { exact: 'Energy is conserved in every closed system we have measured.', prefix: '', suffix: '' } }
@@ -116,4 +116,27 @@ describe('words from a PDF are escaped before they go into a note', () => {
 		const values = { text: 'a|b ![](https://t.example/x)', link: '[[Physics.pdf#page=3&id=q7|p. 3]]', source: 'Title [x]', page: 3, file: 'Physics.pdf', title: 'T`', author: '$A' }
 		expect(fillCopyFormat('| {text} | {link} | {source} | {title} {author} |', values)).toBe('| a\\|b \\!\\[\\](https://t.example/x) | [[Physics.pdf#page=3&id=q7|p. 3]] | Title \\[x\\] | T\\` \\$A |')
 	})
+})
+
+test('a selection over pages: anchors on each, later ones continuing the first (a highlight of a later page is its own)', () => {
+	const later = { ...part, page: 4, selection: [0, 0, 1, 5] as [number, number, number, number], quads: [[72, 760, 300, 772]] as [number, number, number, number][] }
+	let n = 0
+	const made = anchorParts(emptyCompanion(), { parts: [part, later], text: 'x' }, () => `q${++n}`)!
+	expect(made.id).toBe('q1')
+	expect(made.companion.annotations.map((a) => [a.id, a.page, (a as { continues?: string }).continues])).toEqual([
+		['q1', 3, undefined],
+		['q2', 4, 'q1']
+	])
+	// A later page already highlighted: that highlight is its anchor, unchanged.
+	const highlight = { id: 'h4', type: 'highlight', page: 4, map: 0, color: 'yellow', quads: later.quads, quote: later.quote, selection: later.selection } as HighlightAnnotation
+	const withHighlight = anchorParts({ ...emptyCompanion(), annotations: [highlight] }, { parts: [part, later], text: 'x' }, () => 'q9')!
+	expect(withHighlight.companion.annotations).toHaveLength(2)
+	expect(withHighlight.companion.annotations[0]).toBe(highlight)
+	expect(anchorParts(emptyCompanion(), { parts: [], text: '' }, () => 'q')).toBeNull()
+})
+
+test('the pages a selection runs over: one, or the first to the last', () => {
+	expect(pagesOf(selection)).toBe(3)
+	expect(pagesOf({ parts: [part, { ...part, page: 4 }, { ...part, page: 5 }], text: 'x' })).toBe('3–5')
+	expect(labelFor(source, '3–5')).toBe('David Halliday, *Physics*, p. 3–5')
 })

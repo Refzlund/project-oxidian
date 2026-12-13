@@ -8,7 +8,7 @@ import { quoteBadges } from '../render/page-marks'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
 import type { PdfSelectionItem, PdfViewContext, PdfViewExtension } from './extensions'
 import { pdfLink } from './link-format'
-import { anchorFor, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorParts, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfTextSelection } from './text-selection'
 import { watch } from './watch.svelte'
 
@@ -33,8 +33,8 @@ function sourceOf(ctx: PdfViewContext, file: TFile): QuoteSource {
 }
 
 /**
- * The selection's first part anchored in the companion (`anchorFor`), and where links to it point. When the
- * note can't be changed (it waits for its PDF) the link goes without an anchor.
+ * The selection anchored in the companion, on each page it runs over (`anchorParts`), and where links to it
+ * point: its first page. When the note can't be changed (it waits for its PDF) the link goes without an anchor.
  */
 function anchored(selection: PdfTextSelection, ctx: PdfViewContext): { target: PdfTarget; file: TFile } | null {
 	const part = selection.parts[0]
@@ -43,9 +43,9 @@ function anchored(selection: PdfTextSelection, ctx: PdfViewContext): { target: P
 	if (!part || !pdf || !file) return null
 	let id: string | null = null
 	const accepted = pdf.store.change((companion) => {
-		const made = anchorFor(companion, part, newId, selection.highlight)
-		id = made.id
-		return made.companion
+		const made = anchorParts(companion, selection, newId)
+		id = made?.id ?? null
+		return made?.companion ?? companion
 	})
 	if (!accepted) new Notice('These annotations wait for the new version of this PDF: the link was copied without its anchor.')
 	const target: PdfTarget = accepted && id ? passageTarget(part, id) : { page: part.page, ...(part.selection ? { selection: part.selection } : {}) }
@@ -71,7 +71,7 @@ const copyLink: PdfSelectionItem = {
 	order: 30,
 	run: (selection, ctx) => {
 		const at = anchored(selection, ctx)
-		if (at) ctx.copy(pdfLink(ctx.app, at.file, at.target, labelFor(sourceOf(ctx, at.file), at.target.page ?? 1)), 'Link copied')
+		if (at) ctx.copy(pdfLink(ctx.app, at.file, at.target, labelFor(sourceOf(ctx, at.file), pagesOf(selection))), 'Link copied')
 	}
 }
 
@@ -189,7 +189,7 @@ export function copyFormatsExtension(setting: string): PdfViewExtension {
 				const at = anchored(selection, ctx)
 				if (!at) return
 				const source = sourceOf(ctx, at.file)
-				const page = at.target.page ?? 1
+				const page = pagesOf(selection)
 				const label = labelFor(source, page)
 				const link = pdfLink(ctx.app, at.file, at.target, label)
 				ctx.copy(fillCopyFormat(format.template, { text: selection.text, link, source: label, page, file: source.file, title: source.title, author: source.author }), `Copied as ${format.name}`)

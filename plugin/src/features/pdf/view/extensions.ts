@@ -13,9 +13,10 @@ import type { PdfTextSelection } from './text-selection'
 	──────────────────────────────
 	How later features add to the PDF view without editing `pdf-view.ts`: tools in the editor's toolbar, items
 	in the selection pop-up, the pane's more menu and the display menu, and anything else through `mount`.
-	The view's own pop-up items and quotes (`selection-items.ts`, `quotes.ts`), snippets and *Sign*
-	(`snippets-wiring.ts`) and the save tools (`save-wiring.ts`) use it, as features still to come (the
-	comments adapter) are meant to.
+	The view's own pop-up items and quotes (`selection-items.ts`, `quotes.ts`), *Clear area* and *Redact*
+	(`clear-area.ts`, `redact.ts`), snippets and *Sign* (`snippets-wiring.ts`), the save tools
+	(`save-wiring.ts`) and the PDF tools (`tools-wiring.ts`) use it, as features still to come (the comments
+	adapter) are meant to.
 
 	@example
 	// In a feature's register function (called from `main.ts` while the plugin loads):
@@ -202,6 +203,16 @@ export function attachView(ctx: PdfViewContext): () => void {
 		live.delete(view)
 		for (const extension of [...view.mounted.keys()]) unmountIn(view, extension)
 	}
+}
+
+/**
+ * The PDF view in the most recently active pane, for a command acting on "this PDF" (*Sign*, *Redact*); null
+ * when that pane isn't a PDF view showing a PDF.
+ */
+export function activePdfView(app: App): PdfViewContext | null {
+	const leaf = app.workspace.getMostRecentLeaf()
+	for (const { ctx } of live) if (ctx.file && leaf?.view.containerEl.contains(ctx.el)) return ctx
+	return null
 }
 
 /** Every extension's tools, made for one view. */

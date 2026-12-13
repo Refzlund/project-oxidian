@@ -86,3 +86,21 @@ test('a custom format is filled in with the anchored link', () => {
 	const id = companion().annotations[0].id
 	expect(copied).toEqual([{ text: `Energy is conserved. — [[Physics.pdf#page=3&selection=12,0,14,30&id=${id}|David Halliday, *Physics*, p. 3]]`, what: 'Copied as Cite' }])
 })
+
+test('a passage over two pages: an anchor on each, the second continuing the first; the link goes to the first, the words and pages are whole', () => {
+	const { ctx, copied, companion } = viewWith()
+	const next: PdfSelectionPart = { page: 4, selection: [0, 0, 1, 12], quads: [[72, 760, 300, 772]], quote: { exact: 'we have measured.', prefix: '', suffix: '' } }
+	const across: PdfTextSelection = { parts: [part, next], text: 'Energy is conserved. And we have measured.' }
+	void item('copy-quote').run(across, ctx)
+	const [first, second] = companion().annotations as QuoteAnnotation[]
+	expect(first).toMatchObject({ page: 3, quads: part.quads })
+	expect(first.continues).toBeUndefined()
+	expect(second).toMatchObject({ page: 4, quads: next.quads, selection: next.selection, continues: first.id })
+	expect(copied[0].text).toBe(
+		`> [!quote]\n> Energy is conserved. And we have measured.\n> — [[Physics.pdf#page=3&selection=12,0,14,30&id=${first.id}|David Halliday, *Physics*, p. 3–4]]`
+	)
+	// Copied again: the same two anchors.
+	void item('copy-footnote').run(across, ctx)
+	expect(companion().annotations).toHaveLength(2)
+	expect(copied[1].text).toStartWith('"Energy is conserved. And we have measured."[^halliday-3–4]')
+})

@@ -4,7 +4,7 @@ import type { HostTool } from '../../drawings/session.svelte'
 import type { PaletteView } from '../snippets/palette'
 import { snippetTextContext, type SnippetsApi } from '../snippets/register'
 import type { SignView } from '../snippets/sign'
-import type { PdfViewContext, PdfViewExtension } from './extensions'
+import { activePdfView, type PdfViewContext, type PdfViewExtension } from './extensions'
 import { watch } from './watch.svelte'
 
 /*
@@ -50,16 +50,6 @@ function centreOf(ctx: PdfViewContext): { x: number; y: number } {
 	return ctx.worldAt(box.left + box.width / 2, box.top + box.height / 2) ?? { x: 0, y: 0 }
 }
 
-/** The views open now (their contexts), to find the active one for the *Sign* command. */
-const live = new Set<PdfViewContext>()
-
-/** The PDF view in the active pane, if it's one. */
-function activeContext(app: App): PdfViewContext | null {
-	const leaf = app.workspace.getMostRecentLeaf()
-	for (const ctx of live) if (ctx.file && leaf?.view.containerEl.contains(ctx.el)) return ctx
-	return null
-}
-
 /**
  * Snippets in every PDF view (see the file's notes), and the *Sign* command.
  * @param api - what `registerSnippets` returned
@@ -72,14 +62,13 @@ export function snippetsExtension(app: App, api: SnippetsApi): PdfViewExtension 
 			new Notice(`Signing failed: ${error instanceof Error ? error.message : String(error)}`)
 		})
 	api.addSignCommand(() => {
-		const ctx = activeContext(app)
+		const ctx = activePdfView(app)
 		return ctx ? { view: signView(ctx), text: textOf(ctx) } : null
 	})
 	return {
 		id: 'pdf-snippets',
 		hostTools: () => [snippetsTool],
 		mount: (ctx) => {
-			live.add(ctx)
 			const palette: PaletteView = {
 				worldAt: (x, y) => ctx.worldAt(x, y),
 				centre: () => centreOf(ctx),
@@ -102,7 +91,6 @@ export function snippetsExtension(app: App, api: SnippetsApi): PdfViewExtension 
 				}
 			)
 			return () => {
-				live.delete(ctx)
 				stop()
 				remove?.()
 			}
