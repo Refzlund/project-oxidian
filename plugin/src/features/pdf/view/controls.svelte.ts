@@ -27,6 +27,8 @@ export class PdfControls {
 	/** The page in view, 1-based. */
 	page = $state(1)
 	pages = $state(0)
+	/** The PDF's own page labels (`own/labels.ts`): the page field shows and takes them; null for none. */
+	labels: readonly string[] | null = $state.raw(null)
 	/** The zoom as people count it: 1 is actual size. */
 	zoom = $state(1)
 	findOpen = $state(false)

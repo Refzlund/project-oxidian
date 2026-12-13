@@ -29,7 +29,7 @@ import { watch } from './watch.svelte'
 /** What a copy reads about the open PDF. */
 function sourceOf(ctx: PdfViewContext, file: TFile): QuoteSource {
 	const meta = ctx.pdf?.meta ?? {}
-	return { linkpath: ctx.app.metadataCache.fileToLinktext(file, '', false), template: ctx.plugin.settings.data.pdf.sourceLabel, file: file.name, ...meta }
+	return { linkpath: ctx.app.metadataCache.fileToLinktext(file, '', false), template: ctx.plugin.settings.data.pdf.sourceLabel, file: file.name, ...meta, labels: ctx.pdf?.labels ?? null }
 }
 
 /**

@@ -35,6 +35,11 @@ test('Copy quote is a quote callout whose last line is the source link, read bac
 	expect(labelFor({ ...source, author: undefined, title: undefined }, 5)).toBe('*Physics*, p. 5')
 })
 
+test('a page with a label of the PDF’s own reads as it: p. ii, not p. 2; a page without one by its number', () => {
+	const labelled = { ...source, author: undefined, title: undefined, labels: ['i', 'ii', '1'] }
+	expect([labelFor(labelled, 2), labelFor(labelled, 5)]).toEqual(['*Physics*, p. ii', '*Physics*, p. 5'])
+})
+
 test('Copy as footnote names the footnote after the source and page; pasting it reuses a footnote already there', () => {
 	const target = passageTarget(part, 'q7')
 	const copied = footnoteMarkdown(selection, target, source)

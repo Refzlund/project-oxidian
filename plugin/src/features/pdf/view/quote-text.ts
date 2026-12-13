@@ -1,5 +1,6 @@
 import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } from '../core/source'
 import { writeTarget } from '../core/link'
+import { labelOf } from '../own/labels'
 import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
@@ -51,12 +52,14 @@ export interface QuoteSource {
 	file: string
 	title?: string
 	author?: string
+	/** The PDF's own page labels (`own/labels.ts`): a label says `p. iv` where it has one. */
+	labels?: readonly string[] | null
 }
 
 /** The source label for a page (`Halliday, *Physics*, p. 3`). */
 export const labelFor = (source: QuoteSource, page: number) => sourceLabel(source.template, sourceMeta(source, page))
 
-const sourceMeta = (source: QuoteSource, page: number): SourceMeta => ({ file: source.file, page, ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
+const sourceMeta = (source: QuoteSource, page: number): SourceMeta => ({ file: source.file, page: labelOf(source.labels, page), ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
 
 /** The link path and subpath of a passage (`Physics.pdf#page=3&selection=…&id=q7`). */
 const linkOf = (source: QuoteSource, target: PdfTarget) => source.linkpath + writeTarget(target)
