@@ -21,6 +21,7 @@ import type { MarkdownCells } from './markdown-cells.svelte'
 import { busyError, type CellValue, type NumberFormat, type Spreadsheet } from './model'
 import type { RenderedMarkdown, SheetHost, SheetSession as Session } from './session.svelte'
 import { sheetOptionsFrom } from './sheet-options'
+import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
 
 /** What a cell shows for a value with no format of its own: its text, not written. */
 const plain = (value: CellValue): ShownText => shownText(undefined, value, undefined)
@@ -192,5 +193,16 @@ describe('the grid draws a typeset cell by the Markdown path, and nothing else c
 		// Other Markdown text shows itself meanwhile, as before.
 		cellText(notYet, '**bold**')(el)
 		expect(el.textContent).toBe('**bold**')
+	})
+})
+
+describe('the grid draws a quote cell through Markdown', () => {
+	test('its stored words, so their references show as the PDF’s characters; the same text in an ordinary cell is drawn as written', () => {
+		const pasted = sheetPdfPaste('> [!quote]\n> costs \\$5 \\[sic\\] each\n> — [[Paper.pdf#page=1|Paper, p. 1]]')
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		const spreadsheet = withQuoteCell(spreadsheetWith({ B1: 'plain words' }), 's1', { row: 0, col: 0 }, pasted)
+		const grid = gridOn(spreadsheet, markdownHost())
+		expect(drawn(grid, 0, 0)).toEqual({ text: 'costs &#36;5 &#91;sic&#93; each', typeset: null, markdown: true })
+		expect(drawn(grid, 0, 1).markdown).toBe(false)
 	})
 })

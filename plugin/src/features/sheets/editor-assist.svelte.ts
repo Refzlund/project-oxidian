@@ -27,6 +27,7 @@ import { functionDefinitions, functionsStartingWith, type FunctionHint } from '.
 import { nameAtCaret } from './formula-editing'
 import { linkQueryAt, rankLinkTargets, type LinkTarget } from './link-suggest'
 import { formatCellValue } from './number-format'
+import { isQuoteCell, shownQuoteWords } from './quote-words'
 import type { SheetSession } from './session.svelte'
 
 /** An entry of the function list that isn't a function: a named range, a named cell, or a whole formula offered under `=`. */
@@ -261,11 +262,16 @@ export class EditorAssist {
 		// A `[[link` or a `{{…` being typed has its own list, which a completion would hide.
 		if (linkQueryAt(editing.text, editing.caret) || cellBraceQuery(editing.text, editing.caret)) return
 		const { sheetId, row, col } = editing
+		// (In a quote cell's words, the editor holds words as they show and stores them on commit, so another quote is
+		// offered as its words too, never its stored form, which would be stored a second time.)
+		const words = editing.quote !== undefined
 		const read = (r: number, c: number): TextCell | null | undefined => {
-			const input = session.cellAt(r, c, sheetId)?.input
+			const cell = session.cellAt(r, c, sheetId)
+			const input = cell?.input
 			const value = session.value(r, c, sheetId)
 			if (!input) return value === null ? undefined : null
-			return splitInput(input).kind === 'literal' && typeof value === 'string' ? { text: value, input } : null
+			if (splitInput(input).kind !== 'literal' || typeof value !== 'string') return null
+			return { text: words && isQuoteCell(cell) ? shownQuoteWords(value) : value, input }
 		}
 		const entry = autoCompletion(editing.text, columnEntries(read, { row, col }, session.gridInfo(sheetId).rows))
 		if (!entry) return

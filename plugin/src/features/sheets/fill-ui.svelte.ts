@@ -77,7 +77,7 @@ export class FillUi {
 		const found = block && flashFillPreview(block, editing.row, text)
 		const writes = found?.writes.filter((write) => !session.isRowHidden(write.row)) ?? []
 		if (!found || !writes.length) return null
-		return { writes: quoteFlashWrites(session, block, writes), describe: found.describe, sheetId: session.sheetId, col: block.col }
+		return { writes: quoteFlashWrites(session, block, writes, editing.row), describe: found.describe, sheetId: session.sheetId, col: block.col }
 	})
 
 	/**
