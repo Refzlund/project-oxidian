@@ -50,6 +50,8 @@ export function sourceLineOf(text: string, thread: string): number | null {
 /** What a Reading view host needs beyond the note host's ports. */
 export interface ReadingHostPorts extends Pick<NoteHostPorts, 'settings' | 'gate' | 'color' | 'writeUntracked' | 'startUndoStep'> {
 	app: App
+	/** Refuses writing the note on disk while it is only sync's placeholder here (`ensureWholeOnDevice`). */
+	onDevice?(path: string): Promise<void>
 }
 
 /** The space between the text and the gutter column, and between the column and the pane's edge. */
@@ -82,7 +84,7 @@ export class ReadingHost implements CommentHost {
 		this.file = file
 		this.path = file.path
 		this.#ports = ports
-		this.#lastText = view.data
+		this.#lastText = view.data ?? ''
 
 		const container = view.previewMode.containerEl
 		this.#scroller = (container.querySelector('.markdown-preview-view') as HTMLElement | null) ?? container
@@ -133,7 +135,7 @@ export class ReadingHost implements CommentHost {
 	#looks: { text: string; looks: Map<string, Thread> } | null = null
 
 	#measure(): void {
-		const text = this.view.data
+		const text = this.text()
 		if (text !== this.#lastText) {
 			this.#lastText = text
 			this.#emit('text')
@@ -192,8 +194,12 @@ export class ReadingHost implements CommentHost {
 		return { x: S.left - E.left, y: S.top - E.top, w: this.#scroller.clientWidth, h: this.#scroller.clientHeight }
 	}
 
+	/**
+	 * The note's text as the view has it; '' before the view has read its file (Obsidian's `data` is null then: at
+	 * plugin load, and while a tab switches from another kind of view to a note).
+	 */
 	text(): string {
-		return this.view.data
+		return this.view.data ?? ''
 	}
 
 	anchors(): readonly AnchorView[] {
@@ -212,7 +218,7 @@ export class ReadingHost implements CommentHost {
 
 	/** Scrolls to the thread's source line, then waits (1 s at most) for its element to be drawn. */
 	reveal(thread: string): Promise<boolean> {
-		const line = sourceLineOf(this.view.data, thread)
+		const line = sourceLineOf(this.text(), thread)
 		if (line === null) return Promise.resolve(false)
 		this.view.setEphemeralState({ line })
 		const deadline = Date.now() + 1000
@@ -233,7 +239,7 @@ export class ReadingHost implements CommentHost {
 	#fenceChecked: { text: string; open: boolean } | null = null
 
 	cannotWrite(): string | null {
-		const text = this.view.data
+		const text = this.text()
 		if (this.#fenceChecked?.text !== text) this.#fenceChecked = { text, open: endsInsideCodeFence(text) }
 		if (this.#fenceChecked.open) return unclosedFence
 		return this.#ports.gate(this.path)
@@ -251,6 +257,7 @@ export class ReadingHost implements CommentHost {
 		} else {
 			// No editor behind this view: the file itself, tags of a deleted thread removed with its lines.
 			const removed = change.anchor?.kind === 'remove' ? change.anchor.thread : null
+			await this.#ports.onDevice?.(this.path)
 			await this.#ports.app.vault.process(this.file, (text) => {
 				const written = applyEdits(text, change.section(text))
 				return removed ? written.split(`<oc-${removed}>`).join('').split(`</oc-${removed}>`).join('') : written

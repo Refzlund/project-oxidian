@@ -1,11 +1,10 @@
-import { classifyPath, type PathClass } from '@oxidian/paths'
 import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
-import { COMMENTS_MIN_BUILD } from './gate'
+import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
-import { CommentIndex } from './inbox-index'
+import { CommentIndex, runWhile, sectionsMayHoldComments } from './inbox-index'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
 import { claimOffers } from './claim-local'
@@ -35,6 +34,8 @@ export interface CommentsUI {
 	draft(host: CommentHost, draft: Draft): void
 	/** Opens a thread's card (the host has brought its anchor into view). */
 	open(host: CommentHost, thread: string): void
+	/** Opens a thread's card with its reply box focused (a block drawn anew after its comment was sent). */
+	reply(host: CommentHost, thread: string): void
 	/** The pointer is over a thread's anchor (or left it, with null): previews it in pins mode, emphasises it. */
 	hover(host: CommentHost, thread: string | null): void
 	/** Hides or shows comments in the host's pane (Shift+C, the command), remembered per pane on this device. */
@@ -51,9 +52,6 @@ export interface CommentsUI {
 	/** An author's colour as cards show it (`authors.ts`): note hosts underline commented text in the starter's. */
 	authorColor(by: string, name: string): string
 }
-
-/** The kinds of path sync sends to the server (`@oxidian/paths`): the rest stay on the device. */
-const syncedKinds: ReadonlySet<PathClass> = new Set(['note', 'text', 'binary'])
 
 /** The leaf id the per-pane toggle remembers a pane by; null for an embed's `Component`. */
 function paneKeyOf(owner: object): string | null {
@@ -97,22 +95,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			const engine = plugin.sync?.engine
 			return engine ? (await engine.api.people()).people : []
 		},
-		builds: {
-			synced: (path) => !!plugin.sync?.engine?.fileIdOf(path),
-			// A note sync will send but hasn't registered yet (made moments ago, or offline) waits for it.
-			pending: (path) => {
-				const engine = plugin.sync?.engine
-				if (!engine || engine.fileIdOf(path)) return false
-				const exclusions = plugin.settings.data.sync.exclusions.split('\n').map((line) => line.trim()).filter(Boolean)
-				return syncedKinds.has(classifyPath(path, { configDir: app.vault.configDir, exclusions }))
-			},
-			builds: async (path) => {
-				const engine = plugin.sync?.engine
-				const fileId = engine?.fileIdOf(path)
-				if (!engine || !fileId) return { devices: 0, behind: 0 }
-				return engine.api.fileBuilds(fileId, COMMENTS_MIN_BUILD)
-			}
-		},
+		builds: syncBuilds(() => plugin.sync?.engine ?? null),
 		render: (el, markdown, path) => {
 			el.empty()
 			const component = new Component()
@@ -192,6 +175,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 				pane.startDraft(draft)
 			}),
 		open: (host, thread) => withPane(host, (pane) => pane.openCard(thread)),
+		reply: (host, thread) => withPane(host, (pane) => pane.openToReply(thread)),
 		hover: (host, thread) => withPane(host, (pane) => pane.setHover(thread)),
 		toggle: (host) =>
 			withPane(host, (pane) => {
@@ -209,18 +193,16 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	// Links in comments follow this device's renames; the index says which files may hold comments.
 	registerCommentRenames(plugin, () => index.candidates())
 	// Once this device has joined a sync server, the person may claim the comments they wrote before.
-	const lookForClaims = claimOffers(app, {
-		identity: () => plugin.sync?.identity() ?? null,
+	const lookForClaims = claimOffers(plugin, {
+		// (Offered only while comments are on: the setting turned on looks again.)
+		identity: () => (plugin.settings.data.comments.enabled ? (plugin.sync?.identity() ?? null) : null),
 		paths: () => (index.loaded ? index.files().map((file) => file.path) : null),
 		read: (path) => {
 			const file = app.vault.getFileByPath(path)
 			return file ? app.vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
-		},
-		write: async (path, fn) => {
-			const file = app.vault.getFileByPath(path)
-			if (file) await app.vault.process(file, fn)
 		}
 	})
+	plugin.register(plugin.settings.onChange(lookForClaims))
 	plugin.register(index.subscribe(lookForClaims))
 	const offSync = plugin.sync?.onChange(lookForClaims)
 	if (offSync) plugin.register(offSync)
@@ -269,21 +251,25 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension === 'md'
 
 /**
- * @description Starts the vault's comment index once the vault is ready, fed by its create, modify, delete and
- *   rename events. Events before that are the vault loading, which the first full read covers.
+ * @description The vault's comment index, fed by its create, modify, delete and rename events, and running only
+ *   while Comments is on: it starts once the vault is ready (the first full read, in idle time, of only the notes
+ *   whose metadata may hold a comments section) and stops when the setting is turned off.
  * @returns the index, stopped when the plugin unloads
  */
 function startIndex(plugin: OxidianPlugin): CommentIndex {
-	const { vault, workspace } = plugin.app
+	const { vault, workspace, metadataCache } = plugin.app
 	const index = new CommentIndex({
 		files: () => vault.getMarkdownFiles().map((file) => file.path),
 		read: (path) => {
 			const file = vault.getFileByPath(path)
 			return file ? vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
-		}
+		},
+		mayHold: (path) => sectionsMayHoldComments(metadataCache.getCache(path)?.sections),
+		pause: () => new Promise((resolve) => (window.requestIdleCallback ? window.requestIdleCallback(() => resolve(), { timeout: 1000 }) : window.setTimeout(resolve, 16)))
 	})
 	plugin.register(() => index.dispose())
 	workspace.onLayoutReady(() => {
+		// (Ignored while the index doesn't run: the first read after a start covers them.)
 		plugin.registerEvent(vault.on('create', (file) => isNote(file) && index.changed(file.path)))
 		plugin.registerEvent(vault.on('modify', (file) => isNote(file) && index.changed(file.path)))
 		plugin.registerEvent(vault.on('delete', (file) => isNote(file) && index.deleted(file.path)))
@@ -293,7 +279,7 @@ function startIndex(plugin: OxidianPlugin): CommentIndex {
 				else if (oldPath.endsWith('.md')) index.deleted(oldPath)
 			})
 		)
-		void index.load()
+		plugin.register(runWhile(index, () => plugin.settings.data.comments.enabled, plugin.settings.onChange))
 	})
 	return index
 }

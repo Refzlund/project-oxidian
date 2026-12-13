@@ -1,4 +1,5 @@
 import { absolutePoints, boundsOf, center, elementAt, outlinedShapeAround, rotate, routedLines, type Point, type Rect } from './geometry'
+import { History } from './edit'
 import { isComment, isPath, isStroke, type CommentElement, type CommentTarget, type DrawingElement } from './model'
 
 /*
@@ -191,6 +192,41 @@ export function pinThreadsMoved(before: readonly DrawingElement[], after: readon
 	const was = threadsOf(before)
 	const now = threadsOf(after)
 	return { gone: [...was].filter((thread) => !now.has(thread)), back: [...now].filter((thread) => !was.has(thread)) }
+}
+
+/**
+ * A drawing's undo history that tells its comments which pins each undo or redo takes away and brings back,
+ * just before the elements change, so the threads' lines follow their pins (`DrawingComments.travelled`,
+ * `thread-undo.ts`). The editor's undo and redo are this, so no editor path can undo a pin alone.
+ */
+export class DrawingHistory extends History<DrawingElement[]> {
+	/**
+	 * @param comments - the host's comments now (none: nothing is told)
+	 * @param limit - how many steps are kept
+	 */
+	constructor(
+		private readonly comments: () => { travelled(gone: readonly string[], back: readonly string[]): void } | undefined,
+		limit?: number
+	) {
+		super(limit)
+	}
+
+	override undo(current: DrawingElement[]): DrawingElement[] | null {
+		return this.#travel(current, super.undo(current))
+	}
+
+	override redo(current: DrawingElement[]): DrawingElement[] | null {
+		return this.#travel(current, super.redo(current))
+	}
+
+	/** Tells the comments what a step from `before` to `after` does to the pins; returns `after`. */
+	#travel(before: DrawingElement[], after: DrawingElement[] | null): DrawingElement[] | null {
+		const comments = after && this.comments()
+		if (!after || !comments) return after
+		const { gone, back } = pinThreadsMoved(before, after)
+		if (gone.length || back.length) comments.travelled(gone, back)
+		return after
+	}
 }
 
 /** The pins on any of `ids`. */

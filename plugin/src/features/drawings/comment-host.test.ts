@@ -66,6 +66,7 @@ function setup(text = section(thread('t1aaaaaa'), message('m1aaaaaa', 't1aaaaaa'
 		attach: () => () => {},
 		draft: (_host: unknown, draft: Draft) => void drafts.push(draft),
 		toggle: () => void calls.push('toggle'),
+		reply: (_host: unknown, thread: string) => void calls.push(`reply ${thread}`),
 		gate: () => state.gate
 	} as unknown as CommentsUI
 	const notices: string[] = []
@@ -273,6 +274,26 @@ describe('undo and redo of a thread made or deleted here (mutant: only the pin i
 		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
 	})
 
+	test("the editor's own undo and redo tell the host (`DrawingHistory`), so the lines follow without anyone calling `travelled`", async () => {
+		const { host, state } = await started()
+		const { DrawingHistory } = await import('./comment-pins')
+		const history = new DrawingHistory(() => host)
+		const pinEl = (t: string) => ({ id: `p${t}`, type: 'comment' as const, x: 0, y: 0, w: 0, h: 0, thread: t })
+		const before = [pinEl('t1aaaaaa')]
+		const after = [pinEl('t1aaaaaa'), pinEl('newthrd1')]
+		history.push(before)
+		expect(history.undo(after)).toEqual(before)
+		host.view([pinOf('t1aaaaaa')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+		expect(history.redo(before)).toEqual(after)
+		host.view([pinOf('t1aaaaaa'), pinOf('newthrd1')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
+		// The editor keeps its history in one: a plain `History` there would undo pins alone.
+		expect(await Bun.file(new URL('./Drawing.svelte', import.meta.url)).text()).toContain('const history = new DrawingHistory(() => host.comments)')
+	})
+
 	test('a thread placed again (its lines were there) is never taken away by an undo', async () => {
 		const { host, state } = setup()
 		await host.write({ section: () => [], anchor: { kind: 'add', thread: 't1aaaaaa', draft }, undoable: true })
@@ -280,5 +301,17 @@ describe('undo and redo of a thread made or deleted here (mutant: only the pin i
 		host.travelled(['t1aaaaaa'], [])
 		await Bun.sleep(0)
 		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+	})
+})
+
+describe('a block drawn anew after its comment opens the card to reply (mutant: asked before the editor mounted, and lost)', () => {
+	test('asked before the UI is attached: the card opens once it is; asked after: at once', () => {
+		const { host, calls } = setup()
+		host.openToReply('t1aaaaaa')
+		expect(calls).not.toContain('reply t1aaaaaa')
+		host.mount({} as HTMLElement)
+		expect(calls.filter((call) => call.startsWith('reply'))).toEqual(['reply t1aaaaaa'])
+		host.openToReply('t1aaaaaa')
+		expect(calls.filter((call) => call.startsWith('reply'))).toEqual(['reply t1aaaaaa', 'reply t1aaaaaa'])
 	})
 })

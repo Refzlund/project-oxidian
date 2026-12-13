@@ -170,3 +170,16 @@ describe('comment anchors through undo and redo (mutant: the comments never told
 		expect(told).toEqual([])
 	})
 })
+
+describe('the Comment tool and the Comments setting', () => {
+	test('armed, then comments turned off: no longer armed (its button is hidden); never armed while off', () => {
+		const session = new SheetSession({ openLink() {}, notify() {}, comments: {} } as unknown as ConstructorParameters<typeof Session>[0])
+		session.options = { ...session.options, comments: true }
+		session.commentTool = true
+		expect(session.commentTool).toBe(true)
+		session.options = { ...session.options, comments: false }
+		expect(session.commentTool).toBe(false)
+		session.commentTool = true
+		expect(session.commentTool).toBe(false)
+	})
+})

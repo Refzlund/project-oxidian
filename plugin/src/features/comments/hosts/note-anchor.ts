@@ -52,15 +52,18 @@ export function kindsOf(doc: Text): LineKind[] {
 	neither, and then nothing below reads the whole note on a keystroke.
 */
 
-/** Text that marks a note as having comments: an anchor tag's `oc-`, or a section's `oxidian-comments`. */
-const commentMarks = ['oc-', 'oxidian-comments']
+/**
+ * Text that marks a note as having comments: an anchor tag's start (`<oc-`, `</oc-`), or a section's
+ * `oxidian-comments`. (Not a bare `oc-`: "doc-", "proc-" and "ad-hoc-" are common words.)
+ */
+const commentMarks = ['<oc-', '</oc-', 'oxidian-comments']
 /** How far around an edit a mark could have been made or broken (the longest mark's length). */
 const MARK_REACH = 'oxidian-comments'.length
 
 const holdsMark = (text: string) => commentMarks.some((mark) => text.includes(mark))
 
 /**
- * Whether the note's text holds an anchor tag or a comments section (or text that looks like one). Kept up to
+ * Whether the note's text holds an anchor tag or a comments section (or text that starts like one). Kept up to
  * date by looking only around each edit; the whole text is read again only when an edit removed a mark.
  */
 export const commentsPresent = StateField.define<boolean>({

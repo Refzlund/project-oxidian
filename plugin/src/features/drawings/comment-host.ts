@@ -39,10 +39,11 @@ export interface CommentWriter {
 	/**
 	 * Applies section edits, worked out against the text as it is when they're applied. `block`, when given,
 	 * changes the drawing first (a pin added or taken away) and goes out with the section edits; otherwise
-	 * unsaved drawing changes are saved first, on their own.
+	 * unsaved drawing changes are saved first, on their own. `anchor` says which thread `block` makes or
+	 * deletes (a block in a note writes both as one undo step of the note).
 	 * @throws when the write is refused or fails; nothing of it is written then
 	 */
-	write(section: (text: string) => readonly Edit[], block?: () => void): Promise<void>
+	write(section: (text: string) => readonly Edit[], block?: () => void, anchor?: { kind: 'add' | 'remove'; thread: string }): Promise<void>
 	/**
 	 * Calls `changed` whenever `text()` changed (an edit, a save, a change from elsewhere), and when the file
 	 * holding the comments did (another one shown, or renamed: `DrawingCommentsDeps.path`). Returns the unsubscribe.
@@ -296,7 +297,7 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 			before = text
 			return change.section(text)
 		}
-		await this.#deps.writer.write(section, block)
+		await this.#deps.writer.write(section, block, anchor && { kind: anchor.kind, thread: anchor.thread })
 		if (anchor) this.#undo.wrote(anchor, before)
 	}
 
@@ -330,6 +331,18 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 		this.#expected.clear()
 	}
 
+	/** A thread whose card opens to reply once the UI is attached (`openToReply` before it is). */
+	#replyOnAttach: string | null = null
+
+	/**
+	 * @description Opens a thread's card with its reply box focused: now when the UI is attached, else as soon as
+	 *   it is (a block drawn anew after its comment, before its editor has mounted).
+	 */
+	openToReply(thread: string): void {
+		if (this.#attached) this.#deps.ui.reply(this, thread)
+		else this.#replyOnAttach = thread
+	}
+
 	/**
 	 * Keeps the UI attached under the path of the file shown now: attached once there is one, and detached
 	 * and attached again when it changes (another file in the view, or a rename).
@@ -342,6 +355,9 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 		if (!path) return
 		this.#attached = path
 		this.#detach = this.#deps.ui.attach(this, this.#deps.owner)
+		const thread = this.#replyOnAttach
+		this.#replyOnAttach = null
+		if (thread) this.#deps.ui.reply(this, thread)
 	}
 
 	/** Detaches the UI, if attached. */

@@ -38,6 +38,8 @@ export class PaneComments {
 	draft = $state.raw<Draft | null>(null)
 	/** Why the last action wrote nothing (a refusal, or a failed save), shown in the card until the next one. */
 	problem = $state<string | null>(null)
+	/** The open card's reply box takes the focus (a card opened by its pin, so typing goes on in it). */
+	focusReply = $state(false)
 	/** Measured card heights, by thread id (`DRAFT` for a new thread's card). */
 	readonly cardHeights = new SvelteMap<string, number>()
 
@@ -78,7 +80,8 @@ export class PaneComments {
 		return this.ctx.shownIn(this.paneKey)
 	}
 
-	readonly mode: LayoutMode = $derived.by(() => layoutMode(this.host.presentation, this.width, this.ctx.ports.phone))
+	// (Pins never read the width: a drawing or sheet then reads no layout on each pan frame.)
+	readonly mode: LayoutMode = $derived.by(() => (this.host.presentation === 'pins' ? 'pins' : layoutMode(this.host.presentation, this.width, this.ctx.ports.phone)))
 
 	/**
 	 * The anchors whose thread is drawn: on screen, with lines in the file, and open, unless resolved threads are
@@ -133,11 +136,27 @@ export class PaneComments {
 	openCard = (thread: string): void => {
 		this.draft = null
 		this.problem = null
+		this.focusReply = false
 		this.open = thread
 		this.markSeen()
 		this.host.emphasize?.(thread, 'open')
 		void this.ctx.refreshPeople()
 		void this.ctx.gate.check(this.host.path)
+	}
+
+	/**
+	 * A pin pressed: its card opens with the reply box focused (the press leaves the focus on the pin, so what was
+	 * typed next went nowhere), or closes when it was open.
+	 */
+	pinPressed = (thread: string): void => {
+		if (this.open === thread) return this.close()
+		this.openToReply(thread)
+	}
+
+	/** Opens a thread's card with its reply box focused (a pin pressed, or a block drawn anew after its comment). */
+	openToReply = (thread: string): void => {
+		this.openCard(thread)
+		this.focusReply = true
 	}
 
 	/** Opens a new thread's card on a picked spot, its reply box focused. */
@@ -237,7 +256,8 @@ export class PaneComments {
 		const open = this.open
 		if (draft) {
 			const outcome = await this.#run((file) => file.start(this.host, draft, text))
-			if (outcome.ok && outcome.thread) this.openCard(outcome.thread)
+			// (The draft's box had the focus: the thread's box keeps it, for a reply at once.)
+			if (outcome.ok && outcome.thread) this.openToReply(outcome.thread)
 			return outcome.ok
 		}
 		if (open === null) return false

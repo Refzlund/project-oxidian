@@ -4844,6 +4844,15 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	transform-origin: bottom left;
 }
 
+/* Obsidian paints every button (`button:not(.clickable-icon)`, and its `:hover`) in the theme's button colours, which
+   beat the rule above: a pin and a cell's corner triangle would be white in light themes and #333 in dark. These
+   outrank both, so a pin is always its author's colour. */
+button.oxidian-comments-pin:not(.clickable-icon),
+button.oxidian-comments-pin:not(.clickable-icon):hover {
+	background: var(--oxidian-comments-author, var(--interactive-accent));
+	color: #fff;
+}
+
 .oxidian-comments-pin:not(.has-replies) {
 	width: 24px;
 	padding: 0;

@@ -49,8 +49,12 @@ const { history, undo } = await import('@codemirror/commands')
 const Y = await import('yjs')
 const { Awareness } = await import('y-protocols/awareness')
 const { yCollab } = await import('y-codemirror.next')
-const { writeUntrackedTo } = await import('../sync/editor-binding')
-const { noteEditorRefusal, writeNoteComments } = await import('./note-comments')
+const { writeUntrackedTo } = await import('../../sync/editor-binding')
+const { noteEditorRefusal, NotOnDevice, writeNoteComments } = await import('./note-comments')
+const { claimWrite } = await import('../claim-local')
+const { registerCommentRenames } = await import('./note-renames')
+const { claimEdits } = await import('@oxidian/comments/claim')
+const { TFile } = await import('obsidian')
 /** The note host's refusal for a read-only note (`noteStateRefusal`). */
 const readOnlyNote = 'This note is read-only.'
 type View = InstanceType<typeof EditorView>
@@ -64,13 +68,21 @@ const makeId = () => `id${String(++ids).padStart(6, '0')}`
 const NOTE = 'Plan\n\n```oxidian-drawing\n{"type":"header","version":1}\n```\n'
 
 /** A plugin whose vault holds `Plan.md` (on disk: `disk`), open in `view` when given, with sync's bindings when given. */
-function pluginWith(view: View | null, bindings?: { writeUntracked(cm: View, edits: readonly { from: number; to: number; insert: string }[]): void; startUndoStep(cm: View): void }) {
-	const disk = { text: NOTE, writes: 0 }
+function pluginWith(
+	view: View | null,
+	bindings?: { writeUntracked(cm: View, edits: readonly { from: number; to: number; insert: string }[]): void; startUndoStep(cm: View): void },
+	engine?: { placeholderOf(path: string): unknown; downloadNow(path: string): Promise<boolean> }
+) {
+	const disk = { text: view ? view.state.doc.toString() : NOTE, writes: 0 }
 	const file = { path: 'Plan.md' }
+	const events: Record<string, (file: unknown, oldPath: string) => void> = {}
 	const app = {
 		workspace: { getLeavesOfType: () => (view ? [{ view: new MarkdownViewStandIn(file, { cm: view }) }] : []) },
 		vault: {
 			getFileByPath: (path: string) => (path === file.path ? file : null),
+			getMarkdownFiles: () => [file],
+			cachedRead: async () => (view ? view.state.doc.toString() : disk.text),
+			on: (name: string, callback: (file: unknown, oldPath: string) => void) => ((events[name] = callback), {}),
 			process: async (_file: unknown, change: (text: string) => string) => {
 				disk.writes++
 				disk.text = change(disk.text)
@@ -78,7 +90,8 @@ function pluginWith(view: View | null, bindings?: { writeUntracked(cm: View, edi
 			}
 		}
 	}
-	return { plugin: { app, sync: bindings ? { bindings } : undefined } as never, disk }
+	const sync = bindings || engine ? { bindings: bindings ?? { writeUntracked: (cm: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(cm, null, edits), startUndoStep: () => {} }, engine } : undefined
+	return { plugin: { app, sync, register: () => {}, registerEvent: () => {} } as never, disk, events }
 }
 
 /** The section edits the store makes for a new thread (`FileThreads.start`), and its id. */
@@ -192,5 +205,139 @@ describe('a note no editor shows', () => {
 	test('one that can’t be found refuses', async () => {
 		const { plugin } = pluginWith(null)
 		await expect(writeNoteComments(plugin, 'Gone.md', newThread('First').section)).rejects.toThrow('can’t be found'.replace('’', "'"))
+	})
+})
+
+/** A note whose comments were written before sync (`local`), and link to `Old plan`. */
+const LOCAL_NOTE = `Plan\n\n<!-- oxidian-comments\n${JSON.stringify({ id: 'tttttt01', type: 'thread', by: 'local', name: 'Ada', at: '2026-12-12T10:00:00.000Z' })}\n${JSON.stringify({ id: 'mmmmmm01', type: 'message', thread: 'tttttt01', by: 'local', name: 'Ada', at: '2026-12-12T10:00:00.000Z', text: 'See [[Old plan]]' })}\n-->\n`
+
+describe('claiming and renames write an open note through its editor, outside undo (mutant: `vault.process`)', () => {
+	test('claiming: Ctrl+Z in the note can’t put the lines back to `local`', async () => {
+		const view = new EditorView({ state: EditorState.create({ doc: LOCAL_NOTE, extensions: [history()] }), parent: window.document.body as unknown as HTMLElement })
+		const { plugin, disk } = pluginWith(view)
+		typeAtFirstLineEnd(view, '!')
+		await claimWrite(plugin)('Plan.md', (text) => claimEdits(text, 'Ada', 'p-ada'))
+		undo(view)
+		const text = view.state.doc.toString()
+		expect(text.split('\n')[0]).toBe('Plan')
+		expect(readLines(text).map((line) => line.by)).toEqual(['p-ada', 'p-ada'])
+		expect(disk.writes).toBe(0)
+		view.destroy()
+	})
+
+	test('a rename: the link is rewritten in the editor, and undo there keeps it', async () => {
+		const view = new EditorView({ state: EditorState.create({ doc: LOCAL_NOTE, extensions: [history()] }), parent: window.document.body as unknown as HTMLElement })
+		const { plugin, disk, events } = pluginWith(view)
+		registerCommentRenames(plugin, () => null, () => false)
+		typeAtFirstLineEnd(view, '!')
+		events.rename(Object.assign(new TFile(), { path: 'New plan.md' }), 'Old plan.md')
+		await new Promise((resolve) => setTimeout(resolve, 400))
+		undo(view)
+		const text = view.state.doc.toString()
+		expect(text.split('\n')[0]).toBe('Plan')
+		expect(messages(text)).toEqual(['See [[New plan]]'])
+		expect(disk.writes).toBe(0)
+		view.destroy()
+	})
+})
+
+describe('a note sync keeps on demand (only its placeholder here) is never written on disk', () => {
+	test('a placeholder sync’s record shows refuses; nothing is written, and sync isn’t asked to download it', async () => {
+		let downloads = 0
+		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => ({ size: 10 }), downloadNow: async () => (downloads++, true) })
+		await expect(writeNoteComments(plugin, 'Plan.md', newThread('First').section)).rejects.toBeInstanceOf(NotOnDevice)
+		expect([disk.writes, downloads]).toEqual([0, 0])
+	})
+
+	test('a move still in sync’s queue (its record says whole, the queue makes it a placeholder) refuses too', async () => {
+		let placeholder = false
+		const engine = {
+			placeholderOf: () => (placeholder ? { size: 10 } : null),
+			// The queue runs the move first (now a placeholder), then can't download it (offline).
+			downloadNow: async () => ((placeholder = true), false)
+		}
+		const { plugin, disk } = pluginWith(null, undefined, engine)
+		await expect(writeNoteComments(plugin, 'Plan.md', newThread('First').section)).rejects.toBeInstanceOf(NotOnDevice)
+		expect(disk.writes).toBe(0)
+	})
+
+	test('a note whole here (the queue agrees) is written', async () => {
+		const { plugin, disk } = pluginWith(null, undefined, { placeholderOf: () => null, downloadNow: async () => true })
+		await writeNoteComments(plugin, 'Plan.md', newThread('First').section)
+		expect(disk.writes).toBe(1)
+	})
+})
+
+/** The block of `NOTE` with a pin for `thread` in it: what a block's new comment writes, as whole text. */
+const withPin = (text: string, thread: string) => text.replace('{"type":"header","version":1}', `{"type":"header","version":1}\n{"id":"pin${thread}","type":"comment","thread":"${thread}"}`)
+/** A block's anchor: its rewrite with the pin, as the block hosts make it (one edit over the block). */
+const pinAnchor = (thread: string) => ({
+	kind: 'add' as const,
+	edits: (text: string) => {
+		const from = text.indexOf('```oxidian-drawing')
+		const to = text.indexOf('```\n', from + 3) + 3
+		const next = withPin(text.slice(from, to), thread)
+		return [{ from, to, insert: next }]
+	}
+})
+
+describe("a block's new comment: its pin and its first lines are ONE undo step of the note (mutant: the block written as its own edit)", () => {
+	test('without sync: one undo takes back both, the typing before stays; a later reply stays, detached and readable', async () => {
+		const view = new EditorView({ state: EditorState.create({ doc: NOTE, extensions: [history()] }), parent: window.document.body as unknown as HTMLElement })
+		const { plugin, disk } = pluginWith(view)
+		typeAtFirstLineEnd(view, '!')
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		expect(view.state.doc.toString()).toContain(`"id":"pin${thread}"`)
+		expect(messages(view.state.doc.toString())).toEqual(['First'])
+		await writeNoteComments(plugin, 'Plan.md', replying(thread, 'A reply'))
+
+		undo(view)
+		const text = view.state.doc.toString()
+		expect(text).not.toContain(`"id":"pin${thread}"`)
+		expect(text.split('\n')[0]).toBe('Plan!')
+		expect(messages(text)).toEqual(['A reply'])
+		expectReadable(text)
+		expect(disk.writes).toBe(0)
+		view.destroy()
+	})
+
+	test('with sync: Yjs’s undo takes back the pin and the first lines together, and leaves a collaborator’s reply readable', async () => {
+		const mine = new Y.Doc()
+		const theirs = new Y.Doc()
+		mine.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(theirs, update, 'remote'))
+		theirs.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(mine, update, 'remote'))
+		const ytext = mine.getText('note')
+		ytext.insert(0, NOTE)
+		const undoManager = new Y.UndoManager(ytext, { captureTimeout: 0 })
+		const view = new EditorView({ state: EditorState.create({ doc: NOTE, extensions: [yCollab(ytext, new Awareness(mine), { undoManager })] }), parent: window.document.body as unknown as HTMLElement })
+		const bindings = { writeUntracked: (cm: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(cm, ytext, edits), startUndoStep: () => undoManager.stopCapturing() }
+		const { plugin } = pluginWith(view, bindings)
+		const theirText = theirs.getText('note')
+
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		const at = appendLines(theirText.toString(), []).from
+		theirText.insert(at, `${JSON.stringify(reply(them, thread, 'Theirs', '2026-12-12T10:04:00.000Z', makeId))}\n`)
+
+		undoManager.undo()
+		for (const text of [view.state.doc.toString(), theirText.toString()]) {
+			expect(text).not.toContain(`"id":"pin${thread}"`)
+			expect(messages(text)).toEqual(['Theirs'])
+			expectReadable(text)
+		}
+		expect(undoManager.undoStack).toHaveLength(0)
+		view.destroy()
+	})
+
+	test('no editor shows the note: the pin and the lines are one write on disk; a block gone refuses and writes nothing', async () => {
+		const { plugin, disk } = pluginWith(null)
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		expect(disk.writes).toBe(1)
+		expect(disk.text).toContain(`"id":"pin${thread}"`)
+		expect(messages(disk.text)).toEqual(['First'])
+		await expect(writeNoteComments(plugin, 'Plan.md', newThread('Second').section, { kind: 'add', edits: () => null })).rejects.toThrow("can't be found")
+		expect(messages(disk.text)).toEqual(['First'])
 	})
 })

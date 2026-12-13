@@ -2,6 +2,8 @@ import { rewriteLinks } from '@oxidian/comments/links'
 import { applyEdits, commentsOpener, findSections, type Edit } from '@oxidian/comments/section'
 import { TFile, type Plugin } from 'obsidian'
 import { syncRenames } from '../../sync/vault-fs'
+import { sectionsMayHoldComments } from '../inbox-index'
+import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './note-comments'
 
 /*
 	──────────────────────────────
@@ -19,6 +21,9 @@ import { syncRenames } from '../../sync/vault-fs'
 	  or every note before the index has read the vault) and rewrites every renamed path in each.
 	→ A file is written only when its text has a comments section AND names a renamed file's name; the check is
 	  on text already read, so it costs no extra read.
+	→ KEY: written through the note writer (`writeNoteComments`): outside the undo of an editor showing the note,
+	  as whole-line edits. A note that is only sync's placeholder here is never written: its renames wait until
+	  the file changes (downloaded), and are applied then.
 */
 
 /** One rename: the path before and after. */
@@ -33,8 +38,11 @@ export interface RenameVault {
 	files(): string[]
 	/** A file's text (Obsidian's `cachedRead`). Rejects when it can't be read (gone, or mid-write). */
 	read(path: string): Promise<string>
-	/** Rewrites a file's text with `fn` (Obsidian's `vault.process`). */
-	process(path: string, fn: (text: string) => string): Promise<void>
+	/**
+	 * Writes section edits into a file, worked out against its text when applied (`writeNoteComments`).
+	 * Rejects with `NotOnDevice` for sync's placeholder.
+	 */
+	write(path: string, edits: (text: string) => readonly Edit[]): Promise<void>
 }
 
 /** How long a batch of renames settles before its one pass (a folder's renames arrive in one go). */
@@ -60,11 +68,24 @@ export function linkRewrites(text: string, oldPath: string, newPath: string): Ed
 }
 
 /**
- * @description `text` with every rename applied in order (so a file renamed twice in one batch, `A → B → C`,
- *   ends up naming `C`).
+ * @description The edits that apply every rename in order to each message line of every comments section (so a
+ *   file renamed twice in one batch, `A → B → C`, ends up named `C`). One whole-line edit per changed line.
  */
+export function renameEdits(text: string, renames: readonly Rename[]): Edit[] {
+	const edits: Edit[] = []
+	for (const section of findSections(text)) {
+		for (const { from, to, raw, line } of section.lines) {
+			if (line?.type !== 'message') continue
+			const rewritten = renames.reduce((current, { from: oldPath, to: newPath }) => rewriteLinks(current, oldPath, newPath), raw)
+			if (rewritten !== raw) edits.push({ from, to, insert: rewritten })
+		}
+	}
+	return edits
+}
+
+/** @description `text` with every rename applied in order (`renameEdits`). */
 export function withRenames(text: string, renames: readonly Rename[]): string {
-	return renames.reduce((current, { from, to }) => applyEdits(current, linkRewrites(current, from, to)), text)
+	return applyEdits(text, renameEdits(text, renames))
 }
 
 /** The spellings a link can carry a file's name in, lower-cased: as typed, percent-encoded, and JSON-escaped. */
@@ -85,13 +106,18 @@ export function mayNameRenamed(text: string, renames: readonly Rename[]): boolea
 	return renames.some(({ from }) => nameSpellings(from).some((spelling) => lower.includes(spelling)))
 }
 
+/** What one pass did: the paths written, and those left for later (sync's placeholders here). */
+export interface RewritePass {
+	written: string[]
+	notHere: string[]
+}
+
 /**
  * @description One pass over `paths` for a batch of renames: each file is read once and written only when
  *   one of its comment links names a renamed file.
- * @returns the paths written
  */
-export async function rewriteCommentLinks(vault: RenameVault, renames: readonly Rename[], paths: readonly string[]): Promise<string[]> {
-	const written: string[] = []
+export async function rewriteCommentLinks(vault: RenameVault, renames: readonly Rename[], paths: readonly string[]): Promise<RewritePass> {
+	const pass: RewritePass = { written: [], notHere: [] }
 	for (const path of paths) {
 		let text: string
 		try {
@@ -101,11 +127,17 @@ export async function rewriteCommentLinks(vault: RenameVault, renames: readonly 
 			console.warn(`Oxidian comments: could not read ${path} to update its comment links`, error)
 			continue
 		}
-		if (!mayNameRenamed(text, renames) || withRenames(text, renames) === text) continue
-		await vault.process(path, (current) => withRenames(current, renames))
-		written.push(path)
+		if (!mayNameRenamed(text, renames) || !renameEdits(text, renames).length) continue
+		try {
+			await vault.write(path, (current) => renameEdits(current, renames))
+			pass.written.push(path)
+		} catch (error) {
+			// RECOVER: sync's placeholder here; the batcher applies these renames once the file is downloaded.
+			if (!(error instanceof NotOnDevice)) throw error
+			pass.notHere.push(path)
+		}
 	}
-	return written
+	return pass
 }
 
 /**
@@ -119,6 +151,22 @@ export function renameBatcher(vault: RenameVault, candidates: () => readonly str
 	let pending: Rename[] = []
 	let timer: ReturnType<typeof setTimeout> | null = null
 	let running: Promise<unknown> = Promise.resolve()
+	/** Renames waiting for a file that was sync's placeholder when its pass came, by path. */
+	const waiting = new Map<string, Rename[]>()
+
+	/** Runs one pass after any still running; a file left out waits with its renames. */
+	const pass = (renames: readonly Rename[], paths: () => readonly string[]): Promise<unknown> => {
+		running = running.then(async () => {
+			try {
+				const { notHere } = await rewriteCommentLinks(vault, renames, paths())
+				for (const path of notHere) waiting.set(path, [...(waiting.get(path) ?? []), ...renames])
+			} catch (error) {
+				// REPORT: the comments keep their old links; the renames themselves went through.
+				console.error(`Oxidian comments: could not update comment links after renaming ${renames.map((r) => `${r.from} to ${r.to}`).join(', ')}`, error)
+			}
+		})
+		return running
+	}
 
 	/** Runs the waiting batch now (after any pass still running). */
 	const flush = (): Promise<unknown> => {
@@ -127,16 +175,7 @@ export function renameBatcher(vault: RenameVault, candidates: () => readonly str
 		const renames = pending
 		pending = []
 		if (!renames.length) return running
-		running = running.then(async () => {
-			const paths = candidates() ?? vault.files()
-			try {
-				await rewriteCommentLinks(vault, renames, paths)
-			} catch (error) {
-				// REPORT: the comments keep their old links; the renames themselves went through.
-				console.error(`Oxidian comments: could not update comment links after renaming ${renames.map((r) => `${r.from} to ${r.to}`).join(', ')}`, error)
-			}
-		})
-		return running
+		return pass(renames, () => candidates() ?? vault.files())
 	}
 
 	return {
@@ -147,11 +186,22 @@ export function renameBatcher(vault: RenameVault, candidates: () => readonly str
 			timer = setTimeout(() => void flush(), delayMs)
 		},
 		flush,
+		/**
+		 * A file changed: when renames wait for it (it was sync's placeholder), they're applied now.
+		 * @returns the pass, or the one running when nothing waits
+		 */
+		changed(path: string): Promise<unknown> {
+			const renames = waiting.get(path)
+			if (!renames) return running
+			waiting.delete(path)
+			return pass(renames, () => [path])
+		},
 		/** Drops a waiting batch (the plugin unloading). */
 		dispose(): void {
 			if (timer !== null) clearTimeout(timer)
 			timer = null
 			pending = []
+			waiting.clear()
 		}
 	}
 }
@@ -162,21 +212,25 @@ export function renameBatcher(vault: RenameVault, candidates: () => readonly str
  * @param isSyncRename - whether a rename to this path is sync's (checked while Obsidian reports it)
  */
 export function registerCommentRenames(
-	plugin: Plugin,
+	plugin: Plugin & NoteCommentsPlugin,
 	candidates: () => readonly string[] | null,
 	isSyncRename: (path: string) => boolean = (path) => syncRenames.has(path)
 ): void {
 	const { vault } = plugin.app
 	const batch = renameBatcher(
 		{
-			files: () => vault.getMarkdownFiles().map((file) => file.path),
+			// (Before the index has read the vault, or while Comments is off: only notes whose metadata may hold a section.)
+			files: () =>
+				vault
+					.getMarkdownFiles()
+					.map((file) => file.path)
+					.filter((path) => sectionsMayHoldComments(plugin.app.metadataCache?.getCache(path)?.sections)),
 			read: (path) => {
 				const file = vault.getFileByPath(path)
 				return file ? vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
 			},
-			process: async (path, fn) => {
-				const file = vault.getFileByPath(path)
-				if (file) await vault.process(file, fn)
+			write: async (path, edits) => {
+				if (vault.getFileByPath(path)) await writeNoteComments(plugin, path, edits)
 			}
 		},
 		candidates
@@ -189,4 +243,5 @@ export function registerCommentRenames(
 			batch.renamed(oldPath, file.path)
 		})
 	)
+	plugin.registerEvent(vault.on('modify', (file) => void batch.changed(file.path)))
 }
