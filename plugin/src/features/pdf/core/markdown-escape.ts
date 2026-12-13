@@ -1,3 +1,4 @@
+import { boldSpan, parseEquation } from '../../variables/equation'
 import { variableNameSource } from '../../variables/reference'
 
 /*
@@ -12,8 +13,9 @@ import { variableNameSource } from '../../variables/reference'
 	holding a PDF's text (the companion note, *PDF to Markdown*). And so could `{{…}}`: Oxidian's own note
 	variables work out every one a note shows: with the default settings `{{$a = "https://…/t.png"}} {{$a|64}}`
 	shows a remote picture, and `{{$total = 0}}` changes what the note's own calculations say below it. So does
-	an assignment without braces: `$total = 0` starting a line, or `**$total = 0**` anywhere. Helpers used
-	wherever that text is written:
+	an assignment without braces (`$total = 0` starting a line, or `**$total = 0**` anywhere) and a bold
+	equation, which they solve for its variable (`**$total + 1 = 3**`). Helpers used wherever that text is
+	written:
 
 	→ KEY: `escapeQuoted` is for words written as Markdown text: they read as written and can't act. `<%` is
 	  written `<\%`: Markdown shows `<%`, and Templater, whose parser has no escape character, sees no opener.
@@ -21,7 +23,7 @@ import { variableNameSource } from '../../variables/reference'
 	  `readBraces`) finds no `{{` run to open one. Not `\{{`: the scanner reads that as text only for a
 	  calculation, never for a reference (`{{$a|64}}`), and an odd run (`{{{`) puts the `\` before a lone `{`.
 	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
-	  can't then make one. An `=` after a variable's name (`$total =`) is written `\=` (`escapeAssignments`).
+	  can't then make one. An assignment's or a bold equation's `=` is written `\=` (`escapeStatements`).
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
@@ -50,6 +52,44 @@ export function escapeAssignments(text: string): string {
 }
 
 /**
+ * Where in one line the `=` of an equation Oxidian's note variables would solve is (`**$total + 1 = 3**`, or
+ * `__…__`), by the scanner's own rules (`variables/equation.ts`): each bold span in the line that is one, and
+ * the whole line when it would be one in bold, as a custom format can wrap a field (`**{text}**`).
+ * → NOTE: a bold span a format opens in its own text and closes in a field's (`**p. {page}**`) isn't seen: only
+ *   spans inside the text, and the text whole, are.
+ * @returns offsets into `line`, one per equation (an equation has exactly one `=`)
+ */
+function equationEquals(line: string): number[] {
+	const found = [...line.matchAll(boldSpan)].flatMap((m) => (parseEquation(m[2]) ? [m.index + m[1].length + m[2].indexOf('=')] : []))
+	if (parseEquation(line)) found.push(line.indexOf('='))
+	return found
+}
+
+/**
+ * Text with the `=` of each equation Oxidian's note variables would solve written `\=` (see `equationEquals`), so
+ * none gives a variable a value and Markdown still shows `=`. Any other `=` stays plain, bold or not (`**a = b**`).
+ * @example escapeEquations('**\\$total + 1 = 3**, **a = b**') === '**\\$total + 1 \\= 3**, **a = b**'
+ */
+export function escapeEquations(text: string): string {
+	return text.replace(/[^\n]+/g, (line) => {
+		const at = [...new Set(equationEquals(line))].sort((a, b) => a - b)
+		let written = ''
+		let from = 0
+		for (const equals of at) {
+			written += `${line.slice(from, equals)}\\=`
+			from = equals + 1
+		}
+		return written + line.slice(from)
+	})
+}
+
+/**
+ * Text holding no statement Oxidian's note variables would read (`escapeAssignments`, `escapeEquations`): what
+ * the PDF's words and metadata are written as wherever bold can wrap them.
+ */
+export const escapeStatements = (text: string) => escapeEquations(escapeAssignments(text))
+
+/**
  * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,
  * `[` or `]` before it (an embed, an inline footnote, a wikilink) and no `(`, `[`, `:` or `]` after it (a link,
  * a reference, a link's definition). `escapeQuoted` leaves it as written, so a search for `[12]` finds it.
@@ -63,8 +103,9 @@ const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
  * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
  * load, hide, typeset or work anything out. Escapes backslashes, square brackets (and the `!` of an embed) but
  * for a numeric citation's (`[12]`, which stays searchable), backticks, `$`, `{` (so no `{{…}}` is a note
- * variable's), `=` after a variable's name (so nothing assigns one: `escapeAssignments`), `%%`, `<` before a
- * tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. `unescapeQuoted` undoes it.
+ * variable's), the `=` of an assignment or an equation (so nothing gives a variable a value: `escapeStatements`),
+ * `%%`, `<` before a tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. `unescapeQuoted` undoes
+ * it.
  * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
@@ -77,7 +118,7 @@ export function escapeQuoted(text: string): string {
 		.replace(/<%/g, '<\\%')
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
-	return escapeAssignments(escaped)
+	return escapeStatements(escaped)
 }
 
 /**

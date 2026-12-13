@@ -104,3 +104,39 @@ describe("Oxidian's own note variables read no assignment without braces in a PD
 		}
 	})
 })
+
+describe("Oxidian's own note variables solve no bold equation in a PDF's words", () => {
+	// Inert lines shaped as the scanner reads a bold equation, which it solves for its variable (nothing here
+	// solves anything): both markers, a variable on the right, and two in one line.
+	const hostile = ['see **$total + 1 = 3** here', 'see __$total + 1 = 3__ here', '**2 = $rate * 4**', '**$a + 1 = 2** and __$b - 1 = 0__']
+
+	/** The equations and assignments the variables read in `markdown`, as a quote's line. */
+	const statementsIn = (markdown: string) => {
+		const found = scan(`> ${markdown}`)
+		return [...found.equations, ...found.assignments]
+	}
+
+	test('the premise: with only their `$` escaped, the scanner reads each as an equation', () => {
+		for (const line of hostile) expect(scan(`> ${line.replace(/\$/g, '\\$')}`).equations).not.toEqual([])
+	})
+
+	test('escaped, none is an equation, and each reads back as it was', () => {
+		for (const line of hostile) {
+			const written = escapeQuoted(line)
+			expect(statementsIn(written)).toEqual([])
+			// Wrapped whole in bold, as a custom format can (`**{text}**`), it is none either.
+			expect(statementsIn(`**${written}**`)).toEqual([])
+			expect(unescapeQuoted(written)).toBe(line)
+		}
+		expect(escapeQuoted('**$total + 1 = 3**')).toBe('**\\$total + 1 \\= 3**')
+		// A line the scanner would read as an equation only once wrapped in bold.
+		expect(statementsIn(`**${escapeQuoted('$total + 1 = 3')}**`)).toEqual([])
+	})
+
+	test('the control: a bold span without a variable, or with one but no equation, keeps its plain `=`', () => {
+		// (A comparison, and two `=`, are no equation by the scanner's rules.)
+		for (const line of ['**a = b**', '__x + 1 = 3__', '**E = mc^2**', '**costs $5 = 4 €**', '**$a < 2 + 1 = 3**', '**$a + 1 = 2 = 3**', 'a = b']) {
+			expect(escapeQuoted(line)).not.toContain('\\=')
+		}
+	})
+})

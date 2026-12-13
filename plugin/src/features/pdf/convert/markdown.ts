@@ -222,7 +222,9 @@ export function escapeInline(text: string): string {
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
 		.replace(/(^|\s)\^(?=\S)/g, '$1\\^')
-	// Last: an `=` of a `==` is already `\=`, so only an `=` a variable would read is left to find.
+	// Last: an `=` of a `==` is already `\=`, so only an `=` a variable would read is left to find. (Not
+	// `escapeStatements`: with every `*` and a word's edge `_` escaped no bold span is left, so no bold equation,
+	// and this note writes none around the text.)
 	return escapeAssignments(escaped)
 }
 

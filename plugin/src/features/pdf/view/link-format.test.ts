@@ -77,3 +77,17 @@ test("Copy link: a bold assignment in a label from the PDF assigns nothing, in e
 	for (const written of [wikilink, markdown]) expect(scan(`see ${written}`).assignments).toEqual([])
 	expect(pdfLink(appWith(false), file, { page: 3 }, 'E = mc^2, p. 3')).toBe('[[Paper.pdf#page=3|E = mc^2, p. 3]]')
 })
+
+test('Copy link: a bold equation in a label from the PDF is solved for nothing, in either link format; a bold `=` without a variable stays', () => {
+	// Inert text shaped as the scanner reads a bold equation, which it solves for its variable (nothing here solves anything).
+	const label = '**$total + 1 = 3**, p. __$rate * 2 = 8__'
+	expect(scan(`see [[Paper.pdf#page=3|${label}]]`).equations).toHaveLength(2)
+	const wikilink = pdfLink(appWith(false), file, { page: 3 }, label)
+	expect(wikilink).toBe('[[Paper.pdf#page=3|**$total + 1 \\= 3**, p. __$rate * 2 \\= 8__]]')
+	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
+	for (const written of [wikilink, markdown]) {
+		const found = scan(`see ${written}`)
+		expect([...found.equations, ...found.assignments]).toEqual([])
+	}
+	expect(pdfLink(appWith(false), file, { page: 3 }, '**E = mc^2**, p. 3')).toBe('[[Paper.pdf#page=3|**E = mc^2**, p. 3]]')
+})

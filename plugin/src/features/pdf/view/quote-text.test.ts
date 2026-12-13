@@ -327,3 +327,42 @@ describe("Oxidian's own note variables read no assignment without braces from a 
 		expect(quoteMarkdown(plain, target, source).split('\n')[1]).toBe('> where E = mc^2 and a=b')
 	})
 })
+
+describe('Oxidian\'s own note variables solve no bold equation from a copy', () => {
+	// Inert lines shaped as the scanner reads a bold equation, which it solves for its variable (nothing here
+	// solves anything).
+	const lines = 'see **$total + 1 = 3** here\nsee __$rate * 2 = 8__ here'
+	const solving: PdfTextSelection = { parts: [part], text: lines }
+	const target = passageTarget(part, 'q1')
+	// A title and a page label are the PDF's text too; a source template can make them bold (`**{title}**`).
+	const titled: QuoteSource = { ...source, template: '**{title}**, p. {page}', title: '$total + 1 = 3', labels: ['i', 'ii', '__$rate * 2 = 8__'] }
+
+	/** The equations and assignments the variables read in `markdown`. */
+	const statementsIn = (markdown: string) => {
+		const found = scan(markdown)
+		return [...found.equations, ...found.assignments]
+	}
+
+	test('the premise: with only their `$` escaped, the scanner reads them', () => {
+		expect(scan(calloutWithSource(lines.replace(/\$/g, '\\$'), '[[Physics.pdf#page=3|p. 3]]')).equations).toHaveLength(2)
+		expect(scan(`see [[Physics.pdf#page=3|${labelFor(titled, 3).replace(/\$/g, '\\$')}]]`).equations).toHaveLength(2)
+	})
+
+	test('Copy quote, Copy as footnote, Copy link and the custom formats, a format wrapping a field in bold too', () => {
+		expect(statementsIn(quoteMarkdown(solving, target, titled))).toEqual([])
+		expect(statementsIn(footnoteMarkdown(solving, target, titled))).toEqual([])
+		expect(statementsIn(`see ${linkText('Physics.pdf', target, labelFor(titled, 3))}`)).toEqual([])
+		const values = { text: lines, link: '', source: '$total + 1 = 3', page: '__$rate * 2 = 8__', file: 'P.pdf', title: '$total + 1 = 3', author: '**$rate * 2 = 8**' }
+		expect(statementsIn(fillCopyFormat('{text}\n**{source}** {page}\n__{title}__ {author}', values))).toEqual([])
+	})
+
+	test('a quote pasted into a drawing keeps its equations escaped there', () => {
+		const pasted = pdfPartFromPaste(quoteMarkdown(solving, target, titled))
+		expect(statementsIn((pasted as { text: string }).text)).toEqual([])
+	})
+
+	test('the control: a bold span without a variable keeps its plain `=`', () => {
+		const plain: PdfTextSelection = { parts: [part], text: 'where **E = mc^2** and __a = b__' }
+		expect(quoteMarkdown(plain, target, source).split('\n')[1]).toBe('> where **E = mc^2** and __a = b__')
+	})
+})
