@@ -26,9 +26,16 @@
 		 * that moves less than a few pixels is a click.
 		 */
 		ondrop?: (dx: number, dy: number) => void
+		/**
+		 * The pin is being dragged, this far from where the press began: whoever places it moves it (with the
+		 * card and preview placed by it). Without it, the pin moves itself until dropped.
+		 */
+		ondragmove?: (dx: number, dy: number) => void
+		/** A drag given up (the pointer cancelled, or the press found lost): the pin goes back. */
+		ondragcancel?: () => void
 	}
 
-	let { x, y, starter, replies, unread, resolved, active, cell = false, onopen, onhover, ondrop }: Props = $props()
+	let { x, y, starter, replies, unread, resolved, active, cell = false, onopen, onhover, ondrop, ondragmove, ondragcancel }: Props = $props()
 
 	/** How far a press moves before it's a drag rather than a click (CSS px). */
 	const dragAfter = 4
@@ -46,12 +53,24 @@
 		;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
 	}
 
+	/** Ends the press without a drop: the pin goes back. */
+	function giveUp() {
+		const wasDragging = !!offset
+		press = null
+		offset = null
+		if (wasDragging) ondragcancel?.()
+	}
+
 	function onPointerMove(event: PointerEvent) {
 		if (!press || event.pointerId !== press.id) return
+		// No button held: the press ended where this pin never heard it (its pointerup lost). A hover is never a
+		// drag, or the pin would run from the pointer on every move over it.
+		if (event.buttons === 0) return giveUp()
 		const dx = event.clientX - press.x
 		const dy = event.clientY - press.y
 		if (!offset && Math.hypot(dx, dy) < dragAfter) return
 		offset = { dx, dy }
+		ondragmove?.(dx, dy)
 	}
 
 	function onPointerUp(event: PointerEvent) {
@@ -70,8 +89,8 @@
 
 <button
 	class={['oxidian-comments-pin', { 'is-active': active, 'is-resolved': resolved, 'is-cell': cell, 'has-replies': replies > 0, 'is-dragging': !!offset }]}
-	style:left="{x + (offset?.dx ?? 0)}px"
-	style:top="{y + (offset?.dy ?? 0)}px"
+	style:left="{x + (ondragmove ? 0 : (offset?.dx ?? 0))}px"
+	style:top="{y + (ondragmove ? 0 : (offset?.dy ?? 0))}px"
 	style:--oxidian-comments-author={starter.color}
 	aria-label={label}
 	aria-expanded={active}
@@ -86,10 +105,7 @@
 	onpointerdown={onPointerDown}
 	onpointermove={onPointerMove}
 	onpointerup={onPointerUp}
-	onpointercancel={() => {
-		press = null
-		offset = null
-	}}
+	onpointercancel={giveUp}
 	onpointerenter={() => onhover(true)}
 	onpointerleave={() => onhover(false)}
 	onfocus={() => onhover(true)}

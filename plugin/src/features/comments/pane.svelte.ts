@@ -13,6 +13,8 @@ import { isUnread, newestAt } from './when'
 	→ The host's anchors are read through `createSubscriber`, so they are re-read on each `'text'` or
 	  `'layout'` event while something on screen reads them, and the host is not subscribed otherwise.
 	→ Every write goes through `#run`: the one place a refusal or a failed write is shown and reported.
+	→ A hovered card or pin never moves under the pointer (`placed` holds it where it was), and no preview
+	  opens while a pin is dragged: either would let the pointer leave and re-enter it in a loop.
 */
 
 /** A placed thread with what its card or pin shows. */
@@ -42,8 +44,14 @@ export class PaneComments {
 	focusReply = $state(false)
 	/** Measured card heights, by thread id (`DRAFT` for a new thread's card). */
 	readonly cardHeights = new SvelteMap<string, number>()
+	/** A pin being dragged (drawings): which, and how far it has moved (CSS px). Everything placed by it follows. */
+	dragging = $state.raw<{ id: string; dx: number; dy: number } | null>(null)
 
 	#tick: () => void
+	/** Bumped after the host reveals a thread: its anchors are read anew even if it reported no `'layout'`. */
+	#revealed = $state(0)
+	/** Where each card or pin was last placed (y): a hovered one is held there. Not reactive (a memo of `placed`). */
+	#lastY = new Map<string, number>()
 
 	constructor(host: CommentHost, ctx: CommentsContext, paneKey: string | null) {
 		this.host = host
@@ -60,6 +68,7 @@ export class PaneComments {
 	/** The host's anchors, in reading order. Reactive. */
 	get anchors(): readonly AnchorView[] {
 		this.#tick()
+		void this.#revealed
 		return this.host.anchors()
 	}
 
@@ -111,17 +120,34 @@ export class PaneComments {
 		const open = draft ? DRAFT : this.open
 		const byThread = new Map(this.drawn.map((entry) => [entry.thread.id, entry]))
 		const me = this.ctx.me().by
+		const hover = this.hover
+		const heldY = hover === null ? undefined : this.#lastY.get(hover)
+		const drag = this.dragging
 
-		return layout({ mode: this.mode, items, heights: this.cardHeights, open }).map((placed) => {
+		const placed = layout({ mode: this.mode, items, heights: this.cardHeights, open, hold: heldY === undefined ? null : { id: hover!, y: heldY } })
+		this.#lastY = new Map(placed.map((p) => [p.id, p.y]))
+		return placed.map((placed) => {
 			const entry = byThread.get(placed.id)
 			const thread = entry?.thread ?? null
-			return { ...placed, thread, anchor: entry?.anchor, unread: !!thread && isUnread(thread, this.ctx.seen.get(thread.id), me) }
+			const moved = drag?.id === placed.id ? { x: placed.x + drag.dx, y: placed.y + drag.dy, at: { x: placed.at.x + drag.dx, y: placed.at.y + drag.dy } } : null
+			return { ...placed, ...moved, thread, anchor: entry?.anchor, unread: !!thread && isUnread(thread, this.ctx.seen.get(thread.id), me) }
 		})
 	})
 
 	/** The open thread (null while drafting, or when its lines are gone). */
 	get openThread(): Thread | null {
 		return this.open === null ? null : (this.file?.byId.get(this.open) ?? null)
+	}
+
+	/**
+	 * The hovered thread's preview, in pin modes: not for the open one (its card shows), nor while a pin is dragged.
+	 * Its `tip` is the pin's, in pane coordinates.
+	 */
+	get preview(): { thread: Thread; unread: boolean; tip: { x: number; y: number } } | null {
+		if (this.mode === 'gutter' || this.hover === null || this.hover === this.open || this.dragging) return null
+		const placed = this.placed.find((p) => p.id === this.hover)
+		if (!placed?.thread) return null
+		return { thread: placed.thread, unread: placed.unread, tip: this.host.contentToPane({ x: placed.x, y: placed.y + PIN_SIZE }) }
 	}
 
 	/** Where a pop-over card points, in pane coordinates: its pin's tip, or the draft's spot. Null in a gutter. */
@@ -226,13 +252,45 @@ export class PaneComments {
 		return order
 	}
 
-	/** Opens the next (1) or previous (-1) open thread in reading order, scrolled into view. */
+	/**
+	 * Opens the next (1) or previous (-1) open thread in reading order, scrolled into view, its card beside it.
+	 * One the host can't bring into view (a hidden pin) is skipped.
+	 */
 	step = async (direction: 1 | -1): Promise<void> => {
 		const order = this.stepOrder
 		if (!order.length) return
-		const at = this.open === null ? -1 : order.indexOf(this.open)
-		const next = order[at < 0 ? (direction === 1 ? 0 : order.length - 1) : (at + direction + order.length) % order.length]
-		if (await this.host.reveal(next)) this.openCard(next)
+		const from = this.open === null ? -1 : order.indexOf(this.open)
+		// (The pointer is on the card's arrow, not on a pin: a hover left over from before would show a preview.)
+		this.setHover(null)
+		for (let i = 1; i <= order.length; i++) {
+			const index = from < 0 ? (direction === 1 ? i - 1 : order.length - i) : (((from + direction * i) % order.length) + order.length) % order.length
+			const next = order[index]
+			if (next === this.open) return
+			if (!(await this.host.reveal(next))) continue
+			// Revealing may have scrolled or panned without the host saying so yet: read its anchors again, so the
+			// card opens beside the thread's new place, not where the last card was.
+			this.#revealed++
+			this.openCard(next)
+			return
+		}
+	}
+
+	/** A pin dragged (drawings): how far from its spot it is now. */
+	dragPin = (id: string, dx: number, dy: number): void => {
+		this.dragging = { id, dx, dy }
+	}
+
+	/** The dragged pin dropped: the host moves its thread's spot to where the pin's tip is now. */
+	dropPin = (id: string): void => {
+		const drag = this.dragging
+		const placed = drag?.id === id ? this.placed.find((p) => p.id === id) : undefined
+		this.dragging = null
+		if (placed) this.host.movePin?.(id, { x: placed.at.x, y: placed.at.y })
+	}
+
+	/** A drag given up (the pointer cancelled): the pin goes back to its spot. */
+	cancelDrag = (): void => {
+		this.dragging = null
 	}
 
 	/** Runs one write, showing why it wrote nothing. The UI boundary for write failures. */

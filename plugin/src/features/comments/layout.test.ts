@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { CARD_GAP, DEFAULT_CARD_HEIGHT, DRAFT, layout, layoutMode, NARROW_WIDTH, PIN_GAP, PIN_SIZE, popoverAt } from './layout'
+import { CARD_GAP, DEFAULT_CARD_HEIGHT, DRAFT, layout, layoutMode, NARROW_WIDTH, PIN_GAP, PIN_SIZE, pinReach, popoverAt } from './layout'
 
 const item = (id: string, y: number, x = -300) => ({ id, at: { x, y } })
 
@@ -72,4 +72,56 @@ test('a pop-over with no room on the right goes left, and stays inside the pane'
 	expect(popoverAt({ x: 700, y: 200 }, { w: 300, h: 200 }, pane)).toEqual({ x: 700 - 8 - 300, y: 200 - PIN_SIZE })
 	expect(popoverAt({ x: 700, y: 590 }, { w: 300, h: 200 }, pane).y).toBe(400)
 	expect(popoverAt({ x: 10, y: 10 }, { w: 900, h: 700 }, pane)).toEqual({ x: 0, y: 0 })
+})
+
+test('a hovered card stays where it is when the column re-lays out under the pointer; the others make room', () => {
+	const items = [item('a', 0), item('b', 10), item('c', 20)]
+	const before = layout({ mode: 'gutter', items, heights: new Map([['a', 40], ['b', 40], ['c', 40]]), open: null })
+	const b = before.find((p) => p.id === 'b')!
+	expect(b.y).toBe(40 + CARD_GAP)
+
+	// `a` is measured taller while the pointer is on `b` (it would push `b` down from under the pointer).
+	const heights = new Map([['a', 90], ['b', 40], ['c', 40]])
+	expect(layout({ mode: 'gutter', items, heights, open: null }).find((p) => p.id === 'b')!.y).toBe(90 + CARD_GAP)
+	const held = layout({ mode: 'gutter', items, heights, open: null, hold: { id: 'b', y: b.y } })
+	const y = Object.fromEntries(held.map((p) => [p.id, p.y]))
+	expect(y.b).toBe(b.y)
+	expect(y.a).toBe(b.y - CARD_GAP - 90)
+	expect(y.c).toBe(b.y + 40 + CARD_GAP)
+	// Leader lines still point at the text.
+	expect(held.find((p) => p.id === 'b')!.at).toEqual({ x: -300, y: 10 })
+})
+
+test('a margin pin held under the pointer stays put; an open card still wins (opening is the user\'s own move)', () => {
+	const items = [item('a', 0), item('b', 5)]
+	expect(layout({ mode: 'margin', items, heights: new Map(), open: null, hold: { id: 'b', y: 60 } }).find((p) => p.id === 'b')!.y).toBe(60)
+	expect(layout({ mode: 'margin', items, heights: new Map(), open: 'a', hold: { id: 'b', y: 60 } }).find((p) => p.id === 'b')!.y).toBe(PIN_SIZE + PIN_GAP)
+	// A held id that is gone changes nothing.
+	expect(layout({ mode: 'margin', items, heights: new Map(), open: null, hold: { id: 'gone', y: 60 } })).toEqual(layout({ mode: 'margin', items, heights: new Map(), open: null }))
+})
+
+/** Whether two boxes overlap. */
+const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+	a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+test('a pop-over never covers its pin while it fits anywhere beside it (a pin in a narrow pane goes below or above)', () => {
+	const size = { w: 260, h: 80 }
+	for (const bounds of [pane, { x: 0, y: 0, w: 300, h: 600 }, { x: 0, y: 0, w: 280, h: 400 }]) {
+		for (let x = 0; x <= bounds.w - PIN_SIZE; x += 7) {
+			for (let y = PIN_SIZE; y <= bounds.h; y += 13) {
+				for (const replies of [0, 3, 12]) {
+					const reach = pinReach(replies)
+					const card = { ...popoverAt({ x, y }, size, bounds, 8, reach), ...size }
+					expect(overlaps(card, { x, y: y - PIN_SIZE * 1.12, w: reach, h: PIN_SIZE * 1.12 })).toBe(false)
+				}
+			}
+		}
+	}
+})
+
+test('a pin with replies reaches further right, so the card beside it starts further right', () => {
+	expect(pinReach(0)).toBeGreaterThanOrEqual(PIN_SIZE)
+	expect(pinReach(3)).toBeGreaterThan(pinReach(0))
+	expect(pinReach(12)).toBeGreaterThan(pinReach(3))
+	expect(popoverAt({ x: 100, y: 200 }, { w: 300, h: 200 }, pane, 8, pinReach(3)).x).toBe(100 + pinReach(3) + 8)
 })
