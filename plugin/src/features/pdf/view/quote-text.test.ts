@@ -1,9 +1,9 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
-import { anchorFor, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorFor, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 const part: PdfSelectionPart = { page: 3, selection: [12, 0, 14, 30], start: 100, end: 160, quads: [[72, 697, 400, 712]], quote: { exact: 'Energy is conserved in every closed system we have measured.', prefix: '', suffix: '' } }
@@ -89,4 +89,31 @@ test('quoted in N notes: each note that links a passage by its id counts once, l
 	])
 	expect(splitCachedLink('Physics.pdf#page=3&id=q7')).toEqual({ linkpath: 'Physics.pdf', subpath: '#page=3&id=q7' })
 	expect(splitCachedLink('Physics.pdf')).toEqual({ linkpath: 'Physics.pdf', subpath: '' })
+})
+
+describe('words from a PDF are escaped before they go into a note', () => {
+	/** Text a PDF could carry, invisibly (white on white, or off the page), meant to act in the note it is quoted into. */
+	const hostile = 'See ![](https://tracker.example/x.png) and [[Secret]] <iframe src="https://e.example"></iframe> %%hidden%% $x^2$ `code` \\ #tag a|b'
+
+	test('nothing in it embeds, links, loads, hides or typesets', () => {
+		const safe = escapeQuoted(hostile)
+		expect(safe).toBe('See \\!\\[\\](https://tracker.example/x.png) and \\[\\[Secret\\]\\] \\<iframe src="https://e.example">\\</iframe> \\%\\%hidden\\%\\% \\$x^2\\$ \\`code\\` \\\\ \\#tag a|b')
+		// Every bracket, backtick and dollar is escaped (an even run of backslashes before one would undo it).
+		expect(safe).not.toMatch(/(^|[^\\])(\\\\)*[[\]`$]/)
+		expect(safe).not.toContain('%%')
+	})
+
+	test('Copy quote and Copy as footnote write the escaped words; the footnote still pastes', () => {
+		const target = passageTarget(part, 'q7')
+		const evil: PdfTextSelection = { parts: [part], text: 'Look ![](https://tracker.example/x.png)' }
+		expect(quoteMarkdown(evil, target, source).split('\n')[1]).toBe('> Look \\!\\[\\](https://tracker.example/x.png)')
+		const copied = footnoteMarkdown(evil, target, source)
+		expect(copied.startsWith('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')).toBe(true)
+		expect(footnotePaste(copied, '')?.inline).toBe('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')
+	})
+
+	test("custom formats escape the PDF's words and metadata (and | for table rows), never the link made here", () => {
+		const values = { text: 'a|b ![](https://t.example/x)', link: '[[Physics.pdf#page=3&id=q7|p. 3]]', source: 'Title [x]', page: 3, file: 'Physics.pdf', title: 'T`', author: '$A' }
+		expect(fillCopyFormat('| {text} | {link} | {source} | {title} {author} |', values)).toBe('| a\\|b \\!\\[\\](https://t.example/x) | [[Physics.pdf#page=3&id=q7|p. 3]] | Title \\[x\\] | T\\` \\$A |')
+	})
 })

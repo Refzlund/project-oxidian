@@ -37,7 +37,10 @@ export function pageText(content: TextContent): PageText {
 	return { text, runs }
 }
 
-/** The rectangles (user space) a stretch of a page's text covers: one per run it touches. */
+/**
+ * The rectangles (user space) a stretch of a page's text covers: one per run it touches. A right-to-left run
+ * (`dir: 'rtl'`) holds its characters in reading order, so its first character is at its far end.
+ */
 export function matchRects(page: PageText, start: number, end: number): UserRect[] {
 	const rects: UserRect[] = []
 	for (const run of page.runs) {
@@ -45,8 +48,12 @@ export function matchRects(page: PageText, start: number, end: number): UserRect
 		const [a, b, c, d, e, f] = run.item.transform
 		const length = run.item.str.length
 		// The run's width is spread evenly over its characters: close enough to mark the words.
-		const from = (Math.max(start, run.start) - run.start) / length
-		const to = (Math.min(end, run.end) - run.start) / length
+		const first = (Math.max(start, run.start) - run.start) / length
+		const last = (Math.min(end, run.end) - run.start) / length
+		// A right-to-left run's characters are in reading order: its first is at the end the run is drawn towards.
+		const rtl = run.item.dir === 'rtl'
+		const from = rtl ? 1 - last : first
+		const to = rtl ? 1 - first : last
 		const across = Math.hypot(a, b) || 1
 		const up = Math.hypot(c, d) || run.item.height || 1
 		const [ux, uy] = [a / across, b / across]

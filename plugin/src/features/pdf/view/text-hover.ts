@@ -20,6 +20,9 @@ import type { OpenedPdf } from './opened-pdf.svelte'
 	  it has started (the browser's selection begins on the element pressed).
 	→ NOTE: "near a shape" reaches 14 screen pixels past its outline, where the editor's resize zones are, so a
 	  selected shape's edges can still be grabbed over text.
+	→ KEY: a press that goes through to the text lets go of the shapes selected in the editor: the tool is still
+	  the pointer, so the editor would otherwise copy them on Ctrl+C (the focus is its own) and delete them on
+	  Backspace, while the person sees selected text.
 */
 
 /** How far past a shape's outline the editor keeps presses (screen pixels): its resize zones reach 12. */
@@ -70,6 +73,13 @@ export class TextHover {
 			if (!e.buttons) this.el.toggleClass('is-over-text', this.#overText(e))
 		})
 		owner.registerDomEvent(this.el, 'pointerleave', () => this.el.removeClass('is-over-text'))
+		owner.registerDomEvent(this.el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
+	}
+
+	/** A press on the text, let through by the canvas: nothing stays selected in the editor (see the file's notes). */
+	#pressed(e: PointerEvent): void {
+		const onText = (e.target as Element | null)?.closest?.('.oxidian-pdf-text')
+		if (onText && this.el.classList.contains('is-over-text')) this.host.session.select?.([])
 	}
 
 	#overText(e: PointerEvent): boolean {

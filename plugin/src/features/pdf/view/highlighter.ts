@@ -5,15 +5,17 @@ import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import type { HighlightAnnotation, TextMarkStyle } from '../core/types'
 import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from './extensions'
-import { colourForKey, popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
+import { popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
 import { highlightAt, highlightSelection, markSelection } from './highlights'
 import { markStyleOf, selectsText } from './host-tools'
 import type { KeyCapture } from './keys-capture'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointer } from './page-pointer'
+import { popupKey, pressEndsSelection } from './popup-input'
 import type { Edges } from './popup-place'
 import SelectionPopup from './SelectionPopup.svelte'
 import { readSelection } from './selection-reader'
+import { copyRegionItemId } from './selection-items'
 import { SelectionPopupState } from './selection-popup.svelte'
 import type { PdfTextSelection } from './text-selection'
 import { watch } from './watch.svelte'
@@ -87,7 +89,9 @@ export class Highlighter {
 		const shown = mount(SelectionPopup, { target: el, props: { popup: this.popup } })
 		owner.register(() => void unmount(shown))
 		// (After the press ends the selection is final; the browser updates it after the event.)
-		owner.registerDomEvent(el, 'pointerup', () => window.setTimeout(() => void this.#readNative(), 0))
+		owner.registerDomEvent(el, 'pointerup', (e) => {
+			if (pressEndsSelection(e.target)) window.setTimeout(() => void this.#readNative(), 0)
+		})
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
 		owner.register(keys.add((e, down) => this.#key(e, down)))
 		owner.register(pointer.add({ hover: (_e, world) => !!this.#highlightUnder(world), click: (_e, world) => this.#clicked(world) }))
@@ -291,24 +295,22 @@ export class Highlighter {
 
 	/* ── Keys ────────────────────────────────────────────────────────────── */
 
-	/** 1–6 over selected text (or a selected highlight) pick a colour; Delete removes a selected highlight; Escape closes. */
+	/**
+	 * The pop-up's keys (`popup-input.ts`): 1–6 pick a colour, Delete removes a selected highlight, Escape closes,
+	 * Ctrl/Cmd+Shift+C copies an embed of the selection's region.
+	 */
 	#key(e: KeyboardEvent, down: boolean): boolean {
-		if (!down || !this.popup.selection || e.ctrlKey || e.metaKey || e.altKey) return false
-		const target = e.target as HTMLElement | null
-		if (target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return false
-		const colour = colourForKey(e.key)
-		if (colour) {
-			if (!e.repeat) this.#pickColour(colour)
-			return true
-		}
-		if ((e.key === 'Delete' || e.key === 'Backspace') && this.popup.selection.highlight) {
-			this.#remove()
-			return true
-		}
-		if (e.key === 'Escape') {
-			this.close(true)
-			return true
-		}
-		return false
+		if (!down || !this.popup.selection) return false
+		const action = popupKey(e, { colours: true, deletes: !!this.popup.selection.highlight })
+		if (!action) return false
+		if (action.kind === 'copy-embed') {
+			const copy = this.popup.items.find((item) => item.id === copyRegionItemId)
+			if (!copy) return false
+			if (!e.repeat) this.#run(copy)
+		} else if (action.kind === 'colour') {
+			if (!e.repeat) this.#pickColour(action.colour)
+		} else if (action.kind === 'delete') this.#remove()
+		else this.close(true)
+		return true
 	}
 }

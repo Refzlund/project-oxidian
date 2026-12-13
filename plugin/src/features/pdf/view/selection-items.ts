@@ -33,8 +33,11 @@ const comment: PdfSelectionItem = {
 	}
 }
 
+/** *Copy region*'s id: Ctrl/Cmd+Shift+C over a selection runs it (`popup-input.ts`). */
+export const copyRegionItemId = 'copy-region'
+
 const copyRegion: PdfSelectionItem = {
-	id: 'copy-region',
+	id: copyRegionItemId,
 	label: 'Copy region (an embed of this part of the page)',
 	icon: 'lucide-crop',
 	order: 50,

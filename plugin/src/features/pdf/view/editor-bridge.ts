@@ -211,7 +211,9 @@ export class EditorBridge {
 			const known = done.get(el)
 			if (known) return known
 			const entry = byCanvas.get(el)
-			const page = entry?.stored.page ?? (typeof el.page === 'number' ? el.page : undefined)
+			// A copy held for undo is on the page it was where the pages were: its own \`page\` is the one it was
+			// read or made with, and an element moved to another page since keeps that stale one.
+			const page = entry?.stored.page ?? pageOfNew(el, placed.before) ?? undefined
 			const moved = movedWith(el, page, moves)
 			done.set(el, moved)
 			// The moved element stands for the same stored form (it didn't move in its page's user space), so an

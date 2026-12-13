@@ -26,7 +26,7 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
 	// What the view gets through its extensions (`view/extensions.ts`), registered before the view type: on a reload
-	// the view switch reopens PDF panes at once, and a view reads extensions' tools when it's made.
+	// the view switch reopens PDF panes at once, and a view reads extensions' tools as it opens.
 	// The view's own pop-up items and quoted passages, through the same API later features use.
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))

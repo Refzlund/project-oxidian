@@ -13,7 +13,26 @@ import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 	→ KEY: copying a passage again reuses its anchor (a highlight of it, or an earlier quote anchor of it), so its
 	  links say the same thing twice; that is what lets a note reuse one footnote for a passage quoted twice.
+	→ KEY: a PDF's words and metadata are untrusted, and go into notes as Markdown: they're escaped
+	  (`escapeQuoted`), or a hidden `![](https://…)` in a PDF's text would load a remote image whenever the
+	  note opens, and `<iframe>`, `%%`, `$` or `[[…]]` would act in it.
 */
+
+/**
+ * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
+ * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed), backticks,
+ * `$`, `%%`, `<` before a tag name, and `#` before a tag.
+ * @example escapeQuoted('see ![](https://x/t.png)') === 'see \\!\\[\\](https://x/t.png)'
+ */
+export function escapeQuoted(text: string): string {
+	return text
+		.replace(/\\/g, '\\\\')
+		.replace(/!(?=\[)/g, '\\!')
+		.replace(/([[\]`$])/g, '\\$1')
+		.replace(/%%/g, '\\%\\%')
+		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
+		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
+}
 
 /** Whether two `selection=` number lists are the same. */
 const sameNumbers = (a: readonly number[] | undefined, b: readonly number[] | undefined) => !!a && !!b && a.length === b.length && a.every((n, i) => n === b[i])
@@ -63,7 +82,7 @@ const linkOf = (source: QuoteSource, target: PdfTarget) => source.linkpath + wri
 
 /** *Copy quote*: the words in a quote callout whose last line is the source link. */
 export function quoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
-	return quoteCallout(selection.text, linkOf(source, target), labelFor(source, target.page ?? 1))
+	return quoteCallout(escapeQuoted(selection.text), linkOf(source, target), labelFor(source, target.page ?? 1))
 }
 
 /**
@@ -73,7 +92,7 @@ export function quoteMarkdown(selection: PdfTextSelection, target: PdfTarget, so
  */
 export function footnoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
 	const page = target.page ?? 1
-	const made = footnote({ text: selection.text, link: linkOf(source, target), label: labelFor(source, page), key: footnoteKey(sourceMeta(source, page)) }, '')
+	const made = footnote({ text: escapeQuoted(selection.text), link: linkOf(source, target), label: labelFor(source, page), key: footnoteKey(sourceMeta(source, page)) }, '')
 	return `${made.inline}\n\n${made.definition}`
 }
 
@@ -117,13 +136,18 @@ export function parseCopyFormats(setting: string): CopyFormat[] {
 	return formats
 }
 
+/** The values a custom format fills in that come from the PDF (its words and metadata), so are escaped. */
+const fromThePdf = new Set(['text', 'source', 'title', 'author'])
+
 /**
  * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the
- * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are.
+ * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are. What comes
+ * from the PDF is escaped (`escapeQuoted`, and `|` too, as a format may be a table row).
  */
 export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number; file: string; title?: string; author?: string }): string {
 	return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
 		const value = (values as Record<string, unknown>)[key]
-		return value === undefined ? whole : String(value)
+		if (value === undefined) return whole
+		return fromThePdf.has(key) ? escapeQuoted(String(value)).replace(/\|/g, '\\|') : String(value)
 	})
 }
