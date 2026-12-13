@@ -65,6 +65,14 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 	expect(selectionPart(3, text, { run: 0, offset: 4 }, { run: 0, offset: 4 })).toBeNull()
 })
 
+test('a selection over a page break reads as one passage: one paragraph, a word hyphenated across it joined', () => {
+	const page1 = pageText({ items: [run('Energy is conserved in every closed sys-', 72, 60, true)], styles: {} })
+	const page2 = pageText({ items: [run('tem we have measured.', 72, 700, true), run('A new paragraph.', 72, 680)], styles: {} })
+	const first = selectionPart(1, page1, { run: 0, offset: 0 }, { run: 0, offset: 40 })!
+	const second = selectionPart(2, page2, { run: 0, offset: 0 }, { run: 0, offset: 21 })!
+	expect(selectionText([first, second], [page1, page2])).toBe('Energy is conserved in every closed system we have measured.')
+})
+
 test('rectangles merge per line, but two columns on one line stay apart', () => {
 	const left: [number, number, number, number] = [72, 697, 200, 712]
 	const sameLine: [number, number, number, number] = [204, 697, 290, 712]

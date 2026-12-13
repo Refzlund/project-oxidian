@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion, writeCompanionNote } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
-import { firstCover, noteKeepsMore, pageListText, retireBlockers, uncoveredPages } from './retire'
+import { pageListText } from './naming'
+import { firstCover, noteKeepsMore, retireBlockers, uncoveredPages } from './retire'
 
 /** A companion note as the store writes it: a bookmark on page 1, nothing else. */
 function plainNote(change: (companion: Companion) => Companion = (c) => c): string {
@@ -63,5 +64,16 @@ describe('may the original go to the trash?', () => {
 		expect(blockers).toHaveLength(2)
 		expect(blockers[0]).toContain('page 1 isn’t in the new files')
 		expect(blockers[1]).toContain('comments, text or annotations')
+	})
+
+	test('a note in parts: each part is checked, its annotations brought forward by the main note’s remaps', () => {
+		// The main note renumbered pages once (version 1); the part's stroke was made on version 0.
+		const remaps = [{ id: 'r1', from: 0, to: 1, pages: Array.from({ length: 80 }, (_, i) => i + 1), sha256: 'pdf-1' }]
+		const main = plainNote((c) => ({ ...c, header: { ...c.header, pageMap: 1, remaps } }))
+		const part = (extra: Partial<Companion> = {}) =>
+			writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 1, remaps: [], part: '51-100' }, annotations: [{ id: 's1', type: 'stroke', page: 70, map: 0, x: 1, y: 1, w: 1, h: 1, points: [] } as unknown as Annotation], ...extra }, 'Paper.pdf')
+		expect(retireBlockers('Paper.pdf', [1, 2], main, [part()])).toEqual([])
+		expect(retireBlockers('Paper.pdf', [1, 2], main, [part({ broken: ['not json'] })])).toEqual(['Paper.pdf can’t go to the trash: its annotations note holds comments, text or annotations the new notes wouldn’t get.'])
+		expect(retireBlockers('Paper.pdf', [1, 2], main, [part() + '\nMy notes on chapter 3.\n'])).toHaveLength(1)
 	})
 })

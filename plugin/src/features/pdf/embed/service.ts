@@ -1,12 +1,15 @@
 import { Platform, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { companionPathFor, pdfPathForCompanion, readCompanionNote } from '../core/companion'
-import type { Annotation } from '../core/types'
+import { pdfPathForCompanion } from '../core/companion'
+import { companionFiles, companionStamp, readCompanionFiles } from '../store/companion-files'
+import type { Annotation, PdfTarget } from '../core/types'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, releaseDocument } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { placedAnnotations, type CommentLayer } from './layers'
 import { currentLook, type EmbedLook } from './look'
-import { canvasBudget } from './plan'
+import { canvasBudget, embedKindOf } from './plan'
+import type { PdfEditorEmbed } from '../view/pdf-view'
+import { loadMemory, onModeChosen } from '../view/view-memory'
 
 /*
 	──────────────────────────────
@@ -35,11 +38,23 @@ export interface OpenedPdf {
 /** What changed for a PDF's embeds. */
 export type PdfChange = 'pdf' | 'companion'
 
+/**
+ * Puts the PDF editor in an embed's place, limited to its pages (`view/pdf-view.ts`, `mountPdfEditor`).
+ * @returns `close`, which writes what's unsaved and takes the editor out
+ */
+export type EditInPlace = (el: HTMLElement, file: TFile, embed: PdfEditorEmbed) => { close(): Promise<void> }
+
 export class PdfEmbeds {
 	/** The comments system's pins in embeds; none until it registers (see `CommentLayer`). */
 	commentLayer: CommentLayer | null = null
+	/**
+	 * Editing an embed in place; given by `registerPdf` (the view's editor isn't imported here, so embeds load
+	 * without it). Null until then: the pencil opens the PDF view instead.
+	 */
+	editInPlace: EditInPlace | null = null
 	#listeners = new Map<string, Set<(change: PdfChange) => void>>()
-	#lookListeners = new Set<() => void>()
+	/** Heard when how pages look changes: every one on a theme change, a PDF's own when its look is chosen. */
+	#lookListeners = new Map<string, Set<() => void>>()
 	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]> }>()
 
 	constructor(readonly plugin: OxidianPlugin) {
@@ -60,7 +75,8 @@ export class PdfEmbeds {
 		plugin.registerEvent(app.vault.on('create', (file) => changed(file)))
 		plugin.registerEvent(app.vault.on('delete', (file) => changed(file)))
 		plugin.registerEvent(app.vault.on('rename', (file, oldPath) => changed(file, oldPath)))
-		plugin.registerEvent(app.workspace.on('css-change', () => this.#lookListeners.forEach((listener) => listener())))
+		plugin.registerEvent(app.workspace.on('css-change', () => this.#lookListeners.forEach((set) => set.forEach((listener) => listener()))))
+		plugin.register(onModeChosen((path) => this.#lookListeners.get(path)?.forEach((listener) => listener())))
 	}
 
 	get app(): App {
@@ -72,9 +88,9 @@ export class PdfEmbeds {
 		return this.plugin.settings.data.pdf.enabled
 	}
 
-	/** The `embedLayers` setting: the layers an embed shows when its link doesn't say. */
-	get layersSetting(): string {
-		return this.plugin.settings.data.pdf.embedLayers
+	/** The `embedLayers` setting for an embed's kind: the layers it shows when its link doesn't say. */
+	layersSettingFor(target: PdfTarget): string {
+		return this.plugin.settings.data.pdf.embedLayers[embedKindOf(target)]
 	}
 
 	/** The pixels a canvas may hold on this device. */
@@ -82,15 +98,20 @@ export class PdfEmbeds {
 		return Platform.isMobile ? canvasBudget.mobile : canvasBudget.desktop
 	}
 
-	/** How pages look now (the settings' mode for the theme in use). */
-	look(el: HTMLElement): EmbedLook {
-		return currentLook(this.plugin.settings.data.pdf, el)
+	/** How a PDF's pages look now: the look chosen for it on this device, else the settings' for the theme in use. */
+	look(el: HTMLElement, pdfPath: string): EmbedLook {
+		return currentLook(this.plugin.settings.data.pdf, el, loadMemory(this.app, pdfPath)?.mode)
 	}
 
-	/** Hears the theme change; returns a function that stops listening. */
-	onLook(listener: () => void): () => void {
-		this.#lookListeners.add(listener)
-		return () => this.#lookListeners.delete(listener)
+	/** Hears how a PDF's pages look change (the theme, or the look chosen for it); returns a function that stops listening. */
+	onLook(pdfPath: string, listener: () => void): () => void {
+		const set = this.#lookListeners.get(pdfPath) ?? new Set()
+		set.add(listener)
+		this.#lookListeners.set(pdfPath, set)
+		return () => {
+			set.delete(listener)
+			if (!set.size && this.#lookListeners.get(pdfPath) === set) this.#lookListeners.delete(pdfPath)
+		}
 	}
 
 	/** Hears a PDF (or its companion note) change, by the PDF's path; returns a function that stops listening. */
@@ -152,16 +173,17 @@ export class PdfEmbeds {
 	}
 
 	/**
-	 * The PDF's annotations from its companion note, placed in the note's current page numbering; none when it
-	 * has no note. Read once per change of the note, shared by every embed of the PDF.
+	 * The PDF's annotations from its companion note (all its parts, when it is split by pages), placed in the
+	 * note's current page numbering; none when it has no note. Read once per change of the notes, shared by every
+	 * embed of the PDF.
 	 */
 	annotations(pdf: TFile): Promise<Annotation[]> {
-		const note = this.app.vault.getFileByPath(companionPathFor(pdf.path))
-		if (!note) return Promise.resolve([])
-		const stamp = `${note.stat.mtime}|${note.stat.size}`
+		const notes = companionFiles(this.app.vault, pdf.path)
+		if (!notes.size) return Promise.resolve([])
+		const stamp = companionStamp(notes)
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
-		const annotations = this.app.vault.cachedRead(note).then((text) => placedAnnotations(readCompanionNote(text).companion))
+		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file)).then(({ companion }) => (companion ? placedAnnotations(companion) : []))
 		annotations.catch(() => this.#annotations.delete(pdf.path))
 		this.#annotations.set(pdf.path, { stamp, annotations })
 		return annotations

@@ -19,8 +19,10 @@ export interface OpenedPdf {
 	geometries: PageGeometry[]
 	/** Each page's slot and matrix, for the geometries, the view's turn and the writing beside the pages. */
 	arrangement: Arrangement
-	/** The view's turn the arrangement's matrices were made for. */
+	/** The view's turn the arrangement's matrices were made for, when every page has the same (else `turns`). */
 	rotation?: number
+	/** Each page's turn the arrangement's matrices were made for (index 0 = page 1): `rotation` and its own. */
+	turns?: readonly number[]
 	stopGeometry: () => void
 	/**
 	 * Pages after the first may still stand in with page 1's size and turn (`readGeometries`): ink drawn now

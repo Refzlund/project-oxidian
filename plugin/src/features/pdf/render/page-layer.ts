@@ -3,9 +3,9 @@ import { strokeCss } from '../../../shared/colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
-import { isScannedPage } from '../core/paper'
+import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } from '../core/paper'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
-import { pageMarkShapes, quoteBadges, quoteMarks } from './page-marks'
+import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
@@ -34,6 +34,8 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  mixes with the page under it. Ink is the drawing editor's. Underlines, strikethroughs and squiggles are
 	  SVG paths over a transparent box per line (the box takes the selected highlight's outline); passages
 	  quoted in notes get a faint underline and a *quoted in* badge right of the page (`setQuoted`).
+	→ KEY: areas marked for redaction are hatched outlines over everything else, the content under them still
+	  readable: only a redacted copy removes it.
 	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
 	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
 */
@@ -83,6 +85,10 @@ interface Flash {
 	until: number
 }
 
+/** How finely the paper around a cleared area is drawn to sample its colour (pixels a point), and the ring's width (pixels). */
+const sampleScale = 2
+const sampleRing = 3
+
 /** How long a link's target flashes (ms); the CSS animation fades it over the same time. */
 const flashFor = 1600
 
@@ -117,6 +123,8 @@ export class PageLayer implements DrawingBackground {
 	#selected: string | null = null
 	/** How many notes quote each annotation, by id (`setQuoted`). */
 	#quoted: ReadonlyMap<string, number> = new Map()
+	/** The cleared area shown uncovered while it's pressed and held, or null. */
+	#revealed: string | null = null
 	#flash: Flash | null = null
 	#marquee: HTMLDivElement | null = null
 	#camera: Camera = { x: 0, y: 0, zoom: 1 }
@@ -170,7 +178,7 @@ export class PageLayer implements DrawingBackground {
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
-	/** Outlines a highlight (selected in the view), or none. */
+	/** Outlines a highlight, cleared area or redaction mark (selected in the view), or none. */
 	setSelected(id: string | null): void {
 		if (id === this.#selected) return
 		this.#selected = id
@@ -186,6 +194,45 @@ export class PageLayer implements DrawingBackground {
 	/** Shows what cleared areas cover (held U, *Show originals*). */
 	setUncovered(on: boolean): void {
 		this.#root?.toggleClass('is-uncovered', on)
+	}
+
+	/** Shows what one cleared area covers, fully (pressed and held), or none. */
+	revealCover(id: string | null): void {
+		if (id === this.#revealed) return
+		this.#revealed = id
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/**
+	 * The paper's colour just outside a rectangle on a page (*Clear area*): that part of the page drawn afresh in
+	 * its own colours, and the middle value of the ring of pixels around the rectangle (`core/paper.ts`). White
+	 * when no paper is left around it (the whole page).
+	 *
+	 * → NOTE: drawn afresh rather than read from the canvases shown: those may be tiles at several zooms, or a
+	 *   drawing stretched while the view waits to render, and a page's look (Theme mode) is a filter over them.
+	 */
+	async paperAround(page: number, rect: UserRect): Promise<string> {
+		const matrix = this.matrixOf(page)
+		const slot = this.#slots[page - 1]
+		const doc = this.#root?.ownerDocument
+		if (!matrix || !slot || !doc) return '#ffffff'
+		const area = sampleRegion(rectToDisplay(matrix, rect), slot, sampleScale, sampleRing)
+		if (!area) return '#ffffff'
+
+		const pdfPage = await this.#page(page - 1)
+		const viewport = pdfPage.getViewport({ scale: sampleScale, rotation: this.#rotationOf(pdfPage, page - 1) })
+		const canvas = doc.createElement('canvas')
+		canvas.width = area.region.w
+		canvas.height = area.region.h
+		const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+		if (!context) throw new Error('No 2D canvas context')
+		try {
+			const transform = [1, 0, 0, 1, -area.region.x, -area.region.y]
+			await pdfPage.render({ canvasContext: context, viewport, transform, background: 'white', intent: 'display' }).promise
+			return borderColour(ringPixels(context.getImageData(0, 0, canvas.width, canvas.height), area.inner, sampleRing))
+		} finally {
+			canvas.width = canvas.height = 0
+		}
 	}
 
 	/** Flashes boxes on a page (display space of that page) for a moment: a link's target. */
@@ -355,7 +402,9 @@ export class PageLayer implements DrawingBackground {
 		context.filter = 'none'
 		context.scale(scale, scale)
 		const matrix = this.matrixOf(page)
-		if (matrix) drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, this.options.theme.dark && this.options.mode === 'theme')
+		if (!matrix) return
+		const redactions = redactionMarks(this.#annotations, page, matrix).map((mark) => mark.box)
+		drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, this.options.theme.dark && this.options.mode === 'theme', redactions)
 	}
 
 	/** Drawing settings for this device. */
@@ -606,7 +655,10 @@ export class PageLayer implements DrawingBackground {
 		}
 	}
 
-	/** Draws the page's highlights, cleared areas and quoted passages, in the colours and blend of its paper. */
+	/**
+	 * Draws the page's cleared areas, highlights, redaction marks and quoted passages, in the colours and blend of
+	 * its paper.
+	 */
 	#drawAnnotations(index: number, shown: ShownPage): void {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
@@ -632,7 +684,8 @@ export class PageLayer implements DrawingBackground {
 		}
 		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
-				at(shown.annotations.createDiv({ cls: 'oxidian-pdf-cover', attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
+				const cls = ['oxidian-pdf-cover', ...(mark.id === this.#selected ? ['is-selected'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
+				at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
 				continue
 			}
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
@@ -640,6 +693,9 @@ export class PageLayer implements DrawingBackground {
 			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
 			el.style.setProperty('--oxidian-pdf-mark-colour', strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
+		}
+		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {
+			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(mark.id === this.#selected ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
 		}
 		const slot = this.#slots[index]
 		if (!slot || !this.#quoted.size) return

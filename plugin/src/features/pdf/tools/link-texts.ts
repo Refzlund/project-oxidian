@@ -7,9 +7,9 @@
 	Canvas file and the core Bookmarks list. Each returns edits (for *Undo link changes*) and the links
 	the notice lists; `link-holders.ts` reads and writes the files.
 
-	→ KEY: the shared comments system's `<!-- oxidian-comments -->` sections are left alone in every note:
-	  their links are rewritten by the comments code's own holder (Docs/PDFs (design).md → When pages
-	  change, links follow), and two writers in one section would fight.
+	→ KEY: the shared comments system's `<!-- oxidian-comments -->` sections are plain Markdown thread lines,
+	  so their links follow with the note's other links; only the link text changes, never the section's
+	  lines or markers. A comments feature that keeps links somewhere else adds its own holder for those.
 	→ NOTE: fenced blocks are code to the Markdown pass (`rewriteMarkdownLinks` skips them), so a link in
 	  a drawing's JSON line is rewritten once, by its block pass, never twice.
 */
@@ -27,30 +27,15 @@ export interface TextRewrite {
 	problems: LinkProblem[]
 }
 
-/** The shared comments system's section markers (Docs/Comments (design).md). */
-const commentsSection = /<!-- oxidian-comments -->[\s\S]*?(?:<!-- \/oxidian-comments -->|$)/g
-
-/** Where a note's comments sections are, as [from, to) ranges. */
-export function commentRanges(text: string): [number, number][] {
-	return [...text.matchAll(commentsSection)].map((m) => [m.index, m.index + m[0].length])
-}
-
-/** Whether [from, to) lies inside one of the ranges. */
-const inside = (ranges: readonly [number, number][], from: number, to: number) => ranges.some(([start, end]) => from >= start && to <= end)
-
 /**
- * A note's Markdown links and embeds to the PDF rewritten (frontmatter included, code and comments
- * sections left alone).
+ * A note's Markdown links and embeds to the PDF rewritten: frontmatter and comments sections included,
+ * code left alone.
  *
  * @param namesPdf - whether a link path names the PDF, as resolved from this note
  * @param remap - with `files` as link paths written from this note
  */
 export function rewriteNoteLinks(text: string, namesPdf: NamesPdf, remap: LinkRemap): TextRewrite {
-	const result = rewriteMarkdownLinks(text, namesPdf, remap)
-	const skip = commentRanges(text)
-	if (!skip.length) return result
-	const edits = result.edits.filter((edit) => !inside(skip, edit.from, edit.to))
-	return { text: applyEdits(text, edits).text, edits, problems: result.problems.filter((p) => !inside(skip, p.from, p.to)) }
+	return rewriteMarkdownLinks(text, namesPdf, remap)
 }
 
 /**
@@ -193,12 +178,14 @@ export function rewriteCanvasLinks(text: string, pdfPath: string, namesPdf: Name
 	for (const node of objects) {
 		const file = node.get('file')
 		const subpath = node.get('subpath')
-		if (node.get('type')?.value !== 'file' || file?.value !== pdfPath || !subpath) continue
-		const change = remapSubpath(subpath.value, pathRemap)
+		if (node.get('type')?.value !== 'file' || file?.value !== pdfPath) continue
+		// A node with no subpath shows the whole PDF: it moves only when the PDF goes away (`wholeFile`).
+		const change = remapSubpath(subpath?.value ?? '', pathRemap)
 		if (change.status === 'unchanged') continue
-		if (change.status !== 'changed') problems.push({ from: subpath.from, to: subpath.to, text: `${file.value}${subpath.value}`, status: change.status })
+		const at = subpath ?? file
+		if (change.status !== 'changed') problems.push({ from: at.from, to: at.to, text: `${file.value}${subpath?.value ?? ''}`, status: change.status })
 		if (change.status === 'deleted') continue
-		edits.push({ from: subpath.from, to: subpath.to, insert: JSON.stringify(change.subpath), original: text.slice(subpath.from, subpath.to) })
+		if (subpath && change.subpath !== subpath.value) edits.push({ from: subpath.from, to: subpath.to, insert: JSON.stringify(change.subpath), original: text.slice(subpath.from, subpath.to) })
 		if (change.file !== undefined && change.file !== file.value) edits.push({ from: file.from, to: file.to, insert: JSON.stringify(change.file), original: text.slice(file.from, file.to) })
 	}
 	// Text nodes hold Markdown; their strings are the only others that can hold a link with a page.
@@ -229,7 +216,8 @@ export interface BookmarkItem {
 export interface BookmarkChange {
 	item: BookmarkItem
 	path: string
-	subpath: string
+	/** Undefined for a bookmark of the whole PDF. */
+	subpath: string | undefined
 }
 
 /**
@@ -244,13 +232,14 @@ export function rewriteBookmarks(items: BookmarkItem[], pdfPath: string, pathRem
 	const walk = (list: BookmarkItem[], depth: number) => {
 		for (const item of list) {
 			if (item.type === 'group' && Array.isArray(item.items) && depth < 32) walk(item.items, depth + 1)
-			if (item.type !== 'file' || item.path !== pdfPath || !item.subpath) continue
-			const change = remapSubpath(item.subpath, pathRemap)
+			if (item.type !== 'file' || item.path !== pdfPath) continue
+			// A bookmark with no subpath is the whole PDF: it moves only when the PDF goes away (`wholeFile`).
+			const change = remapSubpath(item.subpath ?? '', pathRemap)
 			if (change.status === 'unchanged') continue
-			if (change.status !== 'changed') problems.push({ text: item.title || `${item.path}${item.subpath}`, status: change.status })
+			if (change.status !== 'changed') problems.push({ text: item.title || `${item.path}${item.subpath ?? ''}`, status: change.status })
 			if (change.status === 'deleted') continue
 			changes.push({ item, path: item.path, subpath: item.subpath })
-			item.subpath = change.subpath
+			if (item.subpath !== undefined || change.subpath) item.subpath = change.subpath
 			if (change.file !== undefined) item.path = change.file
 		}
 	}

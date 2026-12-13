@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { isDarkPaper, isScannedPage, luminance, paperColour, parseHex, ringPixels } from './paper'
+import { isDarkPaper, isScannedPage, luminance, paperColour, parseHex, ringPixels, sampleRegion, type Pixels } from './paper'
 
 /** A small seeded random source, so property loops are repeatable. */
 function seeded(seed: number) {
@@ -60,6 +60,46 @@ describe('ringPixels', () => {
 		expect(reds).toEqual([0, 1, 2, 3, 4, 5, 9, 10, 14, 15, 19, 20, 21, 22, 23, 24])
 		// At the picture's corner only the inside part of the ring exists.
 		expect(ringPixels({ data, width: 5, height: 5 }, { x: 0, y: 0, w: 2, h: 2 }, 1).length / 4).toBe(5)
+	})
+})
+
+describe('sampleRegion', () => {
+	test('the area and its ring at the scale drawn, the area placed inside it', () => {
+		expect(sampleRegion({ x: 10, y: 20, w: 30, h: 5 }, { w: 100, h: 100 }, 2, 3)).toEqual({
+			region: { x: 17, y: 37, w: 66, h: 16 },
+			inner: { x: 3, y: 3, w: 60, h: 10 }
+		})
+	})
+
+	test('clipped to the page: the ring past its edge is not paper', () => {
+		const at = sampleRegion({ x: 0, y: 90, w: 20, h: 10 }, { w: 100, h: 100 }, 2, 3)
+		expect(at).toEqual({ region: { x: 0, y: 177, w: 43, h: 23 }, inner: { x: 0, y: 3, w: 40, h: 20 } })
+		expect(sampleRegion({ x: 120, y: 0, w: 10, h: 10 }, { w: 100, h: 100 }, 2, 3)).toBeNull()
+	})
+
+	test('drawn, cut out and sampled: a cream page with a dark word inside the area gives the cream', () => {
+		// A 100×60 point page drawn at 2 pixels a point: cream, a black word, and a dark rule crossing the ring.
+		const scale = 2
+		const page = { w: 100, h: 60 }
+		const width = page.w * scale
+		const height = page.h * scale
+		const data = new Uint8ClampedArray(width * height * 4)
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				const word = x >= 50 && x < 90 && y >= 40 && y < 50
+				const rule = y === 30
+				data.set(word || rule ? [10, 10, 10, 255] : [244, 236, 216, 255], (y * width + x) * 4)
+			}
+		}
+		const at = sampleRegion({ x: 20, y: 16, w: 30, h: 12 }, page, scale, 3)!
+		// What drawing only the region gives: the page's pixels from the region's corner.
+		const cut = new Uint8ClampedArray(at.region.w * at.region.h * 4)
+		for (let y = 0; y < at.region.h; y++) {
+			const from = ((at.region.y + y) * width + at.region.x) * 4
+			cut.set(data.subarray(from, from + at.region.w * 4), y * at.region.w * 4)
+		}
+		const region: Pixels = { data: cut, width: at.region.w, height: at.region.h }
+		expect(paperColour(ringPixels(region, at.inner, 3))).toBe('#f4ecd8')
 	})
 })
 

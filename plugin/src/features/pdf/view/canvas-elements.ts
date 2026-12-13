@@ -71,12 +71,14 @@ function union(a: DisplayBox | null, b: DisplayBox): DisplayBox {
 /**
  * Places every page: its display matrix (its `/Rotate` and the view's turn) and its slot, which grows to hold
  * the writing beside it (and *Room to write*).
- * @param matrices - the matrices of an arrangement made before, reused when the turn is the same, so cached
+ * @param rotation - the view's turn (clockwise degrees): of every page, or of each (index 0 = page 1)
+ * @param matrices - the matrices of an arrangement made before, reused when the turns are the same, so cached
  *   outside boxes stay valid
  */
-export function arrange(geometries: readonly PageGeometry[], rotation: number, options: LayoutOptions, annotations: readonly Annotation[], matrices?: readonly Matrix[]): Arrangement {
-	const own = geometries.map((g, i) => matrices?.[i] ?? displayMatrix(g, rotation))
-	const sizes = geometries.map((g) => displaySize(g, rotation))
+export function arrange(geometries: readonly PageGeometry[], rotation: number | readonly number[], options: LayoutOptions, annotations: readonly Annotation[], matrices?: readonly Matrix[]): Arrangement {
+	const turn = (i: number) => (typeof rotation === 'number' ? rotation : (rotation[i] ?? 0))
+	const own = geometries.map((g, i) => matrices?.[i] ?? displayMatrix(g, turn(i)))
+	const sizes = geometries.map((g, i) => displaySize(g, turn(i)))
 	const outside: (DisplayBox | null)[] = geometries.map(() => null)
 	for (const annotation of annotations) {
 		if (!isInk(annotation) || annotation.unplaced || !onPage(annotation.page, geometries.length)) continue
@@ -94,13 +96,15 @@ export function samePages(a: readonly PageSlot[], b: readonly PageSlot[]): boole
 
 /**
  * The ink annotations as the editor shows them, with what each came from (for `storedFrom`).
- * @returns elements in stored order; annotations on pages the PDF doesn't have, and unplaced ones, are left out
+ * @returns elements in stored order; annotations on pages the PDF doesn't have, on pages not shown (hidden
+ *   slots), and unplaced ones, are left out (and so kept as they are, `storedFrom`)
  */
 export function inkOnCanvas(annotations: readonly Annotation[], arrangement: Arrangement): { elements: DrawingElement[]; shown: Map<string, Shown> } {
 	const elements: DrawingElement[] = []
 	const shown = new Map<string, Shown>()
 	for (const annotation of annotations) {
 		if (!isInk(annotation) || annotation.unplaced || !onPage(annotation.page, arrangement.slots.length)) continue
+		if (arrangement.slots[annotation.page - 1].hidden) continue
 		const i = annotation.page - 1
 		const canvas = elementToCanvas(annotation, arrangement.slots[i].page, arrangement.matrices[i]) as DrawingElement
 		elements.push(canvas)

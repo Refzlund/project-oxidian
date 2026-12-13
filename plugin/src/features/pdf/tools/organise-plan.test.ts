@@ -3,7 +3,7 @@ import { makeRemap } from '../core/remap'
 import { corpusFile } from '../testing/corpus'
 import { pageText, readWithPdfjs } from '../write/pdfjs-in-tests'
 import { organise } from './engine'
-import { describeChange, dropTarget, moveIsNoOp, organised, type OrganiseStep } from './organise-plan'
+import { describeChange, dropTarget, gridPositions, moveIsNoOp, organised, type OrganiseStep } from './organise-plan'
 
 describe('dropping pages in the grid', () => {
 	test('lands before the first page at the drop place that isn’t moving, or at the end', () => {
@@ -50,6 +50,21 @@ describe('what the grid shows', () => {
 		expect(describeChange(4, slots, map)).toBe('1 page deleted, 1 page turned, pages moved (4 pages → 3)')
 		const none = organised(4, [])
 		expect(describeChange(4, none.slots, none.map)).toBe('No changes')
+	})
+})
+
+describe('pages on disk found in the grid (the sidebar\'s page menu)', () => {
+	test('each page at its position now, ascending; deleted pages left out; a duplicated page by its first copy', () => {
+		const { map } = organised(4, [
+			{ kind: 'delete', pages: [2] },
+			{ kind: 'move', pages: [3], before: 1 },
+			{ kind: 'duplicate', pages: [2] }
+		])
+		// Steps count the grid as it stands: [1, 3, 4] → [4, 1, 3] → [4, 1, 1, 3]. Page 2 is gone.
+		expect(map).toEqual([2, null, 4, 1])
+		expect(gridPositions(map, [1, 2, 3, 4])).toEqual([1, 2, 4])
+		expect(gridPositions(map, [2])).toEqual([])
+		expect(gridPositions(map, [9])).toEqual([])
 	})
 })
 

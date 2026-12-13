@@ -1,7 +1,16 @@
+/** A cache with a `limit` already holds that many things, all in use: a new one would pass it. */
+export class RefCacheFull extends Error {
+	constructor(readonly limit: number) {
+		super(`At most ${limit} can be open at once`)
+		this.name = 'RefCacheFull'
+	}
+}
+
 /**
  * Shared things that are costly to open (PDF documents): each is opened once and handed to every user, and
  * kept a while after the last user lets go, so reopening a recent PDF is instant. At most `capacity` unused
- * ones are kept; the one let go of longest ago goes first. Things in use are never disposed of, however many.
+ * ones are kept; the one let go of longest ago goes first. Things in use are never disposed of; with a
+ * `limit`, no more than that many are held at all, and a new one is refused while all of them are in use.
  */
 export class RefCache<V> {
 	#entries = new Map<string, { value: V; refs: number; released: number }>()
@@ -11,19 +20,25 @@ export class RefCache<V> {
 	/**
 	 * @param capacity - how many unused things are kept (8 on computers, 3 on phones for PDFs).
 	 * @param dispose - frees one; called when it's evicted or forgotten.
+	 * @param limit - how many may be held at all, in use or not (3 PDFs on phones); none when not given.
 	 */
 	constructor(
 		private capacity: number,
-		private dispose: (value: V) => void
+		private dispose: (value: V) => void,
+		private limit = Number.POSITIVE_INFINITY
 	) {}
 
-	/** The thing under `key`, opened with `open` when it isn't held; the caller must `release` it once. */
+	/**
+	 * The thing under `key`, opened with `open` when it isn't held; the caller must `release` it once.
+	 * @throws {RefCacheFull} when it isn't held and `limit` things are, all in use (unused ones make room first)
+	 */
 	acquire(key: string, open: () => V): V {
 		const entry = this.#entries.get(key)
 		if (entry) {
 			entry.refs++
 			return entry.value
 		}
+		this.#makeRoom()
 		const value = open()
 		this.#entries.set(key, { value, refs: 1, released: 0 })
 		return value
@@ -56,8 +71,26 @@ export class RefCache<V> {
 		return Object.fromEntries([...this.#entries].map(([key, entry]) => [key, entry.refs]))
 	}
 
+	/** The things nobody uses, the one let go of longest ago first. */
+	#unused(): string[] {
+		return [...this.#entries]
+			.filter(([, entry]) => entry.refs === 0)
+			.sort((a, b) => a[1].released - b[1].released)
+			.map(([key]) => key)
+	}
+
 	#evict(): void {
-		const unused = [...this.#entries].filter(([, entry]) => entry.refs === 0).sort((a, b) => a[1].released - b[1].released)
-		for (const [key] of unused.slice(0, Math.max(0, unused.length - this.capacity))) this.forget(key)
+		const unused = this.#unused()
+		for (const key of unused.slice(0, Math.max(0, unused.length - this.capacity))) this.forget(key)
+	}
+
+	/** Below the limit for one more: unused things go, the one let go of longest ago first; refused when all are in use. */
+	#makeRoom(): void {
+		const unused = this.#unused()
+		while (this.#entries.size >= this.limit) {
+			const key = unused.shift()
+			if (key === undefined) throw new RefCacheFull(this.limit)
+			this.forget(key)
+		}
 	}
 }

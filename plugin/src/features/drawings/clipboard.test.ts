@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { chartBlock } from '../charts/block-source'
 import { defaultChart } from '../charts/definition'
-import { copyText, elementsAsMarkdown, pastedFrom, type MarkdownLinks } from './clipboard'
+import { copyText, elementsAsMarkdown, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 import { toClipboard } from './edit'
 import type { BoxElement, DrawingElement, PathElement, StrokeElement } from './model'
 
@@ -138,5 +139,36 @@ describe('pasting a copy back', () => {
 		expect(pastedFrom('Label', toClipboard(shapes))?.map((el) => el.id)).toEqual(['r', 's'])
 		// Something that isn't the drawing's form under that type is passed over.
 		expect(pastedFrom('hello', 'nonsense')).toBeNull()
+	})
+})
+
+describe('text selected in the background takes copy and cut from the selected elements', () => {
+	/** An editor with a PDF's pages behind it (one sentence on them) and a field elsewhere. */
+	function page() {
+		const doc = new Window().document as unknown as Document
+		doc.body.innerHTML = '<div class="editor"><div class="background"><span class="line">Energy is conserved.</span></div><p class="other">Elsewhere</p></div>'
+		const select = (node: Node, from: number, to: number) => {
+			const range = doc.createRange()
+			range.setStart(node, from)
+			range.setEnd(node, to)
+			const selection = doc.getSelection()!
+			selection.removeAllRanges()
+			selection.addRange(range)
+			return selection
+		}
+		return { doc, background: doc.querySelector('.background')!, line: doc.querySelector('.line')!.firstChild!, other: doc.querySelector('.other')!.firstChild!, select }
+	}
+
+	test('words selected on the pages: the text is copied, not the shapes', () => {
+		const { background, line, select } = page()
+		expect(textSelectedIn(background, select(line, 0, 6))).toBe(true)
+	})
+
+	test('no text selected, text selected elsewhere, or no background: the shapes are', () => {
+		const { background, line, other, select } = page()
+		expect(textSelectedIn(background, select(line, 3, 3))).toBe(false)
+		expect(textSelectedIn(background, select(other, 0, 4))).toBe(false)
+		expect(textSelectedIn(undefined, select(line, 0, 6))).toBe(false)
+		expect(textSelectedIn(background, null)).toBe(false)
 	})
 })

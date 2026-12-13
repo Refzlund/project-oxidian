@@ -5099,11 +5099,37 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	filter: var(--oxidian-pdf-filter);
 }
 
-/* Held U or *Show originals*: what cleared areas cover shows through an outline. */
+/* Held U or *Show originals*: every cleared area outlined, what it covers showing through faintly. */
 .oxidian-pdf-pages.is-uncovered .oxidian-pdf-cover {
+	opacity: 0.75;
+	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
+}
+
+/* A cleared area pressed and held: what it covers, fully, until let go. */
+.oxidian-pdf-cover.is-revealed {
 	background: none !important;
 	filter: none;
-	outline: 1px dashed var(--text-muted);
+	opacity: 1;
+	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
+}
+
+/* A cleared area or a redaction mark clicked (its pop-up deletes it). */
+.oxidian-pdf-cover.is-selected,
+.oxidian-pdf-redaction.is-selected {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* Marked for redaction: a hatched red outline, the content under it still readable (only the redacted copy removes it). */
+.oxidian-pdf-redaction {
+	position: absolute;
+	--oxidian-pdf-hatch: calc(1px / var(--oxidian-pdf-zoom, 1));
+	box-shadow: inset 0 0 0 calc(1.5px / var(--oxidian-pdf-zoom, 1)) rgba(var(--color-red-rgb), 0.9);
+	background: repeating-linear-gradient(
+		-45deg,
+		rgba(var(--color-red-rgb), 0.45) 0 var(--oxidian-pdf-hatch),
+		transparent var(--oxidian-pdf-hatch) calc(var(--oxidian-pdf-hatch) * 6)
+	);
 }
 
 /* A link's target, flashed for a moment as the view goes there. */
@@ -5183,6 +5209,13 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	user-select: none;
 }
 
+.oxidian-pdf-popup-label {
+	padding: 0 var(--size-4-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
 .oxidian-pdf-popup-title {
 	position: absolute;
 	width: 1px;
@@ -5256,8 +5289,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	display: none;
 }
 
-/* Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer unless the setting shows them. */
-body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]) {
+/* Companion notes (`Paper.pdf.annotations.md`, and the parts of a big one: `Paper.pdf.annotations 51-100.md`) are
+   hidden in the file explorer unless the setting shows them. CSS can't ask for digits, so a note the person
+   named `….pdf.annotations something.md` would be hidden too. */
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]),
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pdf.annotations ' i][data-path$='.md' i]) {
 	display: none;
 }
 
@@ -5917,6 +5953,20 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	max-width: 100%;
 }
 
+/* In a hover preview, a page taller than the preview scrolls; a link to a passage scrolls to it (`pdf-embed.ts`). */
+.hover-popover .oxidian-pdf-embed {
+	overflow-y: auto;
+}
+
+/* A link's passage (`id=`, `selection=`) on the page its embed or hover preview shows. */
+.oxidian-pdf-embed-passage {
+	position: absolute;
+	border-radius: 2px;
+	outline: 2px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+	pointer-events: none;
+}
+
 .oxidian-pdf-embed-single {
 	max-width: 100%;
 	border-radius: var(--radius-s);
@@ -5976,6 +6026,19 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	.oxidian-pdf-embed-actions {
 		opacity: 1;
 	}
+}
+
+/* Edited in place (`view/pdf-view.ts`, `mountPdfEditor`): the PDF view's editor stands in for the picture,
+   framed as a drawing edited in place is. */
+.oxidian-pdf-embed.is-editing > :is(.oxidian-pdf-embed-box, .oxidian-pdf-embed-actions, .oxidian-pdf-embed-status) {
+	display: none;
+}
+
+.oxidian-pdf-embed-editor {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
 }
 
 /* A page that couldn't be read says so in its own place; the rest of the embed stays. */
@@ -6304,6 +6367,14 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	margin: var(--size-4-2) 0;
 }
 
+/* *Make searchable* beside the scan's buttons, pushed to the bar's end. */
+.oxidian-pdf-scan-ocr {
+	display: inline-flex;
+	gap: var(--size-4-2);
+	align-items: center;
+	margin-left: auto;
+}
+
 .oxidian-pdf-scan {
 	display: flex;
 	gap: var(--size-4-3);
@@ -6426,4 +6497,67 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 .oxidian-pdf-tools-card-text {
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
+}
+
+/* Organising in the view's sidebar: its tab widens the sidebar into a grid (a drawer takes most of the pane). */
+.oxidian-pdf-sidebar.is-wide {
+	width: max(var(--oxidian-pdf-sidebar-width, 220px), min(640px, 60%));
+}
+
+.oxidian-pdf-sidebar.is-drawer.is-wide {
+	width: 92%;
+}
+
+.oxidian-pdf-organise-panel {
+	height: 100%;
+	overflow-y: auto;
+	padding: var(--size-4-2);
+}
+
+.oxidian-pdf-organise-panel .oxidian-pdf-organise {
+	max-height: none;
+	overflow: visible;
+	grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+
+.oxidian-pdf-organise-panel .modal-button-container {
+	position: sticky;
+	bottom: calc(-1 * var(--size-4-2));
+	padding: var(--size-4-2) 0;
+	background: var(--background-secondary);
+}
+
+.oxidian-pdf-organise-thumb {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #fff;
+	transition: transform 0.15s ease;
+}
+
+.oxidian-pdf-organise-thumb canvas {
+	display: block;
+	height: auto;
+}
+
+.oxidian-pdf-organise-thumb.is-failed {
+	outline: 1px dashed var(--background-modifier-border);
+}
+
+/* The view's *PDF tools* button, after the display menu's (`view/tools-wiring.ts`): as big a target as it is. */
+.oxidian-pdf-tools-button {
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+/* The display menu's *Show* toggles (`view/layer-toggles.ts`): a hidden layer is left undrawn, nothing else. */
+.oxidian-pdf-hide-highlights .oxidian-pdf-highlight,
+.oxidian-pdf-hide-covers .oxidian-pdf-cover,
+.oxidian-pdf-hide-forms .oxidian-pdf-forms {
+	display: none;
+}
+
+.oxidian-pdf-hide-ink .oxidian-drawing-el {
+	visibility: hidden;
 }

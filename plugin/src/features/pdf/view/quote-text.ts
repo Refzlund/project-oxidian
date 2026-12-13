@@ -14,7 +14,29 @@ import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 	→ KEY: copying a passage again reuses its anchor (a highlight of it, or an earlier quote anchor of it), so its
 	  links say the same thing twice; that is what lets a note reuse one footnote for a passage quoted twice.
+	→ KEY: a passage running over pages gets an anchor on each (`anchorParts`); links point at its first page's,
+	  the later pages' anchors continue it (`continues`), and its words and source label are the whole passage's
+	  (`p. 3–4`).
+	→ KEY: a PDF's words and metadata are untrusted, and go into notes as Markdown: they're escaped
+	  (`escapeQuoted`), or a hidden `![](https://…)` in a PDF's text would load a remote image whenever the
+	  note opens, and `<iframe>`, `%%`, `$` or `[[…]]` would act in it.
 */
+
+/**
+ * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
+ * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed), backticks,
+ * `$`, `%%`, `<` before a tag name, and `#` before a tag.
+ * @example escapeQuoted('see ![](https://x/t.png)') === 'see \\!\\[\\](https://x/t.png)'
+ */
+export function escapeQuoted(text: string): string {
+	return text
+		.replace(/\\/g, '\\\\')
+		.replace(/!(?=\[)/g, '\\!')
+		.replace(/([[\]`$])/g, '\\$1')
+		.replace(/%%/g, '\\%\\%')
+		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
+		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
+}
 
 /** Whether two `selection=` number lists are the same. */
 const sameNumbers = (a: readonly number[] | undefined, b: readonly number[] | undefined) => !!a && !!b && a.length === b.length && a.every((n, i) => n === b[i])
@@ -27,16 +49,52 @@ const sameQuads = (a: readonly number[][], b: readonly number[][]) => a.length =
  * already covering exactly this part (same page, and the same `selection=` or the same lines), else a new
  * `quote` anchor.
  * @param newId - makes the id of a new anchor
+ * @param continues - for a later page of a passage: its first page's anchor, which a new anchor continues
  * @returns the companion (the same object when nothing was added) and the anchor's id
  */
-export function anchorFor(companion: Companion, part: PdfSelectionPart, newId: () => string, clicked?: HighlightAnnotation): { companion: Companion; id: string } {
+export function anchorFor(companion: Companion, part: PdfSelectionPart, newId: () => string, clicked?: HighlightAnnotation, continues?: string): { companion: Companion; id: string } {
 	if (clicked) return { companion, id: clicked.id }
 	const covers = (a: Annotation) =>
 		(a.type === 'highlight' || a.type === 'quote') && !a.unplaced && a.page === part.page && (sameNumbers((a as QuoteAnnotation).selection, part.selection) || sameQuads((a as QuoteAnnotation).quads, part.quads))
 	const existing = companion.annotations.find(covers)
 	if (existing) return { companion, id: existing.id }
-	const quote: QuoteAnnotation = { id: newId(), type: 'quote', page: part.page, map: companion.header.pageMap, quads: part.quads, quote: part.quote, ...(part.selection ? { selection: part.selection } : {}) }
+	const quote: QuoteAnnotation = {
+		id: newId(),
+		type: 'quote',
+		page: part.page,
+		map: companion.header.pageMap,
+		quads: part.quads,
+		quote: part.quote,
+		...(part.selection ? { selection: part.selection } : {}),
+		...(continues ? { continues } : {})
+	}
 	return { companion: { ...companion, annotations: [...companion.annotations, quote] }, id: quote.id }
+}
+
+/**
+ * A whole selection anchored, a part (a page) at a time (`anchorFor`): the first page's anchor is the one links
+ * point at, and the later pages' new anchors continue it.
+ * @returns the companion and the first page's anchor's id; null for a selection with no parts
+ */
+export function anchorParts(companion: Companion, selection: PdfTextSelection, newId: () => string): { companion: Companion; id: string } | null {
+	const [first, ...later] = selection.parts
+	if (!first) return null
+	const anchored = anchorFor(companion, first, newId, selection.highlight)
+	let next = anchored.companion
+	for (const part of later) next = anchorFor(next, part, newId, undefined, anchored.id).companion
+	return { companion: next, id: anchored.id }
+}
+
+/** A passage's pages: one page, or its first and last. */
+export type PageSpan = number | readonly [number, number]
+
+/** The pages a selection runs over (page 1 for one with no parts). */
+export function pagesOf(selection: PdfTextSelection): PageSpan {
+	const pages = selection.parts.map((part) => part.page)
+	if (!pages.length) return 1
+	const first = Math.min(...pages)
+	const last = Math.max(...pages)
+	return last > first ? [first, last] : first
 }
 
 /** Where a link to a passage points: its page, Obsidian's `selection=` when known, and its anchor. */
@@ -56,17 +114,21 @@ export interface QuoteSource {
 	labels?: readonly string[] | null
 }
 
-/** The source label for a page (`Halliday, *Physics*, p. 3`). */
-export const labelFor = (source: QuoteSource, page: number) => sourceLabel(source.template, sourceMeta(source, page))
+/** The source label for a page or pages (`Halliday, *Physics*, p. 3`; `p. 3–4`; `p. iv` by the PDF's own labels). */
+export const labelFor = (source: QuoteSource, pages: PageSpan) => sourceLabel(source.template, sourceMeta(source, pages))
 
-const sourceMeta = (source: QuoteSource, page: number): SourceMeta => ({ file: source.file, page: labelOf(source.labels, page), ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
+/** Pages as a person reads them: the PDF's own labels where it has them, a passage's pages as `3–4`. */
+export const pagesLabel = (labels: QuoteSource['labels'], pages: PageSpan): string =>
+	typeof pages === 'number' ? labelOf(labels, pages) : `${labelOf(labels, pages[0])}–${labelOf(labels, pages[1])}`
+
+const sourceMeta = (source: QuoteSource, pages: PageSpan): SourceMeta => ({ file: source.file, page: pagesLabel(source.labels, pages), ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
 
 /** The link path and subpath of a passage (`Physics.pdf#page=3&selection=…&id=q7`). */
 const linkOf = (source: QuoteSource, target: PdfTarget) => source.linkpath + writeTarget(target)
 
-/** *Copy quote*: the words in a quote callout whose last line is the source link. */
+/** *Copy quote*: the words (the whole passage's) in a quote callout whose last line is the source link. */
 export function quoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
-	return quoteCallout(selection.text, linkOf(source, target), labelFor(source, target.page ?? 1))
+	return quoteCallout(escapeQuoted(selection.text), linkOf(source, target), labelFor(source, pagesOf(selection)))
 }
 
 /**
@@ -75,8 +137,8 @@ export function quoteMarkdown(selection: PdfTextSelection, target: PdfTarget, so
  * anywhere else it is plain Markdown.
  */
 export function footnoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
-	const page = target.page ?? 1
-	const made = footnote({ text: selection.text, link: linkOf(source, target), label: labelFor(source, page), key: footnoteKey(sourceMeta(source, page)) }, '')
+	const page = pagesOf(selection)
+	const made = footnote({ text: escapeQuoted(selection.text), link: linkOf(source, target), label: labelFor(source, page), key: footnoteKey(sourceMeta(source, page)) }, '')
 	return `${made.inline}\n\n${made.definition}`
 }
 
@@ -120,13 +182,18 @@ export function parseCopyFormats(setting: string): CopyFormat[] {
 	return formats
 }
 
+/** The values a custom format fills in that come from the PDF (its words and metadata), so are escaped. */
+const fromThePdf = new Set(['text', 'source', 'title', 'author'])
+
 /**
  * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the
- * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are.
+ * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are. What comes
+ * from the PDF is escaped (`escapeQuoted`, and `|` too, as a format may be a table row).
  */
-export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number; file: string; title?: string; author?: string }): string {
+export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number | string; file: string; title?: string; author?: string }): string {
 	return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
 		const value = (values as Record<string, unknown>)[key]
-		return value === undefined ? whole : String(value)
+		if (value === undefined) return whole
+		return fromThePdf.has(key) ? escapeQuoted(String(value)).replace(/\|/g, '\\|') : String(value)
 	})
 }

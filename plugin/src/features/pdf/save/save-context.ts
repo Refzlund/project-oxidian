@@ -39,4 +39,9 @@ export interface SaveContext {
 	password?: string
 	/** The comment threads on the PDF's pages, from the shared comments system, for the copy. */
 	comments?: () => ExportComment[]
+	/**
+	 * The box colour (`#rrggbb`) and label new redaction marks get (Settings → PDFs → Redaction), which *Redact
+	 * every match* starts from; black and unlabelled when not given.
+	 */
+	redaction?: { color: string; label: string }
 }

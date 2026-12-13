@@ -2,13 +2,14 @@ import { EditorView } from '@codemirror/view'
 import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
 import type { EmbedContext } from '../../../shared/embeds'
 import { parseTarget } from '../core/link'
-import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget } from '../core/types'
-import { readGeometries, PdfPasswordCancelled } from '../render/pdfjs'
+import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget, type UserRect } from '../core/types'
+import { matchRects, pageText, selectionRange } from '../render/page-text'
+import { readGeometries, PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
-import { embedPlan, layerNames, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
+import { centredScroll, embedPlan, layerNames, locateEmbed, passageBoxes, percentOf, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPassage, type EmbedPlan } from './plan'
 import { sectionHint } from './section-tags'
 import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 
@@ -21,12 +22,15 @@ import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 	- a region (`#page=3&rect=…`): exactly that part of the page, at its actual size (or `|N` wide), sharp;
 	- one page (`#page=3`): the page, as wide as the note (or `|N`);
 	- a range or list (`#page=3-5`, `#page=3,5,9-11`) or the whole PDF: a box scrolling through its pages,
-	  `&height=` tall or one page tall, drawing only the pages near its view.
-	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting), follow the
+	  `&height=` tall or one page tall, drawing only the pages near its view;
+	- a passage (`#…&id=`, `#page=3&selection=`): its page with the passage marked, and in a hover preview
+	  scrolled to it (`plan.ts` `embedPlan`).
+	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting for the embed's kind), follow the
 	companion note live, and the right-click menu switches layers by rewriting the link in the note.
 
-	→ KEY: the pencil opens the PDF view at the target. Editing in place (the drawing embed's way) isn't built:
-	  the view's editor needs the companion store, which is the PDF view's; this embed only reads the note.
+	→ KEY: the pencil puts the PDF view's editor in the picture's place (`PdfEmbeds.editInPlace`), limited to
+	  the embed's pages and fitted to its region, until Done or Escape; it writes through the companion store a
+	  view of the PDF shares. The picture itself only reads the note, and follows what the editor saved.
 	→ GOTCHA: the embed's link is found in its note by Live Preview's position, or by Reading view's section
 	  line (tagged on the embed by `register.ts`), never guessed between identical links. In Canvas, layer
 	  changes last until the card is drawn again: the card's subpath is the canvas's own to save.
@@ -59,6 +63,8 @@ export class PdfEmbed extends Component {
 	#started = false
 	/** Between `onload` and `onunload`. */
 	#alive = false
+	/** The editor in the picture's place, while the embed is edited there. */
+	#editing: { el: HTMLElement; editor: { close(): Promise<void> } } | null = null
 	#resizeTimer: number | null = null
 
 	constructor(
@@ -71,9 +77,9 @@ export class PdfEmbed extends Component {
 		this.containerEl = ctx.containerEl
 		this.containerEl.addClass('oxidian-pdf-embed')
 		this.#target = parseTarget(subpath)
-		this.#layers = shownLayers(this.#target, embeds.layersSetting)
+		this.#layers = shownLayers(this.#target, embeds.layersSettingFor(this.#target))
 		this.#filter = lookFilter(this.containerEl.ownerDocument)
-		this.#look = embeds.look(this.containerEl)
+		this.#look = embeds.look(this.containerEl, file.path)
 		this.#filter.update(this.#look)
 		this.#box = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-box' })
 		this.#box.appendChild(this.#filter.el)
@@ -85,8 +91,8 @@ export class PdfEmbed extends Component {
 		this.#alive = true
 		this.register(this.embeds.watch(this.file.path, (change) => this.#changed(change)))
 		this.register(
-			this.embeds.onLook(() => {
-				this.#look = this.embeds.look(this.containerEl)
+			this.embeds.onLook(this.file.path, () => {
+				this.#look = this.embeds.look(this.containerEl, this.file.path)
 				this.#filter.update(this.#look)
 				for (const picture of this.#pictures.values()) picture.setLook(this.#look)
 			})
@@ -108,6 +114,7 @@ export class PdfEmbed extends Component {
 
 	onunload(): void {
 		this.#alive = false
+		void this.#done()
 		this.#close()
 		if (this.#resizeTimer !== null) window.clearTimeout(this.#resizeTimer)
 	}
@@ -128,6 +135,7 @@ export class PdfEmbed extends Component {
 		} catch (error) {
 			if (!current()) return
 			if (error instanceof PdfPasswordCancelled) this.#say('This PDF is protected by a password.', ['Open it to unlock', () => this.#openHere(false)])
+			else if (error instanceof TooManyPdfsOpen) this.#say(error.message, ['Try again', () => void this.#open()])
 			else {
 				console.error(`[Oxidian] PDFs: ${this.file.path} could not be opened for its embed`, error)
 				this.#say(`This PDF couldn’t be shown: ${error instanceof Error ? error.message : String(error)}`)
@@ -146,12 +154,12 @@ export class PdfEmbed extends Component {
 		const size = /^\s*(\d+)(?:\s*x\s*\d+)?\s*$/.exec(this.containerEl.getAttribute('alt') ?? '')
 		const width = Number(this.containerEl.getAttribute('width')) || (size ? Number(size[1]) : 0)
 		this.#box.style.width = width > 0 ? `${width}px` : ''
-		const plan = embedPlan(this.#target, opened.doc.numPages)
+		const plan = embedPlan(this.#target, opened.doc.numPages, this.#annotations)
 		this.#plan = plan
 		this.#say(null)
 		if (plan.kind === 'region') void this.#showOne(plan.page, plan.rect, true)
 		else if (!plan.pages.length) this.#say(`This PDF has ${opened.doc.numPages} pages: the page this embed shows isn’t in it.`)
-		else if (!plan.scroll) void this.#showOne(plan.pages[0], null, false)
+		else if (!plan.scroll) void this.#showOne(plan.pages[0], null, false).then(() => plan.passage && this.#markPassage(plan.passage))
 		else this.#showPages(plan.pages)
 	}
 
@@ -338,6 +346,47 @@ export class PdfEmbed extends Component {
 		for (const index of this.#pictures.keys()) this.#drawMarks(index, plan.kind === 'region' ? plan.page : plan.pages[index])
 	}
 
+	/**
+	 * Marks a passage on the one page shown, and in a hover preview scrolls it to the middle of the preview
+	 * (an embed in a note is left where the note has it).
+	 */
+	async #markPassage(passage: EmbedPassage): Promise<void> {
+		const picture = this.#pictures.get(0)
+		const geometry = picture?.geometry
+		const shown = picture?.box
+		if (!picture || !geometry || !shown) return
+		const rects = 'selection' in passage ? await this.#selectionRects(passage.page, passage.selection) : null
+		if (this.#pictures.get(0) !== picture) return
+		const marks = passageBoxes(passage, geometry, rects).map((box) => {
+			const at = percentOf(box, shown)
+			const mark = picture.el.createDiv({ cls: 'oxidian-pdf-embed-passage' })
+			Object.assign(mark.style, { left: `${at.left}%`, top: `${at.top}%`, width: `${at.width}%`, height: `${at.height}%` })
+			return mark
+		})
+		const popover = this.containerEl.closest('.hover-popover')
+		if (!popover || !marks.length) return
+		// (Obsidian gives the preview its height only after showing it, so until then nothing scrolls: tried again
+		// for three seconds. Once scrolled, it's the person's to scroll.)
+		const scroll = (tries: number) => {
+			if (!this.#alive || scrollToMark(marks[0], popover) || tries <= 0) return
+			window.setTimeout(() => scroll(tries - 1), 100)
+		}
+		scroll(30)
+	}
+
+	/** The rectangles Obsidian's `selection=` names on a page (user space); none when its text can't be read. */
+	async #selectionRects(page: number, selection: [number, number, number, number]): Promise<UserRect[]> {
+		try {
+			const text = pageText(await (await this.#opened!.doc.getPage(page)).getTextContent())
+			const range = selectionRange(text, selection)
+			return range ? matchRects(text, range.start, range.end) : []
+		} catch (error) {
+			// (Recovered: the page shows without the passage marked.)
+			console.error(`[Oxidian] PDFs: page ${page} of ${this.file.path} could not be read to mark the passage`, error)
+			return []
+		}
+	}
+
 	/** Says why nothing (or not everything) is shown; null hides the message. */
 	#say(text: string | null, action?: [string, () => void]): void {
 		this.#status.replaceChildren()
@@ -351,15 +400,54 @@ export class PdfEmbed extends Component {
 
 	#addActions(): void {
 		const actions = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-actions' })
-		const pencil = actions.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': 'Open in the PDF view' } })
+		const pencil = actions.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': 'Edit here', type: 'button' } })
 		setIcon(pencil, 'lucide-pencil')
 		// (Live Preview would put the cursor into the embed's line on a press.)
 		pencil.addEventListener('mousedown', (e) => e.stopPropagation())
 		pencil.addEventListener('click', (e) => {
 			e.preventDefault()
 			e.stopPropagation()
-			this.#openHere(e.ctrlKey || e.metaKey)
+			// (Ctrl/Cmd-click: the PDF view in a new tab, as before editing here existed.)
+			if (e.ctrlKey || e.metaKey) this.#openHere(true)
+			else this.#edit()
 		})
+	}
+
+	/**
+	 * Puts the PDF editor in the picture's place, sized as the drawing embeds' editor is: the embed's pages, its
+	 * region framed. Without an editor to put there (or pages to show), the PDF opens in the view instead.
+	 */
+	#edit(): void {
+		const plan = this.#plan
+		const edit = this.embeds.editInPlace
+		const pages = plan?.kind === 'region' ? [plan.page] : (plan?.pages ?? [])
+		if (this.#editing) return
+		if (!plan || !edit || !pages.length) {
+			this.#openHere(false)
+			return
+		}
+		const height = Math.max(320, Math.min(700, this.#box.clientHeight || 400))
+		const el = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-editor' })
+		el.style.height = `${height}px`
+		this.containerEl.addClass('is-editing')
+		const region = plan.kind === 'region' ? { page: plan.page, rect: plan.rect } : null
+		this.#editing = { el, editor: edit(el, this.file, { pages, region, height, done: () => void this.#done() }) }
+	}
+
+	/** Done editing: the editor writes what's unsaved and goes; the picture shows again, drawn at its size. */
+	async #done(): Promise<void> {
+		const editing = this.#editing
+		if (!editing) return
+		this.#editing = null
+		try {
+			await editing.editor.close()
+		} catch (error) {
+			// REPORT: Done is a boundary. The store keeps what it couldn't write and says so itself.
+			console.error(`[Oxidian] PDFs: the editor in the embed of ${this.file.path} could not close`, error)
+		}
+		editing.el.remove()
+		this.containerEl.removeClass('is-editing')
+		if (this.#alive) this.#resized()
 	}
 
 	/** Opens the PDF in the view at this embed's target. */
@@ -371,7 +459,8 @@ export class PdfEmbed extends Component {
 		e.preventDefault()
 		e.stopPropagation()
 		const menu = new Menu()
-		menu.addItem((item) => item.setTitle('Open in the PDF view').setIcon('lucide-pencil').setSection('open').onClick(() => this.#openHere(false)))
+		menu.addItem((item) => item.setTitle('Edit here').setIcon('lucide-pencil').setSection('open').onClick(() => this.#edit()))
+		menu.addItem((item) => item.setTitle('Open in the PDF view').setIcon('lucide-file-text').setSection('open').onClick(() => this.#openHere(false)))
 		for (const layer of embedLayers) {
 			menu.addItem((item) =>
 				item
@@ -389,7 +478,7 @@ export class PdfEmbed extends Component {
 		const layers = toggledLayers(this.#layers, layer)
 		this.#layers = new Set(layers)
 		this.#redrawMarks()
-		const subpath = withLayers(this.subpath, layers, this.embeds.layersSetting)
+		const subpath = withLayers(this.subpath, layers, this.embeds.layersSettingFor(this.#target))
 		const { app } = this.embeds
 		const source = this.ctx.sourcePath ? app.vault.getFileByPath(this.ctx.sourcePath) : null
 		if (!source || source.extension !== 'md') {
@@ -426,4 +515,20 @@ export class PdfEmbed extends Component {
 		}
 		return sectionHint(this.containerEl)
 	}
+}
+
+/**
+ * Scrolls the nearest scrolling box between a mark and its hover preview so the mark is in its middle.
+ * @returns whether there was one to scroll
+ */
+function scrollToMark(mark: HTMLElement, popover: Element): boolean {
+	for (let el = mark.parentElement; el && el !== popover.parentElement; el = el.parentElement) {
+		const overflow = el.ownerDocument.defaultView?.getComputedStyle(el).overflowY
+		if (el.scrollHeight <= el.clientHeight + 1 || (overflow !== 'auto' && overflow !== 'scroll')) continue
+		const view = el.getBoundingClientRect()
+		const at = mark.getBoundingClientRect()
+		el.scrollTop = centredScroll(el.scrollTop, { top: view.top, height: view.height }, { top: at.top, height: at.height })
+		return true
+	}
+	return false
 }

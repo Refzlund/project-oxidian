@@ -46,8 +46,11 @@ export interface EditorBridgeHost {
 	pagesChanged(): void
 	/** Whether some page has cleared areas now (the *Show originals* button). */
 	coversChanged(has: boolean): void
-	/** How the pages are laid out: the view's turn, the layout and *Room to write*. */
-	layoutOptions(): { rotation: number; mode: PdfLayout; roomToWrite: number }
+	/**
+	 * How the pages are laid out: the view's turn (of every page, or of each: index 0 = page 1), the layout,
+	 * *Room to write*, and the pages shown (an embed's).
+	 */
+	layoutOptions(): { rotation: number | readonly number[]; mode: PdfLayout; roomToWrite: number; only?: readonly number[] }
 	/** *Room to write* this device keeps while the PDF has no note (moved into the note on its first save). */
 	deviceRoom(): number | undefined
 	/** A change was taken back: the note can't be changed now (`why`: it waits for its PDF, or pages are being read). */
@@ -85,7 +88,7 @@ export class EditorBridge {
 		const placed = this.arrange(opened)
 		// Only when the ink itself changed is the editor given the drawing again, which clears its undo
 		// history: a highlight added by a tool leaves the editor as it is.
-		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length)
+		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
 		const sameInk = ink.length === this.#shown.size && ink.every((a) => sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
 			this.show(opened)
@@ -154,15 +157,19 @@ export class EditorBridge {
 	arrange(opened: OpenedPdf): Placed | null {
 		if (!opened.geometries.length) return null
 		const before = opened.arrangement
-		const { rotation, mode, roomToWrite } = this.host.layoutOptions()
-		// (The same geometries and turn keep their matrices, so the outside boxes measured with them are reused.)
-		const reuse = before.matrices.length === opened.geometries.length && opened.rotation === rotation ? before.matrices : undefined
-		opened.arrangement = arrange(opened.geometries, rotation, { mode, roomToWrite }, opened.store.companion.annotations, reuse)
-		opened.rotation = rotation
-		if (samePages(before.slots, opened.arrangement.slots)) return null
+		const { rotation, mode, roomToWrite, only } = this.host.layoutOptions()
+		const turns = opened.geometries.map((_, i) => (typeof rotation === 'number' ? rotation : (rotation[i] ?? 0)))
+		// (The same geometries and turns keep their matrices, so the outside boxes measured with them are reused.)
+		const sameTurns = opened.turns?.length === turns.length && turns.every((turn, i) => opened.turns![i] === turn)
+		const reuse = before.matrices.length === opened.geometries.length && sameTurns ? before.matrices : undefined
+		opened.arrangement = arrange(opened.geometries, turns, { mode, roomToWrite, only }, opened.store.companion.annotations, reuse)
+		opened.turns = turns
+		opened.rotation = turns.every((turn) => turn === turns[0]) ? turns[0] : undefined
+		// (A page turned upside down, or a square one turned, keeps its slot: its matrix still changed.)
+		if (sameTurns && samePages(before.slots, opened.arrangement.slots)) return null
 		opened.layer.setLayout(
 			opened.arrangement.slots.map((s) => s.page),
-			opened.geometries.map(() => rotation),
+			turns,
 			opened.geometries
 		)
 		this.host.pagesChanged()
@@ -211,7 +218,9 @@ export class EditorBridge {
 			const known = done.get(el)
 			if (known) return known
 			const entry = byCanvas.get(el)
-			const page = entry?.stored.page ?? (typeof el.page === 'number' ? el.page : undefined)
+			// A copy held for undo is on the page it was where the pages were: its own \`page\` is the one it was
+			// read or made with, and an element moved to another page since keeps that stale one.
+			const page = entry?.stored.page ?? pageOfNew(el, placed.before) ?? undefined
 			const moved = movedWith(el, page, moves)
 			done.set(el, moved)
 			// The moved element stands for the same stored form (it didn't move in its page's user space), so an

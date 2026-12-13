@@ -342,9 +342,9 @@ export class FormsOverlay {
 	}
 }
 
-/** The page's turn on screen: its own `/Rotate` and the view's. */
+/** The page's turn on screen: its own `/Rotate` and the view's (which a page may have of its own). */
 function turnOf(pdf: OpenedPdf, page: number): number {
-	return ((pdf.geometries[page - 1]?.rotate ?? 0) + (pdf.rotation ?? 0)) % 360
+	return ((pdf.geometries[page - 1]?.rotate ?? 0) + (pdf.turns?.[page - 1] ?? pdf.rotation ?? 0)) % 360
 }
 
 /**

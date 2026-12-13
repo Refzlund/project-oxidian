@@ -197,7 +197,12 @@ function renderBlock(block: NoteBlock, roles: Map<TextBlock, TextRole>, file: st
 
 /**
  * @description Escapes text so Markdown and Obsidian read it as written: no stray emphasis, maths (`$`),
- * code, wikilinks, comments (`%%`), highlights (`==`), tags (`#word`), block ids (` ^id`) or HTML.
+ * code, links, embeds and wikilinks, comments (`%%`), highlights (`==`), tags (`#word`), block ids
+ * (` ^id`) or HTML.
+ *
+ * → GOTCHA: every bracket is escaped, not only `[[`: a PDF's text can spell `![](https://…)`, which would make
+ *   the note load a remote picture when it is opened (a tracking beacon), or `[text](url)`, a live link the
+ *   allowlist (`isAllowedUrl`) never saw. The PDF's real links are written by `inline`, after that check.
  */
 export function escapeInline(text: string): string {
 	return text
@@ -205,8 +210,7 @@ export function escapeInline(text: string): string {
 		.replace(/\\/g, '\\\\')
 		.replace(/([`*$])/g, '\\$1')
 		.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
-		.replace(/\[\[/g, '\\[\\[')
-		.replace(/\]\]/g, '\\]\\]')
+		.replace(/([[\]])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')
 		.replace(/==/g, '\\=\\=')
 		.replace(/~~/g, '\\~\\~')
@@ -228,7 +232,8 @@ function inline(pieces: readonly Piece[]): string {
 		.map((piece) => {
 			const text = escapeInline(piece.text)
 			if (!piece.url || !isAllowedUrl(piece.url)) return text
-			const label = text.replace(/\[/g, '\\[').replace(/\]/g, '\\]')
+			// (Its brackets are escaped already, as all text's are.)
+			const label = text
 			const url = piece.url.trim().replace(/[\s()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
 			// A link's own edge spaces stay outside the brackets, so "[ word](…)" never appears.
 			const lead = label.match(/^\s*/)?.[0] ?? ''

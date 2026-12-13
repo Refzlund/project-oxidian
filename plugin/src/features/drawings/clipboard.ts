@@ -158,3 +158,12 @@ export function pastedFrom(text: string, own?: string): DrawingElement[] | null 
 
 /** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */
 const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+
+/**
+ * Whether text is selected inside an element (a host's background: a PDF's pages). Copying and cutting are
+ * that text's then, not the selected elements': the text is what the person sees selected.
+ */
+export function textSelectedIn(el: Node | null | undefined, selection: Selection | null): boolean {
+	if (!el || !selection || selection.isCollapsed || !selection.rangeCount) return false
+	return el.contains(selection.getRangeAt(0).commonAncestorContainer)
+}

@@ -12,6 +12,12 @@
 
 import type { NotesProvider, SidebarSource } from './source'
 
+/** What a page-menu item may ask of the sidebar it runs in. */
+export interface SidebarControl {
+	/** Shows a tab (a built-in id or a registered tab's), as organising does after collecting a change. */
+	showTab(id: string): void
+}
+
 /** An item of the Pages tab's right-click (long-press) menu. */
 export interface PageMenuItem {
 	/** Unique among items; registering an id again replaces the old item. */
@@ -27,8 +33,9 @@ export interface PageMenuItem {
 	/**
 	 * Does it.
 	 * @param pages - the selected pages, 1-based, sorted (the right-clicked page alone when it wasn't selected)
+	 * @param sidebar - the sidebar the menu was opened in
 	 */
-	run(pages: readonly number[], source: SidebarSource): void | Promise<void>
+	run(pages: readonly number[], source: SidebarSource, sidebar: SidebarControl): void | Promise<void>
 }
 
 /** An extra tab beside Pages, Outline, Bookmarks and Notes. */
@@ -39,6 +46,8 @@ export interface SidebarTab {
 	label: string
 	/** A Lucide icon name. */
 	icon: string
+	/** While it is shown, the sidebar widens (to a grid's width) beyond the width the person gave it. */
+	wide?: boolean
 	/**
 	 * Fills the tab's panel the first time it is shown.
 	 * @returns its cleanup, run when the sidebar closes for good or the tab is unregistered

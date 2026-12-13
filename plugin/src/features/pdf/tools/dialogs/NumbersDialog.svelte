@@ -89,7 +89,7 @@
 		{#if preview.doc && form.read.error === undefined}
 			<div class="oxidian-pdf-tool-preview">
 				<div class="oxidian-pdf-tool-preview-page">
-					<PageCanvas doc={preview.doc} page={form.read.value.from} width={220} height={300} onrendered={(_, s) => (scale = s)} />
+					<PageCanvas doc={preview.doc} page={form.read.value.from} path={input.file.path} width={220} height={300} onrendered={(_, s) => (scale = s)} />
 					{#if scale && place}
 						<span class="oxidian-pdf-tool-overlay" style:font-size="{form.read.value.fontSize * scale}px" style:top={place.top} style:bottom={place.bottom} style:left={place.left} style:right={place.right} style:transform={place.transform}>{label}</span>
 					{/if}

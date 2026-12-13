@@ -1,8 +1,8 @@
 <!--
 	The pop-up over text selected on the pages, or over a highlight clicked (design → Text highlights): the
 	colours (1–6 pick the first six), the four styles, the items features add (copy quote, copy link, search
-	vault, …) and, for a highlight, delete. State lives in `selection-popup.svelte.ts`; this is markup and wiring
-	only.
+	vault, …) and, for a highlight, delete. Over a cleared area or a redaction mark clicked, what it is and
+	delete. State lives in `selection-popup.svelte.ts`; this is markup and wiring only.
 -->
 <script lang="ts">
 	import { setIcon } from 'obsidian'
@@ -37,9 +37,12 @@
 
 	/** Keeps the text selected: a press in the pop-up neither moves the focus nor clears the selection. */
 	const keep = (e: Event) => e.preventDefault()
+
+	/** What the pop-up is over, for its title. */
+	const title = $derived(popup.area ? (popup.area.type === 'cover' ? 'Cleared area' : 'Marked for redaction') : popup.selection?.highlight ? 'Highlight' : 'Selected text')
 </script>
 
-{#if popup.selection && popup.anchor}
+{#if (popup.selection || popup.area) && popup.anchor}
 	<!-- (Labelled by a hidden heading, not `aria-label`: Obsidian would show that as a tooltip over the gaps.) -->
 	<div
 		class={['oxidian-pdf-popup', { 'is-below': place?.below }]}
@@ -53,34 +56,48 @@
 		onpointerdown={keep}
 		onmousedown={keep}
 	>
-		<span id={titleId} class="oxidian-pdf-popup-title">{popup.selection.highlight ? 'Highlight' : 'Selected text'}</span>
-		<div class="oxidian-pdf-popup-row">
-			{#each popup.colours as colour, i (colour)}
+		<span id={titleId} class="oxidian-pdf-popup-title">{title}</span>
+		{#if popup.area}
+			<div class="oxidian-pdf-popup-row">
+				<span class="oxidian-pdf-popup-label" aria-hidden="true">{title}</span>
+				<span class="oxidian-pdf-popup-divider" aria-hidden="true"></span>
 				<button
 					type="button"
-					class={['oxidian-pdf-swatch', { 'is-active': popup.colour === colour }]}
-					style:--oxidian-pdf-swatch={strokeCss(colour)}
-					aria-label={colourLabel(colour, i)}
-					aria-pressed={popup.colour === colour}
-					onclick={() => popup.actions.pickColour(colour)}
+					class="clickable-icon"
+					aria-label={popup.area.type === 'cover' ? 'Delete, bringing the original back (Delete)' : 'Unmark (Delete)'}
+					onclick={() => popup.actions.remove()}
+					{@attach icon('lucide-trash-2')}
 				></button>
-			{/each}
-			<button type="button" class="clickable-icon" aria-label="Another colour" onclick={() => colourInput?.click()} {@attach icon('lucide-plus')}></button>
-			<input bind:this={colourInput} type="color" class="oxidian-pdf-colour-input" tabindex="-1" aria-hidden="true" onchange={(e) => popup.actions.pickColour(e.currentTarget.value)} />
-		</div>
-		<div class="oxidian-pdf-popup-row">
-			{#each styles as [style, iconName, label] (style)}
-				<button type="button" class={['clickable-icon', { 'is-active': popup.style === style }]} aria-label={label} aria-pressed={popup.style === style} onclick={() => popup.actions.pickStyle(style)} {@attach icon(iconName)}></button>
-			{/each}
-			{#if popup.items.length || popup.selection.highlight}
-				<span class="oxidian-pdf-popup-divider" aria-hidden="true"></span>
-			{/if}
-			{#each popup.items as item (item.id)}
-				<button type="button" class="clickable-icon" aria-label={item.label} onclick={() => popup.actions.run(item)} {@attach icon(item.icon)}></button>
-			{/each}
-			{#if popup.selection.highlight}
-				<button type="button" class="clickable-icon" aria-label="Delete highlight (Delete)" onclick={() => popup.actions.remove()} {@attach icon('lucide-trash-2')}></button>
-			{/if}
-		</div>
+			</div>
+		{:else if popup.selection}
+			<div class="oxidian-pdf-popup-row">
+				{#each popup.colours as colour, i (colour)}
+					<button
+						type="button"
+						class={['oxidian-pdf-swatch', { 'is-active': popup.colour === colour }]}
+						style:--oxidian-pdf-swatch={strokeCss(colour)}
+						aria-label={colourLabel(colour, i)}
+						aria-pressed={popup.colour === colour}
+						onclick={() => popup.actions.pickColour(colour)}
+					></button>
+				{/each}
+				<button type="button" class="clickable-icon" aria-label="Another colour" onclick={() => colourInput?.click()} {@attach icon('lucide-plus')}></button>
+				<input bind:this={colourInput} type="color" class="oxidian-pdf-colour-input" tabindex="-1" aria-hidden="true" onchange={(e) => popup.actions.pickColour(e.currentTarget.value)} />
+			</div>
+			<div class="oxidian-pdf-popup-row">
+				{#each styles as [style, iconName, label] (style)}
+					<button type="button" class={['clickable-icon', { 'is-active': popup.style === style }]} aria-label={label} aria-pressed={popup.style === style} onclick={() => popup.actions.pickStyle(style)} {@attach icon(iconName)}></button>
+				{/each}
+				{#if popup.items.length || popup.selection.highlight}
+					<span class="oxidian-pdf-popup-divider" aria-hidden="true"></span>
+				{/if}
+				{#each popup.items as item (item.id)}
+					<button type="button" class="clickable-icon" aria-label={item.label} onclick={() => popup.actions.run(item)} {@attach icon(item.icon)}></button>
+				{/each}
+				{#if popup.selection.highlight}
+					<button type="button" class="clickable-icon" aria-label="Delete highlight (Delete)" onclick={() => popup.actions.remove()} {@attach icon('lucide-trash-2')}></button>
+				{/if}
+			</div>
+		{/if}
 	</div>
 {/if}

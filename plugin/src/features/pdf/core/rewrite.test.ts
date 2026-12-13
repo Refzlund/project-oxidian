@@ -57,6 +57,16 @@ describe('remapSubpath', () => {
 		expect(remapSubpath('#page=2-3', split)).toEqual({ subpath: '#page=2', status: 'split' })
 	})
 
+	test('the PDF going away: a link with no page follows it to where its first page went', () => {
+		const merged: LinkRemap = { pages: [3, 4], files: ['Both.pdf', 'Both.pdf'], wholeFile: 'Both.pdf' }
+		expect(remapSubpath('', merged)).toEqual({ subpath: '', file: 'Both.pdf', status: 'changed' })
+		expect(remapSubpath('#id=b1', merged)).toEqual({ subpath: '#id=b1', file: 'Both.pdf', status: 'changed' })
+		// Split into parts: it can name only one of them, so it is listed.
+		const split: LinkRemap = { pages: [1, 1], files: ['Paper (part 1).pdf', 'Paper (part 2).pdf'], wholeFile: 'Paper (part 1).pdf' }
+		expect(remapSubpath('', split)).toEqual({ subpath: '', file: 'Paper (part 1).pdf', status: 'split' })
+		expect(rewriteMarkdownLinks('[[Paper.pdf]] ![[Paper.pdf|x]] [p](Paper.pdf)', 'Paper.pdf', merged).text).toBe('[[Both.pdf]] ![[Both.pdf|x]] [p](Both.pdf)')
+	})
+
 	test('a percent-encoded page value in a Markdown link', () => {
 		expect(remapSubpath('#page=4%2C6', remap).subpath).toBe('#page=4,1')
 	})

@@ -138,6 +138,7 @@
 					<PageCanvas
 						doc={preview.doc}
 						page={crop.page}
+						path={input.file.path}
 						width={300}
 						height={400}
 						onrendered={(rendered, scale) => {

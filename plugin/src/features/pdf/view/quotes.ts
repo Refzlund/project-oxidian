@@ -1,14 +1,14 @@
 import { Menu, Notice, type App, type TFile } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
 import type OxidianPlugin from '../../../main'
-import { companionPathFor } from '../core/companion'
+import { pdfPathForCompanion } from '../core/companion'
 import type { DisplayPoint } from '../core/coords'
 import type { PdfTarget } from '../core/types'
 import { quoteBadges } from '../render/page-marks'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
 import type { PdfSelectionItem, PdfViewContext, PdfViewExtension } from './extensions'
 import { pdfLink } from './link-format'
-import { anchorFor, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorParts, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfTextSelection } from './text-selection'
 import { watch } from './watch.svelte'
 
@@ -33,8 +33,8 @@ function sourceOf(ctx: PdfViewContext, file: TFile): QuoteSource {
 }
 
 /**
- * The selection's first part anchored in the companion (`anchorFor`), and where links to it point. When the
- * note can't be changed (it waits for its PDF) the link goes without an anchor.
+ * The selection anchored in the companion, on each page it runs over (`anchorParts`), and where links to it
+ * point: its first page. When the note can't be changed (it waits for its PDF) the link goes without an anchor.
  */
 function anchored(selection: PdfTextSelection, ctx: PdfViewContext): { target: PdfTarget; file: TFile } | null {
 	const part = selection.parts[0]
@@ -43,9 +43,9 @@ function anchored(selection: PdfTextSelection, ctx: PdfViewContext): { target: P
 	if (!part || !pdf || !file) return null
 	let id: string | null = null
 	const accepted = pdf.store.change((companion) => {
-		const made = anchorFor(companion, part, newId, selection.highlight)
-		id = made.id
-		return made.companion
+		const made = anchorParts(companion, selection, newId)
+		id = made?.id ?? null
+		return made?.companion ?? companion
 	})
 	if (!accepted) new Notice('These annotations wait for the new version of this PDF: the link was copied without its anchor.')
 	const target: PdfTarget = accepted && id ? passageTarget(part, id) : { page: part.page, ...(part.selection ? { selection: part.selection } : {}) }
@@ -71,7 +71,7 @@ const copyLink: PdfSelectionItem = {
 	order: 30,
 	run: (selection, ctx) => {
 		const at = anchored(selection, ctx)
-		if (at) ctx.copy(pdfLink(ctx.app, at.file, at.target, labelFor(sourceOf(ctx, at.file), at.target.page ?? 1)), 'Link copied')
+		if (at) ctx.copy(pdfLink(ctx.app, at.file, at.target, labelFor(sourceOf(ctx, at.file), pagesOf(selection))), 'Link copied')
 	}
 }
 
@@ -89,12 +89,11 @@ const copyFootnote: PdfSelectionItem = {
 
 /* ── Quoted passages in the view ─────────────────────────────────────── */
 
-/** Every note's links to a PDF (except its companion note's), from the metadata cache. */
+/** Every note's links to a PDF (except its companion note's and its parts'), from the metadata cache. */
 function linksTo(app: App, pdf: TFile): NoteLink[] {
-	const companion = companionPathFor(pdf.path)
 	const links: NoteLink[] = []
 	for (const [source, targets] of Object.entries(app.metadataCache.resolvedLinks)) {
-		if (!targets[pdf.path] || source === companion) continue
+		if (!targets[pdf.path] || pdfPathForCompanion(source) === pdf.path) continue
 		const cache = app.metadataCache.getCache(source)
 		for (const link of [...(cache?.links ?? []), ...(cache?.embeds ?? [])]) links.push({ source, ...splitCachedLink(link.link) })
 	}
@@ -189,10 +188,10 @@ export function copyFormatsExtension(setting: string): PdfViewExtension {
 				const at = anchored(selection, ctx)
 				if (!at) return
 				const source = sourceOf(ctx, at.file)
-				const page = at.target.page ?? 1
-				const label = labelFor(source, page)
+				const pages = pagesOf(selection)
+				const label = labelFor(source, pages)
 				const link = pdfLink(ctx.app, at.file, at.target, label)
-				ctx.copy(fillCopyFormat(format.template, { text: selection.text, link, source: label, page, file: source.file, title: source.title, author: source.author }), `Copied as ${format.name}`)
+				ctx.copy(fillCopyFormat(format.template, { text: selection.text, link, source: label, page: pagesLabel(source.labels, pages), file: source.file, title: source.title, author: source.author }), `Copied as ${format.name}`)
 			}
 		})
 	)

@@ -2,6 +2,8 @@ import { Modal, Notice, TFile, type App, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { registerNoteKind } from '../../../shared/view-switch'
 import { companionPathFor, isCompanionPath, pdfPathForCompanion } from '../core/companion'
+import { mainPart, partPath } from '../core/companion-parts'
+import { companionFiles } from './companion-files'
 
 /*
 	──────────────────────────────
@@ -13,6 +15,7 @@ import { companionPathFor, isCompanionPath, pdfPathForCompanion } from '../core/
 
 	→ KEY: following a rename is its own fixed point: moving the PDF moves the note to the note's name for the
 	  new PDF path, and that move's own event finds the PDF already where the note says, so it stops there.
+	  A note split by pages (`core/companion-parts.ts`) moves and is deleted with all its parts.
 	→ GOTCHA: hidden by CSS on the explorer's `data-path`, an internal detail a theme or an Obsidian update can
 	  change. Notebook Navigator has no way to hide a file from another plugin (3.6.1): its own setting "Hide
 	  notes with properties" set to `oxidian-pdf` hides them there.
@@ -49,8 +52,8 @@ export function registerCompanionNotes(plugin: OxidianPlugin, viewType: string, 
 
 	plugin.registerEvent(
 		app.vault.on('delete', (file: TAbstractFile) => {
-			const note = enabled() && file instanceof TFile ? noteOfDeletedPdf(app, file) : null
-			if (note) new DeleteCompanionModal(app, file.name, note).open()
+			const notes = enabled() && file instanceof TFile ? notesOfDeletedPdf(app, file) : []
+			if (notes.length) new DeleteCompanionModal(app, file.name, notes).open()
 		})
 	)
 
@@ -90,6 +93,7 @@ type PairApp = Pick<App, 'vault' | 'fileManager'>
  *   (no partner, or nothing to move)
  */
 export async function followRename(app: PairApp, file: { path: string; extension: string; name: string }, oldPath: string, say: (message: string) => void): Promise<'moved' | 'taken' | 'failed' | 'none'> {
+	if (file.extension.toLowerCase() === 'pdf') await followParts(app, file, oldPath, say)
 	const move = partnerMove(file, oldPath)
 	const partner = move ? app.vault.getFileByPath(move.from) : null
 	if (!move || !partner || move.from === move.to) return 'none'
@@ -107,9 +111,30 @@ export async function followRename(app: PairApp, file: { path: string; extension
 	}
 }
 
-/** A deleted PDF's companion note, to ask about; null for other files and PDFs without one. */
-export function noteOfDeletedPdf(app: Pick<App, 'vault'>, file: { path: string; extension: string }): TFile | null {
-	return file.extension.toLowerCase() === 'pdf' ? app.vault.getFileByPath(companionPathFor(file.path)) : null
+/**
+ * Moves a moved PDF's parts after it (a note split by pages): each to its name for the PDF's new path. A part
+ * whose new name is taken stays, and the person is told; the parts' own move events find the PDF moved already.
+ */
+async function followParts(app: PairApp, file: { path: string; name: string }, oldPath: string, say: (message: string) => void): Promise<void> {
+	for (const [key, part] of companionFiles(app.vault, oldPath)) {
+		if (key === mainPart) continue
+		const to = partPath(file.path, key)
+		if (app.vault.getAbstractFileByPath(to)) {
+			say(`“${part.name}” stayed where it was: “${to}” is taken.`)
+			continue
+		}
+		try {
+			await app.fileManager.renameFile(part, to)
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: ${part.path} could not follow ${file.path}`, error)
+			say(`“${part.name}” couldn’t be moved with “${file.name}”.`)
+		}
+	}
+}
+
+/** A deleted PDF's companion notes (the note, then its parts when it is split by pages), to ask about; none for other files. */
+export function notesOfDeletedPdf(app: Pick<App, 'vault'>, file: { path: string; extension: string }): TFile[] {
+	return file.extension.toLowerCase() === 'pdf' ? [...companionFiles(app.vault, file.path).values()] : []
 }
 
 /** *Open companion note as Markdown*: the PDF's note in a new tab, as text. */
@@ -124,23 +149,26 @@ export function openCompanionAsMarkdown(app: App, pdf: TFile): void {
 	void app.workspace.getLeaf('tab').openFile(note)
 }
 
-/** Asks whether a deleted PDF's companion note goes too (to the trash, as Obsidian's settings say). */
+/** Asks whether a deleted PDF's companion notes go too (to the trash, as Obsidian's settings say). */
 class DeleteCompanionModal extends Modal {
+	/** @param notes - the note, then its parts */
 	constructor(
 		app: App,
 		private pdfName: string,
-		private note: TFile
+		private notes: TFile[]
 	) {
 		super(app)
 	}
 
 	onOpen(): void {
 		this.setTitle('Delete its annotations too?')
-		this.contentEl.createEl('p', { text: `“${this.pdfName}” was deleted. Its highlights, drawings and comments are in “${this.note.name}”.` })
+		const parts = this.notes.length - 1
+		const where = `“${this.notes[0].name}”${parts ? ` and ${parts === 1 ? 'one more note' : `${parts} more notes`} beside it` : ''}`
+		this.contentEl.createEl('p', { text: `“${this.pdfName}” was deleted. Its highlights, drawings and comments are in ${where}.` })
 		const row = this.contentEl.createDiv({ cls: 'modal-button-container' })
-		row.createEl('button', { text: 'Delete the note', cls: 'mod-warning' }).addEventListener('click', () => {
+		row.createEl('button', { text: parts ? 'Delete the notes' : 'Delete the note', cls: 'mod-warning' }).addEventListener('click', () => {
 			this.close()
-			void this.app.fileManager.trashFile(this.note).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${this.note.path} could not be deleted`, error))
+			for (const note of this.notes) void this.app.fileManager.trashFile(note).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${note.path} could not be deleted`, error))
 		})
 		row.createEl('button', { text: 'Keep the note', cls: 'mod-cta' }).addEventListener('click', () => this.close())
 	}

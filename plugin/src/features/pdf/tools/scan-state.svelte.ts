@@ -14,6 +14,13 @@ import { decodePhoto, encodePage, grabFrame, startCamera, stopCamera, thumbnailO
 /** The size the corner editor shows a photo at, in CSS pixels on its longer side. */
 export const editorSize = 460
 
+/**
+ * What the scan screen does with the PDF it made: saves it (or hands it to Organise).
+ *
+ * @param ocr - present when the person asked for the scan to be made searchable: told each stage of reading
+ */
+export type ScanSave = (bytes: Uint8Array, ocr?: { progress: (text: string) => void }) => Promise<void>
+
 /** One photo on the scan screen. */
 export class ScanPhoto {
 	/** Set from the photo in the constructor. */
@@ -62,6 +69,8 @@ export class ScanState {
 	current = $state(0)
 	/** The camera, while it is on. Raw: a stream mustn't be proxied. */
 	camera = $state.raw<MediaStream | null>(null)
+	/** The screen closed: a camera that only now said yes is turned off at once. Plain: nothing shows it. */
+	#closed = false
 
 	get photo(): ScanPhoto | undefined {
 		return this.photos[this.current]
@@ -82,9 +91,17 @@ export class ScanState {
 		return unreadable
 	}
 
-	/** Turns the camera on. */
+	/**
+	 * Turns the camera on. The browser may take a while to ask and answer; a stream that arrives after the
+	 * screen closed (or while another is on) is stopped, so the camera never stays on behind it.
+	 */
 	async startCamera(): Promise<void> {
-		this.camera = await startCamera()
+		const stream = await startCamera()
+		if (this.#closed || this.camera) {
+			stopCamera(stream)
+			return
+		}
+		this.camera = stream
 	}
 
 	/** Takes the camera's current frame as a new photo. */
@@ -97,6 +114,12 @@ export class ScanState {
 	stopCamera(): void {
 		stopCamera(this.camera)
 		this.camera = null
+	}
+
+	/** The screen closed: the camera goes off, now and when a late answer turns it on. */
+	close(): void {
+		this.#closed = true
+		this.stopCamera()
 	}
 
 	/** Moves a photo one place earlier (-1) or later (+1). */

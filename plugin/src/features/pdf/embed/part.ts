@@ -1,7 +1,7 @@
 import { TFile } from 'obsidian'
 import { parseLinkText } from '../core/link'
 import type { Annotation, EmbedLayer, PdfTarget } from '../core/types'
-import { PdfPasswordCancelled } from '../render/pdfjs'
+import { PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
@@ -88,15 +88,15 @@ class LivePart implements PdfPart {
 		private target: PdfTarget,
 		private options: PdfPartOptions
 	) {
-		this.#layers = shownLayers(target, embeds.layersSetting)
+		this.#layers = shownLayers(target, embeds.layersSettingFor(target))
 		this.#filter = lookFilter(el.ownerDocument)
 		el.appendChild(this.#filter.el)
-		this.#look = embeds.look(el)
+		this.#look = embeds.look(el, file.path)
 		this.#filter.update(this.#look)
 		this.#stops.push(
 			embeds.watch(file.path, (change) => (change === 'pdf' ? void this.#open() : void this.#marks())),
-			embeds.onLook(() => {
-				this.#look = embeds.look(el)
+			embeds.onLook(file.path, () => {
+				this.#look = embeds.look(el, file.path)
 				this.#filter.update(this.#look)
 				this.#picture?.setLook(this.#look)
 			})
@@ -135,6 +135,7 @@ class LivePart implements PdfPart {
 		} catch (error) {
 			if (!current()) return
 			if (error instanceof PdfPasswordCancelled) this.label.setText(`${this.options.label} (protected: open the PDF to unlock it)`)
+			else if (error instanceof TooManyPdfsOpen) this.label.setText(`${this.options.label} (not shown: ${error.message})`)
 			else console.error(`[Oxidian] PDFs: ${this.file.path} could not be opened for a part of it`, error)
 			return
 		}

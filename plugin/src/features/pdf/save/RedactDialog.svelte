@@ -42,6 +42,9 @@
 			<Toggle checked={search.ignoreCase} label="Ignore case" onchange={(ignoreCase) => model.set({ ignoreCase })} />
 		</SettingItem>
 	{/if}
+	<SettingItem name="Box colour" description="What covers each match in the redacted copy.">
+		<input type="color" aria-label="Box colour" value={model.color} oninput={(event) => (model.color = event.currentTarget.value)} />
+	</SettingItem>
 	<SettingItem name="Label" description="Drawn in each box in the redacted copy. Leave empty for plain boxes.">
 		<TextInput label="Label" value={model.label} placeholder="Redacted" onchange={(label) => (model.label = label)} />
 	</SettingItem>

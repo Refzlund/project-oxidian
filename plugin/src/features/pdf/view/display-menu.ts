@@ -20,8 +20,16 @@ export interface DisplayMenuHost {
 	/** *Room to write*: 0, 0.5 or 1 of a page's width. */
 	room(): number
 	setRoom(room: number): void
-	/** Turns every page by a quarter (90 clockwise, -90 anticlockwise). */
+	/** Turns every page by a quarter (90 clockwise, -90 anticlockwise), pages turned on their own with them. */
 	turn(by: 90 | -90): void
+	/** The page in view (1-based): what *Turn this page* turns. */
+	page(): number
+	/** Turns the page in view by a quarter, on its own (view only). */
+	turnPage(by: 90 | -90): void
+	/** Whether any page is turned (all of them, or one on its own). */
+	turned(): boolean
+	/** Turns every page back upright, pages turned on their own too. */
+	turnUpright(): void
 	openOriginal(): void
 	openCompanion(): void
 	/** For extensions' items. */
@@ -61,6 +69,20 @@ export function addExtensionItems(menu: Menu, items: readonly PdfMenuItem[], ctx
 		})
 }
 
+/**
+ * The view's turn (design → The canvas: "Rotate view per page or for all pages"; view only): the page in
+ * view, or every page; and back upright once anything is turned.
+ */
+export function addTurnItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenuHost, 'page' | 'turnPage' | 'turn' | 'turned' | 'turnUpright'>): void {
+	const turn = (title: string, icon: string, run: () => void) => menu.addItem((item) => item.setSection('turn').setTitle(title).setIcon(icon).onClick(run))
+	const page = host.page()
+	turn(`Turn page ${page} clockwise`, 'lucide-rotate-cw', () => host.turnPage(90))
+	turn(`Turn page ${page} anticlockwise`, 'lucide-rotate-ccw', () => host.turnPage(-90))
+	turn('Turn all pages clockwise', 'lucide-rotate-cw', () => host.turn(90))
+	turn('Turn all pages anticlockwise', 'lucide-rotate-ccw', () => host.turn(-90))
+	if (host.turned()) turn('Turn every page back upright', 'lucide-undo-2', () => host.turnUpright())
+}
+
 /** Opens the display menu at a click. */
 export function showDisplayMenu(e: MouseEvent, host: DisplayMenuHost): void {
 	const menu = new Menu()
@@ -69,8 +91,7 @@ export function showDisplayMenu(e: MouseEvent, host: DisplayMenuHost): void {
 	for (const [fit, title] of fitChoices) option('fit', title, host.fit() === fit, () => host.setFit(fit))
 	for (const [mode, title] of modes) option('look', title, host.mode() === mode, () => host.setMode(mode))
 	for (const [room, title] of rooms) option('room', title, host.room() === room, () => host.setRoom(room))
-	menu.addItem((item) => item.setSection('turn').setTitle('Turn pages clockwise').setIcon('lucide-rotate-cw').onClick(() => host.turn(90)))
-	menu.addItem((item) => item.setSection('turn').setTitle('Turn pages anticlockwise').setIcon('lucide-rotate-ccw').onClick(() => host.turn(-90)))
+	addTurnItems(menu, host)
 	addExtensionItems(menu, menuItemsFor('displayMenu', host.context), host.context)
 	menu.addItem((item) => item.setSection('open').setTitle('Open in Obsidian’s viewer').setIcon('lucide-file-text').onClick(() => host.openOriginal()))
 	menu.addItem((item) => item.setSection('open').setTitle('Open companion note as Markdown').setIcon('lucide-file-pen-line').onClick(() => host.openCompanion()))

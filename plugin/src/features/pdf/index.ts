@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
@@ -6,13 +6,16 @@ import { registerPdfEmbeds } from './embed/register'
 import { registerPdfLinkLabels } from './link-labels/register'
 import { regionExtension } from './region/region-tool'
 import { formsExtension } from './forms/register'
-import { closeDocuments } from './render/pdfjs'
+import { closeDocuments, untestedPdfJsNotice, watchPdfJsVersion } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { registerCompanionNotes } from './store/pair'
+import { clearAreaExtension } from './view/clear-area'
 import { registerPdfViewExtension } from './view/extensions'
-import { PdfView, pdfViewType } from './view/pdf-view'
+import { mountPdfEditor, PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
+import { registerLayerToggles } from './view/layer-toggles'
 import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
+import { registerRedact } from './view/redact'
 import { saveExtension } from './view/save-wiring'
 import { selectionItemsExtension } from './view/selection-items'
 import { snippetsExtension } from './view/snippets-wiring'
@@ -33,8 +36,18 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
+	// A PDF.js newer than any Oxidian was tested with is named once, the first time a PDF opens with it.
+	plugin.register(
+		watchPdfJsVersion((version) => {
+			const message = untestedPdfJsNotice(version, plugin.settings.data.pdf.pdfjsNoticed)
+			if (!message) return
+			plugin.settings.data.pdf.pdfjsNoticed = version
+			plugin.settings.changed()
+			new Notice(message, 15_000)
+		})
+	)
 	// What the view gets through its extensions (`view/extensions.ts`), registered before the view type: on a reload
-	// the view switch reopens PDF panes at once, and a view reads extensions' tools when it's made.
+	// the view switch reopens PDF panes at once, and a view reads extensions' tools as it opens.
 	// The view's own pop-up items and quoted passages, through the same API later features use.
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))
@@ -60,8 +73,13 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	// Snippets (the palette above the tools, *Sign*) and the save tools (the more menu).
 	plugin.register(registerPdfViewExtension(snippetsExtension(app, registerSnippets(plugin))))
 	plugin.register(registerPdfViewExtension(saveExtension))
-	// The PDF tools: their page, ribbon icon and commands, a more-menu section in the view, and how *Sign* and
-	// *Redact* open a PDF in the view.
+	// *Clear area* and *Redact* (their tools, holding a cleared area, the pop-up's Redact, the redact-pdf command).
+	plugin.register(registerPdfViewExtension(clearAreaExtension))
+	registerRedact(plugin)
+	// The display menu's *Show* toggles for highlights, ink, cleared areas and form fields.
+	registerLayerToggles(plugin)
+	// The PDF tools: their page, ribbon icon and commands, the view's *PDF tools* button, and how the tools that
+	// work in the view (*Sign*, *Redact*, *Save a copy*, *Print*) run there.
 	registerPdfTools(plugin)
 	plugin.register(registerPdfViewExtension(toolsExtension))
 	plugin.register(registerToolViewActions(app))
@@ -84,7 +102,9 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	registerCompanionNotes(plugin, pdfViewType, enabled)
 	registerMemoryStore(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
-	registerPdfEmbeds(plugin)
+	const embeds = registerPdfEmbeds(plugin)
+	// An embed's pencil: the view's editor in its place, limited to its pages.
+	embeds.editInPlace = (el, file, embed) => mountPdfEditor(plugin, variables, el, file, embed)
 	// Unaliased links to places in PDFs read `Paper, p. 3` in Reading view and Live Preview.
 	registerPdfLinkLabels(plugin)
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).

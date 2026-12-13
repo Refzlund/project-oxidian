@@ -8,7 +8,9 @@ import type { Modifier, Scope } from 'obsidian'
 	→ NOTE: `Q` is left free on purpose: it is the comment tool's key (`Docs/Comments (design).md`), which
 	  the comments system adds.
 	→ NOTE: Ctrl/Cmd+Shift+C is the one key shared with the editor ON PURPOSE (`shared`): *Copy embed* here, a
-	  frame's embed in drawings, the same idea in each. The view takes it first (`takeSharedKeys`).
+	  frame's embed in drawings, the same idea in each. The view takes it first (`takeSharedKeys`); on its
+	  element the selection pop-up hears it first over selected text (`highlighter.ts`, its *Copy region*), and
+	  the *Region* tool's extension otherwise (`region/region-tool.ts`: the region just drawn, else the page).
 */
 
 /** One key of the PDF view. */
@@ -20,16 +22,17 @@ export interface PdfKey {
 	/** Built by this view (the others arrive with the tasks that build what they do). */
 	built: boolean
 	/**
-	 * The same key as one of the editor's shortcuts, on purpose (design → Keys): the view's meaning wins in the
-	 * PDF view (`takeSharedKeys`). `keys.test.ts` checks the editor really has it, so the claim can't go stale.
+	 * The same key as one of the editor's shortcuts, on purpose (design → Keys): Ctrl/Cmd+Shift+C copies an embed
+	 * of what's picked, a frame in the editor, a part of a page here. The view's meaning wins in the PDF view
+	 * (`takeSharedKeys`). `keys.test.ts` checks the editor really has it, so the claim can't go stale.
 	 */
-	shared?: boolean
+	shared?: true
 }
 
 export const pdfKeys: readonly PdfKey[] = [
 	{ modifiers: ['Mod'], key: 'f', does: 'Find', built: true },
 	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true },
-	{ modifiers: ['Mod', 'Shift'], key: 'c', does: 'Copy embed: the region just drawn, the selection, else the page in view', built: true, shared: true },
+	{ modifiers: ['Mod', 'Shift'], key: 'c', does: 'Copy embed: the region just drawn, the selected text’s region, else the page in view', built: true, shared: true },
 	{ modifiers: [], key: 'z', does: 'Back to the previous zoom, after zoom to area', built: true },
 	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas', built: true },
 	...['1', '2', '3', '4', '5', '6'].map((key, i) => ({ modifiers: [] as Modifier[], key, does: `Highlight selected text in the pop-up’s colour ${i + 1}`, built: true }))

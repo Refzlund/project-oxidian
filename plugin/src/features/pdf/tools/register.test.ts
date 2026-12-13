@@ -51,6 +51,16 @@ describe('loading the tools at start-up', () => {
 		expect(normal.some((file) => file.endsWith('/tools/page.ts'))).toBe(true)
 		expect(normal.some((file) => file.endsWith('/tools/ToolsPage.svelte'))).toBe(true)
 		expect(normal.some((file) => file.endsWith('/core/companion.ts'))).toBe(true)
+		expect(normal.some((file) => file.endsWith('/ocr/place.ts'))).toBe(true)
+	})
+
+	test('text recognition (tesseract.js) arrives through import() only, even once a dialog is open', async () => {
+		for (const entry of ['register.ts', 'dialogs/open.ts']) {
+			const normal = [...(await reachable(join(here, entry)))].map((file) => file.replace(/\\/g, '/'))
+			expect(normal.filter((file) => file === 'tesseract.js' || file.endsWith('/ocr/engine.ts'))).toEqual([])
+		}
+		expect(await Bun.file(join(here, '..', 'ocr', 'engine.ts')).text()).toContain("await import('tesseract.js')")
+		expect(await Bun.file(join(here, '..', 'ocr', 'run.ts')).text()).toContain("await import('./engine')")
 	})
 
 	test('the dialogs arrive through import()', async () => {
@@ -70,8 +80,8 @@ describe('the tools list', () => {
 		}
 	})
 
-	test('only the page tools change the original; Sign and Redact open the view', () => {
+	test('only the page tools change the original; Sign, Redact, Save a copy and Print run in the view', () => {
 		expect(toolList.filter((tool) => tool.inPlace).map((tool) => tool.id)).toEqual(['organise', 'crop', 'rotate'])
-		expect(toolList.filter((tool) => tool.inView).map((tool) => tool.id)).toEqual(['sign', 'redact'])
+		expect(toolList.filter((tool) => tool.inView).map((tool) => tool.id)).toEqual(['sign', 'redact', 'save-copy', 'print'])
 	})
 })

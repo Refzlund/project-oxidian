@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseTarget } from '../core/link'
-import type { PageGeometry } from '../core/types'
-import { canvasPlan, embedPlan, layersFromSetting, layersSetting, locateEmbed, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers } from './plan'
+import type { Annotation, PageGeometry } from '../core/types'
+import { canvasPlan, centredScroll, embedKindOf, embedPlan, layersFromSetting, layersSetting, locateEmbed, passageBoxes, percentOf, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedPlan } from './plan'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
@@ -22,6 +22,48 @@ describe('what an embed shows', () => {
 	test('pages past the end are dropped, and a region on a missing page shows nothing', () => {
 		expect(embedPlan(parseTarget('#page=12'), 10)).toEqual({ kind: 'pages', pages: [], whole: false, scroll: false })
 		expect(embedPlan(parseTarget('#page=12&rect=1,2,3,4'), 10)).toEqual({ kind: 'pages', pages: [], whole: false, scroll: false })
+	})
+})
+
+describe('a link to a passage shows its page, the passage marked', () => {
+	const highlight = (page: number, extra: Partial<Annotation> = {}) =>
+		({ id: 'h1', type: 'highlight', page, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: 'x', prefix: '', suffix: '' }, ...extra }) as Annotation
+	const selection: [number, number, number, number] = [12, 0, 14, 30]
+
+	test('id= first: the page its annotation is on now, even when the link names another', () => {
+		const target = parseTarget('#page=3&selection=12,0,14,30&id=h1')
+		expect(embedPlan(target, 10, [highlight(4)])).toEqual({ kind: 'pages', pages: [4], whole: false, scroll: false, passage: { page: 4, annotation: highlight(4) } })
+		// An id alone (no page) still shows its page.
+		expect(embedPlan(parseTarget('#id=h1'), 10, [highlight(7)])).toMatchObject({ pages: [7], passage: { page: 7 } })
+	})
+
+	test('then selection= on the link’s page, when the id is gone, unplaced or past the end', () => {
+		const target = parseTarget('#page=3&selection=12,0,14,30&id=h1')
+		const onPage3: EmbedPlan = { kind: 'pages', pages: [3], whole: false, scroll: false, passage: { page: 3, selection } }
+		expect(embedPlan(target, 10, [])).toEqual(onPage3)
+		expect(embedPlan(target, 10, [highlight(4, { unplaced: 'not-found' })])).toEqual(onPage3)
+		expect(embedPlan(target, 10, [highlight(40)])).toEqual(onPage3)
+		expect(embedPlan(parseTarget('#page=3&selection=12,0,14,30'), 10)).toEqual(onPage3)
+	})
+
+	test('a region, a page alone, or a selection on a page past the end: as before, nothing marked', () => {
+		expect(embedPlan(parseTarget('#page=3&rect=1,2,3,4&id=h1'), 10, [highlight(4)])).toEqual({ kind: 'region', page: 3, rect: [1, 2, 3, 4] })
+		expect(embedPlan(parseTarget('#page=3'), 10, [highlight(3)])).toEqual({ kind: 'pages', pages: [3], whole: false, scroll: false })
+		expect(embedPlan(parseTarget('#page=12&selection=12,0,14,30'), 10)).toEqual({ kind: 'pages', pages: [], whole: false, scroll: false })
+	})
+
+	test("the passage's boxes on its page as shown: an annotation's lines, or the selection's rectangles", () => {
+		expect(passageBoxes({ page: 1, annotation: highlight(1) }, letter, null)).toEqual([{ x: 72, y: 140, w: 338, h: 12 }])
+		expect(passageBoxes({ page: 1, selection }, letter, [[100, 700, 200, 712]])).toEqual([{ x: 100, y: 80, w: 100, h: 12 }])
+		expect(passageBoxes({ page: 1, selection }, letter, null)).toEqual([])
+	})
+
+	test('marks are placed as shares of the part shown, and the view centres them', () => {
+		expect(percentOf({ x: 72, y: 140, w: 306, h: 12 }, { x: 0, y: 0, w: 612, h: 792 })).toEqual({ left: (72 / 612) * 100, top: (140 / 792) * 100, width: 50, height: (12 / 792) * 100 })
+		// A 300 px tall view at 100 showing a mark at 700 (20 tall): scrolled by 700 − 100 − 140 = 460 more.
+		expect(centredScroll(40, { top: 100, height: 300 }, { top: 700, height: 20 })).toBe(500)
+		// Never above the top.
+		expect(centredScroll(0, { top: 100, height: 300 }, { top: 120, height: 20 })).toBe(0)
 	})
 })
 
@@ -67,6 +109,17 @@ describe('the canvas that draws a part sharp', () => {
 })
 
 describe('which layers an embed shows', () => {
+	test('each kind of embed has its own default: a region, a page, a range or list of pages, the whole PDF', () => {
+		expect(embedKindOf(parseTarget('#page=3&rect=72,300,410,460'))).toBe('region')
+		expect(embedKindOf(parseTarget('#rect=72,300,410,460'))).toBe('region')
+		expect(embedKindOf(parseTarget('#page=3'))).toBe('page')
+		expect(embedKindOf(parseTarget('#page=3&selection=1,2,3,4'))).toBe('page')
+		expect(embedKindOf(parseTarget('#page=3-5'))).toBe('range')
+		expect(embedKindOf(parseTarget('#page=3,5,9-11'))).toBe('range')
+		expect(embedKindOf(parseTarget(''))).toBe('whole')
+		expect(embedKindOf(parseTarget('#height=400'))).toBe('whole')
+	})
+
 	test('the link says, else the setting; none is none', () => {
 		expect([...shownLayers(parseTarget('#page=3&annotations=ink,highlights'), 'highlights')].sort()).toEqual(['highlights', 'ink'])
 		expect([...shownLayers(parseTarget('#page=3&annotations=none'), 'highlights')]).toEqual([])

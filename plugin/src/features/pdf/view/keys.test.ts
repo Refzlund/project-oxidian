@@ -34,18 +34,18 @@ test('Q stays free for the comment tool the comments system adds', () => {
 	expect([...pdfKeys.map((k) => k.key), ...hostTools().map((t) => t.key)]).not.toContain('q')
 })
 
-test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts, unless shared on purpose", () => {
+test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts, but those shared on purpose, which the editor has", () => {
 	const shortcuts = new Set(shortcutKeys())
-	for (const { modifiers, key, does } of pdfKeys.filter((k) => k.modifiers.length && !k.shared)) {
-		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: false })
+	for (const { modifiers, key, does, shared } of pdfKeys.filter((k) => k.modifiers.length)) {
+		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: !!shared })
 	}
+	// Copying an embed is one of them (design → Keys).
+	expect(pdfKeys.find((k) => k.key === 'c' && k.modifiers.includes('Shift'))?.shared).toBe(true)
 })
 
-test('a shared key is one the editor really has, and the view takes it before the editor does', () => {
+test('the view takes a shared key before the editor does', () => {
 	const shared = pdfKeys.filter((k) => k.shared)
 	expect(shared.map((k) => `${[...k.modifiers].sort().join('+')}+${k.key}`)).toEqual(['Mod+Shift+c'])
-	const shortcuts = new Set(shortcutKeys())
-	for (const { modifiers, key } of shared) expect(shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`)).toBe(true)
 
 	// A scope asked as Obsidian asks one: the first handler registered for the key ends the search.
 	const handlers: { combo: string; run: () => unknown }[] = []

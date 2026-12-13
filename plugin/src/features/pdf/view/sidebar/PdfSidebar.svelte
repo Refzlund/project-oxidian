@@ -41,6 +41,8 @@
 	const tabs = $derived([...builtInTabs, ...source.registry.tabs.map(({ id, label, icon }) => ({ id, label, icon }))])
 	/** The tab shown; Pages when the chosen one was unregistered. */
 	const active = $derived(tabs.some((tab) => tab.id === sidebar.tab) ? sidebar.tab : 'pages')
+	/** A registered tab that asks for room (organising's grid) widens the sidebar while it is shown. */
+	const wide = $derived(source.registry.tabs.some((tab) => tab.id === active && tab.wide))
 
 	/** The tab buttons by tab id, for moving the focus between them. */
 	const tabButtons: Record<string, HTMLElement> = {}
@@ -131,7 +133,7 @@
 <!-- (Escape closes the drawer from anywhere inside it.) -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-	class={['oxidian-pdf-sidebar', { 'is-drawer': sidebar.drawer }]}
+	class={['oxidian-pdf-sidebar', { 'is-drawer': sidebar.drawer, 'is-wide': wide }]}
 	role="complementary"
 	aria-labelledby={labelId}
 	hidden={!sidebar.open}

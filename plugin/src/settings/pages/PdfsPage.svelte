@@ -1,6 +1,7 @@
 <!--
 	The PDFs page: Oxidian's PDF view, how pages look, companion notes, quotes and copy formats, snippets and
-	signatures, what embeds show, and OCR. One control per `PdfSettings` field (a test checks none is missing).
+	signatures, how redaction boxes look, what embeds show, and OCR. One control per `PdfSettings` field (a test
+	checks none is missing).
 -->
 <script lang="ts">
 	import type { App, TFile } from 'obsidian'
@@ -10,9 +11,10 @@
 	import TextInput from '../../ui/TextInput.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
 	import { hasDrawingFlag } from '../../features/drawings/format'
-	import { embedLayers } from '../../features/pdf/core/types'
+	import { embedKinds, embedLayers, type EmbedKind, type EmbedLayer } from '../../features/pdf/core/types'
+	import { ocrAvailable, ocrManifest, readLanguages } from '../../features/pdf/ocr/assets'
 	import { sourceLabel } from '../../features/pdf/core/source'
-	import { layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
+	import { embedKindNames, layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
@@ -51,7 +53,15 @@
 	/** The source label's example, from a made-up book, as the setting reads now. */
 	const example = $derived(sourceLabel(pdf.sourceLabel, { author: 'David Halliday', title: 'Physics', page: 3, file: 'Physics.pdf' }))
 	const formatProblems = $derived(copyFormatProblems(pdf.copyFormats))
-	const layers = $derived(new Set(layersFromSetting(pdf.embedLayers)))
+	/** Each kind of embed's default layers, as the setting reads now. */
+	const layersByKind = $derived(Object.fromEntries(embedKinds.map((kind) => [kind, new Set(layersFromSetting(pdf.embedLayers[kind]))])) as Record<EmbedKind, Set<EmbedLayer>>)
+
+	/** Sets one kind of embed's default layers (a new record: the saved one is never changed in place). */
+	function setLayers(kind: EmbedKind, layers: readonly EmbedLayer[]) {
+		setPdf('embedLayers', { ...pdf.embedLayers, [kind]: layersSetting(layers) })
+	}
+	/** What's wrong with the OCR languages (a code Oxidian has no model for, or none), if anything. */
+	const languagesProblem = $derived(readLanguages(pdf.ocrLanguages).error)
 
 	/** Whether a note can be a snippet: a drawing note in the snippets folder (what the snippet store reads). */
 	function isSnippetNote(file: TFile): boolean {
@@ -107,7 +117,10 @@
 		<Dropdown label="Page layout" value={pdf.layout} options={layoutOptions} onchange={(v) => setPdf('layout', v)} />
 	</SettingItem>
 
-	<SettingItem name="Hide annotation notes" description="Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md) in the file explorer.">
+	<SettingItem
+		name="Hide annotation notes"
+		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer. Notebook Navigator has no way for Oxidian to hide them: in Notebook Navigator's settings, set \"Hide notes with properties\" to oxidian-pdf."}
+	>
 		<Toggle label="Hide annotation notes" checked={pdf.hideCompanions} onchange={(v) => setPdf('hideCompanions', v)} />
 	</SettingItem>
 
@@ -115,18 +128,22 @@
 		<Toggle label="Bookmarks in Obsidian's Bookmarks" checked={pdf.coreBookmarks} onchange={(v) => setPdf('coreBookmarks', v)} />
 	</SettingItem>
 
+	<SettingItem name="Snap the highlighter to text lines" description="A highlighter stroke held roughly straight over a line of text becomes straight, as tall as the line, when you lift the pen.">
+		<Toggle label="Snap the highlighter to text lines" checked={pdf.snapToLines} onchange={(v) => setPdf('snapToLines', v)} />
+	</SettingItem>
+
 	<SettingItem name="Quotes" heading />
 
 	<SettingItem
 		name="Source label"
-		description={`The source under a quote, as when the sidebar's Notes tab copies a PDF's notes as Markdown. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
+		description={`The source a copied quote names: in the selection pop-up's Copy quote, Copy link and Copy as footnote, in your copy formats' {source}, and when the sidebar's Notes tab copies a PDF's notes as Markdown. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
 	>
 		<TextInput label="Source label" placeholder={'{author}, {title}, p. {page}'} value={pdf.sourceLabel} onchange={(v) => setPdf('sourceLabel', v)} />
 	</SettingItem>
 
 	<SettingItem
 		name="Copy formats"
-		description={"More ways to copy selected text: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label. Copying from a selection isn't available yet; these are the formats it will offer."}
+		description={"More ways to copy selected text, offered in the selection pop-up: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label; {page}, {title}, {author} and {file} work too."}
 	>
 		<div class="oxidian-pdf-field">
 			<TextArea label="Copy formats" placeholder={'Cite: "{text}" ({source})\nLinked: {text} {link}'} value={pdf.copyFormats} onchange={(v) => setPdf('copyFormats', v)} />
@@ -168,27 +185,46 @@
 		</div>
 	</SettingItem>
 
+	<SettingItem name="Redaction" heading />
+
+	<SettingItem name="Box colour" description="What covers each area marked with Redact in a redacted copy. Areas already marked keep their own colour.">
+		<input type="color" aria-label="Box colour" value={pdf.redactColour} onchange={(event) => setPdf('redactColour', event.currentTarget.value)} />
+	</SettingItem>
+
+	<SettingItem name="Box label" description="Drawn in each new box, such as Redacted. Leave empty for plain boxes.">
+		<TextInput label="Box label" placeholder="Redacted" value={pdf.redactLabel} onchange={(v) => setPdf('redactLabel', v)} />
+	</SettingItem>
+
 	<SettingItem name="Embeds" heading />
 
 	<SettingItem
 		name="Shown in embeds"
-		description="What ![[Paper.pdf]] embeds show over the pages, unless the embed says otherwise. An embed's right-click menu changes it for that embed."
-	>
-		<div class="oxidian-pdf-layers" role="group" aria-label="Shown in embeds">
-			{#each embedLayers as layer (layer)}
-				<label><input type="checkbox" checked={layers.has(layer)} onchange={() => setPdf('embedLayers', layersSetting(toggledLayers(layers, layer)))} />{layerNames[layer]}</label>
-			{/each}
-			<label><input type="checkbox" checked={layers.size === 0} onchange={(event) => setPdf('embedLayers', layersSetting(event.currentTarget.checked ? [] : [...embedLayers]))} />None</label>
-		</div>
-	</SettingItem>
+		description="What each kind of PDF embed shows over its pages, unless the embed says otherwise. An embed's right-click menu changes it for that embed."
+	/>
+	{#each embedKinds as kind (kind)}
+		{@const layers = layersByKind[kind]}
+		<SettingItem name={embedKindNames[kind].name} description={embedKindNames[kind].example}>
+			<div class="oxidian-pdf-layers" role="group" aria-label={`Shown in ${embedKindNames[kind].name.toLowerCase()}`}>
+				{#each embedLayers as layer (layer)}
+					<label><input type="checkbox" checked={layers.has(layer)} onchange={() => setLayers(kind, toggledLayers(layers, layer))} />{layerNames[layer]}</label>
+				{/each}
+				<label><input type="checkbox" checked={layers.size === 0} onchange={(event) => setLayers(kind, event.currentTarget.checked ? [] : [...embedLayers])} />None</label>
+			</div>
+		</SettingItem>
+	{/each}
 
 	<SettingItem name="Text recognition" heading />
 
 	<SettingItem
 		name="Languages"
-		description="The languages scanned pages are read in, as Tesseract codes separated by commas (eng, dan, deu). Text recognition isn't available yet; this is what it will use."
+		description={`The languages scanned pages are read in, as Tesseract codes separated by commas (${Object.keys(ocrManifest.languages).join(', ')}).${ocrAvailable() ? ' Each is downloaded once, the first time it is used.' : " Text recognition isn't available yet; this is what it will use."}`}
 	>
-		<TextInput label="Languages" placeholder="dan,eng" value={pdf.ocrLanguages} onchange={(v) => setPdf('ocrLanguages', v)} />
+		<div class="oxidian-pdf-field">
+			<TextInput label="Languages" placeholder="dan,eng" value={pdf.ocrLanguages} onchange={(v) => setPdf('ocrLanguages', v)} />
+			{#if languagesProblem}
+				<p class="oxidian-pdf-problems" role="status">{languagesProblem}</p>
+			{/if}
+		</div>
 	</SettingItem>
 {/if}
 

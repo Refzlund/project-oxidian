@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { History } from '../../drawings/edit'
+import { History, relocateHeld } from '../../drawings/edit'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
@@ -34,10 +34,9 @@ function fakeEditor() {
 			editor.elements = drawing.elements
 			history.clear()
 		},
+		// The editor's own relocation, on what it holds (no text being edited here).
 		relocate(move: (el: DrawingElement) => DrawingElement) {
-			const moveAll = (list: DrawingElement[]) => list.map(move)
-			history.map(moveAll)
-			editor.elements = moveAll(editor.elements)
+			editor.elements = relocateHeld({ elements: editor.elements, editBefore: null }, history, move).elements
 		}
 	}
 	editor.session = session as unknown as DrawingSession
@@ -119,6 +118,43 @@ test('writing below page 1 pushes page 2 down: its ink moves with it and the und
 	expect(opened.store.companion.annotations.find((a) => a.id === 's2')).toBe(onPage2)
 })
 
+test('an undo copy of an element moved to another page since moves with the page it is on, not the one it was read with', () => {
+	const editor = fakeEditor()
+	let options = { rotation: 0, mode: 'column' as 'column' | 'spread', roomToWrite: 0 }
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(2, [stroke('s1', 1, 100, 700)])
+	bridge.layout(opened)
+	const [s1] = editor.elements
+	const page2 = opened.arrangement.slots[1].page
+
+	// Dragged from page 1 onto page 2: the copy on the canvas still carries the page it was read with.
+	const dragged = { ...s1, x: page2.x + 100, y: page2.y + 50 }
+	expect((dragged as { page?: unknown }).page).toBe(1)
+	editor.history.push(editor.elements)
+	editor.elements = [dragged]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+	expect(opened.store.companion.annotations[0].page).toBe(2)
+	// Then recoloured: the undo step holds the dragged copy, on page 2.
+	editor.history.push(editor.elements)
+	editor.elements = [{ ...dragged, stroke: 'red' } as DrawingElement]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+
+	// Two pages side by side: each page moves, page 2 differently from page 1.
+	const page1 = { ...opened.arrangement.slots[0].page }
+	options = { ...options, mode: 'spread' }
+	bridge.layout(opened, false)
+	expect(editor.given).toBe(1)
+	const moved = opened.arrangement.slots[1].page
+	const shift1 = { dx: opened.arrangement.slots[0].page.x - page1.x, dy: opened.arrangement.slots[0].page.y - page1.y }
+	expect({ dx: moved.x - page2.x, dy: moved.y - page2.y }).not.toEqual(shift1)
+
+	// Shown and undone alike, the stroke is 100 right of page 2's edge and 50 below its top.
+	const offset = (el: DrawingElement) => ({ dx: el.x - moved.x, dy: el.y - moved.y })
+	expect(offset(editor.elements[0])).toEqual({ dx: 100, dy: 50 })
+	const undone = editor.history.undo(editor.elements)!
+	expect(offset(undone[0])).toEqual({ dx: 100, dy: 50 })
+})
+
 test('a change of layout moves the elements with their pages too; a turn gives the editor the drawing again', () => {
 	const editor = fakeEditor()
 	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
@@ -155,4 +191,72 @@ test('while the pages’ sizes are still being read, a change is taken back, not
 	opened.measuring = false
 	bridge.changed(opened, { version: 1, elements: [drawn] })
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['n1'])
+})
+
+test('a page turned on its own: only its slot changes shape, and its matrix turns', () => {
+	const sizes = arrange([letter, letter, letter], [0, 90, 0], { mode: 'column' }, []).slots.map((s) => [s.page.w, s.page.h])
+	expect(sizes).toEqual([
+		[612, 792],
+		[792, 612],
+		[612, 792]
+	])
+	// One turn for every page still reads as before.
+	expect(arrange([letter, letter], 90, { mode: 'column' }, []).slots.map((s) => s.page.w)).toEqual([792, 792])
+})
+
+test('turning one page upside down keeps every slot, and still turns it: its matrix and the page layer follow', () => {
+	const editor = fakeEditor()
+	let turns: number[] = [0, 0]
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: turns, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
+	const laid: number[][] = []
+	;(opened.layer as unknown as { setLayout(slots: unknown, rotations: number[]): void }).setLayout = (_slots, rotations) => laid.push([...rotations])
+	bridge.layout(opened)
+	const slotsBefore = opened.arrangement.slots.map((s) => ({ ...s.page }))
+	const [before] = editor.elements
+
+	turns = [0, 180]
+	bridge.layout(opened, false)
+	expect(opened.arrangement.slots.map((s) => s.page)).toEqual(slotsBefore)
+	expect(opened.turns).toEqual([0, 180])
+	expect(opened.rotation).toBeUndefined()
+	expect(laid.at(-1)).toEqual([0, 180])
+	// The stroke turned with its page: its box, 100 pt in from the left and 82 down from the top (its top edge;
+	// its stored top is user y 710), is now 100 in from the right and 82 up from the bottom.
+	const slot = opened.arrangement.slots[1].page
+	const [after] = editor.elements
+	expect({ left: before.x - slot.x, top: before.y - slot.y }).toEqual({ left: 100, top: 82 })
+	expect(after).not.toBe(before)
+	expect({ right: slot.x + slot.w - (after.x + after.w), bottom: slot.y + slot.h - (after.y + after.h) }).toEqual({ right: 100, bottom: 82 })
+})
+
+test('an embed’s pages only: the editor gets their ink alone, and a change on another page keeps its undo history', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	editor.history.push(editor.elements)
+
+	// The view (or sync) adds ink on page 3, which the embed doesn't show: the editor is left as it is.
+	let companion = opened.store.companion
+	companion = { ...companion, annotations: [...companion.annotations, stroke('n3', 3, 300, 300)] }
+	;(opened.store as unknown as { change(edit: (c: Companion) => Companion): boolean }).change(() => companion)
+	bridge.storeChanged(opened)
+	expect(editor.given).toBe(1)
+	expect(editor.history.canUndo).toBe(true)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+})
+
+test('pages turned on their own and an embed’s pages only: the shown page turns, the hidden ones stay hidden', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: [0, 90, 0], mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	expect(opened.turns).toEqual([0, 90, 0])
+	const shown = opened.arrangement.slots[1].page
+	expect([shown.w, shown.h]).toEqual([792, 612])
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
 })

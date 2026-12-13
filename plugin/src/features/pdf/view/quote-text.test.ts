@@ -1,9 +1,9 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
-import { anchorFor, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 const part: PdfSelectionPart = { page: 3, selection: [12, 0, 14, 30], start: 100, end: 160, quads: [[72, 697, 400, 712]], quote: { exact: 'Energy is conserved in every closed system we have measured.', prefix: '', suffix: '' } }
@@ -94,4 +94,56 @@ test('quoted in N notes: each note that links a passage by its id counts once, l
 	])
 	expect(splitCachedLink('Physics.pdf#page=3&id=q7')).toEqual({ linkpath: 'Physics.pdf', subpath: '#page=3&id=q7' })
 	expect(splitCachedLink('Physics.pdf')).toEqual({ linkpath: 'Physics.pdf', subpath: '' })
+})
+
+describe('words from a PDF are escaped before they go into a note', () => {
+	/** Text a PDF could carry, invisibly (white on white, or off the page), meant to act in the note it is quoted into. */
+	const hostile = 'See ![](https://tracker.example/x.png) and [[Secret]] <iframe src="https://e.example"></iframe> %%hidden%% $x^2$ `code` \\ #tag a|b'
+
+	test('nothing in it embeds, links, loads, hides or typesets', () => {
+		const safe = escapeQuoted(hostile)
+		expect(safe).toBe('See \\!\\[\\](https://tracker.example/x.png) and \\[\\[Secret\\]\\] \\<iframe src="https://e.example">\\</iframe> \\%\\%hidden\\%\\% \\$x^2\\$ \\`code\\` \\\\ \\#tag a|b')
+		// Every bracket, backtick and dollar is escaped (an even run of backslashes before one would undo it).
+		expect(safe).not.toMatch(/(^|[^\\])(\\\\)*[[\]`$]/)
+		expect(safe).not.toContain('%%')
+	})
+
+	test('Copy quote and Copy as footnote write the escaped words; the footnote still pastes', () => {
+		const target = passageTarget(part, 'q7')
+		const evil: PdfTextSelection = { parts: [part], text: 'Look ![](https://tracker.example/x.png)' }
+		expect(quoteMarkdown(evil, target, source).split('\n')[1]).toBe('> Look \\!\\[\\](https://tracker.example/x.png)')
+		const copied = footnoteMarkdown(evil, target, source)
+		expect(copied.startsWith('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')).toBe(true)
+		expect(footnotePaste(copied, '')?.inline).toBe('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')
+	})
+
+	test("custom formats escape the PDF's words and metadata (and | for table rows), never the link made here", () => {
+		const values = { text: 'a|b ![](https://t.example/x)', link: '[[Physics.pdf#page=3&id=q7|p. 3]]', source: 'Title [x]', page: 3, file: 'Physics.pdf', title: 'T`', author: '$A' }
+		expect(fillCopyFormat('| {text} | {link} | {source} | {title} {author} |', values)).toBe('| a\\|b \\!\\[\\](https://t.example/x) | [[Physics.pdf#page=3&id=q7|p. 3]] | Title \\[x\\] | T\\` \\$A |')
+	})
+})
+
+test('a selection over pages: anchors on each, later ones continuing the first (a highlight of a later page is its own)', () => {
+	const later = { ...part, page: 4, selection: [0, 0, 1, 5] as [number, number, number, number], quads: [[72, 760, 300, 772]] as [number, number, number, number][] }
+	let n = 0
+	const made = anchorParts(emptyCompanion(), { parts: [part, later], text: 'x' }, () => `q${++n}`)!
+	expect(made.id).toBe('q1')
+	expect(made.companion.annotations.map((a) => [a.id, a.page, (a as { continues?: string }).continues])).toEqual([
+		['q1', 3, undefined],
+		['q2', 4, 'q1']
+	])
+	// A later page already highlighted: that highlight is its anchor, unchanged.
+	const highlight = { id: 'h4', type: 'highlight', page: 4, map: 0, color: 'yellow', quads: later.quads, quote: later.quote, selection: later.selection } as HighlightAnnotation
+	const withHighlight = anchorParts({ ...emptyCompanion(), annotations: [highlight] }, { parts: [part, later], text: 'x' }, () => 'q9')!
+	expect(withHighlight.companion.annotations).toHaveLength(2)
+	expect(withHighlight.companion.annotations[0]).toBe(highlight)
+	expect(anchorParts(emptyCompanion(), { parts: [], text: '' }, () => 'q')).toBeNull()
+})
+
+test('the pages a selection runs over: one, or the first to the last', () => {
+	expect(pagesOf(selection)).toBe(3)
+	expect(pagesOf({ parts: [part, { ...part, page: 4 }, { ...part, page: 5 }], text: 'x' })).toEqual([3, 5])
+	expect(labelFor(source, [3, 5])).toBe('David Halliday, *Physics*, p. 3–5')
+	// Each end by the PDF's own label, where it has one.
+	expect(labelFor({ ...source, labels: ['i', 'ii', '1'] }, [2, 4])).toBe('David Halliday, *Physics*, p. ii–4')
 })

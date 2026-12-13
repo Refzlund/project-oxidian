@@ -38,6 +38,8 @@ export interface HolderResult {
 	/** Files (or places) changed. */
 	files: number
 	problems: FollowProblem[]
+	/** Files whose links couldn't be rewritten (read or written), by path; the others' changes stand. */
+	failed?: string[]
 	/** Puts back what it changed; links edited since are found again by their text, or left. */
 	undo(): Promise<void>
 }
@@ -101,6 +103,11 @@ export interface PageChange {
 	remap: readonly (PageNumber | null)[]
 	/** For merge and split: for each old page, the vault path of the file it moved to; null when it stayed. */
 	newFiles?: readonly (string | null | undefined)[]
+	/**
+	 * When the PDF itself goes away (merge and split trashing it): the vault path links to the whole PDF
+	 * (no page) move to. Missing: those links stay as they are.
+	 */
+	wholeFile?: string
 }
 
 /** What following a change did, across every holder. */
@@ -108,14 +115,14 @@ export interface FollowResult {
 	changed: number
 	files: number
 	problems: FollowProblem[]
-	/** Holders that failed, by label. */
+	/** Where links couldn’t be checked: a holder that failed (its label), or a file a holder couldn’t rewrite (its path). */
 	failed: string[]
 	undo(): Promise<void>
 }
 
 /** Builds what holders are told about a change. */
 export function followContext(app: App, change: PageChange): FollowContext {
-	const { pdf, remap, newFiles } = change
+	const { pdf, remap, newFiles, wholeFile } = change
 	let mentioning: Promise<TFile[]> | undefined
 	const fileAt = (path: string) => app.vault.getAbstractFileByPath(path)
 	return {
@@ -124,20 +131,20 @@ export function followContext(app: App, change: PageChange): FollowContext {
 		pdfName: pdf.name,
 		pages: remap,
 		newFiles,
-		pathRemap: { pages: remap, ...(newFiles ? { files: newFiles } : {}) },
+		pathRemap: { pages: remap, ...(newFiles ? { files: newFiles } : {}), ...(wholeFile !== undefined ? { wholeFile } : {}) },
 		remapFrom(sourcePath) {
 			if (!newFiles) return { pages: remap }
 			// Each new file named the way a link from this note would name it (its shortest unique form).
 			const linkOf = new Map<string, string>()
-			const files = newFiles.map((path) => {
-				if (!path) return path
+			const named = (path: string) => {
 				if (!linkOf.has(path)) {
 					const file = fileAt(path)
 					linkOf.set(path, file instanceof TFile ? app.metadataCache.fileToLinktext(file, sourcePath, false) : path)
 				}
-				return linkOf.get(path)
-			})
-			return { pages: remap, files }
+				return linkOf.get(path)!
+			}
+			const files = newFiles.map((path) => (path ? named(path) : path))
+			return { pages: remap, files, ...(wholeFile !== undefined ? { wholeFile: named(wholeFile) } : {}) }
 		},
 		namesPdf(linkpath, sourcePath) {
 			return app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path === pdf.path
@@ -178,7 +185,7 @@ export async function followPageChanges(app: App, change: PageChange, notify: { 
 		changed: results.reduce((sum, r) => sum + r.changed, 0),
 		files: results.reduce((sum, r) => sum + r.files, 0),
 		problems: results.flatMap((r) => r.problems),
-		failed,
+		failed: [...failed, ...results.flatMap((r) => r.failed ?? [])],
 		async undo() {
 			// Last changed, first put back: a file two holders edited returns through both in reverse.
 			for (const r of [...results].reverse()) await r.undo()

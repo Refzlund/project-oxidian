@@ -17,7 +17,8 @@ import type { PageNumber } from './types'
 	→ KEY: a link whose page was deleted is left exactly as it was and reported, never pointed elsewhere.
 	→ NOTE: links inside code (fenced blocks, inline code) aren't links and are left alone; blocks that hold
 	  links as data (drawings, sheets, companion notes) are rewritten through `rewriteJsonLinks`.
-	→ NOTE: a link to the whole PDF (`[[Paper.pdf]]`, `#id=…`) has no page and is never changed.
+	→ NOTE: a link to the whole PDF (`[[Paper.pdf]]`, `#id=…`) has no page and is never changed, unless the
+	  PDF itself goes away (merge and split trashing it): then it follows `wholeFile`.
 */
 
 /** What a page tool did to the pages, as links need it. */
@@ -29,6 +30,12 @@ export interface LinkRemap {
 	 * rewritten should name it); null or missing when it stayed in this PDF.
 	 */
 	files?: readonly (string | null | undefined)[]
+	/**
+	 * When the PDF itself goes away (merge or split trashing it): the linkpath a link with no page moves to,
+	 * the file its first page went to. Such a link is `split` when `files` name several files (it now names
+	 * the first part only). Missing: links with no page are left as they are.
+	 */
+	wholeFile?: string
 }
 
 /** What happened to one link. */
@@ -108,15 +115,21 @@ const splitPart = (part: string) => {
  */
 export function remapSubpath(subpath: string, remap: LinkRemap): SubpathChange {
 	const unchanged: SubpathChange = { subpath, status: 'unchanged' }
+	// A link with no page follows the PDF only when it goes away (`wholeFile`), keeping its subpath (`#id=…`).
+	const whole = (): SubpathChange => {
+		if (remap.wholeFile === undefined) return unchanged
+		const several = new Set(remap.files?.filter((file) => file)).size > 1
+		return { subpath, file: remap.wholeFile, status: several ? 'split' : 'changed' }
+	}
 	const body = subpath.startsWith('#') ? subpath.slice(1) : subpath
-	if (!body) return unchanged
+	if (!body) return whole()
 	const parts = body.split('&')
 
 	const pageAt = parts.findIndex((part) => {
 		const { key, value } = splitPart(part)
 		return key === 'page' && readPageList(decode(value)) !== null
 	})
-	if (pageAt < 0) return unchanged
+	if (pageAt < 0) return whole()
 	let pages = readPageList(decode(splitPart(parts[pageAt]).value))!
 
 	// The fallback range form: `page=3&to=5`.

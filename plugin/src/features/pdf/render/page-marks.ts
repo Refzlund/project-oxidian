@@ -1,5 +1,5 @@
 import { rectToDisplay, toDisplay, type DisplayBox, type Matrix } from '../core/coords'
-import type { Annotation, CoverAnnotation, HighlightAnnotation, QuoteAnnotation, TextMarkStyle, UserRect } from '../core/types'
+import type { Annotation, CoverAnnotation, HighlightAnnotation, QuoteAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -8,7 +8,8 @@ import type { Annotation, CoverAnnotation, HighlightAnnotation, QuoteAnnotation,
 	The companion note's own kinds that the page layer draws (`page-layer.ts`), as boxes in a page's display
 	space: highlights (one box per line of text, and for underlines, strikethroughs and squiggles the line
 	itself), cleared areas, passages quoted in notes (a faint underline, and a *quoted in* badge beside the
-	page). The drawing editor draws ink; bookmarks, redaction marks and form values have no look here.
+	page), and areas marked for redaction (hatched outlines over the content, which stays readable). The
+	drawing editor draws ink; bookmarks and form values have no look here.
 
 	→ KEY: a text line's rectangle (`render/page-text.ts` `matchRects`) runs from a quarter of the type's height
 	  below the baseline to its top, so the baseline sits at a fifth of its height. Underline, strikethrough and
@@ -54,6 +55,16 @@ export interface CoverMark {
 }
 
 export type PageMarkShape = HighlightMark | CoverMark
+
+/**
+ * An area marked for redaction: a hatched outline, the content under it still readable (only *Save a redacted
+ * copy* removes it). Kept out of `PageMarkShape`, whose readers draw every shape they're given.
+ */
+export interface RedactionMark {
+	kind: 'redaction'
+	id: string
+	box: DisplayBox
+}
 
 /** Where lines go across a line of text, in shares of its rectangle's height from the bottom. */
 const underlineAt = 0.13
@@ -121,14 +132,25 @@ export function pageMarkShapes(annotations: readonly Annotation[], page: number,
 	return [...covers, ...highlights]
 }
 
+/** The areas of one page marked for redaction, one box per rectangle. */
+export function redactionMarks(annotations: readonly Annotation[], page: number, matrix: Matrix): RedactionMark[] {
+	return annotations
+		.filter((a): a is RedactionAnnotation => a.type === 'redaction' && a.page === page && !a.unplaced)
+		.flatMap((redaction) => redaction.rects.map((rect) => ({ kind: 'redaction' as const, id: redaction.id, box: rectToDisplay(matrix, rect) })))
+}
+
+/** How many notes quote an anchor: its own count, or for a passage's later page the count of its first page's anchor. */
+const quotedCount = (anchor: QuoteAnnotation, quoted: ReadonlyMap<string, number>) => quoted.get(anchor.id) ?? (anchor.continues ? quoted.get(anchor.continues) : undefined) ?? 0
+
 /**
- * The passages of one page quoted in notes: quote anchors quoted at least once, as faint underlines.
+ * The passages of one page quoted in notes: quote anchors quoted at least once, as faint underlines. A passage
+ * running over pages is underlined on each (its later pages' anchors are quoted through its first's).
  * @param quoted - how many notes quote each annotation, by id
  */
 export function quoteMarks(annotations: readonly Annotation[], page: number, matrix: Matrix, quoted: ReadonlyMap<string, number>): QuoteMark[] {
 	const marks: QuoteMark[] = []
 	for (const annotation of annotations) {
-		if (annotation.type !== 'quote' || annotation.page !== page || annotation.unplaced || !quoted.get(annotation.id)) continue
+		if (annotation.type !== 'quote' || annotation.page !== page || annotation.unplaced || !quotedCount(annotation as QuoteAnnotation, quoted)) continue
 		for (const quad of (annotation as QuoteAnnotation).quads) marks.push({ kind: 'quote', id: annotation.id, box: rectToDisplay(matrix, quad), line: markLine('underline', quad, matrix)! })
 	}
 	return marks

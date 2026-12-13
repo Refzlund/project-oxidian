@@ -130,11 +130,12 @@ export async function unlockingWith(bytes: Uint8Array, password: string, earlier
 
 /**
  * A revision 2–4 file's open password, unwrapped from `/O` with its owner password (algorithm 7) and its
- * padding cut off; null for other revisions, which don't keep it.
+ * padding cut off; null for other revisions, which don't keep it, and when it isn't plain ASCII.
  *
- * → GOTCHA: what comes back is the open password's BYTES, one character each. A password typed with
- *   characters beyond Latin-1 was cut to one byte each when the file was made, so it comes back as
- *   different characters, which still open the file the same way in every reader that cut it alike.
+ * → GOTCHA: `/O` keeps the open password's BYTES, and which characters a byte above 127 was typed as
+ *   depends on the program that made the file (Latin-1, PDFDocEncoding, a character cut to its low byte).
+ *   A copy encrypted with AES-256 reads its password as UTF-8, so guessing wrong would lock the copy with
+ *   a password nobody types. Such a password is asked for instead (`owner-only`), and the person types it.
  */
 function openPasswordFromOwner(handler: StandardHandler, owner: string): string | null {
 	if (handler.revision < 2 || handler.revision > 4) return null
@@ -143,6 +144,7 @@ function openPasswordFromOwner(handler: StandardHandler, owner: string): string 
 	let length = 0
 	while (length < 32 && !equal(padded.subarray(length), padding.subarray(0, 32 - length))) length++
 	const open = padded.subarray(0, length)
+	if (open.some((byte) => byte > 0x7e || byte < 0x20)) return null
 	return isUserPasswordRc4(handler, padPassword(open)) ? String.fromCharCode(...open) : null
 }
 

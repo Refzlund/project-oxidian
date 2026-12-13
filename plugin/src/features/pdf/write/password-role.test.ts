@@ -72,12 +72,18 @@ describe('what a tool may write the PDF back with', () => {
 
 	for (const algorithm of ['AES-128', 'RC4-128', 'RC4-40'] as const) {
 		test(`${algorithm}: the owner password alone is enough, the open password being kept inside the file`, async () => {
-			for (const user of ['öffnen', 'a', '0123456789abcdef0123456789abcdef']) {
+			for (const user of ['offnen 1!', 'a', '0123456789abcdef0123456789abcdef']) {
 				const bytes = await protectedWith(algorithm, user, 'Besitzer-1')
 				expect(await unlockingWith(bytes, 'Besitzer-1')).toEqual({ kind: 'unlocked', passwords: { user, owner: 'Besitzer-1' } })
 			}
 		})
 	}
+
+	test('an open password beyond ASCII is asked for, not guessed: which characters its bytes were typed as is unknown', async () => {
+		const bytes = await protectedWith('RC4-128', 'öffnen', 'Besitzer-1')
+		expect(await unlockingWith(bytes, 'Besitzer-1')).toEqual({ kind: 'owner-only', owner: 'Besitzer-1' })
+		expect(await unlockingWith(bytes, 'öffnen', 'Besitzer-1')).toEqual({ kind: 'unlocked', passwords: { user: 'öffnen', owner: 'Besitzer-1' } })
+	})
 })
 
 describe('the primitives', () => {

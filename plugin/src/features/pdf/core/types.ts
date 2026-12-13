@@ -138,6 +138,11 @@ export interface QuoteAnnotation extends AnnotationBase {
 	quote: TextQuote
 	selection?: [number, number, number, number]
 	unverified?: boolean
+	/**
+	 * For a passage running over pages, on its later pages' anchors: the id of the anchor on its first page,
+	 * which links point at (so these show as quoted when that one is).
+	 */
+	continues?: string
 }
 
 /** A bookmark at a height on a page. */
@@ -219,6 +224,13 @@ export interface Companion {
 /** The kinds an embed can show (`&annotations=`). */
 export const embedLayers = ['highlights', 'ink', 'shapes', 'text', 'comments', 'bookmarks', 'covers'] as const
 export type EmbedLayer = (typeof embedLayers)[number]
+
+/** The kinds of embed, each with its own default layers (design → Rectangles, pages and page ranges). */
+export const embedKinds = ['region', 'page', 'range', 'whole'] as const
+export type EmbedKind = (typeof embedKinds)[number]
+
+/** The layers each kind of embed shows when its link doesn't say: a comma list of layers, or `none`. */
+export type EmbedLayerDefaults = Record<EmbedKind, string>
 
 /** What a link to a PDF says (its subpath, parsed). Every field is optional; unknown parameters are kept. */
 export interface PdfTarget {

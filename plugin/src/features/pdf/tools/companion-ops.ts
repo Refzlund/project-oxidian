@@ -43,9 +43,13 @@ export const newRemapId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 1
  *
  * @param map - the page map the tool returned
  * @param pdf - the PDF it wrote
+ * @param fromSha256 - SHA-256 of the bytes it replaced: the remap names them, so a device still holding
+ *   them reads its PDF as `behind`. Taken from the bytes, never from the note's header, which a note made
+ *   by this very rewrite (a crop's first box) doesn't have, and which may name an older PDF.
  */
-export function companionAfterRewrite(companion: Companion, map: PageMap, pdf: PdfFacts, id = newRemapId()): Companion {
-	return recordRemap(companion, { id, pages: [...map], sha256: pdf.sha256, count: pdf.pages, size: pdf.size })
+export function companionAfterRewrite(companion: Companion, map: PageMap, pdf: PdfFacts, fromSha256: string, id = newRemapId()): Companion {
+	const replaced: Companion = { ...companion, header: { ...companion.header, sha256: fromSha256 } }
+	return recordRemap(replaced, { id, pages: [...map], sha256: pdf.sha256, count: pdf.pages, size: pdf.size })
 }
 
 /**

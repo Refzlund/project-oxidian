@@ -33,6 +33,7 @@
 		group,
 		History,
 		moveBy as moveElements,
+		relocateHeld,
 		movingIds,
 		remove as removeElements,
 		reroute as rerouteElements,
@@ -42,7 +43,7 @@
 		update as updateElements,
 		type AttachTargets
 	} from './edit'
-	import { copyText, drawingClipboardType, pastedFrom, type MarkdownLinks } from './clipboard'
+	import { copyText, drawingClipboardType, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -731,18 +732,9 @@
 	 * which is kept. Not a change of the drawing, so nothing is saved.
 	 */
 	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
-		const moveAll = (list: DrawingElement[]) => {
-			let moved = false
-			const next = list.map((el) => {
-				const out = move(el)
-				if (out !== el) moved = true
-				return out
-			})
-			return moved ? next : list
-		}
 		if (gesture) cancelGesture()
-		history.map(moveAll)
-		elements = moveAll(elements)
+		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
+		;({ elements, editBefore } = relocateHeld({ elements, editBefore }, history, move))
 	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {
@@ -3119,8 +3111,11 @@
 		}
 	}
 
+	/** Text selected in the host's background (a PDF's pages): a copy or cut is the text's, never the shapes'. */
+	const copiesBackgroundText = () => textSelectedIn(backgroundEl, root?.ownerDocument.getSelection() ?? null)
+
 	function onCopy(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || copiesBackgroundText()) return
 		e.preventDefault()
 		const copied = selectionWithIdeas()
 		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks))
@@ -3129,7 +3124,7 @@
 	}
 
 	function onCut(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || copiesBackgroundText()) return
 		onCopy(e)
 		deleteSelected()
 	}

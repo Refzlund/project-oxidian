@@ -27,6 +27,8 @@ function fakeVault() {
 	const files = new Map<string, FakeFile>()
 	const handlers = new Map<string, Set<Handler>>()
 	const writes: string[] = []
+	/** Files moved to the trash, by path. */
+	const trashed: string[] = []
 	/** Writes still to fail, as a locked file makes them (OneDrive, a virus scanner). */
 	let failing = 0
 	/** Every write tried, failed or not. */
@@ -46,6 +48,14 @@ function fakeVault() {
 		},
 		offref: (ref: { name: string; handler: Handler }) => handlers.get(ref.name)?.delete(ref.handler),
 		getFileByPath: (path: string) => files.get(path) ?? null,
+		getFiles: () => [...files.values()],
+		/** Moves a file to the trash (the store never deletes one outright). */
+		trash: async (file: FakeFile) => {
+			trashed.push(file.path)
+			files.delete(file.path)
+			texts.delete(file.path)
+			emit('delete', file)
+		},
 		read: async (file: FakeFile) => texts.get(file.path) ?? '',
 		create: async (path: string, text: string) => {
 			locked()
@@ -106,7 +116,8 @@ function fakeVault() {
 		paths: () => [...files.keys()].sort(),
 		attempts,
 		text: (path: string) => texts.get(path) ?? null,
-		writes
+		writes,
+		trashed
 	}
 }
 
@@ -530,5 +541,114 @@ describe('the companion store', () => {
 			expect(said).toHaveLength(1)
 			await store.close(from)
 		})
+	})
+})
+
+describe('a companion too big for one note', () => {
+	/** A stroke of `points` points: big enough that a few hundred fill a note past one sync segment. */
+	const inked = (id: string, page: number, points = 120): Annotation =>
+		({ ...stroke(id, page), points: Array.from({ length: points }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation
+	/** 140 pages inked: past 1 MB as one note, so the next save splits it. */
+	const textbook = () => Array.from({ length: 700 }, (_, i) => inked(`s${i}`, 1 + (i % 140)))
+	const main = 'Paper.pdf.annotations.md'
+	const ids = (path: string, vault: ReturnType<typeof fakeVault>) => readCompanionNote(vault.text(path)!).companion.annotations.map((a) => a.id)
+
+	/** A store on a PDF whose single note holds `annotations` (written as another device would). */
+	async function opened(annotations: Annotation[]) {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(main, writeCompanionNote(null, { header: { version: 1, pageMap: 0, remaps: [] }, annotations, unplaced: [], broken: [] }, 'Paper.pdf'))
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		return { vault, store, from }
+	}
+
+	test('is split by 50 pages at the next save: the main note keeps pages 1–50 and the header', async () => {
+		const { vault, store, from } = await opened(textbook())
+		expect(vault.text(main)!.length).toBeGreaterThan(1024 * 1024)
+		store.add(inked('new', 70))
+		await store.flush()
+		expect(vault.paths()).toEqual(['Paper.pdf', 'Paper.pdf.annotations 101-150.md', 'Paper.pdf.annotations 51-100.md', main])
+		const pagesIn = (path: string) => new Set(readCompanionNote(vault.text(path)!).companion.annotations.map((a) => a.page))
+		expect([...pagesIn(main)].every((page) => page <= 50)).toBe(true)
+		expect([...pagesIn('Paper.pdf.annotations 51-100.md')].every((page) => page >= 51 && page <= 100)).toBe(true)
+		expect(ids('Paper.pdf.annotations 51-100.md', vault)).toContain('new')
+		// The parts are found by name and hidden as companion notes are, and name their PDF too.
+		expect(vault.text('Paper.pdf.annotations 51-100.md')!.startsWith('---\noxidian-pdf: "[[Paper.pdf]]"\n---\n')).toBe(true)
+		expect(store.companion.annotations).toHaveLength(701)
+		await store.close(from)
+	})
+
+	test('once split, a save writes only the notes whose annotations changed', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		vault.writes.length = 0
+		store.add(inked('later', 120))
+		await store.flush()
+		expect(vault.writes).toEqual(['Paper.pdf.annotations 101-150.md'])
+		store.remove('s0')
+		await store.flush()
+		expect(vault.writes).toEqual(['Paper.pdf.annotations 101-150.md', main])
+		await store.close(from)
+	})
+
+	test('is read whole from its notes, and a change elsewhere in a part is shown', async () => {
+		const first = await opened(textbook())
+		first.store.add(inked('new', 70))
+		await first.store.flush()
+		await first.store.close(first.from)
+
+		const { vault } = first
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, vault.app.vault.getFileByPath('Paper.pdf') as never, from)
+		await store.ready
+		expect(store.companion.annotations).toHaveLength(701)
+		expect(store.companion.annotations.map((a) => a.id)).toContain('new')
+
+		const part = 'Paper.pdf.annotations 51-100.md'
+		const there = readCompanionNote(vault.text(part)!).companion
+		vault.put(part, writeCompanionNote(vault.text(part), { ...there, annotations: [...there.annotations, inked('theirs', 99)] }, 'Paper.pdf'))
+		await settle()
+		expect(store.companion.annotations.map((a) => a.id)).toContain('theirs')
+		expect(store.companion.annotations).toHaveLength(702)
+		await store.close(from)
+	})
+
+	test('joins again once small, and its emptied parts go to the trash', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		// Down to a handful: the next save writes one note again (two saves: the first still sees the old size).
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => ['s0', 's60', 'new'].includes(a.id)) }))
+		await store.flush()
+		store.add(inked('after', 3))
+		await store.flush()
+		expect(vault.paths()).toEqual(['Paper.pdf', main])
+		expect(ids(main, vault).sort()).toEqual(['after', 'new', 's0', 's60'])
+		expect(vault.trashed.sort()).toEqual(['Paper.pdf.annotations 101-150.md', 'Paper.pdf.annotations 51-100.md'])
+		await store.close(from)
+	})
+
+	test('a part changed elsewhere is kept, not trashed, and its change is merged', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => ['s0', 'new'].includes(a.id)) }))
+		await store.flush()
+		// Still split (the save went by the size before it); pages 101–150 were left empty and went to the trash.
+		expect(vault.trashed).toEqual(['Paper.pdf.annotations 101-150.md'])
+		// Another device adds to a part while this one is about to empty it (joining); its event hasn't arrived yet.
+		const part = 'Paper.pdf.annotations 51-100.md'
+		const there = readCompanionNote(vault.text(part)!).companion
+		vault.quiet(part, writeCompanionNote(vault.text(part), { ...there, annotations: [...there.annotations, inked('theirs', 99)] }, 'Paper.pdf'))
+		store.add(inked('after', 3))
+		await store.flush()
+		expect(vault.trashed).not.toContain(part)
+		vault.put(part, vault.text(part)!)
+		await settle()
+		expect(store.companion.annotations.map((a) => a.id)).toContain('theirs')
+		await store.close(from)
 	})
 })

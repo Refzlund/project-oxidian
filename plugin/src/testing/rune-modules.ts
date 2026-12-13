@@ -37,6 +37,9 @@ export async function compileRunes(here: string, names: readonly string[]): Prom
 		const linked = code.replace(/from\s*["']([^"']+)["']/g, (_, specifier: string) => {
 			const rune = names.find((other) => specifier === `./${other}.svelte`)
 			if (rune) return `from './${rune}.svelte.js'`
+			// Obsidian's package has no code for bun to find: left bare, the import gets the test preload's stand-in
+			// (`obsidian-module.ts`), as the test file's own imports do.
+			if (specifier === 'obsidian') return `from 'obsidian'`
 			// The path exactly as bun resolves it: rewritten (`C:/…`, no extension) it is a SECOND instance of the
 			// module on Windows, so module state (RAND's source, the running job watches) set through one is
 			// unseen through the other.
