@@ -197,7 +197,7 @@ export function previewOf(entry: PaletteItem): string {
 export interface FunctionRow {
 	/** Its arguments as the registry names them: `(equation, unknown)`. */
 	args: string
-	/** What it gives, in a line: the registry's description up to its example or its first full stop. */
+	/** What it gives, in a sentence or less: the registry's description up to its example or its first full stop. */
 	description: string
 }
 
@@ -214,7 +214,7 @@ export function functionRow(entry: PaletteItem): FunctionRow | null {
 }
 
 /**
- * @description A description's opening, for one line: up to its example (`Every solution: SOLVE(…) is …`) or
+ * @description A description's opening, short enough for a row: up to its example (`Every solution: SOLVE(…) is …`) or
  * its first full stop.
  * @param description - the registry's description
  */

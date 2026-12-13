@@ -2,8 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { settle, useTestDom, window } from '../test-dom'
 
 /*
-	The palette's button on a note's editor, and where a pick goes. Svelte's popover isn't drawn here (bun
-	can't compile a component); a stand-in records what the button gives it, so a test can pick.
+	The palette's button on a note's editor, when it shows, and where a pick goes. The popover is a stand-in
+	here that records what the button gives it, so a test can pick (`palette-preview.test.ts` mounts the real
+	one).
 */
 
 useTestDom()
@@ -13,7 +14,8 @@ const { drawingBarClass, drawingPaletteRowRules, drawingStyleRowRule, hiddenForD
 const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
-const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('../test-editor')
+const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField, typeInNote } = await import('../test-editor')
+const { undo } = await import('@codemirror/commands')
 type View = import('../test-editor').View
 type PaletteItem = import('./palette-items').PaletteItem
 
@@ -164,6 +166,24 @@ describe('when the button shows', () => {
 		view.destroy()
 	})
 
+	test('hides once its popover closes with no maths left being written (Escape from the search, the field gone)', async () => {
+		const view = await inFormula()
+		press(view)
+		const search = (window.document as unknown as Document).createElement('input')
+		latest!.target.appendChild(search)
+		await focusLeaves(view, fieldsOf(view)[0])
+		search.focus()
+		await settle()
+		expect(isHidden(barOf(view))).toBe(false)
+		// As in WebKit (iOS), no `focusout` for the search as it leaves the page: the close itself looks again.
+		latest!.target.addEventListener('focusout', (event) => event.stopPropagation())
+		search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		expect(latest!.closed).toBe(true)
+		await settle()
+		expect(isHidden(barOf(view))).toBe(true)
+		view.destroy()
+	})
+
 	test('while a sheet’s cell in the note is edited in its maths field', async () => {
 		const view = withPalette('Area | now')
 		view.focus()
@@ -176,6 +196,11 @@ describe('when the button shows', () => {
 		cell.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
 		await settle()
 		expect(isHidden(barOf(view))).toBe(false)
+		// The field loses the focus to the page (no update of the note's editor follows): hidden.
+		cell.hasFocus = () => false
+		cell.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+		await settle()
+		expect(isHidden(barOf(view))).toBe(true)
 		cell.remove()
 		view.destroy()
 	})
@@ -300,6 +325,25 @@ describe('a pick from the palette', () => {
 		latest!.pick(itemNamed('Infinity'))
 		expect(view.state.doc.toString()).toBe('Area $x\\frac{\\infty}{} % c$ now')
 		expect(view.state.selection.main.head).toBe('Area $x\\frac{\\infty'.length)
+		view.destroy()
+	})
+
+	test('in a formula’s LaTeX, a command picked before a letter keeps its space, and is an undo step of its own', () => {
+		const view = withPalette('Area $2|x % c$ now')
+		view.focus()
+		view.dispatch({})
+		press(view)
+		latest!.pick(itemNamed('pi'))
+		expect(view.state.doc.toString()).toBe('Area $2\\pi x % c$ now')
+		// Before a non-letter, no space.
+		view.dispatch({ selection: { anchor: 'Area $2\\pi x'.length } })
+		press(view)
+		latest!.pick(itemNamed('Infinity'))
+		expect(view.state.doc.toString()).toBe('Area $2\\pi x\\infty % c$ now')
+		typeInNote(view, 'y')
+		undo(view)
+		undo(view)
+		expect(view.state.doc.toString()).toBe('Area $2\\pi x % c$ now')
 		view.destroy()
 	})
 

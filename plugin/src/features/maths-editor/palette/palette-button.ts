@@ -308,7 +308,11 @@ class PaletteButton implements PluginValue {
 		this.control = new PaletteControl(view.dom, config, {
 			host: () => (config.isLivePreview(view) && this.inMaths() ? paletteHostOf(view.dom) : null),
 			target: () => this.target(),
-			popoverChanged: (popover) => setPalettePopover(view, popover)
+			popoverChanged: (popover) => {
+				setPalettePopover(view, popover)
+				// Closed (a pick, Escape): looked at again once the focus has landed, as no editor update may follow.
+				if (!popover) this.onFocusChange()
+			}
 		})
 		buttons.set(view.dom, this)
 		this.control.refresh()

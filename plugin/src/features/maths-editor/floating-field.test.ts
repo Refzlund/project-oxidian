@@ -361,7 +361,7 @@ describe('a callout being edited', () => {
 		fieldTakesFocus(view)
 		// The button shows for the floating field (on the page's body, outside the note's element).
 		const bar = view.dom.querySelector(`.${paletteBarClass}`)!
-		window.document.body.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		;(window.document.body as unknown as HTMLElement).dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
 		await settle()
 		expect(bar.classList.contains('is-hidden')).toBe(false)
 		const button = view.dom.querySelector(`.${paletteBarClass} button`)!

@@ -44,7 +44,7 @@ describe('the palette’s catalogue', () => {
 		}
 	})
 
-	test('a function’s row is its name, its arguments and what it gives, from the function registry, in a line', () => {
+	test('a function’s row is its name, its arguments and what it gives, from the function registry, its description cut at its example', () => {
 		const rows = paletteGroups.find((group) => group.name === 'Functions')!
 		expect(rows.layout).toBe('rows')
 		expect(rows.items.map((entry) => [entry.name, functionRow(entry)])).toEqual([

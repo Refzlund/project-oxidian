@@ -9,9 +9,9 @@
 	  0 when the formatting button is hidden (the palette takes its place), 1 above it, 2 while the table
 	  bar or the image bar takes the row above it.
 	→ KEY: in a drawing the button tops the drawing's own column (`drawingPaletteRowRules`), and in a
-  sheet's view it stands one row above the style button (`.oxidian-sheet-style-bar`, at 48 px). The
-  numbers are the ones `styles.css` places those bars with.
-→ NOTE: while the phone's maths keyboard shows, the body has `oxidian-maths-keyboard-shown`
+	  sheet's view it stands one row above the style button (`.oxidian-sheet-style-bar`, at 48 px). The
+	  numbers are the ones `styles.css` places those bars with.
+	→ NOTE: while the phone's maths keyboard shows, the body has `oxidian-maths-keyboard-shown`
 	  (`phone-keyboard.ts`), and the button hides.
 */
 
@@ -161,8 +161,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet > .oxidian-fo
 .${palettePopoverClass} .oxidian-palette-item {
 	min-width: 2.75rem;
 	width: auto;
-	height: 2.75rem;
-	padding: 0 var(--size-4-2);
+	min-height: 2.75rem;
+	height: auto;
+	padding: var(--size-2-1) var(--size-4-2);
 	color: var(--text-normal);
 	font-size: var(--font-ui-small);
 }
