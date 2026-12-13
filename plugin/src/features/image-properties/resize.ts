@@ -1,6 +1,6 @@
 import { parseSizeOption, type ReferenceSize } from '../variables/reference'
 import { resizeHandleClass } from '../variables/render'
-import { parsePictureStyle, type PictureStyle } from './parse'
+import { styleOption, type PictureStyle } from './parse'
 
 export interface PictureOptions {
 	size?: ReferenceSize
@@ -18,8 +18,8 @@ export function referenceOptions(options: readonly string[]): PictureOptions {
 			result.size = size
 			continue
 		}
-		const style = parsePictureStyle(option, 'square')
-		if (style !== 'square' || /^(square|none)$/i.test(option.trim())) result.style = style
+		const style = styleOption(option)
+		if (style) result.style = style
 	}
 	return result
 }
