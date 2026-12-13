@@ -7,6 +7,7 @@ import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
 import { fieldScope } from './field-scope'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
+import { latexSuggest } from './latex-dropdown'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime, undrawnClass, type MathRuntime } from './mathlive-runtime'
@@ -16,6 +17,7 @@ import { drawRenderedMaths, readingViewOrder } from './reading-view'
 import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
 import { setAnswerDrawer, type AnswerDrawer } from '../variables/typeset'
 import { namesAssignedBefore } from '../variables/live-preview'
+import { functionsStartingWith } from '../sheets/engine/functions/registry'
 import { fieldPlace } from './field-widget'
 
 /*
@@ -174,8 +176,8 @@ function drawReadingViewsAgain(app: App) {
 }
 
 /**
- * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
- * paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
+ * @description Starts each part of the maths editor on a loaded runtime: the LaTeX entry dropdown, typing
+ * conversions and copy and paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
  * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys for every editor, and
  * "Maths" in the editor menu. Side effects: the runtime's field steps, the keyboard's set-up (undone on
  * unload), a Markdown post-processor (drawing only while the setting is on), and the editor-menu event.
@@ -186,6 +188,8 @@ function drawReadingViewsAgain(app: App) {
  */
 export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): Extension[] {
 	const { settings, app } = plugin
+	// First: its keys come before every other step's (`latex-dropdown.ts`).
+	runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
 	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field)))
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {

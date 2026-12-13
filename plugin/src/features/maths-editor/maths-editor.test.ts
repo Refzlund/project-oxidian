@@ -52,7 +52,10 @@ const obsidianLivePreview = (precedence: (e: Extension) => Extension) =>
 /** What has the page's focus: a field (its keyboard sink, in its shadow root), the note, or something else. */
 function focusIn(view: View): 'field' | 'note' | 'elsewhere' {
 	const active = window.document.activeElement as unknown as Element | null
-	if (active?.localName === 'math-field') return (active as unknown as Field).shadowRoot?.activeElement === sinkOf(active as unknown as Field) ? 'field' : 'elsewhere'
+	if (active?.localName === 'math-field') {
+		const field = active as unknown as Field
+		return (field.shadowRoot?.activeElement as unknown) === sinkOf(field) ? 'field' : 'elsewhere'
+	}
 	return active === (view.contentDOM as unknown as Element) ? 'note' : 'elsewhere'
 }
 
@@ -70,11 +73,11 @@ describe('MathLive in this runtime', () => {
 		const field = await looseField()
 		field.focus()
 		// No waiting: MathLive 0.111.4 moves the focus in from a 60 ms timer (`onFocus`).
-		expect(field.shadowRoot!.activeElement === (sinkOf(field) as unknown as Element)).toBe(true)
-		expect(window.document.activeElement === (field as unknown as Element)).toBe(true)
+		expect((field.shadowRoot!.activeElement as unknown) === sinkOf(field)).toBe(true)
+		expect((window.document.activeElement as unknown) === field).toBe(true)
 		// And MathLive's own timer, finding it there, keeps it.
 		await settle(100)
-		expect([field.hasFocus(), field.shadowRoot!.activeElement === (sinkOf(field) as unknown as Element)]).toEqual([true, true])
+		expect([field.hasFocus(), (field.shadowRoot!.activeElement as unknown) === sinkOf(field)]).toEqual([true, true])
 		field.blur()
 		field.remove()
 	})

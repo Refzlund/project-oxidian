@@ -306,7 +306,8 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			// A screen reader hears a name's box as its name (`name-speech.ts`).
 			speakNames(field)
 			// Focused at once, not 60 ms later (see the file note).
-			const focus = field.focus.bind(field)
+			// (MathLive types it without options, but takes them: `preventScroll`.)
+			const focus = field.focus.bind(field) as (focusOptions?: FocusOptions) => void
 			field.focus = (focusOptions?: FocusOptions) => {
 				focus(focusOptions)
 				focusAtOnce(field)

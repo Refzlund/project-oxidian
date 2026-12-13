@@ -11,6 +11,9 @@
 	  Rules on the `math-field` element itself win over MathLive's `:host` rules (a bordered, white field).
 	→ NOTE: the size and baseline match with Obsidian's text is an open question checked in Obsidian
 	  (`Docs/Maths editor (design).md`); happy-dom has no layout.
+	→ NOTE: the LaTeX entry dropdown (`latex-dropdown.ts`) is drawn with Obsidian's suggester classes,
+	  which the theme styles; only its picture column, its place on the screen and the muted boxes of a
+	  row's picture are set here.
 */
 
 /** The editor's rules. */
@@ -67,5 +70,21 @@ export const mathsEditorCss = `
 }
 .oxidian-maths-popover math-field:focus-within {
 	background-color: transparent;
+}
+.suggestion-container.oxidian-latex-suggest {
+	position: fixed;
+	min-width: 280px;
+}
+.oxidian-latex-suggest .suggestion-icon {
+	min-width: 2.5em;
+	justify-content: center;
+	margin-inline-end: var(--size-4-2);
+	font-size: var(--font-text-size);
+}
+.oxidian-latex-suggest .suggestion-aux {
+	margin-inline-start: var(--size-4-3);
+}
+.oxidian-maths-box {
+	color: var(--text-faint);
 }
 `
