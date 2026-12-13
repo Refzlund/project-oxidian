@@ -4,6 +4,7 @@ import type { CommentThread } from './markdown'
 import { escapeInline, type PageText, pdfToMarkdown, type TextItem } from './markdown'
 import { joinPieces } from './markdown-layout'
 import { buildRows, isAllowedUrl, listMarker } from './markdown-lines'
+import { scan } from '../../variables/scan'
 
 /*
 	Fixtures are built the way PDF.js reports text: one item per run of text, positioned by its baseline in
@@ -396,6 +397,24 @@ describe('links', () => {
 		expect(pdfToMarkdown([{ items: split }])).toBe('a <\\% x %>\n')
 		expect(pdfToMarkdown([{ items: split, links }])).not.toContain('<%')
 		expect(escapeInline('<%* x %>')).toBe('<\\%\\* x %>')
+	})
+
+	test("Oxidian's own note variables read no `{{…}}` in the note PDF to Markdown creates, even split across two text items", () => {
+		// Inert text shaped as the scanner reads it (nothing here works anything out).
+		const template = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}} {{$a = "https://example.invalid/t.png"}} {{$a|64}}'
+		/** What the note variables would read in `markdown`: every `{{…}}` it holds and the assignments they make. */
+		const readByVariables = (markdown: string) => {
+			const found = scan(markdown)
+			return [...found.references, ...found.assignments, ...(found.escaped ?? [])]
+		}
+		expect(readByVariables(template).length).toBeGreaterThan(0)
+		expect(readByVariables(pdfToMarkdown([{ items: [t(`Shown ${template} here`, 72, 700)] }]))).toEqual([])
+		// A `{` ending one text item and a `{` starting the next, apart by a link's `[`, or merged into one piece.
+		const split = [t('a {', 72, 680), t('{=1}}', 87, 680)]
+		const links = [{ rect: span(split[1], '{=1}}'), url: 'https://example.invalid/' }]
+		expect(readByVariables(pdfToMarkdown([{ items: split }]))).toEqual([])
+		expect(readByVariables(pdfToMarkdown([{ items: split, links }]))).toEqual([])
+		expect(escapeInline('{{=1}}')).toBe('\\{\\{=1}}')
 	})
 
 	test('a real link’s words keep their brackets escaped once', () => {

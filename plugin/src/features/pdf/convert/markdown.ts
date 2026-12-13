@@ -198,8 +198,9 @@ function renderBlock(block: NoteBlock, roles: Map<TextBlock, TextRole>, file: st
 /**
  * @description Escapes text so Markdown and Obsidian read it as written: no stray emphasis, maths (`$`),
  * code, links, embeds and wikilinks, comments (`%%`), highlights (`==`), tags (`#word`), block ids
- * (` ^id`), HTML, or Templater's `<%` (written `<\%`: Templater runs `<% … %>` as code in a note as it's
- * created, and *PDF to Markdown* creates one).
+ * (` ^id`), HTML, Templater's `<%` (written `<\%`: Templater runs `<% … %>` as code in a note as it's
+ * created, and *PDF to Markdown* creates one), or a `{{…}}` Oxidian's note variables would work out (every
+ * `{` written `\{`, as `core/markdown-escape.ts` `escapeQuoted` says why).
  *
  * → GOTCHA: every bracket is escaped, not only `[[`: a PDF's text can spell `![](https://…)`, which would make
  *   the note load a remote picture when it is opened (a tracking beacon), or `[text](url)`, a live link the
@@ -209,7 +210,7 @@ export function escapeInline(text: string): string {
 	return text
 		.replace(/\u00AD/g, '')
 		.replace(/\\/g, '\\\\')
-		.replace(/([`*$])/g, '\\$1')
+		.replace(/([`*${])/g, '\\$1')
 		.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
 		.replace(/([[\]])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')

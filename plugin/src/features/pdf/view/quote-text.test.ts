@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
+import { linkText } from '../core/link'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
 import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import { pdfPartFromPaste } from '../../drawings/pdf-element'
+import { scan } from '../../variables/scan'
 import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, unescapeQuoted, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
@@ -257,5 +259,44 @@ describe("Templater's `<%`, which it runs as code in a note as it's created, nev
 		expect(pasted?.type).toBe('quote')
 		const quote = { id: 'q', x: 0, y: 0, w: pasted!.w, h: pasted!.h, type: 'quote', text: (pasted as { text: string }).text, link: pasted!.link } as DrawingElement
 		expect(writeDrawingNote(newDrawingNote(), { version: 1, elements: [quote] })).not.toContain('<%')
+	})
+})
+
+describe("Oxidian's own note variables never work out a `{{…}}` from a PDF's words or metadata", () => {
+	// Inert text shaped as the scanner reads it (nothing here works anything out): a formula building a tag's
+	// text, and an assignment with a reference that would show its value as a remote picture.
+	const template = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}} {{$a = "https://example.invalid/t.png"}} {{$a|64}}'
+	const hostile: PdfTextSelection = { parts: [part], text: `As shown ${template} in Fig. 2` }
+	const target = passageTarget(part, 'q1')
+	const titled: QuoteSource = { ...source, title: template, author: undefined, labels: ['i', 'ii', `{{=1}}`] }
+
+	/** What the note variables would read in `markdown`: every `{{…}}` it holds and the assignments they make. */
+	const readByVariables = (markdown: string) => {
+		const found = scan(markdown)
+		return [...found.references, ...found.assignments, ...(found.escaped ?? [])]
+	}
+
+	test('the premise: as the PDF has them, the scanner reads them', () => {
+		expect(readByVariables(`> ${hostile.text}`).length).toBeGreaterThan(0)
+	})
+
+	test('Copy quote, Copy as footnote and the custom formats', () => {
+		expect(readByVariables(quoteMarkdown(hostile, target, titled))).toEqual([])
+		expect(readByVariables(footnoteMarkdown(hostile, target, titled))).toEqual([])
+		const values = { text: hostile.text, link: '', source: template, page: template, file: 'P.pdf', title: template, author: template }
+		expect(readByVariables(fillCopyFormat('{text} {title} {author} {source} {page}', values))).toEqual([])
+		// Two fields side by side: each `{` is escaped, so a `{` ending one and one starting the next make no `{{`.
+		expect(readByVariables(fillCopyFormat('{text}{title}', { ...values, text: 'ends {', title: '{=1}}' }))).toEqual([])
+	})
+
+	test('Copy link: the label, from the title or a page label, in a wikilink', () => {
+		const label = labelFor(titled, 3)
+		expect(readByVariables(quoteMarkdown(selection, target, titled))).toEqual([])
+		expect(readByVariables(`see ${linkText('Physics.pdf', target, label)}`)).toEqual([])
+	})
+
+	test('a quote pasted into a drawing keeps its words escaped there', () => {
+		const pasted = pdfPartFromPaste(quoteMarkdown(hostile, target, titled))
+		expect(readByVariables((pasted as { text: string }).text)).toEqual([])
 	})
 })
