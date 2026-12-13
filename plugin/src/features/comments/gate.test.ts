@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { buildAtLeast, type FileBuilds } from '@oxidian/protocol'
-import { BuildGate, COMMENTS_MIN_BUILD, gateReason, NOT_DOWNLOADED, syncBuilds, UNREGISTERED } from './gate'
+import { BuildGate, COMMENTS_MIN_BUILD, gateReason, NOT_DOWNLOADED, OLD_SERVER, syncBuilds, UNREGISTERED } from './gate'
 
 /** The last release whose devices don't keep comments: every device on it reports this build. */
 const LAST_WITHOUT_COMMENTS = '0.1.0'
@@ -150,4 +150,31 @@ test('a file still only sync’s placeholder here (opened offline) refuses in ev
 	expect(asked).toBe(1)
 	expect(gate.reason('Lib/Board.md')).toBeNull()
 	gate.dispose()
+})
+
+test('a sync server older than 0.1.32 is named as the reason, and never asked (it has no answer to give)', async () => {
+	let asked = 0
+	let serverVersion: string | null = '0.1.31'
+	const engine = {
+		fileIdOf: () => 'f1',
+		willSync: () => true,
+		placeholderOf: () => null,
+		get serverVersion() {
+			return serverVersion
+		},
+		api: { fileBuilds: async () => (asked++, { devices: 1, behind: 0 }) }
+	}
+	const gate = new BuildGate(syncBuilds(() => engine))
+	await gate.check('a.md')
+	expect(gate.reason('a.md')).toBe(OLD_SERVER)
+	expect(OLD_SERVER).toContain('needs an update')
+	expect(asked).toBe(0)
+
+	// Before connecting, the version isn't known: not called old; once the server is new enough, it's asked.
+	serverVersion = null
+	expect(gate.reason('a.md')).not.toBe(OLD_SERVER)
+	serverVersion = '0.1.32'
+	await gate.check('a.md')
+	expect(asked).toBe(1)
+	expect(gate.reason('a.md')).toBeNull()
 })

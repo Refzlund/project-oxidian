@@ -1,4 +1,4 @@
-import type { FileBuilds } from '@oxidian/protocol'
+import { olderVersion, type FileBuilds } from '@oxidian/protocol'
 import { SvelteMap } from 'svelte/reactivity'
 
 /*
@@ -61,6 +61,8 @@ export interface BuildsSource {
 	placeholder?(path: string): boolean
 	/** The server's count for the file; rejects when the server can't be reached. */
 	builds(path: string): Promise<FileBuilds>
+	/** Whether the sync server is known to be too old to count devices' builds (`BUILDS_SERVER`). */
+	tooOld?(): boolean
 }
 
 /** What `syncBuilds` asks of the sync engine (`SyncEngine`). */
@@ -71,6 +73,8 @@ export interface GateEngine {
 	willSync(path: string): boolean
 	/** Non-null when the file is only sync's placeholder on this device (`SyncEngine.placeholderOf`). */
 	placeholderOf(path: string): unknown
+	/** The sync server's version, once connected (`SyncEngine.serverVersion`); null before. */
+	serverVersion?: string | null
 	api: { fileBuilds(fileId: string, minBuild: string): Promise<FileBuilds> }
 }
 
@@ -89,6 +93,10 @@ export function syncBuilds(engine: () => GateEngine | null): BuildsSource {
 			return !!running && !running.fileIdOf(path) && running.willSync(path)
 		},
 		placeholder: (path) => !!engine()?.placeholderOf(path),
+		tooOld: () => {
+			const version = engine()?.serverVersion
+			return !!version && olderVersion(version, BUILDS_SERVER)
+		},
 		builds: async (path) => {
 			const running = engine()
 			const fileId = running?.fileIdOf(path)
@@ -97,6 +105,12 @@ export function syncBuilds(engine: () => GateEngine | null): BuildsSource {
 		}
 	}
 }
+
+/** The first sync server that counts devices' builds (`GET files/<id>/builds`). */
+export const BUILDS_SERVER = '0.1.32'
+
+/** The sync server is older than `BUILDS_SERVER`, so it can't say whether every device can keep comments. */
+export const OLD_SERVER = `Your sync server needs an update (to ${BUILDS_SERVER} or later) before comments can be added to synced files`
 
 /** Before the first answer for a synced file. */
 const UNCHECKED = 'Checking that every device can keep comments…'
@@ -142,6 +156,7 @@ export class BuildGate {
 		void this.#waiting.get(path)
 		if (source.placeholder?.(path)) return NOT_DOWNLOADED
 		if (!source.synced(path)) return source.pending?.(path) ? UNREGISTERED : null
+		if (source.tooOld?.()) return OLD_SERVER
 		const known = this.#known.get(path)
 		return known ? known.reason : UNCHECKED
 	}
@@ -160,6 +175,8 @@ export class BuildGate {
 			return Promise.resolve()
 		}
 		if (!source?.synced(path)) return Promise.resolve()
+		// An old server has no answer to give: `reason` names it, and asking would only fail.
+		if (source.tooOld?.()) return Promise.resolve()
 		const known = this.#known.get(path)
 		if (known?.at != null && this.#now() - known.at < FRESH_MS) return Promise.resolve()
 
