@@ -31,7 +31,7 @@
 
 import { greekLetters } from '../../math/notation-symbols'
 import { isUnitProblem, parseUnit } from '../../math/units/unit'
-import { complex } from '../../math/value'
+import { complex, dateValue } from '../../math/value'
 import type { BinaryOperator, Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
 import { fractionNode, type FractionPart, type WrittenFraction } from '../note-syntax/fractions'
@@ -235,7 +235,7 @@ class LatexReader {
 		const node = this.conversion()
 		const left = this.peek()
 		if (left) throw new LatexError(`Can't read ${this.describe(left)} here`)
-		return trailingPercentage(node)
+		return trailingPercentage(node, this.tokens)
 	}
 
 	/*
@@ -388,6 +388,8 @@ class LatexReader {
 			} else if (this.isCommand(token, '%')) {
 				this.at++
 				node = { type: 'postfix', op: '%', operand: node, start: node.start, end: token!.end }
+				node = this.percentageOf(node) ?? node
+				this.refuseRemainder(node)
 			} else if (token?.kind === 'symbol' && (token.text === "'" || token.text === '′')) {
 				node = this.primed(node)
 			} else {
@@ -395,6 +397,36 @@ class LatexReader {
 			}
 			powered = null
 		}
+	}
+
+	/**
+	 * `20\% \text{ of } 150`: the percentage times the factor after `of`, as a calculation reads `20% of 150`
+	 * (`percentages.ts`); null when no `\text{ of }` (or `\mathrm{of}`) follows the percentage just read.
+	 * @param percentage - the `\%` just read, with what it is a percentage of
+	 */
+	private percentageOf(percentage: Node): Node | null {
+		const word = this.peek()
+		if (word?.kind !== 'command' || !textCommands.has(word.name) || !this.isSymbol(this.tokens[this.at + 1], '{')) return null
+		const group = this.groupText(this.at + 1)
+		if (group.text.trim() !== 'of') return null
+		this.at = group.next
+		const operand = this.withUnits(this.power())
+		const of: Node = { type: 'postfix', op: 'of', operand, start: operand.start, end: operand.end }
+		return { type: 'binary', op: '*', left: percentage, right: of, start: percentage.start, end: operand.end }
+	}
+
+	/**
+	 * Refuses a factor written straight after `\%` (`10\%3`, `50\% a`): `%` is a percentage, and the remainder it
+	 * once was is MOD, as for `10 % 3` in a calculation (One maths language, rule 3).
+	 * @param percentage - the `\%` just read (its postfix node)
+	 * @throws LatexError naming MOD, when a factor follows
+	 */
+	private refuseRemainder(percentage: Node): void {
+		const next = this.peek()
+		if (percentage.type !== 'postfix' || !next || !this.startsFactor(next)) return
+		const divisor = this.withUnits(this.power())
+		const written = (part: Node) => this.source.slice(part.start, part.end).trim()
+		throw new LatexError(`% is a percentage (50% is 0.5). For the remainder, write MOD(${written(percentage.operand)}, ${written(divisor)})`)
 	}
 
 	/*
@@ -411,6 +443,8 @@ class LatexReader {
 				return { type: 'number', value: Number(token.text), start: token.start, end: token.end }
 			case 'fraction':
 				return fractionNode(token.fraction)
+			case 'date':
+				return { type: 'value', value: dateValue(token.serial, 'date'), start: token.start, end: token.end }
 			case 'variable': {
 				this.writtenNames.add(token.name)
 				return { type: 'variable', name: token.name, start: token.start, end: token.end }
@@ -1394,6 +1428,7 @@ class LatexReader {
 		switch (token.kind) {
 			case 'number':
 			case 'fraction':
+			case 'date':
 			case 'letter':
 			case 'variable':
 			case 'reference':
@@ -1589,10 +1624,36 @@ function readsAsUnit(text: string): boolean {
 }
 
 /**
- * `150 + 20\%` at the very end is 180, as note maths reads `150 + 20%` (`percentages.ts`, Math Q11): the
- * percentage of what comes before it, added or taken away. Anywhere else `20\%` is 0.2.
+ * `150 + 20\%` at the very end is 180, as note maths reads `150 + 20%` (`percentages.ts`, rule 4): the
+ * percentage of what comes before it, added or taken away. Only where its `\%` is the formula's last token, so not
+ * in brackets (`(150 + 20\%)` and `150 + (20\%)` are 150.2). As in a calculation, the sum may be the right side of a
+ * comparison or `&` (`170 < 150 + 20\%`), or the whole of EXACTLY's argument. Anywhere else `20\%` is 0.2.
+ * @param tokens - the formula's tokens
  */
-function trailingPercentage(node: Node): Node {
+function trailingPercentage(node: Node, tokens: readonly LatexToken[]): Node {
+	const percentEnds = new Set(tokens.filter((token) => token.kind === 'command' && token.name === '%').map((token) => token.end))
+	return withTrailingPercentage(node, node.end, percentEnds)
+}
+
+/** The comparisons and `&`, which a trailing percentage ends the right side of (`170 < 150 + 20\%`). */
+const looserThanAdding = new Set(['=', '<>', '<', '>', '<=', '>=', '&'])
+
+/**
+ * `trailingPercentage` on a tree whose percentage must end at `end`, a `\%` token's end: the formula's end, or
+ * inside an EXACTLY that is the whole formula, its argument's.
+ * @param percentEnds - where each `\%` of the formula ends
+ */
+function withTrailingPercentage(node: Node, end: number, percentEnds: ReadonlySet<number>): Node {
+	if (node.type === 'call' && node.name === 'EXACTLY' && node.args.length === 1 && node.end === end) {
+		const [arg] = node.args
+		const read = withTrailingPercentage(arg, arg.end, percentEnds)
+		return read === arg ? node : { ...node, args: [read] }
+	}
+	if (!percentEnds.has(end)) return node
+	if (node.type === 'binary' && looserThanAdding.has(node.op) && node.right.end === end) {
+		const right = withTrailingPercentage(node.right, end, percentEnds)
+		return right === node.right ? node : { ...node, right }
+	}
 	if (node.type !== 'binary' || (node.op !== '+' && node.op !== '-')) return node
 	const { right } = node
 	if (right.type !== 'postfix' || right.op !== '%') return node

@@ -20,6 +20,17 @@ import type { Notation } from './grammar'
 /** `2026-12-24`, a real day, not followed by more digits. */
 const datePattern = /\d{4}-\d{2}-\d{2}(?![\d.])/y
 
+/**
+ * The ISO date written exactly at `at` (`2026-12-24`, a real day): its serial and where it ends; null for none. The
+ * LaTeX reader reads dates through this too (`latex/tokens.ts`), so `$2026-12-24 + 1$` is a date there as well.
+ */
+export function dateAt(text: string, at: number): { serial: number; end: number } | null {
+	datePattern.lastIndex = at
+	const match = datePattern.exec(text)
+	const date = match && readDate(match[0])
+	return date ? { serial: date.serial, end: datePattern.lastIndex } : null
+}
+
 /** ISO dates inside note maths. */
 export const dates: Notation = {
 	name: 'dates',
@@ -27,10 +38,8 @@ export const dates: Notation = {
 		{
 			order: 150,
 			read({ text }, at) {
-				datePattern.lastIndex = at
-				const match = datePattern.exec(text)
-				const date = match && readDate(match[0])
-				return date ? { kind: 'date', serial: date.serial, start: at, end: datePattern.lastIndex } : null
+				const date = dateAt(text, at)
+				return date ? { kind: 'date', serial: date.serial, start: at, end: date.end } : null
 			}
 		}
 	],

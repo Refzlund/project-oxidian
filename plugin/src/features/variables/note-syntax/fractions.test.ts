@@ -177,3 +177,11 @@ describe('in LaTeX, a whole number written straight before a fraction of whole n
 		expect(shown('$\\frac12 3$ =')).toBe('error Two numbers in a row: 2 and 3')
 	})
 })
+
+describe('a fraction after a $variable', () => {
+	test('is no product, as no number after a variable is: the calculation after it answers, as `$a 2 + 1 =` does', () => {
+		expect(shown('**$a = 3**\n$a 2 + 1 =')).toBe('3')
+		expect(shown('**$a = 3**\n$a ½ =')).toBe('0.5')
+		expect(shown('**$a = 3**\n$a * ½ =')).toBe('1.5')
+	})
+})

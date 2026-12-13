@@ -294,3 +294,26 @@ describe('an assignment whose value is a formula asking for its answer takes tha
 		expect(assigned('**$r = 2 * $\\frac12$ = see below**').r).toBe('2 * $\\frac12$ = see below')
 	})
 })
+
+describe('percentages and dates read as in a calculation (One maths language, rules 3, 4 and 9)', () => {
+	test('a trailing percentage adds a share only where its \\% ends the formula, brackets aside', () => {
+		expect(answers('$150 + 20\\%$ =')).toEqual([['150 + 20\\%', 180]])
+		expect(answers('$(150 + 20\\%)$ =')).toEqual([['(150 + 20\\%)', 150.2]])
+		expect(answers('$\\left(150 + 20\\%\\right)$ =')).toEqual([['\\left(150 + 20\\%\\right)', 150.2]])
+		expect(answers('$\\operatorname{EXACTLY}(150 + 20\\%)$ =')[0][1]).toMatchObject({ kind: 'exact', num: 180n, den: 1n })
+		expect(answers('$170 < 150 + 20\\%$ =')).toEqual([['170 < 150 + 20\\%', true]])
+	})
+
+	test('a value right after \\% is refused naming MOD; \\text{ of } takes a percentage of what follows', () => {
+		expect(answers('$10\\%3$ =')).toEqual([['10\\%3', '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)']])
+		expect(answers('**$a = 3**\n$50\\% a$ =')).toEqual([['50\\% a', '% is a percentage (50% is 0.5). For the remainder, write MOD(50, a)']])
+		expect(answers('$20\\% \\text{ of } 150 + 5$ =')).toEqual([['20\\% \\text{ of } 150 + 5', 35]])
+	})
+
+	test('an ISO date is a date, not a subtraction', () => {
+		expect(answers('$2026-12-24 - 2026-12-01$ =')).toEqual([['2026-12-24 - 2026-12-01', 23]])
+		expect(answers('$2026-12-24 + 1$ =')[0][1]).toMatchObject({ kind: 'date', serial: 46381 })
+		// Not a real day: the numbers it was.
+		expect(answers('$2026-13-24$ =')).toEqual([['2026-13-24', 1989]])
+	})
+})
