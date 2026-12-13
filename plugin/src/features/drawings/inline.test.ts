@@ -180,7 +180,7 @@ describe('a drawing block’s comments with its note open in an editor (mutant: 
 	})
 })
 
-describe("a drawing block's new comment (mutant: its pin left for Done, or written as an edit of its own)", () => {
+describe("a drawing block's new comment (mutant: its pin left for Done; one undo step with an editor: note-comments.test.ts)", () => {
 	test('its pin goes into the note at once, with the first lines in the same write; the block drawn anew goes on editing', async () => {
 		const { disk, comments, session, scopes, redrawn } = await blockInOpenNote(false, true)
 		// The editor's pins, as the drawing editor gives them: each change makes the session's drawing.
