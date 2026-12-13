@@ -76,7 +76,7 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 			context.restore()
 			continue
 		} else {
-			// A highlight as the view draws it: dark paper's own palette and blend (`shared/highlight-colors.ts`).
+			// A highlight as the view draws it: its paper's highlight palette and blend (`shared/highlight-colors.ts`).
 			const paper = dark ? 'dark' : 'light'
 			context.globalCompositeOperation = highlightBlend(paper)
 			context.globalAlpha = dark ? 1 : 0.6

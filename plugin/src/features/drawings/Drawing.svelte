@@ -4836,7 +4836,7 @@
 {#snippet element(el: DrawingElement)}
 	{@const errors = bindErrors.get(el.id)}
 	{@const paper = paperOf(el, session.host)}
-	<!-- (A highlighter's paint follows the paper under it: on dark paper its opacity is its fill's, `paper.ts`.) -->
+	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
 	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, paper) : null}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
 	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1}>

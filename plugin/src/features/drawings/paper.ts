@@ -29,19 +29,20 @@ export interface HighlighterPaint {
 	fill: string
 	/** The element's group's opacity. */
 	opacity: number
-	/** The stroke's own fill opacity; absent where the group carries it. */
+	/** The stroke's own fill opacity (over paper); absent where the group carries it. */
 	fillOpacity?: number
 }
 
 /**
- * How a highlighter stroke is painted over the paper under it. On dark paper its colour is dark paper's
- * (`shared/highlight-colors.ts`), mixed in with `lighten` so the text under it stays as it was, and its opacity
- * goes on its own fill, scaled so the pen's usual opacity (`highlighterOpacity`) draws that colour in full: an
- * opacity on its group would make the group draw apart from the page (an isolated group, measured: the blend
- * then did nothing), and the stroke would cover the text instead. Elsewhere it's painted as any element is.
+ * How a highlighter stroke is painted over the paper under it: as a text highlight of its colour is, in the
+ * paper's highlight palette and blend (`shared/highlight-colors.ts`), so the text under it stays readable. Its
+ * opacity goes on its own fill, scaled so the pen's usual opacity (`highlighterOpacity`) draws that colour in
+ * full: an opacity on its group makes the group draw apart from the page (an isolated group, measured: the
+ * blend then did nothing, so the stroke covered the text, and stood out from white paper at 1.3–1.7 : 1).
+ * Beside the pages (a drawing's own canvas) it's painted as any element is: its colour, its opacity on its group.
  * @param paper - the paper under it (`paperOf`); null beside the pages
  */
 export function highlighterPaint(el: Pick<StrokeElement, 'stroke' | 'opacity'>, paper: 'light' | 'dark' | null): HighlighterPaint {
-	if (paper !== 'dark') return { fill: strokeCss(el.stroke), opacity: el.opacity ?? 1 }
+	if (!paper) return { fill: strokeCss(el.stroke), opacity: el.opacity ?? 1 }
 	return { fill: highlightCss(el.stroke, paper), opacity: 1, fillOpacity: Math.min(1, (el.opacity ?? 1) / highlighterOpacity) }
 }
