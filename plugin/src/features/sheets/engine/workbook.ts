@@ -396,9 +396,9 @@ export class Workbook {
 	 * written and written escaped as words (`display.ts` `cellDrawnAsMarkdown`, the values section, a converted
 	 * table, a copy).
 	 *
-	 * → KEY: only outside text. A PDF quote pasted into this workbook protects itself: its words are stored
-	 *   escaped (`quote-words.ts`), so they are Markdown that shows them as written, wherever they are copied.
-	 *   The other note's text is that note's own Markdown, and the resolver answers values only. Ordinary links
+	 * → KEY: only outside text. A PDF quote pasted into this workbook is stored in a safe form instead
+	 *   (`quote-words.ts`), which a copy, a join or a table writer leaves safe; a formula that cuts or decodes it
+	 *   is the person's own. The other note's text is that note's own Markdown, and the resolver answers values only. Ordinary links
 	 *   and bold read from another note are drawn as Markdown, as before (the owner's ruling). Asking whether a
 	 *   free `$x` is an unknown (SOLVE, SIMPLIFY, D: `isUnknown`) reads no value, and never counts.
 	 */

@@ -145,7 +145,7 @@ const definitionShape = /^\[\^([^\]\s]+)\]: \[\[([^|\]\n]+)\|([^\]\n]*)\]\]$/
  *   (`^"([\s\S]*)"\[\^…`) took time growing with the square of its length (238 ms for 24,000 characters,
  *   seconds for a page's text). It looks at the ends first, then splits at the last blank line before a `[^`.
  */
-function copiedFootnote(clipboard: string): { text: string; key: string; link: string; label: string } | null {
+export function copiedFootnote(clipboard: string): { text: string; key: string; link: string; label: string } | null {
 	const all = clipboard.replace(/\r\n?/g, '\n').trim()
 	if (!all.startsWith('"') || !all.endsWith(']]')) return null
 	const split = all.lastIndexOf('\n\n[^')

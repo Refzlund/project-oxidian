@@ -5,15 +5,14 @@
 	Turning what Google Sheets, Excel and Markdown notes put on the clipboard into rows of cell texts,
 	and rows back into what they read. Pure apart from `DOMParser`, which can be passed in.
 
-	→ KEY: a cell's text is Markdown, and `escapeTableCell` writes it into a Markdown table cell as it is, with
-	  only what a table and a note need escaped (`unescapeTableCell` reads it back). Text that is words, never
-	  Markdown (read from another note, `Workbook.readsOutsideText`), goes through `escapeTextCell` instead:
-	  escaped as words first. The generated values section (`format.ts`), a converted table and a note's paste
-	  use the same two.
-	→ KEY: a backslash already in the text is kept as it is (doubled only before a `<br>`, the table's own line
-	  break), and a `|` or `$` a backslash already escapes is left alone. So text that is escaped already (a
-	  PDF quote's words, `quote-words.ts`, or *Copy quote* pasted as values) keeps its escapes: doubling the
-	  backslash of `\<img` would write `\\<img`, a backslash and then live HTML.
+	→ KEY: `escapeTableCell` / `unescapeTableCell` escape a cell's Markdown for a table cell. The generated
+	  values section (`format.ts`) uses them too, so a cell reads the same there as in a copied table.
+	  `escapeTextCell` is the other way, for words that are never Markdown (risky text read from another
+	  note). A PDF quote's words need neither: they are stored in a form `escapeTableCell` leaves as it is
+	  (`quote-words.ts`).
+	→ KEY: a copy holding a quote cell says so (`data-oxidian-sheet` on the table, `data-oxidian-quote` on the
+	  cell), so a note's paste of it is Oxidian's own (`formatting/table-paste.ts`). Any other copy is written
+	  exactly as before.
 	→ GOTCHA: Sheets puts `color:#000000` and a white fill on every cell it copies. Those are dropped,
 	  or every pasted cell would stay black on white in a dark theme.
 */
@@ -48,6 +47,8 @@ export interface PastedCell {
 	text: string
 	/** Bold, italic, underline, strike, text colour and fill, when every bit of the cell's text had them. Absent when plain. */
 	style?: CellStyle
+	/** An Oxidian sheet's quote cell (`data-oxidian-quote`, `CopiedCell.quote`): its text is a PDF's words, stored safe. */
+	quote?: true
 }
 
 /** `DOMParser`'s one method used here, so a test can pass happy-dom's. */
@@ -87,7 +88,8 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
 			while (grid[r][c]) c++
 			const colspan = span(cell.getAttribute('colspan'), maxColspan)
 			const rowspan = span(cell.getAttribute('rowspan'), maxRowspan)
-			const read = readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr))
+			const look = readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr))
+			const read: PastedCell = cell.hasAttribute('data-oxidian-quote') ? { ...look, quote: true } : look
 			for (let dr = 0; dr < rowspan; dr++) {
 				grid[r + dr] ??= []
 				for (let dc = 0; dc < colspan; dc++) grid[r + dr][c + dc] = dr === 0 && dc === 0 ? read : { text: '' }
@@ -107,8 +109,8 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
  * → The first row is a header row (`<thead>`/`<th>`): pasted into a note, Obsidian turns HTML into a
  *   Markdown table, and without a header row it puts an empty one on top. Its cells say
  *   `font-weight: normal`, so spreadsheets (ours included, `parseHtmlTableCells`) don't paste them bold.
- * → The table says `data-oxidian-sheet`: a note's paste of it is Oxidian's own (`formatting/table-paste.ts`),
- *   since Obsidian's conversion doubles a cell's backslashes, and `\<img` would come out live HTML.
+ * → A copy holding a quote cell (`CopiedCell.quote`) says `data-oxidian-sheet` on the table, so it is
+ *   spreadsheet HTML even when the quote is alone (`isSpreadsheetHtml`). Any other copy is written as before.
  */
 export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonly (readonly Emphasis[])[] = [], cells: readonly (readonly (CopiedCell | undefined)[])[] = []): string {
 	const text = (value: string, r: number, c: number) => withTags(escapeHtml(value).replace(/\r?\n/g, '<br>'), value ? looks[r]?.[c] : undefined)
@@ -116,7 +118,8 @@ export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonl
 		`<tr>${row.map((value, c) => (cells[r]?.[c]?.covered ? '' : cell(value, c))).join('')}</tr>`
 	const [head, ...body] = rows
 	const thead = head ? `<thead>${tr(head, 0, (v, c) => `<th${cellAttributes(cells[0]?.[c], 'font-weight: normal')}>${text(v, 0, c)}</th>`)}</thead>` : ''
-	return `<table data-oxidian-sheet>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td${cellAttributes(cells[i + 1]?.[c])}>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
+	const ours = cells.some((row) => row.some((cell) => cell?.quote)) ? ' data-oxidian-sheet' : ''
+	return `<table${ours}>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td${cellAttributes(cells[i + 1]?.[c])}>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
 }
 
 /**
@@ -135,6 +138,8 @@ export interface CopiedCell {
 	value?: number
 	/** The Excel format code of its number format; absent for automatic. */
 	code?: string
+	/** A quote cell (`quote-words.ts`), written `data-oxidian-quote`: a note's paste of it is Oxidian's own. */
+	quote?: true
 }
 
 /**
@@ -151,6 +156,7 @@ function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
 	if (cell?.value !== undefined) data.value = cell.value
 	if (cell?.code) data.code = cell.code
 	if (Object.keys(data).length) parts.push(`data-oxidian-cell="${escapeHtml(JSON.stringify(data))}"`)
+	if (cell?.quote) parts.push('data-oxidian-quote')
 	const css = [extraCss, cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
 	if (css) parts.push(`style="${css}"`)
 	return parts.length ? ` ${parts.join(' ')}` : ''
@@ -454,52 +460,31 @@ function splitTableRow(line: string): string[] {
 	return cells.map((cell) => cell.trim())
 }
 
-/** A literal `<br>` tag (any case, `<br/>`, `<br />`): a table cell's line break. */
-const breakTag = /^<br\s*\/?>/i
-
-/** The length of the run of backslashes starting at `from`. */
-function backslashRun(text: string, from: number): number {
-	let end = from
-	while (text[end] === '\\') end++
-	return end - from
-}
+/** Characters a backslash escapes in a table cell, so they read literally. */
+const escapedChars = new Set(['\\', '|', '$', '%', '<', '!'])
 
 /**
  * Escapes a cell's text for a Markdown table in an Obsidian note: `|` (would split the cell), `$` (would
  * start maths), the second `%` of `%%` (would start a comment hiding the rest of the note), the `!` of
  * `<!--` (would start an HTML comment; `<\!--` keeps the raw text free of `<!--`, so a cell can't end
- * the generated section early) and the `<` of a literal `<br>` (would read back as a line break). Line breaks
- * become `<br>`. Everything else is left alone, since cell text is Markdown: `**bold**` and `[[link|alias]]`
- * keep working (the alias pipe becomes `\|`, which Obsidian reads inside tables).
+ * the generated section early), the `<` of a literal `<br>` (would read back as a line break), and a
+ * backslash in front of any of those. Line breaks become `<br>`. Everything else is left alone, since cell text is
+ * Markdown: `**bold**` and `[[link|alias]]` keep working (the alias pipe becomes `\|`, which Obsidian
+ * reads inside tables).
  *
- * → KEY: the text's own backslashes are left as they are, but for a run before a `<br>` or a line break, which
- *   is doubled so the `<br>` this writes or escapes stays what it was. A `|` or `$` after an odd run is escaped
- *   already and left alone. So escaped text keeps its escapes: `\<img` stays `\<img`, `\$5` stays `\$5`.
- * → NOTE: `unescapeTableCell` undoes this exactly (a `\r\n` comes back as `\n`), but for a `|` or `$` the
- *   text had escaped already: `\$5` comes back as `$5`, which is the same Markdown. It does not undo
- *   `escapeTextCell`, whose words are escaped by `escapeQuoted` too.
+ * `unescapeTableCell` undoes exactly this, so the two round-trip any text.
  */
 export function escapeTableCell(text: string): string {
 	let out = ''
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i]
-		if (ch === '\\') {
-			const run = backslashRun(text, i)
-			const after = i + run
-			const beforeBreak = breakTag.test(text.slice(after)) || text[after] === '\n' || text[after] === '\r'
-			out += '\\'.repeat(beforeBreak ? run * 2 : run)
-			// (An odd run already escapes the `|` or `$` after it: written as it is.)
-			const escapes = run % 2 === 1 && (text[after] === '|' || text[after] === '$')
-			if (escapes) out += text[after]
-			i = escapes ? after : after - 1
-			continue
-		}
 		const next = text[i + 1]
 		if (ch === '\r' && next === '\n') continue
 		if (ch === '\n' || ch === '\r') out += '<br>'
 		else if (ch === '|' || ch === '$') out += `\\${ch}`
+		else if (ch === '\\') out += next !== undefined && escapedChars.has(next) ? '\\\\' : '\\'
 		else if (ch === '%') out += text[i - 1] === '%' ? '\\%' : '%'
-		else if (ch === '<') out += breakTag.test(text.slice(i)) ? '\\<' : '<'
+		else if (ch === '<') out += /^<br\s*\/?>/i.test(text.slice(i)) ? '\\<' : '<'
 		else if (ch === '!') out += text[i - 1] === '<' && text.startsWith('--', i + 1) ? '\\!' : '!'
 		else out += ch
 	}
@@ -507,12 +492,15 @@ export function escapeTableCell(text: string): string {
 }
 
 /**
- * Escapes text that is words, never Markdown (read from another note, `Workbook.readsOutsideText`), for a
- * Markdown table cell: escaped as words first (`escapeQuoted`: no HTML, embed, link, code span, maths,
- * comment or tag), then as any cell's text (`escapeTableCell`), which keeps those escapes.
+ * Escapes words that are never Markdown (risky text read from another note, `Workbook.readsOutsideText`) for a
+ * Markdown table cell: once as words (`escapeQuoted`: no HTML, embed, link, code span, maths, comment or tag),
+ * then only what a table needs, `|` as `\|` and a line break as `<br>`. Never through `escapeTableCell` as
+ * well: that reads a backslash as text and doubles it, so `\<` would come out a backslash and then live HTML.
  */
 export function escapeTextCell(text: string): string {
-	return escapeTableCell(escapeQuoted(text))
+	return escapeQuoted(text)
+		.replace(/\r\n?|\n/g, '<br>')
+		.replace(/\|/g, '\\|')
 }
 
 /** Reads a cell escaped by `escapeTableCell` (or written by hand the same way) back into its text. */
@@ -520,24 +508,13 @@ export function unescapeTableCell(cell: string): string {
 	let out = ''
 	for (let i = 0; i < cell.length; i++) {
 		const ch = cell[i]
-		if (ch === '\\') {
-			const run = backslashRun(cell, i)
-			const after = i + run
-			const tag = breakTag.exec(cell.slice(after))
-			if (tag) {
-				// An even run is the text's own backslashes, doubled, before a line break; an odd one escapes a `<br>`.
-				out += `${'\\'.repeat(Math.floor(run / 2))}${run % 2 === 1 ? tag[0] : '\n'}`
-				i = after + tag[0].length - 1
-				continue
-			}
-			const at = cell[after]
-			const escaping = run % 2 === 1 && (at === '|' || at === '$' || (at === '%' && cell[i - 1] === '%') || (at === '!' && cell[i - 1] === '<' && cell.startsWith('--', after + 1)))
-			out += '\\'.repeat(escaping ? run - 1 : run)
-			if (escaping) out += at
-			i = escaping ? after : after - 1
+		const next = cell[i + 1]
+		if (ch === '\\' && next !== undefined && escapedChars.has(next)) {
+			out += next
+			i++
 			continue
 		}
-		const br = ch === '<' ? breakTag.exec(cell.slice(i)) : null
+		const br = ch === '<' ? /^<br\s*\/?>/i.exec(cell.slice(i)) : null
 		if (br) {
 			out += '\n'
 			i += br[0].length - 1

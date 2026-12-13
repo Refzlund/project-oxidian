@@ -8,13 +8,25 @@
 */
 
 import type { CellPosition } from './address'
-import { flashBlock, flashFillBlock, writeFlashFill, type FlashGrid } from './flash-fill-wiring'
+import { flashBlock, flashFillBlock, writeFlashFill, type FlashBlock, type FlashGrid, type FlashWrite } from './flash-fill-wiring'
+import { isQuoteCell, quoteInput, quoteWords, shownQuoteWords } from './quote-words'
 import type { SheetSession } from './session.svelte'
 
 /** The shown tab as Flash Fill reads it: the text each cell shows. */
 export function sessionGrid(session: SheetSession): FlashGrid {
 	const used = session.usedSize()
-	return { rows: used.rows, cols: used.cols, text: (row, col) => session.drawn(row, col) }
+	// (A quote cell's text is the words it shows, not its stored form: the examples are typed from what it shows.)
+	const text = (row: number, col: number) => (isQuoteCell(session.cellAt(row, col)) ? shownQuoteWords(String(session.value(row, col) ?? '')) : session.drawn(row, col))
+	return { rows: used.rows, cols: used.cols, text }
+}
+
+/**
+ * Flash Fill's writes, each one made from a row holding a quote cell (`isQuoteCell`) saved in a quote's stored
+ * form (`quoteWords`): what Flash Fill makes from a PDF's words is made of them. Other writes are as they were.
+ */
+export function quoteFlashWrites(session: SheetSession, block: Pick<FlashBlock, 'sourceCols'>, writes: readonly FlashWrite[]): FlashWrite[] {
+	const fromQuote = (row: number) => block.sourceCols.some((col) => isQuoteCell(session.cellAt(row, col)))
+	return writes.map((write) => (fromQuote(write.row) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write))
 }
 
 /**
@@ -40,7 +52,7 @@ export function flashFillColumn(session: SheetSession, at: CellPosition = sessio
 		return false
 	}
 	const { sheetId } = session
-	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, writes))
+	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, quoteFlashWrites(session, block, writes)))
 	if (changed) session.host.notify(`Flash Fill: ${found.describe}`)
 	return changed
 }

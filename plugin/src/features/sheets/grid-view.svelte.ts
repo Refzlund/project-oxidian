@@ -29,6 +29,7 @@ import { quoteSourceOf, type QuoteSource } from './pdf-parts'
 import { columnName, formatCell, inRange, maxCols, maxRows, type CellPosition, type CellRange } from './address'
 import { mergesOf } from './edit'
 import { typesetCell } from './cell-typeset'
+import { isQuoteCell } from './quote-words'
 import { cellCss, cellDrawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
 import type { JobRef } from '../math/jobs'
 import { coloredRanges } from './formula-editing'
@@ -485,7 +486,7 @@ export class GridView {
 			text,
 			typeset,
 			answer,
-			markdown: typeset !== null || (this.markdown.enabled && cellDrawnAsMarkdown(session.workbook, session.sheetId, row, col, cell?.input, value, shown)),
+			markdown: typeset !== null || (this.markdown.enabled && cellDrawnAsMarkdown(session.workbook, session.sheetId, row, col, cell?.input, value, shown, isQuoteCell(cell))),
 			align,
 			valign: style?.valign ?? 'bottom',
 			wrap,

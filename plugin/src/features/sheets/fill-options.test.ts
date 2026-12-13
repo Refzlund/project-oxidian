@@ -8,6 +8,10 @@ import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { canRefill, dragFill, fillChoices, refill } from './fill-options'
 import { flashFillColumn } from './flash-fill-command'
+import { sheetValuesSection } from './note-values'
+import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
+import { shownQuoteWords } from './quote-words'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { writeFlashFill } from './flash-fill-wiring'
 import type { Spreadsheet } from './model'
 import type { SheetSession as Session } from './session.svelte'
@@ -202,5 +206,28 @@ describe('Flash Fill on a sheet', () => {
 		expect(column(session, 'B', 3)).toEqual(['Priyanka', 'Amitabh', 'Shah'])
 		session.undo()
 		expect(session.spreadsheet).toBe(before)
+	})
+})
+
+describe('Flash Fill over quote cells', () => {
+	/** A quote of these words in a cell, made as a real paste makes it. */
+	const quoted = (sheet: Spreadsheet, address: string, words: string) => {
+		const pasted = sheetPdfPaste(`> [!quote]\n> ${escapeQuoted(words)}\n> — [[Paper.pdf#page=1|Paper, p. 1]]`)
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		return withQuoteCell(sheet, 's1', parseRange(address)!.start, pasted)
+	}
+
+	test('learns from the words the grid shows, and what it writes from them is stored safe', () => {
+		let sheet = spreadsheetWith({ B1: '[sic] here', B2: '[sic] here' })
+		sheet = quoted(sheet, 'A1', 'See [12] and [sic] here')
+		sheet = quoted(sheet, 'A2', 'See [14] and [sic] here')
+		sheet = quoted(sheet, 'A3', 'See [b] and <img src=https://example.invalid/ff4.png> here')
+		const { session } = sessionOn(sheet, 'B1')
+		expect(flashFillColumn(session)).toBe(true)
+		const written = cellAt(session.spreadsheet, 's1', { row: 2, col: 1 })?.input ?? ''
+		// (Which slice it learns is Flash Fill's choice; the row's tag is in what it writes.)
+		expect(shownQuoteWords(written)).toEndWith('<img src=https://example.invalid/ff4.png> here')
+		const rows = sheetValuesSection(session.spreadsheet, session.workbook).split('\n').filter((line) => line.startsWith('|'))
+		expect(rows.join('\n')).not.toMatch(/(?<!\\)(\\\\)*<img/)
 	})
 })

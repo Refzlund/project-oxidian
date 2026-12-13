@@ -1,8 +1,9 @@
 import { formatCell, type CellPosition } from './address'
 import { linkLabel, pdfPartFromPaste, pdfPartTarget } from '../drawings/pdf-element'
 import { mountPdfPart } from '../pdf/embed/part'
-import { escapeQuoted, unescapeQuoted } from '../pdf/core/markdown-escape'
-import { quoteInput } from './quote-words'
+import { unescapeQuoted } from '../pdf/core/markdown-escape'
+import { copiedFootnote } from '../pdf/view/quote-text'
+import { quoteInput, quoteWords } from './quote-words'
 import { updateCells } from './edit'
 import { pdfPartDefinition, type CellData, type SheetChartData, type Spreadsheet } from './model'
 import { addChart, newChartId } from './sheet-charts'
@@ -22,11 +23,12 @@ import { addChart, newChartId } from './sheet-charts'
 	Pasting a PDF embed or a quote callout into a sheet makes them.
 
 	→ NOTE: a PDF part has no name, so `![[Budget#…]]` never names one (only charts can be embedded by name).
-	→ KEY: a quote's words go in ESCAPED, as *Copy quote* wrote them (`quote-words.ts`): Markdown that shows
-	  them as written, so the protection is in the text and goes wherever it is copied. They are never
-	  calculated either: `=CHAR(60)&"img …>"` behind a `'`, and `$x =…` and `{{=…}}` escaped (`\$x`, `\{`).
+	→ KEY: a quote's words go in their stored form (`quote-words.ts` `quoteWords`): Markdown that shows them as
+	  written, never a formula (every `=` escaped), sealed at both ends, and safe through a table cell's writer.
+	  The protection is in the text, so it goes wherever the text is copied; a formula that cuts or decodes it
+	  is the person's own.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
-	  cell's input, style and format only. Clearing a cell's contents drops its source with its words, and so
+	  cell's input, style and format only, so the copy is an ordinary cell holding the stored words. Clearing a cell's contents drops its source with its words, and so
 	  do other words typed or pasted over them (`edit.ts` `withInput`).
 */
 
@@ -49,21 +51,24 @@ export function quoteSourceOf(cell: Pick<CellData, 'input'> & { source?: unknown
 export type SheetPdfPaste = { kind: 'part'; link: string; width: number; height: number } | { kind: 'quote'; text: string; source: string }
 
 /**
- * A quote's words (*Copy quote* wrote them escaped: `escapeQuoted`) as a cell's input, escaped (`quoteInput`).
- * Read away and escaped again, so a callout written by hand, unescaped, is escaped too, and one *Copy quote*
- * wrote comes out as it was.
+ * A quote's words (*Copy quote* wrote them escaped: `escapeQuoted`) as a cell's input, in their stored form
+ * (`quoteWords`, `quoteInput`). Read away first, so a callout written by hand, unescaped, is stored the same way.
  */
 function cellWords(escaped: string): string {
-	return quoteInput(escapeQuoted(unescapeQuoted(escaped)))
+	return quoteInput(quoteWords(unescapeQuoted(escaped)))
 }
 
 /**
- * Reads pasted text that is one PDF embed (a region or page) or one quote callout with a source line.
- * A quote's lines are joined into one cell's text (paragraphs stay apart), its words escaped (`cellWords`).
+ * Reads pasted text that is one PDF embed (a region or page), one quote callout with a source line, or what
+ * *Copy as footnote* wrote (its words and definition: a quote cell too, its source the definition's link).
+ * A quote's lines are joined into one cell's text (paragraphs stay apart), its words stored safe (`cellWords`).
  */
 export function sheetPdfPaste(text: string): SheetPdfPaste | null {
 	const part = pdfPartFromPaste(text)
-	if (!part) return null
+	if (!part) {
+		const footnote = copiedFootnote(text)
+		return footnote && { kind: 'quote', text: cellWords(footnote.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: `[[${footnote.link}|${footnote.label}]]` }
+	}
 	if (part.type === 'quote') return { kind: 'quote', text: cellWords(part.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: part.link }
 	return { kind: 'part', link: part.link, width: part.w, height: part.h }
 }

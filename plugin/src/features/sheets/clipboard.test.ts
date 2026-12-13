@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { escapeQuoted } from '../pdf/core/markdown-escape'
 import {
 	escapeTableCell,
 	parseColor,
@@ -119,7 +118,7 @@ describe('HTML tables', () => {
 			['two\nlines', '"q"']
 		]
 		const html = toHtmlTable(rows)
-		expect(html).toBe('<table data-oxidian-sheet><thead><tr><th style="font-weight: normal">a &amp; b</th><th style="font-weight: normal">&lt;tag&gt;</th></tr></thead><tbody><tr><td>two<br>lines</td><td>&quot;q&quot;</td></tr></tbody></table>')
+		expect(html).toBe('<table><thead><tr><th style="font-weight: normal">a &amp; b</th><th style="font-weight: normal">&lt;tag&gt;</th></tr></thead><tbody><tr><td>two<br>lines</td><td>&quot;q&quot;</td></tr></tbody></table>')
 		expect(parseHtmlTable(html, parser)).toEqual(rows)
 	})
 
@@ -218,30 +217,8 @@ describe('escaping a table cell', () => {
 	})
 
 	test('unescaping gives back exactly the text', () => {
-		const texts = ['a|b', '\\\\', 'x\\', '%%%', '\\%%', '<!-- c -->', '\\<!--', '<br>', '\\<br>', '\\\\<br>', 'x\\\ny', '$5', 'a\nb', 'C:\\dir\\file', '`a|b`', '!<!--', '\\<b>', '\\\\<b>', 'a\\\\|b']
-		for (const text of texts) expect({ text, back: unescapeTableCell(escapeTableCell(text)) }).toEqual({ text, back: text })
-	})
-
-	test('a `|` or `$` the text escapes already is written as it is, and read back unescaped: the same Markdown', () => {
-		expect([escapeTableCell('\\|'), escapeTableCell('\\$5')]).toEqual(['\\|', '\\$5'])
-		expect([unescapeTableCell('\\|'), unescapeTableCell('\\$5')]).toEqual(['|', '$5'])
-	})
-
-	test('escaped text keeps its escapes: a backslash is doubled only before a <br>', () => {
-		// (Doubling the backslash of `\<img` would write a backslash and then live HTML.)
-		expect(escapeTableCell('Results \\<img src="x"> shown')).toBe('Results \\<img src="x"> shown')
-		expect(escapeTableCell('\\{\u200c\\{$x}} \\&#123; <\\% \\[sic\\] \\#tag \\`code\\`')).toBe('\\{\u200c\\{\\$x}} \\&#123; <\\% \\[sic\\] \\#tag \\`code\\`')
-		expect(escapeTableCell('a \\$5 and \\\\$6')).toBe('a \\$5 and \\\\\\$6')
-	})
-
-	test('words escaped as a PDF quote’s are written with no live tag, `{{`, `<%`, `%%`, `<!--` or bare pipe', () => {
-		const hostile = ['Results <img src="https://example.invalid/e.png"> shown', 'a {{$x}} and <%* tp.x %> and %% hid', '<!-- c --> |pipe| `code` ![](https://example.invalid/i.png)', 'C:\\dir\\<b>bold</b> \\\\<i>']
-		for (const words of hostile) {
-			const cell = escapeTableCell(escapeQuoted(words))
-			expect({ words, live: [...cell.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?%][^\s>]*)/g)].map((m) => m[2]) }).toEqual({ words, live: [] })
-			expect(cell).not.toMatch(/\{\{|<%|%%|<!--/)
-			expect(cell).not.toMatch(/(^|[^\\])(\\\\)*\|/)
-		}
+		const texts = ['a|b', '\\|', '\\\\', 'x\\', '%%%', '\\%%', '<!-- c -->', '\\<!--', '<br>', '\\$5', 'a\nb', 'C:\\dir\\file', '`a|b`', '!<!--']
+		for (const text of texts) expect(unescapeTableCell(escapeTableCell(text))).toBe(text)
 	})
 })
 

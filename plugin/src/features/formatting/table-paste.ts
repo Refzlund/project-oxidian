@@ -6,11 +6,11 @@
 	reads them; their looks become marks and rules). Anything else pasted, and a paste where marks can't be
 	written (a table cell's own editor, text styles turned off, inside code), is left to Obsidian.
 
-	→ KEY: except an Oxidian sheet's copy (`data-oxidian-sheet`) whose cells hold a backslash: a PDF quote's
-	  words are stored escaped (`\<img`, `sheets/quote-words.ts`), and Obsidian's own conversion doubles every
-	  backslash and leaves `<` raw, so `\<img` would come out `\\<img`, live HTML. Such a paste is always
-	  taken, wherever it lands, each cell's Markdown kept as it is: a table without marks where a table can go,
-	  else the cells as tab-separated text (`plainCellsText`).
+	→ KEY: except an Oxidian sheet's copy holding a quote cell (`data-oxidian-sheet` on the table,
+	  `data-oxidian-quote` on the cell): its words are stored safe (`sheets/quote-words.ts`) and stay so through
+	  Obsidian's conversion, but that conversion doubles their backslashes, so they would show them. Such a paste
+	  is always taken, wherever it lands, each cell's Markdown kept as it is: a table without marks where a table
+	  can go, else the cells as tab-separated text (`plainCellsText`). Any other copy goes where it went before.
 
 	→ The table is one edit with its rules (`defineRules`, written into the section by `syncSection`), so
 	  one undo takes it all back.
@@ -29,7 +29,7 @@ import { isSpreadsheetHtml, readSpreadsheetTable, styledTableMarkdown, type Styl
 
 /**
  * Turns pasted spreadsheet cells into a styled table, while `enabled()` (Oxidian's text styles on); an
- * Oxidian sheet's copy holding escapes is taken whatever `enabled()` says (`pasteTable`).
+ * Oxidian sheet's copy holding a quote cell is taken whatever `enabled()` says (`pasteTable`).
  */
 export function registerTablePaste(plugin: OxidianPlugin, enabled: () => boolean) {
 	plugin.registerEvent(
@@ -46,7 +46,7 @@ export function registerTablePaste(plugin: OxidianPlugin, enabled: () => boolean
 /**
  * Replaces the selection with the spreadsheet table in `html`, its looks as marks with rules. Where marks
  * can't be written (a table cell's own editor, text styles off, a line inside code, maths or the frontmatter)
- * it stands aside, unless the copy is an Oxidian sheet's holding escapes: then it goes in anyway (`plainPaste`).
+ * it stands aside, unless the copy is an Oxidian sheet's holding a quote cell: then it goes in anyway (`plainPaste`).
  * @param parser - What parses the HTML; the global `DOMParser` by default.
  * @param marksAllowed - Oxidian's text styles are on (false: no marks are written).
  * @returns Whether it did (false: the paste is left to Obsidian).
@@ -70,14 +70,14 @@ export function pasteTable(view: EditorView, html: string, parser?: HtmlParser, 
 }
 
 /**
- * Where marks can't be written, an Oxidian sheet's copy whose cells hold a backslash (escaped words) goes in
- * anyway, each cell's Markdown as it is: a table without marks where one can go, else as text
- * (`plainCellsText`). Any other copy is left to Obsidian, whose conversion only doubles backslashes it has none of.
+ * Where marks can't be written, an Oxidian sheet's copy holding a quote cell goes in anyway, each cell's Markdown
+ * as it is: a table without marks where one can go, else as text (`plainCellsText`). Any other copy is left to
+ * Obsidian, as before.
  * @param textLine - the paste lands on a line of Markdown text (not code, maths or the frontmatter)
  * @returns Whether it did.
  */
 function plainPaste(view: EditorView, table: StyledTable, textLine: boolean): boolean {
-	if (!table.rows.some((row) => row.some((cell) => cell.text.includes('\\')))) return false
+	if (!table.rows.some((row) => row.some((cell) => cell.quote))) return false
 	const inTableCell = !!(view.dom as HTMLElement | undefined)?.closest?.('.table-cell-wrapper')
 	if (textLine && !inTableCell) {
 		insertTable(view, styledTableMarkdown(table, () => ['', '']), [])
@@ -97,7 +97,7 @@ function plainPaste(view: EditorView, table: StyledTable, textLine: boolean): bo
 /**
  * The cells as tab-separated text, each cell's Markdown as it is. In a table cell's editor a line break would
  * end the cell and a `|` split it, so there every cell is escaped for a table cell (`escapeTableCell`, which
- * keeps a cell's escapes) and rows are joined with `<br>`.
+ * leaves a quote's stored words safe) and rows are joined with `<br>`.
  * @param inTableCell - the text goes into a Markdown table cell's own editor
  */
 export function plainCellsText(table: StyledTable, inTableCell: boolean): string {
