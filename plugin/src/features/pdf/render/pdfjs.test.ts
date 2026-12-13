@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'bun:test'
+import type { PageGeometry } from '../core/types'
 import type { DocumentParams, LoadingTask, PdfDocument, PdfJsLib } from './pdfjs-types'
 
 let shippedVersion: unknown = '5.3.34'
@@ -141,6 +142,31 @@ test("a 1,000-page PDF opens on page 1's size at once, and the other sizes follo
 	expect((last[699] as { rotate: number }).rotate).toBe(90)
 	expect(await stop.measured).toBe(true)
 	stop()
+})
+
+test('a PDF whose page sizes all differ is laid out a handful of times, not once per batch of 50', async () => {
+	// 20,000 pages, each a different size: before, every batch of 50 laid out all of them again (400 times).
+	const doc = { numPages: 20_000, getPage: async (n: number) => ({ view: [0, 0, 600 + (n % 97), 800], rotate: 0 }) } as unknown as PdfDocument
+	const updates: PageGeometry[][] = []
+	const { readGeometries } = await import('./pdfjs')
+	const stop = await readGeometries(doc, (all) => void updates.push(all))
+	expect(await stop.measured).toBe(true)
+	expect(updates.length).toBeLessThanOrEqual(12)
+	// The first pages' sizes come at once (the first batch), and the last update holds every page's.
+	expect(updates[1][1].mediaBox).toEqual([0, 0, 602, 800])
+	expect(updates.at(-1)!.map((g) => g.mediaBox[2])).toEqual(Array.from({ length: 20_000 }, (_, i) => 600 + ((i + 1) % 97)))
+})
+
+test('a PDF with more pages than any real document is refused when it opens, and closed', async () => {
+	let destroyed = 0
+	const lib = (numPages: number) =>
+		({ getDocument: () => ({ promise: Promise.resolve({ numPages, destroy: async () => void destroyed++ }), destroy: async () => {} }) }) as unknown as PdfJsLib
+	const { openPdf, maxPages, TooManyPages } = await import('./pdfjs')
+	expect((await openPdf(lib(maxPages), new Uint8Array())).numPages).toBe(maxPages)
+	const refused = openPdf(lib(maxPages + 1), new Uint8Array())
+	await expect(refused).rejects.toBeInstanceOf(TooManyPages)
+	await expect(refused).rejects.toThrow(`${(maxPages + 1).toLocaleString('en-US')} pages`)
+	expect(destroyed).toBe(1)
 })
 
 test('a reading stopped before every page is read never says the pages are measured', async () => {

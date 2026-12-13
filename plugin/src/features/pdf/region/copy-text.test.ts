@@ -58,7 +58,7 @@ test('a page label from the PDF (untrusted) can’t put line breaks, control or 
 	expect(imageFileName('Paper', '1\n- [x] done')).toBe('Paper p. 1 - -x- done.png')
 	expect(imageFileName('Paper', 'a\r\tb\u0000c\u0085d\u007f')).toBe('Paper p. a b c d.png')
 	expect(imageFileName('Paper', 'x\u202Egnp.exe\u2066\u200F')).toBe('Paper p. xgnp.exe.png')
-	expect(imageFileName('Paper', '\n\n')).toBe('Paper p..png')
+	expect(imageFileName('Paper', '\n\n')).toBe('Paper p.png')
 })
 
 test('a long page label is cut, so the name stays one a file system takes', () => {

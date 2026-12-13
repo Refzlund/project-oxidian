@@ -226,21 +226,32 @@ function escapeLineStart(text: string): string {
 	return /^(#|>|[-+](\s|$)|-{3,}|={3,}|\|)/.test(text) ? `\\${text}` : text
 }
 
-/** Writes pieces as Markdown, a linked run as `[text](url)`. */
+/**
+ * Writes pieces as Markdown, a linked run as `[text](url)`.
+ *
+ * → GOTCHA: a `!` from the PDF's text right before one of its real links would make that link an image
+ *   (`Look![here](https://…)`, a picture that loads when the note opens): it's written `\!`. That is the one
+ *   place the PDF's text meets generated Markdown: links the allowlist drops never split the text
+ *   (`markdown-lines.ts` filters them first), and pieces without a link are merged before this runs.
+ */
 function inline(pieces: readonly Piece[]): string {
-	return pieces
-		.map((piece) => {
-			const text = escapeInline(piece.text)
-			if (!piece.url || !isAllowedUrl(piece.url)) return text
-			// (Its brackets are escaped already, as all text's are.)
-			const label = text
-			const url = piece.url.trim().replace(/[\s()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
-			// A link's own edge spaces stay outside the brackets, so "[ word](…)" never appears.
-			const lead = label.match(/^\s*/)?.[0] ?? ''
-			const trail = label.match(/\s*$/)?.[0] ?? ''
-			return `${lead}[${label.trim()}](${url})${trail}`
-		})
-		.join('')
+	let written = ''
+	for (const piece of pieces) {
+		const text = escapeInline(piece.text)
+		if (!piece.url || !isAllowedUrl(piece.url)) {
+			written += text
+			continue
+		}
+		// (Its brackets are escaped already, as all text's are.)
+		const label = text
+		const url = piece.url.trim().replace(/[\s()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
+		// A link's own edge spaces stay outside the brackets, so "[ word](…)" never appears.
+		const lead = label.match(/^\s*/)?.[0] ?? ''
+		const trail = label.match(/\s*$/)?.[0] ?? ''
+		if (!lead && written.endsWith('!')) written = `${written.slice(0, -1)}\\!`
+		written += `${lead}[${label.trim()}](${url})${trail}`
+	}
+	return written
 }
 
 /** The default annotation link: `[[file#page=N&selection=…|p. N]]`, or plain `p. N` without a file. */

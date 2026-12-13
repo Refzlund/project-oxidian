@@ -1,4 +1,5 @@
 import type { PdfTarget } from '../core/types'
+import { safeFileName } from '../tools/naming'
 import type { PageRegion } from './geometry'
 
 /*
@@ -41,30 +42,18 @@ export function isCopyEmbedKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaK
 	return !target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
 }
 
-/** Characters a vault file name can't hold, or that break a link to it. */
-const unsafeInName = /[\\/:*?"<>|#^[\]]/g
-/** Control characters (C0, DEL, C1): a line break would split the embed `![[…]]` copied with the picture. */
-const controlInName = /[\u0000-\u001f\u007f-\u009f]/g
-/** The marks that change which way text runs: U+202E would show `x\u202Egnp.exe` as `xexe.png`. */
-const directionInName = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
-/** The most characters a picture's name has before `.png`: a PDF's page label may be kilobytes long. */
-const longestName = 120
-
 /**
  * The name *Save image* gives a picture: the PDF's name and the page as the PDF labels it, `Paper p2.png`, or
  * `Paper p. iv.png` for a label that isn't a number (`piv` would read as a word). Obsidian adds a number when
- * the name is taken. Control characters become spaces, direction marks go, and the name is cut at
- * `longestName` characters.
+ * the name is taken. Made safe as every name from a PDF is (`safeFileName`: no control characters, direction
+ * marks or forbidden ones, and cut to a length every file system takes).
  * @param pdfBase - the PDF's file name without `.pdf`
  * @param pageLabel - the page's label (`own/labels.ts` `labelOf`): its number when it has none
  */
 export function imageFileName(pdfBase: string, pageLabel: string): string {
-	// (The label is the PDF's own `/PageLabels`: untrusted text.)
-	const label = pageLabel.replace(controlInName, ' ').replace(directionInName, '')
-	const page = /^\d+$/.test(label) ? `p${label}` : `p. ${label}`
-	const name = `${pdfBase} ${page}`.replace(unsafeInName, '-').replace(/\s+/g, ' ').trim()
-	// (Cut by characters, never between the halves of one.)
-	return Array.from(name).slice(0, longestName).join('').trim() + '.png'
+	const page = /^\d+$/.test(pageLabel) ? `p${pageLabel}` : `p. ${pageLabel}`
+	// (The label is the PDF's own `/PageLabels`: untrusted text, cleaned as every name from a PDF is.)
+	return `${safeFileName(`${pdfBase} ${page}`)}.png`
 }
 
 /**

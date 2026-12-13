@@ -126,12 +126,28 @@ export async function loadPdfLib(): Promise<PdfJsLib> {
 export type PasswordAsk = (wrong: boolean) => Promise<string | null>
 
 /**
+ * The most pages a PDF may have to be opened: more than any real document (the longest books run to a few
+ * thousand), and few enough that a view, an embed or a tool can hold an entry per page. A PDF can claim far
+ * more cheaply: page objects in compressed object streams cost a few bytes each.
+ */
+export const maxPages = 50_000
+
+/** A PDF has more than `maxPages` pages: it isn't opened. */
+export class TooManyPages extends Error {
+	constructor(pages: number) {
+		super(`This PDF has ${pages.toLocaleString('en-US')} pages; Oxidian opens PDFs of up to ${maxPages.toLocaleString('en-US')}.`)
+		this.name = 'TooManyPages'
+	}
+}
+
+/**
  * Opens a PDF from its bytes. Nothing in it can run code: eval off, no XFA, and scripting is never started.
  *
  * @param data - the file's bytes; PDF.js takes the buffer over (see the GOTCHA above).
  * @param password - asked when the PDF is protected; without it, a protected PDF fails to open.
  * @param unlocked - told the password that opened it, to keep for the session.
- * @throws PdfPasswordCancelled when the person gave no password; PDF.js's own errors for broken files.
+ * @throws PdfPasswordCancelled when the person gave no password; TooManyPages past `maxPages` pages (the
+ *   document is closed again); PDF.js's own errors for broken files.
  */
 export function openPdf(lib: PdfJsLib, data: Uint8Array, options: { password?: PasswordAsk; known?: string; unlocked?: (password: string) => void } = {}): Promise<PdfDocument> {
 	const task = lib.getDocument({ data, password: options.known, isEvalSupported: false, enableXfa: false, ...assets })
@@ -152,6 +168,11 @@ export function openPdf(lib: PdfJsLib, data: Uint8Array, options: { password?: P
 			else ask(reason === 2).then(give, reject)
 		}
 		task.promise.then((doc) => {
+			if (doc.numPages > maxPages) {
+				void doc.destroy()
+				reject(new TooManyPages(doc.numPages))
+				return
+			}
 			if (tried !== undefined) options.unlocked?.(tried)
 			resolve(doc)
 		}, reject)
@@ -354,7 +375,11 @@ export type GeometryReading = (() => void) & {
 /**
  * Every page's geometry, without waiting for a 1,000-page PDF: resolves once page 1 is read, with page 1's
  * geometry standing in for every page; the rest are read in the background, 50 at a time, and `update` hears
- * each time one turns out different.
+ * when some turned out different.
+ *
+ * → NOTE: each update lays out every page again, so updates come further apart as the reading goes on: after
+ *   the first batch, then after 2, 4, 8 … more, and at the end. A PDF whose page sizes all differ is laid out
+ *   about log₂(pages ÷ 50) times, not once per batch (400 times for 20,000 pages).
  *
  * @returns a function that stops the background reading, with `measured` (until then, pages after the first
  *   may stand in with page 1's size: a view that stores positions on them waits for it)
@@ -366,6 +391,10 @@ export async function readGeometries(doc: PdfDocument, update: (geometries: Page
 	const all = Array.from({ length: doc.numPages }, () => first)
 	update([...all])
 	const readRest = async () => {
+		// Batches read since the last update, and how many to read before the next one.
+		let since = 0
+		let every = 1
+		let pending = false
 		for (let start = 2; start <= doc.numPages && !stopped; start += 50) {
 			const numbers = Array.from({ length: Math.min(50, doc.numPages - start + 1) }, (_, k) => start + k)
 			const read = await Promise.all(numbers.map((n) => doc.getPage(n).then(pageGeometry)))
@@ -375,8 +404,14 @@ export async function readGeometries(doc: PdfDocument, update: (geometries: Page
 				all[start - 1 + k] = geometry
 				changed = true
 			})
-			if (changed && !stopped) update([...all])
+			pending ||= changed
+			if (!pending || ++since < every || stopped) continue
+			update([...all])
+			pending = false
+			since = 0
+			every *= 2
 		}
+		if (pending && !stopped) update([...all])
 		return !stopped
 	}
 	const measured = readRest().catch((error: unknown) => {
