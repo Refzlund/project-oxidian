@@ -362,7 +362,9 @@ export class PdfEmbed extends Component {
 		pencil.addEventListener('click', (e) => {
 			e.preventDefault()
 			e.stopPropagation()
-			this.#edit()
+			// (Ctrl/Cmd-click: the PDF view in a new tab, as before editing here existed.)
+			if (e.ctrlKey || e.metaKey) this.#openHere(true)
+			else this.#edit()
 		})
 	}
 

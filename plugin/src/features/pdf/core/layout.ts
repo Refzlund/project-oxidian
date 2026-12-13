@@ -43,7 +43,8 @@ export interface LayoutOptions {
 	columns?: number
 	/**
 	 * Only these pages are shown (1-based, in this order), laid out as if the PDF had no others: the rest are
-	 * put far right, out of sight, and marked `hidden` (an embed's pages edited in place). All when missing.
+	 * put far off to the right and below, out of sight, and marked `hidden` (an embed's pages edited in
+	 * place). All when missing.
 	 */
 	only?: readonly number[]
 }
@@ -59,8 +60,9 @@ export interface PageSlot {
 }
 
 /**
- * How far right of the shown pages the others are put, in points (about 350 m: 100,000 pixels away at the
- * editor's smallest zoom).
+ * How far right of and below the shown pages the others are put, in points (about 350 m: 100,000 pixels away
+ * at the editor's smallest zoom). Below too, so no hidden page shares a row's heights with a shown one: code
+ * that gathers a row by height (a fit's width) never takes one in.
  */
 export const offstage = 1_000_000
 
@@ -161,18 +163,20 @@ export function layoutPages(pages: readonly LayoutPage[], options: LayoutOptions
 	)
 	shown.forEach((page, k) => (slots[page - 1] = placed[k]))
 
-	// The others in a column of their own, far right of the shown pages' extents.
+	// The others in a column of their own, far right of and below the shown pages' extents.
 	const rest = pages.map((_, i) => i).filter((i) => !slots[i])
 	if (!rest.length) return slots
 	const aside = placeSlots(
 		rest.map((i) => pages[i]),
 		{ ...options, mode: 'column' }
 	)
-	const right = layoutBounds(placed)!
-	const dx = right.x + right.w + offstage - layoutBounds(aside)!.x
+	const shownBox = layoutBounds(placed)!
+	const asideBox = layoutBounds(aside)!
+	const dx = shownBox.x + shownBox.w + offstage - asideBox.x
+	const dy = shownBox.y + shownBox.h + offstage - asideBox.y
 	rest.forEach((i, k) => {
 		const { page, extent } = aside[k]
-		slots[i] = { page: { ...page, x: page.x + dx }, extent: { ...extent, x: extent.x + dx }, hidden: true }
+		slots[i] = { page: { ...page, x: page.x + dx, y: page.y + dy }, extent: { ...extent, x: extent.x + dx, y: extent.y + dy }, hidden: true }
 	})
 	return slots
 }

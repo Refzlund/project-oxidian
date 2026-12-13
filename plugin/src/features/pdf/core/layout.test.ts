@@ -166,12 +166,14 @@ describe('only some pages shown (an embed edited in place)', () => {
 		expect(slots[3].hidden).toBeUndefined()
 	})
 
-	test('the others are hidden, far right of the shown pages, and still never overlap', () => {
+	test('the others are hidden, far right of and below the shown pages (sharing no row with them), and never overlap', () => {
 		const slots = layoutPages(pages, { mode: 'column', gap: 10, only: [2, 3] })
 		const shownRight = Math.max(slots[1].extent.x + slots[1].extent.w, slots[2].extent.x + slots[2].extent.w)
+		const shownBottom = Math.max(slots[1].extent.y + slots[1].extent.h, slots[2].extent.y + slots[2].extent.h)
 		for (const i of [0, 3, 4]) {
 			expect(slots[i].hidden).toBe(true)
 			expect(slots[i].extent.x).toBeGreaterThanOrEqual(shownRight + offstage - 1e-6)
+			expect(slots[i].extent.y).toBeGreaterThanOrEqual(shownBottom + offstage - 1e-6)
 			expect(slots[i].page.w).toBe(pages[i].w)
 		}
 		for (let i = 0; i < slots.length; i++) for (let j = i + 1; j < slots.length; j++) expect(apart(slots[i].extent, slots[j].extent, 10)).toBe(true)

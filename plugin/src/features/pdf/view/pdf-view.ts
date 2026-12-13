@@ -263,7 +263,7 @@ export class PdfEditor extends Component {
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
 			worldBox: (page, rect) => this.#worldBox(page, rect),
-			goTo: (page, top) => this.#nav.goTo(page, top ?? null),
+			goTo: (page, top) => this.#goTo(page, top ?? null),
 			selection: () => this.#highlighter.selection,
 			onKey: (handler) => this.#keys.add(handler),
 			onPagePointer: (handler) => this.#pointer.add(handler),
@@ -359,7 +359,13 @@ export class PdfEditor extends Component {
 		this.#detachExtensions = attachView(this.#context)
 	}
 
-	/** Lets go of the PDF, writing what's unsaved (text being typed included); call before unloading. */
+	/**
+	 * Lets go of the PDF, writing what's unsaved (text being typed included), then takes the editor out: what the
+	 * view's `onClose` did, in its order. Call it before unloading.
+	 *
+	 * → GOTCHA: Obsidian unloads a view (and so this, its child) BEFORE its `onClose`: unmounting the editor in
+	 *   `onunload` would end the typing (and the extensions' hold) after the editor had gone.
+	 */
 	async close(): Promise<void> {
 		this.#detachExtensions?.()
 		this.#detachExtensions = null
@@ -368,15 +374,15 @@ export class PdfEditor extends Component {
 		// (A load still on its way is dropped: there's nothing left to show it in.)
 		this.#loads++
 		await this.#close()
-	}
-
-	onunload(): void {
-		this.#popScope()
 		this.#sidebar?.destroy()
 		this.#unmountControls?.()
 		this.#unmountControls = null
 		this.#unmountEditor?.()
 		this.#unmountEditor = null
+	}
+
+	onunload(): void {
+		this.#popScope()
 	}
 
 	/** Shows a PDF (the one shown before, if any, was let go of with `unloadFile`). */
@@ -774,6 +780,19 @@ export class PdfEditor extends Component {
 		return { page: index + 1, point: toUser(matrix, { x: world.x - slot.x, y: world.y - slot.y }) }
 	}
 
+	/**
+	 * Moves the view to a page (a link's, an extension's). In an embed, a page it doesn't show opens in the PDF
+	 * view instead, in a new tab: the embed's view stays over its own pages.
+	 */
+	#goTo(page: number, top: number | null, left: number | null = null): void {
+		const embed = this.options.embed
+		if (!embed || embed.pages.includes(page) || !this.file) {
+			this.#nav.goTo(page, top, left)
+			return
+		}
+		void this.app.workspace.openLinkText(`${this.file.path}#page=${page}`, '', 'tab')
+	}
+
 	/** A user-space rectangle on a page as a world box. */
 	#worldBox(page: number, rect: UserRect): DisplayBox | null {
 		const opened = this.#opened.current
@@ -801,7 +820,7 @@ export class PdfEditor extends Component {
 		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${target.url}\nLinks in PDFs may only open web and mail addresses.`)
 		else
 			void resolveDestination(opened.doc, target.dest).then(
-				(to) => (to ? this.#nav.goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
+				(to) => (to ? this.#goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
 				(error: unknown) => console.error('[Oxidian] PDFs: a link’s destination could not be read', error)
 			)
 		return true
@@ -1045,8 +1064,12 @@ export function mountPdfEditor(plugin: OxidianPlugin, el: HTMLElement, file: TFi
 	)
 	return {
 		close: async () => {
-			await editor.close()
-			editor.unload()
+			// (Unloaded whatever happens, so its scope, listeners and store never outlive the embed.)
+			try {
+				await editor.close()
+			} finally {
+				editor.unload()
+			}
 		}
 	}
 }

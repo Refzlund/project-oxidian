@@ -14,16 +14,19 @@ const settled = () => Bun.sleep(0)
 /** The world point at the middle of the view, for a camera. */
 const middle = (camera: DrawingCamera) => ({ x: (size.width / 2 - camera.x) / camera.zoom, y: (size.height / 2 - camera.y) / camera.zoom })
 
-/** A camera nav over three letter pages in a column, recording where it puts the camera. */
-function nav(extra: Pick<CameraNavHost, 'bounds' | 'focus'>) {
+/**
+ * A camera nav over letter pages in a column (three, or `pages`), recording where it puts the camera.
+ * @param only - the pages shown, as an embed edited in place shows them (`LayoutOptions.only`)
+ */
+function nav(extra: Pick<CameraNavHost, 'bounds' | 'focus'>, layout: { pages?: number; only?: number[] } = {}) {
 	const slots = layoutPages(
-		Array.from({ length: 3 }, () => ({ w: 612, h: 792 })),
-		{ mode: 'column', gap: 16 }
+		Array.from({ length: layout.pages ?? 3 }, () => ({ w: 612, h: 792 })),
+		{ mode: 'column', gap: 16, only: layout.only }
 	)
 	const opened = { arrangement: { slots, matrices: [] }, layer: { view: () => {} } } as unknown as OpenedPdf
 	const moves: DrawingCamera[] = []
 	const session = { setCamera: (camera: DrawingCamera) => moves.push(camera) } as unknown as DrawingSession
-	const controls = { page: 2, zoom: 1 } as PdfControls
+	const controls = { page: layout.only?.[0] ?? 2, zoom: 1 } as PdfControls
 	const camera = new CameraNav({
 		opened: () => opened,
 		session,
@@ -69,6 +72,15 @@ describe('an embed edited in place', () => {
 		await settled()
 		const fitted = moves.at(-1)!
 		expect(fitted.zoom).toBeCloseTo((size.width - 2 * fitPadding) / slots[1].page.w)
+	})
+
+	test('its pages fit the width as if the PDF had no others (the hidden ones are no part of the row)', async () => {
+		const { camera, moves, slots } = nav({}, { pages: 10, only: [3] })
+		camera.cameraMoved({ x: 0, y: 0, zoom: 1 }, size)
+		await settled()
+		const fitted = moves.at(-1)!
+		expect(fitted.zoom).toBeCloseTo((size.width - 2 * fitPadding) / 612)
+		expect(middle(fitted).x).toBeCloseTo(slots[2].page.x + 306)
 	})
 
 	test('moving the view past its pages puts it back, and nothing else happens with that move', async () => {

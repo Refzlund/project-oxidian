@@ -272,11 +272,17 @@ export class CameraNav {
 		const { width, height } = this.size
 		const focus = this.host.focus?.()
 		if (focus && focus.w > 0 && focus.h > 0) {
-			const zoom = Math.min(maxZoom, Math.max(minZoom, Math.min((width - 2 * fitPadding) / focus.w, (height - 2 * fitPadding) / focus.h)))
+			// (Actual size stays actual size, on the focus; every other fit frames it whole.)
+			const framed = fit === 'actual' ? actualSize : Math.min((width - 2 * fitPadding) / focus.w, (height - 2 * fitPadding) / focus.h)
+			const zoom = Math.min(maxZoom, Math.max(minZoom, framed))
 			return { zoom, x: width / 2 - (focus.x + focus.w / 2) * zoom, y: height / 2 - (focus.y + focus.h / 2) * zoom }
 		}
-		// A spread's width is its row's: every page beside this one.
-		const row = opened.arrangement.slots.map((s) => s.page).filter((s) => s.y < slot.y + slot.h && slot.y < s.y + s.h)
+		// A spread's width is its row's: every page beside this one (an embed's pages only: the others are far off).
+		const row = opened.arrangement.slots
+			.filter((s) => !s.hidden)
+			.map((s) => s.page)
+			.filter((s) => s.y < slot.y + slot.h && slot.y < s.y + s.h)
+		if (!row.length) return null
 		const left = Math.min(...row.map((s) => s.x))
 		const rowWidth = Math.max(...row.map((s) => s.x + s.w)) - left
 		const fitted =
