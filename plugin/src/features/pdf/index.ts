@@ -6,6 +6,7 @@ import { closeDocuments } from './render/pdfjs'
 import { registerCompanionNotes } from './store/pair'
 import { registerPdfViewExtension } from './view/extensions'
 import { PdfView, pdfViewType } from './view/pdf-view'
+import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
 import { selectionItemsExtension } from './view/selection-items'
 import { registerMemoryStore } from './view/view-memory'
 
@@ -19,8 +20,21 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
-	// The view's own pop-up items, through the same API later features use (`view/extensions.ts`).
+	// The view's own pop-up items and quoted passages, through the same API later features use (`view/extensions.ts`).
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
+	plugin.register(registerPdfViewExtension(quotesExtension))
+	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
+	let formats = plugin.settings.data.pdf.copyFormats
+	let removeFormats = registerPdfViewExtension(copyFormatsExtension(formats))
+	plugin.register(
+		plugin.settings.onChange(() => {
+			if (plugin.settings.data.pdf.copyFormats === formats) return
+			formats = plugin.settings.data.pdf.copyFormats
+			removeFormats = registerPdfViewExtension(copyFormatsExtension(formats))
+		})
+	)
+	plugin.register(() => removeFormats())
+	registerFootnotePaste(plugin)
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null
