@@ -21,7 +21,7 @@ import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId,
 import { followPageChanges, type FollowResult } from './links'
 import { isIdentity } from './map'
 import { companionFiles, NotesNotHere } from '../store/companion-files'
-import { isPlaceholder } from '../store/on-demand'
+import { downloadQueued } from '../store/on-demand'
 import { moveToTrash } from '../store/vault-trash'
 import { factsOf, openResult, readCompanion, replaceInPlace, sha256Hex, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
 
@@ -155,12 +155,15 @@ async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts):
  * @returns what following the links did, and whether the original went to the trash: it is kept when
  *   links somewhere couldn't be checked, or notes kept on demand weren't (`FollowResult.unchecked`),
  *   since their links would point at a file that is gone
- * @throws NotesNotHere, before anything is done, when a note of it is only sync's placeholder here
+ * @throws NotesNotHere, before anything is done, when a note of it is only sync's placeholder here and can't be
+ *   downloaded
  */
 export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<{ followed: FollowResult; retired: boolean }> {
-	// Never a note sync keeps on demand: trashed, its placeholder is a real delete on every device.
-	const standIns = [...companionFiles(app.vault, original.path).values()].filter((note) => isPlaceholder(note.path))
-	if (standIns.length) throw new NotesNotHere(standIns.map((note) => note.name))
+	// Never a note sync keeps on demand: trashed, its placeholder is a real delete on every device. Asked of sync's
+	// queue, never of its record alone: just after a move of the PDF the record at the note's new path says "whole".
+	const standIns: string[] = []
+	for (const note of companionFiles(app.vault, original.path).values()) if (!(await downloadQueued(note.path))) standIns.push(note.name)
+	if (standIns.length) throw new NotesNotHere(standIns)
 	const wholeFile = newFiles.find((path): path is string => !!path)
 	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
 	if (followed.failed.length || followed.unchecked.length) return { followed, retired: false }

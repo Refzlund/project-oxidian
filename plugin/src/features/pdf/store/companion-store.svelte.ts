@@ -9,7 +9,7 @@ import type { Annotation, Companion, UserRect } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
-import { companionFiles, wholeHere, writtenTimes } from './companion-files'
+import { companionFiles, lostToPlaceholder, wholeHere, writtenTimes } from './companion-files'
 import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
@@ -62,7 +62,9 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	→ NOTE: opening the PDF tells sync its notes are in use (`markUsed`), one mark after another, so sync's
 	  clean-up of unused files usually leaves them while the PDF is open. Not always: a clean-up that is running
 	  when they are marked writes back the marks it read before, and the PDF may stay open past sync's quiet
-	  period. A note cleared while open is waited for, never lost.
+	  period. A note cleared while open is waited for, never lost. Ink not saved yet can't be written then, and
+	  if the PDF closes before the note is back, it goes to a copy beside the note, said by the closing view
+	  (`#keepUnsaved`): kept, but not in the note.
 	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
 	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
 	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
@@ -241,6 +243,7 @@ export class CompanionStore {
 		if (this.#sources.size || this.#closed) return
 		// (A save that met changes made elsewhere pass after pass has more to write: written now, while it can be.)
 		for (let more = 0; this.#pending && !this.error && more < 2; more++) await this.flush()
+		if (this.#pending) await this.#keepUnsaved(source)
 		this.#closed = true
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = null
@@ -384,8 +387,10 @@ export class CompanionStore {
 				this.#sayMissing()
 			} else if (key === mainPart && text === frontmatterBlock(text)) {
 				// Its frontmatter alone: maybe sync's placeholder of it, still recorded at its old path while a move of
-				// the PDF waits in sync's queue. Asked of the queue once loaded (`#notHere`). A note holding comments
-				// isn't asked: no placeholder holds more than the frontmatter.
+				// the PDF waits in sync's queue. Asked of the queue once loaded (`#notHere`). A note holding more (its
+				// comments) isn't asked, so every open doesn't wait on sync's queue. → GOTCHA: what that leaves open: a
+				// placeholder something wrote into while offline (comments) is taken if the PDF is opened while a move
+				// of it waits in sync's queue. The design doc tells other features never to write into one.
 				this.#missing.add(key)
 				unsure.push([key, file])
 			} else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
@@ -478,9 +483,7 @@ export class CompanionStore {
 		if (key !== mainPart || findFencedBlocks(text).length) return false
 		if (this.#missing.has(key)) return true
 		const known = this.#notes.get(key)
-		if (!known) return false
-		if (findFencedBlocks(known.text).length) return true
-		return text !== known.text && text === frontmatterBlock(known.text)
+		return !!known && lostToPlaceholder(known.text, text)
 	}
 
 	/** Whether the notes are in parts now. */
@@ -826,15 +829,40 @@ export class CompanionStore {
 		this.companion = { ...current, header: { ...current.header, sha256: local.sha256, size: local.size, ...(pages ? { pages } : {}) } }
 	}
 
+	/** The other side of two renumberings, written to a copy beside the note (`#writeCopy`), and said. */
 	async #writeConflictCopy(copy: Companion): Promise<void> {
+		const path = await this.#writeCopy(copy)
+		if (path) this.#say(`Pages of ${this.pdf.name} were reorganised on two devices at once. The other version of its annotations is in “${path.split('/').pop()}”.`)
+	}
+
+	/**
+	 * Changes the store couldn't save as it closes (a note isn't on this device, a file stays locked): kept in a
+	 * copy beside the note (`#writeCopy`) rather than lost with the store, and said through the view that is
+	 * closing, the only one left to say it.
+	 */
+	async #keepUnsaved(source: CompanionSource): Promise<void> {
+		const why = this.error ?? 'they kept changing elsewhere'
+		const path = await this.#writeCopy(this.companion)
+		if (!path) return source.say(`The last annotations of “${this.pdf.name}” couldn’t be saved (${why}), and were lost.`)
+		source.say(`The last annotations of “${this.pdf.name}” couldn’t be saved (${why}). Everything shown when it closed is in “${path.split('/').pop()}”, beside its notes.`)
+	}
+
+	/**
+	 * Writes a companion to a new note beside the PDF's (`… (conflict <time>).md`, numbered when that name is
+	 * taken, so never over another copy).
+	 * @returns the copy's path; null when it couldn't be written (logged)
+	 */
+	async #writeCopy(copy: Companion): Promise<string | null> {
 		const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '')
-		const path = conflictCopyPath(this.path, stamp)
+		let path = conflictCopyPath(this.path, stamp)
+		for (let n = 2; this.app.vault.getFileByPath(path); n++) path = conflictCopyPath(this.path, `${stamp} ${n}`)
 		try {
 			const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, path, false)
-			if (!this.app.vault.getFileByPath(path)) await this.app.vault.create(path, writeCompanionNote(null, copy, linkpath))
-			this.#say(`Pages of ${this.pdf.name} were reorganised on two devices at once. The other version of its annotations is in “${path.split('/').pop()}”.`)
+			await this.app.vault.create(path, writeCompanionNote(null, copy, linkpath))
+			return path
 		} catch (error) {
-			console.error(`[Oxidian] PDFs: the conflict copy ${path} could not be written`, error)
+			console.error(`[Oxidian] PDFs: the copy ${path} could not be written`, error)
+			return null
 		}
 	}
 

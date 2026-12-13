@@ -28,6 +28,7 @@ mock.module('obsidian', () => ({
 const { extractAction, imagesAction, markdownAction, mergeAction, splitAction, rotateAction } = await import('./actions')
 const { paintAnnotations } = await import('./annotation-painter')
 const { retireOriginal } = await import('./apply')
+const { updateCompanion } = await import('./vault-io')
 
 /** A tool's input as `session.svelte.ts` holds it, for a file in the fake vault. */
 async function inputOf(file: FakeFile, bytes: Uint8Array, pages: number, passwords?: { user: string; owner?: string }) {
@@ -217,6 +218,100 @@ describe('notes sync keeps on demand, in the tools', () => {
 		const viewport = { width: 100, height: 100, scale: 1, rotation: 0, viewBox: [0, 0, 100, 100], transform: [1, 0, 0, -1, 0, 100] }
 		await expect(paintAnnotations(v.app as never, {} as never, { path: 'A.pdf', page: 1, viewport: viewport as never })).resolves.toBeUndefined()
 		expect(v.record.writes).toEqual([])
+	})
+
+	describe('the PDF just moved, while sync’s queue hasn’t recorded the move of its note', () => {
+		const moved = `Read/${main}`
+
+		/**
+		 * `Read/A.pdf`, whose main note (bookmark `b1` on page 1) is sync's placeholder, recorded under the path it
+		 * had before the move: sync records a move when its queue gets to it (`engine.ts` enqueues the rename), and a
+		 * download asked runs after it. So until something asks the queue, the record at the new path says "whole".
+		 */
+		async function movedWithLaggingRecord(online: boolean) {
+			const { bytes } = await corpusFile('text')
+			const whole = note(false)
+			const v = fakeApp({ 'Read/A.pdf': bytes, [moved]: standIn(whole) })
+			const records = new Map([[main, whole]])
+			/** The move still waiting in sync's queue: it runs before any download asked of the queue. */
+			let queued: (() => void) | null = () => {
+				records.delete(main)
+				records.set(moved, whole)
+			}
+			const asked: string[] = []
+			setOnDemandFiles(() => ({
+				placeholderOf: (path: string) => (records.has(path) ? { size: 1 } : null),
+				downloadNow: async (path: string) => {
+					asked.push(path)
+					queued?.()
+					queued = null
+					const text = records.get(path)
+					if (text === undefined) return true
+					if (!online) return false
+					records.delete(path)
+					await v.app.vault.modify(v.file(path) as never, text)
+					return true
+				},
+				markUsed: async () => {},
+				connected: false,
+				events: { on: () => () => {} }
+			}))
+			const a = await inputOf(v.file('Read/A.pdf'), bytes, 3)
+			v.record.writes.length = 0
+			return { v, bytes, a, whole, asked }
+		}
+
+		test('Split with “Trash the original” refuses before anything is written, and the note isn’t trashed (offline)', async () => {
+			const { v, a, whole } = await movedWithLaggingRecord(false)
+			await expect(splitAction(v.app as never, a as never, { kind: 'every', size: 2 }, true)).rejects.toThrow('isn’t on this device')
+			expect(v.record.writes).toEqual([])
+			expect(v.record.trashedFiles).toEqual([])
+			expect(v.textOf(moved)).toBe(standIn(whole))
+		})
+
+		test('online, the split carries the annotations: the note comes down first, never read as empty', async () => {
+			const { v, a, asked } = await movedWithLaggingRecord(true)
+			await splitAction(v.app as never, a as never, { kind: 'every', size: 2 }, true)
+			expect(asked).toContain(moved)
+			const first = readCompanionNote(v.textOf(companionPathFor('Read/A (part 1).pdf'))!).companion
+			expect(first.annotations.map((x) => x.id)).toEqual(['b1'])
+		})
+
+		test('online, a tool reading the notes once (extract) takes what came down, not the placeholder it read first', async () => {
+			const { v, a } = await movedWithLaggingRecord(true)
+			const file = await extractAction(v.app as never, a as never, [1])
+			const carried = readCompanionNote(v.textOf(companionPathFor(file.path))!).companion
+			expect(carried.annotations.map((x) => x.id)).toEqual(['b1'])
+		})
+
+		test('an in-place page tool refuses before the PDF is rewritten (offline)', async () => {
+			const { v, bytes, a, whole } = await movedWithLaggingRecord(false)
+			await expect(rotateAction(v.app as never, a as never, [1], 90, 'apply')).rejects.toThrow('isn’t on this device')
+			expect(v.record.writes).toEqual([])
+			expect(v.bytesOf('Read/A.pdf')).toEqual(bytes)
+			expect(v.textOf(moved)).toBe(standIn(whole))
+		})
+
+		test('the original is never trashed on the lagging record: sync’s queue is asked first (offline)', async () => {
+			const { v } = await movedWithLaggingRecord(false)
+			await expect(retireOriginal(v.app as never, v.file('Read/A.pdf') as never, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
+			expect(v.record.trashedFiles).toEqual([])
+		})
+	})
+
+	test('a one-note change cleared by sync between its read and its write writes nothing into the placeholder', async () => {
+		const { bytes } = await corpusFile('text')
+		const whole = note(false)
+		const v = fakeApp({ 'A.pdf': bytes, [main]: whole })
+		// Sync clears the note just as the change is written (its event not yet heard).
+		const process = v.app.vault.process
+		v.app.vault.process = async (file, change) => {
+			if (file.path === main) await v.app.vault.modify(file, standIn(whole))
+			return process(file, change)
+		}
+		const turned = (c: Companion | null) => c && { ...c, header: { ...c.header, pageMap: c.header.pageMap + 1 } }
+		await expect(updateCompanion(v.app as never, v.file('A.pdf') as never, turned)).rejects.toThrow('isn’t on this device')
+		expect(v.textOf(main)).toBe(standIn(whole))
 	})
 })
 

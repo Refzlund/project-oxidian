@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { findFencedBlocks, holdsOwnText, readCompanionNote, writeCompanionNote } from '../core/companion'
@@ -491,7 +491,8 @@ describe('the companion store', () => {
 		test('a closed store stops trying, whether its last save failed while closing or after', { timeout: 10_000 }, async () => {
 			const vault = fakeVault()
 			const pdf = vault.pdf('Paper.pdf')
-			const from = source('abc')
+			const said: string[] = []
+			const from = { ...source('abc'), say: (message: string) => void said.push(message) }
 			const store = CompanionStore.open(vault.app as never, pdf as never, from)
 			await store.ready
 			store.add(stroke('s1', 1))
@@ -499,7 +500,9 @@ describe('the companion store', () => {
 			await store.close(from)
 			await store.flush()
 			const tried = vault.attempts.count
-			expect(tried).toBe(2)
+			// The save while closing, the copy of what it couldn't save (locked too: said lost), the save after.
+			expect(tried).toBe(3)
+			expect(said.at(-1)).toContain('and were lost')
 			// (Past the second wait, which doubles: 3 s.)
 			await new Promise((resolve) => setTimeout(resolve, 3200))
 			expect(vault.attempts.count).toBe(tried)
@@ -858,7 +861,8 @@ describe('a companion in parts loses nothing', () => {
 	 * Sync's on demand over the fake vault: the paths in `held` are placeholders until downloaded, which puts
 	 * back their whole text (online) or fails (offline, until `goOnline`). `marked` lists the paths sync holds as
 	 * used: as sync's own mark, each rewrites one whole map read as a copy a few ms before (IndexedDB), so marks
-	 * made at once keep only one of them. `connect` sets whether sync is connected to its server (at first: `connectedAtFirst`) and says
+	 * made at once keep only one of them; `marksDone(n)` resolves once `n` marks have finished. `connect` sets
+ * whether sync is connected to its server (at first: `connectedAtFirst`) and says
 	 * so, as its `status` event does, and `listening` counts who hears it. Undone after each test (`afterEach`
 	 * below).
 	 */
@@ -867,6 +871,9 @@ describe('a companion in parts loses nothing', () => {
 		for (const path of held) vault.quiet(path, standIn(wholes[path]))
 		const asked: string[] = []
 		let marks: Record<string, number> = {}
+		/** Marks finished, and who waits for a number of them. */
+		let finished = 0
+		const waiting: { count: number; resolve: () => void }[] = []
 		const listeners = new Set<(status: { connected: boolean }) => void>()
 		let reachable = online
 		let connected = connectedAtFirst
@@ -884,6 +891,8 @@ describe('a companion in parts loses nothing', () => {
 				const read = { ...marks }
 				await new Promise((resolve) => setTimeout(resolve, 3))
 				marks = { ...read, [path]: 1 }
+				finished++
+				for (const waiter of waiting) if (finished >= waiter.count) waiter.resolve()
 			},
 			get connected() {
 				return connected
@@ -899,6 +908,7 @@ describe('a companion in parts loses nothing', () => {
 			asked,
 			held,
 			marked: () => Object.keys(marks).sort(),
+			marksDone: (count: number) => new Promise<void>((resolve) => (finished >= count ? resolve() : waiting.push({ count, resolve }))),
 			goOnline: () => void (reachable = true),
 			connect: (on: boolean) => {
 				connected = on
@@ -1138,6 +1148,68 @@ describe('a companion in parts loses nothing', () => {
 						expect(vault.text(main)).toBe(standIn(whole))
 					})
 
+		test('ink not yet saved when sync clears the note, offline, and the pane closes: kept in a copy beside the note, and the closing view says where', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const whole = renumbered(false)
+			vault.put(main, whole)
+			const sync = clearing(vault, main, false)
+			const { said, from } = saying()
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			// Drawn, then cleared within the save delay.
+			expect(store.add({ ...stroke('fresh', 3), map: 1 } as Annotation)).toBe(true)
+			sync.evict('after')
+			await settle()
+			expect(store.status).toBe('waiting')
+			said.length = 0
+			await store.close(from)
+			const copies = vault.paths().filter((path) => path.includes('(conflict '))
+			expect(copies).toHaveLength(1)
+			expect(readCompanionNote(vault.text(copies[0])!).companion.annotations.map((a) => a.id)).toEqual(['h', 'fresh'])
+			expect(said).toEqual([expect.stringContaining(copies[0])])
+			// The placeholder itself is left as it is.
+			expect(vault.text(main)).toBe(standIn(whole))
+		})
+
+		test('a copy made in the same minute as another gets a name of its own, and the other is left as it is', async () => {
+			setSystemTime(new Date('2026-12-13T14:05:30Z'))
+			try {
+				const vault = fakeVault()
+				const pdf = vault.pdf('Paper.pdf')
+				vault.put(main, renumbered(false))
+				const earlier = 'Paper.pdf.annotations (conflict 2026-12-13 1405).md'
+				vault.put(earlier, 'an earlier copy')
+				const sync = clearing(vault, main, false)
+				const { said, from } = saying()
+				const store = CompanionStore.open(vault.app as never, pdf as never, from)
+				await store.ready
+				store.add({ ...stroke('fresh', 3), map: 1 } as Annotation)
+				sync.evict('after')
+				await settle()
+				await store.close(from)
+				const copy = 'Paper.pdf.annotations (conflict 2026-12-13 1405 2).md'
+				expect(vault.text(earlier)).toBe('an earlier copy')
+				expect(readCompanionNote(vault.text(copy)!).companion.annotations.map((a) => a.id)).toEqual(['h', 'fresh'])
+				expect(said.at(-1)).toContain(copy)
+			} finally {
+				setSystemTime()
+			}
+		})
+
+		test('a pane closing with everything saved writes no copy and says nothing', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			vault.put(main, renumbered(false))
+			const { said, from } = saying()
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add({ ...stroke('fresh', 3), map: 1 } as Annotation)
+			await store.close(from)
+			expect(vault.paths().filter((path) => path.includes('(conflict '))).toEqual([])
+			expect(said).toEqual([])
+		})
+
 		test('a main note changed elsewhere (a property) and cleared before the store read either change: waited for, then the change is taken', async () => {
 			const vault = fakeVault()
 			const pdf = vault.pdf('Paper.pdf')
@@ -1362,10 +1434,12 @@ describe('a companion in parts loses nothing', () => {
 			const from = source(null)
 			const store = CompanionStore.open(vault.app as never, pdf as never, from)
 			await store.ready
-			// (Three marks at 3 ms each, one after another.)
-			await new Promise((resolve) => setTimeout(resolve, 40))
 			const notes = vault.paths().filter((path) => path !== 'Paper.pdf')
 			expect(notes).toHaveLength(3)
+			// Once all three have finished, never by the clock: the marks go through one chain shared by every test
+			// (earlier tests' may still be ahead of these), and timers fire late while the thread is busy. Measured
+			// after `ready`, they took 9–30 ms; a fixed 40 ms wait failed 1 run in 5 of the PDF and sheet suites.
+			await sync.marksDone(3)
 			expect(sync.marked()).toEqual(notes)
 			await store.close(from)
 		})
@@ -1602,7 +1676,8 @@ describe('a companion in parts loses nothing', () => {
 			const release = sync.busy()
 			movePair(vault)
 			await settle()
-			store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)
+			// What the case turns on: the ink is refused, so the save has nothing of it to put in the placeholder.
+			expect(store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)).toBe(false)
 			vault.writes.length = 0
 			await store.flush()
 			expect(vault.writes).toEqual([])
