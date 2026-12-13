@@ -380,12 +380,13 @@ describe('links', () => {
 		const items = [t('Look!', 72, 700), t('here', 97, 700)]
 		const links = [{ rect: span(items[1], 'here'), url: 'https://example.invalid/p.png' }]
 		const note = pdfToMarkdown([{ items, links }])
-		expect(note).toBe('Look\\![here](https://example.invalid/p.png)\n')
+		// (`&#33;`, not `\!`: a table writer's doubled backslash would bring the image back.)
+		expect(note).toBe('Look&#33;[here](https://example.invalid/p.png)\n')
 		// Every `!` before a `[` is escaped (an odd number of backslashes before it).
 		expect(note).not.toMatch(/(^|[^\\])(\\\\)*!\[/)
 		// A backslash of the PDF's own before the `!` is kept as text, and the `!` is still escaped.
 		const slashed = [t('Look\\!', 72, 700), t('here', 102, 700)]
-		expect(pdfToMarkdown([{ items: slashed, links: [{ rect: span(slashed[1], 'here'), url: 'https://example.invalid/p.png' }] }])).toBe('Look\\\\\\![here](https://example.invalid/p.png)\n')
+		expect(pdfToMarkdown([{ items: slashed, links: [{ rect: span(slashed[1], 'here'), url: 'https://example.invalid/p.png' }] }])).toBe('Look\\\\&#33;[here](https://example.invalid/p.png)\n')
 	})
 
 	test("the note PDF to Markdown creates never holds Templater's `<%`, even split across two text items", () => {
@@ -396,9 +397,9 @@ describe('links', () => {
 		// (Only a link splits text into pieces, and its `[` or `)` stands between them.)
 		const split = [t('a <', 72, 680), t('% x %>', 87, 680)]
 		const links = [{ rect: span(split[1], '% x %>'), url: 'https://example.invalid/' }]
-		expect(pdfToMarkdown([{ items: split }])).toBe('a <\\% x %>\n')
+		expect(pdfToMarkdown([{ items: split }])).toBe('a &lt;% x %>\n')
 		expect(pdfToMarkdown([{ items: split, links }])).not.toContain('<%')
-		expect(escapeInline('<%* x %>')).toBe('<\\%\\* x %>')
+		expect(escapeInline('<%* x %>')).toBe('&lt;%\\* x %>')
 	})
 
 	test("Oxidian's own note variables read no `{{…}}` in the note PDF to Markdown creates, even split across two text items", () => {
@@ -420,7 +421,7 @@ describe('links', () => {
 		expect(readByVariables(pdfToMarkdown([{ items: split }]))).toEqual([])
 		expect(readByVariables(pdfToMarkdown([{ items: split, links }]))).toEqual([])
 		// (A zero-width non-joiner between two braces, and before the first, so the page shows no `{{` either.)
-		expect(escapeInline('{{=1}}')).toBe('\u200c\\{\u200c\\{=1}}')
+		expect(escapeInline('{{=1}}')).toBe('&#8204;\\{&#8204;\\{=1}}')
 		expect(escapeInline('&#123;&lbrace;')).toBe('\\&#123;\\&lbrace;')
 	})
 
@@ -488,11 +489,11 @@ describe('images, escaping and output', () => {
 
 	test('Markdown and Obsidian syntax in the text is escaped', () => {
 		expect(escapeInline('costs $5 and $10')).toBe('costs \\$5 and \\$10')
-		expect(escapeInline('a [[link]] and %%note%%')).toBe('a \\[\\[link\\]\\] and \\%\\%note\\%\\%')
+		expect(escapeInline('a [[link]] and %%note%%')).toBe('a \\[\\[link\\]\\] and &#37;&#37;note&#37;&#37;')
 		expect(escapeInline('Smith* and *Jones')).toBe('Smith\\* and \\*Jones')
 		expect(escapeInline('#tag and C# and x^2 and end ^block')).toBe('\\#tag and C# and x^2 and end \\^block')
 		// Even inside a word: "a<b>c" would otherwise open a bold tag.
-		expect(escapeInline('<script> a<b 1 < 2')).toBe('\\<script> a\\<b 1 < 2')
+		expect(escapeInline('<script> a<b 1 < 2')).toBe('&lt;script> a&lt;b 1 < 2')
 		expect(escapeInline('snake_case _under_')).toBe('snake_case \\_under\\_')
 		expect(escapeInline('C:\\path')).toBe('C:\\\\path')
 	})

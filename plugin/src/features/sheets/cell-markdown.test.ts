@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Component, MarkdownRenderer, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { installDomGlobals } from '../../testing/obsidian-dom'
+import { shownByMarkdown } from '../../testing/markdown-shown'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { variablesReadingView } from '../variables/reading-view'
 import { VariablesService } from '../variables/service'
@@ -39,8 +40,8 @@ const before = standIn.render
 beforeAll(() => {
 	installDomGlobals()
 	standIn.render = async (_app: App, markdown: string, el: HTMLElement, sourcePath: string) => {
-		// (A paragraph's text, as Markdown shows it: a backslash before punctuation dropped.)
-		el.createEl('p', { text: markdown.replace(/\\([!-/:-@[-`{-~])/g, '$1') })
+		// (A paragraph's text, as Markdown shows it: backslash escapes and character references read.)
+		el.createEl('p', { text: shownByMarkdown(markdown) })
 		await postProcess(el, { sourcePath, getSectionInfo: () => null, containerEl: el, el } as unknown as MarkdownPostProcessorContext)
 	}
 })
