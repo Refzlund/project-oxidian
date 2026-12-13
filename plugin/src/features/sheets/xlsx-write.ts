@@ -20,7 +20,7 @@
 */
 
 import { strToU8, zipSync } from 'fflate'
-import { xlsxForm } from '../math/export-form'
+import { withInfinityAsText, xlsxForm } from '../math/export-form'
 import { linearFunctions } from '../math/functions/linear'
 import { optimisationFunctions } from '../math/functions/optimise'
 import { differentialFunctions } from '../math/functions/differential'
@@ -29,12 +29,14 @@ import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
 import { shownStyle } from './emphasis'
-import { expressionText, splitInput } from './engine/input'
+import { comparesAtTop, expressionText, splitInput } from './engine/input'
+import { parseExpression } from './engine/parse'
 import { tokenize } from './engine/tokens'
 import { isCellError, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
 import { renameSheets, rewriteFunctions } from './xlsx-input'
 import { colorToHex, columnPadding, firstCustomFormatId, pixelsPerChar, pixelsPerPoint, writeNumberFormat } from './xlsx-styles'
 import { escapeXml, xmlDeclaration, xmlElement } from './xlsx-xml'
+import { excelExpression } from './excel-formula'
 
 /** Where the writer reads calculated values: the engine's `Workbook` fits. */
 export interface CalculatedValues {
@@ -151,6 +153,7 @@ export function writeXlsx(spreadsheet: Spreadsheet, values: CalculatedValues): E
 	const styles = new StyleTable()
 	const strings = new SharedStrings()
 
+	const rangeNames = new Set(spreadsheet.names.map((named) => named.name.toLowerCase()))
 	const worksheets = sheets.map((sheet) =>
 		worksheetXml(sheet, {
 			cells: spreadsheet.cells.filter((cell) => cell.sheet === sheet.sheet),
@@ -158,6 +161,7 @@ export function writeXlsx(spreadsheet: Spreadsheet, values: CalculatedValues): E
 			styles,
 			strings,
 			renames: names.changes,
+			hasNamedRange: (name) => rangeNames.has(name.toLowerCase()),
 			selected: sheet === sheets[0],
 			report
 		})
@@ -282,6 +286,8 @@ interface WorksheetContext {
 	strings: SharedStrings
 	/** Our sheet name → Excel's, for references in formulas. */
 	renames: ReadonlyMap<string, string>
+	/** Whether the workbook has a named range of this name, any case. */
+	hasNamedRange: (name: string) => boolean
 	/** The sheet is the first tab (selected when the file opens). */
 	selected: boolean
 	report: string[]
@@ -403,12 +409,14 @@ function cellXml(
 	const calculated = context.values.value(sheetId, at.row, at.col)
 	// A rich value goes out as a number with a format to show it in, or as text (`math/export-form.ts`).
 	const rich = isRich(calculated) ? xlsxForm(calculated, effectiveFormat(cell, cellOf)) : null
-	const value = rich === null ? calculated : rich.kind === 'number' ? rich.number : rich.text
+	const finite = withInfinityAsText(calculated)
+	const value = rich === null ? finite : rich.kind === 'number' ? rich.number : rich.text
 	// (Markdown emphasis round the input becomes Excel's bold, italic and strikethrough: `**5**` is a bold 5.)
 	const style = context.styles.index(shownStyle(cell), rich?.kind === 'number' ? rich.format : effectiveFormat(cell, cellOf))
 	const input = cell?.input ?? ''
 	const shape = splitInput(input)
-	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames) : null
+	const excelCell: ExcelCell = { value: calculated, comparesAtTop: shape.kind === 'formula' && comparesAtTop(shape), hasNamedRange: context.hasNamedRange }
+	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, excelCell) : null
 	const isFormula = shape.kind === 'formula' && formula !== null
 
 	let type: string | undefined
@@ -428,16 +436,35 @@ function cellXml(
 	}
 }
 
+/** What `excelFormula` may know about a cell beyond its text. */
+export interface ExcelCell {
+	/** The cell's calculated value: text tells a `+` at the formula's top joined text, so it goes out as `&`. */
+	value?: CellValue
+	/** Whether a top-level `=` compares (`comparesAtTop`); absent, it does, as after a formula's own `=`. */
+	comparesAtTop?: boolean
+	/** Whether the workbook has a named range of this name (a bare `e` is the constant only where it hasn't). */
+	hasNamedRange?: (name: string) => boolean
+}
+
 /**
- * A formula input as Excel's formula text (no `=`): renamed sheets followed, newer functions
- * prefixed. Null when Excel can't calculate it: it reads `$variables` or other notes, uses a
- * function Excel doesn't have, or an open-ended range (`A2:B`).
+ * A formula input as Excel's formula text (no `=`): the one maths language's tree printed the way Excel reads
+ * it (`excel-formula.ts`: `-2^2` goes out as `-(2^2)`, `×` as `*`), renamed sheets followed, newer functions
+ * prefixed. Null when Excel can't calculate it: it doesn't parse, reads `$variables` or other notes, uses
+ * notation or a function Excel doesn't have, or an open-ended range (`A2:B`).
  *
  * @param input - The input cut after its expression (`expressionText`), so closing emphasis isn't read.
  * @param start - Where the expression starts in the input (after `=`, or after `$name =`).
+ * @param cell - What the cell knows beyond its text (`ExcelCell`).
  */
-export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>): string | null {
-	for (const token of tokenize(input, start)) {
+export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>, cell: ExcelCell = {}): string | null {
+	const parsed = parseExpression(input, start, { comparesAtTop: cell.comparesAtTop ?? true })
+	if (!parsed.ok) return null
+	const expression = excelExpression(parsed.node, input, { valueIsText: typeof cell.value === 'string', hasNamedRange: cell.hasNamedRange })
+	if (expression === null) return null
+
+	// (The spaces round the expression stay as written, as they always have.)
+	const formula = `=${input.slice(start, parsed.node.start)}${expression}${input.slice(parsed.node.end)}`
+	for (const token of tokenize(formula, 1)) {
 		if (token.kind === 'variable' || token.kind === 'external' || token.kind === 'invalid') return null
 		if (token.kind === 'function' && notInExcel.has(token.name)) return null
 		if (token.kind === 'reference' && token.ref.end) {
@@ -446,8 +473,8 @@ export function excelFormula(input: string, start: number, renames: ReadonlyMap<
 			if (openEnded) return null
 		}
 	}
-	const formula = renameSheets(`=${input.slice(start)}`, renames)
-	return rewriteFunctions(formula, (name) => (worksheetFunctions.has(name) ? `_xlfn._xlws.${name}` : prefixedFunctions.has(name) ? `_xlfn.${name}` : name)).slice(1)
+	const renamed = renameSheets(formula, renames)
+	return rewriteFunctions(renamed, (name) => (worksheetFunctions.has(name) ? `_xlfn._xlws.${name}` : prefixedFunctions.has(name) ? `_xlfn.${name}` : name)).slice(1)
 }
 
 /** The frozen pane of a sheet view, or nothing. */

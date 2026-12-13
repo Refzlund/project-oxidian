@@ -37,7 +37,7 @@ import { err, isMulti, toMatrix, toScalar, type Matrix, type Value } from '../..
 import { isCellError, type CellError } from '../../sheets/model'
 import { formulaPointsDerivative, formulaPointsIntegral, formulaPointsSeries } from '../calculus/formula-numerics'
 import { isKeptIntegral } from '../calculus/port'
-import { infiniteValue, infinityAnswer, infinityOf } from '../infinity'
+import { infiniteValue, infinityOf } from '../infinity'
 import { jobValue } from '../job-function'
 import { symbolic, type CallRule } from '../symbolic/from-tree'
 import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
@@ -229,12 +229,6 @@ function isConstant(node: SymNode): boolean {
 	──────────────────────────────
 */
 
-/** A job's answer as the function gives it: ±Infinity in its dialect (`infinityAnswer`), anything else as it is (`#BUSY!` while pending). */
-function answered(value: Value, ctx: EvalContext): Value {
-	if (typeof value === 'number' && !Number.isFinite(value) && !Number.isNaN(value)) return infinityAnswer(value, ctx)
-	return value
-}
-
 /*
 	──────────────────────────────
 	       The functions
@@ -253,7 +247,7 @@ function derivative(args: Node[], bind: Binder, ctx: EvalContext): Value {
 	if (at && isInfiniteBound(at)) return err('#VALUE!', 'D takes its value at a number, not at ∞.')
 
 	const tree = treeArgument(node, ownIn('D', args, bind), symbolicCalls)
-	if (isTree(tree)) return answered(jobValue('calculus.derivative', [tree, name, order, at, Boolean(ctx.exact)]), ctx)
+	if (isTree(tree)) return jobValue('calculus.derivative', [tree, name, order, at, Boolean(ctx.exact)])
 	// No symbolic derivative can be formed: at a point given as a number, a numeric one.
 	if ('problem' in tree && at && isConstant(at)) return formulaPointsDerivative(node, name, order, at, ownIn('D', args, bind), tree.problem)
 	return errorOf(tree)
@@ -275,7 +269,7 @@ function integral(args: Node[], bind: Binder, ctx: EvalContext): Value {
 	if (isCellError(to)) return to
 
 	const tree = treeArgument(node, ownIn('INTEGRAL', args, bind), integrandCalls)
-	if (isTree(tree)) return answered(jobValue('calculus.definite', [tree, name, from, to, Boolean(ctx.exact)]), ctx)
+	if (isTree(tree)) return jobValue('calculus.definite', [tree, name, from, to, Boolean(ctx.exact)])
 	if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsIntegral(node, name, from, to, ownIn('INTEGRAL', args, bind), tree.problem)
 	return errorOf(tree)
 }
@@ -299,7 +293,8 @@ function limit(args: Node[], bind: Binder, ctx: EvalContext): Value {
 		side = found
 	}
 	const tree = treeArgument(node, ownIn('LIMIT', args, bind), symbolicCalls)
-	return isTree(tree) ? answered(jobValue('calculus.limit', [tree, name, point, side, Boolean(ctx.exact)]), ctx) : errorOf(tree)
+	// (A limit at ∞ answers ±Infinity everywhere, shown ∞: rule 22.)
+	return isTree(tree) ? jobValue('calculus.limit', [tree, name, point, side, Boolean(ctx.exact)]) : errorOf(tree)
 }
 
 /** TAYLOR: the Taylor polynomial of a degree at a point, in rising powers of ($x - point). */

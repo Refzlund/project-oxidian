@@ -302,13 +302,6 @@
 	cursor: help;
 }
 
-/* A variable named like a cell (`**$Q1 = 3**`): it works, but reads as a cell inside formulas. */
-.oxidian-assignment--cell-name {
-	text-decoration: underline dotted var(--text-warning);
-	text-decoration-thickness: 2px;
-	cursor: help;
-}
-
 /* {{Budget:A1:C4}}: a range shown as a small table, with Obsidian's table styles (`markdown-rendered`). */
 .oxidian-ref--range {
 	display: inline-block;
@@ -3523,6 +3516,21 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 .oxidian-sheet-input-box.is-bar :is(.oxidian-sheet-mirror, .oxidian-sheet-input) {
 	padding: 6px 8px;
 	font-size: var(--font-ui-small);
+}
+
+/* A cell's formula in the bar as maths, drawn or in its field (`math-cell.ts`), at the cells' text size as the
+   cell's editor draws it; a long one scrolls sideways. */
+.oxidian-sheet-input-box.is-bar.is-maths {
+	display: flex;
+	align-items: center;
+	padding: 4px;
+	overflow-x: auto;
+	font-size: var(--oxidian-sheet-font-size);
+}
+
+.oxidian-sheet-input-box.is-bar.is-maths > * {
+	flex: 1;
+	min-width: 0;
 }
 
 /* The grid. */

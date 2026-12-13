@@ -9,9 +9,9 @@
 	  0 when the formatting button is hidden (the palette takes its place), 1 above it, 2 while the table
 	  bar or the image bar takes the row above it.
 	→ KEY: in a drawing the button tops the drawing's own column (`drawingPaletteRowRules`), and in a
-  sheet's view it stands one row above the style button (`.oxidian-sheet-style-bar`, at 48 px). The
-  numbers are the ones `styles.css` places those bars with.
-→ NOTE: while the phone's maths keyboard shows, the body has `oxidian-maths-keyboard-shown`
+	  sheet's view it stands one row above the style button (`.oxidian-sheet-style-bar`, at 48 px). The
+	  numbers are the ones `styles.css` places those bars with.
+	→ NOTE: while the phone's maths keyboard shows, the body has `oxidian-maths-keyboard-shown`
 	  (`phone-keyboard.ts`), and the button hides.
 */
 
@@ -145,6 +145,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet > .oxidian-fo
 }
 .${palettePopoverClass} .oxidian-palette-groups {
 	overflow-y: auto;
+	/* Room for an item's focus ring, which the scrolling would cut off at the edges. */
+	padding: 2px;
 }
 .${palettePopoverClass} .oxidian-palette-group-name {
 	margin: var(--size-4-2) 0 var(--size-4-1);
@@ -152,15 +154,61 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet > .oxidian-fo
 	color: var(--text-muted);
 }
 .${palettePopoverClass} .oxidian-palette-items {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(2.75rem, 1fr));
+	display: flex;
+	flex-wrap: wrap;
 	gap: var(--size-4-1);
 }
 .${palettePopoverClass} .oxidian-palette-item {
-	height: 2.75rem;
-	padding: 0;
-	overflow: hidden;
+	min-width: 2.75rem;
+	width: auto;
+	min-height: 2.75rem;
+	height: auto;
+	padding: var(--size-2-1) var(--size-4-2);
+	color: var(--text-normal);
 	font-size: var(--font-ui-small);
+}
+.${palettePopoverClass} .oxidian-palette-rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-2-1);
+}
+.${palettePopoverClass} .oxidian-palette-row {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--size-2-1);
+	width: 100%;
+	height: auto;
+	padding: var(--size-4-1) var(--size-4-2);
+	text-align: start;
+	white-space: normal;
+	background-color: transparent;
+	box-shadow: none;
+	border-radius: var(--radius-s);
+	color: var(--text-normal);
+	cursor: var(--cursor);
+}
+.${palettePopoverClass} .oxidian-palette-row:hover {
+	background-color: var(--background-modifier-hover);
+}
+.${palettePopoverClass} .oxidian-palette-row-call {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+.${palettePopoverClass} .oxidian-palette-row-name {
+	font-weight: var(--font-semibold);
+}
+.${palettePopoverClass} .oxidian-palette-row-args,
+.${palettePopoverClass} .oxidian-palette-row-description {
+	color: var(--text-muted);
+}
+.${palettePopoverClass} .oxidian-palette-row-description {
+	font-size: var(--font-ui-smaller);
+}
+.${palettePopoverClass} [data-palette-item]:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
 }
 .${palettePopoverClass} .oxidian-palette-empty {
 	color: var(--text-muted);

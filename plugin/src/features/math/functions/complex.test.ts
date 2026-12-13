@@ -1,6 +1,6 @@
 /*
-	The IM functions: Sheets' text in `=` formulas, complex values in note maths, Sheets' complex text read
-	and written as Sheets does, and each function's answer.
+	The IM functions: a complex value everywhere, a note and a formula alike (Tasks/One maths language, rule 21),
+	Sheets' complex text read as Sheets reads it, and each function's answer.
 */
 
 import { describe, expect, test } from 'bun:test'
@@ -30,7 +30,7 @@ const shown = (result: Result): string => ('error' in result ? `error: ${result.
 /** Note maths' answer as shown. */
 const note = (text: string) => shown(noteResult(text))
 
-/** A `=` formula's answer as shown, with its type: Sheets' complex answers are text. */
+/** A `=` formula's answer as shown, with its type: a complex answer is a value (`object`), as in a note. */
 function formula(text: string): string {
 	const result = evaluateFormula(text, resolver)
 	return 'error' in result ? `error: ${result.error}` : `${typeof result.value} ${formatValue(result.value)}`
@@ -50,8 +50,8 @@ describe("the task's examples", () => {
 		expect(note('IMABS(3 + 4i)')).toBe('5')
 	})
 
-	test('in a `=` formula, Sheets’ text', () => {
-		expect(formula('=IMSUM("3+4i", "1-i")')).toBe('string 4+3i')
+	test('in a `=` formula, the same complex value', () => {
+		expect(formula('=IMSUM("3+4i", "1-i")')).toBe('object 4 + 3i')
 	})
 
 	test('Sheets’ own real functions keep Sheets’ answers: no complex square root, no modulus from ABS', () => {
@@ -61,11 +61,13 @@ describe("the task's examples", () => {
 	})
 })
 
-describe('one function per concept, two forms', () => {
-	test('a complex answer is a value in note maths and Sheets’ text in a formula', () => {
+describe('one function per concept, one form', () => {
+	test('a complex answer is a value in note maths and in a formula; `&` writes its text', () => {
 		expect(note('IMSUM("3+4i", "1-i") * 2')).toBe('8 + 6i')
+		expect(formula('=IMSUM("3+4i", "1-i") * 2')).toBe('object 8 + 6i')
+		// (ISTEXT still counts it as text, as Sheets holds a complex answer as text: `info.ts` `readsAsText`.)
 		expect(formula('=ISTEXT(IMSQRT(-1))')).toBe('boolean TRUE')
-		expect(formula('=IMSQRT(-1) & "!"')).toBe('string i!')
+		expect(formula('=IMSQRT(-1) & "!"')).toBe('string 1i!')
 	})
 
 	test('a real answer is a number in both', () => {
@@ -82,7 +84,7 @@ describe('one function per concept, two forms', () => {
 
 	test('the IM functions read Oxidian’s complex values, numbers and text alike', () => {
 		expect(note('IMSUM(3 + 4i, "1-i", 2, $z)')).toBe('9 + 7i')
-		expect(formula('=IMPRODUCT($z, "1-i")')).toBe('string 7+i')
+		expect(formula('=IMPRODUCT($z, "1-i")')).toBe('object 7 + 1i')
 	})
 
 	test('every complex-number function Sheets has is here, under Sheets’ name', () => {
@@ -135,14 +137,15 @@ describe("Sheets' complex text", () => {
 		expect(formula('=IMABS("3 + 4i")')).toStartWith("error: Function IMABS parameter 1 value '3 + 4i' is not a complex number")
 		expect(evaluateFormula('=IMABS("abc")', resolver)).toMatchObject({ error: expect.stringContaining('not a complex number') })
 		expect(formula('=IMREAL(TRUE)')).toBe('error: Function IMREAL parameter 1 expects a complex number, but TRUE is a boolean.')
-		expect(formula('=IMSUM("", 2)')).toBe('string 2')
+		expect(formula('=IMSUM("", 2)')).toBe('object 2 + 0i')
 	})
 
-	test('`j` comes back as `j`; mixing `i` and `j` is #VALUE!', () => {
-		expect(formula('=IMSUM("3+4j", "1-j")')).toBe('string 4+3j')
-		expect(formula('=COMPLEX(3, 4, "j")')).toBe('string 3+4j')
+	test('`j` is read; mixing `i` and `j` is #VALUE!', () => {
+		// (A complex value is written with `i`: rule 21.)
+		expect(formula('=IMSUM("3+4j", "1-j")')).toBe('object 4 + 3i')
+		expect(formula('=COMPLEX(3, 4, "j")')).toBe('object 3 + 4i')
 		expect(formula('=IMSUM("1+i", "1+j")')).toBe("error: Function IMSUM can't mix the imaginary units i and j.")
-		expect(formula('=COMPLEX(3, 4, )')).toBe('string 3+4i')
+		expect(formula('=COMPLEX(3, 4, )')).toBe('object 3 + 4i')
 		expect(formula('=COMPLEX(3, 4, "k")')).toBe('error: Function COMPLEX parameter 3 value is \'k\'. It should be "i" or "j".')
 	})
 })
@@ -179,25 +182,25 @@ describe('each function', () => {
 		expect(note('IMSQRT(3 + 4i)')).toBe('2 + 1i')
 		expect(note('IMSQRT(-3 - 4i)')).toBe('1 - 2i')
 		expect(note('IMSQRT(0)')).toBe('0 + 0i')
-		expect(formula('=IMSQRT(-4)')).toBe('string 2i')
+		expect(formula('=IMSQRT(-4)')).toBe('object 2i')
 	})
 
 	test('operators as functions', () => {
 		expect(note('IMSUB(3 + 4i, 1 + 1i)')).toBe('2 + 3i')
 		expect(note('IMDIV(1 + 1i, 1 - 1i)')).toBe('1i')
-		expect(formula('=IMPOWER("i", 2)')).toBe('string -1')
+		expect(formula('=IMPOWER("i", 2)')).toBe('object -1 + 0i')
 		expect(note('IMPOWER(1 + 1i, 0.5)')).toBe(note('IMSQRT(1 + 1i)'))
 		expect(note('IMLOG(8, 2)')).toBe('3 + 0i')
 		expect(note('COMPLEX(3, -1)')).toBe('3 - 1i')
-		expect(formula('=COMPLEX(3, -1)')).toBe('string 3-i')
-		expect(formula('=COMPLEX(0, 0)')).toBe('string 0')
+		expect(formula('=COMPLEX(3, -1)')).toBe('object 3 - 1i')
+		expect(formula('=COMPLEX(0, 0)')).toBe('object 0 + 0i')
 	})
 
 	test('answers that don’t exist are Excel’s errors, which Sheets copies', () => {
 		expect(formula('=IMDIV(1, 0)')).toBe('error: Function IMDIV has no answer for a zero divisor.')
 		expect(formula('=IMPOWER(0, -1)')).toBe('error: Function IMPOWER has no answer for a zero divisor.')
 		expect(formula('=IMLN(0)')).toBe('error: Function IMLN parameter 1 cannot be zero: zero has no logarithm.')
-		expect(evaluateFormula('=IMARGUMENT(0)', resolver)).toEqual({ error: 'Function IMARGUMENT parameter 1 cannot be zero: zero has no angle.' })
+		expect(evaluateFormula('=IMARGUMENT(0)', resolver)).toEqual({ error: 'Function IMARGUMENT parameter 1 cannot be zero: zero has no angle.', code: '#DIV/0!' })
 		expect(formula('=IMCOT(0)')).toBe('error: Function IMCOT is not defined at 0.')
 		expect(formula('=IMLOG(8, 1)')).toBe('error: Function IMLOG parameter 2 value is 1. It should be positive and not 1.')
 		expect(formula('=IMPOWER(2, "i")')).toBe('error: Function IMPOWER parameter 2 expects a real number.')
@@ -208,8 +211,9 @@ describe('each function', () => {
 		expect(formula('=IMSQRT("1.5E+308+1.5E+308i")')).toBe('error: Function IMSQRT gives a complex number that is not finite.')
 		expect(formula('=ISERROR(IMSQRT("1.5E+308+1.5E+308i"))')).toBe('boolean TRUE')
 		expect(formula('=IMREAL("1E+400")')).toStartWith("error: Function IMREAL parameter 1 value '1E+400' is not a complex number")
-		expect(formula('=COMPLEX(1E+308*10, 1)')).toBe('error: Function COMPLEX gives a complex number that is not finite.')
-		expect(formula('=COMPLEX(1E+308, 1E+308) & ""')).toBe('string 1E+308+1E+308i')
+		// (The product overflows first: an operator's infinite answer is #NUM!, as Sheets gives.)
+		expect(formula('=COMPLEX(1E+308*10, 1)')).toBe('error: Not a finite number')
+		expect(formula('=COMPLEX(1E+308, 1E+308) & ""')).toBe('string 1e+308+1e+308i')
 		expect(note('IMSQRT(1.5e308 + 1.5e308i)')).toBe('error: Function IMSQRT gives a complex number that is not finite.')
 		expect(note('IMABS(1.5e308 + 1.5e308i)')).toBe('error: IMABS produced a result that is not a finite number.')
 	})

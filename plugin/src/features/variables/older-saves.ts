@@ -5,6 +5,7 @@ import { isRich } from '../math/value'
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { evaluate, parseStrict, storedValue, type Resolver } from './expression'
 import { holdsPaperNotation } from './note-syntax/notation'
+import { asksForFormulaAnswer } from './scan'
 
 /*
 	──────────────────────────────
@@ -19,7 +20,10 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	- An older Oxidian, which reads no units, saves an assignment of `5 km` as the text "5 km", of
 	  `10 km / 2 km` as that text, and of `TODAY()` as its serial number. Those stay as they are: other
 	  notes read them as that older version does, and they are rewritten once the value changes. Likewise
-	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text.
+	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text, and what
+	  only the one maths language reads in a note (rule 27): `50%`, `2 & 3`, `5.`, `ROUND(2.5,)`. And a value
+	  holding a formula that asks for its answer (`$\frac12$ =`, `$\frac12$ = 0.5`), whose answer this version
+	  gives the variable (`scan.ts` `Assignment.asking`).
 	- An older Oxidian, which reads no ISO dates, answers an assignment of date arithmetic wrongly as a number:
 	  `2026-12-24 - 2026-12-01` as 2026 - 12 - 24 - 2026 - 12 - 1, that is -49, where this version saves 23.
 	  That number is told by working the assignment's text out the older way (`olderDateReading`: each date
@@ -45,11 +49,28 @@ const nothing: Resolver = {
 }
 
 /**
- * Whether a saved text holds the notation only newer versions read: a unit, a conversion or an ISO date, or the
- * paper notation, a percentage or a question in words (`holdsPaperNotation`).
+ * Whether a saved text holds the notation only newer versions read: a unit, a conversion or an ISO date, the
+ * paper notation, a percentage or a question in words (`holdsPaperNotation`), or what the one maths language
+ * added to a note (`holdsOneLanguageNotation`).
  */
 function holdsNewerNotation(node: Node, text: string): boolean {
-	return holdsUnitNotation(node) || holdsPaperNotation(node, text)
+	return holdsUnitNotation(node) || holdsPaperNotation(node, text) || holdsOneLanguageNotation(node, text)
+}
+
+/**
+ * Whether a tree holds what a note reads only since the one maths language (rule 27), where an older version
+ * saved the assignment's text: a percentage (`50%`), `&` or a comparing `=`, an empty argument, a number ending
+ * in its point (`5.`), or a note's cells without braces (`Budget:A4`).
+ */
+function holdsOneLanguageNotation(node: Node, text: string): boolean {
+	const written = text.slice(node.start, node.end)
+	const own =
+		node.type === 'percent' ||
+		node.type === 'empty' ||
+		(node.type === 'binary' && (node.op === '&' || node.op === '=')) ||
+		(node.type === 'number' && written.endsWith('.')) ||
+		(node.type === 'external' && !written.startsWith('{{'))
+	return own || childNodes(node).some((child) => holdsOneLanguageNotation(child, text))
 }
 
 /** Whether a tree holds a unit, a conversion or an ISO date. */
@@ -92,6 +113,10 @@ export function savedByOlderVersion(stored: unknown, value: unknown, written?: s
 		return written !== undefined && olderDateReading(written) === stored
 	}
 	if (typeof stored !== 'string') return false
+	// An older version saved a value holding a formula that asks for its answer (`**$r = $\frac12$ =**`), or has it
+	// written after it (`$\frac12$ = 0.5`), as its text, where this one gives the variable the answer. Only that text,
+	// exactly as written: any other older text (`$a × 2`) is rewritten once its value changes, as the others are.
+	if (written !== undefined && stored === written && asksForFormulaAnswer(written)) return true
 	const node = parseStrict(stored)
 	if (!node || !holdsNewerNotation(node, stored)) return false
 	const read = evaluate(node, nothing)

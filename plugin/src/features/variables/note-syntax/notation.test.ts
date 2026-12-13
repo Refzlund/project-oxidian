@@ -9,6 +9,7 @@ import { quantity } from '../../math/value'
 import { evaluateNote } from '../evaluate'
 import { nextVariables } from '../frontmatter'
 import { evaluate, formatValue, parseStrict, readsAsNoteMaths, type Result } from '../expression'
+import { evaluate as evaluateCell, type EvalContext } from '../../sheets/engine/evaluate'
 import { parseFormula } from '../../sheets/engine/parse'
 import { findQuery } from '../query'
 import { scan } from '../scan'
@@ -343,6 +344,50 @@ describe('`e` only beside an operator, never in prose or `$variables`', () => {
 	})
 })
 
+describe('`pi` is π where `e` would be the constant: beside an operator or as an argument', () => {
+	test('in any case, as a function name is', () => {
+		expect(shown('sin(pi/2)')).toBe('1')
+		expect(shown('2 * pi')).toBe(shown('2 * π'))
+		expect(shown('Pi * 2')).toBe(shown('π * 2'))
+		expect(shown('ROUND(PI, 2)')).toBe('3.14')
+		expect(shown('2 * pi²')).toBe(shown('2 * π²'))
+		expect(findQuery('Circle: 2 * pi * $r =')?.expression).toBe('2 * pi * $r')
+	})
+
+	test('alone, in a word, a name or a call it is no constant', () => {
+		for (const text of ['pi', '(pi)', 'pi pi', 'api * 2', 'pi2 + 1', 'pi_x + 1', '2pi + 1', 'pie + 1', 'pi.x + 1']) expect(shown(text)).toBe('not maths')
+		expect(shown('pi()')).toBe(shown('PI()'))
+		expect(findQuery('Raspberry Pi 4 - 2 =')?.expression).toBe('4 - 2')
+		expect(findQuery('pi =')).toBeNull()
+	})
+
+	test('in a spreadsheet cell too, where a named range called pi wins over it, as one called e does', () => {
+		/** A cell formula's value, with a named range `pi` holding 10 when `named`. */
+		const cell = (formula: string, named = false): unknown => {
+			const parsed = parseFormula(formula)
+			if (!parsed.ok) return parsed.error
+			const context = {
+				sheetId: 's1',
+				row: 0,
+				col: 0,
+				sheet: () => 's1',
+				namedRange: (name: string) => (named && name === 'pi' ? 10 : undefined),
+				variable: () => null,
+				reference: () => null,
+				now: () => new Date(),
+				random: Math.random
+			} as unknown as EvalContext
+			return evaluateCell(parsed.node, context)
+		}
+		expect(cell('=2*pi')).toBe(2 * Math.PI)
+		expect(cell('=SIN(pi/2)')).toBe(1)
+		expect(cell('=2*pi', true)).toBe(20)
+		// On its own `pi` is a named range, as in Sheets, and with none of that name the constant, as a bare `e` is.
+		expect(cell('=pi', true)).toBe(10)
+		expect(cell('=pi')).toBe(Math.PI)
+	})
+})
+
 describe('`!` is a factorial only in note maths', () => {
 	test('it must touch its operand, and `5!=` still asks nothing', () => {
 		for (const text of ['5 !', '5!!', '!5', '"a"!', '{1}!']) expect(shown(text)).toBe('not maths')
@@ -351,7 +396,7 @@ describe('`!` is a factorial only in note maths', () => {
 		expect(readsAsNoteMaths('5 != 3')).toBe(false)
 	})
 
-	test("in a `=` formula it stays Sheets' sheet separator, and no paper notation is read", () => {
+	test("in a spreadsheet's formula `!` after a sheet's name stays the separator, and the paper notation is read (rule 8)", () => {
 		expect(parseFormula("='Sheet 2'!A1")).toMatchObject({
 			ok: true,
 			node: { type: 'reference' }
@@ -361,7 +406,10 @@ describe('`!` is a factorial only in note maths', () => {
 			variable: () => ({ value: 3 }),
 			reference: () => ({ error: 'none' })
 		}
-		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) expect(evaluateFormula(formula, resolver)).toHaveProperty('error')
+		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) {
+			expect([formula, evaluateFormula(formula, resolver)]).toEqual([formula, evaluate(parseStrict(formula.slice(1))!, resolver)])
+		}
+		expect(evaluateFormula('=5!', resolver)).toEqual({ value: 120 })
 		expect(findQuery('=5! =')).toBeNull()
 	})
 })

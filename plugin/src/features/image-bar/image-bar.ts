@@ -20,9 +20,11 @@ import type { FormattingOptions } from '../formatting/live-preview'
 import { refreshFormatting } from '../formatting/live-preview'
 import { tableCellOf } from '../formatting/table-options'
 import { CropModal } from './crop-modal'
-import { editCaption, imageTargetAt, leaveCaption, noteLinesOf, removeCaption, setImageLook } from './image-edits'
+import { imageSource, pictureClass } from '../image-properties/picture'
+import { referenceClass } from '../variables/render'
+import { editCaption, imageTargetAt, leaveCaption, noteLinesOf, removeCaption, setImageLook, setReferenceShape } from './image-edits'
 import { imagesOn, type ImageTarget } from './image-find'
-import { alignLabels, imageAligns, imageAttributes, imageShapes, shapeLabels, type ImageAlign, type ImageLook } from './image-look'
+import { alignLabels, imageAligns, imageAttributes, imageShapes, shapeLabels, type ImageAlign, type ImageLook, type ImageShape } from './image-look'
 
 /*
 	──────────────────────────────
@@ -51,7 +53,7 @@ export const clickedImage = StateField.define<number | null>({
 export function chosenImage(state: EditorState): ImageTarget | null {
 	const clicked = state.field(clickedImage, false)
 	if (clicked !== null && clicked !== undefined && clicked <= state.doc.length) {
-		const image = imageTargetAt(state, clicked)
+		const image = imageTargetAt(state, clicked, clicked)
 		if (image && (image.mark?.from === clicked || image.from === clicked)) return image
 	}
 	return imageTargetAt(state, state.selection.main.head)
@@ -80,7 +82,7 @@ export function lineLooks(state: EditorState, from: number, to: number): Decorat
 			builder.add(line.from, line.from, Decoration.line({ class: cls }))
 			continue
 		}
-		if (!line.text.includes('![')) continue
+		if (!line.text.includes('![') && !line.text.includes('{{')) continue
 		const images = imagesOn(note, n)
 		// Only a line with one image takes its look as a whole (several images: each mark styles its own).
 		if (images.length !== 1) continue
@@ -150,6 +152,8 @@ interface BarButton {
 	run: (bar: ImageBar, image: ImageTarget, button: HTMLElement) => void
 	/** Right-click or long-press. */
 	clear?: (bar: ImageBar, image: ImageTarget) => void
+	/** Whether it's offered for this image (all are, unless this says not). */
+	offered?: (image: ImageTarget) => boolean
 }
 
 const alignButton = (align: ImageAlign): BarButton => ({
@@ -180,6 +184,8 @@ const buttons: BarButton[][] = [
 			icon: 'copy',
 			// On unless turned off: the theme's own shadow and background (or Oxidian's, from a `shadow` rule).
 			active: (image) => image.look.shadow !== false,
+			// A referenced picture has no shadow or background from the theme to take away.
+			offered: (image) => !image.reference,
 			run: (bar, image) => bar.change(image, { shadow: image.look.shadow === false ? undefined : false }),
 			clear: (bar, image) => bar.change(image, { shadow: undefined })
 		},
@@ -187,9 +193,9 @@ const buttons: BarButton[][] = [
 			id: 'shape',
 			label: 'Shape',
 			icon: 'squircle',
-			active: (image) => !!image.look.shape,
+			active: (image) => !!shapeOf(image),
 			run: (bar, image, button) => bar.shapeMenu(image, button),
-			clear: (bar, image) => bar.change(image, { shape: undefined })
+			clear: (bar, image) => bar.setShape(image, undefined)
 		},
 		{
 			id: 'crop',
@@ -201,6 +207,12 @@ const buttons: BarButton[][] = [
 		}
 	]
 ]
+
+/** The image's shape: a referenced picture's from its own options, an image's from its look. */
+const shapeOf = (image: ImageTarget): ImageShape | undefined => (image.reference ? image.reference.shape : image.look.shape)
+
+/** Each editor's bar, so a click on a picture can ask whether the bar is there to show. */
+const barOf = new WeakMap<EditorView, ImageBar>()
 
 class ImageBar {
 	readonly dom: HTMLElement
@@ -238,6 +250,7 @@ class ImageBar {
 		view.dom.addEventListener('focusout', this.onFocusMoved)
 		view.dom.appendChild(this.dom)
 		bars.add(this)
+		barOf.set(view, this)
 		this.refresh()
 	}
 
@@ -254,21 +267,29 @@ class ImageBar {
 		new Notice('Images can only be styled in a note.')
 	}
 
+	/** A referenced picture's shape is written into the reference; an image's into its look. */
+	setShape(image: ImageTarget, shape: ImageShape | undefined) {
+		if (image.reference) setReferenceShape(this.view, image, shape)
+		else this.change(image, { shape })
+	}
+
 	shapeMenu(image: ImageTarget, button: HTMLElement) {
 		const menu = new Menu()
+		const current = shapeOf(image)
 		menu.addItem((item) =>
 			item
-				.setTitle('Theme default')
-				.setChecked(!image.look.shape)
-				.onClick(() => this.change(image, { shape: undefined }))
+				// (A referenced picture without a shape of its own shows the property's Picture Style.)
+				.setTitle(image.reference ? 'Picture Style' : 'Theme default')
+				.setChecked(!current)
+				.onClick(() => this.setShape(image, undefined))
 		)
 		for (const shape of imageShapes) {
 			menu.addItem((item) =>
 				item
 					.setTitle(shapeLabels[shape])
 					.setIcon(shapeIcons[shape])
-					.setChecked(image.look.shape === shape)
-					.onClick(() => this.change(image, { shape }))
+					.setChecked(current === shape)
+					.onClick(() => this.setShape(image, shape))
 			)
 		}
 		const rect = button.getBoundingClientRect()
@@ -281,10 +302,12 @@ class ImageBar {
 		if (!app) return
 		const at = image.mark?.from ?? image.from
 		const source = this.view.state.sliceDoc(image.from, image.to)
-		new CropModal(app, source, notePath, image.look.crop, (crop) => {
+		const src = image.reference ? shownPictureSrc(this.view, image.from) : imageSource(app, source, notePath, { trustUrls: true })
+		new CropModal(app, src, image.look.crop, (crop) => {
 			// The note may have changed while the window was open: the image is found again where it was.
 			const { state } = this.view
-			const current = imageTargetAt(state, Math.min(at, state.doc.length))
+			const where = Math.min(at, state.doc.length)
+			const current = imageTargetAt(state, where, image.reference ? where : undefined)
 			if (!current || state.sliceDoc(current.from, current.to) !== source) {
 				new Notice('The image moved while it was being cropped; crop it again.')
 				return
@@ -326,19 +349,27 @@ class ImageBar {
 		})
 	}
 
-	refresh() {
+	/** Whether the bar can show in this editor now (its settings, Live Preview, a note's own editor, no table cell). */
+	allowed(): boolean {
 		const settings = this.options.wysiwyg()
 		const styles = this.options.textStyles()
 		const live = !!this.view.state.field(editorLivePreviewField, false)
-		const allowed = settings.enabled && settings.formatBar && styles.enabled && live && this.isNoteEditor()
 		// The table bar takes this spot while a table cell is edited.
 		const inTable = !!tableCellOf((this.view.state.field(editorInfoField, false) as { editor?: never } | null)?.editor)
-		this.image = allowed && !inTable ? chosenImage(this.view.state) : null
+		return settings.enabled && settings.formatBar && styles.enabled && live && this.isNoteEditor() && !inTable
+	}
+
+	refresh() {
+		const settings = this.options.wysiwyg()
+		this.image = this.allowed() ? chosenImage(this.view.state) : null
 		this.dom.toggleClass('is-hidden', !this.image)
 		this.dom.toggleClass('is-open', open)
 		if (!this.image) return
 		let anyActive = false
 		for (const [option, button] of this.buttons) {
+			const offered = option.offered?.(this.image) ?? true
+			button.toggleClass('is-hidden', !offered)
+			if (!offered) continue
 			const active = option.active(this.image)
 			button.toggleClass('is-active', active)
 			anyActive ||= active
@@ -363,6 +394,7 @@ class ImageBar {
 
 	destroy() {
 		bars.delete(this)
+		barOf.delete(this.view)
 		;(this.view.dom.ownerDocument.defaultView ?? window).clearTimeout(this.focusTimer)
 		this.view.dom.removeEventListener('focusin', this.onFocusMoved)
 		this.view.dom.removeEventListener('focusout', this.onFocusMoved)
@@ -395,11 +427,47 @@ const clickToChoose = EditorView.domEventHandlers({
 	}
 })
 
+/** The picture a `{{reference}}` starting at `from` shows, as drawn: its address, or null when it isn't drawn. */
+function shownPictureSrc(view: EditorView, from: number): string | null {
+	for (const reference of view.contentDOM.querySelectorAll(`.${referenceClass}`)) {
+		const img = reference.querySelector(`.${pictureClass} img`)
+		if (img && view.posAtDOM(reference) === from) return img.getAttribute('src')
+	}
+	return null
+}
+
+/**
+ * A click on a picture shown by a `{{reference}}` chooses it for the bar, rather than putting the cursor in it
+ * (which shows its `{{…}}` text). With Ctrl, Alt, Shift or Cmd held, or where the bar can't show, it does that
+ * as before, so the text is still a click away. Its resize corner isn't the picture (the widget lets that be).
+ */
+const pressToChoose = EditorView.domEventHandlers({
+	mousedown(event, view) {
+		if (event.button !== 0 || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return false
+		const target = event.target as HTMLElement | null
+		const reference = target?.closest?.(`.${referenceClass}`)
+		if (!reference || !target!.closest(`.${pictureClass}`) || !view.contentDOM.contains(reference)) return false
+		if (!barOf.get(view)?.allowed()) return false
+		let from: number
+		try {
+			from = view.posAtDOM(reference)
+		} catch {
+			return false
+		}
+		const image = imageTargetAt(view.state, from, from)
+		if (!image?.reference || image.from !== from) return false
+		event.preventDefault()
+		view.dispatch({ effects: chooseImage.of(image.mark?.from ?? image.from) })
+		return true
+	}
+})
+
 /** The image bar and images' looks in Live Preview. */
 export function imageBar(options: FormattingOptions): Extension {
 	return [
 		clickedImage,
 		clickToChoose,
+		pressToChoose,
 		// (Above Obsidian's own Enter, which would continue a list or split the line.)
 		Prec.highest(keymap.of([{ key: 'Enter', run: leaveCaption }])),
 		imageLooks(options),

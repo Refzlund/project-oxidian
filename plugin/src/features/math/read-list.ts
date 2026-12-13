@@ -12,9 +12,10 @@ export function splitTopLevel(text: string, separator = ','): string[] | null {
 	let start = 0
 	for (let i = 0; i < text.length; i++) {
 		const char = text[i]
+		// A quote inside quotes is doubled (`"a ""b"""`), which closes and opens again, so it needs no case of
+		// its own; `\` is an ordinary character there (rule 10), and text saved with `\"` still splits.
 		if (quote) {
-			if (char === '\\') i++
-			else if (char === quote) quote = null
+			if (char === quote) quote = null
 			continue
 		}
 		if (char === '"' || char === "'") quote = char

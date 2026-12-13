@@ -16,9 +16,9 @@
 	  `\sin 2x \cos x` is sin(2x)·cos(x), `\sin 30°` the sine of 30°.
 	→ KEY: integrals, sums, products, limits and derivatives are the calculus functions (INTEGRAL, SUMOF,
 	  PRODUCTOF, LIMIT, D; see *Calculus* below). The variable they bind (`dx`, `\sum_{k=1}`, `x \to 0`)
-	  never takes the note's value (Math Q3). A differential is read however the maths editor writes it:
-	  `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{d}\mathrm{x}`, and `\mathrm{dx}`, which MathLive
-	  writes once a template's box is filled (it gives a typed letter the upright style before it).
+	  never takes the note's value, written `x` or `\$x` (Math Q3). A differential is read however the maths
+	  editor writes it: `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{d}\mathrm{x}`, and `\mathrm{dx}`,
+	  which MathLive writes once a template's box is filled (it gives a typed letter the upright style before it).
 	→ KEY: what the maths editor writes is a contract with this reader ([[Maths editor (design)]]):
 	  `\operatorname{NAME}(…)` is a call; `=` (or `==`) directly in an argument of a function that reads trees
 	  (SOLVE, DSOLVE, ODE…) is an equation, as F4 has `==`, and anywhere else an error (a system isn't read);
@@ -31,9 +31,10 @@
 
 import { greekLetters } from '../../math/notation-symbols'
 import { isUnitProblem, parseUnit } from '../../math/units/unit'
-import { complex } from '../../math/value'
+import { complex, dateValue } from '../../math/value'
 import type { BinaryOperator, Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
+import { fractionNode, type FractionPart, type WrittenFraction } from '../note-syntax/fractions'
 import { isFunction, readsTrees } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
 
@@ -41,7 +42,8 @@ import { LatexError, latexTokens, type LatexToken } from './tokens'
 /**
  * A formula read: its tree and `locals`, the variables its calculus works over (an integral's, a sum's, a
  * product's, a limit's, a derivative's), which are the calculus' own (`calculate.ts` `withLocals`). A name the
- * formula also writes as `\$name`, the note's own, is none of them. Or why it can't be read.
+ * formula also writes as `\$name` is none of them, so a `\$x` outside the calculus keeps the note's value (inside
+ * it, the calculus function takes it as its own all the same). Or why it can't be read.
  */
 export type LatexReading = { node: Node; locals: ReadonlySet<string> } | { error: string }
 
@@ -80,6 +82,8 @@ const plainFunctionNames = new Set(['sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh',
 const longestFunctionName = Math.max(...[...plainFunctionNames].map((name) => name.length))
 /** A name note maths' functions could have, in capitals: `EXACTLY` (`capitalsCallAt`). Two letters at least, so `X(…)` stays x times. */
 const capitalsName = /^[A-Z]{2,}$/
+/** A function's name written upright in any case, `\mathrm{solve}` or `\text{EXACTLY}`: two letters at least, as above. */
+const uprightName = /^[A-Za-z]{2,}$/
 /** Longer than any function's name: a run of capitals past it is letters, however long it goes on. */
 const longestCapitalsName = 32
 /** What `^{-1}` after a function makes of it: its inverse (`\sin^{-1} x` is arcsin x, not 1/sin x). */
@@ -213,9 +217,7 @@ class LatexReader {
 	private bars = 0
 	/** How many integrands are being read: inside one, `dx` ends it rather than multiplying (`differentialAhead`). */
 	private integrands = 0
-	/** Variables written `\$name`: the note's own, never the variable an integral or a sum binds. */
-	private readonly written = new WeakSet<Node>()
-	/** The names of those (`localNames` leaves them out). */
+	/** The names of variables written `\$name` (`localNames` leaves them out). */
 	private readonly writtenNames = new Set<string>()
 	/** The variables the calculus read so far works over (`localNames`). */
 	private readonly locals = new Set<string>()
@@ -235,7 +237,7 @@ class LatexReader {
 		const node = this.conversion()
 		const left = this.peek()
 		if (left) throw new LatexError(`Can't read ${this.describe(left)} here`)
-		return trailingPercentage(node)
+		return trailingPercentage(node, this.tokens)
 	}
 
 	/*
@@ -325,7 +327,7 @@ class LatexReader {
 	/** The factor written straight after another, which multiplies it, with its unit. */
 	private nextFactor(): Node {
 		const token = this.peek()!
-		if (token.kind === 'number' && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
+		if ((token.kind === 'number' || token.kind === 'fraction') && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
 		return this.withUnits(this.power())
 	}
 
@@ -359,30 +361,74 @@ class LatexReader {
 
 	/** A factor and what follows it: `^`, `!`, `\%`. */
 	private power(): Node {
-		let node = this.primary()
+		let node = this.mixedNumber(this.primary())
+		// The power just read on this factor, if the last thing read was one: a second `^` straight after it is TeX's
+		// "double superscript" (One maths language, rule 17), which TeX refuses rather than guess a meaning.
+		let powered: Node | null = null
 		for (;;) {
 			const token = this.peek()
 			if (token?.kind === 'symbol' && token.text === '^') {
 				this.at++
+				if (powered && node.type === 'binary') {
+					const written = (part: Node) => this.source.slice(part.start, part.end)
+					const second = this.argument()
+					throw new LatexError(`A power can't take a second power: write ${written(node.left)}^{${written(powered).replace(/^\{(.*)\}$/s, '$1')}^${written(second)}}`)
+				}
 				if (this.degreesAhead()) {
 					node = { type: 'unit', operand: node, unit: '°', start: node.start, end: this.lastEnd() }
+					powered = null
 					continue
 				}
 				// `e^{x}` stays EXP(1)^x, as note maths reads `e^x`: EXP takes no complex number, and `e^{i\pi}` is -1.
 				const exponent = this.argument()
 				node = { type: 'binary', op: '^', left: node, right: exponent, start: node.start, end: exponent.end }
+				powered = exponent
+				continue
 			} else if (token?.kind === 'symbol' && token.text === '!') {
 				this.at++
 				node = { type: 'postfix', op: '!', operand: node, start: node.start, end: token.end }
 			} else if (this.isCommand(token, '%')) {
 				this.at++
 				node = { type: 'postfix', op: '%', operand: node, start: node.start, end: token!.end }
+				node = this.percentageOf(node) ?? node
+				this.refuseRemainder(node)
 			} else if (token?.kind === 'symbol' && (token.text === "'" || token.text === '′')) {
 				node = this.primed(node)
 			} else {
 				return node
 			}
+			powered = null
 		}
+	}
+
+	/**
+	 * `20\% \text{ of } 150`: the percentage times the factor after `of`, as a calculation reads `20% of 150`
+	 * (`percentages.ts`); null when no `\text{ of }` (or `\mathrm{of}`) follows the percentage just read.
+	 * @param percentage - the `\%` just read, with what it is a percentage of
+	 */
+	private percentageOf(percentage: Node): Node | null {
+		const word = this.peek()
+		if (word?.kind !== 'command' || !textCommands.has(word.name) || !this.isSymbol(this.tokens[this.at + 1], '{')) return null
+		const group = this.groupText(this.at + 1)
+		if (group.text.trim() !== 'of') return null
+		this.at = group.next
+		const operand = this.withUnits(this.power())
+		const of: Node = { type: 'postfix', op: 'of', operand, start: operand.start, end: operand.end }
+		return { type: 'binary', op: '*', left: percentage, right: of, start: percentage.start, end: operand.end }
+	}
+
+	/**
+	 * Refuses a factor written straight after `\%` (`10\%3`, `50\% a`): `%` is a percentage, and the remainder it
+	 * once was is MOD, as for `10 % 3` in a calculation (One maths language, rule 3).
+	 * @param percentage - the `\%` just read (its postfix node)
+	 * @throws LatexError naming MOD, when a factor follows
+	 */
+	private refuseRemainder(percentage: Node): void {
+		const next = this.peek()
+		if (percentage.type !== 'postfix' || !next || !this.startsFactor(next)) return
+		const divisor = this.withUnits(this.power())
+		const written = (part: Node) => this.source.slice(part.start, part.end).trim()
+		throw new LatexError(`% is a percentage (50% is 0.5). For the remainder, write MOD(${written(percentage.operand)}, ${written(divisor)})`)
 	}
 
 	/*
@@ -397,11 +443,13 @@ class LatexReader {
 		switch (token.kind) {
 			case 'number':
 				return { type: 'number', value: Number(token.text), start: token.start, end: token.end }
+			case 'fraction':
+				return fractionNode(token.fraction)
+			case 'date':
+				return { type: 'value', value: dateValue(token.serial, 'date'), start: token.start, end: token.end }
 			case 'variable': {
-				const node: Node = { type: 'variable', name: token.name, start: token.start, end: token.end }
-				this.written.add(node)
 				this.writtenNames.add(token.name)
-				return node
+				return { type: 'variable', name: token.name, start: token.start, end: token.end }
 			}
 			case 'reference': {
 				const target = braceTarget(token.raw)
@@ -429,6 +477,8 @@ class LatexReader {
 			this.at = run.next
 			return this.functionCall(functionCommands.get(run.text)!, token)
 		}
+		const spelled = this.functionSpelledAt(this.at - 1)
+		if (spelled) throw new LatexError(`${spelled} is letters in maths, each a variable: write ${spelled.toUpperCase()} in capitals, or \\operatorname{${spelled}}, for the function`)
 		if (token.text === pi) return constant('PI', token)
 		const subscript = this.subscript()
 		if (subscript === null && token.text === 'e') return constant('EXP', token)
@@ -497,6 +547,50 @@ class LatexReader {
 		if (name === '$') throw new LatexError('\\$ needs a variable name after it, as in \\$budget')
 		if (name === '%') throw new LatexError('A percentage needs a number before it, as in 20\\%')
 		throw new LatexError(`\\${name} isn't calculated`)
+	}
+
+	/**
+	 * A whole number just read, and the fraction of whole numbers written straight after it, as one mixed number:
+	 * `1\frac{1}{2}` is 1½, as it is drawn and as `1½` reads. Multiplying is written with an operator
+	 * (`1 \cdot \frac12`), or with a letter or bracket between; a fraction of anything else multiplies
+	 * (`2\frac{x}{3}`). The number as it was for anything else.
+	 * @param node - the factor just read
+	 */
+	private mixedNumber(node: Node): Node {
+		const written = this.tokens[this.at - 1]
+		const whole = node.type === 'number' && written?.kind === 'number' && /^\d+$/.test(written.text)
+		if (!whole || !this.wholeFractionAhead()) return node
+		const fraction = this.fraction(this.next())
+		return { type: 'binary', op: '+', left: node, right: fraction, start: node.start, end: fraction.end }
+	}
+
+	/**
+	 * Whether a `\frac` (or `\tfrac`, `\dfrac`, `\cfrac`) comes next whose numerator and denominator are both whole
+	 * numbers, as LaTeX takes its arguments: `\frac{1}{2}`, `\frac12`, `\frac1{2}`. Reads nothing.
+	 */
+	private wholeFractionAhead(): boolean {
+		const command = this.peek()
+		if (command?.kind !== 'command' || !fractionCommands.has(command.name)) return false
+		let index = this.at + 1
+		// The digits of a number token the numerator took only the first of (`\frac12`), for the denominator.
+		let rest = ''
+		const wholeArgument = (): boolean => {
+			if (rest) {
+				rest = rest.slice(1)
+				return true
+			}
+			const token = this.tokens[index]
+			if (this.isSymbol(token, '{')) {
+				const group = this.groupText(index)
+				index = group.next
+				return /^\s*\d+\s*$/.test(group.text)
+			}
+			if (token?.kind !== 'number' || !/^\d+$/.test(token.text)) return false
+			index++
+			rest = token.text.slice(1)
+			return true
+		}
+		return wholeArgument() && wholeArgument()
 	}
 
 	/** `\frac{a}{b}` (and `\frac12`); `\frac{d}{dx}` is a derivative. */
@@ -674,8 +768,10 @@ class LatexReader {
 		const { text, next } = this.groupText(this.at)
 		this.at = next
 		const content = text.trim()
-		// `\mathrm{EXACTLY}(…)` and `\text{SOLVE}(…)`: a function's name in capitals, upright, before its bracket.
-		if (capitalsName.test(content) && isFunction(content) && this.bracketAhead(this.at)) return this.functionCall(content, token)
+		// `\mathrm{EXACTLY}(…)`, `\text{SOLVE}(…)` and `\mathrm{solve}(…)`: a function's name upright, in any case, as
+		// `\operatorname{solve}` is, before its bracket. Upright, a run of letters is a word, never a product.
+		const upright = content.toUpperCase()
+		if (uprightName.test(content) && isFunction(upright) && this.bracketAhead(this.at)) return this.functionCall(upright, token)
 		if (content === 'e') return constant('EXP', token)
 		if (content === 'i') return { type: 'value', value: complex(0, 1), start: token.start, end: this.lastEnd() }
 		if (content === 'd')
@@ -778,12 +874,15 @@ class LatexReader {
 		  \sum_{k=a}^{b} f        SUMOF(f, k, a, b)         \prod          PRODUCTOF(f, k, a, b)
 		  \lim_{x \to a^+} f      LIMIT(f, x, a, "+")       \frac{d^n}{dx^n} f, f'(x)   D(f, x, n)
 
-		→ KEY: where the answer is a value (a definite integral, a sum, a product, a limit), the bound variable
-		  is renamed (`boundName`) in the expression it binds, so it never takes the note's value (Math Q3),
-		  while a `\$x` written there still does. An antiderivative and a derivative answer an expression in
-		  that variable, so it keeps its name, and is the calculus' own all the same (`locals`): below `$x = 2`,
-		  `\frac{d}{dx} x^3` is 3x². Unless the formula also writes `\$x`: then x is the note's, and D says so.
-		  A call written by name (`\operatorname{D}(x^3, x)`) is as `D($x^3, $x)` in note maths: no locals.
+		→ KEY: one rule, as for a function written by name (`D($x^3, $x)` below `$x = 2` is `3 $x^2`,
+		  `formula-of.ts` `argumentBinder`): the variable a construct binds is its own, written `x` or `\$x`,
+		  both where it is named (`dx`, `d\$x`, `\sum_{\$k=1}`) and in the expression it binds. Its bounds and
+		  every other letter are the note's. Where the answer is a value (a definite integral, a sum, a product,
+		  a limit), the bound variable is renamed (`boundName`) in the expression it binds, so it never takes
+		  the note's value (Math Q3). An antiderivative and a derivative answer an expression in that variable,
+		  so it keeps its name; D and INTEGRAL take it as their own unknown, and it is in `locals` too: below
+		  `$x = 2`, `\frac{d}{dx} x^3` and `\frac{d}{dx} \$x^3` are both 3x². A call written by name
+		  (`\operatorname{D}(x^3, x)`) is as `D($x^3, $x)` in note maths: no locals.
 		→ NOTE: an integrand reaches as far as its `dx`, a sum's, product's or limit's terms as far as a
 		  product does (`\sum_{k=1}^{3} 2k + 1` is (Σ 2k) + 1), and a derivative written `\frac{d}{dx}` takes
 		  the product after it.
@@ -957,7 +1056,7 @@ class LatexReader {
 
 	/**
 	 * Whether an integral's differential comes next: `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{dx}`
-	 * (as the maths editor writes it filled in) or `\mathrm{d}\mathrm{x}`, a d and then a variable. A plain `d`
+	 * (as the maths editor writes it filled in), `\mathrm{d}\mathrm{x}` or `d\$x`, a d and then a variable. A plain `d`
 	 * reaches its variable over spaces alone, so in `\int_0^1 d\,dt` the first d is a factor (a variable
 	 * called d) and `dt` the differential.
 	 */
@@ -970,7 +1069,7 @@ class LatexReader {
 		if (!upright && (!this.tokens[after] || this.source.slice(mark.end, this.tokens[after].start).trim() !== '')) return false
 		if (this.isSymbol(this.tokens[after], '{')) after++
 		const variable = this.tokens[after]
-		if (variable?.kind === 'letter') return true
+		if (variable?.kind === 'letter' || variable?.kind === 'variable') return true
 		if (variable?.kind !== 'command') return false
 		return greek.has(variable.name) || variable.name === 'mathit' || (variable.name === 'mathrm' && this.uprightLetterAt(after))
 	}
@@ -987,7 +1086,10 @@ class LatexReader {
 		return this.boundVariableName()
 	}
 
-	/** A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript. */
+	/**
+	 * A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript, or
+	 * `\$name`, which binds the same variable as the letter does (`\sum_{\$k=1}^{3} k` is 6).
+	 */
 	private boundVariableName(): Node & { type: 'variable' } {
 		// In a box of its own, as the maths editor writes it: `\mathrm{d}{x}`, `\lim_{{x}\to{0}}`.
 		if (this.isSymbol(this.peek(), '{')) {
@@ -997,6 +1099,7 @@ class LatexReader {
 			return inner
 		}
 		const token = this.next()
+		if (token.kind === 'variable') return { type: 'variable', name: token.name, start: token.start, end: token.end }
 		let name: string | null = null
 		if (token.kind === 'letter' && token.text !== pi) name = token.text
 		else if (token.kind === 'command' && greek.has(token.name) && token.name !== 'pi') name = greek.get(token.name)!
@@ -1018,9 +1121,9 @@ class LatexReader {
 		return { ...variable, name: boundName(variable.name) }
 	}
 
-	/** `expression` with each letter `name` (not a `\$name`) renamed to the bound variable's name. */
+	/** `expression` with each `name`, written as a letter or as `\$name`, renamed to the bound variable's name. */
 	private boundTo(expression: Node, name: string): Node {
-		return renamed(expression, name, boundName(name), this.written)
+		return renamed(expression, name, boundName(name))
 	}
 
 	/**
@@ -1036,11 +1139,13 @@ class LatexReader {
 		const open = this.peek()
 		const close = this.tokens[this.at + 2]
 		const variable = this.tokens[this.at + 1]
-		const named = this.isSymbol(open, '(') && this.isSymbol(close, ')') && variable?.kind === 'letter'
+		// (`f'(\$x)` is `f'(x)`: the variable a derivative binds is its own however it is written.)
+		const name = variable?.kind === 'letter' ? variable.text : variable?.kind === 'variable' ? variable.name : null
+		const named = this.isSymbol(open, '(') && this.isSymbol(close, ')') && name !== null
 		if (node.type !== 'variable' || !named) throw new LatexError("A prime needs its variable in brackets, as in f'(x); or write \\frac{d}{dx} f")
 		this.at += 3
-		const unknown: Node = { type: 'variable', name: variable.text, start: variable.start, end: variable.end }
-		this.locals.add(variable.text)
+		const unknown: Node = { type: 'variable', name: name!, start: variable!.start, end: variable!.end }
+		this.locals.add(name!)
 		const args: Node[] = [node, unknown]
 		if (order !== 1) args.push({ type: 'number', value: order, start: node.start, end: close!.end })
 		return { type: 'call', name: 'D', args, start: node.start, end: close!.end }
@@ -1089,6 +1194,8 @@ class LatexReader {
 			this.tokens[this.at] = { ...token, text: token.text.slice(1), start: token.start + 1 }
 			return { type: 'number', value: Number(token.text[0]), start: token.start, end: token.start + 1 }
 		}
+		// A mixed number is digits and then a fraction, as TeX sets it: `10^2½` is 10²·½, not 10^2.5.
+		if (token.kind === 'fraction' && token.fraction.whole) return this.firstDigitOf(token, token.fraction.whole)
 		if (token.kind === 'symbol' && (token.text === '-' || token.text === '−')) {
 			this.at++
 			const operand = this.argument()
@@ -1102,6 +1209,21 @@ class LatexReader {
 			return this.variable(token.text, token)
 		}
 		return this.primary()
+	}
+
+	/**
+	 * The first digit of a mixed number's whole part (`2` of `2½`, as a one-token argument takes it), leaving the
+	 * rest in its place: the other digits with the fraction, or the fraction alone.
+	 */
+	private firstDigitOf(token: Extract<LatexToken, { kind: 'fraction' }>, whole: FractionPart): Node {
+		const { num, den, end } = token.fraction
+		const digits = this.source.slice(whole.start, whole.end)
+		const rest: WrittenFraction =
+			digits.length > 1
+				? { whole: { value: Number(digits.slice(1)), start: whole.start + 1, end: whole.end }, num, den, start: whole.start + 1, end }
+				: { num, den, start: num.start, end }
+		this.tokens[this.at] = { ...token, fraction: rest, start: rest.start }
+		return { type: 'number', value: Number(digits[0]), start: whole.start, end: whole.start + 1 }
 	}
 
 	/** A subscript making part of a name (`x_1`, `v_{max}`, `v_{\text{max}}`), or null when none follows. */
@@ -1170,6 +1292,30 @@ class LatexReader {
 		const after = this.tokens[next]
 		if (name.length < 2 || name.length > longestCapitalsName || (after?.kind === 'letter' && after.start === this.tokens[next - 1].end)) return null
 		return isFunction(name) && this.bracketAhead(next) ? { name, next } : null
+	}
+
+	/**
+	 * A function's name written as italic letters not all capitals, before its bracket (`solve(…)`, `Round(…)`):
+	 * maths letters, each a variable (Math Q3), so it is refused with how to write the function. A whole run of two or
+	 * more adjacent letters; null for anything else (`ab(x)` is a·b·x, `x(2)` x times 2).
+	 * @returns the name as written
+	 */
+	private functionSpelledAt(index: number): string | null {
+		const first = this.tokens[index]
+		if (first?.kind !== 'letter' || !/^[A-Za-z]$/.test(first.text)) return null
+		const before = this.tokens[index - 1]
+		if (before?.kind === 'letter' && before.end === first.start) return null
+		let name = ''
+		let next = index
+		for (let end = first.start; next < this.tokens.length && name.length <= longestCapitalsName; next++) {
+			const t = this.tokens[next]
+			if (t.kind !== 'letter' || t.start !== end || !/^[A-Za-z]$/.test(t.text)) break
+			name += t.text
+			end = t.end
+		}
+		const after = this.tokens[next]
+		if (name.length < 2 || capitalsName.test(name) || (after?.kind === 'letter' && after.start === this.tokens[next - 1].end)) return null
+		return isFunction(name.toUpperCase()) && this.bracketAhead(next) ? name : null
 	}
 
 	/** Whether a function's bracket opens at token `index`: `(`, or `\left(`. */
@@ -1300,7 +1446,8 @@ class LatexReader {
 		// (dy, \partial f), or before one bracketed expression (d(x^2)). Anything else is an ordinary fraction:
 		// `\frac{d+1}{dx}` and `\frac{d_1}{dx}` divide.
 		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\(.*\)|\\left\s*\(.*\\right\s*\)|\|.*\|)?\s*$`)
-		const bottom = new RegExp(String.raw`^(?:${differential}\s*\{?\s*(?:[a-zA-Z]|\\[a-zA-Z]+)|${upright})`)
+		// (`\frac{d}{d\$x}` too: the variable binds the same written as `\$x`.)
+		const bottom = new RegExp(String.raw`^(?:${differential}\s*\{?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\\\$(?!\d))|${upright})`)
 		return top.test(numerator.text) && bottom.test(denominator)
 	}
 
@@ -1310,6 +1457,8 @@ class LatexReader {
 		if (this.integrands > 0 && this.differentialAhead()) return false
 		switch (token.kind) {
 			case 'number':
+			case 'fraction':
+			case 'date':
 			case 'letter':
 			case 'variable':
 			case 'reference':
@@ -1335,12 +1484,13 @@ class LatexReader {
 	}
 
 	/**
-	 * Whether the token just read is a number that isn't a superscript or subscript, so a number straight
-	 * after it would be typeset as one number (`2 3` shows as 23) and can't be read as a product.
+	 * Whether the token just read is a number (or a set fraction, `½`) that isn't a superscript or subscript, so a
+	 * number straight after it would be typeset as one number (`2 3` shows as 23) and can't be read as a product.
 	 */
 	private followsNumber(): boolean {
 		const before = this.tokens[this.at - 2]
-		return this.tokens[this.at - 1]?.kind === 'number' && !this.isSymbol(before, '^') && !this.isSymbol(before, '_')
+		const kind = this.tokens[this.at - 1]?.kind
+		return (kind === 'number' || kind === 'fraction') && !this.isSymbol(before, '^') && !this.isSymbol(before, '_')
 	}
 
 	/** Whether the next token starts a function, which ends the factors a function without brackets takes. */
@@ -1443,12 +1593,12 @@ function isMinusOne(node: Node): boolean {
 }
 
 /**
- * `node` with each variable `from` renamed `to`, except those in `keep` (written `\$name`, the note's own).
- * Returns the same node where nothing changes.
+ * `node` with each variable `from` renamed `to`, written `x` or `\$x` alike (the bound variable is the calculus'
+ * own either way). Returns the same node where nothing changes.
  */
-function renamed(node: Node, from: string, to: string, keep: WeakSet<Node>): Node {
-	if (node.type === 'variable') return node.name === from && !keep.has(node) ? { ...node, name: to } : node
-	const swap = (child: Node) => renamed(child, from, to, keep)
+function renamed(node: Node, from: string, to: string): Node {
+	if (node.type === 'variable') return node.name === from ? { ...node, name: to } : node
+	const swap = (child: Node) => renamed(child, from, to)
 	switch (node.type) {
 		case 'call':
 			return { ...node, args: node.args.map(swap) }
@@ -1504,10 +1654,36 @@ function readsAsUnit(text: string): boolean {
 }
 
 /**
- * `150 + 20\%` at the very end is 180, as note maths reads `150 + 20%` (`percentages.ts`, Math Q11): the
- * percentage of what comes before it, added or taken away. Anywhere else `20\%` is 0.2.
+ * `150 + 20\%` at the very end is 180, as note maths reads `150 + 20%` (`percentages.ts`, rule 4): the
+ * percentage of what comes before it, added or taken away. Only where its `\%` is the formula's last token, so not
+ * in brackets (`(150 + 20\%)` and `150 + (20\%)` are 150.2). As in a calculation, the sum may be the right side of a
+ * comparison or `&` (`170 < 150 + 20\%`), or the whole of EXACTLY's argument. Anywhere else `20\%` is 0.2.
+ * @param tokens - the formula's tokens
  */
-function trailingPercentage(node: Node): Node {
+function trailingPercentage(node: Node, tokens: readonly LatexToken[]): Node {
+	const percentEnds = new Set(tokens.filter((token) => token.kind === 'command' && token.name === '%').map((token) => token.end))
+	return withTrailingPercentage(node, node.end, percentEnds)
+}
+
+/** The comparisons and `&`, which a trailing percentage ends the right side of (`170 < 150 + 20\%`). */
+const looserThanAdding = new Set(['=', '<>', '<', '>', '<=', '>=', '&'])
+
+/**
+ * `trailingPercentage` on a tree whose percentage must end at `end`, a `\%` token's end: the formula's end, or
+ * inside an EXACTLY that is the whole formula, its argument's.
+ * @param percentEnds - where each `\%` of the formula ends
+ */
+function withTrailingPercentage(node: Node, end: number, percentEnds: ReadonlySet<number>): Node {
+	if (node.type === 'call' && node.name === 'EXACTLY' && node.args.length === 1 && node.end === end) {
+		const [arg] = node.args
+		const read = withTrailingPercentage(arg, arg.end, percentEnds)
+		return read === arg ? node : { ...node, args: [read] }
+	}
+	if (!percentEnds.has(end)) return node
+	if (node.type === 'binary' && looserThanAdding.has(node.op) && node.right.end === end) {
+		const right = withTrailingPercentage(node.right, end, percentEnds)
+		return right === node.right ? node : { ...node, right }
+	}
 	if (node.type !== 'binary' || (node.op !== '+' && node.op !== '-')) return node
 	const { right } = node
 	if (right.type !== 'postfix' || right.op !== '%') return node

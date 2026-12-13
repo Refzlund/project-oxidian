@@ -144,8 +144,22 @@ describe('Ctrl+Space for the function list', () => {
 		expect(at('=RO')).toEqual({ start: 1, prefix: 'RO' })
 	})
 
+	test('at the start of a line or a calculation, where it never opens unasked: Ctrl+Space is asking', () => {
+		expect(at('')).toEqual({ start: 0, prefix: '' })
+		expect(at('EXA')).toEqual({ start: 0, prefix: 'EXA' })
+		expect(at('- [ ] so')).toEqual({ start: 6, prefix: 'so' })
+		expect(at('> ')).toEqual({ start: 2, prefix: '' })
+		expect(at('**SOL')).toEqual({ start: 2, prefix: 'SOL' })
+		expect(at('Half: ')).toEqual({ start: 6, prefix: '' })
+		expect(at('| 2 | EX')).toEqual({ start: 6, prefix: 'EX' })
+		// Unasked, the same spots open nothing: a capital at a line's start is often prose.
+		for (const before of ['EXA', '- [ ] so', '**SOL', 'Half: EX']) expect(typedFunctionName(before)).toBeNull()
+	})
+
 	test('not in prose, after a value, or after a comparison', () => {
 		expect(at('Hello there')).toBeNull()
+		expect(at('The total is EXA')).toBeNull()
+		expect(at('- one ')).toBeNull()
 		expect(at('a = ')).toBeNull()
 		expect(at('=SUM(1)')).toBeNull()
 		expect(at('**$v = 5')).toBeNull()

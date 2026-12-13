@@ -51,24 +51,28 @@ interface FunctionInfo {
 	engine?: 'worker'
 }
 
-/**
- * What a function that reads trees (`call: 'nodes'`) reads its arguments with. It works in the call's own
- * dialect: note rules for a call in note maths, Sheets' in a `=` formula.
- */
+/** What a function that reads trees (`call: 'nodes'`) reads its arguments with, at the call's place. */
 export interface Binder {
 	/**
 	 * `$name`'s value at the call's place, or undefined where nothing assigns it there, so it stays an
 	 * unknown (Math Q1, Q2). An assigned value that is an error is that error, not an unknown.
 	 */
 	variable(name: string): Value | undefined
-	/** An argument tree's value, worked out as the dialect works out any argument. */
+	/** An argument tree's value, worked out as any argument is. */
 	value(node: Node): Value
 	/**
-	 * An argument tree's value worked out exactly (EXACTLY, `math/functions/exactly.ts`): in the dialect, but
+	 * An argument tree's value worked out exactly (EXACTLY, `math/functions/exactly.ts`): as any argument, but
 	 * in exact mode, so the functions it calls answer through their `exact` implementations. The tree's
 	 * literals are made exact by the caller (`exactLiterals`), not here.
 	 */
 	exactly(node: Node): Value
+	/**
+	 * An argument tree's value worked out outside exact mode, even inside EXACTLY: the functions it calls
+	 * answer through their usual implementations (FACT as a float). What a numeric method reads its points
+	 * with (`math/calculus/formula-points.ts`), as its answer is a decimal either way. The tree's literals stay
+	 * as they are. Absent: `value`, which is the same outside EXACTLY.
+	 */
+	decimally?(node: Node): Value
 	/**
 	 * The same binder with `names` as unknowns that nothing assigns: `variable` gives undefined for them, and
 	 * `value` and `exactly` work an argument out as though nothing assigned them, so a function reading trees
@@ -97,13 +101,9 @@ export type CallingConvention =
  * Other implementations a `values` function may have, each taking the same values:
  * - `exact`: used in exact mode (`EvalContext.exact`, inside EXACTLY): FACT, COMBIN and GCD give exact
  *   integers there. Without one, exact mode uses `impl`.
- * - `sheetsForm`: used in `=` formulas, where a function Sheets also has must answer as Sheets does
- *   (an IM function's complex answer is Sheets' text there, a complex value in note maths; decisions 1–2).
- *   Without one, `=` formulas use `impl` too.
  */
 interface Alternatives {
 	exact?: Implementation
-	sheetsForm?: Implementation
 }
 
 /** A function: its info, how it takes its arguments, and any alternative implementations. */
@@ -127,8 +127,8 @@ export function define(
 	impl: Implementation,
 	options: DefineOptions = {}
 ): FunctionDefinition {
-	const { exact, sheetsForm } = options
-	return { ...info(category, signature, description, options), call: 'values', impl, ...(exact && { exact }), ...(sheetsForm && { sheetsForm }) }
+	const { exact } = options
+	return { ...info(category, signature, description, options), call: 'values', impl, ...(exact && { exact }) }
 }
 
 /** Declares a function that evaluates its arguments itself, through thunks (IF, IFERROR, SWITCH). */

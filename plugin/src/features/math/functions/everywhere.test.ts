@@ -40,7 +40,8 @@ describe('in a note', () => {
 			'=IMSUM("3+4i", "1-i")',
 			'=EXACTLY(1/3)'
 		].join('\n')
-		expect(answers(note)).toEqual([' 5 + 1i', ' 6 + 8i', ' 5', ' 3/2', ' 1267650600228229401496703205376', ' = 4+3i', ' = 1/3'])
+		// (A formula's complex answer is the same value a calculation's is: rule 21.)
+		expect(answers(note)).toEqual([' 5 + 1i', ' 6 + 8i', ' 5', ' 3/2', ' 1267650600228229401496703205376', ' = 4 + 3i', ' = 1/3'])
 	})
 
 	test('a plain calculation answers as it always has', () => {
@@ -71,9 +72,10 @@ describe('in a drawing', () => {
 })
 
 describe('in a spreadsheet', () => {
-	test('`=` formulas answer as Sheets does: IM functions in text, EXACTLY as a value', () => {
+	test('`=` formulas answer as a note does: IM functions and EXACTLY as values, a cell showing Sheets’ text', () => {
 		const book = workbookWith({ A1: '=IMSUM("3+4i", "1-i")', A2: '=IMABS(A1)', A3: '=EXACTLY(1/3)', A4: '=A3*3', A5: '=EXACTLY(FACT(25))', A6: '=FACT(25)' })
-		expect(valueOf(book, 'A1')).toBe('4+3i')
+		expect(valueOf(book, 'A1')).toEqual(complex(4, 3))
+		expect(shownInCell(valueOf(book, 'A1'), undefined, 'en-US').text).toBe('4+3i')
 		expect(valueOf(book, 'A2')).toBe(5)
 		expect(shownInCell(valueOf(book, 'A3'), undefined, 'en-US').text).toBe('1/3')
 		expect(valueOf(book, 'A4')).toEqual(exact(1n))
@@ -86,14 +88,14 @@ describe('in a spreadsheet', () => {
 		const book = workbookWith({ A1: '=$z', A2: '=IMABS($z)', A3: '=IMCONJUGATE($z)', A4: '=$third*3' }, { external: { variable: (name) => outside[name] as never, reference: () => null } })
 		expect(shownInCell(valueOf(book, 'A1'), undefined, 'en-US').text).toBe('3+4i')
 		expect(valueOf(book, 'A2')).toBe(5)
-		expect(valueOf(book, 'A3')).toBe('3-4i')
+		expect(valueOf(book, 'A3')).toEqual(complex(3, -4))
 		expect(valueOf(book, 'A4')).toEqual(exact(1n))
 	})
 
 	test('IMSUM reads a range, skipping blank cells', () => {
 		const book = workbookWith({ A1: '3+4i', A3: '1-i', B1: '=IMSUM(A1:A3)', B2: '=IMPRODUCT(A1:A3)' })
-		expect(valueOf(book, 'B1')).toBe('4+3i')
-		expect(valueOf(book, 'B2')).toBe('7+i')
+		expect(valueOf(book, 'B1')).toEqual(complex(4, 3))
+		expect(valueOf(book, 'B2')).toEqual(complex(7, 1))
 	})
 })
 

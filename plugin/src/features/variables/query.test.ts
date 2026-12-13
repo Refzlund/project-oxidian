@@ -64,6 +64,25 @@ describe('findQuery', () => {
 	test('a negative number after text', () => {
 		expect(expr('Total: -3 + 5 =')).toBe('-3 + 5')
 	})
+
+	test('a $variable starting the line, then a number, is refused with the product to write, never answered without it', () => {
+		const why = (number: string) => `A number after $a isn't multiplied by it: write $a * ${number}`
+		expect(findQuery('$a 2 + 1 =')).toMatchObject({ expression: '$a 2 + 1', expressionStart: 0, refused: why('2') })
+		expect(findQuery('- \\$a 2.5 * 2 =')).toMatchObject({ expression: '\\$a 2.5 * 2', refused: why('2.5') })
+		expect(findQuery('| x | $a ½ = |')).toMatchObject({ expression: '$a ½', refused: why('½') })
+		// Maths before the variable, or an assignment's `=`, is no sentence: the refusal takes it in.
+		expect(findQuery('2 $a ½ of 4 =')).toMatchObject({ expression: '2 $a ½ of 4', refused: why('½') })
+		expect(findQuery('**$b = $a 2 + 1 =**')).toMatchObject({ expression: '$a 2 + 1', refused: why('2') })
+		// The number as the maths reads it: with its unit, or a whole date.
+		expect(findQuery('$a 5 km + 1 km =')?.refused).toBe(why('5 km'))
+		expect(findQuery('$a 2026-12-24 + 3 =')?.refused).toBe(why('2026-12-24'))
+		// With words before it, the variable is the sentence's, as `Week 3 $sales =` is the other way round.
+		expect(findQuery('Rent $a 2 + 1 =')).toMatchObject({ expression: '2 + 1' })
+		expect(findQuery('Rent $a 2 + 1 =')?.refused).toBeUndefined()
+		// An operator between, or a number first, is maths as before.
+		expect(findQuery('$a + 2 =')?.refused).toBeUndefined()
+		expect(findQuery('2 $a =')?.refused).toBeUndefined()
+	})
 })
 
 describe('what calculations read since formulas do', () => {
@@ -92,6 +111,54 @@ describe('what calculations read since formulas do', () => {
 		expect(expr('Due 2026-12-08 =')).toBeNull()
 		expect(expr('10 % 3 =')).toBe('10 % 3')
 		expect(expr('3+-2 =')).toBe('3+-2')
+	})
+
+	test('a number written with a comma refuses the calculation after it, but not one a sentence gives way to (rule 16)', () => {
+		const refused = (line: string) => findQuery(line)?.refused
+		expect(refused('1,5 + 1 =')).toBe("A comma separates a function's arguments: write 1.5 for a decimal")
+		expect(refused('Total 1,5 + 1 =')).toBe("A comma separates a function's arguments: write 1.5 for a decimal")
+		expect(refused('1,000 + 1 =')).toBe('Maths has no thousands separators: write 1000')
+		// The numbers before a variable are the sentence's, as `Week 3 $sales =` is: the calculation after them answers.
+		for (const [line, expression] of [
+			['Scores 3,4,5 $total =', '$total'],
+			['Lat 55,6 $a + 1 =', '$a + 1'],
+			['Sizes 10,12,14 $a * 2 =', '$a * 2']
+		]) {
+			expect(findQuery(line)?.expression).toBe(expression)
+			expect(findQuery(line)).not.toHaveProperty('refused')
+		}
+		// With nothing shorter, the refusal stands.
+		expect(refused('Values 1,5 $x * =')).toBeUndefined()
+	})
+
+	test('a calculation never starts inside a time; one going on from a time or a ratio says how to write it', () => {
+		const refused = (line: string) => [findQuery(line)?.expression, findQuery(line)?.refused]
+		// They answered 31, 46 and 5: the part after the `:`.
+		expect(refused('12:30 + 1 =')).toEqual(['12:30 + 1', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour'])
+		expect(refused('Meet at 12:30:45 + 1 =')).toEqual(['12:30:45 + 1', 'A time needs its zone to calculate: write 12:30:45 CET, as in 12:30:45 CET + 1 hour'])
+		expect(refused('Ratio 3:4 + 1 =')).toEqual(['3:4 + 1', "A ratio isn't calculated: write 3/4 for its value"])
+		expect(refused('12:30 - 11:00 =')).toEqual(['12:30 - 11:00', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour'])
+		// Where no operator goes on from it, the time is the sentence's: what follows answers, as after `Week 3`.
+		expect(refused('12:30 ½ =')).toEqual(['½', undefined])
+		expect(refused('At 12:30 the total was 2 + 2 =')).toEqual(['2 + 2', undefined])
+		expect(findQuery('12:30 =')).toBeNull()
+		// After a word and `:` it starts as before, a time with its zone is one value, and a cell's range says nothing.
+		expect(refused('Time: 3 + 4 =')).toEqual(['3 + 4', undefined])
+		expect(refused('15:00 CET in PST =')).toEqual(['15:00 CET in PST', undefined])
+		expect(refused('12:30 CET + 1 hour =')).toEqual(['12:30 CET + 1 hour', undefined])
+		expect(refused('Total A1:30 + 1 =')).toEqual([undefined, undefined])
+	})
+
+	test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
+		expect(findQuery('$a%3 + 1 =')?.refused).toBe('% is a percentage (50% is 0.5). For the remainder, write MOD($a, 3)')
+		expect(findQuery('10 % 3 % 2 =')?.refused).toStartWith('% is a percentage (50% is 0.5). For the remainder, write MOD(')
+		// Prose with a `%` in it is no refusal.
+		expect(findQuery('growth of 10% 3 years running =')).toBeNull()
+		// A long line of percentages took 50 s when each `%` was refused by reading the text again; one reading is quick.
+		const long = `${Array.from({ length: 330 }, () => '1%').join(' ')} ) =`
+		const started = performance.now()
+		expect(findQuery(long)).toBeNull()
+		expect(performance.now() - started).toBeLessThan(5000)
 	})
 })
 

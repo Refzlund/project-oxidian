@@ -5,7 +5,7 @@
 	What the command "Open maths examples" writes (`examples-note.ts`): the vault's Playground note
 	"Maths showcase", without its saved variables (they are written again when the note is first saved).
 
-	→ NOTE: copied from Projects/Oxidian/Playground/Maths showcase.md on 2026-12-12, with its first lines
+	→ NOTE: copied from Projects/Oxidian/Playground/Maths showcase.md on 2026-12-13, with its first lines
 	  written for a user rather than for the project, and two lines about the answer menu and Insert
 	  function. Copy it again when the showcase grows.
 */
@@ -18,6 +18,8 @@ What Oxidian's maths can do, in one note. Open it in Live Preview. Each line tha
 - **Tab** right after the \`=\`, or a click on the answer, writes the answer into the note.
 - **Right-click** an answer (or press and hold it on a phone) for what else it can do: show it as a fraction, find every solution, convert its unit, show its steps.
 - **Insert function…**, a command, finds a function by what it does: search "fraction" or "solve".
+- **Ctrl+Space** at the start of a line lists every function. Typing a function's name and \`(\`, such as \`EXACTLY(\`, shows its arguments.
+- A faint **?** after an \`=\` means the maths couldn't be worked out. Hover it to read why and how to write it instead (section 16).
 - **Hover** an answer of EXPAND, FACTOR, SIMPLIFY, D, INTEGRAL or SOLVE to see the working, step by step.
 - Some answers show **working…** for a moment. The maths engine works them out in the background, so typing never waits.
 
@@ -39,6 +41,18 @@ Every section uses only variables assigned above it, so the unknowns further dow
 
 5 ± 2 =
 
+½ * 6 =
+
+1½ + ¾ =
+
+EXACTLY(½ + ⅓) =
+
+½ of 150 =
+
+3⁄4 + ¼ =
+
+sin(pi/2) =
+
 1.26765060023e+30 / 2 =
 
 3 > 2 =
@@ -52,6 +66,8 @@ Every section uses only variables assigned above it, so the unknowns further dow
 half of 900 =
 
 a third of 1200 =
+
+⅓ of 1200 =
 
 how many cups in a gallon =
 
@@ -176,7 +192,13 @@ SIN(30°) =
 
 The currency line says **no rates yet** until the European Central Bank's daily rates have been fetched once. That happens the first time a note converts a currency.
 
+2¾ cups in mL =
+
+100 km/h in mph =
+
 15:00 CET in PST =
+
+15:00 CET + 2 hours =
 
 CONST("c") * 2 s =
 
@@ -342,11 +364,41 @@ DSOLVE(D(\\$y, \\$t) == \\$y * (1 - \\$y), \\$y, \\$t, 0, 0.5) =
 
 ODE(D(\\$y, \\$t, 2) == -\\$y, \\$y, \\$t, 0, {1, 0}, 2*PI(), 4) =
 
-## 16. Formulas, written as in Google Sheets
+## 16. One language: a leading \`=\` is optional
 
-=SUM(123+24)
+Maths is one language everywhere, in notes, cells, drawings, plots and charts. It is Google Sheets' language, plus the notation on paper, with maths winning where the two disagree. Each pair below gives the same answer:
+
+-2^2 =
+
+=-2^2
+
+2^3^2 =
+
+=2^3^2
+
+150 + 20% =
+
+=150 + 20%
+
+"Total: " & \\$total =
 
 ="Total: " & \\$total
+
+Units, dates and written maths work after a leading \`=\` too:
+
+=5 km in mi
+
+=2026-12-24 - 2026-12-01
+
+=½ * √16
+
+Inside brackets, one \`=\` compares, as in a spreadsheet:
+
+IF(\\$qty = 3, "three", "other") =
+
+Anyone used to spreadsheets can keep writing formulas the spreadsheet way:
+
+=SUM(123+24)
 
 =NORM.DIST(1.96, 0, 1, TRUE)
 
@@ -355,6 +407,22 @@ ODE(D(\\$y, \\$t, 2) == -\\$y, \\$y, \\$t, 0, {1, 0}, 2*PI(), 4) =
 =BASE(255, 16)
 
 {{=EXACTLY(0.1 + 0.2)}}
+
+### When the maths can't be read
+
+Rather than a wrong answer, or none at all, each of these shows a faint **?**. Hover it to see how to write it:
+
+\\$nothing * 2 =
+
+10 % 3 =
+
+1,5 + 1 =
+
+12:30 + 1 =
+
+\\$qty 2 + 1 =
+
+IF(\\$qty == 3, "three", "other") =
 
 ## 17. LaTeX formulas calculate too
 
@@ -378,6 +446,34 @@ $5\\,\\mathrm{km} \\to \\mathrm{mi}$ =
 
 $\\operatorname{SOLVE}(x^2=4, x)$ =
 
+$\\operatorname{SOLVE}(\\{x+y=10, x-y=2\\}, \\{x, y\\})$ =
+
+$100\\,\\mathrm{km}/\\mathrm{h} \\to \\mathrm{mph}$ =
+
+The \`=\` may also go inside the formula, and a function may be written in capitals:
+
+$\\frac{1}{2} + \\frac{1}{4}=$
+
+$EXACTLY(\\frac12 \\cdot \\frac13)$ =
+
+A formula inside a calculation counts as its value:
+
+EXACTLY($\\frac12$ * $\\frac13$) =
+
+A whole number before a fraction is a mixed number, as it looks:
+
+$1\\frac{1}{2} + \\frac{1}{4}$ =
+
+Percentages, dates and upright function names read as in a calculation:
+
+$(150 + 20\\%)$ =
+
+$150 + 20\\%$ =
+
+$2026-12-24 - 2026-12-01$ =
+
+$\\mathrm{round}(2.5)$ =
+
 ## 18. The maths editor
 
 Every formula in this note is drawn as maths. Click one to edit it as maths, never as LaTeX. To write a new one, type \`$$\` in a line, or run **Insert maths**. Then try typing these inside the new formula:
@@ -388,7 +484,11 @@ Every formula in this note is drawn as maths. Click one to edit it as maths, nev
 - \`sqrt\` and a space give √ with a box. \`int\` and a space give ∫ with boxes for the bounds and the dx: fill in 0, 1, x^2 and x, leave the formula, and type \` =\`. The answer is 1/3.
 - \`5 km+3 km\`, then →, then \` =\` gives 8 km.
 - \`2 in in cm\`, then →, then \` =\` gives 5.08 cm.
-- \`solve(x^2\`, then →, then \`=4, x)\`, then → and \` =\` gives -2, 2.
+- \`solve(x^2=4,x)\`, typed straight through, then → and \` =\` gives -2, 2. The \`=\` leaves the power by itself.
+- \`100 km/h to mph\`, then → and \` =\` gives 62.14 mph.
+- \`exactly(1/2\` → \`*1/3)\`, then → and \` =\` gives 1/6.
+- \`1 1/2\` (a space between) gives the mixed number 1½, and \` =\` gives 1.5.
+- \`sum\` waits for the next key: \`sum(\` gives the spreadsheet's SUM, \`sum\` and a space give ∑ with boxes.
 
 Try them on this line: 
 
@@ -491,5 +591,31 @@ Its cells use the note's variables and maths functions:
 
 ## 21. In a spreadsheet
 
-[[Maths showcase sheet]] shows the same maths in cells: SOLVE filling a column, a typed formula, calculus and exact fractions.
+Spreadsheet cells read the same maths. Type \`=SOLVE($x^2 == 9, $x)\` into a cell, and the two solutions fill the cell and the one below it.
+
+## 22. A function's letter is its own
+
+Below an assignment of \`$x\`, the functions that work over a letter still treat it as their own:
+
+**\\$x = 2**
+
+\\$x^3 =
+
+D(\\$x^3, \\$x) =
+
+D(\\$x^3, \\$x, 1, \\$x) =
+
+SOLVE(\\$x^2 == 9, \\$x) =
+
+INTEGRAL(\\$x^2, \\$x, 0, 3) =
+
+$\\frac{d}{dx} x^3$ =
+
+## 23. Answers in embedded notes and previews
+
+An embedded note shows its answers too, worked out with its own variables. Here is section 3 of this note, embedded:
+
+![[#3. Variables, and answers that follow them]]
+
+Hovering a link to a note with maths in it shows the answers in the preview as well: [[#5. Exact answers and enormous numbers]].
 `

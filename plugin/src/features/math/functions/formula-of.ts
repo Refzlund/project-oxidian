@@ -7,8 +7,8 @@
 	into a function of numbers that the searches in `math/numerics/` call thousands of times.
 
 	→ KEY: a bound variable is put into the tree as its value (`substitute`), and the tree is worked out by the
-	  binder as any argument is, in the call's own dialect: note rules in note maths, Sheets' in a `=`
-	  formula. So the formula may use every function, `{{…}}`, a note's variables and a sheet's cells, as a
+	  binder as any argument is, by the one evaluator, in a note, a formula or a cell alike. So the formula
+	  may use every function, `{{…}}`, a note's variables and a sheet's cells, as a
 	  plot's curve does (`plots/plot-model.ts`), and nothing is worked out twice in two ways.
 	→ KEY: the function binds its variables: a note's `$x = 3` above doesn't fix `$x` in `MINIMIZE(… $x …, $x)`
 	  (Math Q3: "except where the maths binds it"), and a cell's named `$x` doesn't either. A nested search (or
@@ -381,6 +381,7 @@ export function ownBinder(bind: Binder, names: readonly string[]): Binder {
 		variable: (name) => (names.includes(name) ? undefined : bind.variable(name)),
 		value: (node) => bind.value(node),
 		exactly: (node) => bind.exactly(node),
+		decimally: (node) => (bind.decimally ? bind.decimally(node) : bind.value(node)),
 		withUnknowns: (more) => ownBinder(bind, [...names, ...more])
 	}
 }

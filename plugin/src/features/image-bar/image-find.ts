@@ -9,10 +9,14 @@
 	  (`![alt](cell.png)`, `![](https://…)`). Its mark, when it has one, wraps exactly its source:
 	  `<o-4>![[cell.png]]</o-4>`.
 	→ Its caption is the line right below it when that line holds nothing but a mark whose rule is `caption`.
+	→ A `{{reference}}` that shows a picture (`{{Picture|200|circle}}`) is one too, but its text doesn't say
+	  so: what it shows depends on the property's value. So it counts only when it was clicked (the editor
+	  saw a picture there) or when its mark already has an image look (it was styled as one).
 */
 import type { TextStyle } from '../formatting/extended'
 import { findMarkSpans, lineKinds, type LineKind, type LineSource, type MarkSpan } from '../formatting/marks'
-import type { ImageLook } from './image-look'
+import { styleOption } from '../image-properties/parse'
+import type { ImageLook, ImageShape } from './image-look'
 
 /** Where an image's source is in a line (offsets within the line's text). */
 export interface FoundImage {
@@ -23,6 +27,7 @@ export interface FoundImage {
 const imageExtension = /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i
 const embedPattern = /!\[\[([^\[\]|#^]+)(?:[#^][^\[\]|]*)?(?:\|[^\[\]]*)?\]\]/g
 const markdownImagePattern = /!\[[^\[\]]*\]\(\s*(?:<[^<>]*>|[^\s()]*)(?:\s+"[^"]*")?\s*\)/g
+const referencePattern = /\{\{(?!\{)([^{}\n]+)\}\}/g
 
 /** Stretches of inline code (`` `…` ``) and comments on one line (`%%…%%`), where nothing is an image. */
 function codeStretches(text: string): [number, number][] {
@@ -47,6 +52,18 @@ export function findImages(text: string): FoundImage[] {
 	return found
 		.filter((image) => !inCode(image.from) && text[image.from - 1] !== '\\')
 		.sort((a, b) => a.from - b.from)
+}
+
+/** The `{{…}}` references in one line, whatever they show: not inside inline code, and not escaped (`\{{…}}`). */
+export function findReferences(text: string): FoundImage[] {
+	if (!text.includes('{{')) return []
+	const code = codeStretches(text)
+	const found: FoundImage[] = []
+	for (const m of text.matchAll(referencePattern)) {
+		if (text[m.index - 1] === '\\' || code.some(([a, b]) => m.index >= a && m.index < b)) continue
+		found.push({ from: m.index, to: m.index + m[0].length })
+	}
+	return found
 }
 
 /** A mark found in a line, in document positions. */
@@ -79,6 +96,11 @@ export interface ImageTarget {
 	caption: PlacedMark | null
 	/** The number of the line the image is on (1-based). */
 	line: number
+	/**
+	 * For a picture shown by a `{{reference}}`: its text between the braces, and the shape its own options give
+	 * it (`{{Picture|circle}}`), which the bar changes there rather than in the mark. Null for an image.
+	 */
+	reference: { raw: string; shape: ImageShape | undefined } | null
 }
 
 const placed = (span: MarkSpan, offset: number): PlacedMark => ({
@@ -140,26 +162,48 @@ export function captionOn(note: NoteLines, n: number): PlacedMark | null {
 	return outer?.style.caption ? placed(outer, from) : null
 }
 
-/** The images on line `n`, each with its mark, look and caption. */
-export function imagesOn(note: NoteLines, n: number): ImageTarget[] {
+/**
+ * The images on line `n`, each with its mark, look and caption.
+ * @param clicked - where a clicked picture's source (or its mark) starts: a reference there is a picture
+ */
+export function imagesOn(note: NoteLines, n: number, clicked?: number): ImageTarget[] {
 	if (!isText(note, n)) return []
 	const { text, from } = note.source.line(n)
-	const images = findImages(text)
-	if (!images.length) return []
+	const embeds = findImages(text)
+	const references = findReferences(text)
+	if (!embeds.length && !references.length) return []
 	const marks = marksOn(text, note.styleOf)
+	const markOf = (image: FoundImage) => marks.find((m) => m.openTo === image.from && m.closeFrom === image.to)
+	const pictures = references.filter((reference) => {
+		const mark = markOf(reference)
+		return !!mark?.style.image || (clicked !== undefined && (reference.from + from === clicked || (mark && mark.from + from === clicked)))
+	})
+	const images = [...embeds.map((image) => ({ ...image, isReference: false })), ...pictures.map((image) => ({ ...image, isReference: true }))].sort(
+		(a, b) => a.from - b.from
+	)
+	if (!images.length) return []
 	// The caption belongs to the line's image only when it's the line's one image.
 	const caption = images.length === 1 ? captionOn(note, n + 1) : null
 	return images.map((image) => {
-		const mark = marks.find((m) => m.openTo === image.from && m.closeFrom === image.to)
+		const mark = markOf(image)
+		const raw = text.slice(image.from + 2, image.to - 2)
 		return {
 			from: image.from + from,
 			to: image.to + from,
 			mark: mark ? placed(mark, from) : null,
 			look: mark?.style.image ?? {},
 			caption,
-			line: n
+			line: n,
+			reference: image.isReference ? { raw, shape: shapeOf(raw) } : null
 		}
 	})
+}
+
+/** The shape a reference's own options give its picture (the last one written wins, as when it's drawn). */
+function shapeOf(raw: string): ImageShape | undefined {
+	let shape: ImageShape | undefined
+	for (const option of raw.split(/\\?\|/).slice(1)) shape = styleOption(option) ?? shape
+	return shape
 }
 
 /**
@@ -167,8 +211,8 @@ export function imagesOn(note: NoteLines, n: number): ImageTarget[] {
  * touches `pos`, or the only image on a line when `pos` is anywhere in that line, or the image right
  * above when line `n` is its caption.
  */
-export function imageAt(note: NoteLines, n: number, pos: number): ImageTarget | null {
-	const images = imagesOn(note, n)
+export function imageAt(note: NoteLines, n: number, pos: number, clicked?: number): ImageTarget | null {
+	const images = imagesOn(note, n, clicked)
 	const touching = images.find((image) => (image.mark?.from ?? image.from) <= pos && pos <= (image.mark?.to ?? image.to))
 	if (touching) return touching
 	if (images.length === 1) return images[0]

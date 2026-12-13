@@ -16,9 +16,10 @@
 	Every symbol comes from the one symbol table the maths editor converts with (`math/notation-symbols.ts`),
 	so a symbol means the same in a maths region and in a calculation.
 
-	→ KEY: only note maths reads any of this. `=` formulas follow Google Sheets exactly (decision 2 of
-	  [[One formula language for notes and sheets]]): there `!` is the sheet separator, `>=` the comparison,
-	  and none of these symbols is a token (`sheets/engine/tokens.ts` is untouched).
+	→ KEY: every place reads this, a `=` formula and a spreadsheet cell too (rule 8 of "One maths language"):
+	  Sheets gives none of these symbols a meaning, so reading them changes no Sheets answer. The one
+	  exception is a spreadsheet's `!` after a sheet's name (`'Sheet 2'!A1`), which the cells notation reads
+	  first (`cells.ts`), so it stays the separator there.
 	→ KEY: implicit × is a zero-width operator token put between two operands that would otherwise stand side
 	  by side, which never parsed before. It goes only before a `$variable` (a space between is fine, and is
 	  how the `$` rule wants it written), before `π √ ∛ ∜`, and before a `(` with NO space after a number, a
@@ -114,6 +115,7 @@ function endsOperand(token: Token | undefined): boolean {
 	if (!token) return false
 	switch (token.kind) {
 		case 'number':
+		case 'fraction':
 		case 'imaginary':
 		case 'variable':
 		case 'superscript':
@@ -149,7 +151,7 @@ const implicitReader: TokenReader = {
 		const char = text[at]
 		const glued = last.end === at
 		const bracketMayFollow =
-			last.kind === 'number' || last.kind === 'variable' || (last.kind === 'constant' && last.name === pi) || (last.kind === 'punctuation' && last.char === ')')
+			last.kind === 'number' || last.kind === 'fraction' || last.kind === 'variable' || (last.kind === 'constant' && last.name === pi) || (last.kind === 'punctuation' && last.char === ')')
 		const startsOperand = variableAt(text, at) || char === pi || roots.has(char) || (char === '(' && glued && bracketMayFollow)
 		return startsOperand ? { kind: 'operator', op: implicitTimes, start: at, end: at } : null
 	}
@@ -160,12 +162,12 @@ const superscriptCharacters = `${superscripts.digits}${superscripts.minus}${supe
 
 const superscriptPattern = new RegExp(`[${superscripts.minus}${superscripts.plus}]?[${superscripts.digits}]+`, 'uy')
 
-/** `²`, `⁻³`: a power straight after a number, a `)` or a constant (never after a `$variable`'s name). */
+/** `²`, `⁻³`: a power straight after a number, a set fraction, a `)` or a constant (never after a `$variable`'s name). */
 const superscriptReader: TokenReader = {
 	order: 205,
 	read({ text }, at, before) {
 		const last = lastOf(before)
-		const after = last && last.end === at && (last.kind === 'number' || last.kind === 'constant' || (last.kind === 'punctuation' && last.char === ')'))
+		const after = last && last.end === at && (last.kind === 'number' || last.kind === 'fraction' || last.kind === 'constant' || (last.kind === 'punctuation' && last.char === ')'))
 		if (!after) return null
 		superscriptPattern.lastIndex = at
 		const match = superscriptPattern.exec(text)
@@ -210,29 +212,48 @@ const constantReader: TokenReader = {
 const operatorStart = new RegExp(`[-+*/%^<>!${[...operatorCharacters].join('')}]`, 'u')
 
 /**
- * `e`, the constant, only beside an operator or as a function's argument (see the KEY above): never after a
- * digit or `.`, never followed by a letter, decimal digit, `_`, `.` or `(` (`exp(`, `e.g.`, `e2`); a
- * superscript may follow (`2 * e²`).
+ * `e` and `pi`, the constants, only beside an operator or as a function's argument (see the KEY above): never
+ * after a digit or `.` (nor `pi` after a letter or `_`), never followed by a letter, decimal digit, `_`, `.` or
+ * `(` (`exp(`, `e.g.`, `e2`, `pi(`); a superscript may follow (`2 * e²`). `pi` is π, in any case, as a function's
+ * name is (`sin(pi/2)`, `2 * Pi`); its token is the `π` constant, keeping the word as written for a spreadsheet's
+ * named range (`constantNode`).
  */
 const eReader: TokenReader = {
 	order: 660,
 	read({ text }, at, before) {
-		if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{Nd}_.(]/u.test(text[at + 1] ?? '')) return null
-		const last = lastOf(before)
-		const operatorBefore =
-			last !== undefined &&
-			(last.kind === 'function' ||
-				(last.kind === 'operator' && last.op !== '!' && last.op !== implicitTimes) ||
-				(last.kind === 'punctuation' && (last.char === ',' || last.char === ';')))
-		// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
-		// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
-		// place a calculation could start).
-		let next = at + 1
-		while (superscriptCharacters.includes(text[next] ?? ' ')) next++
-		while (text[next] === ' ' || text[next] === '\t') next++
-		const operatorAfter = operatorStart.test(text[next] ?? '')
-		return operatorBefore || operatorAfter ? { kind: 'constant', name: 'e', start: at, end: at + 1 } : null
+		const word = constantWordAt(text, at, before)
+		return word && { kind: 'constant', name: word.name, start: at, end: word.end }
 	}
+}
+
+/** `pi` in any case, as a whole word (`constantWordAt` checks what stands around it). */
+const piWord = /pi/iy
+
+/**
+ * The constant a word at `at` stands for (see `eReader`): `e`, or π for `pi`, with where the word ends; null
+ * where it is no constant. A spreadsheet's name reader asks too (`cells.ts`), so a word the constant doesn't
+ * take is a named range.
+ * @param before - the tokens read so far
+ */
+export function constantWordAt(text: string, at: number, before: readonly Token[]): { name: string; end: number } | null {
+	piWord.lastIndex = at
+	const isPi = piWord.test(text) && !/[\p{L}\p{Nd}_.]/u.test(text[at - 1] ?? '')
+	if (!isPi && (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? ''))) return null
+	const end = at + (isPi ? 2 : 1)
+	if (/[\p{L}\p{Nd}_.(]/u.test(text[end] ?? '')) return null
+	const last = lastOf(before)
+	const operatorBefore =
+		last !== undefined &&
+		(last.kind === 'function' ||
+			(last.kind === 'operator' && last.op !== '!' && last.op !== implicitTimes) ||
+			(last.kind === 'punctuation' && (last.char === ',' || last.char === ';')))
+	// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
+	// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
+	// place a calculation could start).
+	let next = end
+	while (superscriptCharacters.includes(text[next] ?? ' ')) next++
+	while (text[next] === ' ' || text[next] === '\t') next++
+	return operatorBefore || operatorStart.test(text[next] ?? '') ? { name: isPi ? pi : 'e', end } : null
 }
 
 /*
@@ -282,16 +303,21 @@ const plusMinusInfix: InfixRule = {
 	}
 }
 
-/** A constant as a call of the function that gives it, so symbolic functions keep it exact (`PI()`, `EXP(1)`). */
-function constantNode(token: Token): Node | null {
+/**
+ * A constant as a call of the function that gives it, so symbolic functions keep it exact (`PI()`, `EXP(1)`).
+ * @param written - the token's text: `π`, or `pi` as a word
+ */
+function constantNode(token: Token, written: string): Node | null {
 	if (token.kind !== 'constant') return null
 	const span = { start: token.start, end: token.end }
-	if (token.name === pi) return { type: 'call', name: 'PI', args: [], ...span }
+	// (`symbol`: a spreadsheet's named range called `π`, `pi` or `e`, as written, wins over the constant, rule 8.)
+	if (token.name === pi) return { type: 'call', name: 'PI', args: [], symbol: written, ...span }
 	if (token.name === 'e')
 		return {
 			type: 'call',
 			name: 'EXP',
 			args: [{ type: 'number', value: 1, ...span }],
+			symbol: 'e',
 			...span
 		}
 	if (token.name === infinity) return { type: 'value', value: Number.POSITIVE_INFINITY, ...span }
@@ -300,7 +326,7 @@ function constantNode(token: Token): Node | null {
 }
 
 const prefix: PrefixRule[] = [
-	{ symbol: 'constant', parse: (token) => constantNode(token) },
+	{ symbol: 'constant', parse: (token, parser) => constantNode(token, parser.source(token.start, token.end)) },
 	...[...roots.keys()].map((symbol) =>
 		prefixOperator(symbol, (operand, token) => ({
 			type: 'prefix',
@@ -495,7 +521,7 @@ function writtenAsPaperNotation(node: Node, text: string): boolean {
 		case 'unary':
 			return written()[0] !== node.op
 		case 'binary':
-			return node.left.end > node.right.start || text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
+			return node.left.end > node.right.start || text.slice(node.left.end, node.right.start).trim() !== node.op
 		case 'value':
 			return node.value === Number.POSITIVE_INFINITY
 		default:

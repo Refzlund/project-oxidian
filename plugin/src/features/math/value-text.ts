@@ -75,7 +75,8 @@ function scalarText(value: Scalar, style: TextStyle, exact: boolean, quoteText: 
 	if (value === null) return ''
 	if (typeof value === 'number') return style.number(value)
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-	if (typeof value === 'string') return quoteText ? `"${value.replace(/["\\]/g, '\\$&')}"` : value
+	// (A `"` inside is written `""`, as the maths language reads it back: rule 10.)
+	if (typeof value === 'string') return quoteText ? `"${value.replaceAll('"', '""')}"` : value
 	if (isCellError(value)) return value.error
 	return richText(value, style, exact)
 }
@@ -219,9 +220,7 @@ function cellStyle(format: NumberFormat | undefined, locale: string | undefined)
 			return isRich(value) && value.kind !== 'complex' ? cellDisplay(value, format, locale).text : scalarText(value, style, false, false)
 		},
 		symbol: (name) => `$${name}`,
-		spaced: false,
-		// What a cell shows calculates again where a formula reads it, which has no ∞ literal.
-		quotesInfinity: true
+		spaced: false
 	}
 	return style
 }
@@ -239,8 +238,11 @@ function cellStyle(format: NumberFormat | undefined, locale: string | undefined)
 /** A plain float as `String(n)` writes it, with a decimal point or an exponent (a bare integer is exact). */
 const floatPattern = /^[-+]?(?:\d+\.\d*|\.\d+|\d+(?:\.\d*)?[eE][-+]?\d+)$/
 
-/** A quoted text as `exactText` writes one. */
-const quotedPattern = /^"((?:[^"\\]|\\.)*)"$/
+/** A quoted text as `exactText` writes one: a `"` inside written `""` (rule 10). */
+const quotedPattern = /^"((?:[^"]|"")*)"$/
+
+/** A quoted text as `exactText` wrote one before the one maths language: a `"` inside written `\"`. */
+const escapedQuotedPattern = /^"((?:[^"\\]|\\.)*)"$/
 
 /**
  * Exact text back as the value it was written from.
@@ -253,7 +255,10 @@ export function readExact(text: string): Scalar | undefined {
 	const trimmed = text.trim()
 	if (trimmed === '') return undefined
 	const quoted = quotedPattern.exec(trimmed)
-	if (quoted) return quoted[1].replace(/\\(.)/g, '$1')
+	if (quoted) return quoted[1].replaceAll('""', '"')
+	// (Saved before the one maths language, which still reads in other notes' `variables exact`.)
+	const escaped = escapedQuotedPattern.exec(trimmed)
+	if (escaped) return escaped[1].replace(/\\(.)/g, '$1')
 	const upper = trimmed.toUpperCase()
 	if (upper === 'TRUE' || upper === 'FALSE') return upper === 'TRUE'
 	if (floatPattern.test(trimmed)) return Number(trimmed)

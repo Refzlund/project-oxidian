@@ -1,21 +1,33 @@
 /*
 	──────────────────────────────
-	       Formula evaluation
+	       The one evaluator
 	──────────────────────────────
-	Walks a syntax tree to a value, with Google Sheets' coercion and error rules. Cells, sheets,
-	names and outside values come from an `EvalContext`, so the same evaluator runs inside a
-	workbook and for a standalone formula in a note.
+	Walks a syntax tree to a value: every place that reads maths works it out here (a note's calculation, a
+	formula, an assignment, `{{…}}`, a cell, a drawing, a plot, a chart; Tasks/One maths language). Google
+	Sheets' coercion and error rules are the base; cells, sheets, names and outside values come from an
+	`EvalContext`, so the same evaluator runs inside a workbook and at a place in a note
+	(`variables/spreadsheet-functions.ts` `noteContext`).
 
 	→ KEY: operators and per-cell functions work on arrays cell by cell (`=A1:A3*2` gives three
-	  values), as if every formula were wrapped in Sheets' ARRAYFORMULA.
+	  values), as if every formula were wrapped in Sheets' ARRAYFORMULA; comparisons too (rule 19).
+	→ KEY: `+` also joins text, where Sheets would give an error (rule 6): text Sheets reads as a number
+	  is added (`"" + 1` is 1, `"$5" + 1` is 6), and other text joins as `&` joins (`"a" + 1` is a1).
+	→ KEY: ∞ is a bound, never a number to work with: it compares (`$x < ∞`), and arithmetic with it is an
+	  error (`math/infinity.ts`).
+	→ KEY: an error is one of Sheets' codes with a plain reason (rule 23), and keeps its code through
+	  functions: `ERROR.TYPE(2^1024)` is 6 (#NUM!) wherever it is written.
 	→ NOTE: errors propagate left to right: in `=1/0 + #N/A` the `#DIV/0!` wins.
-	→ KEY: every function call, from a `=` formula or from note maths, goes through `callDefinition`,
-	  which hands the arguments over as the function's calling convention asks (`definition.ts`).
+	→ KEY: every function call goes through `callDefinition`, which hands the arguments over as the
+	  function's calling convention asks (`definition.ts`).
 */
 
 import { isArithmeticOperator, operate, type ArithmeticOperator } from '../../math/arithmetic'
+import { chartNumber } from '../../math/coerce'
 import { compareValues as compareRichValues, equalValues } from '../../math/compare'
-import { eitherRich, isRich } from '../../math/value'
+import { infinityOf, isInfinite } from '../../math/infinity'
+import { dateValue, eitherRich, isRich } from '../../math/value'
+import { dateRefused, holdsDate } from '../../variables/note-syntax/percentages'
+import { notationValue } from '../../variables/value-crossing'
 import type { CellRange } from '../address'
 import { isCellError, type CellError } from '../model'
 import type { Binder, FunctionDefinition } from './functions/definition'
@@ -26,10 +38,13 @@ import {
 	asArgument,
 	compareValues,
 	err,
+	isMulti,
 	isRange,
 	mapScalars,
+	textToNumber,
 	toMatrix,
 	toNumber,
+	toScalar,
 	toText,
 	transposeMatrix,
 	type Matrix,
@@ -74,17 +89,9 @@ export interface EvalContext {
 	 * nowhere is its error there too.
 	 */
 	isUnknown?(name: string): boolean
-	/**
-	 * `note` while note maths calls a function (`ROUND($a, 2) =`), whose answer may be a rich value; absent
-	 * in a `=` formula, Sheets' dialect, where a function's `sheetsForm` answers in Sheets' terms.
-	 */
-	readonly dialect?: 'note'
 	/** Exact mode (inside EXACTLY): a function answers through its `exact` implementation where it has one. */
 	readonly exact?: boolean
 }
-
-/** Sheets' internal operator names, used in its error messages. */
-const operatorNames: Record<string, string> = { '+': 'ADD', '-': 'MINUS', '*': 'MULTIPLY', '/': 'DIVIDE', '^': 'POW', '&': 'CONCAT' }
 
 /** Evaluates a syntax tree in a context. Never throws for formula problems: they come back as error values. */
 export function evaluate(node: Node, ctx: EvalContext): Value {
@@ -103,13 +110,15 @@ export function evaluate(node: Node, ctx: EvalContext): Value {
 			return ctx.range(sheetId, referenceRange(node.ref))
 		}
 		case 'name':
-			return ctx.namedRange(node.name) ?? err('#NAME?', `Unknown range name: '${node.name}'.`)
+			// `e` and `π` with no named range of that name are the constants (rule 8).
+			return ctx.namedRange(node.name) ?? namedConstant(node, ctx) ?? err('#NAME?', `Unknown range name: '${node.name}'.`)
 		case 'variable':
 			return ctx.variable(node.name)
 		case 'external':
 			return ctx.reference(node.raw)
 		case 'call':
-			return call(node.name, node.args, ctx)
+			// A spreadsheet's named range called `π` or `e` wins over the constant written so (rule 8).
+			return (node.symbol !== undefined && ctx.namedRange(node.symbol)) || call(node.name, node.args, ctx)
 		case 'array':
 			return arrayLiteral(node.rows, ctx)
 		case 'unary': {
@@ -118,31 +127,86 @@ export function evaluate(node: Node, ctx: EvalContext): Value {
 			return mapScalars([operand], ([value]) => negate(value))
 		}
 		case 'percent':
-			return mapScalars([evaluate(node.operand, ctx)], ([value]) => {
-				if (isRich(value)) return operate('/', value, 100)
-				const number = toNumber(value, 'UNARY_PERCENT')
-				return isCellError(number) ? number : number / 100
-			})
+			return mapScalars([evaluate(node.operand, ctx)], ([value]) => percentOf(value))
 		case 'range': {
 			const dynamic = readsDynamicReference(node.left) || readsDynamicReference(node.right)
 			return rangeBetween(evaluate(node.left, ctx), evaluate(node.right, ctx), ctx, dynamic)
 		}
 		case 'binary': {
+			const withInfinity = isComparison(node.op) ? comparedWithInfinity(node.op, node.left, node.right, ctx) : null
+			if (withInfinity !== null) return withInfinity
 			const left = evaluate(node.left, ctx)
 			const right = evaluate(node.right, ctx)
 			return mapScalars([left, right], ([a, b]) => binary(node.op, a, b))
 		}
 		case 'equation':
-			return err('#VALUE!', 'An equation (==) can only be given to a function that solves it.')
+			return err('#VALUE!', 'An equation (==) can only be given to a function that solves it, such as SOLVE')
 		case 'value':
-			return node.value
+			// `∞` stands only in a comparison (`comparedWithInfinity`) or as a bound a function reads from its tree
+			// (`infinityArgument`); anywhere else it is no number to work with.
+			return isInfinite(node.value) ? err('#VALUE!', infinityHasNoArithmetic) : node.value
 		case 'unit':
 		case 'prefix':
 		case 'postfix':
 		case 'convert':
-			// Only note maths writes these; a formula that holds one was built by hand, not parsed.
-			return err('#ERROR!', 'This notation is read only in note maths, not in formulas.')
+			return notationValue(node, evaluate(node.operand, ctx))
 	}
+}
+
+/**
+ * Why ∞ has no answer outside a comparison. Without it, `∞ + 1` would join the two as text, as `+` does with
+ * text, and `SUM(∞, -∞)` would answer NaN.
+ */
+const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'
+
+/** Whether an operator compares. */
+const isComparison = (op: string) => op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>='
+
+/** The constant a bare `e`, `π` or `pi` (any case) is where no named range has that name; undefined for any other name. */
+function namedConstant(node: Extract<Node, { type: 'name' }>, ctx: EvalContext): Value | undefined {
+	if (node.name === 'e') return call('EXP', [{ type: 'number', value: 1, start: node.start, end: node.end }], ctx)
+	if (node.name === 'π' || node.name.toLowerCase() === 'pi') return call('PI', [], ctx)
+	return undefined
+}
+
+/** `value%`: a hundredth of it, element by element; a percentage of a date is refused (`percentages.ts`). */
+function percentOf(value: Scalar): Scalar {
+	if (holdsDate(value)) return err('#VALUE!', dateRefused)
+	if (isRich(value)) return operate('/', value, 100)
+	const number = operandNumber(value)
+	return isCellError(number) ? number : number / 100
+}
+
+/** A value as words in a message: a list's elements one after another (`1, 4, 9`), as a note shows a list. */
+function writtenOut(value: Value): string {
+	const elements = isMulti(value) ? toMatrix(value).flat() : [toScalar(value)]
+	return elements.map((element) => String(toText(element))).join(', ')
+}
+
+/**
+ * A comparison with `∞` written on a side (`$x < ∞`, `-∞ <= $d`), or null when neither side is one. The other
+ * side is compared by the number it stands for, so a quantity compares by its amount and a date by its serial;
+ * text, TRUE/FALSE and lists have no place beside ∞.
+ */
+function comparedWithInfinity(op: string, leftNode: Node, rightNode: Node, ctx: EvalContext): Value | null {
+	const infinite = [infinityOf(leftNode), infinityOf(rightNode)]
+	if (infinite[0] === null && infinite[1] === null) return null
+	const sides: number[] = []
+	for (const [i, node] of [leftNode, rightNode].entries()) {
+		const known = infinite[i]
+		if (known !== null) {
+			sides.push(known)
+			continue
+		}
+		const value = evaluate(node, ctx)
+		if (isCellError(value)) return value
+		const scalar = isMulti(value) ? null : toScalar(value)
+		if (isCellError(scalar)) return scalar
+		const number = scalar === null || typeof scalar === 'boolean' ? null : typeof scalar === 'number' ? scalar : isRich(scalar) ? chartNumber(scalar) : textToNumber(scalar)
+		if (number === null || Number.isNaN(number)) return err('#VALUE!', `∞ compares only with a number: ${writtenOut(value)}`)
+		sides.push(number)
+	}
+	return compare(op, sides[0] === sides[1] ? 0 : sides[0] < sides[1] ? -1 : 1)
 }
 
 /**
@@ -176,7 +240,7 @@ function call(name: string, args: Node[], ctx: EvalContext): Value {
 /** Each context's binder, made once: a formula with many calls shares it. */
 const binders = new WeakMap<EvalContext, Binder>()
 
-/** How a `=` formula works out a call's arguments: by Sheets' rules, in its context. */
+/** How a call's arguments are worked out, in a note, a formula or a cell alike: by the one evaluator, in its context. */
 function formulaBinder(ctx: EvalContext): Binder {
 	let binder = binders.get(ctx)
 	if (!binder) {
@@ -184,6 +248,7 @@ function formulaBinder(ctx: EvalContext): Binder {
 			variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)),
 			value: (node) => evaluate(node, ctx),
 			exactly: (node) => evaluate(node, inExactMode(ctx)),
+			decimally: (node) => evaluate(node, outsideExactMode(ctx)),
 			withUnknowns: (names) => formulaBinder(withUnknownNames(ctx, names))
 		}
 		binders.set(ctx, binder)
@@ -215,10 +280,19 @@ function withUnknownNames(ctx: EvalContext, names: readonly string[]): EvalConte
  * fields, which a spread object would lose; each method is called on the original.
  */
 function inExactMode(ctx: EvalContext): EvalContext {
-	if (ctx.exact) return ctx
+	return ctx.exact ? ctx : withExact(ctx, true)
+}
+
+/** The same context outside exact mode (`Binder.decimally`), even inside EXACTLY; as it is where it already is. */
+function outsideExactMode(ctx: EvalContext): EvalContext {
+	return ctx.exact ? withExact(ctx, false) : ctx
+}
+
+/** A proxy of a context whose `exact` is `exact`, its methods called on the original (see `inExactMode`). */
+function withExact(ctx: EvalContext, exact: boolean): EvalContext {
 	return new Proxy(ctx, {
 		get(target, key) {
-			if (key === 'exact') return true
+			if (key === 'exact') return exact
 			const member = Reflect.get(target, key, target)
 			return typeof member === 'function' ? member.bind(target) : member
 		}
@@ -227,9 +301,8 @@ function inExactMode(ctx: EvalContext): EvalContext {
 
 /**
  * Calls a function with its argument trees, handing them over as its calling convention asks: values
- * worked out left to right, thunks, or the trees themselves with the binder. Note maths calls this too
- * (`variables/spreadsheet-functions.ts`), with a binder that works arguments out by note rules.
- * @param bind - works out an argument's value and a `$name`'s, in the caller's dialect
+ * worked out left to right, thunks, or the trees themselves with the binder.
+ * @param bind - works out an argument's value and a `$name`'s, in the call's context
  * @returns the function's value, or `#N/A` naming the expected count when there are too few or too many arguments
  */
 export function callDefinition(definition: FunctionDefinition, args: Node[], bind: Binder, ctx: EvalContext): Value {
@@ -239,11 +312,14 @@ export function callDefinition(definition: FunctionDefinition, args: Node[], bin
 	}
 	switch (definition.call) {
 		case 'values': {
-			const impl = (ctx.exact && definition.exact) || (ctx.dialect !== 'note' && definition.sheetsForm) || definition.impl
+			const impl = (ctx.exact && definition.exact) || definition.impl
 			// A list of solutions reaches every function as the array it is (`asArgument`).
-			return impl(
-				args.map((arg) => asArgument(bind.value(arg))),
-				ctx
+			return asDate(
+				name,
+				impl(
+					args.map((arg) => asArgument(bind.value(arg))),
+					ctx
+				)
 			)
 		}
 		case 'thunks':
@@ -256,6 +332,29 @@ export function callDefinition(definition: FunctionDefinition, args: Node[], bin
 	}
 }
 
+/**
+ * The functions whose answer is a date (as a Sheets serial), and which part of one: they answer a date
+ * everywhere (rule 20), so `TODAY() =` shows 2026-12-12, `2026-12-24 - TODAY()` is the days between, and a cell
+ * shows it in its date format. A date calculates as its serial does (`DATE(2026, 12, 24) + 1` is the next day).
+ */
+const dateFunctions: Readonly<Record<string, 'date' | 'datetime'>> = {
+	TODAY: 'date',
+	NOW: 'datetime',
+	DATE: 'date',
+	DATEVALUE: 'date',
+	EDATE: 'date',
+	EOMONTH: 'date',
+	WORKDAY: 'date',
+	'WORKDAY.INTL': 'date'
+}
+
+/** A date function's serial answer as a date value, element by element; any other answer as it is. */
+function asDate(name: string, value: Value): Value {
+	const part = dateFunctions[name]
+	if (!part) return value
+	return mapScalars([value], ([serial]) => (typeof serial === 'number' && Number.isFinite(serial) ? dateValue(serial, part) : serial))
+}
+
 /** "1", "between 1 and 3" or "at least 1", for argument-count messages. */
 function expectedCount(min: number, max: number): string {
 	if (min === max) return String(min)
@@ -263,35 +362,53 @@ function expectedCount(min: number, max: number): string {
 	return `between ${min} and ${max}`
 }
 
-/** `-value`; a rich value keeps its kind (`-1/3` stays exact, `-5 km` a quantity). */
+/** `-value`; a rich value keeps its kind (`-1/3` stays exact, `-5 km` a quantity), and ∞ is -∞. */
 function negate(value: Scalar): Scalar {
+	if (isInfinite(value)) return -value
 	if (isRich(value)) return operate('*', -1, value)
-	const number = toNumber(value, 'UMINUS')
+	const number = operandNumber(value)
 	if (isCellError(number)) return number
 	return number === 0 ? 0 : -number
 }
 
-/** One operator applied to two values, Sheets style. Errors on the left win. */
+/**
+ * A plain operand as an operator reads it: as Sheets reads it (`"5"`, `"$5"`, `"50%"` and `""` are numbers,
+ * TRUE and FALSE 1 and 0, a blank 0), with a plain reason for text that is no number.
+ */
+function operandNumber(value: Scalar): number | CellError {
+	if (typeof value !== 'string') return toNumber(value)
+	return textToNumber(value) ?? err('#VALUE!', `Not a number: ${value}`)
+}
+
+/** Whether `+` joins its operands as text (rule 6): a side is text Sheets reads as no number, where Sheets errs. */
+const joinsText = (a: Scalar, b: Scalar) => (typeof a === 'string' && textToNumber(a) === null) || (typeof b === 'string' && textToNumber(b) === null)
+
+/** One operator applied to two values. Errors on the left win. */
 export function binary(op: string, a: Scalar, b: Scalar): Scalar {
 	if (isCellError(a)) return a
 	if (isCellError(b)) return b
-	if (op === '&') {
+	if (op === '&' || (op === '+' && joinsText(a, b) && !isInfinite(a) && !isInfinite(b))) {
 		const left = toText(a)
 		const right = toText(b)
 		if (isCellError(left)) return left
 		if (isCellError(right)) return right
 		return left + right
 	}
-	if (op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>=') {
-		return eitherRich(a, b) ? compareRich(op, a, b) : compare(op, compareValues(a, b))
-	}
+	if (isComparison(op)) return eitherRich(a, b) ? compareRich(op, a, b) : compare(op, compareValues(a, b))
+	if (isInfinite(a) || isInfinite(b)) return err('#VALUE!', infinityHasNoArithmetic)
 	if (eitherRich(a, b) && isArithmeticOperator(op)) return operateRich(op, a, b)
 
-	const name = operatorNames[op]
-	const left = toNumber(a, name, 1)
+	const left = operandNumber(a)
 	if (isCellError(left)) return left
-	const right = toNumber(b, name, 2)
+	const right = operandNumber(b)
 	if (isCellError(right)) return right
+	const value = arithmetic(op, left, right)
+	if (isCellError(value) || Number.isFinite(value)) return value
+	return err('#NUM!', 'Not a finite number')
+}
+
+/** Arithmetic on two plain numbers; division by zero (and zero to a negative power) is `#DIV/0!`. */
+function arithmetic(op: string, left: number, right: number): number | CellError {
 	switch (op) {
 		case '+':
 			return left + right
@@ -300,14 +417,11 @@ export function binary(op: string, a: Scalar, b: Scalar): Scalar {
 		case '*':
 			return left * right
 		case '/':
-			return right === 0 ? err('#DIV/0!', 'Function DIVIDE parameter 2 cannot be zero.') : left / right
-		case '^': {
-			if (left === 0 && right < 0) return err('#DIV/0!', 'Function POW parameter 1 cannot be zero when parameter 2 is negative.')
-			const value = left ** right
-			return Number.isFinite(value) ? value : err('#NUM!', 'Function POW caused a number that is not real or too large.')
-		}
+			return right === 0 ? err('#DIV/0!', 'Division by zero') : left / right
+		case '^':
+			return left === 0 && right < 0 ? err('#DIV/0!', 'Division by zero') : left ** right
 	}
-	return err('#ERROR!', `Unknown operator ${op}.`)
+	return err('#ERROR!', `Unknown operator ${op}`)
 }
 
 /*
@@ -321,12 +435,13 @@ export function binary(op: string, a: Scalar, b: Scalar): Scalar {
 
 /** An arithmetic operator with at least one rich operand, through `math/arithmetic.ts`. */
 function operateRich(op: ArithmeticOperator, a: Scalar, b: Scalar): Scalar {
-	const name = operatorNames[op] ?? op
-	const left = isRich(a) ? a : toNumber(a, name, 1)
+	const left = isRich(a) ? a : operandNumber(a)
 	if (isCellError(left)) return left
-	const right = isRich(b) ? b : toNumber(b, name, 2)
+	const right = isRich(b) ? b : operandNumber(b)
 	if (isCellError(right)) return right
-	return operate(op, left, right)
+	const value = operate(op, left, right)
+	// (The value core names the function; an operator's division by zero says so plainly, as the plain path does.)
+	return isCellError(value) && value.error === '#DIV/0!' ? err('#DIV/0!', 'Division by zero') : value
 }
 
 /** A comparison with at least one rich operand: `=` and `<>` by equality, the others by order, which may refuse. */
@@ -367,8 +482,7 @@ function arrayLiteral(rows: Node[][], ctx: EvalContext): Value {
 
 /**
  * An array literal's value from its element trees (see `arrayLiteral`), each worked out by `valueOf` as it
- * is reached: a row that doesn't fit stops before the rows after it are worked out. Note maths' `{…}`
- * uses it with note rules, so both dialects stack alike.
+ * is reached: a row that doesn't fit stops before the rows after it are worked out.
  */
 export function stackArray(rows: Node[][], valueOf: (element: Node) => Value): Value {
 	const stacked: Matrix = []

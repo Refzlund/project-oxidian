@@ -5,7 +5,7 @@
 	The values between two ends, written as the function call that makes one: `INTERVAL(-2, 2)`, so
 	an inserted answer calculates again. An open end is written as two more arguments,
 	`INTERVAL(0, 1, TRUE, FALSE)` (the lower end open, the upper closed); both closed leaves them out.
-	An end may be ∞: `INTERVAL(2, ∞, FALSE, TRUE)`, written `"∞"` where a formula reads it (`math/infinity.ts`).
+	An end may be ∞: `INTERVAL(2, ∞, FALSE, TRUE)`, everywhere; a quoted `"∞"`, as cells once wrote it, still reads.
 */
 
 import { infiniteValue, infinityWritten, isInfinite } from '../infinity'
@@ -15,7 +15,7 @@ import { interval, type Interval, type Scalar } from '../value'
 
 /** The text of an interval: `INTERVAL(-2, 2)`, with the open flags only when an end is open. */
 export function intervalText(value: Interval, style: TextStyle): string {
-	const written = (end: Scalar) => (isInfinite(end) ? infinityWritten(end, style.quotesInfinity === true) : style.scalar(end))
+	const written = (end: Scalar) => (isInfinite(end) ? infinityWritten(end) : style.scalar(end))
 	const ends = [written(value.lo), written(value.hi)]
 	if (value.loOpen || value.hiOpen) ends.push(flag(value.loOpen), flag(value.hiOpen))
 	return `INTERVAL(${ends.join(', ')})`

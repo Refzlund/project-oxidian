@@ -313,13 +313,15 @@ export function splitInput(input: string | undefined): InputShape {
 		const expression = expressionEnd(input, from, end)
 		return expression === end ? { kind: 'formula', name: named[1], start: from, end } : { kind: 'formula', name: named[1], start: from, end: expression, asks: true }
 	}
-	// A calculation ending in `=` (`$test + 2 =`) is found by the note's own rule (`findQuery`), so a cell and a
-	// note agree on what asks for an answer; the answer is worked out by the sheet, as a named cell's is.
+	// A calculation ending in `=` (`$test + 2 =`, `A1 * 2 =`) is found by the note's own rule (`findQuery`), read
+	// as the sheet reads maths, so a cell and a note agree on what asks for an answer; the answer is worked out by
+	// the sheet, as a named cell's is. One the rule refuses (`10 % 3 =`: write MOD(10, 3)) is that error.
 	if (!keptAsText(input) && !content.includes('{{')) {
-		const query = findQuery(content)
+		const query = findQuery(content, 'sheet')
 		if (query) {
 			const from = start + query.expressionStart
-			return { kind: 'formula', start: from, end: from + query.expression.length, asks: true, query: true }
+			const refused = query.refused !== undefined && { refused: query.refused }
+			return { kind: 'formula', start: from, end: from + query.expression.length, asks: true, query: true, ...refused }
 		}
 	}
 	if (keptAsText(input) || !content.includes('{{')) return { kind: 'literal', start, end }
@@ -392,6 +394,16 @@ export function readLiteral(input: string | undefined): Literal {
 	if (!input) return parseLiteral(input)
 	const { start, end } = unwrapEmphasis(input)
 	return parseLiteral(start === 0 && end === input.length ? input : input.slice(start, end))
+}
+
+/**
+ * Whether a cell's expression is a formula's, after its own `=`, so a top-level `=` compares (`=A1=B1`, and a
+ * named cell `$ok =A1=B1`; rule 7). A cell asking as a note does (`A1 = 3 =`) and a `{{$x = …}}` assignment
+ * have no such `=`: there, as in a note, a top-level `=` isn't maths. The workbook calculates by it and the
+ * xlsx writer exports by it, so a cell goes out to Excel read as it calculates here.
+ */
+export function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
+	return !shape.query && !(shape.braced && shape.name !== undefined)
 }
 
 /** A formula input cut just after its expression, so tokens read from `shape.start` stop before closing emphasis. */

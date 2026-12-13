@@ -6,9 +6,9 @@
 	(Math Q7): COMPLEX, IMSUM, IMSQRT, IMABS… They take what Sheets takes (text such as `"3+4i"`, `"1-j"`,
 	a number) and also Oxidian's complex values, so `IMSQRT(-4)` in a note is `2i` and `IMABS(3 + 4i)` is 5.
 
-	→ KEY: a complex answer is Sheets' text in a `=` formula (`=IMSUM("3+4i", "1-i")` is the text `4+3i`,
-	  so ISTEXT and `&` behave exactly as in Sheets; decision 2), and a complex value in note maths (`4 + 3i`),
-	  where it calculates on. One meaning, two forms: `sheetsForm` is the formula's (`definition.ts`).
+	→ KEY: a complex answer is a complex value everywhere, a note and a cell alike (`4 + 3i`; Tasks/One maths
+	  language, rule 21), where it calculates on. Text such as `"3+4i"` is still read as an argument, and an
+	  Excel export writes Sheets' text (`math/export-form.ts`).
 	→ KEY: Sheets' own real functions keep Sheets' answers: `SQRT(-4)` and `ABS(3 + 4i)` stay errors.
 	→ NOTE: these are Oxidian's own implementations, not formula.js's: formula.js gets IMSQRT(-4) wrong
 	  (the negative root), returns IMAGINARY("4i") as text, can't read `1E+21`, and lacks IMTANH, IMCOTH
@@ -22,7 +22,7 @@
 import { isCellError, type CellError } from '../../sheets/model'
 import { finite } from '../../sheets/engine/functions/arguments'
 import { define, type FunctionDefinition } from '../../sheets/engine/functions/definition'
-import { err, isMatrix, isRange, mapScalars, numberToText, toNumber, type Scalar, type Value } from '../../sheets/engine/values'
+import { err, isMatrix, isRange, mapScalars, toNumber, type Scalar, type Value } from '../../sheets/engine/values'
 import { richToNumber } from '../coerce'
 import {
 	complexAbs,
@@ -33,7 +33,6 @@ import {
 	complexTrigonometry,
 	finiteAnswer,
 	readSheetsComplex,
-	sheetsComplexText,
 	type ComplexTrigonometry,
 	type ImaginaryUnit
 } from '../kinds/complex'
@@ -75,15 +74,14 @@ function answerUnit(args: readonly ComplexArgument[], fn: string): ImaginaryUnit
 }
 
 /**
- * A complex answer in a dialect's form: Sheets' text in a `=` formula, the value in note maths. An answer past a
- * float's range is `#NUM!` naming the function, never text such as `#NUM!+i`.
+ * A complex answer, or the error that stands for it. An answer past a float's range is `#NUM!` naming the
+ * function, never a value with an infinite part.
+ * @param unit - the imaginary unit the arguments were written with: two at once are an error
  */
-function inForm(answer: Complex | CellError, unit: ImaginaryUnit | CellError, sheets: boolean, fn: string): Scalar {
+function inForm(answer: Complex | CellError, unit: ImaginaryUnit | CellError, fn: string): Scalar {
 	if (isCellError(answer)) return answer
 	if (isCellError(unit)) return unit
-	const checked = finiteAnswer(answer, fn)
-	if (isCellError(checked)) return checked
-	return sheets ? sheetsComplexText(checked, unit, numberToText) : checked
+	return finiteAnswer(answer, fn)
 }
 
 /** The upper-case name in a signature (`IMSQRT(complex_number)` → `IMSQRT`). */
@@ -91,27 +89,25 @@ const nameOf = (signature: string) => signature.slice(0, signature.indexOf('('))
 
 /**
  * A function of complex arguments answering a complex number, per cell (arrays cell by cell, as Sheets'
- * ARRAYFORMULA): Sheets' text in a `=` formula, a complex value in note maths.
+ * ARRAYFORMULA).
  * @param compute - the answer from the arguments read as complex numbers (`complexArgument`)
  */
 function complexValued(signature: string, description: string, compute: (args: Complex[]) => Complex | CellError): FunctionDefinition {
 	const name = nameOf(signature)
-	const run =
-		(sheets: boolean) =>
-		(args: Value[]): Value =>
-			mapScalars(args, (scalars) => {
-				const read: ComplexArgument[] = []
-				for (let i = 0; i < scalars.length; i++) {
-					const arg = complexArgument(scalars[i], name, i + 1)
-					if (isCellError(arg)) return arg
-					read.push(arg)
-				}
-				return inForm(compute(read.map((arg) => arg.value)), answerUnit(read, name), sheets, name)
-			})
-	return define('Engineering', signature, description, run(false), { sheetsForm: run(true) })
+	return define('Engineering', signature, description, (args: Value[]): Value =>
+		mapScalars(args, (scalars) => {
+			const read: ComplexArgument[] = []
+			for (let i = 0; i < scalars.length; i++) {
+				const arg = complexArgument(scalars[i], name, i + 1)
+				if (isCellError(arg)) return arg
+				read.push(arg)
+			}
+			return inForm(compute(read.map((arg) => arg.value)), answerUnit(read, name), name)
+		})
+	)
 }
 
-/** A function of one complex argument answering a real number (IMABS, IMREAL…), the same in both dialects. */
+/** A function of one complex argument answering a real number (IMABS, IMREAL…). */
 function realValued(signature: string, description: string, compute: (value: Complex) => number | CellError): FunctionDefinition {
 	const name = nameOf(signature)
 	return define('Engineering', signature, description, (args) =>
@@ -128,28 +124,25 @@ function realValued(signature: string, description: string, compute: (value: Com
  */
 function complexAggregate(signature: string, description: string, start: Complex, step: (total: Complex, next: Complex) => Complex | CellError): FunctionDefinition {
 	const name = nameOf(signature)
-	const run =
-		(sheets: boolean) =>
-		(args: Value[]): Value => {
-			const read: ComplexArgument[] = []
-			for (let i = 0; i < args.length; i++) {
-				const arg = args[i]
-				const values = isRange(arg) ? arg.values.flat() : isMatrix(arg) ? arg.flat() : [arg]
-				for (const value of values) {
-					if (value === null && (isRange(arg) || isMatrix(arg))) continue
-					const one = complexArgument(value, name, i + 1)
-					if (isCellError(one)) return one
-					read.push(one)
-				}
+	return define('Engineering', signature, description, (args: Value[]): Value => {
+		const read: ComplexArgument[] = []
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i]
+			const values = isRange(arg) ? arg.values.flat() : isMatrix(arg) ? arg.flat() : [arg]
+			for (const value of values) {
+				if (value === null && (isRange(arg) || isMatrix(arg))) continue
+				const one = complexArgument(value, name, i + 1)
+				if (isCellError(one)) return one
+				read.push(one)
 			}
-			let total: Complex | CellError = start
-			for (const arg of read) {
-				total = step(total, arg.value)
-				if (isCellError(total)) return total
-			}
-			return inForm(total, answerUnit(read, name), sheets, name)
 		}
-	return define('Engineering', signature, description, run(false), { sheetsForm: run(true) })
+		let total: Complex | CellError = start
+		for (const arg of read) {
+			total = step(total, arg.value)
+			if (isCellError(total)) return total
+		}
+		return inForm(total, answerUnit(read, name), name)
+	})
 }
 
 /** One of Sheets' trigonometric or hyperbolic IM functions. */
@@ -167,10 +160,8 @@ function realArgument(value: Complex, fn: string, position: number): number | Ce
 	return value.im === 0 ? value.re : err('#VALUE!', `Function ${fn} parameter ${position} expects a real number.`)
 }
 
-/**
- * COMPLEX(real, imaginary, [unit]): Sheets' text in a `=` formula (`3+4i`, `3+4j`), a complex value in note maths.
- */
-function complexFunction(sheets: boolean) {
+/** COMPLEX(real, imaginary, [unit]): a complex value (an Excel export writes it `3+4i` or `3+4j`). */
+function complexFunction() {
 	return (args: Value[]): Value =>
 		mapScalars(args, ([real, imaginary, written]) => {
 			// Left out or left blank (`COMPLEX(3, 4, )`), the unit is `i`.
@@ -181,15 +172,13 @@ function complexFunction(sheets: boolean) {
 			if (isCellError(im)) return im
 			if (isCellError(unit)) return unit
 			if (unit !== 'i' && unit !== 'j') return err('#VALUE!', `Function COMPLEX parameter 3 value is '${String(unit)}'. It should be "i" or "j".`)
-			return inForm(complex(re, im), unit, sheets, 'COMPLEX')
+			return inForm(complex(re, im), unit, 'COMPLEX')
 		})
 }
 
 /** The IM functions, under Sheets' names. */
 export const complexFunctions: FunctionDefinition[] = [
-	define('Engineering', 'COMPLEX(real_part, imaginary_part, [suffix])', 'Creates a complex number from its real and imaginary parts.', complexFunction(false), {
-		sheetsForm: complexFunction(true)
-	}),
+	define('Engineering', 'COMPLEX(real_part, imaginary_part, [suffix])', 'Creates a complex number from its real and imaginary parts.', complexFunction()),
 	realValued('IMREAL(complex_number)', 'Returns the real part of a complex number.', (value) => value.re),
 	realValued('IMAGINARY(complex_number)', 'Returns the imaginary part of a complex number.', (value) => value.im),
 	// → GOTCHA: keep `complexAbs` wrapped in a lambda, never passed bare. The registry imports every function

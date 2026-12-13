@@ -23,6 +23,7 @@ const { evaluateFormula } = await import('../variables/spreadsheet-functions')
 const { Workbook } = await import('./engine/workbook')
 const { sheetBlock } = await import('./format')
 const { spreadsheetWith } = await import('./engine/workbook-fixture')
+const { isRich } = await import('../math/value')
 const { resolveData } = await import('../charts/resolve-data')
 const { mathJobsFixture } = await import('../math/jobs-fixture')
 const { nextVariables } = await import('../variables/frontmatter')
@@ -128,8 +129,8 @@ describe('error cells in a range stay errors', () => {
 		const { formula, ready } = setup({ Budget: budget, Note: { text: '' } })
 		await ready()
 		// (Not 4 and 2, as when the error came through as the text "#DIV/0!", which SUM skips.)
-		expect(formula('Note', '=SUM({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero') })
-		expect(formula('Note', '=AVERAGE({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero') })
+		expect(formula('Note', '=SUM({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero'), code: '#DIV/0!' })
+		expect(formula('Note', '=AVERAGE({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero'), code: '#DIV/0!' })
 		expect(formula('Note', '=IFERROR(SUM({{Budget:A1:A3}}), -1)')).toEqual({ value: -1 })
 	})
 
@@ -370,7 +371,8 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 			return Object.fromEntries(['a', 'b', 'd', 'e', 't', 'other'].map((name) => [name, (finalValues.get(name) as { value: unknown }).value]))
 		}
 		const first = values()
-		expect(Object.values(first).every((value) => typeof value === 'number')).toBe(true)
+		// (NOW answers a date, rule 20; the others numbers.)
+		expect(Object.values(first).every((value) => typeof value === 'number' || (isRich(value) && value.kind === 'date'))).toBe(true)
 		// Worked out again (an answer arrived) a moment later: the block's workbook is kept, and calculates
 		// its RAND and NOW cells again.
 		await Bun.sleep(5)

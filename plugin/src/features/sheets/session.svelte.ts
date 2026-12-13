@@ -160,7 +160,7 @@ export interface EditState {
 	completion?: { text: string; entry: string } | null
 	/** Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`. */
 	maths?: boolean
-	/** A maths palette pick that started the edit (`math-cell.ts`, `startWithPick`): the maths field takes it as it opens, once (`takePick`). */
+	/** A maths palette pick that started the edit (`MathCellEditor.svelte`): the maths field takes it as it opens, once (`takePick`). Nothing sets it since the palette shows only while a maths cell is edited (2026-12-13; see `cellPalette`). */
 	pick?: string
 	/**
 	 * The `source` of the quote cell the edit opened on (its words, not typed over): decided as it opened, so the
@@ -589,7 +589,7 @@ export class SheetSession {
 	/**
 	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
 	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `pick`: a
-	 * maths palette pick the edit starts with (`math-cell.ts`, `startWithPick`).
+	 * maths palette pick the edit starts with (nothing passes one now: `cellPalette`).
 	 */
 	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string } = {}) {
 		const { row, col } = this.selection.active

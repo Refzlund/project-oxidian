@@ -74,6 +74,23 @@ describe('Ctrl+Space', () => {
 		expect(manager.current).toBe(s)
 	})
 
+	test('at a line’s start it opens, and stays open while a name is typed on, though it never opens there unasked', () => {
+		const { s, trigger } = suggest()
+		const editor = editorAt('- ')
+		expect(s.openHere(editor as unknown as Editor, null)).toBe(true)
+		expect(s.context?.query).toBe('')
+		editor.set('- EXA')
+		trigger(editor)
+		expect(s.context?.query).toBe('EXA')
+		// A space ends the name, and with it what Ctrl+Space asked for.
+		editor.set('- EXA ')
+		trigger(editor)
+		expect(s.context).toBeNull()
+		editor.set('- EXA')
+		trigger(editor)
+		expect(s.context).toBeNull()
+	})
+
 	test('in prose it does nothing, so the key falls through', () => {
 		const { s, manager } = suggest()
 		expect(s.openHere(editorAt('Hello there') as unknown as Editor, null)).toBe(false)

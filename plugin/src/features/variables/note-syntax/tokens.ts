@@ -12,12 +12,17 @@
 	  needs: prose and LaTeX are told from maths this way.
 */
 
+import type { ReferenceText } from '../../sheets/engine/reference-text'
+import type { CellError } from '../../sheets/model'
 import { findBraces, type BraceMatch } from '../brace'
+import type { WrittenFraction } from './fractions'
 
 /** What a stretch of note maths is, and where it is in the text (`start` inclusive, `end` exclusive). */
 export type Token = { start: number; end: number } & (
 	/** A number; `text` as written when it has more digits than a float holds (`literalText`). */
 	| { kind: 'number'; value: number; text?: string }
+	/** A set fraction, `½`, `1½`, `3⁄4`, `¹⁄₂` (`fractions.ts`): one operand, as a number is. */
+	| { kind: 'fraction'; fraction: WrittenFraction }
 	/** A number followed by the imaginary unit, `3i` (`imaginary.ts`): `value` is its imaginary part. */
 	| { kind: 'imaginary'; value: number }
 	/** A superscript power straight after a number, a `)` or a constant, `3²` (`notation.ts`): `value` is the power. */
@@ -52,6 +57,12 @@ export type Token = { start: number; end: number } & (
 	 * time alone, or the date and time when a date is written (`times.ts`). `zone` as `time-zones.ts` writes it.
 	 */
 	| { kind: 'time'; serial: number; part: 'time' | 'datetime'; zone: string }
+	/** An error value written out, `#N/A`, `#DIV/0!` (`core.ts`). */
+	| { kind: 'error'; code: CellError['error'] }
+	/** A spreadsheet's cell or range, `A1`, `$B$2:C3`, `'Sheet 2'!A1` (`cells.ts`; only in a spreadsheet). */
+	| { kind: 'cell'; ref: ReferenceText }
+	/** A bare word: a spreadsheet's named range (`cells.ts`; only in a spreadsheet). */
+	| { kind: 'name'; name: string }
 )
 
 /** A stretch of a question in words that the question is about (`Oct 14` in `days until Oct 14`). */
@@ -88,11 +99,24 @@ const spacesAfter = /\s*/y
 /**
  * The tokens of `text`, or null when some stretch of it is no token any reader reads.
  * @param readers - sorted by `order`
+ * @param from - where to start: a cell's formula is read from just after its `=` (or its name's), and its
+ *   tokens keep their places in the whole input
  */
-export function tokenize(text: string, readers: readonly TokenReader[]): Token[] | null {
+export function tokenize(text: string, readers: readonly TokenReader[], from = 0): Token[] | null {
+	const read = readTokens(text, readers, from)
+	return read.stoppedAt === null ? read.tokens : null
+}
+
+/**
+ * The tokens of `text` up to where no reader reads one: all of them with `stoppedAt` null, or those before
+ * `stoppedAt`, the offset of the first stretch no reader reads (where a formula's parse error points).
+ * @param readers - sorted by `order`
+ * @param from - where to start (see `tokenize`)
+ */
+export function readTokens(text: string, readers: readonly TokenReader[], from = 0): { tokens: Token[]; stoppedAt: number | null } {
 	const tokens: Token[] = []
 	const source = sourceOf(text)
-	let at = 0
+	let at = from
 	while (at < text.length) {
 		// Plain spaces by hand, as most gaps are one; any other whitespace through the regex.
 		let start = at
@@ -104,11 +128,11 @@ export function tokenize(text: string, readers: readonly TokenReader[]): Token[]
 		}
 		if (start === text.length) break
 		const token = readAt(source, start, readers, tokens)
-		if (!token) return null
+		if (!token) return { tokens, stoppedAt: start }
 		tokens.push(token)
 		at = token.end
 	}
-	return tokens
+	return { tokens, stoppedAt: null }
 }
 
 /** The first token a reader reads at `at`, in reader order. */

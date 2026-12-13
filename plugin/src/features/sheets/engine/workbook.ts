@@ -64,7 +64,7 @@ import { busyError, busyIn, isCellError, type CellError, type CellValue, type Sp
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
-import { expressionText, splitInput, type InputShape } from './input'
+import { comparesAtTop, expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
@@ -580,7 +580,7 @@ export class Workbook {
 		} else if (shape.refused) node.parseError = node.value = err('#ERROR!', shape.refused)
 		else {
 			node.name = shape.name
-			const parsed = parseExpression(expressionText(input, shape), shape.start)
+			const parsed = parseExpression(expressionText(input, shape), shape.start, { comparesAtTop: comparesAtTop(shape) })
 			if (parsed.ok) node.formula = parsed.node
 			else node.parseError = node.value = parsed.error
 		}
@@ -1522,7 +1522,10 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	let named = false
 	for (const part of shape.parts) {
 		if (part.from > at) pieces.push(input.slice(at, part.from))
-		const parsed: ParseResult = part.refused ? { ok: false, error: err('#ERROR!', part.refused), at: part.start } : parseExpression(input.slice(0, part.end), part.start)
+		// (`{{$x = …}}` assigns, as in a note: only `{{=…}}` is a formula whose top-level `=` compares.)
+		const parsed: ParseResult = part.refused
+			? { ok: false, error: err('#ERROR!', part.refused), at: part.start }
+			: parseExpression(input.slice(0, part.end), part.start, { comparesAtTop: part.name === undefined })
 		// (Only the first `{{$x = …}}` names the cell; a later one shows its value without setting it.)
 		const sets = part.name !== undefined && !named
 		if (sets) named = true

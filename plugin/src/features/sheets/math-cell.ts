@@ -18,15 +18,25 @@
 	  sheet's history gets one step for the commit. (The runtime takes MathLive's undo keys away from every
 	  field, for notes' sake: a note's undo is the note's. So the field's are put back here.)
 	→ KEY: the maths palette (opt-in) takes a pick into the field: the note's button in a note's editor, or
-	  the sheet's own, above its style button, anywhere else (`cellPalette`). With no cell edited, a pick
-	  edits the selected cell, in a maths field, the pick in it (`startWithPick`).
-	→ NOTE: the Svelte components (`CellEditor.svelte`, `MathCellEditor.svelte`) only put the field on the
-	  page: every decision is here, where the tests reach it.
+	  the sheet's own, above its style button, anywhere else (`cellPalette`). It shows only while a cell is
+	  edited in a maths field, in the cell or in the formula bar.
+	→ KEY: the formula bar shows such a cell's formula drawn as maths, not its LaTeX, and is edited in a maths
+	  field of its own: the edit's field is wherever the typing is (`showsMathsField`), the other place draws
+	  the same formula as it is typed (`drawnFormula`), and a press on that drawing moves the typing there
+	  (`typeMathsIn`). Plain text and `=` formulas keep the bar's textarea.
+	→ GOTCHA: a field (or textarea) taken off the page while focused gets a blur in Chrome, and MathLive
+	  focuses its new field only 60 ms after being asked: that blur is never the user leaving the sheet
+	  (`sessionCallbacks`, `FormulaInput.svelte`). Read as one, it ended every maths cell's edit as it
+	  opened: the field showed for a frame or two.
+	→ NOTE: the Svelte components (`CellEditor.svelte`, `FormulaBar.svelte`, `MathCellEditor.svelte`,
+	  `DrawnFormula.svelte`) only put the field or the drawing on the page: every decision is here, where
+	  the tests reach it.
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { emptyInline, fieldLatex, writtenLatex } from '../maths-editor/latex-edit'
+import { emptyInline, fieldLatex, nameBoxNames, writtenLatex } from '../maths-editor/latex-edit'
 import { insertIntoField } from '../maths-editor/insert-maths'
+import { spokenNames } from '../maths-editor/name-speech'
 import { fieldPalette, underNoteButton } from '../maths-editor/palette/palette-button'
 import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
@@ -76,14 +86,14 @@ function fieldTakes(editor: StartedMathsEditor, text: string): boolean {
 /**
  * @description Whether an edit now goes on in a maths field, and with what text: it was opened on a cell
  * holding one formula and the text still is one that a field keeps as written (its text), or `$$` was
- * typed at the start of an empty cell (nothing yet). In the cell's own editor only: the formula bar keeps
- * its textarea.
+ * typed at the start of an empty cell (nothing yet). In the cell's editor or in the formula bar, wherever
+ * the edit is (`showsMathsField`).
  * @param editing - the edit, not yet in a maths field
  * @param editor - the maths editor the cell may use (`cellMathsEditor`)
  * @returns the text the edit goes on with, or null when it stays in the textarea
  */
 export function mathsEditStart(editing: EditState, editor: StartedMathsEditor): string | null {
-	if (editing.place !== 'cell' || editing.maths) return null
+	if (editing.maths) return null
 	const openedOnFormula = editing.original !== null && cellFormula(editing.original) !== null
 	if (openedOnFormula && fieldTakes(editor, editing.text)) return editing.text
 	if (editing.text === '$$' && (editing.original === null || editing.original === '')) return ''
@@ -91,13 +101,59 @@ export function mathsEditStart(editing: EditState, editor: StartedMathsEditor): 
 }
 
 /**
- * @description Whether the cell's editor shows the maths field now: the edit is in one, the cell's editor
- * has the typing, and the text is still a formula a field keeps (the formula bar may have changed it).
+ * @description Whether the cell's editor or the formula bar (`place`) shows the maths field now: the edit is
+ * in one, that place has the typing, and the text is still a formula a field keeps.
  * @param editing - the edit
  * @param editor - the maths editor the cell may use (`cellMathsEditor`)
+ * @param place - the cell's editor or the formula bar
  */
-export function showsMathsField(editing: EditState, editor: StartedMathsEditor): boolean {
-	return !!editing.maths && editing.place === 'cell' && (editing.text === '' || fieldTakes(editor, editing.text))
+export function showsMathsField(editing: EditState, editor: StartedMathsEditor, place: 'cell' | 'bar' = 'cell'): boolean {
+	return !!editing.maths && editing.place === place && (editing.text === '' || fieldTakes(editor, editing.text))
+}
+
+/**
+ * @description The formula `place` draws as maths, standing in for a field it hasn't: while the edit goes on
+ * in the other place's maths field, the same formula, drawn again as it is typed; and in the formula bar,
+ * nothing being typed, the active cell's formula where a maths field would edit it. Null where the place
+ * shows its textarea (plain text, an `=` formula, a formula a field wouldn't keep as written, an edit typed in
+ * a textarea), or its own field.
+ * @param place - the cell's editor or the formula bar
+ * @param editing - the edit, if any
+ * @param input - the active cell's input, for the bar when nothing is being typed
+ * @param editor - the maths editor the cell may use (`cellMathsEditor`)
+ * @returns the formula's LaTeX (`''` for an empty maths edit), or null
+ */
+export function drawnFormula(place: 'cell' | 'bar', editing: EditState | null, input: string, editor: StartedMathsEditor): string | null {
+	if (editing) return showsMathsField(editing, editor, place === 'cell' ? 'bar' : 'cell') ? (cellFormula(editing.text) ?? '') : null
+	return place === 'bar' && fieldTakes(editor, input) ? cellFormula(input) : null
+}
+
+/**
+ * @description What a screen reader hears of a formula drawn where no field is (`DrawnFormula.svelte`, whose
+ * label it is part of, so the formula itself is heard): MathLive's speech for it, made readable as a field's
+ * is (`spokenNames`: its markup out, a name's box as its name).
+ * @param editor - the maths editor
+ * @param latex - the formula, as between the cell's dollars
+ * @example spokenFormula(editor, '\\frac12') // "half"
+ */
+export function spokenFormula(editor: StartedMathsEditor, latex: string): string {
+	const shown = fieldLatex(latex)
+	return spokenNames(editor.runtime.mathlive.convertLatexToSpeakableText(shown), nameBoxNames(shown)).trim()
+}
+
+/**
+ * @description Typing moves to `place`'s maths field (a press on the formula drawn there, `drawnFormula`): the
+ * open edit moves there, or the active cell's edit starts there, in a maths field at once (with no textarea
+ * for a moment first, which `CellEditor.svelte`'s own switch to the field would leave on screen).
+ * @param session - the sheet's session
+ * @param place - the cell's editor or the formula bar
+ * @param editor - the maths editor the cell may use (`cellMathsEditor`)
+ */
+export function typeMathsIn(session: Pick<SheetSession, 'editing' | 'startEdit' | 'editIn' | 'editAsMaths'>, place: 'cell' | 'bar', editor: StartedMathsEditor) {
+	if (session.editing) session.editIn(place)
+	else session.startEdit({ place })
+	const start = session.editing ? mathsEditStart(session.editing, editor) : null
+	if (start !== null) session.editAsMaths(start)
 }
 
 /**
@@ -120,8 +176,11 @@ export interface MathCellCallbacks {
 	commit(then: CommitKey): void
 	/** Escape: what was typed is dropped. */
 	cancel(): void
-	/** The field lost the focus (the cell editor decides, once it has landed, whether typing ended). */
-	blur(): void
+	/**
+	 * The field lost the focus (the cell editor decides, once it has landed, whether typing ended).
+	 * @param field - the field, which may be leaving the page (its edit moving between the cell and the bar)
+	 */
+	blur(field: MathfieldElement): void
 }
 
 /** What of the session a cell's maths field acts on. */
@@ -131,6 +190,10 @@ export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updat
  * @description What a cell's maths field tells the session (`MathCellEditor.svelte` passes these). Losing
  * the focus ends the typing, as the textarea's does, once the focus has landed outside the sheet; the
  * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field.
+ * → GOTCHA: not a field taken off the page (the edit moving between the cell and the bar, or ending):
+ *   Chrome sends it a blur as it goes, and the focus is nowhere until the field that replaced it has it,
+ *   which MathLive gives it 60 ms after being asked (0.111.4, `onFocus`). Read as leaving the sheet, that
+ *   ended the edit (`FormulaInput.svelte` has the same rule).
  * @param session - the sheet's session
  * @param oncommit - commits, and moves on as the key says
  * @param doc - the document the field is in
@@ -141,8 +204,9 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
 		update: (input) => session.updateEdit(input, input.length),
 		commit: oncommit,
 		cancel: () => session.cancelEdit(),
-		blur: () =>
+		blur: (field) =>
 			win.setTimeout(() => {
+				if (!field.isConnected) return
 				const inPalette = !!doc.activeElement?.closest(`.${palettePopoverClass}`)
 				if (session.editing && !session.hasFocus() && !inPalette) session.commitEdit(null)
 			}, 0)
@@ -151,7 +215,7 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
 
 /**
  * @description The maths palette's part in a cell edited in `field`, called as the field is put on the page:
- * the pick that started the edit, if one did (`startWithPick`), goes into the field once it has mounted
+ * the pick that started the edit, if one did, goes into the field once it has mounted
  * (after the cell's formula, which `mathCellField` gives it then), its first box selected; and the palette's
  * button stands on the sheet while the cell is edited, a pick going into the field (opt-in: it shows while
  * the "Maths palette" setting is on). The button only where no note's button serves the sheet (its own view, a note in Reading
@@ -159,7 +223,9 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
  * (`standaloneField`). Side effects: the field's value, the button on the sheet's element.
  * @param editor - the maths editor, started
  * @param field - the cell's field, on the page
- * @param pick - the palette pick the edit started with (`SheetSession.takePick`), or null
+ * @param pick - the palette pick the edit started with (`SheetSession.takePick`), or null. → NOTE: nothing
+ *   starts an edit with a pick since the palette shows only while a maths cell is edited (2026-12-13); this,
+ *   `EditState.pick` and `takePick` can go once `MathCellEditor.svelte` stops passing it.
  * @returns what takes the button down (nothing to do where none was put up)
  */
 export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement, pick: string | null = null): () => void {
@@ -167,21 +233,6 @@ export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement,
 	const sheet = field.closest<HTMLElement>('.oxidian-sheet')
 	if (!sheet || !editor.palette || underNoteButton(sheet)) return () => {}
 	return fieldPalette(sheet, editor.palette, field)
-}
-
-/**
- * @description A maths palette pick on a sheet with no cell edited (`viewPalette`): edits the selected cell
- * in a maths field, the pick put in as it opens (`cellPalette`). A cell holding one formula is edited, the
- * pick at its end; any other is typed over with a new formula, as typing `$$` into it starts one (Escape
- * gives its input back). → NOTE: a formula the field can't keep as written opens in the textarea, as F2
- * opens it, and the pick goes nowhere.
- * @param session - the sheet's session
- * @param latex - the pick, `#?` for each empty box
- */
-export function startWithPick(session: Pick<SheetSession, 'selection' | 'inputText' | 'startEdit'>, latex: string) {
-	const { row, col } = session.selection.active
-	if (cellFormula(session.inputText(row, col)) !== null) session.startEdit({ pick: latex })
-	else session.startEdit({ text: '$$', pick: latex })
 }
 
 /**
@@ -239,7 +290,7 @@ export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: 
 		{ once: true }
 	)
 	field.addEventListener('input', () => callbacks.update(cellInput(field.getValue('latex'))))
-	field.addEventListener('focusout', () => callbacks.blur())
+	field.addEventListener('focusout', () => callbacks.blur(field))
 	// What the field holds now goes with a commit: MathLive sends its `input` a moment after a key (from a
 	// timer), so the cell's text may not have caught up yet.
 	const commit = (then: CommitKey) => {

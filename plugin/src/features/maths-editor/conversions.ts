@@ -340,6 +340,26 @@ function typeUnitSlash(field: MathfieldElement, typedOn: boolean): boolean {
 }
 
 /**
+ * @description Starts a fraction whose numerator is only the digits typed since a space, when a whole number stands
+ * before them: `1 1/2` is one and a half, `1\frac{1}{2}`, where MathLive's `/` would take every digit before it
+ * (`\frac{11}{2}`, as a space in maths leaves no trace). Side effects: the field's value, and the caret in the
+ * denominator's box.
+ * @param field - a field, its `/` key not yet passed on to MathLive
+ * @param digits - the digits typed straight on since a space, or '' when what was typed is otherwise
+ * @returns whether the fraction was started here (the key is then taken)
+ */
+function typeMixedFraction(field: MathfieldElement, digits: string): boolean {
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed || !/^\d+$/.test(digits)) return false
+	const end = field.position
+	const start = end - digits.length
+	const wholeBefore = start > 0 && /^\d$/.test(field.getValue(start - 1, start, 'latex'))
+	if (!wholeBefore || field.getValue(start, end, 'latex') !== digits) return false
+	field.selection = { ranges: [[start, end]], direction: 'forward' }
+	field.insert(`\\frac{${digits}}{#?}`, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+	return true
+}
+
+/**
  * @description Makes the next edit of a field an undo step of its own. MathLive joins consecutive edits
  * that insert the same kind of atom into one step (typed letters and a symbol after them are all
  * letters to it), so undoing a conversion would take the letters and digits typed before it along.
@@ -547,8 +567,10 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		}
 		// Typed straight on: the caret is where the last key typed, not put there by a press or an arrow key.
 		const typedOn = !moved() && !leavingBoundaries.has(last)
+		const numerator = typedOn && runSpaced ? run : ''
 		const latex = convert(key)
 		if (key === '/' && typeUnitSlash(field, typedOn)) return true
+		if (key === '/' && !off.has(fractionConversion) && typeMixedFraction(field, numerator)) return true
 		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
 		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
 		// behind the keyword, an arrow or a unit's slash (see the file note), isn't typed.

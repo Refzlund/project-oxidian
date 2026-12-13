@@ -55,6 +55,7 @@ import { isThreadId } from '../formatting/mark-tags'
 import { findMarkSpans, findSection, MarkAllocator, rulesText, sectionEdit, stringLines, styleText, usedMarkIds, withoutMarkTags } from '../formatting/marks'
 import { checkedStyle, styledTableMarkdown, withColumnAlignment, type StyledTable, type TableCell } from '../formatting/spreadsheet-table'
 import { readCell } from '../formatting/table-style'
+import { isRich } from '../math/value'
 
 /** A mark number's look, from the note's formatting section. */
 export type StyleOf = (id: number) => TextStyle | undefined
@@ -302,9 +303,11 @@ function tableCellOf(sheetId: string, row: number, col: number, header: boolean,
  *
  * @param shown - What the cell shows.
  */
-function numberOf(data: CellData | undefined, value: CellValue, shown: string): { text: string; code: string } | null {
+function numberOf(data: CellData | undefined, cellValue: CellValue, shown: string): { text: string; code: string } | null {
 	const code = numberFormatCode(data?.format)
 	if (!code || !writableCode(code)) return null
+	// A date a function answers (`=DATE(2026,1,5)`) is a date value, which goes as its serial does (rule 20).
+	const value = isRich(cellValue) && cellValue.kind === 'date' ? cellValue.serial : cellValue
 	if (typeof value !== 'number' || !Number.isFinite(value)) return { text: shown, code }
 	// A typed number's value is what the workbook read from this same text (`readLiteral`), so it reads back the same.
 	const typed = data?.input && splitInput(data.input).kind === 'literal' ? typedContent(data.input) : ''

@@ -42,7 +42,7 @@ describe('a number straight before `i` is imaginary', () => {
 })
 
 describe('`i` anywhere else is not maths', () => {
-	test.each(['i', '5 + i', 'i * 2', '3in', '3i2', '3ix', '3i_', 'xi', '2 items', 'Pi', '3 i', '3 * pi', '1e3i5'])('%p', (text) => {
+	test.each(['i', '5 + i', 'i * 2', '3in', '3i2', '3ix', '3i_', 'xi', '2 items', 'Pi', '3 i', '1e3i5'])('%p', (text) => {
 		expect(valueOf(text)).toBe('not maths')
 	})
 
@@ -59,9 +59,9 @@ describe('`i` anywhere else is not maths', () => {
 		expect(findQuery('The 3in pipe + 2 * 2 =')?.expression).toBe('2 * 2')
 	})
 
-	test('`=` formulas don’t read it, as Sheets doesn’t', () => {
+	test('`=` formulas read it too (one language, rule 9): Sheets has no meaning for it', () => {
 		const parsed = parseFormula('=3i + 1')
-		expect(parsed.ok).toBe(false)
+		expect(parsed.ok).toBe(true)
 	})
 })
 

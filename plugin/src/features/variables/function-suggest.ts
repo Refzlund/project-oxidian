@@ -11,7 +11,8 @@
 	  no reload.
 	→ NOTE: neither runs in code, comments, maths or frontmatter, where `done = True` is not a formula.
 	→ Ctrl+Space opens the list before a letter is typed (right after `=`, `(`, `,` or an operator in
-	  maths), through EditorSuggest's own `trigger`, which Obsidian doesn't publish (checked in 1.15.1).
+	  maths), and at the start of a line or a calculation, where it never opens unasked; then it follows the
+	  name typed there. It goes through EditorSuggest's own `trigger`, which Obsidian doesn't publish (checked in 1.15.1).
 	  Without it the key does nothing and falls through to whatever else uses it.
 */
 
@@ -39,7 +40,8 @@ export class FunctionSuggest extends EditorSuggest<FunctionHint> {
 
 	/**
 	 * Where Ctrl+Space opened the list: the line and its text up to the cursor. Obsidian checks again on every
-	 * editor update, so the list stays open while that spot is unchanged, then follows normal typing.
+	 * editor update, so the list stays open while that spot is unchanged or a name is typed on from it
+	 * (`continuesForced`), then follows normal typing.
 	 */
 	#forcedAt: { line: number; before: string } | null = null
 
@@ -84,7 +86,7 @@ export class FunctionSuggest extends EditorSuggest<FunctionHint> {
 	onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
 		if (!this.plugin.settings.data.math.enabled) return null
 		const before = editor.getLine(cursor.line).slice(0, cursor.ch)
-		const forced = this.#forcedAt?.line === cursor.line && this.#forcedAt.before === before
+		const forced = this.#forcedAt?.line === cursor.line && continuesForced(this.#forcedAt.before, before)
 		if (!forced) this.#forcedAt = null
 		const typed = forced ? forcedFunctionName(before) : typedFunctionName(before)
 		if (!typed || functionsStartingWith(typed.prefix).length === 0) return null
@@ -118,6 +120,15 @@ export class FunctionSuggest extends EditorSuggest<FunctionHint> {
 		const ch = start.ch + insert.length + (hasParenthesis ? 1 : 0)
 		editor.setCursor({ line: start.line, ch })
 	}
+}
+
+/**
+ * Whether the line up to the cursor (`before`) is still where Ctrl+Space opened the list (`forcedAt`), or
+ * only a name's letters typed on from there. At a line's start the list never opens unasked, so without
+ * this the first letter typed after Ctrl+Space would close it.
+ */
+function continuesForced(forcedAt: string, before: string): boolean {
+	return before.startsWith(forcedAt) && /^[\p{L}\p{N}_.]*$/u.test(before.slice(forcedAt.length))
 }
 
 /** Ctrl+Space in a note opens the function list where a function could start (see `FunctionSuggest.openHere`). */

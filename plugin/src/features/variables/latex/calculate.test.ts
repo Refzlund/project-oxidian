@@ -209,8 +209,8 @@ describe('a formula inside a calculation is the value it works out to', () => {
 		// `$a+$` is maths to Obsidian, but the `$` after it is the variable's: the line stays the calculation it was.
 		expect(answers('**$a = 3** **$b = 4**\n$a+$b =')).toEqual([['$a+$b', 7]])
 		expect(answers('**$a = 3**\n$a$ and $a * 2 =')).toEqual([['$a * 2', 6]])
-		// Right after an assignment's `=` the formula isn't read into the calculation: the variable would never get it.
-		expect(answers('**$r = $\\frac12$ + 1 =**').filter(([expression]) => String(expression).includes('+ 1'))).toEqual([])
+		// Right after an assignment's `=` the formula is read into the calculation, and the variable takes its answer.
+		expect(answers('**$r = $\\frac12$ + 1 =**')).toEqual([['$\\frac12$ + 1', 1.5]])
 		// A formula's stand-in never runs into a name written straight after it, which would read as another variable.
 		expect(answers('**$b = 3**\n$\\frac12$b + 1 =')).toEqual([])
 	})
@@ -225,12 +225,23 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 	test('a muted ? in the answer’s place, its reason on hover, never written', () => {
 		const [answer] = evaluateNote(scan('2 * $E ='), context).answers
 		expect(answerNotice(answer)).toBe(' ?')
-		expect(answer.result).toEqual({ error: '$E is not assigned above this line' })
+		expect(answer.result).toEqual({ error: '$E is not assigned above this line', code: '#NAME?' })
 		expect(answerText(answer)).toBeNull()
 		expect(answerToWrite(answer, '', '', false)).toBeNull()
 		expect(notices('$E$ =')).toEqual([' ?'])
 		expect(notices('$\\frac{1}{$ =')).toEqual([' ?'])
 		expect(notices('$E$=')).toEqual([' ?'])
+	})
+
+	test('a calculation going on from a time without its zone, or a ratio, is marked with how to write it', () => {
+		expect(notices('12:30 + 1 =')).toEqual([' ?'])
+		expect(answers('12:30 + 1 =')).toEqual([['12:30 + 1', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour']])
+		expect(notices('Ratio 3:4 + 1 =')).toEqual([' ?'])
+		// A sentence with a time in it answers what follows; one asking nothing is quiet.
+		expect(answers('At 12:30 the total was 2 + 2 =')).toEqual([['2 + 2', 4]])
+		expect(notices('At 12:30 the total was 2 + 2 =')).toEqual([null])
+		expect(answers('Meet at 12:30 tomorrow')).toEqual([])
+		expect(answers('Lunch 12:30 - bring food =')).toEqual([])
 	})
 
 	test('no marker for prose ending in =, a = formula (its text is marked), an answer, or one written', () => {
@@ -244,5 +255,86 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 	test('no marker while an answer is still being worked out', () => {
 		const answer = { query: scan('1 + 1 =').queries[0], result: { error: 'Working', job: { key: 'k', state: 'working', quiet: false } } }
 		expect(answerNotice(answer as never)).toBeNull()
+	})
+})
+
+describe('an assignment whose value is a formula asking for its answer takes that answer', () => {
+	/** `$r`'s value at the note's end, and every answer the note shows. */
+	function assigned(note: string): { r: unknown; shown: [string, unknown][] } {
+		const evaluation = evaluateNote(scan(note), context)
+		const r = evaluation.valueAt('r', note.length)
+		return { r: 'value' in r ? r.value : r.error, shown: answers(note) }
+	}
+
+	test('as **$r = 1/2 =** does: the line shows 0.5 and $r is 0.5', () => {
+		// The premise: what a plain calculation does, which the formula forms must match.
+		expect(assigned('**$r = 1/2 =**')).toEqual({ r: 0.5, shown: [['1/2', 0.5]] })
+		expect(assigned('**$r = $\\frac12$ =**')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('**$r = $\\frac12=$**')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('$r = $\\frac12$ =')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('**$r = 1 + $\\frac12=$**')).toEqual({ r: 1.5, shown: [['1 + $\\frac12=$', 1.5]] })
+	})
+
+	test('later lines read the value, and it is worked out with what is assigned above', () => {
+		expect(answers('**$r = $\\frac12$ =**\n$r * 4 =')).toEqual([['\\frac12', 0.5], ['$r * 4', 2]])
+		expect(answers('**$a = 3**\n**$r = $a^2=$**\n$r + 1 =')).toEqual([['a^2', 9], ['$r + 1', 10]])
+	})
+
+	test('it keeps the value once the answer is written after it, as **$r = 1/2 = 0.5** does', () => {
+		expect(assigned('**$r = 1/2 = 0.5**').r).toBe(0.5)
+		expect(assigned(written('**$r = $\\frac12$ =**'))).toEqual({ r: 0.5, shown: [] })
+		expect(written('**$r = $\\frac12=$**')).toBe('**$r = $\\frac12$ = 0.5**')
+		expect(assigned('**$r = $\\frac12$ = 0.5**').r).toBe(0.5)
+		expect(assigned('**$r = 1 + $\\frac12$ = 1.5**').r).toBe(1.5)
+	})
+
+	test('a formula without the asking =, or followed by words, stays the text it was, as before', () => {
+		expect(assigned('**$r = $\\frac12$**').r).toBe('$\\frac12$')
+		expect(assigned('**$r = $\\alpha$ = angle**').r).toBe('$\\alpha$ = angle')
+		expect(assigned('**$r = 2 * $\\frac12$ = see below**').r).toBe('2 * $\\frac12$ = see below')
+	})
+})
+
+describe('percentages and dates read as in a calculation (One maths language, rules 3, 4 and 9)', () => {
+	test('a trailing percentage adds a share only where its \\% ends the formula, brackets aside', () => {
+		expect(answers('$150 + 20\\%$ =')).toEqual([['150 + 20\\%', 180]])
+		expect(answers('$(150 + 20\\%)$ =')).toEqual([['(150 + 20\\%)', 150.2]])
+		expect(answers('$\\left(150 + 20\\%\\right)$ =')).toEqual([['\\left(150 + 20\\%\\right)', 150.2]])
+		expect(answers('$\\operatorname{EXACTLY}(150 + 20\\%)$ =')[0][1]).toMatchObject({ kind: 'exact', num: 180n, den: 1n })
+		expect(answers('$170 < 150 + 20\\%$ =')).toEqual([['170 < 150 + 20\\%', true]])
+	})
+
+	test('a value right after \\% is refused naming MOD; \\text{ of } takes a percentage of what follows', () => {
+		expect(answers('$10\\%3$ =')).toEqual([['10\\%3', '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)']])
+		expect(answers('**$a = 3**\n$50\\% a$ =')).toEqual([['50\\% a', '% is a percentage (50% is 0.5). For the remainder, write MOD(50, a)']])
+		expect(answers('$20\\% \\text{ of } 150 + 5$ =')).toEqual([['20\\% \\text{ of } 150 + 5', 35]])
+	})
+
+	test('an ISO date is a date, not a subtraction', () => {
+		expect(answers('$2026-12-24 - 2026-12-01$ =')).toEqual([['2026-12-24 - 2026-12-01', 23]])
+		expect(answers('$2026-12-24 + 1$ =')[0][1]).toMatchObject({ kind: 'date', serial: 46381 })
+		// Not a real day: the numbers it was.
+		expect(answers('$2026-13-24$ =')).toEqual([['2026-13-24', 1989]])
+	})
+})
+
+describe('a function written in lower case', () => {
+	test('as italic letters it is letters, each a variable: refused with how to write the function', () => {
+		const reason = (name: string) => `${name} is letters in maths, each a variable: write ${name.toUpperCase()} in capitals, or \\operatorname{${name}}, for the function`
+		expect(answers('$solve(x^2=4, x)$ =')).toEqual([['solve(x^2=4, x)', reason('solve')]])
+		expect(answers('$round(2.5)$ =')).toEqual([['round(2.5)', reason('round')]])
+		expect(answers('$Round(2.5)$ =')).toEqual([['Round(2.5)', reason('Round')]])
+		// Letters that spell no function, a single letter, and the function names LaTeX writes plain stay as they were.
+		expect(answers('**$a = 2**\n**$b = 3**\n$ab(2)$ =')).toEqual([['ab(2)', 12]])
+		expect(answers('**$x = 2**\n$x(1+1)$ =')).toEqual([['x(1+1)', 4]])
+		expect(answers('$sin(0)$ =')).toEqual([['sin(0)', 0]])
+	})
+
+	test('upright, in any case, it is the function, as \\operatorname{round} is', () => {
+		expect(answers('$\\mathrm{round}(2.5)$ =')).toEqual([['\\mathrm{round}(2.5)', 3]])
+		expect(answers('$\\text{Round}(2.5)$ =')).toEqual([['\\text{Round}(2.5)', 3]])
+		expect(answers('$\\mathrm{ROUND}(2.5)$ =')).toEqual([['\\mathrm{ROUND}(2.5)', 3]])
+		// Not before its bracket, an upright word is still no maths.
+		expect(answers('$\\mathrm{round} 2.5$ =')[0][1]).toBe("\\mathrm{round} isn't maths")
 	})
 })

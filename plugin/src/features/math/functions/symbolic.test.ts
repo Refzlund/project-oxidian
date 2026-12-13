@@ -172,7 +172,7 @@ describe('Math Q2: only symbolic functions see unknowns, so a typo stays visible
 		expect(await answer('$totl * 2 =')).toBe('error: $totl is not assigned above this line')
 		expect(await answer('ROUND($totl, 2) =')).toBe('error: $totl is not assigned above this line')
 		const formula = evaluateFormula('=$totl*2', { variable: (name) => ({ error: `$${name} is not assigned above this line` }), reference: () => ({ error: 'none' }), isAssigned: () => false })
-		expect(formula).toEqual({ error: '$totl is not assigned above this line' })
+		expect(formula).toEqual({ error: '$totl is not assigned above this line', code: '#NAME?' })
 	})
 
 	test('in a cell too: `=$totl*2` is #NAME? while `=SIMPLIFY($totl*2)` keeps the unknown', async () => {

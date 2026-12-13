@@ -21,9 +21,6 @@
 	import type { SheetSession } from './session.svelte'
 	import { icon } from './attachments'
 	import { shownText } from './commands'
-	import { cellMathsEditor, startWithPick } from './math-cell'
-	import { viewPalette } from '../maths-editor/palette/palette-button'
-	import { startedMathsEditor } from '../maths-editor/started-editor'
 
 	let { session }: { session: SheetSession } = $props()
 
@@ -45,15 +42,6 @@
 		session.handleShortcut = (key, shift, alt) => input.handleShortcut(key, shift, alt)
 		session.gridActions = { insertChart: () => view.charts.insert(), insertPlot: () => view.charts.insertPlot(), openFilter: () => input.openFilterAtActive() }
 	})
-	// The maths palette while the sheet has the focus and no cell is edited: a pick edits the selected cell
-	// (`math-cell.ts`). None in a window where no maths field can be made (`cellMathsEditor`).
-	onMount(() =>
-		viewPalette(
-			root!,
-			{ editing: () => session.editing !== null, start: (latex) => startWithPick(session, latex) },
-			() => cellMathsEditor(startedMathsEditor(), root?.ownerDocument)?.palette ?? null
-		)
-	)
 	onDestroy(() => {
 		session.handleShortcut = null
 		session.gridActions = null

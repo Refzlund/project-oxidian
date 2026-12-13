@@ -34,6 +34,8 @@
 
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, parseStrict, toNumber, type Resolver, type Result } from '../variables/expression'
+import { readMaths } from '../variables/note-syntax/notations'
+import { readsTrees } from '../variables/spreadsheet-functions'
 import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import { angleNames, curveParameter, parsePlotSource, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
@@ -178,7 +180,10 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 	const parse = (text: string, line: number): Node | null => {
 		const node = parseStrict(text)
 		if (!node) {
-			problems.push({ line, message: `"${text}" isn't maths Oxidian can read.` })
+			// Where the grammar knows why (`1,000`: write 1000; `10 % 3`: write MOD), that is the message.
+			const reading = readMaths(text, { readsTrees })
+			const why = reading.node === null ? reading.why : undefined
+			problems.push({ line, message: why ? `"${text}": ${why}` : `"${text}" isn't maths Oxidian can read.` })
 			return null
 		}
 		if (callsUnknownFunction(node)) {

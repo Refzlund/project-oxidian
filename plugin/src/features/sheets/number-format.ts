@@ -76,7 +76,10 @@ export function formatCellDisplay(value: CellValue, format: NumberFormat | undef
 	if (value === null) return { text: '' }
 	if (isCellError(value)) return { text: value.error }
 	if (typeof value === 'boolean') return { text: value ? 'TRUE' : 'FALSE' }
-	if (typeof value === 'number' && !Number.isFinite(value)) return { text: '#NUM!' }
+	// ∞ is a value everywhere (rule 22 of "One maths language"): a cell shows it as a note does, whatever its
+	// format. Only a number that is no number at all (NaN) shows #NUM!.
+	if (value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY) return { text: value > 0 ? '∞' : '-∞' }
+	if (typeof value === 'number' && Number.isNaN(value)) return { text: '#NUM!' }
 	if (format?.kind === 'custom' && typeof format.code === 'string') {
 		const code = parseFormatCode(format.code)
 		// A language tag in the code (`[$kr.-414]`) sets its marks and names, whatever Obsidian's language is.

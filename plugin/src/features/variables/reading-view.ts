@@ -1,6 +1,5 @@
 import type { MarkdownPostProcessor, MarkdownPostProcessorContext } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { isCellShaped } from '../sheets/address'
 import type { Answer, Evaluation } from './evaluate'
 import { findRendered, renderedEndsWith } from './query'
 import { braceTarget, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
@@ -15,7 +14,6 @@ import {
 	type BracePlaces,
 	type PageBrace
 } from './page-braces'
-import { variableNameSource } from './reference'
 import { sectionStart } from './section-anchor'
 import {
 	answerClass,
@@ -25,8 +23,6 @@ import {
 	answerText,
 	noticeSpan,
 	answerValueText,
-	cellNameWarning,
-	cellNameWarningClass,
 	formulaErrorClass,
 	pendingAnswerElement,
 	referenceClass,
@@ -56,7 +52,6 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		const { variables, math } = plugin.settings.data
 		const showValues = variables.enabled && variables.readingView && !!el.textContent?.includes('{{')
 		const showAnswers = math.enabled && math.readingView && !!el.textContent?.includes('=')
-		const showWarnings = variables.enabled && variables.readingView && !!el.textContent?.includes('=')
 
 		// The section's place in the note decides which assignments come before it.
 		const info = ctx.getSectionInfo(el)
@@ -64,7 +59,7 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 			if (!(variables.enabled && variables.readingView) && !(math.enabled && math.readingView)) return
 			return showWithoutPlace(plugin, service, el, ctx, showValues, showAnswers)
 		}
-		if (!showValues && !showAnswers && !showWarnings) return
+		if (!showValues && !showAnswers) return
 
 		const noteScan = service.scan(info.text, ctx.sourcePath)
 		const evaluation = service.evaluate(noteScan, ctx.sourcePath)
@@ -72,11 +67,6 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		const sectionAnswers = evaluation.answers.filter((a) => a.query.start >= from && a.query.start < to)
 		// The answers' menus check an edit against the text they were placed in (`answer-menu.ts`).
 		rememberDrawnText(sectionAnswers, info.text)
-		if (showWarnings) {
-			markCellNameAssignments(el)
-			const plain = noteScan.assignments.filter((a) => a.source === 'plain' && a.start >= from && a.start < to)
-			markPlainCellNameAssignments(el, new Set(plain.map((a) => a.name).filter(isCellShaped)))
-		}
 		if (showAnswers) {
 			// Formulas without a closing `=` are found by their text; everything else ends in `=`. Both are found
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
@@ -557,54 +547,6 @@ function isWholeFormula(data: string, [start, end]: [number, number], query: Que
 	return query.withEquals ? after.trim() === '' : /^\s*=/.test(after)
 }
 
-/**
- * Bold and inline-code assignments of a variable named like a cell (`**$Q1 = 3**`): marked, with a warning
- * on hover. Plain ones are `markPlainCellNameAssignments`'.
- */
-function markCellNameAssignments(el: HTMLElement) {
-	for (const candidate of el.querySelectorAll<HTMLElement>('strong, b, code')) {
-		if (candidate.closest('pre')) continue
-		const name = cellNameAssignment.exec(candidate.textContent ?? '')?.[1]
-		if (!name || !isCellShaped(name)) continue
-		const warning = cellNameWarning(name)
-		candidate.addClass(cellNameWarningClass)
-		candidate.setAttr('aria-label', warning)
-	}
-}
-
-/**
- * Plain assignments (`$Q1 = 3` starting a line) of a variable named like a cell: the line's text up to any
- * markup is marked, with a warning on hover.
- * @param names - the cell-shaped names this section's plain assignments assign, so a line that only looks
- *   like one (shown as maths, say) stays unmarked
- */
-function markPlainCellNameAssignments(el: HTMLElement, names: Set<string>) {
-	if (!names.size) return
-	for (const node of textNodes(el, (text) => cellNameAssignment.test(text))) {
-		const name = cellNameAssignment.exec(node.data)?.[1]
-		if (!name || !names.has(name) || !startsLine(node)) continue
-		const warning = cellNameWarning(name)
-		const marked = createSpan({ cls: cellNameWarningClass, text: node.data })
-		marked.setAttr('aria-label', warning)
-		node.replaceWith(marked)
-	}
-}
-
-/**
- * Whether rendered text starts a line of a paragraph, list item or heading: only empty elements (a task's
- * checkbox, a list bullet) come before it since the block's start or a line break.
- */
-function startsLine(node: Text): boolean {
-	if (!/^(?:P|LI|H[1-6])$/.test(node.parentElement?.tagName ?? '')) return false
-	for (let sibling = node.previousSibling; sibling && sibling.nodeName !== 'BR'; sibling = sibling.previousSibling) {
-		if (sibling.textContent?.trim()) return false
-	}
-	return true
-}
-
-// Rendering drops the `\` of `\$`, so a rendered assignment always starts with `$`.
-const cellNameAssignment = new RegExp(`^\\s*\\$(${variableNameSource})\\s*=`, 'u')
-
 /** The note's `{{…}}` a section's page is paired with (see `replaceReferences`). */
 interface SourceBraces {
 	/**
@@ -745,17 +687,3 @@ function replaceFootnotes(
 	}
 }
 
-/** Text nodes of `root` whose text is `wanted`, outside code, maths, embeds and values already shown. */
-function textNodes(root: HTMLElement, wanted: (text: string) => boolean): Text[] {
-	const nodes: Text[] = []
-	const walker = root.doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-		const text = node as Text
-		if (!wanted(text.data)) continue
-		// Only what is inside the section counts: an embed's own sections sit inside the embedding note's.
-		const skipped = text.parentElement?.closest(skipSelector)
-		if (skipped && root.contains(skipped)) continue
-		nodes.push(text)
-	}
-	return nodes
-}

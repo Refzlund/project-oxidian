@@ -236,11 +236,11 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	test('the palette’s functions, their boxes filled in', async () => {
 		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
 		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
-		const solved = await typed(['x^2', 'ArrowRight', '=4', 'Tab', 'x'], latexOf('Solve'))
+		const solved = await typed(['x^2', 'ArrowRight', '=4', 'Tab', 'x'], latexOf('SOLVE'))
 		expect(solved).toEqual({ note: '$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =', answer: '-2, 2' })
-		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'))
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('D'))
 		expect(derived).toEqual({ note: '$\\operatorname{D}\\left(x^3,x\\right)$ =', answer: '3 \\cdot x^{2}' })
-		const summed = await typed(['k', 'Tab', 'k', 'Tab', '1', 'Tab', '4'], latexOf('Sum of terms'))
+		const summed = await typed(['k', 'Tab', 'k', 'Tab', '1', 'Tab', '4'], latexOf('SUMOF'))
 		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
 	}, 20_000)
 
@@ -248,11 +248,11 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
 		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
 		const above = '$x = 2\n\n'
-		const solved = await typed(['x^2', 'ArrowRight', '=9', 'Tab', 'x'], latexOf('Solve'), above)
+		const solved = await typed(['x^2', 'ArrowRight', '=9', 'Tab', 'x'], latexOf('SOLVE'), above)
 		expect(solved).toEqual({ note: `${above}$\\operatorname{SOLVE}\\left(x^2=9,x\\right)$ =`, answer: '-3, 3' })
-		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'), above)
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('D'), above)
 		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
-		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('Antiderivative'), above)
+		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('INTEGRAL'), above)
 		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
 	}, 20_000)
 

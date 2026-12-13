@@ -3,8 +3,9 @@
 	      LaTeX maths: tokens
 	──────────────────────────────
 	Splits the LaTeX of a maths region (`$…$`, `$$…$$`) into what `read.ts` parses: numbers, single
-	letters, commands (`\frac`), symbols, and three pieces of note syntax that LaTeX can carry, `\$name`,
-	`\{\{…\}\}` and spacing.
+	letters, commands (`\frac`), symbols, and the pieces of note syntax that LaTeX can carry, `\$name`,
+	`\{\{…\}\}`, spacing, set fractions (`½`, `1½`, `3⁄4`) and ISO dates (`2026-12-24`), read as a calculation
+	reads them.
 
 	→ KEY: a letter is one token (`ab` is a times b, as typeset maths reads it), and so is each digit
 	  group (`23`): `read.ts` splits a number when a single-token argument takes only its first digit
@@ -13,9 +14,16 @@
 	  never what it means, so they are dropped here and no reader rule has to skip them.
 */
 
+import { dateAt } from '../note-syntax/dates'
+import { writtenFractionAt, type WrittenFraction } from '../note-syntax/fractions'
+
 /** One piece of LaTeX. Offsets are in the LaTeX source, `start` inclusive and `end` exclusive. */
 export type LatexToken = { start: number; end: number } & (
 	| { kind: 'number'; text: string }
+	/** A set fraction, `½`, `1½`, `3⁄4`, `¹⁄₂`, read as note maths reads it (`note-syntax/fractions.ts`). */
+	| { kind: 'fraction'; fraction: WrittenFraction }
+	/** An ISO date, `2026-12-24`, as its serial: a date, as a calculation reads it (`note-syntax/dates.ts`, rule 9). */
+	| { kind: 'date'; serial: number }
 	/** A single letter, Latin or not (`x`, `α`). */
 	| { kind: 'letter'; text: string }
 	/** `\name` (letters) or `\` and one other character (`\%`, `\{`, `\\`); `name` without the `\`. */
@@ -91,6 +99,22 @@ export function latexTokens(source: string): LatexToken[] {
 			i = token.end
 			if (token.kind === 'command' && layoutCommands.has(token.name)) continue
 			tokens.push(token)
+			continue
+		}
+
+		// Before a number, so `2026-12-24` is a date (rule 9), not 2026 - 12 - 24.
+		const date = digit.test(c) ? dateAt(source, i) : null
+		if (date) {
+			tokens.push({ kind: 'date', serial: date.serial, start: i, end: date.end })
+			i = date.end
+			continue
+		}
+
+		// Before a number, so `1½` is one mixed number.
+		const fraction = writtenFractionAt(source, i)
+		if (fraction) {
+			tokens.push({ kind: 'fraction', fraction, start: fraction.start, end: fraction.end })
+			i = fraction.end
 			continue
 		}
 

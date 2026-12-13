@@ -433,7 +433,7 @@ describe('pasting values only of typed maths and exact values (mutant: the old l
 		}
 	})
 
-	test('a complex number pastes as `3+4i`', () => {
-		expect(pasted('=COMPLEX(3,4)')).toBe('3+4i')
+	test('a complex number pastes as the text `3+4i`, kept text (nothing typed reads back as a complex value)', () => {
+		expect(pasted('=COMPLEX(3,4)')).toBe("'3+4i")
 	})
 })
