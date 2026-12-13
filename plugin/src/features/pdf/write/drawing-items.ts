@@ -22,6 +22,11 @@ export interface DrawingItemDeps {
 	/** A stored colour (a name such as `default` or `red`, or `#rrggbb`) as `#rrggbb`, in the light theme. */
 	colour: (stored: string) => string
 	/**
+	 * A stored FILL as `#rrggbb`: the editor fills a named colour as a light tint of it, so a fill can't be
+	 * looked up like a line colour. `colour` when not given.
+	 */
+	fillColour?: (stored: string) => string
+	/**
 	 * A pen or highlighter stroke's filled outline(s), in the stroke's OWN frame (the frame of its `points`:
 	 * relative to x/y, y up), as `@oxidian/drawing`'s ink outline gives them.
 	 */
@@ -163,7 +168,7 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		rect = [el.x, middle - height / 2, el.x + el.w, middle + height / 2]
 	}
 	const color = label ? deps.colour(el.textColor ?? el.stroke ?? defaults.stroke) : deps.colour(el.stroke ?? defaults.stroke)
-	const fill = label ? undefined : paint(el.fill, deps.colour)
+	const fill = label ? undefined : paint(el.fill, deps.fillColour ?? deps.colour)
 	return {
 		kind: 'text',
 		id: label ? `${el.id}-label` : el.id,
@@ -183,7 +188,7 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 	const width = el.strokeWidth ?? defaults.strokeWidth
 	const dash = dashes(el.strokeStyle, width)
 	const stroke = paint(el.stroke ?? defaults.stroke, deps.colour)
-	const fill = paint(el.fill, deps.colour)
+	const fill = paint(el.fill, deps.fillColour ?? deps.colour)
 	if (el.type === 'rectangle' && el.radius) notes.push(`${describe(el)} has square corners in the copy`)
 	const shape: ExportItem = {
 		kind: 'shape',
