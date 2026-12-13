@@ -1,7 +1,7 @@
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { safeUrl } from '../render/pdf-links'
-import '../../../testing/obsidian-dom'
+import { installDomGlobals } from '../../../testing/obsidian-dom'
 import { addressParts, addressTitle, shownAddress, webLinkChoices } from './web-link'
 
 /*
@@ -66,6 +66,9 @@ test('the view opens a web link only from that menu, never on the click itself',
 })
 
 describe("on a phone too, the menu shows the site whole (Obsidian's phone menu cuts a title at its end)", () => {
+	// Obsidian's `createFragment` and `createSpan`, as another test file may have set them its own way.
+	beforeAll(installDomGlobals)
+
 	const host = 'www.paypal.com.account-security-verification-center-login.example.invalid'
 	const url = `https://${host}/signin/${'a'.repeat(120)}/continue`
 
