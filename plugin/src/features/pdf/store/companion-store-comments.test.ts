@@ -34,6 +34,8 @@ function fakeVault() {
 	const saves: string[] = []
 	/** Writes (`process`) still to fail, as a note locked by a sync client or a virus scanner makes them. */
 	const locked = { writes: 0, after: 0 }
+	/** Writes whose change event isn't heard (yet): the store must tell its listeners by itself. */
+	const silent = { on: false }
 	let clock = 1
 	const stamp = (file: FakeFile) => void (file.stat = { ...file.stat, mtime: ++clock })
 	const emit = (name: string, ...args: unknown[]) => handlers.get(name)?.forEach((h) => h(...args))
@@ -63,7 +65,7 @@ function fakeVault() {
 			texts.set(file.path, text)
 			stamp(file)
 			saves.push(text)
-			emit('modify', file)
+			if (!silent.on) emit('modify', file)
 			return text
 		}
 	}
@@ -87,7 +89,8 @@ function fakeVault() {
 		quiet: (path: string, text: string) => void texts.set(path, text),
 		text: (path: string) => texts.get(path) ?? null,
 		saves,
-		locked
+		locked,
+		silent
 	}
 }
 
@@ -228,8 +231,11 @@ describe("the companion store's comment writes", () => {
 		const { vault, store, from } = await opened()
 		let told = 0
 		store.onNoteText(() => told++)
+		// (Told by the write itself, not only when its change event comes back.)
+		vault.silent.on = true
 		await store.writeComments((text) => [appendLines(text, [message('m000000f', 'k3a9x2m1', 'arthur', 'Here')])])
 		expect(told).toBe(1)
+		vault.silent.on = false
 		const disk = vault.text(note)!
 		vault.put(note, applyEdits(disk, [appendLines(disk, [message('m000000g', 'k3a9x2m1', 'dev', 'There')])]))
 		await settle()
@@ -254,6 +260,23 @@ describe("the companion store's comment writes", () => {
 			await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/isn’t on this device/)
 			expect(vault.text(note)).toBe(before)
 			expect(store.readOnly).toBe(true)
+			await store.close(from)
+		})
+
+		test('a placeholder that can come down is downloaded first, then written into', async () => {
+			const { vault, store, from } = await opened()
+			const held = new Set([note])
+			const whole = vault.text(note)!
+			setOnDemandFiles(() => ({
+				placeholderOf: (path: string) => (held.has(path) ? { size: 100 } : null),
+				downloadNow: async (path: string) => (held.delete(path), vault.put(path, whole), true),
+				markUsed: async () => {},
+				connected: true,
+				events: { on: () => () => {} }
+			}))
+			await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
+			expect(held.size).toBe(0)
+			expect(readLines(vault.text(note)!).map((line) => line.id)).toContain('newthrd1')
 			await store.close(from)
 		})
 
