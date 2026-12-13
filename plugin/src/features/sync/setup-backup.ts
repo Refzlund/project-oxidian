@@ -62,8 +62,8 @@ export async function removeSetupBackup(ports: SetupBackupPorts): Promise<void> 
 
 /**
  * The desktop's ports: Node's, through Electron's `require` (call only where `Platform.isDesktopApp`).
- * → GOTCHA: `require` is looked up only when a copy is actually removed, inside the returned promise. The caller runs
- *   at layout-ready right before starting sync, so a throw here would skip sync's start and the join file too.
+ * → GOTCHA: `require` is looked up only when a copy is actually removed, inside the returned promise, so building the
+ *   ports never throws (the load check's stand-in Obsidian has no `require`, and a throw once stopped sync starting).
  */
 export function desktopPorts(): SetupBackupPorts {
 	const fs = () => (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
