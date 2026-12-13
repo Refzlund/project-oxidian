@@ -93,6 +93,36 @@ describe('what calculations read since formulas do', () => {
 		expect(expr('10 % 3 =')).toBe('10 % 3')
 		expect(expr('3+-2 =')).toBe('3+-2')
 	})
+
+	test('a number written with a comma refuses the calculation after it, but not one a sentence gives way to (rule 16)', () => {
+		const refused = (line: string) => findQuery(line)?.refused
+		expect(refused('1,5 + 1 =')).toBe("A comma separates a function's arguments: write 1.5 for a decimal")
+		expect(refused('Total 1,5 + 1 =')).toBe("A comma separates a function's arguments: write 1.5 for a decimal")
+		expect(refused('1,000 + 1 =')).toBe('Maths has no thousands separators: write 1000')
+		// The numbers before a variable are the sentence's, as `Week 3 $sales =` is: the calculation after them answers.
+		for (const [line, expression] of [
+			['Scores 3,4,5 $total =', '$total'],
+			['Lat 55,6 $a + 1 =', '$a + 1'],
+			['Sizes 10,12,14 $a * 2 =', '$a * 2']
+		]) {
+			expect(findQuery(line)?.expression).toBe(expression)
+			expect(findQuery(line)).not.toHaveProperty('refused')
+		}
+		// With nothing shorter, the refusal stands.
+		expect(refused('Values 1,5 $x * =')).toBeUndefined()
+	})
+
+	test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
+		expect(findQuery('$a%3 + 1 =')?.refused).toBe('% is a percentage (50% is 0.5). For the remainder, write MOD($a, 3)')
+		expect(findQuery('10 % 3 % 2 =')?.refused).toStartWith('% is a percentage (50% is 0.5). For the remainder, write MOD(')
+		// Prose with a `%` in it is no refusal.
+		expect(findQuery('growth of 10% 3 years running =')).toBeNull()
+		// A long line of percentages took 50 s when each `%` was refused by reading the text again; one reading is quick.
+		const long = `${Array.from({ length: 330 }, () => '1%').join(' ')} ) =`
+		const started = performance.now()
+		expect(findQuery(long)).toBeNull()
+		expect(performance.now() - started).toBeLessThan(5000)
+	})
 })
 
 describe('reading rendered text that Markdown formatted', () => {

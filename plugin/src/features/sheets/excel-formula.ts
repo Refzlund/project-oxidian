@@ -172,6 +172,11 @@ interface Printed {
 export interface ExcelPrintOptions {
 	/** The formula's value is text: a `+` at its top joined text, so it goes out as `&` (rule 6). */
 	valueIsText?: boolean
+	/**
+	 * Whether the workbook has a named range of this name. A bare `e` is that range where it has one, and the
+	 * constant otherwise (rule 8), which Excel has no name for: it goes out as `EXP(1)`.
+	 */
+	hasNamedRange?: (name: string) => boolean
 }
 
 /** Thrown inside the printer when a part has no Excel formula, to unwind to `excelExpression`. */
@@ -240,6 +245,8 @@ class ExcelPrinter {
 
 	/** A node as Excel text: as written when Sheets reads it the same, else rebuilt. */
 	print(node: Node): Printed {
+		// Sheets reads a bare `e` as a name, but with no range of that name it is the constant (`evaluate.ts` `namedConstant`).
+		if (node.type === 'name' && node.name === 'e' && !this.options.hasNamedRange?.('e')) return { text: 'EXP(1)', level: level.primary }
 		const written = this.text.slice(node.start, node.end)
 		if (this.readsTheSame(node, written)) return { text: written, level: isWrapped(written) ? level.primary : nodeLevel(node) }
 		return this.rebuild(node)

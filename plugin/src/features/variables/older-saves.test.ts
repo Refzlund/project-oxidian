@@ -73,3 +73,19 @@ describe("an older version's answer to date arithmetic", () => {
 		expect(nextVariables(stored, final)).toEqual({ variables: { $days: 23 }, exact: null })
 	})
 })
+
+describe('an older version’s text for what only the one maths language reads (rule 27)', () => {
+	test('is left alone where it reads as the very same value; a hand edit is not', () => {
+		for (const text of ['50%', '2 & 3', '5.', 'ROUND(2.5,)']) {
+			// The premise: the older parser read none of these, so it saved the text.
+			expect([text, old.parseStrict(text)]).toEqual([text, null])
+		}
+		expect(savedByOlderVersion('50%', 0.5)).toBe(true)
+		expect(savedByOlderVersion('2 & 3', '23')).toBe(true)
+		expect(savedByOlderVersion('5.', 5)).toBe(true)
+		expect(savedByOlderVersion('ROUND(2.5,)', 3)).toBe(true)
+		expect(savedByOlderVersion('50%', 0.4)).toBe(false)
+		// A text the older version read too is the older value, not a text to leave alone.
+		expect(savedByOlderVersion('2 + 3', 5)).toBe(false)
+	})
+})

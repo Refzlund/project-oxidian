@@ -162,6 +162,8 @@ describe('a one-language formula going out is written so Excel reads the same', 
 		['π', 'PI()'],
 		['2π', '2*PI()'],
 		['e^2', 'EXP(1)^2'],
+		['e', 'EXP(1)'],
+		['(e)', 'EXP(1)'],
 		['5!', 'FACT(5)'],
 		['(2 + 1)!', 'FACT((2 + 1))'],
 		['3²', '3^2'],
@@ -218,6 +220,9 @@ describe('a cell’s formula on its way to an xlsx file', () => {
 		expect(excelFormula('="a"+1', 1, new Map())).toBe('"a"&1')
 		expect(excelFormula('=A1+B1', 1, new Map(), { value: 'ab' })).toBe('A1&B1')
 		expect(excelFormula('=A1+B1', 1, new Map(), { value: 3 })).toBe('A1+B1')
+		// A bare `e` is the constant unless the workbook has a range of that name, which it then is (rule 8).
+		expect(excelFormula('=e', 1, new Map())).toBe('EXP(1)')
+		expect(excelFormula('=e', 1, new Map(), { hasNamedRange: (name) => name === 'e' })).toBe('e')
 	})
 
 	test('prefixes and renamed sheets still follow a rebuilt formula', () => {

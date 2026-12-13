@@ -153,6 +153,7 @@ export function writeXlsx(spreadsheet: Spreadsheet, values: CalculatedValues): E
 	const styles = new StyleTable()
 	const strings = new SharedStrings()
 
+	const rangeNames = new Set(spreadsheet.names.map((named) => named.name.toLowerCase()))
 	const worksheets = sheets.map((sheet) =>
 		worksheetXml(sheet, {
 			cells: spreadsheet.cells.filter((cell) => cell.sheet === sheet.sheet),
@@ -160,6 +161,7 @@ export function writeXlsx(spreadsheet: Spreadsheet, values: CalculatedValues): E
 			styles,
 			strings,
 			renames: names.changes,
+			hasNamedRange: (name) => rangeNames.has(name.toLowerCase()),
 			selected: sheet === sheets[0],
 			report
 		})
@@ -284,6 +286,8 @@ interface WorksheetContext {
 	strings: SharedStrings
 	/** Our sheet name → Excel's, for references in formulas. */
 	renames: ReadonlyMap<string, string>
+	/** Whether the workbook has a named range of this name, any case. */
+	hasNamedRange: (name: string) => boolean
 	/** The sheet is the first tab (selected when the file opens). */
 	selected: boolean
 	report: string[]
@@ -411,7 +415,8 @@ function cellXml(
 	const style = context.styles.index(shownStyle(cell), rich?.kind === 'number' ? rich.format : effectiveFormat(cell, cellOf))
 	const input = cell?.input ?? ''
 	const shape = splitInput(input)
-	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, { value: calculated, comparesAtTop: comparesAtTop(shape) }) : null
+	const excelCell: ExcelCell = { value: calculated, comparesAtTop: shape.kind === 'formula' && comparesAtTop(shape), hasNamedRange: context.hasNamedRange }
+	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, excelCell) : null
 	const isFormula = shape.kind === 'formula' && formula !== null
 
 	let type: string | undefined
@@ -437,6 +442,8 @@ export interface ExcelCell {
 	value?: CellValue
 	/** Whether a top-level `=` compares (`comparesAtTop`); absent, it does, as after a formula's own `=`. */
 	comparesAtTop?: boolean
+	/** Whether the workbook has a named range of this name (a bare `e` is the constant only where it hasn't). */
+	hasNamedRange?: (name: string) => boolean
 }
 
 /**
@@ -452,7 +459,7 @@ export interface ExcelCell {
 export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>, cell: ExcelCell = {}): string | null {
 	const parsed = parseExpression(input, start, { comparesAtTop: cell.comparesAtTop ?? true })
 	if (!parsed.ok) return null
-	const expression = excelExpression(parsed.node, input, { valueIsText: typeof cell.value === 'string' })
+	const expression = excelExpression(parsed.node, input, { valueIsText: typeof cell.value === 'string', hasNamedRange: cell.hasNamedRange })
 	if (expression === null) return null
 
 	// (The spaces round the expression stay as written, as they always have.)

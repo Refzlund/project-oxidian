@@ -158,7 +158,10 @@ const percent: InfixRule = {
 	symbol: '%',
 	power: 45,
 	parse(left, token, parser) {
-		if (parser.startsOperand(parser.peek())) return parser.refuse(remainderRefused(left, parser.expression(30), parser), token.start)
+		if (parser.startsOperand(parser.peek())) {
+			const right = parser.expression(30)
+			return parser.remainder(left, right, remainderRefused(left, right, parser), token.start)
+		}
 		return { type: 'percent', operand: left, start: left.start, end: token.end }
 	}
 }

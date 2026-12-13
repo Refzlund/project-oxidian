@@ -60,6 +60,13 @@ export interface Parser {
 	 * @param at - where in the text the cause is (the `%`)
 	 */
 	refuse(reason: string, at: number): null
+	/**
+	 * `%` between two operands (`10 % 3`): refused (`refuse`), or with `remaindersAsTimes` read on as
+	 * `left * right`, the first such reason set aside on the reading (`Reading`'s `remainder`).
+	 * @param right - the operand after the `%`, null when none could be read (then it is always refused)
+	 * @param at - where the `%` is
+	 */
+	remainder(left: Node, right: Node | null, reason: string, at: number): Node | null
 	/** The next token, not read yet. */
 	peek(): Token | undefined
 	/** Reads the next token when its symbol (see `symbolOf`) is `symbol`; null (and nothing read) otherwise. */
@@ -79,8 +86,8 @@ export interface InfixRule {
 	/** The token it reads, by `symbolOf`. */
 	readonly symbol: string
 	/**
-	 * How tightly it binds to its left operand: 10 comparisons, 15 `&`, 20 `+ -`, 30 `* /`, 40 `^`, 45 `%`
-	 * (`core.ts`).
+	 * How tightly it binds to its left operand: 5 `==` (`equations.ts`), 10 comparisons, 15 `&`, 20 `+ -`,
+	 * 30 `* /`, 40 `^`, 45 `%` (`core.ts`), 50 `!` (`notation.ts`), 60 `:` (a spreadsheet's range, `cells.ts`).
 	 */
 	readonly power: number
 	/**
@@ -190,13 +197,20 @@ export interface ParseOptions {
 	readonly readsTrees?: (name: string) => boolean
 	/** The text started with `=` (a formula, a cell's formula): a top-level `=` compares (rule 7). */
 	readonly comparesAtTop?: boolean
+	/**
+	 * Whether `%` between two operands is read as `*` instead of refused, its reason set aside: one reading
+	 * tells whether a text is maths but for its remainders (`query.ts` `remainderRefusal`), where refusing
+	 * them one at a time would read the text again for each `%`.
+	 */
+	readonly remaindersAsTimes?: boolean
 }
 
 /**
  * A text read as maths: its tree, or null with where the reading stopped (`at`) and, where a rule knows, why it
- * is no maths (`why`, with `at` then the cause: the `%` of `10 % 3`).
+ * is no maths (`why`, with `at` then the cause: the `%` of `10 % 3`). Read with `remaindersAsTimes`, a tree may
+ * carry the first remainder read as `*` and why it is refused otherwise (`remainder`).
  */
-export type Reading = { node: Node } | { node: null; why?: string; at: number }
+export type Reading = { node: Node; remainder?: { why: string; at: number } } | { node: null; why?: string; at: number }
 
 /**
  * A whole expression from tokens, or null (with why, where a rule knows) when they aren't exactly one.
@@ -206,7 +220,8 @@ export function parseTokens(text: string, tokens: readonly Token[], tables: Gram
 	const parser = new PrattParser(text, tokens, tables, options)
 	const node = parser.expression(0)
 	if (!node || !parser.done()) return parser.refusal ? { node: null, ...parser.refusal } : { node: null, at: parser.position() }
-	return { node: tables.whole.reduce((tree, rule) => rule(tree, tokens), node) }
+	const tree = tables.whole.reduce((whole, rule) => rule(whole, tokens), node)
+	return parser.setAside ? { node: tree, remainder: parser.setAside } : { node: tree }
 }
 
 /** The parser the rules drive. */
@@ -218,6 +233,8 @@ class PrattParser implements Parser {
 	private depth = 0
 	/** The first reason a rule gave for refusing the text, and where its cause is. */
 	refusal: { why: string; at: number } | undefined
+	/** With `remaindersAsTimes`, the first remainder read as `*`, and why it is refused otherwise. */
+	setAside: { why: string; at: number } | undefined
 
 	constructor(
 		private readonly text: string,
@@ -273,6 +290,12 @@ class PrattParser implements Parser {
 	refuse(why: string, at: number): null {
 		this.refusal ??= { why, at }
 		return null
+	}
+
+	remainder(left: Node, right: Node | null, why: string, at: number): Node | null {
+		if (!right || !this.options.remaindersAsTimes) return this.refuse(why, at)
+		this.setAside ??= { why, at }
+		return { type: 'binary', op: '*', left, right, start: left.start, end: right.end }
 	}
 
 	take(symbol: string): Token | null {

@@ -1,6 +1,5 @@
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
-import type { Reading } from './note-syntax/grammar'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
 import { readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
 import { holdsQuestionInWords } from './note-syntax/words'
@@ -85,7 +84,8 @@ export function findRendered(rendered: string, expression: string, from = 0): [n
  * (`refused`): `%` between two operands (`10 % 3`, write MOD(10, 3); rule 3), and a calculation starting straight
  * after a digit and a comma (`1,5 + 1`, which would answer 6; rule 16).
  *
- * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`). A question
+ * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`); one refused for
+ * its separator but holding implicit × (`3,4,5 $total`) reads like prose too. A question
  * in words (`half of 10`, `days until Oct 14`) is never one anywhere else: inside a sentence its words are the
  * sentence's, and the question's last words alone (`km in mi` after `5`) would answer something else. A stretch
  * holding implicit × is one inside a sentence only where no shorter stretch is a calculation: "Week 3 $sales ="
@@ -131,14 +131,20 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		const expression = before.slice(i).trimEnd()
 		const node = parseStrict(expression, place)
 		// Never straight after a digit and a comma (`1,5 + 1`): the number was written with a separator, and the
-		// stretch after it would be a wrong answer. Refused with why where that stretch is maths.
+		// stretch after it would be a wrong answer. Refused with why where that stretch is maths. One holding
+		// implicit × reads like prose, as below: `Scores 3,4,5 $total =` gives way to the shorter `$total`.
 		const separated = separatorBefore(before, i, from)
 		if (separated) {
-			if (node && isCalculation(node)) return placed(separated.start, separated.why)
+			if (!node || !isCalculation(node)) continue
+			const refused = placed(separated.start, separated.why)
+			if (!holdsImplicitProduct(node, expression)) return refused
+			proseLike ??= refused
 			continue
 		}
 		if (!node) {
 			const why = remainderRefusal(expression, { readsTrees, place })
+			// Refused even inside a sentence (`About 50% $a =`): giving way to the shorter `$a` would also answer
+			// `Total 10 % $b + 1 =` with `$b + 1`, a wrong answer where the writer meant the remainder.
 			if (why !== null) return placed(i, why)
 			continue
 		}
@@ -179,14 +185,10 @@ function separatorBefore(text: string, i: number, from: number): { start: number
  */
 export function remainderRefusal(text: string, options: ReadOptions): string | null {
 	if (!text.includes('%')) return null
-	const first = readMaths(text, options)
-	if (first.node || first.why === undefined) return null
-	let rest = text
-	for (let reading: Reading = first; !reading.node; reading = readMaths(rest, options)) {
-		if (reading.why === undefined || rest[reading.at] !== '%') return null
-		rest = `${rest.slice(0, reading.at)}*${rest.slice(reading.at + 1)}`
-	}
-	return first.why
+	// One reading with every such `%` read as `*`: `findQuery` asks this at each place a calculation may start,
+	// so reading the text again for each `%` grew with the cube of a long line's length.
+	const reading = readMaths(text, { ...options, remaindersAsTimes: true })
+	return reading.node && reading.remainder ? reading.remainder.why : null
 }
 
 /** Whether a tree reads a named range (a bare word, in a spreadsheet's grammar only). */
