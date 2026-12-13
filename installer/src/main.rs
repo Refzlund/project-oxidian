@@ -546,6 +546,17 @@ mod tests {
         assert!(shown.plain().contains(ui::TRUST_CHOICE) && shown.trust_failed.as_deref().is_some_and(|why| why.contains("shape setup knows")));
     }
 
+    /// When Close Obsidian closed vaults that are to reopen, Obsidian starts plain (it then opens every vault
+    /// the list marks open, the new one too), never with the new vault's link (that would close the others).
+    #[test]
+    fn with_vaults_to_reopen_obsidian_starts_without_a_link() {
+        let recorder = Recorder::default();
+        let obsidian = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
+        let ending = Ending { listed: Ok("0123456789abcdef".into()), trust: true, reopening: true, answers_lost: None };
+        finish(&recorder, &recorder, &obsidian, Path::new(r"C:\Docs\Family"), &info("person", "Arthur", "Family", None), ending).unwrap();
+        assert_eq!(*recorder.calls.lock().unwrap(), ["turn on 0123456789abcdef", "finish screen", "start plain"]);
+    }
+
     #[test]
     fn the_questions_follow_the_servers_answer_and_the_codes_kind() {
         let person = info("person", "Arthur", "Family", None);
