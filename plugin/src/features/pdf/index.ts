@@ -6,6 +6,7 @@ import { closeDocuments } from './render/pdfjs'
 import { registerCompanionNotes } from './store/pair'
 import { registerPdfViewExtension } from './view/extensions'
 import { PdfView, pdfViewType } from './view/pdf-view'
+import { registerPageMenuItems } from './view/page-menu-items'
 import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
 import { selectionItemsExtension } from './view/selection-items'
 import { registerMemoryStore } from './view/view-memory'
@@ -35,6 +36,8 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	)
 	plugin.register(() => removeFormats())
 	registerFootnotePaste(plugin)
+	// The sidebar's page menu: copy a link to, or an embed of, the selected pages.
+	registerPageMenuItems(plugin)
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null
