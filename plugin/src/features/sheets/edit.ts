@@ -16,7 +16,7 @@
 
 import { formatCell, formatRange, inRange, parseCell, parseRange, rangeOf, type CellPosition, type CellRange } from './address'
 import { unionComments, withoutEmptyComments, type BorderSide, type CellComment, type CellData, type CellStyle, type NumberFormat, type SheetData, type Spreadsheet } from './model'
-import { bareEqualsAsText, unwrapEmphasis } from './engine/input'
+import { bareEqualsAsText, keptAsText, unwrapEmphasis } from './engine/input'
 import { keepingEmphasis } from './emphasis'
 
 /** The sheet with an id. Throws when there is none: an edit for a missing sheet is a bug in the caller. */
@@ -145,13 +145,21 @@ export function clipToUsed(ranges: readonly CellRange[], used: CellRange | null,
 	})
 }
 
-/** Typed inputs for some cells; an undefined or empty input clears what was typed and keeps the cell's style. */
-export function setInputs(spreadsheet: Spreadsheet, sheetId: string, entries: readonly { row: number; col: number; input: string | undefined }[]): Spreadsheet {
-	const inputs = new Map(entries.map((e) => [formatCell(e), e.input]))
+/**
+ * Typed inputs for some cells; an undefined or empty input clears what was typed and keeps the cell's style.
+ * An entry's `plain` says whether its input is a PDF's words (`CellData.plain`); absent, the cell keeps its
+ * own mark while its input stays kept as text (`withInput`).
+ */
+export function setInputs(
+	spreadsheet: Spreadsheet,
+	sheetId: string,
+	entries: readonly { row: number; col: number; input: string | undefined; plain?: boolean }[]
+): Spreadsheet {
+	const byCell = new Map(entries.map((e) => [formatCell(e), e]))
 	return updateCells(spreadsheet, sheetId, entries, (cell, at) => {
-		const input = inputs.get(formatCell(at))
-		if ((cell?.input ?? '') === (input ?? '')) return cell
-		return withInput(cell ?? { sheet: sheetId, cell: formatCell(at) }, input)
+		const { input, plain } = byCell.get(formatCell(at))!
+		if ((cell?.input ?? '') === (input ?? '') && (plain === undefined || plain === (cell?.plain === true))) return cell
+		return withInput(cell ?? { sheet: sheetId, cell: formatCell(at) }, input, plain)
 	})
 }
 
@@ -160,12 +168,20 @@ export function setInputs(spreadsheet: Spreadsheet, sheetId: string, entries: re
  * (`pdf-parts.ts`) is where its words came from, so other words drop it, as clearing the contents does; the
  * same words keep it. Every write of a new input goes through here, typed or pasted, so no path leaves an old
  * quote's source on new words.
+ *
+ * → KEY: the PDF mark (`CellData.plain`) is what `plain` says when it is given (a paste knows whether its
+ *   words are a PDF's). Absent, the cell keeps its mark while its input stays kept as text by `'`: words
+ *   edited in place (a typo put right) are still mostly the PDF's, and a `<img>` among them stays text. Input
+ *   that isn't kept as text drops it, and so does clearing the cell.
+ * @param plain - whether the new input is a PDF's words; absent, as the cell was while it stays kept as text
  */
-function withInput(cell: CellData, input: string | undefined): CellData {
+function withInput(cell: CellData, input: string | undefined, plain?: boolean): CellData {
 	const next: CellData = { ...cell }
 	if ((cell.input ?? '') !== (input ?? '')) delete next.source
 	if (input === undefined || input === '') delete next.input
 	else next.input = input
+	if (next.input !== undefined && (plain ?? (cell.plain === true && keptAsText(next.input)))) next.plain = true
+	else delete next.plain
 	return next
 }
 
@@ -294,6 +310,7 @@ export function clearRanges(
 			delete next.input
 			// A quote cell's source goes with its words (`pdf-parts.ts`).
 			delete next.source
+			delete next.plain
 		}
 		else {
 			delete next.style
@@ -423,6 +440,11 @@ export interface BlockCell {
 	 * thread placed twice would be one conversation on two cells.
 	 */
 	comments?: CellComment[]
+	/**
+	 * Whether the pasted input is a PDF's words (`CellData.plain`), so the target is marked or unmarked with
+	 * it; absent, the target keeps its own mark while its input stays kept as text (`withInput`).
+	 */
+	plain?: boolean
 }
 
 /**
@@ -441,8 +463,9 @@ export function pasteBlock(spreadsheet: Spreadsheet, sheetId: string, at: CellPo
 	return updateCells(spreadsheet, sheetId, positionsIn([target]), (cell, p) => {
 		const source = block[(p.row - origin.row) % height]?.[(p.col - origin.col) % width] ?? {}
 		const pasted = source.input === '' ? undefined : source.input
-		const input = pasted !== undefined && source.style === undefined ? keepingEmphasis(cell?.input, pasted) : pasted
-		const next = withInput(cell ?? { sheet: sheetId, cell: formatCell(p) }, input)
+		// (A PDF's words go in as they are: no emphasis round them, which would end their `'`.)
+		const input = pasted !== undefined && source.style === undefined && !source.plain ? keepingEmphasis(cell?.input, pasted) : pasted
+		const next = withInput(cell ?? { sheet: sheetId, cell: formatCell(p) }, input, source.plain)
 		if (source.style !== undefined) {
 			if (Object.keys(source.style).length) next.style = { ...source.style }
 			else delete next.style

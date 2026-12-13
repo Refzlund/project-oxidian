@@ -380,10 +380,10 @@ export interface ValuesSectionOptions {
 	/** Past this many cells in all used areas together, only cells with text are listed. Default 5000. */
 	maxCells?: number
 	/**
-	 * Whether a cell keeps its input as text (a leading `'`, as a quote from a PDF has): its text is written
-	 * escaped as words (`escapeTextCell`), not as the Markdown a cell's text otherwise is. None, by default.
+	 * Whether a cell's text is a PDF's words (`Workbook.readsPlainText`): written escaped as plain text
+	 * (`escapeTextCell`), not as the Markdown a cell's text otherwise is (a person's own `'` included). None, by default.
 	 */
-	keptAsText?(sheetId: string, row: number, col: number): boolean
+	plainText?(sheetId: string, row: number, col: number): boolean
 }
 
 /** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
@@ -415,7 +415,7 @@ export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, us
 		const range = ranges.get(sheet.sheet) ?? null
 		const cellText = (row: number, col: number) => {
 			const text = display(sheet.sheet, row, col)
-			return options.keptAsText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
+			return options.plainText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
 		}
 		const body = tables ? (range ? sheetTable(range, cellText) : '') : cellList(spreadsheet, sheet.sheet, display, cellText)
 		if (body) blocks.push(body)

@@ -518,11 +518,22 @@ describe('another note’s quote cell, read by a formula, stays text', () => {
 		expect(sheetValuesSection(sheet, workbook)).toContain('| 1 | [[Alice]] |')
 	})
 
+	test('a {{ written another way that still shows as {{ counts: backslash escapes and character references are read away', () => {
+		// Each shows `{{$secret}}` once drawn, which Variables would fill in.
+		const respellings = ['\\{\\{$secret}}', '{\\{$secret}}', '&#123;&#123;$secret}}', '&lbrace;{$secret}}']
+		// Control: a PDF's escaped braces (`escapeQuoted`: a zero-width non-joiner between them) never show as `{{`.
+		const values = [...respellings, '\\{\u200c\\{$secret}}']
+		// (Named `$said_a`…, not `$v1`, which reads as the cell V1.)
+		const sheet = spreadsheetWith(Object.fromEntries(values.map((_, i) => [`A${i + 1}`, `=$said_${'abcde'[i]}`])))
+		const workbook = new Workbook(sheet, { variable: (name) => values['abcde'.indexOf(name.slice('said_'.length))], reference: () => null })
+		expect(values.map((_, row) => workbook.readsPlainText('s1', row, 0))).toEqual([true, true, true, true, false])
+	})
+
 	test('asking whether a free $x is an unknown (SOLVE, SIMPLIFY, D) reads nothing from outside', () => {
 		const forms = ['=SOLVE($x^2=4, $x)', '=SIMPLIFY($x+$x)', '=D($x^2, $x)', '=SIMPLIFY($y+$y)&" **ok**"']
 		const sheet = spreadsheetWith(Object.fromEntries(forms.map((input, i) => [`A${i + 1}`, input])))
 		const workbook = new Workbook(sheet, { variable: () => undefined, reference: () => null })
-		expect(forms.map((_, row) => workbook.readsKeptText('s1', row, 0))).toEqual([false, false, false, false])
+		expect(forms.map((_, row) => workbook.readsPlainText('s1', row, 0))).toEqual([false, false, false, false])
 	})
 
 	test('a formula reading nothing from outside is still drawn as Markdown', async () => {

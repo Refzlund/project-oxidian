@@ -108,10 +108,13 @@ async function splitColumnAsked(session: SheetSession, col: number, range: CellR
 	if (!app) return
 	const hidden = session.filterHidden()
 	const texts = new Map<number, string>()
+	// (A PDF's words split stay its words: `applySplit`.)
+	const plainRows = new Set<number>()
 	for (let row = range.start.row; row <= range.end.row; row++) {
 		if (hidden.has(row)) continue
 		const text = splitSource(session.cellAt(row, col)?.input, session.shown(row, col))
 		if (text.trim()) texts.set(row, text)
+		if (session.workbook.readsPlainText(session.sheetId, row, col)) plainRows.add(row)
 	}
 	if (!texts.size) {
 		session.host.notify(`Column ${columnName(col)} has no text to split here.`)
@@ -125,7 +128,7 @@ async function splitColumnAsked(session: SheetSession, col: number, range: CellR
 	const { sheetId } = session
 	const first = plan.rows[0].row
 	const last = plan.rows.at(-1)!.row
-	session.apply((s) => applySplit(s, sheetId, col, plan), { selection: selectionOf({ start: { row: first, col }, end: { row: last, col: col + plan.width - 1 } }) })
+	session.apply((s) => applySplit(s, sheetId, col, plan, plainRows), { selection: selectionOf({ start: { row: first, col }, end: { row: last, col: col + plan.width - 1 } }) })
 }
 
 /**

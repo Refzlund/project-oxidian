@@ -37,7 +37,7 @@ export interface TableCell {
 	bold?: boolean
 	italic?: boolean
 	strike?: boolean
-	/** Its text is words kept as text (a spreadsheet cell starting `'`, a quote from a PDF): written escaped as words. */
+	/** Its text is a PDF's words (a sheet's quote cell, `PastedCell.plain`): written escaped as words, never Markdown. */
 	asText?: boolean
 	/** Everything a mark's rule carries: text colour, underline and the cell's look. Absent: no mark. */
 	style?: TextStyle
@@ -69,8 +69,6 @@ interface OxidianCell {
 	style?: CellStyle
 	value?: number
 	code?: string
-	/** Its text is words kept as text (a quote from a PDF): written escaped as words (`TableCell.asText`). */
-	text?: boolean
 }
 
 /** Excel's names for its built-in number formats, as `mso-number-format` writes them. */
@@ -139,7 +137,8 @@ function readCell(el: Element, pasted: PastedCell, css: Map<string, string>, col
 	const look: CellLook = {}
 	const style: TextStyle = {}
 	const cell: TableCell = { text: pasted.text }
-	if (own?.text === true) cell.asText = true
+	// (A PDF's words, as the copy said: `PastedCell.plain`.)
+	if (pasted.plain) cell.asText = true
 
 	// Text: emphasis and colour.
 	const weight = css.get('font-weight')

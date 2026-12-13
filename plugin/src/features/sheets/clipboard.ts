@@ -5,9 +5,11 @@
 	Turning what Google Sheets, Excel and Markdown notes put on the clipboard into rows of cell texts,
 	and rows back into what they read. Pure apart from `DOMParser`, which can be passed in.
 
-	→ KEY: `escapeTableCell` / `unescapeTableCell` are the one place Markdown table cells are escaped.
-	  The generated values section (`format.ts`) uses them too, so a cell reads the same there as in a
-	  copied table.
+	→ KEY: a Markdown table cell is escaped one of two ways, both here: `escapeTableCell` for a cell's
+	  Markdown (links, tags and bold keep working; `unescapeTableCell` reads it back), and `escapeTextCell`
+	  for a PDF's words (`CellData.plain`), which are plain text and never Markdown. The generated values
+	  section (`format.ts`), a converted table and a note's paste use the same two, so a cell reads the same
+	  everywhere.
 	→ GOTCHA: Sheets puts `color:#000000` and a white fill on every cell it copies. Those are dropped,
 	  or every pasted cell would stay black on white in a dark theme.
 */
@@ -42,6 +44,11 @@ export interface PastedCell {
 	text: string
 	/** Bold, italic, underline, strike, text colour and fill, when every bit of the cell's text had them. Absent when plain. */
 	style?: CellStyle
+	/**
+	 * The text is a PDF's words: the copy said so (`data-oxidian-cell`'s `"text": true`, `CopiedCell.text`), so
+	 * it is pasted kept as text and marked (`CellData.plain`). Any HTML can say it; it only ever keeps text plain.
+	 */
+	plain?: true
 }
 
 /** `DOMParser`'s one method used here, so a test can pass happy-dom's. */
@@ -81,7 +88,7 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
 			while (grid[r][c]) c++
 			const colspan = span(cell.getAttribute('colspan'), maxColspan)
 			const rowspan = span(cell.getAttribute('rowspan'), maxRowspan)
-			const read = readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr))
+			const read = withPlainMark(readCell(cell, rowInk, fillOf(cell) ?? fillOf(tr)), cell)
 			for (let dr = 0; dr < rowspan; dr++) {
 				grid[r + dr] ??= []
 				for (let dc = 0; dc < colspan; dc++) grid[r + dr][c + dc] = dr === 0 && dc === 0 ? read : { text: '' }
@@ -128,8 +135,9 @@ export interface CopiedCell {
 	/** The Excel format code of its number format; absent for automatic. */
 	code?: string
 	/**
-	 * Its text is words kept as text (`Workbook.readsKeptText`: a quote from a PDF, or a formula passing one on):
-	 * a note pasting it writes them escaped as words (`escapeTextCell`), never as Markdown or HTML.
+	 * Its text is a PDF's words (`Workbook.readsPlainText`: a quote cell, or a formula passing one on): a note
+	 * pasting it writes them escaped as words (`escapeTextCell`), never as Markdown or HTML, and a sheet pasting
+	 * it keeps them marked (`PastedCell.plain`).
 	 */
 	text?: true
 }
@@ -192,6 +200,24 @@ const plainInk: Ink = { bold: false, italic: false, underline: false, strike: fa
 
 /** Elements that start a new line in a cell's text. */
 const blockTags = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'])
+
+/** A read cell marked as a PDF's words when its `data-oxidian-cell` says so (`PastedCell.plain`). */
+function withPlainMark(read: PastedCell, cell: Element): PastedCell {
+	return copiedAsText(cell.getAttribute('data-oxidian-cell')) ? { ...read, plain: true } : read
+}
+
+/** Whether a `data-oxidian-cell` attribute's JSON says its text is a PDF's words (`"text": true`); false for anything else. */
+function copiedAsText(attribute: string | null): boolean {
+	if (!attribute) return false
+	try {
+		const data: unknown = JSON.parse(attribute)
+		return typeof data === 'object' && data !== null && (data as { text?: unknown }).text === true
+	} catch (error) {
+		// Not ours, or damaged: its text is pasted as any HTML's is.
+		if (error instanceof SyntaxError) return false
+		throw error
+	}
+}
 
 /**
  * A cell's text and look. Bold (and the rest) count only when all of its text is bold, since a cell has
@@ -465,7 +491,8 @@ const escapedChars = new Set(['\\', '|', '$', '%', '<', '!'])
  * Markdown: `**bold**` and `[[link|alias]]` keep working (the alias pipe becomes `\|`, which Obsidian
  * reads inside tables).
  *
- * `unescapeTableCell` undoes exactly this, so the two round-trip any text.
+ * `unescapeTableCell` undoes exactly this (a `\r\n` comes back as `\n`). It does NOT undo `escapeTextCell`, the
+ * other way a cell is escaped: that one's escapes are `escapeQuoted`'s, read back by `unescapeQuoted`.
  */
 export function escapeTableCell(text: string): string {
 	let out = ''
@@ -485,9 +512,8 @@ export function escapeTableCell(text: string): string {
 }
 
 /**
- * Escapes text a cell keeps AS TEXT (its input starts with `'`, as a quote from a PDF does) for a Markdown table
- * cell: once as words (`escapeQuoted`: no HTML, embed, link, code span, maths, comment or tag), then only what a
- * table needs, `|` as `\|` and a line break as `<br>`. Never through `escapeTableCell` as well: that reads a
+ * Escapes a PDF's words (`CellData.plain`, `Workbook.readsPlainText`) for a Markdown table cell, as plain text:
+ * once as words (`escapeQuoted`: no HTML, embed, link, code span, maths, comment or tag), then only what a table needs, `|` as `\|` and a line break as `<br>`. Never through `escapeTableCell` as well: that reads a
  * backslash as text and doubles it, so `\<` would come out a backslash and then live HTML.
  */
 export function escapeTextCell(text: string): string {
