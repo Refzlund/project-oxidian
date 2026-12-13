@@ -34,7 +34,7 @@ import { isUnitProblem, parseUnit } from '../../math/units/unit'
 import { complex } from '../../math/value'
 import type { BinaryOperator, Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
-import { fractionNode } from '../note-syntax/fractions'
+import { fractionNode, type FractionPart, type WrittenFraction } from '../note-syntax/fractions'
 import { isFunction, readsTrees } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
 
@@ -1110,6 +1110,8 @@ class LatexReader {
 			this.tokens[this.at] = { ...token, text: token.text.slice(1), start: token.start + 1 }
 			return { type: 'number', value: Number(token.text[0]), start: token.start, end: token.start + 1 }
 		}
+		// A mixed number is digits and then a fraction, as TeX sets it: `10^2½` is 10²·½, not 10^2.5.
+		if (token.kind === 'fraction' && token.fraction.whole) return this.firstDigitOf(token, token.fraction.whole)
 		if (token.kind === 'symbol' && (token.text === '-' || token.text === '−')) {
 			this.at++
 			const operand = this.argument()
@@ -1123,6 +1125,21 @@ class LatexReader {
 			return this.variable(token.text, token)
 		}
 		return this.primary()
+	}
+
+	/**
+	 * The first digit of a mixed number's whole part (`2` of `2½`, as a one-token argument takes it), leaving the
+	 * rest in its place: the other digits with the fraction, or the fraction alone.
+	 */
+	private firstDigitOf(token: Extract<LatexToken, { kind: 'fraction' }>, whole: FractionPart): Node {
+		const { num, den, end } = token.fraction
+		const digits = this.source.slice(whole.start, whole.end)
+		const rest: WrittenFraction =
+			digits.length > 1
+				? { whole: { value: Number(digits.slice(1)), start: whole.start + 1, end: whole.end }, num, den, start: whole.start + 1, end }
+				: { num, den, start: num.start, end }
+		this.tokens[this.at] = { ...token, fraction: rest, start: rest.start }
+		return { type: 'number', value: Number(digits[0]), start: whole.start, end: whole.start + 1 }
 	}
 
 	/** A subscript making part of a name (`x_1`, `v_{max}`, `v_{\text{max}}`), or null when none follows. */

@@ -13,11 +13,11 @@
 	  `#NUM!` saying so: typing never freezes. The evaluation count is the same on every device; the time
 	  isn't, so a calculation near the time limit (an infinite PRODUCTOF reads 16,384 factors) can answer
 	  on a fast device and stop on a slow one.
-	→ KEY: a method whose answer is a decimal however its points come out (a derivative, an integral, an
-	  infinite sum) reads them in decimals even inside EXACTLY (`inDecimals`): exact arithmetic there only
-	  costs time. `EXACTLY(SUMOF(1/FACT($k), $k, 0, ∞))` read 4,096 exact factorials, each longer than the
-	  last, and stopped on the time limit where it is e outside. A finite sum keeps exact mode, where an exact
-	  term can be a number a float has none for (`1/FACT(500)`).
+	→ KEY: an infinite sum or product reads its terms in decimals even inside EXACTLY (`inDecimals`): its answer
+	  is a decimal however they come out, and it reads thousands of them. `EXACTLY(SUMOF(1/FACT($k), $k, 0, ∞))`
+	  read 4,096 exact factorials, each longer than the last, and stopped on the time limit where it is e
+	  outside. Everything else keeps exact mode, where an exact point can be a number a float has none for
+	  (`1/FACT(500)` in a finite sum, `FACT(200)/FACT(199)` in an integrand).
 	→ KEY: a point where the formula has no value (an error) is NaN to the numeric method, as a pole is; the
 	  first such error is kept for the message.
 	→ KEY: a formula that meets an answer still being worked out (`#BUSY!`) stops at once with it, so the

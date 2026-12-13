@@ -65,7 +65,7 @@ export function formulaPointsDerivative(node: Node, name: string, order: number,
 	const x = boundNumber(at)
 	if (!Number.isFinite(x)) return err('#VALUE!', 'D needs a number to take its value at.')
 	return runPoints(() => {
-		const f = pointFunction(node, name, inDecimals(bind), 'D')
+		const f = pointFunction(node, name, bind, 'D')
 		if (order === 0) return f.at(x)
 		const result = numericDerivative((point) => f.at(point), x, order)
 		if (!Number.isFinite(result.value)) return f.firstError ?? err('#NUM!', `The function has no value near $${name} = ${x}.`)
@@ -82,7 +82,7 @@ export function formulaPointsIntegral(node: Node, name: string, from: SymNode, t
 	const b = boundNumber(to)
 	if (Number.isNaN(a) || Number.isNaN(b)) return err('#VALUE!', 'A bound of the integral has no value.')
 	return runPoints(() => {
-		const f = pointFunction(node, name, inDecimals(bind), 'INTEGRAL')
+		const f = pointFunction(node, name, bind, 'INTEGRAL')
 		const result = integrate((x) => f.at(x), a, b, mainThreadTolerance)
 		// What a peak the quadrature stepped over looks like (`missedPeakReason`): there is no exact answer here to tell.
 		const missed = missedPeakReason(result, mainThreadTolerance)

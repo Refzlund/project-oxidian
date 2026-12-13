@@ -133,3 +133,19 @@ describe('plots read it too', () => {
 		expect(plot('y = $x^½')).toBe(2)
 	})
 })
+
+describe('in LaTeX, a one-token argument takes a mixed number’s first digit, as TeX sets it', () => {
+	test('a power takes the first digit, and the rest multiplies: 10^2½ is 10²·½', () => {
+		expect(shown('$10^2½$ =')).toBe('50')
+		expect(shown('$10^2 ½$ =')).toBe('50')
+		expect(shown('$2^12½$ =')).toBe('5')
+		// In braces the power is the whole mixed number.
+		expect(shown('$2^{2½}$ =')).toBe(shown('2^2.5 ='))
+	})
+
+	test('anywhere else the mixed number is one number, as in a calculation', () => {
+		expect(shown('$1½ \\cdot 2$ =')).toBe('3')
+		expect(shown('$-1½$ =')).toBe('-1.5')
+		expect(shown('$3 ½$ =')).toBe('3.5')
+	})
+})

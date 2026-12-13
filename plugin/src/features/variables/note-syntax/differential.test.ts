@@ -60,7 +60,7 @@ import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalcu
 import { findQuery, remainderRefusal } from '../query'
 import type { ReferenceTarget } from '../reference'
 import { calculateQuery } from '../latex/calculate'
-import { assignedExpression, parseEquation, scan, type Query } from '../scan'
+import { asksForFormulaAnswer, assignedExpression, parseEquation, scan, type Query } from '../scan'
 import { evaluateNote as oldEvaluateNote } from './base/evaluate'
 import * as old from './base/expression'
 import { findQuery as oldFindQuery } from './base/query'
@@ -915,8 +915,10 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 		if (valueChangeExplained(item, before, after, was, is)) continue
 		// An assignment whose value is a formula asking for its answer (`**$r = $\frac12$ =**`), or with it written
 		// after it (`$\frac12$ = 0.5`), takes that answer now, where it held its text: exactly that formula's answer.
-		const asking = (item as { asking?: Query }).asking
-		if (key.startsWith('assignment') && asking && resultKey(askedAnswer(asking, after, item.start)) === resultKey(is)) continue
+		// (Its text is checked on its own too, so a link the scan made wrongly is no explanation.)
+		const { asking, expression } = item as { asking?: Query; expression?: string }
+		const asks = asking && expression !== undefined && asksForFormulaAnswer(expression)
+		if (key.startsWith('assignment') && asks && resultKey(askedAnswer(asking, after, item.start)) === resultKey(is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems

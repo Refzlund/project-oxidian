@@ -5,6 +5,7 @@ import { isRich } from '../math/value'
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { evaluate, parseStrict, storedValue, type Resolver } from './expression'
 import { holdsPaperNotation } from './note-syntax/notation'
+import { asksForFormulaAnswer } from './scan'
 
 /*
 	──────────────────────────────
@@ -113,9 +114,9 @@ export function savedByOlderVersion(stored: unknown, value: unknown, written?: s
 	}
 	if (typeof stored !== 'string') return false
 	// An older version saved a value holding a formula that asks for its answer (`**$r = $\frac12$ =**`), or has it
-	// written after it (`$\frac12$ = 0.5`), as its text, where this one gives the variable the answer: a text exactly
-	// as written, holding maths, that this version works out to anything but text.
-	if (written !== undefined && stored === written && written.includes('$') && typeof value !== 'string') return true
+	// written after it (`$\frac12$ = 0.5`), as its text, where this one gives the variable the answer. Only that text,
+	// exactly as written: any other older text (`$a × 2`) is rewritten once its value changes, as the others are.
+	if (written !== undefined && stored === written && asksForFormulaAnswer(written)) return true
 	const node = parseStrict(stored)
 	if (!node || !holdsNewerNotation(node, stored)) return false
 	const read = evaluate(node, nothing)

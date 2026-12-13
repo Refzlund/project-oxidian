@@ -561,13 +561,24 @@ function linkAskingFormulas(text: string, assignments: Assignment[], queries: re
 }
 
 /**
+ * Whether an assignment's value (its text after `=`, as `Assignment.expression` holds it) is a calculation holding
+ * LaTeX that asks for its answer, or has it written after it, so the variable takes that answer
+ * (`linkAskingFormulas`): `$\frac12$ =`, `$\frac12=$`, `$\frac12$ = 0.5`, but not `$\frac12$` or `$a × 2`.
+ */
+export function asksForFormulaAnswer(value: string): boolean {
+	const asks = scan(value).queries.some((query) => query.start === 0 && query.end === value.length && (query.latex || query.maths))
+	return asks || answeredFormula(value, 0) !== undefined
+}
+
+/**
  * The calculation holding LaTeX that a value asked for before its answer was written after it (`$\frac12$ = 0.5`
- * asked `$\frac12$ =`), placed where the value starts; undefined for any other value.
+ * asked `$\frac12$ =`), placed where the value starts; undefined for any other value. What follows its ` = ` must
+ * read as maths, as a written answer does: `$\alpha$ = angle` is a description, and stays text.
  * @param at - where the value starts in the note
  */
 function answeredFormula(value: string, at: number): Query | undefined {
 	const split = lastAnswerSplit(value)
-	if (split === -1 || value.slice(split + 1).trim() === '') return undefined
+	if (split === -1 || parseStrict(value.slice(split + 1).trim()) === null) return undefined
 	const asked = `${value.slice(0, split).trimEnd()} =`
 	const query = scan(asked).queries.find((found) => found.start === 0 && (found.latex || found.maths))
 	if (!query || query.end !== asked.length) return undefined

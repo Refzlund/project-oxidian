@@ -277,7 +277,9 @@ describe('an assignment whose value is a formula asking for its answer takes tha
 		expect(assigned('**$r = 1 + $\\frac12$ = 1.5**').r).toBe(1.5)
 	})
 
-	test('a formula without the asking = stays the text it was, as before', () => {
+	test('a formula without the asking =, or followed by words, stays the text it was, as before', () => {
 		expect(assigned('**$r = $\\frac12$**').r).toBe('$\\frac12$')
+		expect(assigned('**$r = $\\alpha$ = angle**').r).toBe('$\\alpha$ = angle')
+		expect(assigned('**$r = 2 * $\\frac12$ = see below**').r).toBe('2 * $\\frac12$ = see below')
 	})
 })
