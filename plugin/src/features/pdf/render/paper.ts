@@ -1,4 +1,5 @@
 import type { PdfThemeMode } from '../../../settings/settings'
+import type { HighlightPaper } from '../../../shared/highlight-colors'
 
 /*
 	──────────────────────────────
@@ -43,8 +44,8 @@ export interface ThemeColours {
 }
 
 /** Sepia paper and ink (as reading modes use). */
-const sepiaPaper: Rgb = [244, 236, 216]
-const sepiaInk: Rgb = [91, 70, 54]
+export const sepiaPaper: Rgb = [244, 236, 216]
+export const sepiaInk: Rgb = [91, 70, 54]
 
 /**
  * Inverts lightness and keeps hue: `invert` followed by a 180° hue turn, as one matrix (out = 1 − H·c, with
@@ -72,6 +73,11 @@ export function paperFilter(mode: PdfThemeMode, theme: ThemeColours): PaperFilte
 /** What paper a page in this mode is: Theme mode in a dark theme is dark, everything else light. */
 export function paperOf(mode: PdfThemeMode, dark: boolean): Paper {
 	return mode === 'theme' && dark ? 'dark' : 'light'
+}
+
+/** The paper a highlight in this mode is drawn for (its palette, `shared/highlight-colors.ts`): Sepia's is its own. */
+export function highlightPaperOf(mode: PdfThemeMode, dark: boolean): HighlightPaper {
+	return mode === 'sepia' ? 'sepia' : paperOf(mode, dark)
 }
 
 /** The colour a page shows before it's rendered (and under transparent parts): its paper's. */

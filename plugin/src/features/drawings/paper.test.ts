@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { DrawingElement } from './model'
-import { highlighterPaint, paperClass, paperOf } from './paper'
+import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
 import { highlighterOpacity } from './pen'
 
 /*
@@ -67,7 +67,16 @@ describe('the paper under an element', () => {
 		expect(highlighterPaint({ stroke: 'yellow' }, 'dark').fillOpacity).toBe(1)
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'var(--color-yellow)', opacity: 1, fillOpacity: 1 })
 		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'light').fill).toBe('color-mix(in srgb, var(--color-blue) 90%, white)')
+		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'sepia').fill).toBe('color-mix(in srgb, var(--color-blue) 53%, white)')
 		// Beside the pages (a drawing's own canvas), as any element, as it always was: its colour, its opacity on its group.
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, null)).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
+	})
+
+	test("a highlighter's palette is the host's highlight paper where it tells sepia apart, else the paper", () => {
+		const sepia = { paperAt, highlightPaperAt: (x: number, y: number) => (paperAt(x, y) === 'light' ? ('sepia' as const) : paperAt(x, y)) }
+		expect(highlightPaperOf(box(100, 100, 50, 50), sepia)).toBe('sepia')
+		expect(highlightPaperOf(box(800, 100, 50, 50), sepia)).toBe('dark')
+		expect(highlightPaperOf(box(100, 100, 50, 50), { paperAt })).toBe('light')
+		expect(highlightPaperOf(box(100, 100, 50, 50), {})).toBeNull()
 	})
 })

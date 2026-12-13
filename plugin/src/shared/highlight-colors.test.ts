@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { colorNames, type ColorName } from './colors'
-import { darkPaperShares, highlightBlend, highlightCss, lightPaperShares } from './highlight-colors'
+import { sepiaInk, sepiaPaper } from '../features/pdf/render/paper'
+import { darkPaperShares, highlightBlend, highlightCss, lightPaperShares, sepiaPaperShares } from './highlight-colors'
 
 /*
 	Each paper's highlight palette (design → Following the theme): text under a highlight stays readable
@@ -131,5 +132,27 @@ describe('highlights on light paper', () => {
 		expect(highlightCss('yellow', 'light')).toBe('var(--color-yellow)')
 		expect(highlightCss('red/40', 'light')).toBe('color-mix(in srgb, var(--color-red) 40%, transparent)')
 		expect(highlightCss('#086ddd', 'light')).toBe('#086ddd')
+	})
+})
+
+describe('highlights on sepia paper', () => {
+	const blend = highlightBlend('sepia')
+	// Sepia mode's paper and ink (`render/paper.ts`): a page's white and black, warmed. Named colours are the light theme's.
+	const cream = sepiaPaper
+	const brown = sepiaInk
+
+	test.each([...colorNames])('%s: sepia ink under it at least 4.5 : 1, and it stands out from the paper at least 2 : 1', (name) => {
+		const highlight = mixed(light[name], sepiaPaperShares[name], white)
+		const onPaper = over(cream, highlight, blend)
+		const onInk = over(brown, highlight, blend)
+		expect(contrast(onInk, onPaper)).toBeGreaterThanOrEqual(4.5)
+		expect(contrast(onPaper, cream)).toBeGreaterThanOrEqual(2)
+	})
+
+	test('a paler mix into white than on white paper, multiplied in', () => {
+		expect(blend).toBe('multiply')
+		expect(highlightCss('blue', 'sepia')).toBe(`color-mix(in srgb, var(--color-blue) ${sepiaPaperShares.blue}%, white)`)
+		expect(highlightCss('yellow', 'sepia')).toBe('var(--color-yellow)')
+		expect(highlightCss('#086ddd', 'sepia')).toBe('#086ddd')
 	})
 })

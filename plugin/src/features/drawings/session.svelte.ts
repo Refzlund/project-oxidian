@@ -94,6 +94,12 @@ export interface DrawingHost {
 	 */
 	paperAt?(x: number, y: number): 'light' | 'dark' | null
 	/**
+	 * The paper under a world point as highlights see it (`shared/highlight-colors.ts`): as `paperAt`, but
+	 * telling sepia apart from other light paper, as its highlights have a palette of their own. Without it,
+	 * `paperAt`'s paper is used. Asked as `paperAt` is, so `$state` it reads draws highlighters again.
+	 */
+	highlightPaperAt?(x: number, y: number): 'light' | 'sepia' | 'dark' | null
+	/**
 	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
 	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
 	 * it (so it may still be dropped, a click too short for a line), a stroke when the pen lifts, texts,

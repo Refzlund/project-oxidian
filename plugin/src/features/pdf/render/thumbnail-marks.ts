@@ -1,5 +1,5 @@
 import { fillCss, strokeCss } from '../../../shared/colors'
-import { highlightBlend, highlightCss } from '../../../shared/highlight-colors'
+import { highlightBlend, highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DisplayBox } from '../core/coords'
 import type { MarkLine, PageMarkShape } from './page-marks'
@@ -53,10 +53,12 @@ function drawRedactions(context: CanvasRenderingContext2D, boxes: readonly Displ
 /**
  * Draws annotations over a thumbnail, in the page's display space (the context already scaled to it).
  * @param filter - the page's look (`url(#…)` or `none`), for cleared areas, which take it as the page does
- * @param dark - the paper is dark (Theme mode in a dark theme): named colours take dark values
+ * @param paper - the paper under them (`render/paper.ts` `highlightPaperOf`): dark paper (Theme mode in a dark
+ *   theme) takes the dark values of named colours, and each paper its own highlight palette
  * @param redactions - the boxes of the page's areas marked for redaction (`redactionMarks`)
  */
-export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: readonly PageMarkShape[], ink: readonly DrawingElement[], filter: string, dark: boolean, redactions: readonly DisplayBox[] = []): void {
+export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: readonly PageMarkShape[], ink: readonly DrawingElement[], filter: string, paper: HighlightPaper, redactions: readonly DisplayBox[] = []): void {
+	const dark = paper === 'dark'
 	const doc = context.canvas.ownerDocument
 	const colours = new Map<string, string>()
 	const colour = (css: string) => {
@@ -77,7 +79,6 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 			continue
 		} else {
 			// A highlight as the view draws it: its paper's highlight palette and blend (`shared/highlight-colors.ts`).
-			const paper = dark ? 'dark' : 'light'
 			context.globalCompositeOperation = highlightBlend(paper)
 			context.globalAlpha = dark ? 1 : 0.6
 			context.fillStyle = colour(highlightCss(mark.color, paper))

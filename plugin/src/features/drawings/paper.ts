@@ -1,5 +1,5 @@
 import { strokeCss } from '../../shared/colors'
-import { highlightCss } from '../../shared/highlight-colors'
+import { highlightCss, type HighlightPaper } from '../../shared/highlight-colors'
 import type { DrawingElement, StrokeElement } from './model'
 import { highlighterOpacity } from './pen'
 import type { DrawingHost } from './session.svelte'
@@ -15,6 +15,15 @@ import type { DrawingHost } from './session.svelte'
 export function paperOf(el: Pick<DrawingElement, 'x' | 'y' | 'w' | 'h'>, host: Pick<DrawingHost, 'paperAt'>): 'light' | 'dark' | null {
 	if (!host.paperAt) return null
 	return host.paperAt(el.x + el.w / 2, el.y + el.h / 2)
+}
+
+/**
+ * The paper under an element as its highlight palette has it (`DrawingHost.highlightPaperAt`, at its centre as
+ * `paperOf` asks): sepia told apart from other light paper; the host's `paperAt` without it.
+ */
+export function highlightPaperOf(el: Pick<DrawingElement, 'x' | 'y' | 'w' | 'h'>, host: Pick<DrawingHost, 'paperAt' | 'highlightPaperAt'>): HighlightPaper | null {
+	if (!host.highlightPaperAt) return paperOf(el, host)
+	return host.highlightPaperAt(el.x + el.w / 2, el.y + el.h / 2)
 }
 
 /**
@@ -40,9 +49,9 @@ export interface HighlighterPaint {
  * full: an opacity on its group makes the group draw apart from the page (an isolated group, measured: the
  * blend then did nothing, so the stroke covered the text, and stood out from white paper at 1.3–1.7 : 1).
  * Beside the pages (a drawing's own canvas) it's painted as any element is: its colour, its opacity on its group.
- * @param paper - the paper under it (`paperOf`); null beside the pages
+ * @param paper - the paper under it as its palette has it (`highlightPaperOf`); null beside the pages
  */
-export function highlighterPaint(el: Pick<StrokeElement, 'stroke' | 'opacity'>, paper: 'light' | 'dark' | null): HighlighterPaint {
+export function highlighterPaint(el: Pick<StrokeElement, 'stroke' | 'opacity'>, paper: HighlightPaper | null): HighlighterPaint {
 	if (!paper) return { fill: strokeCss(el.stroke), opacity: el.opacity ?? 1 }
 	return { fill: highlightCss(el.stroke, paper), opacity: 1, fillOpacity: Math.min(1, (el.opacity ?? 1) / highlighterOpacity) }
 }
