@@ -103,10 +103,14 @@ function withLook(existing: CellData | undefined, next: CellData, from: CellData
 	return cell
 }
 
-/** Without formatting: the source's content (no emphasis) in the target's own look, its emphasis included. */
+/**
+ * Without formatting: the source's content (no emphasis) in the target's own look, its emphasis included. A quote
+ * cell's `source` goes with its words, as other words typed over them drop it (`edit.ts` `withInput`).
+ */
 function withValue(existing: CellData | undefined, next: CellData, content: string): CellData {
 	const cell: CellData = { ...existing, ...next }
 	cell.input = content ? withContent(existing?.input ?? '', content) : undefined
+	if (cell.input !== existing?.input) delete cell.source
 	return cell
 }
 

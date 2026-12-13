@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -81,6 +81,42 @@ describe('editing', () => {
 		expect(h.redo(1)).toBe(2)
 		h.push(5)
 		expect(h.canRedo).toBe(false)
+	})
+
+	test('relocating moves what is shown, every undo and redo step, and the undo step of a text being edited', () => {
+		const history = new History<DrawingElement[]>()
+		const a = rect('a', 0, 0)
+		const b = rect('b', 0, 100)
+		history.push([a])
+		history.push([a, b])
+		const editBefore = [a, b]
+		// Everything below y = 50 (b) moves down 10; a stays.
+		const move = (el: DrawingElement) => (el.y >= 50 ? { ...el, y: el.y + 10 } : el)
+		const held = relocateHeld({ elements: [a, b, rect('c', 0, 200)], editBefore }, history, move)
+		expect(held.elements.map((el) => el.y)).toEqual([0, 110, 210])
+		expect(held.editBefore?.map((el) => el.y)).toEqual([0, 110])
+		expect(history.undo(held.elements)?.map((el) => el.y)).toEqual([0, 110])
+		// A step in which nothing moved stays the same object (and so does a missing edit step).
+		const untouched = history.undo([])!
+		expect(untouched).toEqual([a])
+		expect(untouched[0]).toBe(a)
+		expect(relocateHeld({ elements: [a], editBefore: null }, new History(), move)).toEqual({ elements: [a], editBefore: null })
+		const same = [a]
+		expect(relocateHeld({ elements: same, editBefore: same }, new History(), move).editBefore).toBe(same)
+	})
+
+	test('history moved with what is under it keeps every step, undo and redo alike', () => {
+		const h = new History<number[]>()
+		h.push([1])
+		h.push([1, 2])
+		// Now [1, 2, 3]; one undo makes [1, 2] current and [1, 2, 3] the redo.
+		expect(h.undo([1, 2, 3])).toEqual([1, 2])
+		h.map((state) => state.map((n) => n * 10))
+		expect(h.canUndo && h.canRedo).toBe(true)
+		expect(h.redo([10, 20])).toEqual([10, 20, 30])
+		expect(h.undo([10, 20, 30])).toEqual([10, 20])
+		expect(h.undo([10, 20])).toEqual([10])
+		expect(h.undo([10])).toBeNull()
 	})
 })
 
@@ -282,6 +318,16 @@ describe("the editor's pin filters, each in one tested place (Drawing.svelte cal
 		// (No step is ever handed a pin.)
 		expect(seen).toEqual([['a', 'l'], ['a', 'l']])
 		expect(drawnElements([pin('p')], { layout: same, route: same })).toEqual([])
+	})
+
+	test('what the host hides (a PDF’s ink turned off) is not drawn, and routing never sees it', () => {
+		const els: DrawingElement[] = [rect('a'), rect('b', 300), arrow('l', 'a', 'b')]
+		const routed: string[][] = []
+		const drawn = drawnElements(els, { layout: same, hides: (el) => el.id === 'b', route: (out) => (routed.push(out.map((el) => el.id)), out) })
+		expect(drawn.map((el) => el.id)).toEqual(['a', 'l'])
+		expect(routed).toEqual([['a', 'l']])
+		// (Without the host's test, everything but pins is drawn, as before it.)
+		expect(drawnElements(els, { layout: same, route: same }).map((el) => el.id)).toEqual(['a', 'b', 'l'])
 	})
 
 	test('Select all selects every element but pins', () => {

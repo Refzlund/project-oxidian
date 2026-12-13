@@ -20,7 +20,7 @@
 	→ GOTCHA: sources write their defaults on every cell (black text, white fill, `vertical-align: bottom`).
 	  Those are dropped: black text would stay black in a dark theme.
 */
-import { escapeTableCell, parseColor as parseCssColor, parseHtmlTableCells, type HtmlParser, type PastedCell } from '../sheets/clipboard'
+import { escapeTableCell, escapeTextCell, parseColor as parseCssColor, parseHtmlTableCells, type HtmlParser, type PastedCell } from '../sheets/clipboard'
 import { formatCodeShows } from '../sheets/format-code'
 import type { CellStyle } from '../sheets/model'
 import { formatCellDisplay } from '../sheets/number-format'
@@ -37,6 +37,10 @@ export interface TableCell {
 	bold?: boolean
 	italic?: boolean
 	strike?: boolean
+	/** Its text is words, never Markdown (a sheet's risky text from another note, `table-convert.ts`): written escaped as words. */
+	asText?: boolean
+	/** An Oxidian sheet's quote cell (`PastedCell.quote`): a note's paste holding one is Oxidian's own (`table-paste.ts`). */
+	quote?: true
 	/** Everything a mark's rule carries: text colour, underline and the cell's look. Absent: no mark. */
 	style?: TextStyle
 	/** Thread ids of comments on the cell, written as anchors around all of it (outside the mark), first outermost. */
@@ -53,7 +57,7 @@ export interface StyledTable {
 /** Whether clipboard HTML is cells copied from a spreadsheet (not just any table, such as a web page's). */
 export function isSpreadsheetHtml(html: string): boolean {
 	if (!/<table[\s>]/i.test(html)) return false
-	return /google-sheets-html-origin|data-sheets-value|urn:schemas-microsoft-com:office:excel|ProgId"?\s+content="?Excel|content="LibreOffice|data-oxidian-cell/i.test(html)
+	return /google-sheets-html-origin|data-sheets-value|urn:schemas-microsoft-com:office:excel|ProgId"?\s+content="?Excel|content="LibreOffice|data-oxidian-cell|data-oxidian-sheet/i.test(html)
 }
 
 /*
@@ -134,7 +138,7 @@ function readCell(el: Element, pasted: PastedCell, css: Map<string, string>, col
 	const own = oxidianCell(el)
 	const look: CellLook = {}
 	const style: TextStyle = {}
-	const cell: TableCell = { text: pasted.text }
+	const cell: TableCell = pasted.quote ? { text: pasted.text, quote: true } : { text: pasted.text }
 
 	// Text: emphasis and colour.
 	const weight = css.get('font-weight')
@@ -472,10 +476,11 @@ function tidy(cell: TableCell) {
 
 /**
  * A cell's text as a table cell: escaped (a literal `<o-1>` or `<oc-…>` too, so it can't become a mark or a
- * comment anchor), with its emphasis.
+ * comment anchor; words that are never Markdown as words, `escapeTextCell`, which escapes every `<` before a letter), with
+ * its emphasis.
  */
 function cellMarkdown(cell: TableCell): string {
-	const text = escapeTableCell(cell.text).replace(/<(?=\/?oc?-[a-z0-9])/g, '\\<')
+	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/<(?=\/?oc?-[a-z0-9])/g, '\\<')
 	if (!text.trim()) return ''
 	const stars = (cell.bold ? '**' : '') + (cell.italic ? '*' : '')
 	const tilde = cell.strike ? '~~' : ''

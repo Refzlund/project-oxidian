@@ -30,6 +30,7 @@ import { tokenize } from './engine/tokens'
 import { isTypedFormula } from './engine/typed-maths'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
+import type { Workbook } from './engine/workbook'
 import { hasMarkdown } from './markdown-text'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
@@ -204,6 +205,27 @@ export function drawnAsMarkdown(input: string | undefined, value: CellValue, sho
 	if (shown.written) return false
 	const isText = typeof value === 'string' || (typeof value === 'number' && typedMaths(input) !== null)
 	return isText && shownAsMarkdown(input, shown.text)
+}
+
+/**
+ * Whether the grid draws a workbook cell's text as Markdown: as `drawnAsMarkdown` says, but never risky text read
+ * from another note, however a formula passed it on (`=A1`, `=UPPER(A1)`, a range, a named cell): those words
+ * are drawn as written (`Workbook.readsOutsideText`). A quote cell's stored words are always drawn as Markdown,
+ * which shows them as the PDF has them, unless a `'` keeps them as written (`quote-words.ts`).
+ * @param cell - the cell's stored line (its input, and its `source` when it is a quote cell)
+ */
+export function cellDrawnAsMarkdown(
+	workbook: Pick<Workbook, 'readsOutsideText'>,
+	sheetId: string,
+	row: number,
+	col: number,
+	cell: { input?: string; source?: unknown } | undefined,
+	value: CellValue,
+	shown: ShownText
+): boolean {
+	const input = cell?.input
+	const markdown = typeof cell?.source === 'string' ? !!input && !keptAsText(input) : drawnAsMarkdown(input, value, shown)
+	return markdown && !workbook.readsOutsideText(sheetId, row, col)
 }
 
 /**

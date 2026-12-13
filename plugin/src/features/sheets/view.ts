@@ -19,12 +19,13 @@
 	  back by them; only a thread's anchor (created or deleted) is saved together with its lines.
 */
 
-import { Component, debounce, MarkdownRenderer, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renameNotice } from '../drawings/rename-notice'
+import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
 import { findSheetBlocks, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
@@ -362,9 +363,10 @@ export class SheetView extends TextFileView {
 	/** Writes the spreadsheet (and its values section, made afresh) into the note's text, when it changed. */
 	#writeData() {
 		if (!this.#dirty) return
-		this.#dirty = false
 		const spreadsheet = this.#session.spreadsheet
 		this.data = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+		// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+		this.#dirty = false
 	}
 
 
@@ -440,11 +442,7 @@ export class SheetView extends TextFileView {
 	#renderMarkdown(text: string): RenderedMarkdown {
 		const component = new Component()
 		component.load()
-		const el = createDiv()
-		const done = MarkdownRenderer.render(this.app, text, el, this.file?.path ?? '', component).catch((error: unknown) => {
-			console.error('[Oxidian] Spreadsheet: could not render a cell', error)
-			el.setText(text)
-		})
+		const { el, done } = renderCellMarkdown(this.app, text, this.file?.path ?? '', component)
 		return { el, done, dispose: () => component.unload() }
 	}
 

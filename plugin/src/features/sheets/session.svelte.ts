@@ -17,7 +17,8 @@
 
 import type { App, Scope } from 'obsidian'
 import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
-import { cellMap, clipToUsed, linesExtent, mergesOf, setInput } from './edit'
+import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
+import { editQuote, isQuoteCell, storeQuote } from './quote-words'
 import { editCaret, keepingEmphasis } from './emphasis'
 import { isUnknownTo, Workbook, type ExternalResolver } from './engine/workbook'
 import { History } from '../drawings/edit'
@@ -161,6 +162,12 @@ export interface EditState {
 	maths?: boolean
 	/** A maths palette pick that started the edit (`MathCellEditor.svelte`): the maths field takes it as it opens, once (`takePick`). Nothing sets it since the palette shows only while a maths cell is edited (2026-12-13; see `cellPalette`). */
 	pick?: string
+	/**
+	 * The `source` of the quote cell the edit opened on (its words, not typed over): decided as it opened, so the
+	 * text, which is the PDF's words (`editQuote`), is stored as a quote's (`storeQuote`) and keeps this source,
+	 * though a sync or a merge takes the cell's own source while the editor is open.
+	 */
+	quote?: string
 }
 
 /** What was copied, kept beside the clipboard so pasting it again keeps formulas and styles. */
@@ -468,9 +475,14 @@ export class SheetSession {
 		return !!sheet?.hiddenRows?.includes(row) || this.filterHidden(sheetId).has(row)
 	}
 
-	/** What the editor shows for a cell: what was typed, or a spilled value written so it can be typed. */
+	/**
+	 * What the editor shows for a cell: what was typed, or a spilled value written so it can be typed. A quote cell
+	 * shows the words it shows in the grid, not their stored form (`editQuote`); `commitEdit` stores them again.
+	 */
 	inputText(row: number, col: number, sheetId = this.sheetId): string {
-		return editText(this.value(row, col, sheetId), this.cellAt(row, col, sheetId)?.input)
+		const cell = this.cellAt(row, col, sheetId)
+		if (isQuoteCell(cell) && cell?.input) return editQuote(cell.input)
+		return editText(this.value(row, col, sheetId), cell?.input)
 	}
 
 	/** The used area of a sheet (the tab shown by default) as a size, styled cells included: a fill out at Z200 can be reached. */
@@ -584,6 +596,7 @@ export class SheetSession {
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
 		const shown = this.inputText(row, col)
 		const text = options.text ?? shown
+		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
 		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
 		this.editing = {
@@ -598,7 +611,8 @@ export class SheetSession {
 			caretEnd: caret,
 			picked: null,
 			point: null,
-			...(options.pick === undefined ? {} : { pick: options.pick })
+			...(options.pick === undefined ? {} : { pick: options.pick }),
+			...(options.text === undefined && typeof source === 'string' ? { quote: source } : {})
 		}
 	}
 
@@ -684,7 +698,9 @@ export class SheetSession {
 		// (With an accepted Flash Fill preview, the example is saved as typed, as the cells it fills are.)
 		const entered = also ? { text: typedText(editing), format: undefined } : enteredInput(editing, this.cellAt(editing.row, editing.col, editing.sheetId)?.format)
 		const typed = finishFormula(entered.text)
-		const text = editing.original === null ? keepingEmphasis(stored, typed) : typed
+		// (A quote cell's words edited in place are stored as a quote's again, and it stays a quote cell.)
+		const quote = editing.quote
+		const text = quote !== undefined ? storeQuote(editing.text) : editing.original === null ? keepingEmphasis(stored, typed) : typed
 		const at = { row: editing.row, col: editing.col }
 		const backHome = this.sheetId !== editing.sheetId
 		const keep = backHome ? selectCell(at, this.gridInfo(editing.sheetId)) : this.selection
@@ -699,7 +715,8 @@ export class SheetSession {
 		}
 		// (Typed right under a list, the row takes the list's look and repeated formulas, in the same undo step.)
 		const cols = this.gridInfo(editing.sheetId).cols
-		const write = (s: Spreadsheet) => typeIntoList(s, editing.sheetId, at, text, cols, entered.format)
+		const written = (s: Spreadsheet) => typeIntoList(s, editing.sheetId, at, text, cols, quote === undefined ? entered.format : undefined)
+		const write = (s: Spreadsheet) => (quote === undefined ? written(s) : updateCells(written(s), editing.sheetId, [at], (cell) => cell && { ...cell, source: quote }))
 		this.apply((s) => (also ? also(write(s)) : write(s)), { sheetId: editing.sheetId, selection: next })
 	}
 
@@ -709,7 +726,9 @@ export class SheetSession {
 		if (!editing) return
 		this.editing = null
 		const ranges = this.selection.ranges
-		const write = (s: Spreadsheet, input: string) => fill(s, editing.sheetId, ranges, finishFormula(input), { row: editing.row, col: editing.col }, editing.original !== null)
+		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
+		const quote = editing.quote !== undefined
+		const write = (s: Spreadsheet, input: string) => fill(s, editing.sheetId, ranges, finishFormula(quote ? storeQuote(input) : input), { row: editing.row, col: editing.col }, editing.original !== null)
 		// (Read once as typed, but a target formatted as text keeps what was typed: `typed-entry.ts`.)
 		this.apply((s) => typeIntoSelection(s, editing.sheetId, ranges, editing, write), { sheetId: editing.sheetId })
 	}

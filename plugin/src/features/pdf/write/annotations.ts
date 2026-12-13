@@ -1,0 +1,837 @@
+/*
+	──────────────────────────────
+	   Writing annotations into a copy
+	──────────────────────────────
+	*Save a copy with changes* (Docs/PDFs (design).md → Saving a copy): the companion note's annotations
+	written into a PDF, either as real, editable PDF annotations with appearance streams Oxidian draws
+	itself (pdf-lib has no annotation API), or flattened into the page content.
+
+	→ KEY: input is RESOLVED by the caller (`ExportItem`): user-space geometry, `#rrggbb` colours (named
+	  colours already turned into their light values), strokes as the outline polygons the drawing engine
+	  computes. `companionToExport` resolves the PDF feature's own kinds (highlights, comments,
+	  bookmarks, covers, fields); drawing elements need the drawing engine, so the caller maps those.
+	→ KEY: one appearance per item (`appearanceOf`) serves both modes: editable puts it in the
+	  annotation's `/AP`, flatten draws the same operators into the page. They look the same either way.
+	→ KEY: text needs a font covering what is typed. Pass `font` (a TrueType file): Obsidian's own
+	  PDF.js ships Liberation Sans (`standard_fonts/LiberationSans-Regular.ttf`, SIL OFL 1.1), which
+	  covers Latin, Greek, Cyrillic and common maths signs, so nothing is bundled. It is embedded as a
+	  subset through fontkit (loaded on first use). Without it, Helvetica (Latin-1 only) is used, and
+	  text it can't show goes to `pictureText` (a picture of the text) or, without that, is reported.
+*/
+
+import { PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFOptionList, PDFRadioGroup, PDFRef, PDFString, PDFTextField, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFPage } from '@cantoo/pdf-lib'
+import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnnotation, PageNumber, TextMarkStyle, UserPoint, UserRect } from '../core/types'
+import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
+import { openForWrite } from './load'
+import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
+
+/*
+	──────────────────────────────
+	           The input
+	──────────────────────────────
+*/
+
+/** A line end, by the names PDF's `/LE` uses (the drawing editor's heads are mapped to these). */
+export type LineEnd = 'None' | 'OpenArrow' | 'ClosedArrow' | 'Circle' | 'Square' | 'Diamond' | 'Butt'
+
+/** Fields every item placed on a page has. */
+interface Placed {
+	/** Kept as the annotation's `/NM`, so a reader can tell items apart. */
+	id: string
+	page: PageNumber
+	/** 0–1; 1 when not given. */
+	opacity?: number
+}
+
+/** One companion annotation, resolved for export. */
+export type ExportItem =
+	| (Placed & { kind: 'markup'; style: TextMarkStyle; color: string; quads: UserRect[]; contents?: string })
+	| (Placed & {
+			kind: 'ink'
+			color: string
+			/** The pressure outline(s) to fill, as the drawing engine draws the stroke. */
+			outline: UserPoint[][]
+			/** The centre line(s), for the annotation's `/InkList`. */
+			centre: UserPoint[][]
+			width: number
+			/** The highlighter pen: multiplies with the page like a highlight. */
+			highlighter?: boolean
+	  })
+	| (Placed & {
+			kind: 'shape'
+			shape: 'rectangle' | 'ellipse' | 'diamond' | 'polygon'
+			/** The unturned box (rectangle, ellipse, diamond). */
+			rect: UserRect
+			/** Turn around the box's middle, degrees counter-clockwise in user space. */
+			angle?: number
+			/** Corners, for `polygon`. */
+			points?: UserPoint[]
+			stroke?: string
+			fill?: string
+			width: number
+			dash?: number[]
+	  })
+	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; ends?: [start: LineEnd, end: LineEnd] })
+	| (Placed & { kind: 'text'; rect: UserRect; text: string; fontSize: number; color: string; fill?: string; align?: 'left' | 'center' | 'right' })
+	| (Placed & { kind: 'comment'; at: UserPoint; text: string; time: string; author?: string; replies?: { text: string; time: string; author?: string }[]; resolved?: boolean; color?: string })
+	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array })
+	| (Placed & { kind: 'cover'; rect: UserRect; color: string })
+	| { kind: 'bookmark'; id: string; page: PageNumber; y: number; name: string; order?: number }
+	| { kind: 'field'; id: string; name: string; value: string | boolean | string[] }
+
+/** How to write. A protected input needs `keepPassword` or `dropPassword` (`encrypt.ts`). */
+export interface ExportOptions extends PasswordChoice {
+	/** Real annotations a reader can edit, or everything drawn into the pages. */
+	mode: 'editable' | 'flatten'
+	/** Writing beside a page: grow the page to hold it, or leave it out. */
+	outside?: 'grow' | 'leave-out'
+	/** A TrueType/OpenType font for text (subset-embedded); Helvetica when not given. */
+	font?: Uint8Array
+	/** A picture of text the font can't show (PNG), for text boxes and comments drawn flat. */
+	pictureText?: (item: { text: string; fontSize: number; color: string; width: number; height: number }) => Promise<Uint8Array | undefined>
+	/** The input's password. */
+	password?: string
+	/** Who wrote the annotations (`/T`). */
+	author?: string
+}
+
+/** What came of it. */
+export interface ExportResult {
+	bytes: Uint8Array
+	/** Pages grown to hold writing beside them, with their new box. */
+	grown: Record<PageNumber, UserRect>
+	/** Items left out: off their page (with `leave-out`), on a page that isn't there, or a missing field. */
+	leftOut: string[]
+	/** Items whose text was drawn as a picture, or couldn't be shown (no `pictureText`). */
+	pictured: string[]
+	unshowable: string[]
+}
+
+/*
+	──────────────────────────────
+	       Resolving PDF kinds
+	──────────────────────────────
+*/
+
+/**
+ * A comment thread to export. Comments live in the shared comments system (thread lines in the companion
+ * note's comments section), not in `core/types.ts`; the caller turns a thread on a PDF page into this.
+ */
+export interface ExportComment {
+	id: string
+	page: PageNumber
+	/** Where its icon's top left goes, in user space. */
+	at?: UserPoint
+	/** The lines of text it is about: without `at`, the icon sits at the first line's top left. */
+	anchorQuads?: UserRect[]
+	/** Plain text (Markdown as typed); readers show it as it is. */
+	text: string
+	/** ISO time it was written. */
+	time: string
+	author?: string
+	replies?: { text: string; time: string; author?: string }[]
+	resolved?: boolean
+	/** `#rrggbb`; a note yellow when not given. */
+	color?: string
+}
+
+/** Where a comment's icon goes: its point, else its first anchored line's top left, else a corner. */
+const commentPoint = (comment: ExportComment): UserPoint => comment.at ?? (comment.anchorQuads?.[0] ? { x: comment.anchorQuads[0][0], y: comment.anchorQuads[0][3] } : { x: 36, y: 36 })
+
+/**
+ * The PDF feature's own annotations, and the comment threads on its pages, as export items. Covers are
+ * painted in their paper colour.
+ *
+ * @param comments - the threads to export (from the shared comments system, resolved by the caller)
+ * @param color - a stored colour (a name or `#rrggbb`) as `#rrggbb`, in its light value
+ */
+export function companionToExport(annotations: (HighlightAnnotation | BookmarkAnnotation | CoverAnnotation | FieldAnnotation)[], comments: ExportComment[], color: (stored: string) => string): ExportItem[] {
+	const items = annotations.map((a): ExportItem => {
+		if (a.type === 'highlight') return { kind: 'markup', id: a.id, page: a.page, style: a.style ?? 'highlight', color: color(a.color), quads: a.quads }
+		if (a.type === 'bookmark') return { kind: 'bookmark', id: a.id, page: a.page, y: a.y, name: a.name, order: a.order }
+		if (a.type === 'cover') return { kind: 'cover', id: a.id, page: a.page, rect: a.rect, color: a.paper }
+		return { kind: 'field', id: a.id, name: a.name, value: a.value }
+	})
+	const threads = comments.map((c): ExportItem => ({ kind: 'comment', id: c.id, page: c.page, at: commentPoint(c), text: c.text, time: c.time, author: c.author, replies: c.replies, resolved: c.resolved, color: c.color }))
+	return [...items, ...threads]
+}
+
+/*
+	──────────────────────────────
+	         Appearances
+	──────────────────────────────
+*/
+
+/** Content operators, the box they paint in user space, and the resources they name. */
+interface Appearance {
+	ops: string
+	bounds: UserRect
+	/** Opacity/blend states and fonts/pictures the operators name, by resource name. */
+	states: Record<string, { opacity: number; multiply: boolean }>
+	fonts: Record<string, PDFFont>
+	images: Record<string, PDFImage>
+}
+
+const num = (n: number) => String(Math.round(n * 1000) / 1000)
+
+/** `#rrggbb` as three 0–1 numbers. */
+export function rgbOf(hex: string): [number, number, number] {
+	const value = /^#?([0-9a-f]{6})$/i.exec(hex)?.[1] ?? '000000'
+	return [0, 2, 4].map((i) => parseInt(value.slice(i, i + 2), 16) / 255) as [number, number, number]
+}
+const fillColor = (hex: string) => `${rgbOf(hex).map(num).join(' ')} rg`
+const strokeColor = (hex: string) => `${rgbOf(hex).map(num).join(' ')} RG`
+
+/** The box around points, grown by `pad` on every side. */
+function around(points: UserPoint[], pad = 0): UserRect {
+	const xs = points.map((p) => p.x)
+	const ys = points.map((p) => p.y)
+	return [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad]
+}
+
+const union = (a: UserRect, b: UserRect): UserRect => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
+
+/** A closed polygon path. */
+const polygon = (points: UserPoint[]) => points.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ') + ' h'
+
+/** A rectangle's corners turned around its middle. */
+function turned([l, b, r, t]: UserRect, angle = 0, corners: UserPoint[] = [{ x: l, y: b }, { x: r, y: b }, { x: r, y: t }, { x: l, y: t }]): UserPoint[] {
+	const cx = (l + r) / 2
+	const cy = (b + t) / 2
+	const c = Math.cos((angle * Math.PI) / 180)
+	const s = Math.sin((angle * Math.PI) / 180)
+	return corners.map((p) => ({ x: cx + (p.x - cx) * c - (p.y - cy) * s, y: cy + (p.x - cx) * s + (p.y - cy) * c }))
+}
+
+/** An ellipse as Bézier curves, through `turned` for its angle (32 points kept for its bounds). */
+function ellipse(rect: UserRect, angle = 0): { path: string; points: UserPoint[] } {
+	const [l, b, r, t] = rect
+	const cx = (l + r) / 2
+	const cy = (b + t) / 2
+	const rx = (r - l) / 2
+	const ry = (t - b) / 2
+	const k = 0.5522847498
+	const raw: UserPoint[][] = [
+		[{ x: cx + rx, y: cy }, { x: cx + rx, y: cy + ry * k }, { x: cx + rx * k, y: cy + ry }, { x: cx, y: cy + ry }],
+		[{ x: cx, y: cy + ry }, { x: cx - rx * k, y: cy + ry }, { x: cx - rx, y: cy + ry * k }, { x: cx - rx, y: cy }],
+		[{ x: cx - rx, y: cy }, { x: cx - rx, y: cy - ry * k }, { x: cx - rx * k, y: cy - ry }, { x: cx, y: cy - ry }],
+		[{ x: cx, y: cy - ry }, { x: cx + rx * k, y: cy - ry }, { x: cx + rx, y: cy - ry * k }, { x: cx + rx, y: cy }]
+	]
+	const quarters = raw.map((q) => turned(rect, angle, q))
+	const path = `${num(quarters[0][0].x)} ${num(quarters[0][0].y)} m ` + quarters.map((q) => `${q.slice(1).map((p) => `${num(p.x)} ${num(p.y)}`).join(' ')} c`).join(' ') + ' h'
+	const points = Array.from({ length: 32 }, (_, i) => {
+		const a = (i / 32) * 2 * Math.PI
+		return turned(rect, angle, [{ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }])[0]
+	})
+	return { path, points }
+}
+
+/** A line end drawn at `tip`, pointing away from `from`. */
+function lineEnd(kind: LineEnd, tip: UserPoint, from: UserPoint, width: number): { ops: string; points: UserPoint[] } {
+	if (kind === 'None') return { ops: '', points: [] }
+	const length = Math.max(6, width * 4)
+	const dx = tip.x - from.x
+	const dy = tip.y - from.y
+	const d = Math.hypot(dx, dy) || 1
+	const ux = dx / d
+	const uy = dy / d
+	const at = (along: number, across: number) => ({ x: tip.x - ux * along - uy * across, y: tip.y - uy * along + ux * across })
+	if (kind === 'OpenArrow') {
+		const points = [at(length, length / 2), tip, at(length, -length / 2)]
+		return { ops: `${points.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ')} S`, points }
+	}
+	if (kind === 'ClosedArrow') {
+		const points = [at(length, length / 2), tip, at(length, -length / 2)]
+		return { ops: `${polygon(points)} B`, points }
+	}
+	if (kind === 'Butt') {
+		const points = [at(0, length / 2), at(0, -length / 2)]
+		return { ops: `${polygon(points)} S`, points }
+	}
+	const r = length / 2.5
+	const centre = at(r, 0)
+	const box: UserRect = [centre.x - r, centre.y - r, centre.x + r, centre.y + r]
+	if (kind === 'Circle') return { ops: `${ellipse(box).path} B`, points: ellipse(box).points }
+	if (kind === 'Square') return { ops: `${polygon(turned(box, (Math.atan2(uy, ux) * 180) / Math.PI))} B`, points: turned(box) }
+	const diamond = [at(0, 0), at(r, r), at(2 * r, 0), at(r, -r)]
+	return { ops: `${polygon(diamond)} B`, points: diamond }
+}
+
+/** Splits text into lines that fit `width` at `size` (words wrap; a word too long for a line is cut). */
+export function wrapText(text: string, font: PDFFont, size: number, width: number): string[] {
+	const lines: string[] = []
+	for (const paragraph of text.split(/\r?\n/)) {
+		let line = ''
+		for (const word of paragraph.split(/(\s+)/)) {
+			const tryLine = line + word
+			if (!line || font.widthOfTextAtSize(tryLine.trimEnd(), size) <= width) {
+				line = tryLine
+				continue
+			}
+			lines.push(line.trimEnd())
+			line = word.trimStart()
+			while (line && font.widthOfTextAtSize(line, size) > width && line.length > 1) {
+				let cut = line.length - 1
+				while (cut > 1 && font.widthOfTextAtSize(line.slice(0, cut), size) > width) cut--
+				lines.push(line.slice(0, cut))
+				line = line.slice(cut)
+			}
+		}
+		lines.push(line.trimEnd())
+	}
+	return lines
+}
+
+/** The code points each font can show, read once per font. */
+const characterSets = new WeakMap<PDFFont, Set<number>>()
+
+/** Whether a font can show every character of `text` (white space aside). */
+function canShow(font: PDFFont, text: string): boolean {
+	let set = characterSets.get(font)
+	if (!set) {
+		set = new Set(font.getCharacterSet())
+		characterSets.set(font, set)
+	}
+	return [...text.replace(/\s/g, '')].every((c) => set.has(c.codePointAt(0)!))
+}
+
+/** What drawing an item needs besides the item. */
+interface DrawContext {
+	font: PDFFont
+	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
+	images: (bytes: Uint8Array) => Promise<PDFImage>
+	/** Called when text couldn't be shown with the font. */
+	onText: (id: string, how: 'pictured' | 'unshowable') => void
+}
+
+/** Text lines drawn in a box from its top, as content operators. */
+function textOps(font: PDFFont, fontName: string, lines: string[], size: number, color: string, [l, , r, t]: UserRect, align: 'left' | 'center' | 'right', pad: number) {
+	const ascent = font.heightAtSize(size, { descender: false })
+	const lineHeight = size * 1.2
+	const parts = [`BT /${fontName} ${num(size)} Tf ${fillColor(color)}`]
+	lines.forEach((line, i) => {
+		const width = font.widthOfTextAtSize(line, size)
+		const x = align === 'center' ? (l + r - width) / 2 : align === 'right' ? r - pad - width : l + pad
+		const y = t - pad - ascent - i * lineHeight
+		parts.push(`1 0 0 1 ${num(x)} ${num(y)} Tm ${font.encodeText(line).toString()} Tj`)
+	})
+	parts.push('ET')
+	return parts.join(' ')
+}
+
+/**
+ * The operators that draw one item, in user space, and what they need. Undefined for items drawn as
+ * no page content (bookmarks, fields).
+ */
+async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appearance | undefined> {
+	const states: Appearance['states'] = {}
+	const fonts: Appearance['fonts'] = {}
+	const images: Appearance['images'] = {}
+	const opacity = 'opacity' in item ? (item.opacity ?? 1) : 1
+	const state = (multiply: boolean) => {
+		if (opacity >= 1 && !multiply) return ''
+		states.GS0 = { opacity, multiply }
+		return '/GS0 gs '
+	}
+	const dash = (pattern?: number[]) => (pattern?.length ? `[${pattern.map(num).join(' ')}] 0 d ` : '')
+
+	if (item.kind === 'markup') {
+		const parts: string[] = []
+		for (const [l, b, r, t] of item.quads) {
+			const h = t - b
+			if (item.style === 'highlight') parts.push(`${num(l)} ${num(b)} ${num(r - l)} ${num(h)} re f`)
+			else if (item.style === 'underline') parts.push(`${num(l)} ${num(b + h * 0.06)} ${num(r - l)} ${num(Math.max(0.5, h * 0.07))} re f`)
+			else if (item.style === 'strike') parts.push(`${num(l)} ${num(b + h * 0.46)} ${num(r - l)} ${num(Math.max(0.5, h * 0.07))} re f`)
+			else {
+				const step = Math.max(2, h * 0.25)
+				const amplitude = Math.max(1, h * 0.08)
+				const points: string[] = []
+				for (let x = l, up = false; x <= r; x += step / 2, up = !up) points.push(`${num(x)} ${num(b + amplitude + (up ? amplitude : 0))} ${points.length ? 'l' : 'm'}`)
+				parts.push(`${num(Math.max(0.5, h * 0.05))} w ${points.join(' ')} S`)
+			}
+		}
+		const color = item.style === 'squiggly' ? strokeColor(item.color) : fillColor(item.color)
+		return { ops: `q ${state(item.style === 'highlight')}${color} ${parts.join(' ')} Q`, bounds: item.quads.reduce(union), states, fonts, images }
+	}
+
+	if (item.kind === 'ink') {
+		const all = item.outline.flat()
+		return { ops: `q ${state(!!item.highlighter)}${fillColor(item.color)} ${item.outline.map(polygon).join(' ')} f Q`, bounds: around(all.length ? all : item.centre.flat(), 0.5), states, fonts, images }
+	}
+
+	if (item.kind === 'shape') {
+		const outlineOf = () => {
+			if (item.shape === 'ellipse') return ellipse(item.rect, item.angle)
+			const [l, b, r, t] = item.rect
+			const corners = item.shape === 'polygon' ? (item.points ?? []) : item.shape === 'diamond' ? turned(item.rect, item.angle, [{ x: (l + r) / 2, y: b }, { x: r, y: (b + t) / 2 }, { x: (l + r) / 2, y: t }, { x: l, y: (b + t) / 2 }]) : turned(item.rect, item.angle)
+			return { path: polygon(corners), points: corners }
+		}
+		const { path, points } = outlineOf()
+		const paint = item.fill && item.stroke ? 'B' : item.fill ? 'f' : 'S'
+		const colours = `${item.fill ? fillColor(item.fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
+		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
+	}
+
+	if (item.kind === 'line') {
+		const [start, end] = item.ends ?? ['None', 'None']
+		const pts = item.points
+		const head = lineEnd(end, pts[pts.length - 1], pts[pts.length - 2] ?? pts[0], item.width)
+		const tail = lineEnd(start, pts[0], pts[1] ?? pts[0], item.width)
+		const line = pts.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ')
+		const ops = `q ${state(false)}${strokeColor(item.stroke)} ${fillColor(item.stroke)} ${num(item.width)} w 1 J 1 j ${dash(item.dash)}${line} S [] 0 d ${tail.ops} ${head.ops} Q`
+		return { ops, bounds: around([...pts, ...head.points, ...tail.points], item.width + 1), states, fonts, images }
+	}
+
+	if (item.kind === 'text') {
+		const [l, b, r, t] = item.rect
+		const background = item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : ''
+		if (!canShow(ctx.font, item.text)) {
+			const picture = await ctx.picture(item)
+			if (picture) {
+				images.Txt = picture
+				ctx.onText(item.id, 'pictured')
+				return { ops: `q ${state(false)}${background}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: item.rect, states, fonts, images }
+			}
+			ctx.onText(item.id, 'unshowable')
+			return { ops: `q ${state(false)}${background}Q`, bounds: item.rect, states, fonts, images }
+		}
+		fonts.F0 = ctx.font
+		const lines = wrapText(item.text, ctx.font, item.fontSize, r - l - 4)
+		return { ops: `q ${state(false)}${background}${textOps(ctx.font, 'F0', lines, item.fontSize, item.color, item.rect, item.align ?? 'left', 2)} Q`, bounds: item.rect, states, fonts, images }
+	}
+
+	if (item.kind === 'comment') {
+		// A note icon: a folded square in the comment's colour, 18 points, its top left at the point.
+		const { x, y } = item.at
+		const color = item.color ?? '#ffd400'
+		const ops = `q ${fillColor(color)} 0.3 0.3 0.3 RG 0.6 w ${num(x)} ${num(y - 18)} m ${num(x + 13)} ${num(y - 18)} l ${num(x + 18)} ${num(y - 13)} l ${num(x + 18)} ${num(y)} l ${num(x)} ${num(y)} l h B ${num(x + 3)} ${num(y - 5)} m ${num(x + 15)} ${num(y - 5)} l ${num(x + 3)} ${num(y - 9)} m ${num(x + 15)} ${num(y - 9)} l ${num(x + 3)} ${num(y - 13)} m ${num(x + 11)} ${num(y - 13)} l S Q`
+		return { ops, bounds: [x, y - 18, x + 18, y], states, fonts, images }
+	}
+
+	if (item.kind === 'image') {
+		images.Img = await ctx.images(item.bytes)
+		const [l, b, r, t] = item.rect
+		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Img Do Q`, bounds: item.rect, states, fonts, images }
+	}
+
+	if (item.kind === 'cover') {
+		const [l, b, r, t] = item.rect
+		return { ops: `q ${fillColor(item.color)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f Q`, bounds: item.rect, states, fonts, images }
+	}
+	return undefined
+}
+
+/*
+	──────────────────────────────
+	         Writing them
+	──────────────────────────────
+*/
+
+/** The resource dictionary an appearance names, registered in the document. */
+function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string): { dict: PDFDict; rename: (ops: string) => string } {
+	const ext: Record<string, PDFDict> = {}
+	const fonts: Record<string, PDFRef> = {}
+	const xobjects: Record<string, PDFRef> = {}
+	const names = new Map<string, string>()
+	for (const [name, s] of Object.entries(appearance.states)) {
+		names.set(name, `${prefix}${name}`)
+		ext[`${prefix}${name}`] = dictOf(doc, { Type: 'ExtGState', CA: s.opacity, ca: s.opacity, ...(s.multiply ? { BM: 'Multiply' } : {}) })
+	}
+	for (const [name, font] of Object.entries(appearance.fonts)) (names.set(name, `${prefix}${name}`), (fonts[`${prefix}${name}`] = font.ref))
+	for (const [name, image] of Object.entries(appearance.images)) (names.set(name, `${prefix}${name}`), (xobjects[`${prefix}${name}`] = image.ref))
+	const dict = dictOf(doc, { ExtGState: ext, Font: fonts, XObject: xobjects })
+	const rename = (ops: string) => ops.replace(/\/(GS0|F0|Txt|Img)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
+	return { dict, rename }
+}
+
+/** Hands out resource-name prefixes (`Ox0_`, `Ox1_`…) that no name in the page's resources starts with. */
+function freePrefixes(page: PDFPage): () => string {
+	const taken = new Set<string>()
+	for (const [, group] of page.node.Resources()?.entries() ?? []) {
+		const dict = page.doc.context.lookup(group)
+		if (dict instanceof PDFDict) for (const key of dict.keys()) taken.add(key.decodeText())
+	}
+	let next = 0
+	return () => {
+		while ([...taken].some((name) => name.startsWith(`Ox${next}_`))) next++
+		return `Ox${next++}_`
+	}
+}
+
+/** Merges a resource dictionary's groups into a page's resources. */
+function addToPageResources(page: PDFPage, extra: PDFDict) {
+	const resources = page.node.Resources() ?? dictOf(page.doc, {})
+	page.node.set(PDFName.of('Resources'), resources)
+	for (const [group, entries] of extra.entries()) {
+		if (!(entries instanceof PDFDict)) continue
+		let target = resources.lookupMaybe(group, PDFDict)
+		if (!target) {
+			target = dictOf(page.doc, {})
+			resources.set(group, target)
+		}
+		for (const [key, value] of entries.entries()) target.set(key, value)
+	}
+}
+
+/** The PDF name of a markup style. */
+const markupSubtype: Record<TextMarkStyle, string> = { highlight: 'Highlight', underline: 'Underline', strike: 'StrikeOut', squiggly: 'Squiggly' }
+
+/** A PDF date string for an ISO time (`D:YYYYMMDDHHmmSS`), or now. */
+export function pdfDate(iso?: string): string {
+	const date = iso ? new Date(iso) : new Date()
+	const valid = Number.isNaN(date.getTime()) ? new Date() : date
+	const pad = (n: number) => String(n).padStart(2, '0')
+	return `D:${valid.getUTCFullYear()}${pad(valid.getUTCMonth() + 1)}${pad(valid.getUTCDate())}${pad(valid.getUTCHours())}${pad(valid.getUTCMinutes())}${pad(valid.getUTCSeconds())}Z`
+}
+
+/** A dictionary from a literal (pdf-lib's `obj` types nested literals poorly, so it is cast once here). */
+const dictOf = (doc: PDFDocument, literal: Record<string, unknown>) => doc.context.obj(literal as never) as unknown as PDFDict
+
+/** Adds an annotation dictionary to a page, returning its reference. */
+function addAnnotation(page: PDFPage, dict: PDFDict): PDFRef {
+	const ref = page.doc.context.register(dict)
+	let annots = page.node.Annots()
+	if (!annots) {
+		annots = page.doc.context.obj([]) as PDFArray
+		page.node.set(PDFName.of('Annots'), annots)
+	}
+	annots.push(ref)
+	return ref
+}
+
+/**
+ * The name the copy's form fonts (`/AcroForm /DR /Font`, where a viewer looks up a `/DA` font) give the font text
+ * boxes are drawn in: added once, under a name no other font there has (an earlier export's is never taken over).
+ *
+ * → GOTCHA: through the catalog, never `doc.getForm()`: pdf-lib's form strips a PDF's XFA data on first use.
+ */
+function formFontName(doc: PDFDocument, font: PDFFont): string {
+	const child = (parent: PDFDict, key: string) => {
+		const found = parent.lookupMaybe(PDFName.of(key), PDFDict)
+		if (found) return found
+		const made = doc.context.obj({}) as PDFDict
+		parent.set(PDFName.of(key), made)
+		return made
+	}
+	const form = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict) ?? doc.context.obj({ Fields: [] })
+	doc.catalog.set(PDFName.of('AcroForm'), form)
+	const fonts = child(child(form, 'DR'), 'Font')
+	for (const [key, value] of fonts.entries()) if (value === font.ref) return key.decodeText()
+	let name = 'OxF0'
+	for (let n = 2; fonts.has(PDFName.of(name)); n++) name = `OxF0_${n}`
+	fonts.set(PDFName.of(name), font.ref)
+	return name
+}
+
+/**
+ * The annotation dictionary (without `/AP`) an item becomes in editable mode.
+ *
+ * → KEY: a text box is a FreeText whose `/DA` names the font its appearance draws with (`textFont`), at its size
+ *   and colour, so a viewer that sets it again from `/DA` sets it as drawn. One drawn as a picture (a script the
+ *   font lacks), or not drawn at all, is a Stamp: no font in the copy could set its words, so no `/DA` could be
+ *   true; its words stay in `/Contents`.
+ * @param bounds - the box its appearance paints, which becomes `/Rect`
+ * @param textFont - a text box drawn in the copy's font: that font's name in the form's fonts (`formFontName`);
+ *   null when it isn't drawn as text
+ */
+function annotationDict(doc: PDFDocument, item: ExportItem, bounds: UserRect, page: PDFPage, author: string | undefined, textFont: string | null): PDFDict | undefined {
+	const common: Record<string, unknown> = { Type: 'Annot', Rect: bounds, P: page.ref, NM: PDFHexString.fromText(item.id), M: PDFString.of(pdfDate()), F: 4 }
+	if (author) common.T = PDFHexString.fromText(author)
+	const opacity = 'opacity' in item && item.opacity !== undefined && item.opacity < 1 ? { CA: item.opacity } : {}
+	const border = (width: number, dash?: number[]) => ({ BS: { W: width, S: dash?.length ? 'D' : 'S', ...(dash?.length ? { D: dash } : {}) } })
+	if (item.kind === 'markup') {
+		const quads = item.quads.flatMap(([l, b, r, t]) => [l, t, r, t, l, b, r, b])
+		return dictOf(doc, { ...common, ...opacity, Subtype: markupSubtype[item.style], C: rgbOf(item.color), QuadPoints: quads, ...(item.contents ? { Contents: PDFHexString.fromText(item.contents) } : {}) })
+	}
+	if (item.kind === 'ink') {
+		return dictOf(doc, { ...common, ...opacity, Subtype: 'Ink', C: rgbOf(item.color), InkList: item.centre.map((line) => line.flatMap((p) => [p.x, p.y])), ...border(item.width) })
+	}
+	if (item.kind === 'shape') {
+		const straight = !item.angle || item.angle % 360 === 0
+		const colours = { ...(item.stroke ? { C: rgbOf(item.stroke) } : { C: [] }), ...(item.fill ? { IC: rgbOf(item.fill) } : {}) }
+		if (straight && (item.shape === 'rectangle' || item.shape === 'ellipse')) {
+			const pad = item.width / 2
+			const [l, b, r, t] = item.rect
+			return dictOf(doc, { ...common, ...opacity, ...colours, ...border(item.width, item.dash), Subtype: item.shape === 'rectangle' ? 'Square' : 'Circle', Rect: [l - pad, b - pad, r + pad, t + pad] })
+		}
+		const [l, b, r, t] = item.rect
+		const corners = item.shape === 'polygon' ? (item.points ?? []) : item.shape === 'diamond' ? turned(item.rect, item.angle, [{ x: (l + r) / 2, y: b }, { x: r, y: (b + t) / 2 }, { x: (l + r) / 2, y: t }, { x: l, y: (b + t) / 2 }]) : item.shape === 'ellipse' ? ellipse(item.rect, item.angle).points : turned(item.rect, item.angle)
+		return dictOf(doc, { ...common, ...opacity, ...colours, ...border(item.width, item.dash), Subtype: 'Polygon', Vertices: corners.flatMap((p) => [p.x, p.y]) })
+	}
+	if (item.kind === 'line') {
+		const ends = item.ends ?? ['None', 'None']
+		const base = { ...common, ...opacity, C: rgbOf(item.stroke), IC: rgbOf(item.stroke), ...border(item.width, item.dash), LE: ends }
+		if (item.points.length === 2) {
+			const [a, b] = item.points
+			return dictOf(doc, { ...base, Subtype: 'Line', L: [a.x, a.y, b.x, b.y] })
+		}
+		return dictOf(doc, { ...base, Subtype: 'PolyLine', Vertices: item.points.flatMap((p) => [p.x, p.y]) })
+	}
+	if (item.kind === 'text') {
+		if (!textFont) return dictOf(doc, { ...common, ...opacity, Subtype: 'Stamp', Contents: PDFHexString.fromText(item.text) })
+		const [r, g, b] = rgbOf(item.color)
+		return dictOf(doc, {
+			...common,
+			...opacity,
+			Subtype: 'FreeText',
+			Contents: PDFHexString.fromText(item.text),
+			DA: PDFString.of(`/${textFont} ${num(item.fontSize)} Tf ${num(r)} ${num(g)} ${num(b)} rg`),
+			Q: item.align === 'center' ? 1 : item.align === 'right' ? 2 : 0,
+			...(item.fill ? { IC: rgbOf(item.fill) } : {}),
+			BS: { W: 0 }
+		})
+	}
+	return undefined
+}
+
+/**
+ * Writes a comment as a `/Text` annotation with its `/Popup`, each reply as a `/Text` replying to it
+ * (`/IRT`), and a resolved thread as a review state reply (`/StateModel /Review /State /Completed`).
+ */
+function writeComment(doc: PDFDocument, page: PDFPage, item: ExportItem & { kind: 'comment' }, appearance: PDFRef, author: string | undefined) {
+	const { x, y } = item.at
+	const rect = [x, y - 18, x + 18, y]
+	const name = (who?: string) => (who ?? author ? { T: PDFHexString.fromText((who ?? author)!) } : {})
+	const note = (text: string, time: string, who: string | undefined, extra: Record<string, unknown>) =>
+		dictOf(doc, { Type: 'Annot', Subtype: 'Text', Rect: rect, P: page.ref, Contents: PDFHexString.fromText(text), M: PDFString.of(pdfDate(time)), Name: 'Comment', Open: false, F: 4, C: rgbOf(item.color ?? '#ffd400'), ...name(who), ...extra })
+	const main = note(item.text, item.time, item.author, { NM: PDFHexString.fromText(item.id), AP: { N: appearance } })
+	const mainRef = addAnnotation(page, main)
+	const popup = addAnnotation(page, dictOf(doc, { Type: 'Annot', Subtype: 'Popup', Rect: [x + 20, y - 120, x + 220, y], Parent: mainRef, Open: false, P: page.ref }))
+	main.set(PDFName.of('Popup'), popup)
+	// Replies have no icon of their own (F 32: NoView would hide them from lists): they share the rect.
+	for (const reply of item.replies ?? []) addAnnotation(page, note(reply.text, reply.time, reply.author, { IRT: mainRef, RT: 'R', AP: { N: appearance } }))
+	if (item.resolved) addAnnotation(page, note('Resolved', item.time, undefined, { IRT: mainRef, StateModel: 'Review', State: 'Completed', AP: { N: appearance } }))
+}
+
+/**
+ * Sets a field's value through pdf-lib's form API; false when the field isn't there or won't take it.
+ *
+ * → GOTCHA: field kinds are told apart with `instanceof`, never `constructor.name`: the release build is minified,
+ *   and its classes are named `lU` and the like, so a name check matched nothing and no value was written.
+ */
+function setField(doc: PDFDocument, name: string, value: string | boolean | string[]): boolean {
+	const field = doc.getForm().getFieldMaybe(name)
+	if (!field) return false
+	try {
+		if (field instanceof PDFTextField) field.setText(Array.isArray(value) ? value.join(', ') : String(value))
+		else if (field instanceof PDFCheckBox) return setCheckBox(field, value)
+		else if (field instanceof PDFDropdown || field instanceof PDFOptionList) return setChoice(doc, field, Array.isArray(value) ? value : [String(value)])
+		else if (field instanceof PDFRadioGroup) {
+			const option = radioOption(field, String(value))
+			if (option === null) return false
+			field.select(option)
+		} else return false
+		return true
+	} catch {
+		// An option that isn't in the field: the value is reported as not written, never guessed.
+		return false
+	}
+}
+
+/**
+ * Sets a check box field to a kept value: its state name (`values.ts` keeps the ticked box's own on state, or
+ * `Off`), or a boolean kept before on states were (`true` is the field's first on state, as it always was).
+ *
+ * → GOTCHA: pdf-lib's `check()` and `acroField.setValue` only know the FIRST widget's on state, so boxes of one
+ *   field that differ in their on state (`/1` Yes, `/2` No) are set here: `/V`, and each widget's `/AS`.
+ * @returns false when the value is none of the field's states (reported, never guessed)
+ */
+function setCheckBox(box: PDFCheckBox, value: string | boolean | string[]): boolean {
+	if (value === true || value === 'true') box.check()
+	else if (value === false || value === 'false' || value === 'Off') box.uncheck()
+	else {
+		const widgets = box.acroField.getWidgets()
+		const state = widgets.map((widget) => widget.getOnValue()).find((on) => on?.decodeText() === value)
+		if (!state) return false
+		box.doc.getForm().markFieldAsDirty(box.ref)
+		box.acroField.dict.set(PDFName.of('V'), state)
+		// (pdf-lib's names are interned: one `PDFName` per name.)
+		for (const widget of widgets) widget.setAppearanceState(widget.getOnValue() === state ? state : PDFName.of('Off'))
+	}
+	return true
+}
+
+/**
+ * Selects a choice's kept options. PDF.js keeps a choice's EXPORT values; pdf-lib selects by the DISPLAY text,
+ * and writes that text as the value. So each kept value is matched to an option by its export value (then by its
+ * text, for an option that has no pair), selected by its text so the appearance shows the text, and the export
+ * values are written as the field's value after the appearance is drawn.
+ * @param wanted - the kept value(s): one for a drop-down or a list allowing one
+ * @returns false when an option isn't in a field that can't take a typed one (reported, never guessed)
+ */
+function setChoice(doc: PDFDocument, field: PDFDropdown | PDFOptionList, wanted: string[]): boolean {
+	const options = field.acroField.getOptions().map(({ value, display }) => ({ value: value.decodeText(), display: (display ?? value).decodeText() }))
+	const chosen = wanted.map((v) => options.find((o) => o.value === v) ?? options.find((o) => o.display === v))
+	// pdf-lib would add an unknown option; a value the field doesn't offer is reported instead.
+	const editable = field instanceof PDFDropdown && field.isEditable()
+	if (!editable && chosen.some((o) => !o)) return false
+	const shown = chosen.map((o, i) => o?.display ?? wanted[i])
+	field.select(shown.length === 1 ? shown[0] : shown)
+	const exported = chosen.map((o, i) => o?.value ?? wanted[i])
+	if (exported.every((v, i) => v === shown[i])) return true
+	field.updateAppearances(doc.getForm().getDefaultFont())
+	field.acroField.dict.set(PDFName.of('V'), exported.length === 1 ? PDFHexString.fromText(exported[0]) : doc.context.obj(exported.map((v) => PDFHexString.fromText(v))))
+	return true
+}
+
+/**
+ * The option a radio value names. PDF.js (the form filled in the view) names a radio button by its "on" state,
+ * which is the option itself unless the group lists its options in `/Opt`: then the states are `0`, `1`, … and
+ * the option is the one at that state's place.
+ *
+ * → GOTCHA: the state is tried FIRST. pdf-lib lists every group it makes in `/Opt`, so a 1–5 rating has options
+ *   `1`…`5` and states `0`…`4`: read as an option name, the state `2` (option "3") picked the button "2".
+ * @returns null when the value names neither a state nor an option
+ */
+function radioOption(group: PDFRadioGroup, value: string): string | null {
+	const options = group.getOptions()
+	const index = group.acroField.getOnValues().findIndex((state) => state.decodeText() === value)
+	if (index >= 0) return options[index] ?? null
+	return options.includes(value) ? value : null
+}
+
+/** Appends bookmarks to the outline: at its top level, or under a "Bookmarks" entry when it had one. */
+function writeBookmarks(doc: PDFDocument, bookmarks: (ExportItem & { kind: 'bookmark' })[]) {
+	if (!bookmarks.length) return
+	const pages = doc.getPages()
+	const sorted = [...bookmarks].sort((a, b) => (a.order ?? a.page) - (b.order ?? b.page) || a.page - b.page)
+	const items: OutlineToWrite[] = sorted.map((b) => ({ title: b.name, page: b.page - 1, view: [PDFName.of('XYZ'), PDFNumber.of(pages[b.page - 1].getCropBox().x), PDFNumber.of(b.y), PDFNumber.of(0)], children: [] }))
+	const existing = remapOutline(readOutline(doc), (index) => index)
+	writeOutline(doc, existing.length ? [...existing, { title: 'Bookmarks', page: items[0].page, view: items[0].view, children: items, open: true }] : items)
+}
+
+/**
+ * Loads fontkit and embeds a font as a subset, or Helvetica without one.
+ *
+ * @param font - a TrueType/OpenType file (Liberation Sans, from Obsidian's PDF.js)
+ */
+export async function loadFont(doc: PDFDocument, font: Uint8Array | undefined): Promise<PDFFont> {
+	if (!font) return doc.embedFont(StandardFonts.Helvetica)
+	// fontkit (376 KB minified) is evaluated only when a font is given.
+	const { default: fontkit } = await import('@cantoo/fontkit')
+	doc.registerFontkit(fontkit)
+	return doc.embedFont(font, { subset: true })
+}
+
+/**
+ * Writes annotations into a copy of a PDF.
+ *
+ * @param bytes - the original; never changed
+ * @param items - the annotations, resolved (`ExportItem`)
+ * @example const { bytes: copy } = await exportAnnotations(bytes, items, { mode: 'editable', outside: 'grow', font })
+ */
+export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], options: ExportOptions): Promise<ExportResult> {
+	const { doc, encryption } = await openForWrite(bytes, options.password)
+	requirePasswordChoice(encryption, options)
+	const pages = doc.getPages()
+	const font = await loadFont(doc, options.font)
+	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], pictured: [], unshowable: [] }
+	const imageCache = new Map<Uint8Array, PDFImage>()
+	const ctx: DrawContext = {
+		font,
+		images: async (data) => {
+			let image = imageCache.get(data)
+			if (!image) {
+				image = data[0] === 0x89 ? await doc.embedPng(data) : await doc.embedJpg(data)
+				imageCache.set(data, image)
+			}
+			return image
+		},
+		picture: async (item) => {
+			const [l, b, r, t] = item.rect
+			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b })
+			return png ? doc.embedPng(png) : undefined
+		},
+		onText: (id, how) => (how === 'pictured' ? result.pictured : result.unshowable).push(id)
+	}
+
+	// Appearances first: their bounds decide growing and leaving out.
+	const drawn: { item: ExportItem & { page: PageNumber }; appearance: Appearance }[] = []
+	for (const item of items) {
+		if (item.kind === 'field' || item.kind === 'bookmark') continue
+		if (!pages[item.page - 1]) {
+			result.leftOut.push(item.id)
+			continue
+		}
+		const appearance = await appearanceOf(item, ctx)
+		if (appearance) drawn.push({ item, appearance })
+	}
+
+	// Writing beside pages: grow them, or leave such items out.
+	const needed = new Map<number, UserRect>()
+	const kept = drawn.filter(({ item, appearance }) => {
+		const page = pages[item.page - 1]
+		const { x, y, width, height } = page.getCropBox()
+		const crop: UserRect = [x, y, x + width, y + height]
+		const inside = appearance.bounds[0] >= crop[0] && appearance.bounds[1] >= crop[1] && appearance.bounds[2] <= crop[2] && appearance.bounds[3] <= crop[3]
+		if (inside) return true
+		if (options.outside === 'grow') {
+			needed.set(item.page, union(needed.get(item.page) ?? crop, appearance.bounds))
+			return true
+		}
+		const touches = appearance.bounds[2] > crop[0] && appearance.bounds[0] < crop[2] && appearance.bounds[3] > crop[1] && appearance.bounds[1] < crop[3]
+		if (!touches) result.leftOut.push(item.id)
+		return touches
+	})
+	for (const [number, box] of needed) {
+		const page = pages[number - 1]
+		const margin = 4
+		const grown: UserRect = [box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin]
+		const media = page.getMediaBox()
+		const full = union(grown, [media.x, media.y, media.x + media.width, media.y + media.height])
+		page.setMediaBox(full[0], full[1], full[2] - full[0], full[3] - full[1])
+		page.setCropBox(grown[0], grown[1], grown[2] - grown[0], grown[3] - grown[1])
+		result.grown[number] = grown
+	}
+
+	// Each item: an annotation with its appearance, or drawn into the page.
+	const prefixes = new Map<PDFPage, () => string>()
+	kept.forEach(({ item, appearance }) => {
+		const page = pages[item.page - 1]
+		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover'
+		// Flattened items name their resources in the page's own: never a name the page already uses
+		// (an earlier export's would be overwritten, changing how its drawing looks).
+		if (!prefixes.has(page)) prefixes.set(page, freePrefixes(page))
+		const { dict: resources, rename } = resourcesFor(doc, appearance, flatten ? prefixes.get(page)!() : 'Ox')
+		if (flatten) {
+			// The page's own content may leave its graphics state changed: wrap it before drawing after it.
+			wrapPageContent(page)
+			addToPageResources(page, resources)
+			page.node.addContentStream(doc.context.register(doc.context.flateStream(rename(appearance.ops))))
+			if (item.kind === 'comment') drawCommentText(page, item, font, ctx)
+			return
+		}
+		const stream = doc.context.register(doc.context.flateStream(rename(appearance.ops), { Type: 'XObject', Subtype: 'Form', BBox: appearance.bounds, Resources: resources }))
+		if (item.kind === 'comment') return writeComment(doc, page, item, stream, options.author)
+		// (A text box drawn as text draws with the copy’s one font, as `F0`: `appearanceOf`.)
+		const textFont = item.kind === 'text' && appearance.fonts.F0 ? formFontName(doc, font) : null
+		const dict = annotationDict(doc, item, appearance.bounds, page, options.author, textFont)
+		if (!dict) return
+		dict.set(PDFName.of('Rect'), doc.context.obj(appearance.bounds))
+		dict.set(PDFName.of('AP'), dictOf(doc, { N: stream }))
+		addAnnotation(page, dict)
+	})
+
+	// Bookmarks become outline entries; field values go into the form.
+	writeBookmarks(doc, items.filter((i): i is ExportItem & { kind: 'bookmark' } => i.kind === 'bookmark' && !!pages[i.page - 1]))
+	const fields = items.filter((i): i is ExportItem & { kind: 'field' } => i.kind === 'field')
+	for (const field of fields) if (!setField(doc, field.name, field.value)) result.leftOut.push(field.id)
+	if (fields.length) {
+		const form = doc.getForm()
+		form.updateFieldAppearances()
+		if (options.mode === 'flatten') form.flatten()
+	}
+
+	return { bytes: await applyPasswordChoice(bytes, await doc.save(), encryption, options), ...result }
+}
+
+/** A flattened comment's words, in a small box beside its icon. */
+function drawCommentText(page: PDFPage, item: ExportItem & { kind: 'comment' }, font: PDFFont, ctx: DrawContext) {
+	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
+	const shown = canShow(font, thread) ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?')
+	if (shown !== thread) ctx.onText(item.id, 'unshowable')
+	const size = 8
+	const lines = wrapText(shown, font, size, 170)
+	page.drawRectangle({ x: item.at.x + 22, y: item.at.y - 6 - lines.length * size * 1.2, width: 180, height: lines.length * size * 1.2 + 6, color: rgb(1, 0.98, 0.85), borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.5 })
+	lines.forEach((line, i) => page.drawText(line, { x: item.at.x + 26, y: item.at.y - 3 - (i + 1) * size * 1.2 + 2, size, font }))
+}

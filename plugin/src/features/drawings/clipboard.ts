@@ -1,4 +1,5 @@
 import { chartBlock } from '../charts/block-source'
+import { calloutWithSource } from '../pdf/core/source'
 import { plotBlock } from '../plots/plot-source'
 import { canvasElements, commentsFromClipboard, fromClipboard, insideFrame, toClipboard, type ClipboardComments } from './edit'
 import { boundsOf, contains } from './geometry'
@@ -6,7 +7,7 @@ import { withoutFormatting } from './format'
 import { embedMarkdown, isWebSrc } from './embed'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
-import { isChart, isPath, isPlot, isStroke, type BoxElement, type DrawingElement } from './model'
+import { isChart, isPath, isPdf, isPlot, isQuote, isStroke, type BoxElement, type DrawingElement } from './model'
 
 /*
 	──────────────────────────────
@@ -14,8 +15,9 @@ import { isChart, isPath, isPlot, isStroke, type BoxElement, type DrawingElement
 	──────────────────────────────
 	What a copy from a drawing pastes into a note: each element as a note would hold it. Images and
 	frames as embeds, texts, labels and tables as their Markdown, emoji icons as the emoji, charts as
-	chart blocks, plots as plot blocks, and a mind map as a nested list. Shapes and ink with no text have no Markdown, so
-	they're left out.
+	chart blocks, plots as plot blocks, a mind map as a nested list, and a PDF's parts as a note holds them (a
+	quote as its callout with its source line, a region or page as its embed). Shapes and ink with no text have
+	no Markdown, so they're left out.
 
 	→ The clipboard's text is this Markdown, so a note gets what it can show. The elements themselves
 	  (every field, for pasting into a drawing) go beside it under their own type (`drawingClipboardType`),
@@ -104,6 +106,11 @@ function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 		return caption ? `[${caption}](${el.src.trim()})` : el.src.trim()
 	}
 	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
+	// A PDF's parts as *Copy quote* and a region's embed write them, their links as they were pasted (a vault's
+	// Markdown links stay Markdown links): the source is what a quote exists to keep, and the same text pastes
+	// back into a drawing as the same part (`pdf-element.ts` `pdfPartFromPaste`).
+	if (isQuote(el)) return calloutWithSource(el.text, el.link)
+	if (isPdf(el)) return el.link.startsWith('!') ? el.link : `!${el.link}`
 	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.
 	if (el.type === 'frame') return ''
 	// Texts, shapes' labels and lines' labels (a table is a text holding a Markdown table). Without a table's
@@ -196,6 +203,15 @@ export function keptByPaste(comments: ClipboardComments, anchored: ReadonlySet<s
 
 /** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */
 const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+
+/**
+ * Whether text is selected inside an element (a host's background: a PDF's pages). Copying and cutting are
+ * that text's then, not the selected elements': the text is what the person sees selected.
+ */
+export function textSelectedIn(el: Node | null | undefined, selection: Selection | null): boolean {
+	if (!el || !selection || selection.isCollapsed || !selection.rangeCount) return false
+	return el.contains(selection.getRangeAt(0).commonAncestorContainer)
+}
 
 /** Web addresses a note embeds itself when written `![](url)`: YouTube's and X's (Obsidian 1.15). */
 function notesEmbed(src: string): boolean {

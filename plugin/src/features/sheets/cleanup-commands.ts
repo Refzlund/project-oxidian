@@ -27,7 +27,7 @@ import type { ClipboardAccess } from './menus'
 import { duplicatesNotice, removeDuplicateRows } from './remove-duplicates'
 import type { Selection } from './selection'
 import type { SheetSession } from './session.svelte'
-import { applySplit, guessSeparator, pastedSplitSeparator, planSplit, splitSource } from './split-text'
+import { applySplit, columnSplitTexts, guessSeparator, pastedSplitSeparator, planSplit } from './split-text'
 import { columnStats, type ColumnStats } from './stats'
 import { sortedSheets } from './tabs'
 import { trimNotice, trimRanges } from './trim'
@@ -106,13 +106,7 @@ export async function splitTextToColumns(session: SheetSession) {
 async function splitColumnAsked(session: SheetSession, col: number, range: CellRange) {
 	const app = session.host.app
 	if (!app) return
-	const hidden = session.filterHidden()
-	const texts = new Map<number, string>()
-	for (let row = range.start.row; row <= range.end.row; row++) {
-		if (hidden.has(row)) continue
-		const text = splitSource(session.cellAt(row, col)?.input, session.shown(row, col))
-		if (text.trim()) texts.set(row, text)
-	}
+	const { texts, quotes } = columnSplitTexts(session, col, range)
 	if (!texts.size) {
 		session.host.notify(`Column ${columnName(col)} has no text to split here.`)
 		return
@@ -121,7 +115,7 @@ async function splitColumnAsked(session: SheetSession, col: number, range: CellR
 	const filledAt = (row: number, c: number) => !info.isEmpty(row, c)
 	const separator = await askWith(app, `Split column ${columnName(col)} into columns`, SplitDialog, { texts, col, detected: guessSeparator([...texts.values()]), filledAt })
 	if (separator === null) return
-	const plan = planSplit(texts, col, separator, filledAt)
+	const plan = planSplit(texts, col, separator, filledAt, quotes)
 	const { sheetId } = session
 	const first = plan.rows[0].row
 	const last = plan.rows.at(-1)!.row

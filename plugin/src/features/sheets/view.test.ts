@@ -120,11 +120,17 @@ class SessionStandIn {
 	/** A cell being typed in, not committed yet. */
 	typing: { cell: string; text: string } | null = null
 	markdown = { clear() {}, clearValues() {} }
+	/** The next save's values section throws (as a stack overflow in it once did). */
+	failNextSave = false
 	constructor(
 		public host: unknown,
 		public onChange: (spreadsheet: Spreadsheet) => void
 	) {}
 	get workbook() {
+		if (this.failNextSave) {
+			this.failNextSave = false
+			throw new RangeError('Maximum call stack size exceeded')
+		}
 		return new Workbook(this.spreadsheet)
 	}
 	load(spreadsheet: Spreadsheet, _fresh: boolean) {
@@ -275,6 +281,18 @@ describe('the selection’s sum', () => {
 		const host = session.host as { showsSum?: boolean; setStatus?: unknown }
 		expect(host.showsSum).toBe(true)
 		expect(host.setStatus).toBeUndefined()
+	})
+})
+
+describe('a save that throws', () => {
+	test('leaves the change unsaved, so the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		await expect(view.save()).rejects.toThrow('Maximum call stack size exceeded')
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBeUndefined()
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
 	})
 })
 

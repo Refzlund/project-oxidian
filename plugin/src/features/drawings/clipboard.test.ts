@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { chartBlock } from '../charts/block-source'
 import { defaultChart } from '../charts/definition'
-import { copyText, elementsAsMarkdown, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
+import { copyText, elementsAsMarkdown, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 import { toClipboard } from './edit'
+import { pdfPartFromPaste } from './pdf-element'
 import type { BoxElement, CommentElement, DrawingElement, PathElement, StrokeElement } from './model'
 
 /** Links as a vault with wikilinks writes them; frames embeddable (the drawing is a note). */
@@ -45,6 +47,24 @@ describe('copied elements as Markdown', () => {
 		// A styled table's marks and rules stay behind: in a note, the note's rules would decide its looks.
 		const styled = '| A |\n| - |\n| <o-1>1</o-1> |\n\n<!-- oxidian-format\no-1: fill red\n-->'
 		expect(elementsAsMarkdown([box('st', { type: 'text', text: styled })], links)).toBe('| A |\n| - |\n| 1 |')
+	})
+
+	test('a quote is its callout with its source line, so it pastes back into a drawing as the quote', () => {
+		const link = '[[Physics.pdf#page=3&selection=12,0,14,30&id=q7|Halliday, *Physics*, p. 3]]'
+		const quote: DrawingElement = { id: 'q', type: 'quote', x: 0, y: 0, w: 320, h: 80, text: 'Energy is conserved\n\nin every \\[closed\\] system.', link }
+		const copied = elementsAsMarkdown([quote], links)
+		expect(copied).toBe(`> [!quote]\n> Energy is conserved\n>\n> in every \\[closed\\] system.\n> — ${link}`)
+		expect(pdfPartFromPaste(copied)).toMatchObject({ type: 'quote', text: quote.text, link })
+		// A vault writing Markdown links keeps its link as written.
+		const markdown = '[Halliday, p. 3](Physics.pdf#page=3&id=q7)'
+		expect(elementsAsMarkdown([{ ...quote, text: 'Energy.', link: markdown }], links)).toBe(`> [!quote]\n> Energy.\n> — ${markdown}`)
+	})
+
+	test('a PDF region or page is its embed, which pastes back as the same part', () => {
+		const region: DrawingElement = { id: 'p', type: 'pdf', x: 0, y: 0, w: 451, h: 213, link: '[[Paper.pdf#page=3&rect=72,300,410,460]]' }
+		expect(elementsAsMarkdown([region], links)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460]]')
+		expect(pdfPartFromPaste(elementsAsMarkdown([region], links))).toMatchObject({ type: 'pdf', link: region.link })
+		expect(elementsAsMarkdown([{ ...region, link: '[Fig](Paper.pdf#page=2)' }], links)).toBe('![Fig](Paper.pdf#page=2)')
 	})
 
 	test('a chart is a chart block', () => {
@@ -147,6 +167,37 @@ describe('pasting a copy back', () => {
 		expect(pastedFrom('Label', toClipboard(shapes))?.map((el) => el.id)).toEqual(['r', 's'])
 		// Something that isn't the drawing's form under that type is passed over.
 		expect(pastedFrom('hello', 'nonsense')).toBeNull()
+	})
+})
+
+describe('text selected in the background takes copy and cut from the selected elements', () => {
+	/** An editor with a PDF's pages behind it (one sentence on them) and a field elsewhere. */
+	function page() {
+		const doc = new Window().document as unknown as Document
+		doc.body.innerHTML = '<div class="editor"><div class="background"><span class="line">Energy is conserved.</span></div><p class="other">Elsewhere</p></div>'
+		const select = (node: Node, from: number, to: number) => {
+			const range = doc.createRange()
+			range.setStart(node, from)
+			range.setEnd(node, to)
+			const selection = doc.getSelection()!
+			selection.removeAllRanges()
+			selection.addRange(range)
+			return selection
+		}
+		return { doc, background: doc.querySelector('.background')!, line: doc.querySelector('.line')!.firstChild!, other: doc.querySelector('.other')!.firstChild!, select }
+	}
+
+	test('words selected on the pages: the text is copied, not the shapes', () => {
+		const { background, line, select } = page()
+		expect(textSelectedIn(background, select(line, 0, 6))).toBe(true)
+	})
+
+	test('no text selected, text selected elsewhere, or no background: the shapes are', () => {
+		const { background, line, other, select } = page()
+		expect(textSelectedIn(background, select(line, 3, 3))).toBe(false)
+		expect(textSelectedIn(background, select(other, 0, 4))).toBe(false)
+		expect(textSelectedIn(undefined, select(line, 0, 6))).toBe(false)
+		expect(textSelectedIn(background, null)).toBe(false)
 	})
 })
 

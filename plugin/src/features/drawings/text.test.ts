@@ -75,6 +75,23 @@ describe('drawing text boxes', () => {
 		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'never')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> 1/2</span>')
 	})
 
+	// The editor draws a text again into the same element whenever its text or values change (`DrawingHost.renderText`):
+	// a renderer whose cleanup left what it drew showed each paragraph once per redraw (the PDF view's did).
+	test('drawn again after its cleanup, a text shows once', async () => {
+		const plugin = { settings: { data: { variables: { enabled: true }, math: { enabled: true, typesetAnswers: 'never' } } } }
+		const el = doc.createElement('div')
+		const draw = () => renderDrawingText({} as never, plugin as never, {} as never, el, 'Just words', 'a', 'Here.md', null)
+		let cleanup = draw()
+		for (let i = 0; i < 3; i++) {
+			cleanup()
+			cleanup = draw()
+		}
+		await Bun.sleep(0)
+		expect(el.textContent).toBe('Just words')
+		cleanup()
+		expect(el.textContent).toBe('')
+	})
+
 	test('a failed `=` formula marks its own text with the reason, as in a note; a calculation shows "?"', async () => {
 		expect(await drawn('=$nope + 1', 'never')).toBe('<span class="oxidian-formula--error" aria-label="$nope is not assigned above this line">=$nope + 1</span>')
 		expect(await drawn('=1/0', 'never')).toMatch(/^<span class="oxidian-formula--error" aria-label="[^"]+">=1\/0<\/span>$/)
