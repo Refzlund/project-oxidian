@@ -50,8 +50,11 @@ export class World {
 	constructor(
 		vault = 'v' + Math.random().toString(36).slice(2, 8),
 		private readonly caseInsensitive = false,
-		/** `noteLogMs`: tests log every live edit at once, unless they measure the real gathering (`LIMITS.noteLogMs`). */
-		serverOptions: { noteLogMs?: number } = {}
+		/**
+		 * `noteLogMs`: tests log every live edit at once, unless they measure the real gathering (`LIMITS.noteLogMs`).
+		 * `startAt`: where the server's clock starts, for tests whose answers depend on the date.
+		 */
+		serverOptions: { noteLogMs?: number; startAt?: number } = {}
 	) {
 		this.server = startLocalServer({ setupKey: 'setup-key', secret: 'test-secret', noteLogMs: 0, ...serverOptions });
 		this.vault = vault;
