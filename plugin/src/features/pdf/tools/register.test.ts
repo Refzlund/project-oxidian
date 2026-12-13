@@ -51,6 +51,16 @@ describe('loading the tools at start-up', () => {
 		expect(normal.some((file) => file.endsWith('/tools/page.ts'))).toBe(true)
 		expect(normal.some((file) => file.endsWith('/tools/ToolsPage.svelte'))).toBe(true)
 		expect(normal.some((file) => file.endsWith('/core/companion.ts'))).toBe(true)
+		expect(normal.some((file) => file.endsWith('/ocr/place.ts'))).toBe(true)
+	})
+
+	test('text recognition (tesseract.js) arrives through import() only, even once a dialog is open', async () => {
+		for (const entry of ['register.ts', 'dialogs/open.ts']) {
+			const normal = [...(await reachable(join(here, entry)))].map((file) => file.replace(/\\/g, '/'))
+			expect(normal.filter((file) => file === 'tesseract.js' || file.endsWith('/ocr/engine.ts'))).toEqual([])
+		}
+		expect(await Bun.file(join(here, '..', 'ocr', 'engine.ts')).text()).toContain("await import('tesseract.js')")
+		expect(await Bun.file(join(here, '..', 'ocr', 'run.ts')).text()).toContain("await import('./engine')")
 	})
 
 	test('the dialogs arrive through import()', async () => {

@@ -10,6 +10,7 @@
 import type { PageNumber } from '../core/types'
 import type { Preset } from '../write/compress'
 import type { PageChoice, Position, SplitPlan } from '../write/pages'
+import { readLanguages } from '../ocr/assets'
 import type { InputPdf } from './session.svelte'
 import { dpiLimits, parsePages, parseRangeList, readDpi, readNewPassword, readNumberFields, readWatermarkFields, readWhole, type Read } from './options'
 
@@ -163,6 +164,34 @@ export class MarkdownForm {
 	pageLinks = $state(true)
 	pictures = $state(true)
 	highlights = $state(true)
+	/** Read scanned pages' text (OCR) instead of taking each as a picture; offered only when OCR is available. */
+	recognise = $state(true)
+}
+
+/** *Make searchable*. */
+export class SearchableForm {
+	pages = $state('')
+	/** Tesseract codes, starting from the *Languages* setting. */
+	languages = $state('')
+
+	/**
+	 * @param count - the PDF's page count
+	 * @param languages - the *Languages* setting
+	 */
+	constructor(
+		private readonly count: () => number,
+		languages: string
+	) {
+		this.languages = languages
+	}
+
+	read = $derived.by((): Read<{ pages: PageNumber[]; languages: string[] }> => {
+		const pages = parsePages(this.pages, this.count())
+		if (pages.error !== undefined) return pages
+		const languages = readLanguages(this.languages)
+		if (languages.error !== undefined) return languages
+		return { value: { pages: pages.value, languages: languages.value } }
+	})
 }
 
 /**

@@ -6,8 +6,9 @@
 	items, what is known about its fonts (bold, italic, from the font's real name), its web links, and its
 	pictures saved as attachments (Docs/PDFs (design).md → PDF to Markdown).
 
-	→ KEY: a page with no text (a scan) becomes one picture of the whole page, since OCR isn't installed
-	  (`ocr.ts`); a picture smaller than a stamp is left out, being a bullet or a rule, not a figure.
+	→ KEY: a page with no text (a scan) is read by OCR when the caller passes `readScan` (`ocr/`), and
+	  otherwise, or when OCR finds nothing, becomes one picture of the whole page; a picture smaller than
+	  a stamp is left out, being a bullet or a rule, not a figure.
 	→ NOTE: works on any PDF.js (Obsidian's in the plugin, `pdfjs-dist` in the tests); saving pictures is
 	  passed in, so the tests read text without a canvas.
 */
@@ -39,12 +40,21 @@ export function fontStyleOf(font: { name?: unknown; bold?: unknown; italic?: unk
 /** Saves a picture of part of a page (or the whole page, `rect` null) and returns its name to embed. */
 export type SavePicture = (page: number, rect: UserRect | null, index: number) => Promise<string | null>
 
+/**
+ * Reads a scanned page's text (OCR), as text items in the page's user space.
+ *
+ * @returns the items; empty when it found no text
+ */
+export type ReadScan = (page: number) => Promise<TextItem[]>
+
 /** What reading the pages gives `pdfToMarkdown`, and which pages were pictures only. */
 export interface ExtractedPdf {
 	pages: PageText[]
 	fonts: Record<string, FontStyle>
-	/** Pages with no text, written as one picture each (OCR would read them). */
+	/** Pages with no text, written as one picture each (OCR wasn't asked for, or read nothing). */
 	textless: number[]
+	/** Pages with no text whose text OCR read (`readScan`). */
+	recognised: number[]
 }
 
 /** PDF.js objects a page shares, of which only fonts are read here. */
@@ -59,11 +69,13 @@ interface CommonObjects {
  * @param ops - `pdfjsLib.OPS`, so picture operators are this PDF.js's numbers
  * @param savePicture - saves pictures as attachments; without it pictures are left out
  * @param progress - told each page as it is read
+ * @param readScan - reads a page that has no text (OCR); without it such a page is a picture
  */
-export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SavePicture, progress?: (page: number, of: number) => void): Promise<ExtractedPdf> {
+export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SavePicture, progress?: (page: number, of: number) => void, readScan?: ReadScan): Promise<ExtractedPdf> {
 	const pages: PageText[] = []
 	const fonts: Record<string, FontStyle> = {}
 	const textless: number[] = []
+	const recognised: number[] = []
 	for (let number = 1; number <= doc.numPages; number++) {
 		progress?.(number, doc.numPages)
 		const page = await doc.getPage(number)
@@ -75,9 +87,19 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 		readFonts(page, items, content.styles, fonts)
 		const links = await readLinks(page)
 		const images: PageImage[] = []
-		const hasText = items.some((item) => item.str.trim())
+		let hasText = items.some((item) => item.str.trim())
+		if (!hasText && readScan) {
+			const read = await readScan(number)
+			if (read.length) {
+				items.push(...read)
+				fonts[read[0].fontName] ??= {}
+				recognised.push(number)
+				hasText = true
+			}
+		}
 		if (!hasText) textless.push(number)
-		if (savePicture) {
+		// A read scan is text now; its pictures are the scan itself, so none is kept.
+		if (savePicture && !recognised.includes(number)) {
 			if (!hasText) {
 				const name = await savePicture(number, null, 0)
 				if (name) images.push({ name, y: page.view[3] })
@@ -92,7 +114,7 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 		pages.push({ items, links, images })
 		page.cleanup()
 	}
-	return { pages, fonts, textless }
+	return { pages, fonts, textless, recognised }
 }
 
 /** Adds what is known about each font the items use. */

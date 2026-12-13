@@ -8,7 +8,7 @@
 */
 
 /** Every tool's id, in the order the page shows them. */
-export const toolIds = ['organise', 'merge', 'split', 'crop', 'rotate', 'page-numbers', 'watermark', 'password', 'compress', 'images', 'markdown', 'scan', 'sign', 'redact'] as const
+export const toolIds = ['organise', 'merge', 'split', 'crop', 'rotate', 'page-numbers', 'watermark', 'password', 'compress', 'images', 'markdown', 'searchable', 'scan', 'sign', 'redact'] as const
 export type ToolId = (typeof toolIds)[number]
 
 /** What a tool works on. */
@@ -50,6 +50,7 @@ export const tools: Record<ToolId, ToolSpec> = {
 	compress: { id: 'compress', name: 'Compress PDF', icon: 'lucide-file-down', description: 'Shrink pictures and pack the file. Shows the size before and after.', input: 'one' },
 	images: { id: 'images', name: 'PDF to images', icon: 'lucide-image', description: 'Pages as PNG or JPEG at a chosen resolution, into a folder.', input: 'one', readsOnly: true },
 	markdown: { id: 'markdown', name: 'PDF to Markdown', icon: 'lucide-file-text', description: 'A note from the PDF’s text: headings, paragraphs, lists, links and pictures.', input: 'one', readsOnly: true },
+	searchable: { id: 'searchable', name: 'Make searchable', icon: 'lucide-scan-text', description: 'Read the text of scanned pages, so they can be searched, selected and quoted.', input: 'one' },
 	scan: { id: 'scan', name: 'Scan to PDF', icon: 'lucide-scan-line', description: 'A PDF from photos or the camera, straightened and cleaned up.', input: 'images' },
 	sign: { id: 'sign', name: 'Sign', icon: 'lucide-signature', description: 'Open the PDF with your signatures ready to place.', input: 'one', inView: true },
 	redact: { id: 'redact', name: 'Redact', icon: 'lucide-square-slash', description: 'Open the PDF with the Redact tool: what you mark is really removed, in a copy.', input: 'one', inView: true }

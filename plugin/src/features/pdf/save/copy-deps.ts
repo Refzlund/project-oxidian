@@ -1,5 +1,5 @@
 import { TFile } from 'obsidian'
-import { loadPdfLib } from '../render/pdfjs'
+import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
 import { lightColour, lightFill } from './light-colours'
@@ -22,9 +22,6 @@ import { readLightPalette } from './theme-palette'
 
 /** Where Obsidian keeps PDF.js's data files (`render/pdfjs.ts`). */
 const pdfjsAssets = { cMapUrl: '/lib/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/lib/pdfjs/standard_fonts/' }
-
-/** Liberation Sans (SIL OFL 1.1), as Obsidian's PDF.js ships it: Latin, Greek, Cyrillic and maths signs. */
-const fontUrl = `${pdfjsAssets.standardFontDataUrl}LiberationSans-Regular.ttf`
 
 /** What a copy's run of `buildCopy` needs, and what to free afterwards. */
 export interface CopyRuntime {
@@ -115,13 +112,7 @@ async function textPicture(item: { text: string; fontSize: number; color: string
 export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<CopyRuntime> {
 	const palette = readLightPalette()
 	const notes: string[] = []
-	let font: Uint8Array | undefined
-	try {
-		const response = await fetch(fontUrl)
-		if (response.ok) font = new Uint8Array(await response.arrayBuffer())
-	} catch (error) {
-		console.warn('[Oxidian] PDFs: Liberation Sans couldn’t be read for a copy', error)
-	}
+	const font = await readLiberationSans()
 	if (!font) notes.push('Text is written in Helvetica (Latin letters only): the font Obsidian’s PDF reader ships couldn’t be read. Other letters are written as pictures.')
 
 	const vault = ctx.app.vault

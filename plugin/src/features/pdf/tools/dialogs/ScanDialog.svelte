@@ -1,13 +1,15 @@
 <!--
 	*Scan to PDF* on desktop (and *Add scanned page* everywhere): photos picked or taken with the camera,
 	each with its four corners dragged onto the page, a filter, a turn, and an order. *Done* straightens
-	them and makes the PDF.
+	them and makes the PDF, made searchable (OCR) when asked and offered.
 -->
 <script lang="ts">
 	import { scanFilters, type ScanFilter } from '../../convert/perspective'
 	import Dropdown from '../../../../ui/Dropdown.svelte'
+	import Toggle from '../../../../ui/Toggle.svelte'
+	import { ocrAvailable } from '../../ocr/assets'
 	import { pickSystemFiles } from '../pick'
-	import { ScanState } from '../scan-state.svelte'
+	import { ScanState, type ScanSave } from '../scan-state.svelte'
 	import { ToolRun } from '../session.svelte'
 	import ToolFrame from './ToolFrame.svelte'
 
@@ -19,12 +21,18 @@
 		/** Gets the made PDF; the dialog closes once it resolves. */
 		finish: (bytes: Uint8Array | null) => void
 		/** Saves the PDF (or hands it to Organise); its errors show in the dialog. */
-		save: (bytes: Uint8Array) => Promise<void>
+		save: ScanSave
 		/** Photos to start with (dropped onto the tools page's card). */
 		photos?: File[]
+		/** Offer *Make searchable* (shown only once text recognition is available). */
+		offerOcr?: boolean
 	}
 
-	let { doneLabel, phone, finish, save, photos = [] }: Props = $props()
+	let { doneLabel, phone, finish, save, photos = [], offerOcr = false }: Props = $props()
+
+	// svelte-ignore state_referenced_locally
+	const canRecognise = offerOcr && ocrAvailable()
+	let searchable = $state(true)
 
 	const scan = new ScanState()
 	const run = new ToolRun()
@@ -73,7 +81,7 @@
 	async function done() {
 		await run.run('making the scan PDF', async () => {
 			const bytes = await scan.build((page, of) => (run.progress = `Straightening page ${page} of ${of}…`))
-			await save(bytes)
+			await save(bytes, canRecognise && searchable ? { progress: (text) => (run.progress = text) } : undefined)
 			finish(bytes)
 		})
 	}
@@ -94,6 +102,9 @@
 			<button disabled={run.busy} onclick={() => void addPhotos('environment')}>Take a photo</button>
 		{:else}
 			<button disabled={run.busy} onclick={() => void camera()}>{scan.camera ? 'Turn camera off' : 'Use camera'}</button>
+		{/if}
+		{#if canRecognise}
+			<span class="oxidian-pdf-scan-ocr">Make searchable <Toggle label="Make searchable" checked={searchable} onchange={(value) => (searchable = value)} /></span>
 		{/if}
 	</div>
 

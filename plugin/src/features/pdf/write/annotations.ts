@@ -608,8 +608,12 @@ function writeBookmarks(doc: PDFDocument, bookmarks: (ExportItem & { kind: 'book
 	writeOutline(doc, existing.length ? [...existing, { title: 'Bookmarks', page: items[0].page, view: items[0].view, children: items, open: true }] : items)
 }
 
-/** Loads fontkit and embeds a font as a subset, or Helvetica without one. */
-async function loadFont(doc: PDFDocument, font: Uint8Array | undefined): Promise<PDFFont> {
+/**
+ * Loads fontkit and embeds a font as a subset, or Helvetica without one.
+ *
+ * @param font - a TrueType/OpenType file (Liberation Sans, from Obsidian's PDF.js)
+ */
+export async function loadFont(doc: PDFDocument, font: Uint8Array | undefined): Promise<PDFFont> {
 	if (!font) return doc.embedFont(StandardFonts.Helvetica)
 	// fontkit (376 KB minified) is evaluated only when a font is given.
 	const { default: fontkit } = await import('@cantoo/fontkit')

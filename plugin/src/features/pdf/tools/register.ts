@@ -14,6 +14,7 @@
 
 import { FileView, Notice, Platform, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { registerOcrPlace } from '../ocr/place'
 import { toolList, tools, type ToolId } from './catalog'
 import { forgetPasswords } from './passwords'
 import { pickPdf } from './pick'
@@ -106,4 +107,6 @@ export function registerPdfTools(plugin: OxidianPlugin): void {
 		plugin.addCommand({ id: `pdf-tool-${tool.id}`, name: `PDF tools: ${tool.name}`, icon: tool.icon, callback: () => void runTool(tool.id, app) })
 	}
 	plugin.register(forgetPasswords)
+	// OCR keeps its downloaded files in the plugin's folder and reads the *Languages* setting when it runs.
+	plugin.register(registerOcrPlace(() => ({ pluginDir: plugin.manifest.dir ?? `${app.vault.configDir}/plugins/${plugin.manifest.id}`, languages: plugin.settings.data.pdf.ocrLanguages })))
 }
