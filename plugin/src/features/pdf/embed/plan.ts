@@ -1,7 +1,7 @@
 import { displayMatrix, displaySize, rectToDisplay, type DisplayBox } from '../core/coords'
 import { scanLinks } from '../core/link'
 import { codeRanges } from '../core/rewrite'
-import { embedLayers, type EmbedLayer, type PageGeometry, type PageNumber, type PdfTarget, type UserRect } from '../core/types'
+import { embedLayers, type EmbedKind, type EmbedLayer, type PageGeometry, type PageNumber, type PdfTarget, type UserRect } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -99,6 +99,14 @@ export const layerNames: Record<EmbedLayer, string> = {
 	covers: 'Cleared areas'
 }
 
+/** Each kind of embed as the settings name it, with the link that makes one. */
+export const embedKindNames: Record<EmbedKind, { name: string; example: string }> = {
+	region: { name: 'Regions', example: '![[Paper.pdf#page=3&rect=…]]' },
+	page: { name: 'Pages', example: '![[Paper.pdf#page=3]]' },
+	range: { name: 'Page ranges', example: '![[Paper.pdf#page=3-5]] or #page=3,5,9' },
+	whole: { name: 'Whole PDFs', example: '![[Paper.pdf]]' }
+}
+
 /** Layers as the `embedLayers` setting writes them: a comma list in the canonical order, or `none`. */
 export function layersSetting(layers: readonly EmbedLayer[]): string {
 	const ordered = embedLayers.filter((layer) => layers.includes(layer))
@@ -119,7 +127,17 @@ export function layersFromSetting(setting: string): EmbedLayer[] {
 	return named.length ? embedLayers.filter((layer) => named.includes(layer)) : [...embedLayers]
 }
 
-/** The layers an embed shows: its link's `annotations=`, else the setting's default. */
+/**
+ * Which kind of embed a link makes, for its default layers: a region (`rect=`), one page, several (a range or a
+ * list), or the whole PDF (no page named).
+ */
+export function embedKindOf(target: PdfTarget): EmbedKind {
+	if (target.rect) return 'region'
+	if (target.pages && target.pages.length > 1) return 'range'
+	return target.page !== undefined || target.pages?.length ? 'page' : 'whole'
+}
+
+/** The layers an embed shows: its link's `annotations=`, else the setting's default for its kind. */
 export function shownLayers(target: PdfTarget, setting: string): Set<EmbedLayer> {
 	return new Set(target.annotations ?? layersFromSetting(setting))
 }

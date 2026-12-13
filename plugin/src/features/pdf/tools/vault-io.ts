@@ -19,6 +19,9 @@
 
 import { normalizePath, TFile, type App } from 'obsidian'
 import { companionPathFor, readCompanionNote, writeCompanionNote } from '../core/companion'
+import { mainPart, type PartKey } from '../core/companion-parts'
+import { readCompanionFiles, writeCompanionFiles, type CompanionNoteFile } from '../store/companion-files'
+import { trashOption } from '../store/vault-trash'
 import type { Companion } from '../core/types'
 import { availablePath, pathParts } from './naming'
 import type { PdfFacts } from './companion-ops'
@@ -78,22 +81,6 @@ export async function writeNewFile(app: App, folder: string, base: string, exten
 	return app.vault.createBinary(freePath(app, folder, base, extension), bufferOf(bytes))
 }
 
-/** Obsidian's trash setting (internal: `system`, `local` or `none`); `system` when it can't be read. */
-function trashOption(app: App): string {
-	const vault = app.vault as unknown as { getConfig?(key: string): unknown }
-	const value = vault.getConfig?.('trashOption')
-	return typeof value === 'string' ? value : 'system'
-}
-
-/**
- * Moves a file a tool retires to the trash: the system trash when Obsidian uses it, the vault's `.trash`
- * otherwise. Never deleted outright, whatever the trash setting: the person asked for a tool's result,
- * not for a file to be destroyed (`fileManager.trashFile` would honour "delete permanently").
- */
-export async function moveToTrash(app: App, file: TFile): Promise<void> {
-	await app.vault.trash(file, trashOption(app) === 'system')
-}
-
 /**
  * Puts a file's old bytes in the trash as a file of its name: the system trash when Obsidian uses it
  * (falling back to the vault's `.trash`, as Obsidian does where there is none), the vault's `.trash`
@@ -133,19 +120,22 @@ export async function replaceInPlace(app: App, file: TFile, before: Uint8Array, 
 	await app.vault.modifyBinary(file, bufferOf(after))
 }
 
-/** A PDF's companion note, read: the file (null when there is none yet), its text and its companion. */
+/**
+ * A PDF's companion note, read: the main note (null when there is none yet) and its text, the companion all its
+ * notes hold together (a big one is in parts, `core/companion-parts.ts`), and each note as read.
+ */
 export interface CompanionFile {
 	file: TFile | null
 	text: string | null
 	companion: Companion | null
+	notes: Map<PartKey, CompanionNoteFile>
 }
 
-/** Reads a PDF's companion note, when it has one. */
+/** Reads a PDF's companion note, with its parts when it has any. */
 export async function readCompanion(app: App, pdfPath: string): Promise<CompanionFile> {
-	const file = app.vault.getFileByPath(companionPathFor(pdfPath))
-	if (!file) return { file: null, text: null, companion: null }
-	const text = await app.vault.read(file)
-	return { file, text, companion: readCompanionNote(text).companion }
+	const { notes, companion } = await readCompanionFiles(app.vault, pdfPath)
+	const main = notes.get(mainPart)
+	return { file: main?.file ?? null, text: main?.text ?? null, companion, notes }
 }
 
 /** The PDF as its companion's frontmatter names it: a link from the companion's own folder. */
@@ -157,17 +147,18 @@ const linkFor = (app: App, pdf: TFile) => app.metadataCache.fileToLinktext(pdf, 
  * companion writes it, making the note when needed (crop does, to keep what *Remove crop* restores).
  */
 export async function updateCompanion(app: App, pdf: TFile, change: (companion: Companion | null) => Companion | null): Promise<void> {
-	const path = companionPathFor(pdf.path)
-	const file = app.vault.getFileByPath(path)
-	if (!file) {
-		const made = change(null)
-		if (made) await app.vault.create(path, writeCompanionNote(null, made, linkFor(app, pdf)))
+	const { notes, companion } = await readCompanionFiles(app.vault, pdf.path)
+	const main = notes.get(mainPart)
+	if (main && notes.size === 1) {
+		// One note: changed as it is read, in one step.
+		await app.vault.process(main.file, (text) => {
+			const next = change(readCompanionNote(text).companion)
+			return next ? writeCompanionNote(text, next, linkFor(app, pdf)) : text
+		})
 		return
 	}
-	await app.vault.process(file, (text) => {
-		const next = change(readCompanionNote(text).companion)
-		return next ? writeCompanionNote(text, next, linkFor(app, pdf)) : text
-	})
+	const next = change(companion)
+	if (next) await writeCompanionFiles(app, pdf.path, next, notes, linkFor(app, pdf))
 }
 
 /**
@@ -176,11 +167,8 @@ export async function updateCompanion(app: App, pdf: TFile, change: (companion: 
  * threads included; otherwise a fresh note is written.
  */
 export async function writeCompanionFor(app: App, pdf: TFile, companion: Companion, fromText: string | null = null): Promise<void> {
-	const path = companionPathFor(pdf.path)
-	const text = writeCompanionNote(fromText, companion, linkFor(app, pdf))
-	const existing = app.vault.getFileByPath(path)
-	if (existing) await app.vault.modify(existing, text)
-	else await app.vault.create(path, text)
+	const { notes } = await readCompanionFiles(app.vault, pdf.path)
+	await writeCompanionFiles(app, pdf.path, companion, notes, linkFor(app, pdf), fromText)
 }
 
 /**

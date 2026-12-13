@@ -13,7 +13,7 @@
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { companionProperty, companionTextEnd, companionTextStart, readCompanionNote, unreadRemapsKey } from '../core/companion'
 import { applyRemaps } from '../core/remap'
-import type { PageNumber } from '../core/types'
+import type { CompanionHeader, PageNumber } from '../core/types'
 import type { PageMap } from './map'
 import { pageListText } from './naming'
 
@@ -38,11 +38,14 @@ export function firstCover(maps: readonly PageMap[], pages: number): PageMap {
  * properties (only `oxidian-pdf`), its annotations block and its text section; annotations in the block
  * that couldn't be placed or read, or that its remaps can't bring to the current pages (another
  * device's newer numbering, a gap in the remaps); or remaps set aside unread.
+ *
+ * @param mainHeader - for a part of a note split by pages, the main note's header: its remaps bring the
+ *   part's annotations forward
  */
-export function noteKeepsMore(text: string): boolean {
+export function noteKeepsMore(text: string, mainHeader?: CompanionHeader): boolean {
 	const { companion, block } = readCompanionNote(text)
-	const { header } = companion
-	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in header) return true
+	const header = mainHeader ?? companion.header
+	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in companion.header) return true
 	if (companion.annotations.some((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).status !== 'placed')) return true
 
 	const end = frontmatterEnd(text)
@@ -63,12 +66,14 @@ export function noteKeepsMore(text: string): boolean {
  *
  * @param map - each of its pages' number in the new files (null: in none of them)
  * @param noteText - its companion note's text, or null when it has none
+ * @param partTexts - the texts of its note's parts, when the note is split by pages (`core/companion-parts.ts`)
  */
-export function retireBlockers(name: string, map: PageMap, noteText: string | null): string[] {
+export function retireBlockers(name: string, map: PageMap, noteText: string | null, partTexts: readonly string[] = []): string[] {
 	const out: string[] = []
 	const missing = uncoveredPages(map)
 	if (missing.length) out.push(`${name} can’t go to the trash: ${missing.length === 1 ? 'page' : 'pages'} ${pageListText(missing)} ${missing.length === 1 ? 'isn’t' : 'aren’t'} in the new files.`)
-	if (noteText !== null && noteKeepsMore(noteText)) {
+	const mainHeader = noteText === null ? undefined : readCompanionNote(noteText).companion.header
+	if ((noteText !== null && noteKeepsMore(noteText)) || partTexts.some((text) => noteKeepsMore(text, mainHeader))) {
 		out.push(`${name} can’t go to the trash: its annotations note holds comments, text or annotations the new notes wouldn’t get.`)
 	}
 	return out

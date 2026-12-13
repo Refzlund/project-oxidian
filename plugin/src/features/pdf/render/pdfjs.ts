@@ -1,6 +1,6 @@
 import { loadPdfJs, Platform } from 'obsidian'
 import type { PageGeometry, UserRect } from '../core/types'
-import { RefCache } from './ref-cache'
+import { RefCache, RefCacheFull } from './ref-cache'
 import type { OutlineNode, PdfDocument, PdfJsLib, PdfPage } from './pdfjs-types'
 
 /*
@@ -19,6 +19,37 @@ import type { OutlineNode, PdfDocument, PdfJsLib, PdfPage } from './pdfjs-types'
 
 /** The oldest PDF.js that may open a PDF: older ones run font code with `eval` (CVE-2024-4367). */
 export const minimumPdfJs = '4.2.67'
+
+/**
+ * The newest PDF.js Oxidian was tested with: Obsidian 1.15.1's. A newer one is used, and named once in a notice
+ * (design → Libraries), since the view leans on parts of PDF.js an update may change.
+ */
+export const newestTestedPdfJs = '5.3.34'
+
+/** Whether a PDF.js is newer than the newest Oxidian was tested with. */
+export const untestedPdfJs = (version: string) => !versionAtLeast(newestTestedPdfJs, version)
+
+/**
+ * What to tell the person about Obsidian's PDF.js, once per version: null for a tested one, or one already named.
+ * @param noticed - the version last named in this notice (`settings.pdf.pdfjsNoticed`)
+ */
+export function untestedPdfJsNotice(version: string, noticed: string): string | null {
+	if (!untestedPdfJs(version) || version === noticed) return null
+	return `Obsidian’s PDF reader is now PDF.js ${version}, newer than ${newestTestedPdfJs}, the newest Oxidian was tested with. PDFs should still work; if something in them looks wrong, an Oxidian update may be needed.`
+}
+
+let versionListener: ((version: string) => void) | null = null
+
+/**
+ * Hears the version of Obsidian's PDF.js each time Oxidian loads it.
+ * @returns a function that stops hearing it
+ */
+export function watchPdfJsVersion(listener: (version: string) => void): () => void {
+	versionListener = listener
+	return () => {
+		if (versionListener === listener) versionListener = null
+	}
+}
 
 /** Where Obsidian keeps PDF.js's data files (as its own viewer passes them). */
 const assets = {
@@ -82,6 +113,7 @@ export async function loadPdfLib(): Promise<PdfJsLib> {
 	const lib = (await loadPdfJs()) as PdfJsLib
 	const version = typeof lib?.version === 'string' ? lib.version : '?'
 	if (!versionAtLeast(version, minimumPdfJs)) throw new PdfJsTooOld(version)
+	versionListener?.(version)
 	return lib
 }
 
@@ -127,25 +159,45 @@ export function openPdf(lib: PdfJsLib, data: Uint8Array, options: { password?: P
 
 let documents: RefCache<Promise<PdfDocument>> | null = null
 
-/** The shared document cache, sized for this device. */
+/** How many PDFs a phone holds open at once (design → Phones): a web view holding too many canvases is killed. */
+export const phoneOpenLimit = 3
+
+/** A phone has `phoneOpenLimit` PDFs open, all shown somewhere: a fourth is refused until one closes. */
+export class TooManyPdfsOpen extends Error {
+	constructor() {
+		super(`At most ${phoneOpenLimit} PDFs are open at once on a phone. Close a tab or a note showing one, then try again.`)
+		this.name = 'TooManyPdfsOpen'
+	}
+}
+
+/** The shared document cache, sized for this device: on phones at most 3 open at all, unused ones closing first. */
 function documentCache(): RefCache<Promise<PdfDocument>> {
-	documents ??= new RefCache(Platform.isMobile ? 3 : 8, (doc) => {
+	const dispose = (doc: Promise<PdfDocument>) =>
 		doc.then(
 			(opened) => opened.destroy().catch((error: unknown) => console.error('[Oxidian] PDFs: closing a document failed', error)),
 			// It never opened: there's nothing to free, and its opener already showed the error.
 			() => {}
 		)
-	})
+	documents ??= Platform.isMobile ? new RefCache(phoneOpenLimit, dispose, phoneOpenLimit) : new RefCache(8, dispose)
 	return documents
 }
 
 /**
  * The document under `key` (a file's path, size and modified time), opened with `open` unless it's held. A
- * failed open isn't kept, so the next try opens it again. Each call needs one `releaseDocument`.
+ * failed open isn't kept, so the next try opens it again. Each call needs one `releaseDocument`, except one
+ * refused.
+ *
+ * @throws {TooManyPdfsOpen} (as a rejection) on a phone with 3 other PDFs open and shown
  */
 export function acquireDocument(key: string, open: () => Promise<PdfDocument>): Promise<PdfDocument> {
 	const cache = documentCache()
-	const doc = cache.acquire(key, open)
+	let doc: Promise<PdfDocument>
+	try {
+		doc = cache.acquire(key, open)
+	} catch (error) {
+		if (error instanceof RefCacheFull) return Promise.reject(new TooManyPdfsOpen())
+		throw error
+	}
 	doc.catch(() => cache.forget(key))
 	return doc
 }

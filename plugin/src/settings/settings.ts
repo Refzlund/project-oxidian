@@ -4,6 +4,7 @@ import { colorNames, opacityLevels } from '../shared/colors'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
+import { embedKinds, type EmbedLayerDefaults } from '../features/pdf/core/types'
 
 export interface ImagePropertiesSettings {
 	enabled: boolean
@@ -179,15 +180,24 @@ export interface PdfSettings {
 	signatureSnippet: string
 	/** The snippets folders made Private, per sync account, so it's done once per folder (`snippets/sharing.ts`). */
 	snippetsSharing: SharingRecords
-	/** The layers `![[x.pdf…]]` embeds show by default: a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`. */
-	embedLayers: string
+	/**
+	 * The layers `![[x.pdf…]]` embeds show by default, per kind of embed (a region, one page, a range or list of
+	 * pages, the whole PDF): each a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`.
+	 * Saved as one list before 2026-12-13, which became every kind's.
+	 */
+	embedLayers: EmbedLayerDefaults
 	/** OCR languages (Tesseract codes), comma-separated. */
 	ocrLanguages: string
 	/** The box colour (`#rrggbb`) new redaction marks get in a redacted copy; each mark keeps the colour it was made with. */
 	redactColour: string
 	/** The label new redaction marks get, drawn in their box; empty for plain boxes. */
 	redactLabel: string
+	/** The newest-than-tested PDF.js version last named in a notice, so it is named once (`render/pdfjs.ts`). */
+	pdfjsNoticed: string
 }
+
+/** Every layer an embed can show, as the `embedLayers` setting writes them: what each kind shows by default. */
+const allEmbedLayers = 'highlights,ink,shapes,text,comments,bookmarks,covers'
 
 export interface AutoScrollSettings {
 	/** The middle mouse button scrolls like in a web browser, instead of selecting text in the editor. */
@@ -370,8 +380,9 @@ export const defaultSettings: OxidianSettings = {
 		snippetsFolder: 'Oxidian/Snippets',
 		signatureSnippet: '',
 		snippetsSharing: {},
-		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
+		embedLayers: { region: allEmbedLayers, page: allEmbedLayers, range: allEmbedLayers, whole: allEmbedLayers },
 		ocrLanguages: 'dan,eng',
+		pdfjsNoticed: '',
 		// Black boxes, as the design has it ("or a chosen colour, with an optional label").
 		redactColour: '#000000',
 		redactLabel: ''
@@ -422,7 +433,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
-		pdf: section(data.pdf, defaultSettings.pdf, {
+		pdf: section(withEmbedLayerKinds(data.pdf), defaultSettings.pdf, {
+			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
 			layout: oneOf(pdfLayouts),
@@ -462,6 +474,21 @@ function section<T extends object>(
 		if (value !== undefined && check(value)) result[key] = value as T[typeof key]
 	}
 	return result
+}
+
+/**
+ * Saved PDF settings with the embed layers per kind of embed: one list saved before they were per kind becomes
+ * every kind's, and a kind missing from a saved record gets the default.
+ */
+function withEmbedLayerKinds(saved: unknown): unknown {
+	if (!isRecord(saved) || saved.embedLayers === undefined) return saved
+	const layers = saved.embedLayers
+	const layersOf = (kind: string) => {
+		if (typeof layers === 'string') return layers
+		const kept = isRecord(layers) ? layers[kind] : undefined
+		return typeof kept === 'string' ? kept : allEmbedLayers
+	}
+	return { ...saved, embedLayers: Object.fromEntries(embedKinds.map((kind) => [kind, layersOf(kind)])) }
 }
 
 /** A check that a saved value is one of a list's. */

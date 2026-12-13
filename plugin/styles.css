@@ -5289,8 +5289,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	display: none;
 }
 
-/* Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer unless the setting shows them. */
-body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]) {
+/* Companion notes (`Paper.pdf.annotations.md`, and the parts of a big one: `Paper.pdf.annotations 51-100.md`) are
+   hidden in the file explorer unless the setting shows them. CSS can't ask for digits, so a note the person
+   named `….pdf.annotations something.md` would be hidden too. */
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]),
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pdf.annotations ' i][data-path$='.md' i]) {
 	display: none;
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { RefCache } from './ref-cache'
+import { RefCache, RefCacheFull } from './ref-cache'
 
 /** A cache of strings that records what it disposed of. */
 function cache(capacity: number) {
@@ -67,4 +67,24 @@ test('forget drops a thing at once, in use or not, and the next user opens it af
 	refs.clear()
 	expect(disposed).toEqual(['doc a', 'doc a'])
 	expect(refs.held).toEqual({})
+})
+
+test('with a limit: unused things make room for a new one, and a new one is refused while all are in use', () => {
+	const disposed: string[] = []
+	const refs = new RefCache<string>(3, (value) => disposed.push(value), 3)
+	const take = (key: string) => refs.acquire(key, () => `doc ${key}`)
+	for (const key of ['a', 'b', 'c']) take(key)
+	refs.release('b')
+	refs.release('a')
+	// The fourth closes the one let go of longest ago.
+	expect(take('d')).toBe('doc d')
+	expect(disposed).toEqual(['doc b'])
+	expect(refs.held).toEqual({ a: 0, c: 1, d: 1 })
+	take('a')
+	// Three in use: a fourth is refused, and nothing is opened or closed for it.
+	expect(() => take('e')).toThrow(RefCacheFull)
+	expect(disposed).toEqual(['doc b'])
+	expect(refs.held).toEqual({ a: 1, c: 1, d: 1 })
+	// One already held is shared, limit or not.
+	expect(take('c')).toBe('doc c')
 })

@@ -3,8 +3,10 @@ import type { DocumentParams, LoadingTask, PdfDocument, PdfJsLib } from './pdfjs
 
 let shippedVersion: unknown = '5.3.34'
 const real = await import('obsidian')
-mock.module('obsidian', () => ({ ...real, loadPdfJs: async () => ({ version: shippedVersion }), Platform: { isMobile: false } }))
-const { explicitTarget, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, resolveDestination, versionAtLeast } = await import('./pdfjs')
+/** Obsidian's `Platform`, changed by a test that runs as a phone. */
+const platform = { isMobile: false }
+mock.module('obsidian', () => ({ ...real, loadPdfJs: async () => ({ version: shippedVersion }), Platform: platform }))
+const { acquireDocument, closeDocuments, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
 
 test('versions compare part by part, as numbers', () => {
 	expect(versionAtLeast('5.3.34', '4.2.67')).toBe(true)
@@ -150,4 +152,42 @@ test('a reading stopped before every page is read never says the pages are measu
 	stop()
 	release()
 	expect(await stop.measured).toBe(false)
+})
+
+test('a phone holds at most 3 PDFs: a fourth closes one nobody shows, or is refused while all 3 are shown', async () => {
+	platform.isMobile = true
+	closeDocuments()
+	const closed: string[] = []
+	const doc = (name: string) => async () => ({ destroy: async () => void closed.push(name) }) as unknown as PdfDocument
+	try {
+		for (const name of ['a', 'b', 'c']) await acquireDocument(name, doc(name))
+		await expect(acquireDocument('d', doc('d'))).rejects.toBeInstanceOf(TooManyPdfsOpen)
+		releaseDocument('b')
+		await acquireDocument('d', doc('d'))
+		await Promise.resolve()
+		expect(closed).toEqual(['b'])
+	} finally {
+		closeDocuments()
+		platform.isMobile = false
+	}
+})
+
+test('a PDF.js newer than the newest tested is named once per version; a tested one never', async () => {
+	expect(untestedPdfJsNotice('5.3.34', '')).toBeNull()
+	expect(untestedPdfJsNotice('5.2.0', '')).toBeNull()
+	expect(untestedPdfJsNotice('5.4.149', '')).toContain('PDF.js 5.4.149, newer than 5.3.34')
+	expect(untestedPdfJsNotice('5.4.149', '5.4.149')).toBeNull()
+	expect(untestedPdfJsNotice('6.0.0', '5.4.149')).toContain('6.0.0')
+
+	const heard: string[] = []
+	const stop = watchPdfJsVersion((version) => heard.push(version))
+	shippedVersion = '5.4.149'
+	try {
+		await loadPdfLib()
+		stop()
+		await loadPdfLib()
+		expect(heard).toEqual(['5.4.149'])
+	} finally {
+		shippedVersion = '5.3.34'
+	}
 })

@@ -126,7 +126,7 @@ function embedIn(options: { note: string; src: string; sourcePath?: string; tag?
 	}
 	const embeds = {
 		app,
-		layersSetting: all,
+		layersSettingFor: () => all,
 		look: () => ({ mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: true }),
 		watch: () => () => {},
 		onLook: () => () => {}
@@ -249,7 +249,7 @@ describe('a scrolling box of pages', () => {
 		doc.body.appendChild(containerEl)
 		const embeds = {
 			app: { vault: { getFileByPath: () => null }, workspace: {} },
-			layersSetting: all,
+			layersSettingFor: () => all,
 			maxPixels: 16_777_216,
 			look: () => ({ mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false }),
 			watch: () => () => {},
@@ -301,7 +301,7 @@ describe('a scrolling box of pages', () => {
 		const opened: string[] = []
 		const embeds = {
 			app: { vault: { getFileByPath: () => null }, workspace: { openLinkText: async (link: string) => void opened.push(link) } },
-			layersSetting: all,
+			layersSettingFor: () => all,
 			maxPixels: 16_777_216,
 			look: () => ({ mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false }),
 			watch: () => () => {},

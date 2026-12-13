@@ -1,10 +1,10 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { registerPdfEmbeds } from './embed/register'
 import { formsExtension } from './forms/register'
-import { closeDocuments } from './render/pdfjs'
+import { closeDocuments, untestedPdfJsNotice, watchPdfJsVersion } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { registerCompanionNotes } from './store/pair'
 import { clearAreaExtension } from './view/clear-area'
@@ -31,6 +31,16 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
+	// A PDF.js newer than any Oxidian was tested with is named once, the first time a PDF opens with it.
+	plugin.register(
+		watchPdfJsVersion((version) => {
+			const message = untestedPdfJsNotice(version, plugin.settings.data.pdf.pdfjsNoticed)
+			if (!message) return
+			plugin.settings.data.pdf.pdfjsNoticed = version
+			plugin.settings.changed()
+			new Notice(message, 15_000)
+		})
+	)
 	// What the view gets through its extensions (`view/extensions.ts`), registered before the view type: on a reload
 	// the view switch reopens PDF panes at once, and a view reads extensions' tools as it opens.
 	// The view's own pop-up items and quoted passages, through the same API later features use.

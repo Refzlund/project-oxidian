@@ -225,6 +225,13 @@ export interface Companion {
 export const embedLayers = ['highlights', 'ink', 'shapes', 'text', 'comments', 'bookmarks', 'covers'] as const
 export type EmbedLayer = (typeof embedLayers)[number]
 
+/** The kinds of embed, each with its own default layers (design → Rectangles, pages and page ranges). */
+export const embedKinds = ['region', 'page', 'range', 'whole'] as const
+export type EmbedKind = (typeof embedKinds)[number]
+
+/** The layers each kind of embed shows when its link doesn't say: a comma list of layers, or `none`. */
+export type EmbedLayerDefaults = Record<EmbedKind, string>
+
 /** What a link to a PDF says (its subpath, parsed). Every field is optional; unknown parameters are kept. */
 export interface PdfTarget {
 	/** One page, or the first of a range. */
