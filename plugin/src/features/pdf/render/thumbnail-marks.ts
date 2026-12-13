@@ -1,11 +1,15 @@
 import { fillCss, strokeCss } from '../../../shared/colors'
 import type { DrawingElement } from '../../drawings/model'
-import type { PageMarkShape } from './page-marks'
+import type { DisplayBox } from '../core/coords'
+import type { MarkLine, PageMarkShape } from './page-marks'
 
 /*
-	A page's annotations drawn small, over its thumbnail in the sidebar: highlights as tinted boxes, cleared areas
-	in their paper colour, ink as thin outlines (strokes and lines along their points, shapes and text boxes as
-	their boxes). A thumbnail only has to show that something is there and where; the editor draws them properly.
+	A page's annotations drawn small, over its thumbnail in the sidebar: highlights as tinted boxes, underlines,
+	strikethroughs and squiggles as their lines, cleared areas in their paper colour, areas marked for redaction
+	as red outlines, ink as thin outlines (strokes and lines along their points, shapes and text boxes as their
+	boxes). A thumbnail only has to show that something is there and where; the editor draws them properly.
+
+	→ NOTE: a line is never thinner than one of the thumbnail's pixels, or a small thumbnail would lose it.
 */
 
 /** A CSS colour (variables included) as the canvas can use it, read from the document's styles. */
@@ -17,12 +21,41 @@ function canvasColour(doc: Document, css: string, dark: boolean): string {
 	return value
 }
 
+/** One of the thumbnail's pixels, in the units the context draws in now. */
+function onePixel(context: CanvasRenderingContext2D): number {
+	const { a, b } = context.getTransform()
+	return 1 / (Math.hypot(a, b) || 1)
+}
+
+/** An underline's, strikethrough's or squiggle's line along its text, in its colour and the paper's blend. */
+function drawLine(context: CanvasRenderingContext2D, line: MarkLine, colour: string): void {
+	context.strokeStyle = colour
+	context.lineWidth = Math.max(line.width, onePixel(context))
+	context.lineCap = context.lineJoin = 'round'
+	context.stroke(new Path2D(line.d))
+}
+
+/** Areas marked for redaction: a red outline over a faint red fill (the content under them stays readable). */
+function drawRedactions(context: CanvasRenderingContext2D, boxes: readonly DisplayBox[], red: string): void {
+	context.save()
+	context.strokeStyle = context.fillStyle = red
+	context.lineWidth = onePixel(context)
+	for (const { x, y, w, h } of boxes) {
+		context.globalAlpha = 0.25
+		context.fillRect(x, y, w, h)
+		context.globalAlpha = 1
+		context.strokeRect(x, y, w, h)
+	}
+	context.restore()
+}
+
 /**
  * Draws annotations over a thumbnail, in the page's display space (the context already scaled to it).
  * @param filter - the page's look (`url(#…)` or `none`), for cleared areas, which take it as the page does
  * @param dark - the paper is dark (Theme mode in a dark theme): named colours take dark values
+ * @param redactions - the boxes of the page's areas marked for redaction (`redactionMarks`)
  */
-export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: readonly PageMarkShape[], ink: readonly DrawingElement[], filter: string, dark: boolean): void {
+export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: readonly PageMarkShape[], ink: readonly DrawingElement[], filter: string, dark: boolean, redactions: readonly DisplayBox[] = []): void {
 	const doc = context.canvas.ownerDocument
 	const colours = new Map<string, string>()
 	const colour = (css: string) => {
@@ -38,6 +71,11 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 			context.fillStyle = mark.paper
 		} else {
 			context.globalCompositeOperation = dark ? 'screen' : 'multiply'
+			if (mark.line) {
+				drawLine(context, mark.line, colour(strokeCss(mark.color)))
+				context.restore()
+				continue
+			}
 			context.globalAlpha = 0.6
 			context.fillStyle = colour(strokeCss(mark.color))
 		}
@@ -67,4 +105,5 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 		}
 		context.restore()
 	}
+	if (redactions.length) drawRedactions(context, redactions, colour('var(--color-red)'))
 }

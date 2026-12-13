@@ -101,6 +101,26 @@ export function ringPixels(image: Pixels, box: PixelBox, thickness = 2): Uint8Cl
 }
 
 /**
+ * What to draw to sample the paper around an area of a page drawn at `scale` pixels a point: the area with a
+ * ring `thickness` pixels wide around it, clipped to the page (beyond its edge is no paper), and where the
+ * area sits in that region, for `ringPixels`.
+ * @param box - the area, in the page's display space (points as shown, top-left origin)
+ * @param page - the page's size as shown (points)
+ * @returns null when nothing of the region is on the page
+ */
+export function sampleRegion(box: PixelBox, page: { w: number; h: number }, scale: number, thickness: number): { region: PixelBox; inner: PixelBox } | null {
+	const left = Math.max(0, Math.floor(box.x * scale) - thickness)
+	const top = Math.max(0, Math.floor(box.y * scale) - thickness)
+	const right = Math.min(Math.ceil(page.w * scale), Math.ceil((box.x + box.w) * scale) + thickness)
+	const bottom = Math.min(Math.ceil(page.h * scale), Math.ceil((box.y + box.h) * scale) + thickness)
+	if (right <= left || bottom <= top) return null
+	return {
+		region: { x: left, y: top, w: right - left, h: bottom - top },
+		inner: { x: box.x * scale - left, y: box.y * scale - top, w: box.w * scale, h: box.h * scale }
+	}
+}
+
+/**
  * A `#rgb`, `#rrggbb` or `#rrggbbaa` colour's channels, 0–255.
  * @throws RangeError for anything else
  */
