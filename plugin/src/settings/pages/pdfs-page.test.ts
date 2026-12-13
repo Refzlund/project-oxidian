@@ -37,7 +37,10 @@ describe('the PDFs settings page', () => {
 			const control = page.indexOf(`setPdf('${key}'`)
 			const description = page.lastIndexOf('description=', control)
 			const read = new RegExp(`\\bpdf\\??\\.${key}\\b`).test(code)
-			if (read && /available yet/.test(page.slice(description, control))) claims.push(key)
+			const text = page.slice(description, control)
+			// A claim chosen at run time by an availability check (OCR, until its files are published) stays true.
+			const checked = /\w+Available\(\)\s*\?/.test(text)
+			if (read && !checked && /available yet/.test(text)) claims.push(key)
 		}
 		// (Read: copy formats, by the selection pop-up, which a description once said wasn't built.)
 		expect(new RegExp('\\bpdf\\??\\.copyFormats\\b').test(code)).toBe(true)
