@@ -213,7 +213,7 @@ describe('a one-language formula going out is written so Excel reads the same', 
 	})
 
 	test('note-only maths has no Excel formula, so the formula goes out as its value', () => {
-		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', 'what is 2 km in m', 'half of 2 km']) {
+		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', 'what is 2 km in m', 'half of 2 km', '½ of 150']) {
 			expect([text, toExcel(text)]).toEqual([text, null])
 		}
 	})

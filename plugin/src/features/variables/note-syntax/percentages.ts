@@ -6,6 +6,8 @@
 	words, as calculators, Soulver and search engines do (Tasks/One maths language, rules 3 and 4):
 
 	  `20% of 150`    30: the percentage times what follows `of`, binding as `*` does (`20% of 150 + 5` is 35)
+	  `½ of 150`      75: a fraction or a decimal takes `of` the same way (`1/2 of 150`, `1½ of 2`, `0.25 of $rent`),
+	                  as `half of 150` does in words (`words.ts`). A whole number doesn't: "2 of 150" is prose.
 	  `150 + 20%`     180, and `150 - 20%` 120: a `+` or `-` whose right side is a lone percentage, ending the
 	                  whole text, adds or takes away that share of everything before it (`$a * 2 + 10%` is
 	                  ($a * 2) × 1.1). Anywhere else `%` only divides by 100: `150 + 20% + 5` is 155.2, and
@@ -28,12 +30,43 @@ import type { Node } from '../../sheets/engine/parse'
 import type { Result } from '../expression'
 import type { InfixRule, NodeEvaluator, Notation } from './grammar'
 import { eachValue, noteOperate } from './note-values'
+import { writtenFraction } from './fractions'
 import type { Token, TokenReader } from './tokens'
 
 /** The symbol of `% of`. */
 const percentOf = '% of'
 
 const percentOfPattern = /%\s*of(?![\p{L}\p{N}_])/uy
+
+/** The symbol of `of` after a fraction or a decimal (`½ of 150`). */
+const shareOf = 'of'
+
+const shareOfPattern = /of(?![\p{L}\p{N}_])/uy
+
+/**
+ * `of` as a whole word straight after a number or a set fraction, the only place it can take a share (`shareRule`
+ * says which numbers do). Before a spreadsheet's named ranges (610), which would read the word otherwise.
+ */
+const shareReader: TokenReader = {
+	order: 600,
+	read({ text }, at, before) {
+		const last = before[before.length - 1]
+		if (last?.kind !== 'number' && last?.kind !== 'fraction') return null
+		if (/[\p{L}\p{N}_]/u.test(text[at - 1] ?? '')) return null
+		shareOfPattern.lastIndex = at
+		return shareOfPattern.test(text) ? { kind: 'operator', op: shareOf, start: at, end: shareOfPattern.lastIndex } : null
+	}
+}
+
+/**
+ * Whether a node, as written, is a share a whole is taken `of`: a set fraction (`½`, `1½`, `3⁄4`, `fractions.ts`),
+ * a fraction of two numbers (`1/2`) or a decimal (`0.25`). Not a whole number: "2 of 150" counts things.
+ */
+function isShare(node: Node, written: string): boolean {
+	if (writtenFraction(written)) return true
+	if (node.type === 'number') return written.includes('.')
+	return node.type === 'binary' && node.op === '/' && node.left.type === 'number' && node.right.type === 'number'
+}
 
 /** `% of`, read before the core `%` (order 700) so it wins where `of` follows as a whole word. */
 const reader: TokenReader = {
@@ -52,6 +85,18 @@ const isPercentage = (node: Node): boolean => node.type === 'number' || node.typ
 const percentageOf = (node: Node): Node => ({ type: 'postfix', op: 'of', operand: node, start: node.start, end: node.end })
 
 const infix: InfixRule[] = [
+	{
+		// `½ of 150`: the share times what follows, as `20% of 150` is; `postfix share of` refuses a date.
+		symbol: shareOf,
+		power: 30,
+		parse(left, _token, parser) {
+			if (!isShare(left, parser.source(left.start, left.end).trim())) return null
+			const right = parser.expression(30)
+			if (!right) return null
+			const whole: Node = { type: 'postfix', op: 'share of', operand: right, start: right.start, end: right.end }
+			return { type: 'binary', op: '*', left, right: whole, start: left.start, end: right.end }
+		}
+	},
 	{
 		symbol: percentOf,
 		power: 30,
@@ -103,6 +148,9 @@ export function holdsDate(value: unknown): boolean {
 	return isRich(value) && value.kind === 'date'
 }
 
+/** Why a date takes no share (`½ of 2026-12-24`), and what to write instead. */
+const dateShareRefused = 'A date takes no share: add or take away days instead, as in 2026-12-24 + 3'
+
 /** A value a percentage is taken of or made from, passed on as it is; a date is refused. */
 const noDate = (value: unknown): Result => (holdsDate(value) ? { error: dateRefused } : { value })
 
@@ -127,6 +175,11 @@ const evaluators: NodeEvaluator[] = [
 	},
 	{
 		type: 'postfix',
+		op: 'share of',
+		value: (operand) => (holdsDate(operand) ? { error: dateShareRefused } : { value: operand })
+	},
+	{
+		type: 'postfix',
 		op: '+%',
 		value: (operand) => eachValue(operand, (element) => factor('+', element))
 	},
@@ -137,14 +190,14 @@ const evaluators: NodeEvaluator[] = [
 	}
 ]
 
-/** `20% of 150` and `150 + 20%`. */
+/** `20% of 150`, `½ of 150` and `150 + 20%`. */
 export const percentages: Notation = {
 	name: 'percentages',
-	readers: [reader],
+	readers: [reader, shareReader],
 	infix,
 	whole: [trailingPercentage],
 	evaluators
 }
 
 /** The operator token symbols this notation reads (tests). */
-export const percentageOperators: ReadonlySet<string> = new Set([percentOf])
+export const percentageOperators: ReadonlySet<string> = new Set([percentOf, shareOf])
