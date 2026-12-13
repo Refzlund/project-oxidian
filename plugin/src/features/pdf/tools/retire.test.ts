@@ -40,6 +40,15 @@ describe('what an original’s note would lose', () => {
 		expect(noteKeepsMore(plainNote((c) => ({ ...c, unplaced: [{ ...c.annotations[0], id: 'u1', unplaced: 'page-deleted' } as Annotation] })))).toBe(true)
 		expect(noteKeepsMore(plainNote((c) => ({ ...c, broken: ['{not json'] })))).toBe(true)
 	})
+
+	test('an annotation in another device’s newer page numbering would be lost: the new notes carry only what is placed', async () => {
+		const { companionForPages } = await import('./companion-ops')
+		const ahead = plainNote((c) => ({ ...c, annotations: [...c.annotations, { ...c.annotations[0], id: 'b2', map: 3 } as Annotation] }))
+		// The premise: the carry really drops it.
+		const { companion } = (await import('../core/companion')).readCompanionNote(ahead)
+		expect(companionForPages([{ companion, map: [1] }], { sha256: 'x', size: 1, pages: 1 })?.annotations.map((a) => a.id)).toEqual(['b1'])
+		expect(noteKeepsMore(ahead)).toBe(true)
+	})
 })
 
 describe('may the original go to the trash?', () => {

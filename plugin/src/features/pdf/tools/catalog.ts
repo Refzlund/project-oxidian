@@ -33,6 +33,8 @@ export interface ToolSpec {
 	inPlace?: boolean
 	/** Opens the PDF view with a tool instead of a dialog (sign, redact). */
 	inView?: boolean
+	/** Nothing it makes carries the input's password (pictures, a note, a new password or none): the owner password alone opens the input. */
+	readsOnly?: boolean
 }
 
 /** The tools, by id. */
@@ -44,10 +46,10 @@ export const tools: Record<ToolId, ToolSpec> = {
 	rotate: { id: 'rotate', name: 'Rotate pages', icon: 'lucide-rotate-cw', description: 'Turn pages a quarter at a time.', input: 'one', inPlace: true },
 	'page-numbers': { id: 'page-numbers', name: 'Add page numbers', icon: 'lucide-list-ordered', description: 'Number pages at a position, from a first page and number, in a format.', input: 'one' },
 	watermark: { id: 'watermark', name: 'Add a watermark', icon: 'lucide-stamp', description: 'Text or a picture over or under the pages, once or tiled.', input: 'one' },
-	password: { id: 'password', name: 'Password', icon: 'lucide-lock', description: 'Add a password (AES-256) or remove a known one.', input: 'one' },
+	password: { id: 'password', name: 'Password', icon: 'lucide-lock', description: 'Add a password (AES-256) or remove a known one.', input: 'one', readsOnly: true },
 	compress: { id: 'compress', name: 'Compress PDF', icon: 'lucide-file-down', description: 'Shrink pictures and pack the file. Shows the size before and after.', input: 'one' },
-	images: { id: 'images', name: 'PDF to images', icon: 'lucide-image', description: 'Pages as PNG or JPEG at a chosen resolution, into a folder.', input: 'one' },
-	markdown: { id: 'markdown', name: 'PDF to Markdown', icon: 'lucide-file-text', description: 'A note from the PDF’s text: headings, paragraphs, lists, links and pictures.', input: 'one' },
+	images: { id: 'images', name: 'PDF to images', icon: 'lucide-image', description: 'Pages as PNG or JPEG at a chosen resolution, into a folder.', input: 'one', readsOnly: true },
+	markdown: { id: 'markdown', name: 'PDF to Markdown', icon: 'lucide-file-text', description: 'A note from the PDF’s text: headings, paragraphs, lists, links and pictures.', input: 'one', readsOnly: true },
 	scan: { id: 'scan', name: 'Scan to PDF', icon: 'lucide-scan-line', description: 'A PDF from photos or the camera, straightened and cleaned up.', input: 'images' },
 	sign: { id: 'sign', name: 'Sign', icon: 'lucide-signature', description: 'Open the PDF with your signatures ready to place.', input: 'one', inView: true },
 	redact: { id: 'redact', name: 'Redact', icon: 'lucide-square-slash', description: 'Open the PDF with the Redact tool: what you mark is really removed, in a copy.', input: 'one', inView: true }

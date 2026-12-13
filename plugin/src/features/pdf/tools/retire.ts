@@ -4,13 +4,15 @@
 	──────────────────────────────
 	Merge and split can trash the originals once their pages are in the new files. That is only safe
 	when nothing is left behind: every page is in a new file, and the original's companion note holds
-	nothing but what the new notes carry (its annotations, page by page). Comment threads, text the
-	person wrote in the note, properties of their own, and annotations that couldn't be placed or read
-	stay only in the old note, so such an original is refused rather than trashed with them.
+	nothing but what the new notes carry (`companionForPages`: each annotation it can place on the PDF's
+	current pages, and crops). Comment threads, text the person wrote in the note, properties of their
+	own, annotations that couldn't be placed, read or brought forward to the current pages, and remaps
+	set aside unread stay only in the old note, so such an original is refused rather than trashed.
 */
 
 import { frontmatterEnd } from '@oxidian/drawing/format'
-import { companionProperty, companionTextEnd, companionTextStart, readCompanionNote } from '../core/companion'
+import { companionProperty, companionTextEnd, companionTextStart, readCompanionNote, unreadRemapsKey } from '../core/companion'
+import { applyRemaps } from '../core/remap'
 import type { PageNumber } from '../core/types'
 import type { PageMap } from './map'
 
@@ -32,12 +34,15 @@ export function firstCover(maps: readonly PageMap[], pages: number): PageMap {
 
 /**
  * Whether a companion note holds anything the new files' notes won't get: anything outside its
- * properties (only `oxidian-pdf`), its annotations block and its text section, or annotations in the
- * block that couldn't be placed or read.
+ * properties (only `oxidian-pdf`), its annotations block and its text section; annotations in the block
+ * that couldn't be placed or read, or that its remaps can't bring to the current pages (another
+ * device's newer numbering, a gap in the remaps); or remaps set aside unread.
  */
 export function noteKeepsMore(text: string): boolean {
 	const { companion, block } = readCompanionNote(text)
-	if (companion.unplaced?.length || companion.broken.length) return true
+	const { header } = companion
+	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in header) return true
+	if (companion.annotations.some((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).status !== 'placed')) return true
 
 	const end = frontmatterEnd(text)
 	// Only the companion's own property (and lines continuing it): any other is the person's.

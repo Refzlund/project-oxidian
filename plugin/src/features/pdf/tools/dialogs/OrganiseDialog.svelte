@@ -58,7 +58,8 @@
 		await run.run('adding pages from another PDF', async () => {
 			const file = await pickPdf(app, 'Pick the PDF whose pages to add')
 			if (!file) return
-			const source = await loadUnlocked(app, file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt))
+			// Its pages take this PDF's protection, never its own: its owner password alone is enough.
+			const source = await loadUnlocked(app, file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt), true)
 			if (source) await insertBytes(source.bytes, file.name, source.password)
 		})
 	}

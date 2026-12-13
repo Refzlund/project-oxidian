@@ -84,7 +84,7 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 	}
 	const file = files[0]
 	if (!file) throw new Error(`${title} needs a PDF`)
-	const input = await loadInput(app, file, start.password)
+	const input = await loadInput(app, file, start.password, tools[id].readsOnly)
 	switch (id) {
 		case 'organise':
 			await withPreview((preview) =>

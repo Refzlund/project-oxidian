@@ -64,9 +64,20 @@ describe('what a tool may write the PDF back with', () => {
 	})
 
 	test('the owner password of a file that opens without one is enough: it opens with the empty password', async () => {
-		const bytes = await protectedWith('AES-128', '', 'owner-only')
-		expect(await unlockingWith(bytes, 'owner-only')).toEqual({ kind: 'unlocked', passwords: { user: '', owner: 'owner-only' } })
+		for (const algorithm of ['AES-256', 'AES-128', 'RC4-128'] as const) {
+			const bytes = await protectedWith(algorithm, '', 'owner-only')
+			expect(await unlockingWith(bytes, 'owner-only')).toEqual({ kind: 'unlocked', passwords: { user: '', owner: 'owner-only' } })
+		}
 	})
+
+	for (const algorithm of ['AES-128', 'RC4-128', 'RC4-40'] as const) {
+		test(`${algorithm}: the owner password alone is enough, the open password being kept inside the file`, async () => {
+			for (const user of ['öffnen', 'a', '0123456789abcdef0123456789abcdef']) {
+				const bytes = await protectedWith(algorithm, user, 'Besitzer-1')
+				expect(await unlockingWith(bytes, 'Besitzer-1')).toEqual({ kind: 'unlocked', passwords: { user, owner: 'Besitzer-1' } })
+			}
+		})
+	}
 })
 
 describe('the primitives', () => {

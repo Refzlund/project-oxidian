@@ -37,7 +37,7 @@
 	function protectionNotes(inputs: InputPdf[]): string[] {
 		const source = protectionSource(inputs)
 		const others = inputs.filter((input) => input.encryption.encrypted && input.file !== source?.file).length
-		const rest = others ? [`The other protected ${others === 1 ? 'PDF’s password doesn’t' : 'PDFs’ passwords don’t'} carry over.`] : []
+		const rest = others ? [`The ${others === 1 ? 'other protected PDF’s password and limits don’t' : 'other protected PDFs’ passwords and limits don’t'} carry over.`] : []
 		if (!source) return others ? ['The merged PDF has no password: the protected PDFs here open without one, and their owner passwords aren’t known.'] : []
 		const name = source.file.name
 		if (!source.passwords?.user) return [`The merged PDF opens without a password and keeps ${name}’s limits.`, ...rest]

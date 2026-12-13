@@ -35,11 +35,11 @@ interface StandardHandler {
 	u: Uint8Array
 	/** `/P` as a signed 32-bit number. */
 	p: number
-	/** The file key's length in bytes (revisions 2–4), recovered the way pdf-lib recovers it. */
+	/** The file key's length in bytes (revisions 2–4): `/Length`, recovered the way pdf-lib recovers it when missing. */
 	keyBytes: number
 	/** The first element of the trailer's `/ID`. */
 	id: Uint8Array
-	/** False only when `/EncryptMetadata false` (revision 4 and up). */
+	/** As pdf-lib reads it: false only for `/V` 4 or 5 with `/EncryptMetadata false`. */
 	encryptMetadata: boolean
 }
 
@@ -75,7 +75,7 @@ async function standardHandler(bytes: Uint8Array): Promise<StandardHandler | nul
 		p: p | 0,
 		keyBytes: keyBits >> 3,
 		id: first?.asBytes() ?? new Uint8Array(),
-		encryptMetadata: dict.lookupMaybe(PDFName.of('EncryptMetadata'), PDFBool)?.asBoolean() !== false
+		encryptMetadata: !(number('V') === 4 || number('V') === 5) || dict.lookupMaybe(PDFName.of('EncryptMetadata'), PDFBool)?.asBoolean() !== false
 	}
 }
 
@@ -88,7 +88,11 @@ async function standardHandler(bytes: Uint8Array): Promise<StandardHandler | nul
  */
 export async function passwordRole(bytes: Uint8Array, password: string): Promise<PasswordRole> {
 	const handler = await standardHandler(bytes)
-	if (!handler) return 'unknown'
+	return handler ? roleWith(handler, password) : 'unknown'
+}
+
+/** `passwordRole` for a handler already read. */
+async function roleWith(handler: StandardHandler, password: string): Promise<PasswordRole> {
 	if (handler.revision === 5 || handler.revision === 6) {
 		const typed = (handler.revision === 6 ? new TextEncoder().encode(password) : unitBytes(password)).subarray(0, 127)
 		if (await isUserPasswordAes(handler, typed)) return 'user'
@@ -107,19 +111,39 @@ export type Unlocking = { kind: 'unlocked'; passwords: KnownPasswords } | { kind
 
 /**
  * The passwords a tool may write a PDF back with, from a password known to open it. The owner password
- * alone isn't enough unless the file opens without a password: the rewritten file must open with what
- * the original opened with.
+ * alone is enough when the open password can be worked out from it: revisions 2–4 keep the padded open
+ * password inside `/O`, and a file that opens without a password has the empty one. For AES-256 files it
+ * can't be, so the rewritten file's open password is still to be asked for (`owner-only`).
  *
  * @param password - a password that opens the PDF
  * @param earlierOwner - the owner password typed before, while the open password was still asked for
  */
 export async function unlockingWith(bytes: Uint8Array, password: string, earlierOwner?: string): Promise<Unlocking> {
+	const handler = await standardHandler(bytes)
 	// `unknown` (a check this can't run) is taken as the open password: pdf-lib opened the file with it.
-	if ((await passwordRole(bytes, password)) !== 'owner') {
+	if (!handler || (await roleWith(handler, password)) !== 'owner') {
 		return { kind: 'unlocked', passwords: earlierOwner === undefined ? { user: password } : { user: password, owner: earlierOwner } }
 	}
-	if ((await passwordRole(bytes, '')) === 'user') return { kind: 'unlocked', passwords: { user: '', owner: password } }
-	return { kind: 'owner-only', owner: password }
+	const open = openPasswordFromOwner(handler, password) ?? ((await roleWith(handler, '')) === 'user' ? '' : null)
+	return open === null ? { kind: 'owner-only', owner: password } : { kind: 'unlocked', passwords: { user: open, owner: password } }
+}
+
+/**
+ * A revision 2–4 file's open password, unwrapped from `/O` with its owner password (algorithm 7) and its
+ * padding cut off; null for other revisions, which don't keep it.
+ *
+ * → GOTCHA: what comes back is the open password's BYTES, one character each. A password typed with
+ *   characters beyond Latin-1 was cut to one byte each when the file was made, so it comes back as
+ *   different characters, which still open the file the same way in every reader that cut it alike.
+ */
+function openPasswordFromOwner(handler: StandardHandler, owner: string): string | null {
+	if (handler.revision < 2 || handler.revision > 4) return null
+	const padded = userPasswordFromOwner(handler, padPassword(unitBytes(owner)))
+	// The shortest start whose rest is the padding's beginning: the password the padding was added to.
+	let length = 0
+	while (length < 32 && !equal(padded.subarray(length), padding.subarray(0, 32 - length))) length++
+	const open = padded.subarray(0, length)
+	return isUserPasswordRc4(handler, padPassword(open)) ? String.fromCharCode(...open) : null
 }
 
 /** One byte per UTF-16 unit, as pdf-lib turns a password into bytes for every revision but 6. */
@@ -206,7 +230,7 @@ function padPassword(password: Uint8Array): Uint8Array {
 function ownerKey(handler: StandardHandler, padded: Uint8Array): Uint8Array {
 	let hash = md5(padded)
 	if (handler.revision >= 3) for (let i = 0; i < 50; i++) hash = md5(hash)
-	return hash.subarray(0, handler.revision === 2 ? 5 : handler.keyBytes)
+	return hash.subarray(0, handler.keyBytes)
 }
 
 /** The padded user password an owner password unwraps from `/O` (algorithm 7, step b). */
@@ -222,7 +246,7 @@ function userPasswordFromOwner(handler: StandardHandler, padded: Uint8Array): Ui
 function isUserPasswordRc4(handler: StandardHandler, padded: Uint8Array): boolean {
 	const p = new Uint8Array([handler.p & 0xff, (handler.p >> 8) & 0xff, (handler.p >> 16) & 0xff, (handler.p >>> 24) & 0xff])
 	const plainMetadata = handler.revision >= 4 && !handler.encryptMetadata ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array()
-	const length = handler.revision === 2 ? 5 : handler.keyBytes
+	const length = handler.keyBytes
 	let key = md5(concat(padded, handler.o.subarray(0, 32), p, handler.id, plainMetadata))
 	if (handler.revision >= 3) for (let i = 0; i < 50; i++) key = md5(key.subarray(0, length))
 	key = key.subarray(0, length)

@@ -33,26 +33,31 @@ export class InputPdf {
 	/** The last password given was wrong. */
 	wrong = $state(false)
 	/**
-	 * The owner password, when that is what was typed and the open password is still unknown. It opens
-	 * the file but can't be what a rewritten file opens with, so the input stays locked until the open
-	 * password is given too.
+	 * The owner password, when that is what was typed and the open password can't be worked out from it
+	 * (AES-256). It opens the file but can't be what a rewritten file opens with, so the input stays
+	 * locked until the open password is given too, unless the tool only reads it (`readOnly`).
 	 */
 	ownerOnly = $state<string | undefined>(undefined)
 
+	/**
+	 * @param readOnly - nothing the tool makes carries this PDF's password (pictures, a note, a copy with a
+	 *   new password or none, pages inserted into another PDF), so its owner password alone is enough
+	 */
 	constructor(
 		readonly file: TFile,
 		readonly bytes: Uint8Array,
-		readonly encryption: EncryptionInfo
+		readonly encryption: EncryptionInfo,
+		readonly readOnly = false
 	) {}
 
 	/** Whether it still needs its password before anything can be done. */
 	get locked(): boolean {
-		return this.encryption.encrypted && !this.passwords
+		return this.encryption.encrypted && !this.passwords && !(this.readOnly && this.ownerOnly !== undefined)
 	}
 
 	/** The password that opens it now (the owner password when given: it opens everything). */
 	get password(): string | undefined {
-		return this.passwords?.owner || this.passwords?.user
+		return this.passwords?.owner || this.passwords?.user || (this.readOnly ? this.ownerOnly : undefined)
 	}
 
 	/** What the password field asks, after what the last password did. */
@@ -63,10 +68,11 @@ export class InputPdf {
 	}
 
 	/**
-	 * Tries a password and, when it is the open password, keeps it (for this session too) and reads the
-	 * pages. An owner password is kept too, but leaves the input locked until the open password is given:
-	 * tools write the open password back, and putting the owner password there instead would lock the
-	 * file to everyone who only knows the real one. A file that opens without a password needs no more.
+	 * Tries a password and, when it opens the PDF, keeps what it unlocks (`unlockingWith`; for this
+	 * session too) and reads the pages. An owner password whose open password can't be worked out is kept
+	 * as `ownerOnly` and leaves the input locked until the open password is given, unless the tool only
+	 * reads it: tools write the open password back, and putting the owner password there instead would
+	 * lock the file to everyone who only knows the real one.
 	 *
 	 * @returns whether the input is now unlocked
 	 */
@@ -78,11 +84,12 @@ export class InputPdf {
 		const unlocking = await unlockingWith(this.bytes, password, this.ownerOnly)
 		if (unlocking.kind === 'owner-only') {
 			this.ownerOnly = unlocking.owner
-			return false
+			if (!this.readOnly) return false
+		} else {
+			this.ownerOnly = undefined
+			this.passwords = unlocking.passwords
+			rememberPasswords(this.file.path, unlocking.passwords)
 		}
-		this.ownerOnly = undefined
-		this.passwords = unlocking.passwords
-		rememberPasswords(this.file.path, unlocking.passwords)
 		this.pages = shape.pages
 		this.headings = shape.headings
 		return true
@@ -127,7 +134,7 @@ export class InputPdf {
 
 	/** Whether it has permission limits that a copy can't keep, because its owner password isn't known. */
 	get limitsAtRisk(): boolean {
-		return this.encryption.encrypted && hasLimits(this.encryption.permissions) && !this.passwords?.owner
+		return this.encryption.encrypted && hasLimits(this.encryption.permissions) && !(this.passwords?.owner ?? this.ownerOnly)
 	}
 }
 
@@ -143,11 +150,13 @@ export function limitsNote(input: InputPdf): string | null {
  * Reads a PDF for a tool, unlocked when its password is known (given by the view, or typed earlier this
  * session).
  *
- * @param password - the password the PDF view opened it with, when the tool was started from the view
+ * @param password - the password the PDF view opened it with (either of its two), when the tool was
+ *   started from the view
+ * @param readOnly - the tool only reads it (`InputPdf`)
  */
-export async function loadInput(app: App, file: TFile, password?: string): Promise<InputPdf> {
+export async function loadInput(app: App, file: TFile, password?: string, readOnly = false): Promise<InputPdf> {
 	const bytes = await readBytes(app, file)
-	const input = new InputPdf(file, bytes, await readEncryption(bytes))
+	const input = new InputPdf(file, bytes, await readEncryption(bytes), readOnly)
 	await input.open(knownPasswords(file.path), password)
 	return input
 }
@@ -227,10 +236,11 @@ export class PreviewHolder {
  * person gives up.
  *
  * @param ask - asks for the password (`pick.ts` `askPassword`), saying `input.prompt`
+ * @param readOnly - the tool only reads it (`InputPdf`)
  * @returns the input, unlocked; null when the person gave up
  */
-export async function loadUnlocked(app: App, file: TFile, ask: (input: InputPdf) => Promise<string | null>): Promise<InputPdf | null> {
-	const input = await loadInput(app, file)
+export async function loadUnlocked(app: App, file: TFile, ask: (input: InputPdf) => Promise<string | null>, readOnly = false): Promise<InputPdf | null> {
+	const input = await loadInput(app, file, undefined, readOnly)
 	while (input.locked) {
 		const password = await ask(input)
 		if (password === null) return null
