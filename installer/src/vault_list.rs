@@ -57,7 +57,15 @@ impl Reopen {
 }
 
 /**
- * @description The vault list with `vault_path` added (or, if it is listed already, refreshed) as the open vault.
+ * @description The vault list with `vault_path` added as the open vault, under a fresh id.
+ *
+ *   → KEY: an entry already listed for that folder is dropped, never reused. Setup only writes into a folder that
+ *     was missing or empty (`vault_files::is_free`), so such an entry is left over from a vault that was there
+ *     before (deleted, or emptied). Obsidian and Oxidian keep state per id (Oxidian's pairing is
+ *     `<id>-oxidian-sync-device`): reused, the old pairing would win, the plugin would delete the new join file
+ *     unread, and the person's answers would be lost, or the vault stuck on a device that was removed, or on
+ *     another vault that once had that folder. Obsidian drops an entry whose folder is missing at startup;
+ *     setup does the same here. Every other entry is kept exactly.
  * @param existing - the file's text, None when there is no file yet
  * @param now_ms - the timestamp Obsidian keeps per vault (milliseconds since 1970)
  * @param new_id - a fresh random 16-hex-digit id; called again while it collides with a listed one
@@ -80,15 +88,15 @@ pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new
     };
 
     let same_path = |entry: &Value| entry.get("path").and_then(Value::as_str).is_some_and(|p| same_folder(p, vault_path));
-    let id = match vaults.iter().find(|(_, entry)| same_path(entry)) {
-        Some((id, _)) => id.clone(),
-        None => loop {
-            let id = new_id();
-            let well_formed = id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-            if well_formed && !vaults.contains_key(&id) {
-                break id;
-            }
-        },
+    let stale: Vec<String> = vaults.iter().filter(|(_, entry)| same_path(entry)).map(|(id, _)| id.clone()).collect();
+    // `retain` keeps the other entries in Obsidian's order.
+    vaults.retain(|_, entry| !same_path(entry));
+    let id = loop {
+        let id = new_id();
+        let well_formed = id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if well_formed && !vaults.contains_key(&id) && !stale.contains(&id) {
+            break id;
+        }
     };
 
     let entry = vaults.entry(id.clone()).or_insert_with(|| json!({}));
@@ -266,13 +274,18 @@ mod tests {
         assert!(text.starts_with(r#"{"vaults":{"f690a4c4cd84dc0f""#) && text.ends_with(r#""frame":"hidden","updateDisabled":false}"#));
     }
 
+    /// An entry listed for the folder setup just wrote into is left over from a vault that was there before:
+    /// it goes, and the new vault gets a fresh id (the old one's, given again, is refused), so nothing kept
+    /// under the old id (Oxidian's pairing) is found for it. Every other entry stays exactly, in order.
     #[test]
-    fn a_vault_listed_already_keeps_its_id() {
-        let before = r#"{"vaults":{"0123456789abcdef":{"path":"c:/users/a/family/","ts":1,"extra":7}}}"#;
-        let (text, id) = with_vault(Some(before), r"C:\Users\a\Family", 5, ids(&[]), &[]).unwrap();
-        assert_eq!(id, "0123456789abcdef");
-        let after: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(after["vaults"][&id], json!({ "path": r"C:\Users\a\Family", "ts": 5, "extra": 7, "open": true }));
+    fn an_entry_left_for_the_same_folder_is_dropped_and_the_vault_gets_a_fresh_id() {
+        let before = r#"{"vaults":{"1111111111111111":{"path":"D:\\Work","ts":2,"open":true},"0123456789abcdef":{"path":"c:/users/a/family/","ts":1,"extra":7},"2222222222222222":{"path":"C:\\Users\\a\\Family 2","ts":3}},"frame":"hidden"}"#;
+        let (text, id) = with_vault(Some(before), r"C:\Users\a\Family", 5, ids(&["0123456789abcdef", "fedcba9876543210"]), &[]).unwrap();
+        assert_eq!(id, "fedcba9876543210", "a fresh id, never the old vault's");
+        assert_eq!(
+            text,
+            r#"{"vaults":{"1111111111111111":{"path":"D:\\Work","ts":2,"open":true},"2222222222222222":{"path":"C:\\Users\\a\\Family 2","ts":3},"fedcba9876543210":{"path":"C:\\Users\\a\\Family","ts":5,"open":true}},"frame":"hidden"}"#
+        );
     }
 
     #[test]

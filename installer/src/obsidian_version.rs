@@ -71,10 +71,11 @@ pub fn installed(exe: &Path) -> Option<Version> {
 }
 
 /**
- * @description Whether Obsidian must be updated: its installer version is older than `newest`'s. One that
- *   can't be read counts as older: re-running Obsidian's installer over an Obsidian that turns out to be
- *   current only costs the download (settings and vaults live outside the install folder), while skipping an
- *   old one leaves a vault that can't join.
+ * @description Whether Obsidian must be updated: its installer version is older than `newest`'s. That is the
+ *   owner's rule (2026-12-12, see the header): setup updates any Obsidian older than the newest release. One
+ *   whose version can't be read counts as older, by the same rule: re-running Obsidian's installer over an
+ *   Obsidian that turns out to be current only costs the download (settings and vaults live outside the
+ *   install folder).
  */
 pub fn needs_update(installed: Option<Version>, newest: Version) -> bool {
     installed.is_none_or(|version| version < newest)
