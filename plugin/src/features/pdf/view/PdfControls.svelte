@@ -11,12 +11,16 @@
 
 	let { controls }: { controls: PdfControls } = $props()
 
+	/** The page field, to leave it once a page was typed. */
 	let pageInput: HTMLInputElement | null = $state(null)
+	/** Find's field, focused each time find opens. */
 	let findInput: HTMLInputElement | null = $state(null)
+	/** The person is typing a page: the field stops following the page in view. */
 	let editingPage = $state(false)
 	/** What the page field shows: the page in view, except while the person types one. */
 	let draft = $state('')
 
+	/** An attachment drawing an Obsidian icon into its element. */
 	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
 
 	$effect(() => {
@@ -34,6 +38,10 @@
 		findInput.select()
 	})
 
+	/**
+	 * Goes to the page typed in the page field (a label first, `iv`; else a page number, one past the end going to
+	 * the last page), then leaves the field. Nothing it can read leaves the view where it is.
+	 */
 	function submitPage() {
 		// A label first (`iv`), else a page number, a number past the end going to the last page.
 		const number = Number.parseInt(draft, 10)
@@ -43,6 +51,7 @@
 		pageInput?.blur()
 	}
 
+	/** Find's keys: Enter the next match, Shift+Enter the one before, Escape closes find. Others are typed. */
 	function findKey(e: KeyboardEvent) {
 		if (e.key === 'Enter') controls.actions.step(e.shiftKey ? -1 : 1)
 		else if (e.key === 'Escape') controls.closeFind()
@@ -51,6 +60,7 @@
 		e.stopPropagation()
 	}
 
+	/** What find says of its matches: `3 of 12`, `…` while still reading pages, or *No matches*. */
 	const count = $derived(controls.matches ? `${controls.current + 1} of ${controls.matches}${controls.searching ? '…' : ''}` : controls.query && !controls.searching ? 'No matches' : '')
 </script>
 
