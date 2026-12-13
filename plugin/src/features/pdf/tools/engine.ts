@@ -9,15 +9,14 @@
 	→ KEY: an encrypted input never leaves a tool open by accident. Every call says what happens to its
 	  password: kept (`keepPassword`, encrypted again like the input) or dropped on purpose
 	  (`dropPassword`), as `write/encrypt.ts` `PasswordChoice` asks (it refuses an encrypted input that
-	  says neither). `passwordChoice` is the one place that decides it.
-	→ NOTE: the options objects are built as variables rather than literals, so they satisfy the write
-	  layer's options type whether or not it has `dropPassword` yet (it lands with the fail-closed change).
+	  says neither). `passwordChoice` decides it for one input, `mergeProtection` for a merge.
 */
 
 import type { PageNumber, UserRect } from '../core/types'
 import type { PasswordOptions, Passwords } from '../write/encrypt'
+import type { Permissions } from '../write/load'
 import type { ReencodeImage, Preset } from '../write/compress'
-import type { MergeInput, OrganiseStep, PageChoice, PageMap, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
+import type { MergeInput, MergeOptions, OrganiseStep, PagesResult, PageChoice, PageMap, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
 
 /** How a tool opens an input and protects its output, as every writer takes it. */
 export interface ToolPasswords {
@@ -46,11 +45,8 @@ export function passwordChoice(encrypted: boolean, known: { user: string; owner?
 	return { password, keepPassword: { user: known?.user ?? '', ...(known?.owner ? { owner: known.owner } : {}) } }
 }
 
-/** What a page tool returns: the new bytes and each old page's new number (null: gone). */
-export interface PagesOutput {
-	bytes: Uint8Array
-	map: PageMap
-}
+/** What a page tool returns: the new bytes, each old page's new number (null: gone), and what the writer noted. */
+export type PagesOutput = PagesResult
 
 /** *Organise pages*: the steps applied. */
 export async function organise(bytes: Uint8Array, steps: OrganiseStep[], passwords: ToolPasswords): Promise<PagesOutput> {
@@ -93,22 +89,40 @@ export async function split(bytes: Uint8Array, plan: SplitPlan, passwords: ToolP
 	return splitPdf(bytes, plan, passwords)
 }
 
-/** What the merged file's protection is when some inputs had a password. */
-export interface MergeProtection {
-	/** Protect the merged file with this password. */
-	protect?: PasswordOptions
-	/** Write it without one, on purpose. */
-	dropPasswords?: boolean
+/** A merge input as far as its protection goes. */
+export interface ProtectedInput {
+	encryption: { encrypted: boolean; permissions?: Permissions }
+	/** Its passwords, once they opened it. */
+	passwords?: { user: string; owner?: string }
 }
 
-/** `mergePdfs` as it is once the fail-closed change lands: with its output's protection. */
-type MergeWithProtection = (inputs: MergeInput[], options?: MergeProtection) => Promise<{ bytes: Uint8Array; maps: PageMap[] }>
+/**
+ * The input whose protection the merged file takes: the first with an open password, else the first
+ * whose owner password is known (it opens without one but keeps its limits); null when no input has
+ * anything a merged file could keep.
+ */
+export function protectionSource<T extends ProtectedInput>(inputs: readonly T[]): T | null {
+	const protectedOnes = inputs.filter((input) => input.encryption.encrypted && input.passwords)
+	return protectedOnes.find((input) => input.passwords?.user) ?? protectedOnes.find((input) => input.passwords?.owner) ?? null
+}
 
-/** *Merge*: the inputs joined in order, and each input's page map into the merged file. */
-export async function merge(inputs: MergeInput[], protection: MergeProtection) {
+/**
+ * The merged file's protection: `protectionSource`'s passwords, with its limits when its owner password
+ * is known (without it the limits couldn't be lifted by anyone, so none are set). Inputs that are only
+ * limited and whose owner password isn't known leave nothing to keep, so the merged file is open.
+ */
+export function mergeProtection(inputs: readonly ProtectedInput[]): MergeOptions {
+	const source = protectionSource(inputs)
+	if (!source?.passwords) return inputs.some((input) => input.encryption.encrypted) ? { dropPasswords: true } : {}
+	const { user, owner } = source.passwords
+	const protect: PasswordOptions = { userPassword: user, ...(owner ? { ownerPassword: owner, permissions: source.encryption.permissions } : {}) }
+	return { protect }
+}
+
+/** *Merge*: the inputs joined in order, each input's page map into the merged file, and what the writer noted. */
+export async function merge(inputs: MergeInput[], options: MergeOptions) {
 	const { mergePdfs } = await import('../write/pages')
-	// → NOTE: the cast is for the write layer before its fail-closed change, whose `mergePdfs` takes one argument.
-	return (mergePdfs as MergeWithProtection)(inputs, protection)
+	return mergePdfs(inputs, options)
 }
 
 /** *Add a password*: AES-256, with an owner password and limits when given. */

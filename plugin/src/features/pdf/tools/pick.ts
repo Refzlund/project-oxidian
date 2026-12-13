@@ -68,16 +68,16 @@ export function pickSystemFiles(accept: string, multiple: boolean, capture?: 'en
 /**
  * Asks for a protected PDF's password in a small dialog of its own (for a PDF picked to insert or merge).
  *
- * @param wrong - the last one given was wrong
+ * @param prompt - what to ask, after what the last password did (`InputPdf.prompt`)
  * @returns the password, or null when dismissed
  */
-export function askPassword(app: App, name: string, wrong = false): Promise<string | null> {
+export function askPassword(app: App, name: string, prompt: string): Promise<string | null> {
 	return new Promise((resolve) => {
 		let answer: string | null = null
 		const modal = new Modal(app)
-		modal.setTitle(wrong ? 'That password isn’t right' : `${name} is protected`)
+		modal.setTitle(`${name} is protected`)
 		const form = modal.contentEl.createEl('form', { cls: 'oxidian-pdf-tool-unlock' })
-		form.createEl('p', { text: wrong ? 'Try again:' : 'Its password:' })
+		form.createEl('p', { text: prompt })
 		const input = form.createEl('input', { type: 'password', attr: { 'aria-label': 'Password', autocomplete: 'off' } })
 		form.createEl('button', { text: 'Open', cls: 'mod-cta', attr: { type: 'submit' } })
 		form.addEventListener('submit', (event) => {

@@ -50,8 +50,15 @@ export function pathTaken(app: App, path: string): boolean {
 	return app.vault.getAllLoadedFiles().some((file) => file.path.toLowerCase() === lower)
 }
 
-/** The first free path for a new file in a folder (`Paper (compressed) 1.pdf` when the first is taken). */
-export const freePath = (app: App, folder: string, base: string, extension: string) => availablePath(folder, base, extension, (path) => pathTaken(app, path))
+/**
+ * The first free path for a new file in a folder (`Paper (compressed) 1.pdf` when the first is taken).
+ * A PDF's name is taken too while a companion note for it is left over (its PDF deleted or renamed
+ * outside Obsidian): the new PDF would otherwise pick up that note's annotations and comments.
+ */
+export function freePath(app: App, folder: string, base: string, extension: string): string {
+	const isPdf = extension.toLowerCase() === 'pdf'
+	return availablePath(folder, base, extension, (path) => pathTaken(app, path) || (isPdf && pathTaken(app, companionPathFor(path))))
+}
 
 /** Makes a folder (and its parents) when it doesn't exist. */
 export async function ensureFolder(app: App, folder: string): Promise<void> {
@@ -79,6 +86,15 @@ function trashOption(app: App): string {
 }
 
 /**
+ * Moves a file a tool retires to the trash: the system trash when Obsidian uses it, the vault's `.trash`
+ * otherwise. Never deleted outright, whatever the trash setting: the person asked for a tool's result,
+ * not for a file to be destroyed (`fileManager.trashFile` would honour "delete permanently").
+ */
+export async function moveToTrash(app: App, file: TFile): Promise<void> {
+	await app.vault.trash(file, trashOption(app) === 'system')
+}
+
+/**
  * Puts a file's old bytes in the trash as a file of its name: the system trash when Obsidian uses it
  * (falling back to the vault's `.trash`, as Obsidian does where there is none), the vault's `.trash`
  * otherwise.
@@ -95,13 +111,24 @@ export async function trashOldVersion(app: App, file: TFile, bytes: Uint8Array):
 	await adapter.trashLocal(staged)
 }
 
+/** Whether two byte runs are the same. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	return a.length === b.length && a.every((byte, i) => byte === b[i])
+}
+
 /**
  * Rewrites a PDF in place: the old version to the trash first (so a failure leaves the file as it
- * was), then the new bytes into the same file.
+ * was), then the new bytes into the same file. Refuses when the file changed since the tool read it (an
+ * edit, a sync from another device): the new bytes were made from the old ones, so writing them would
+ * throw that change away.
  *
  * @param before - the bytes the tool started from (what goes to the trash)
+ * @throws when the file's bytes are no longer `before`
  */
 export async function replaceInPlace(app: App, file: TFile, before: Uint8Array, after: Uint8Array): Promise<void> {
+	if (!sameBytes(await readBytes(app, file), before)) {
+		throw new Error(`${file.name} changed since this tool opened it, so nothing was written. Close this window and open the tool again.`)
+	}
 	await trashOldVersion(app, file, before)
 	await app.vault.modifyBinary(file, bufferOf(after))
 }

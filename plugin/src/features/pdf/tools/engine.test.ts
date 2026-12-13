@@ -4,6 +4,7 @@ import { readEncryption } from '../write/load'
 import { pageText, readWithPdfjs, testReencoder } from '../write/pdfjs-in-tests'
 import * as engine from './engine'
 import { checkInPlace, limitsOutcome } from './in-place'
+import { passwordRole } from './password-role'
 
 /** Pages a PDF.js reader sees, opened with a password when given. */
 async function pagesOf(bytes: Uint8Array, password?: string): Promise<number> {
@@ -44,6 +45,22 @@ describe('what a tool does about a password', () => {
 		// An empty open password with no owner password: the limits can't be kept, so the copy is open (the dialog says so).
 		expect(engine.passwordChoice(true, { user: '' }, true)).toEqual({ password: '', dropPassword: true })
 		expect(engine.passwordChoice(true, { user: '', owner: 'o' }, true)).toEqual({ password: 'o', keepPassword: { user: '', owner: 'o' } })
+	})
+
+	test('a merge takes the first open password, else the first known owner password, else nothing to keep', () => {
+		const limits = { printing: false, modifying: false, copying: false, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: true } as const
+		const open = { encryption: { encrypted: false } }
+		const limitedOnly = { encryption: { encrypted: true, permissions: limits }, passwords: { user: '' } }
+		const limitedWithOwner = { encryption: { encrypted: true, permissions: limits }, passwords: { user: '', owner: 'o1' } }
+		const locked = { encryption: { encrypted: true, permissions: limits }, passwords: { user: 'u2' } }
+		const lockedWithOwner = { encryption: { encrypted: true, permissions: limits }, passwords: { user: 'u3', owner: 'o3' } }
+
+		expect(engine.mergeProtection([open, open])).toEqual({})
+		expect(engine.mergeProtection([open, limitedOnly])).toEqual({ dropPasswords: true })
+		expect(engine.mergeProtection([limitedWithOwner, locked])).toEqual({ protect: { userPassword: 'u2' } })
+		expect(engine.protectionSource([limitedWithOwner, locked])).toBe(locked)
+		expect(engine.mergeProtection([limitedOnly, limitedWithOwner])).toEqual({ protect: { userPassword: '', ownerPassword: 'o1', permissions: limits } })
+		expect(engine.mergeProtection([lockedWithOwner])).toEqual({ protect: { userPassword: 'u3', ownerPassword: 'o3', permissions: limits } })
 	})
 })
 
@@ -135,10 +152,24 @@ describe('the tools on the corpus, read back with PDF.js', () => {
 		expect(await pageText(marked.bytes, 2)).not.toContain('DRAFT')
 	})
 
+	test('merging a protected PDF keeps its open password, its owner password and its limits', async () => {
+		const file = await corpusFile('encrypted')
+		const text = await corpusFile('text')
+		const encryption = await readEncryption(file.bytes)
+		const options = engine.mergeProtection([{ encryption: { encrypted: false } }, { encryption, passwords: file.password! }])
+		const { bytes } = await engine.merge([{ bytes: text.bytes, title: 'Text' }, { bytes: file.bytes, password: file.password!.owner, title: 'Locked' }], options)
+		await expect(pagesOf(bytes)).rejects.toThrow()
+		expect(await pagesOf(bytes, file.password!.user)).toBe(6)
+		expect(await passwordRole(bytes, file.password!.owner)).toBe('owner')
+		expect((await readEncryption(bytes)).permissions).toMatchObject({ printing: false, copying: false })
+	})
+
 	test('a password added opens only with it; removing it leaves an open copy', async () => {
 		const file = await corpusFile('text')
 		const locked = await engine.protect(file.bytes, { userPassword: 'pw' })
 		expect((await readEncryption(locked)).encrypted).toBe(true)
+		await expect(pagesOf(locked)).rejects.toThrow()
+		await expect(pagesOf(locked, 'wrong')).rejects.toThrow()
 		expect(await pagesOf(locked, 'pw')).toBe(3)
 		const open = await engine.unprotect(locked, 'pw')
 		expect((await readEncryption(open)).encrypted).toBe(false)

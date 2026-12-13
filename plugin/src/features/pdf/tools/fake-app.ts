@@ -3,8 +3,8 @@
 	   A vault in memory, for tests
 	──────────────────────────────
 	Just enough of Obsidian's `App` for the tools' vault side: text and binary files, folders, the
-	metadata cache's link resolution (by file name or path, as Obsidian resolves a unique name), the
-	trash, core Bookmarks and a workspace that records what was opened.
+	metadata cache's link resolution (a path, or a name: the one in the linking note's folder first, as
+	Obsidian prefers), the trash, core Bookmarks and a workspace that records what was opened.
 
 	→ NOTE: imported by tests only. Tests stand in `obsidian`'s `TFile` with `FakeFile`, so the tools'
 	  `instanceof TFile` checks see these files as real ones.
@@ -32,8 +32,10 @@ export class FakeFile {
 export interface FakeVaultRecord {
 	/** Paths the adapter moved to the trash, in order, with the bytes they held. */
 	trashed: { path: string; bytes: Uint8Array | string; where: 'system' | 'local' }[]
-	/** Files trashed through `fileManager.trashFile`. */
-	trashedFiles: string[]
+	/** Files moved to the trash through `vault.trash`, in order, and whether to the system trash. */
+	trashedFiles: { path: string; system: boolean }[]
+	/** Files given to `fileManager.trashFile`, which deletes outright under "delete permanently": tools must not use it. */
+	fileManagerTrash: string[]
 	/** Files opened in the workspace. */
 	opened: string[]
 	/** Each write, in order: `modify Paper.pdf`, `create Paper (compressed).pdf`. */
@@ -58,7 +60,7 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 	const objects = new Map<string, FakeFile>()
 	const folders = new Set<string>()
 	const adapterFiles = new Map<string, string | Uint8Array>()
-	const record: FakeVaultRecord = { trashed: [], trashedFiles: [], opened: [], writes: [] }
+	const record: FakeVaultRecord = { trashed: [], trashedFiles: [], fileManagerTrash: [], opened: [], writes: [] }
 	const fileAt = (path: string) => {
 		if (!contents.has(path)) return null
 		let file = objects.get(path)
@@ -71,9 +73,14 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 		return typeof value === 'string' ? value : new TextDecoder().decode(value)
 	}
 	const all = () => [...contents.keys()].map((path) => fileAt(path)!)
-	const resolve = (linkpath: string, _source: string) => {
+	const resolve = (linkpath: string, source: string) => {
 		const wanted = linkpath.toLowerCase()
-		return all().find((file) => file.path.toLowerCase() === wanted || file.name.toLowerCase() === wanted || file.path.toLowerCase().endsWith(`/${wanted}`)) ?? null
+		const sourceFolder = source.includes('/') ? source.slice(0, source.lastIndexOf('/') + 1).toLowerCase() : ''
+		const byPath = all().find((file) => file.path.toLowerCase() === wanted || file.path.toLowerCase() === sourceFolder + wanted)
+		if (byPath) return byPath
+		const named = all().filter((file) => file.path.toLowerCase().endsWith(`/${wanted}`) || file.path.toLowerCase() === wanted)
+		// Several files with one name: the one beside the linking note, else the shortest path.
+		return named.find((file) => file.path.toLowerCase() === sourceFolder + file.name.toLowerCase()) ?? named.sort((a, b) => a.path.length - b.path.length)[0] ?? null
 	}
 	const bookmarks = options.bookmarks ? { items: options.bookmarks, saves: 0, onItemsChanged() { this.saves++ } } : null
 
@@ -120,6 +127,11 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 				return fileAt(path)!
 			},
 			createFolder: async (path: string) => void folders.add(path),
+			trash: async (file: FakeFile, system: boolean) => {
+				record.trashedFiles.push({ path: file.path, system })
+				contents.delete(file.path)
+				objects.delete(file.path)
+			},
 			adapter: {
 				exists: async (path: string) => adapterFiles.has(path) || folders.has(path),
 				mkdir: async (path: string) => void folders.add(path),
@@ -155,7 +167,7 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 		},
 		fileManager: {
 			trashFile: async (file: FakeFile) => {
-				record.trashedFiles.push(file.path)
+				record.fileManagerTrash.push(file.path)
 				contents.delete(file.path)
 				objects.delete(file.path)
 			},

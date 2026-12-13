@@ -38,7 +38,7 @@
 	let message = $state('')
 
 	$effect(() => {
-		if (input.locked || inPlace.check) return
+		if (input.locked || !inPlace.due) return
 		void run.run(`checking ${input.file.name}`, async () => {
 			await inPlace.load()
 			crop.cropped = await croppedPages(app, input.file)

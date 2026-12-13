@@ -21,10 +21,19 @@ export class InPlaceState {
 	/** The person chose to rewrite it without its limits. */
 	dropLimits = $state(false)
 
+	/** Plain, not reactive: the dialog's effect must not run again because the check started. */
+	#started = false
+
 	constructor(private readonly input: InputPdf) {}
+
+	/** Whether the check still has to run: once per dialog, so one that failed isn't retried in a loop. */
+	get due(): boolean {
+		return !this.#started
+	}
 
 	/** Runs the check (once the input is unlocked). */
 	async load(): Promise<void> {
+		this.#started = true
 		this.check = await checkInPlace(this.input.bytes, this.input.password)
 	}
 

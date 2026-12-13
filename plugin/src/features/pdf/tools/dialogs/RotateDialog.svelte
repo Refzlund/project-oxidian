@@ -28,7 +28,7 @@
 	const run = new ToolRun()
 
 	$effect(() => {
-		if (!input.locked && !inPlace.check) void run.run(`checking ${input.file.name}`, () => inPlace.load())
+		if (!input.locked && inPlace.due) void run.run(`checking ${input.file.name}`, () => inPlace.load())
 	})
 
 	async function rotate(target: PagesTarget) {

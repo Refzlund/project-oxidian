@@ -62,6 +62,19 @@ describe('following page changes across the vault', () => {
 		expect((v.bookmarks!.items[0] as { subpath: string }).subpath).toBe('#page=3')
 	})
 
+	test('a link to another PDF of the same name is left alone', async () => {
+		const v = fakeApp({
+			'Papers/Paper.pdf': new Uint8Array([1]),
+			'Other/Paper.pdf': new Uint8Array([2]),
+			'Other/Note.md': 'Theirs: [[Paper.pdf#page=3]]',
+			'Notes/Reading.md': 'Ours: [[Papers/Paper.pdf#page=3]]'
+		})
+		const result = await followPageChanges(v.app as never, { pdf: v.file('Papers/Paper.pdf') as never, remap }, false)
+		expect(v.textOf('Other/Note.md')).toBe('Theirs: [[Paper.pdf#page=3]]')
+		expect(v.textOf('Notes/Reading.md')).toBe('Ours: [[Papers/Paper.pdf#page=1]]')
+		expect(result.changed).toBe(1)
+	})
+
 	test('pages that moved into new files take links with them, named as each note would link them', async () => {
 		const v = fakeApp({ 'Papers/Paper.pdf': new Uint8Array([1]), 'Papers/Paper (part 2).pdf': new Uint8Array([1]), 'Notes/Reading.md': '[[Paper.pdf#page=2]] [[Paper.pdf#page=1]]' })
 		await followPageChanges(v.app as never, { pdf: v.file('Papers/Paper.pdf') as never, remap: [1, 1], newFiles: [null, 'Papers/Paper (part 2).pdf'] }, false)

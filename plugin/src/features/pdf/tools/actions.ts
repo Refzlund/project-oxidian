@@ -20,6 +20,8 @@ import type { PasswordOptions } from '../write/encrypt'
 import type { OrganiseStep, PageChoice, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
 import { applyInPlace, retireOriginal, saveNewPdf, type CompanionChange, type CompanionPlan } from './apply'
 import { takeCrops, withCropsKept } from './companion-ops'
+import type { PageMap } from './map'
+import { firstCover, retireBlockers } from './retire'
 import * as engine from './engine'
 import { extractPdf, type SavePicture } from './markdown-extract'
 import { derivedBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
@@ -33,13 +35,9 @@ import { loadPdfLib } from '../render/pdfjs'
 /** The passwords a result of `input` is written with: kept, as the original had them. */
 const keep = (input: InputPdf) => engine.passwordChoice(input.encryption.encrypted, input.passwords, true)
 
-/**
- * Shows what the writer noted about a result, when it noted anything (a page whose content it couldn't
- * read, and so kept whole). `notes` arrives with the write layer's round-2 changes; until then there are none.
- */
-function showWriterNotes(name: string, result: object) {
-	const notes = (result as { notes?: unknown }).notes
-	if (Array.isArray(notes) && notes.length) new Notice(`${name}: ${notes.join(' ')}`, 15_000)
+/** Shows what the writer noted about a result, when it noted anything (a page whose content it couldn't read, and so kept whole). */
+function showWriterNotes(name: string, result: { notes?: readonly string[] }) {
+	if (result.notes?.length) new Notice(`${name}: ${result.notes.join(' ')}`, 15_000)
 }
 
 /** Where a page tool's result goes: in place of the original, or a new file next to it. */
@@ -54,7 +52,7 @@ async function finishPages(app: App, input: InputPdf, output: engine.PagesOutput
 		return
 	}
 	const { folder, base } = besideOf(input.file)
-	const file = await saveNewPdf(app, { folder, base: derivedBase(base, label), bytes: output.bytes, pages }, { kind: 'pages', sources: [{ file: input.file, map: output.map }] })
+	const file = await saveNewPdf(app, { folder, base: derivedBase(base, label), bytes: output.bytes, pages }, { kind: 'pages', sources: [{ file: input.file, map: output.map }] }, true, companionChange)
 	new Notice(`Saved ${file.name}.`)
 }
 
@@ -70,7 +68,7 @@ export async function rotateAction(app: App, input: InputPdf, pages: PageNumber[
 	await finishPages(app, input, output, input.pages, target, outputLabels.rotate)
 }
 
-/** *Crop*: in place, the boxes before it kept in the companion note for *Remove crop*. */
+/** *Crop*: the boxes from before it kept in the companion note for *Remove crop*, in place or on the new file. */
 export async function cropAction(app: App, input: InputPdf, pages: PageChoice, box: UserRect, target: PagesTarget): Promise<void> {
 	const output = await engine.crop(input.bytes, pages, box, keep(input))
 	await finishPages(app, input, output, input.pages, target, outputLabels.crop, (companion) => withCropsKept(companion ?? emptyCompanion(), output.previous))
@@ -157,53 +155,69 @@ export interface MergeEntry {
 }
 
 /**
- * *Merge*: the files joined into a new one next to the first, their annotations carried along. A
- * protected input makes the merged file protected with that input's open password.
+ * *Merge*: the files joined into a new one next to the first, their annotations carried along. The
+ * merged file takes one input's protection (`engine.mergeProtection`).
  *
- * @param retire - point links at the merged file and move the originals to the trash
+ * @param retire - point links at the merged file and move the originals to the trash; refused before
+ *   anything is written when an original would lose something (`retire.ts`)
  */
 export async function mergeAction(app: App, entries: MergeEntry[], name: string, retire: boolean): Promise<void> {
-	const protectedOne = entries.find((entry) => entry.input.encryption.encrypted)
-	const protection = protectedOne?.input.passwords ? { protect: { userPassword: protectedOne.input.passwords.user } } : {}
 	const merged = await engine.merge(
 		entries.map(({ input, pages }) => ({ bytes: input.bytes, password: input.password, pages, title: input.file.basename })),
-		protection
+		engine.mergeProtection(entries.map((entry) => entry.input))
 	)
 	const { bytes, maps } = merged
+	const originals = originalsOf(entries, maps)
+	if (retire) await refuseLossyRetire(app, originals, 'Trash the originals')
 	showWriterNotes(name, merged)
 	const pages = entries.reduce((sum, entry) => sum + entry.pages.length, 0)
 	const { folder } = besideOf(entries[0].input.file)
 	const file = await saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
-	if (retire) for (const [i, { input }] of entries.entries()) await retireOriginal(app, input.file, maps[i], maps[i].map((page) => (page === null ? null : file.path)))
+	if (retire) for (const { file: original, map } of originals) await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)))
 	new Notice(`Saved ${file.name}${retire ? '. The originals are in the trash and links point at it.' : '.'}`)
+}
+
+/** Each original of a merge once, however often it was added, with one map: its pages follow to where they first went. */
+function originalsOf(entries: readonly MergeEntry[], maps: readonly PageMap[]): { file: TFile; map: PageMap }[] {
+	const byPath = new Map<string, { file: TFile; pages: number; maps: PageMap[] }>()
+	for (const [i, { input }] of entries.entries()) {
+		const original = byPath.get(input.file.path) ?? { file: input.file, pages: input.pages, maps: [] }
+		original.maps.push(maps[i])
+		byPath.set(input.file.path, original)
+	}
+	return [...byPath.values()].map(({ file, pages, maps }) => ({ file, map: firstCover(maps, pages) }))
+}
+
+/**
+ * Throws, before anything is written, when an original can't go to the trash without losing something.
+ *
+ * @param toggle - the dialog's toggle, which the message says to turn off
+ */
+async function refuseLossyRetire(app: App, originals: readonly { file: TFile; map: PageMap }[], toggle: string): Promise<void> {
+	const blockers: string[] = []
+	for (const { file, map } of originals) blockers.push(...retireBlockers(file.name, map, (await readCompanion(app, file.path)).text))
+	if (blockers.length) throw new Error(`${blockers.join(' ')} Nothing was written. Turn off “${toggle}” to keep ${originals.length === 1 ? 'it' : 'them'}.`)
 }
 
 /**
  * *Split*: each part a new file next to the original, with its annotations; the first one opens.
  *
- * @param retire - point links at the parts and move the original to the trash
+ * @param retire - point links at the parts and move the original to the trash; refused before anything
+ *   is written when it would lose something (`retire.ts`)
  */
 export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, retire: boolean): Promise<void> {
 	const parts = await engine.split(input.bytes, plan, keep(input))
+	// Each page follows to the first part that holds it.
+	const map = firstCover(parts.map((part) => part.map), input.pages)
+	const partOf = map.map((_, old) => parts.findIndex((part) => part.map[old] != null))
+	if (retire) await refuseLossyRetire(app, [{ file: input.file, map }], 'Trash the original')
 	for (const part of parts) showWriterNotes(input.file.name, part)
 	const { folder, base } = besideOf(input.file)
 	const files: TFile[] = []
 	for (const [i, part] of parts.entries()) {
 		files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
 	}
-	if (retire) {
-		// Each page follows to the first part that holds it.
-		const newFiles: (string | null)[] = Array.from({ length: input.pages }, () => null)
-		const map: (PageNumber | null)[] = Array.from({ length: input.pages }, () => null)
-		parts.forEach((part, i) =>
-			part.map.forEach((page, old) => {
-				if (page === null || newFiles[old]) return
-				newFiles[old] = files[i].path
-				map[old] = page
-			})
-		)
-		await retireOriginal(app, input.file, map, newFiles)
-	}
+	if (retire) await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))
 	new Notice(`Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}${retire ? '; the original is in the trash and links point at the parts' : ''}.`)
 }
 

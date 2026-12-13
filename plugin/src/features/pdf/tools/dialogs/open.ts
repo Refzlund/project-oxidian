@@ -76,7 +76,7 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 	if (id === 'merge') {
 		const inputs: InputPdf[] = []
 		for (const file of files) {
-			const input = await loadUnlocked(app, file, (name, wrong) => askPassword(app, name, wrong))
+			const input = await loadUnlocked(app, file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt))
 			if (input) inputs.push(input)
 		}
 		await askWith(app, title, MergeDialog, { app, inputs }, wideClass)

@@ -12,15 +12,16 @@
 
 	→ KEY: links are followed BEFORE an original goes to the trash: they are found through Obsidian's
 	  link resolution, which can't resolve a link to a file that is gone.
+	→ KEY: Apply refuses when the file changed since the tool read it (`replaceInPlace`).
 */
 
 import type { App, TFile } from 'obsidian'
 import { companionPathFor } from '../core/companion'
 import type { Companion } from '../core/types'
-import { companionAfterRewrite, companionForCopy, companionForPages, type PageMap } from './companion-ops'
+import { companionAfterRewrite, companionForCopy, companionForPages, type PageMap, type PdfFacts } from './companion-ops'
 import { followPageChanges, type FollowResult } from './links'
 import { isIdentity } from './map'
-import { factsOf, openResult, readCompanion, replaceInPlace, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
+import { factsOf, moveToTrash, openResult, readCompanion, replaceInPlace, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
 
 /** What a page tool wrote, to put in place of the original. */
 export interface RewriteOutput {
@@ -73,45 +74,49 @@ export interface NewPdf {
  * Writes a new PDF next to its input, with its companion note, and opens it.
  *
  * @param open - open it in a new tab (one of several split parts opens only the first)
+ * @param change - how its companion changes besides what the plan carries (crop keeps the boxes from
+ *   before it, so *Remove crop* works on the new file too); may make a note where the plan made none
  * @returns the file made
  */
-export async function saveNewPdf(app: App, pdf: NewPdf, plan: CompanionPlan, open = true): Promise<TFile> {
+export async function saveNewPdf(app: App, pdf: NewPdf, plan: CompanionPlan, open = true, change?: CompanionChange): Promise<TFile> {
 	const file = await writeNewFile(app, pdf.folder, pdf.base, 'pdf', pdf.bytes)
-	await writeCompanionForNew(app, file, pdf, plan)
+	const facts = await factsOf(pdf.bytes, pdf.pages)
+	const carried = await carriedCompanion(app, plan, facts)
+	const changed = change ? change(carried.companion) : carried.companion
+	if (changed) await writeCompanionFor(app, file, companionForCopy(changed, facts), carried.text)
 	if (open) openResult(app, file)
 	return file
 }
 
-/** Writes a new PDF's companion note as its plan says. */
-async function writeCompanionForNew(app: App, file: TFile, pdf: NewPdf, plan: CompanionPlan): Promise<void> {
-	if (plan.kind === 'none') return
-	const facts = await factsOf(pdf.bytes, pdf.pages)
+/** What a new PDF's companion note starts as, by its plan: the companion, and the source note's text when it is a copy. */
+async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts): Promise<{ companion: Companion | null; text: string | null }> {
+	if (plan.kind === 'none') return { companion: null, text: null }
 	if (plan.kind === 'copy') {
 		const source = await readCompanion(app, plan.from.path)
-		if (source.companion) await writeCompanionFor(app, file, companionForCopy(source.companion, facts), source.text)
-		return
+		return source.companion ? { companion: companionForCopy(source.companion, facts), text: source.text } : { companion: null, text: null }
 	}
 	const sources = []
 	for (const { file: from, map } of plan.sources) {
 		const { companion } = await readCompanion(app, from.path)
 		if (companion) sources.push({ companion, map })
 	}
-	const carried = companionForPages(sources, facts)
-	if (carried) await writeCompanionFor(app, file, carried)
+	return { companion: companionForPages(sources, facts), text: null }
 }
 
 /**
- * Retires an original whose pages all went into new files (merge or split, when the person asked):
- * links to it are pointed at the new files, then it and its companion note go to the trash.
+ * Retires an original whose pages all went into new files (merge or split, when the person asked and
+ * `retireBlockers` found nothing it would lose): links to it are pointed at the new files, then it and
+ * its companion note go to the trash. The notice offers no *Undo link changes*: undoing would point the
+ * links back at a file in the trash.
  *
  * @param newFiles - for each of its pages, the vault path of the file it went to
  * @param map - for each of its pages, its page number in that file
  */
 export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<FollowResult> {
-	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles })
+	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles }, { undo: false })
 	const companion = app.vault.getFileByPath(companionPathFor(original.path))
 	// The note first: the PDF's own deletion would otherwise ask whether to delete it too.
-	if (companion) await app.fileManager.trashFile(companion)
-	await app.fileManager.trashFile(original)
+	if (companion) await moveToTrash(app, companion)
+	await moveToTrash(app, original)
 	return followed
 }

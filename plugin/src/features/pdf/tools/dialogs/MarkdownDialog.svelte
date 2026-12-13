@@ -8,7 +8,6 @@
 	import Toggle from '../../../../ui/Toggle.svelte'
 	import { markdownAction } from '../actions'
 	import { MarkdownForm } from '../forms.svelte'
-	import { ocrAvailable } from '../ocr'
 	import { ToolRun, type InputPdf } from '../session.svelte'
 	import ToolFrame from './ToolFrame.svelte'
 
@@ -36,7 +35,7 @@
 	{run}
 	notes={[
 		'Headings, paragraphs, lists and links come from the text’s sizes and positions; tables only when their columns line up clearly.',
-		ocrAvailable() ? 'Scanned pages are read by text recognition.' : 'Scanned pages have no text to read, so each comes in as a picture of the page.'
+		'Scanned pages have no text to read, so each comes in as a picture of the page.'
 	]}
 	actions={[
 		{ label: 'Make note', cta: true, onclick: () => void save() },
@@ -49,7 +48,7 @@
 	<SettingItem name="Pictures" description="Saved as attachments and embedded where they are on the page.">
 		<Toggle label="Pictures" checked={form.pictures} onchange={(value) => (form.pictures = value)} />
 	</SettingItem>
-	<SettingItem name="Highlights" description="Your highlights, as quotes with links, at the end of the note.">
+	<SettingItem name="Highlights" description="Your highlights, as quotes with links, at the end of the note. Comments stay with the PDF.">
 		<Toggle label="Highlights" checked={form.highlights} onchange={(value) => (form.highlights = value)} />
 	</SettingItem>
 </ToolFrame>

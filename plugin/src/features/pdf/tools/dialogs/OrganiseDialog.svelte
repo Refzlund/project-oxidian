@@ -36,7 +36,7 @@
 	let extraNotes = $state<string[]>([])
 
 	$effect(() => {
-		if (!input.locked && !inPlace.check) void run.run(`checking ${input.file.name}`, () => inPlace.load())
+		if (!input.locked && inPlace.due) void run.run(`checking ${input.file.name}`, () => inPlace.load())
 	})
 	$effect(() => () => grid.close())
 
@@ -58,7 +58,7 @@
 		await run.run('adding pages from another PDF', async () => {
 			const file = await pickPdf(app, 'Pick the PDF whose pages to add')
 			if (!file) return
-			const source = await loadUnlocked(app, file, (name, wrong) => askPassword(app, name, wrong))
+			const source = await loadUnlocked(app, file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt))
 			if (source) await insertBytes(source.bytes, file.name, source.password)
 		})
 	}

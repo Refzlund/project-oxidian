@@ -38,7 +38,7 @@
 	const notes = $derived([
 		...(form.kind === 'outline' && !input.headings.length ? ['This PDF has no outline, so it stays in one piece.'] : []),
 		...(parts ? [`${parts} ${parts === 1 ? 'file' : 'files'}, next to the original.`] : []),
-		...(form.retire ? ['The original goes to the trash afterwards, and links to its pages point at the parts.'] : [])
+		...(form.retire ? ['The original goes to the trash afterwards, and links to its pages point at the parts. It is kept (and nothing is split) when some of its pages aren’t in any part, or its annotations note holds comments or text of its own.'] : [])
 	])
 
 	async function split() {

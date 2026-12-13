@@ -9,6 +9,7 @@
 	import TextInput from '../../../../ui/TextInput.svelte'
 	import Toggle from '../../../../ui/Toggle.svelte'
 	import { mergeAction } from '../actions'
+	import { protectionSource } from '../engine'
 	import { MergeForm } from '../forms.svelte'
 	import { askPassword, pickPdf } from '../pick'
 	import { loadUnlocked, ToolRun, type InputPdf } from '../session.svelte'
@@ -27,19 +28,29 @@
 	for (const input of inputs) form.add(input)
 	const run = new ToolRun()
 
-	const protectedOne = $derived(form.entries.find((entry) => entry.input.encryption.encrypted))
-	const notes = $derived([
-		...(form.entries.length < 2 ? ['Add at least one more PDF to merge.'] : []),
-		...(protectedOne ? [`The merged PDF is protected with ${protectedOne.input.file.name}’s password.`] : []),
-		...(form.retire ? ['The originals go to the trash after merging, and links to their pages point at the merged PDF.'] : [])
-	])
+	const retireNote =
+		'The originals go to the trash after merging, and links to their pages point at the merged PDF. An original is kept (and nothing is merged) when some of its pages aren’t merged, or its annotations note holds comments or text of its own.'
+
+	const notes = $derived([...(form.entries.length < 2 ? ['Add at least one more PDF to merge.'] : []), ...protectionNotes(form.entries.map((entry) => entry.input)), ...(form.retire ? [retireNote] : [])])
+
+	/** What the dialog says about the merged file's password (`engine.mergeProtection`). */
+	function protectionNotes(inputs: InputPdf[]): string[] {
+		const source = protectionSource(inputs)
+		const others = inputs.filter((input) => input.encryption.encrypted && input.file !== source?.file).length
+		const rest = others ? [`The other protected ${others === 1 ? 'PDF’s password doesn’t' : 'PDFs’ passwords don’t'} carry over.`] : []
+		if (!source) return others ? ['The merged PDF has no password: the protected PDFs here open without one, and their owner passwords aren’t known.'] : []
+		const name = source.file.name
+		if (!source.passwords?.user) return [`The merged PDF opens without a password and keeps ${name}’s limits.`, ...rest]
+		const limits = source.passwords.owner ? ' and its limits' : source.limitsAtRisk ? ', but not its limits (its owner password isn’t known)' : ''
+		return [`The merged PDF opens with ${name}’s password${limits}.`, ...rest]
+	}
 
 	/** Adds PDFs from the vault, one pick at a time. */
 	async function addFile() {
 		await run.run('adding a PDF to merge', async () => {
 			const file: TFile | null = await pickPdf(app, 'Pick a PDF to add')
 			if (!file) return
-			const input = await loadUnlocked(app, file, (name, wrong) => askPassword(app, name, wrong))
+			const input = await loadUnlocked(app, file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt))
 			if (input) form.add(input)
 		})
 	}

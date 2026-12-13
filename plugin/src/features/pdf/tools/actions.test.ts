@@ -1,0 +1,87 @@
+import { describe, expect, mock, test } from 'bun:test'
+import '../../../testing/obsidian-dom'
+import { companionPathFor, emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
+import type { Annotation, Companion } from '../core/types'
+import { corpusFile } from '../testing/corpus'
+import { readEncryption } from '../write/load'
+import { readWithPdfjs } from '../write/pdfjs-in-tests'
+import { FakeFile, fakeApp } from './fake-app'
+
+const notices: string[] = []
+mock.module('obsidian', () => ({
+	TFile: FakeFile,
+	Notice: class {
+		constructor(message: unknown) {
+			notices.push(String(message))
+		}
+		hide() {}
+	},
+	normalizePath: (path: string) => path,
+	Modal: class {},
+	FuzzySuggestModal: class {},
+	Platform: { isMobile: false },
+	requestUrl: async () => ({ arrayBuffer: new ArrayBuffer(0) })
+}))
+
+const { mergeAction, splitAction, rotateAction } = await import('./actions')
+
+/** A tool's input as `session.svelte.ts` holds it, for a file in the fake vault. */
+async function inputOf(file: FakeFile, bytes: Uint8Array, pages: number, passwords?: { user: string; owner?: string }) {
+	return { file, bytes, pages, encryption: await readEncryption(bytes), passwords, password: passwords?.owner || passwords?.user }
+}
+
+/** A companion note with a bookmark on page 1, and a comment thread when asked. */
+function note(withComments: boolean): string {
+	const companion: Companion = { ...emptyCompanion(), annotations: [{ id: 'b1', type: 'bookmark', page: 1, map: 0, y: 100, name: 'Start' } as Annotation] }
+	return writeCompanionNote(null, companion, 'Paper.pdf') + (withComments ? '\n<!-- oxidian-comments -->\n- a thread\n<!-- /oxidian-comments -->\n' : '')
+}
+
+describe('trashing the originals after merge and split', () => {
+	test('a merge whose original has comment threads is refused before anything is written', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'A.pdf': bytes, 'B.pdf': bytes, [companionPathFor('B.pdf')]: note(true) })
+		const entries = [
+			{ input: await inputOf(v.file('A.pdf'), bytes, 3), pages: [1, 2, 3] },
+			{ input: await inputOf(v.file('B.pdf'), bytes, 3), pages: [1, 2, 3] }
+		]
+		await expect(mergeAction(v.app as never, entries as never, 'Both', true)).rejects.toThrow('B.pdf can’t go to the trash')
+		expect(v.record.writes).toEqual([])
+		expect(v.record.trashedFiles).toEqual([])
+	})
+
+	test('a merge that leaves pages out keeps the original; one that takes every page (the same PDF twice) trashes it once', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'A.pdf': bytes, [companionPathFor('A.pdf')]: note(false), 'Notes/R.md': '[[A.pdf#page=3]]' })
+		const a = await inputOf(v.file('A.pdf'), bytes, 3)
+		await expect(mergeAction(v.app as never, [{ input: a, pages: [1, 2] }] as never, 'Part', true)).rejects.toThrow('page 3 isn’t in the new files')
+		expect(v.record.writes).toEqual([])
+
+		await mergeAction(v.app as never, [{ input: a, pages: [3] }, { input: a, pages: [1, 2] }] as never, 'Again', true)
+		expect(v.record.trashedFiles.map((entry) => entry.path)).toEqual([companionPathFor('A.pdf'), 'A.pdf'])
+		expect(v.textOf('Notes/R.md')).toBe('[[Again.pdf#page=1]]')
+		// The bookmark on page 1 went with its page: to page 2 of the merged file.
+		expect(readCompanionNote(v.textOf(companionPathFor('Again.pdf'))!).companion.annotations.map((a) => a.page)).toEqual([2])
+	})
+
+	test('a split into every page trashes the original, links following each page to its part', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'A.pdf': bytes, 'Notes/R.md': '[[A.pdf#page=3]] [[A.pdf#page=1]]' })
+		await splitAction(v.app as never, (await inputOf(v.file('A.pdf'), bytes, 3)) as never, { kind: 'every', size: 2 }, true)
+		expect(v.paths()).toEqual(['A (part 1).pdf', 'A (part 2).pdf', 'Notes/R.md'])
+		expect(v.textOf('Notes/R.md')).toBe('[[A (part 2).pdf#page=1]] [[A (part 1).pdf#page=1]]')
+	})
+})
+
+describe('a protected input’s result', () => {
+	test('a page tool’s result opens with the input’s open password, not the owner password the tool opened it with', async () => {
+		const file = await corpusFile('encrypted')
+		const v = fakeApp({ 'Locked.pdf': file.bytes })
+		const input = await inputOf(v.file('Locked.pdf'), file.bytes, 3, file.password!)
+		await rotateAction(v.app as never, input as never, [1], 90, 'new')
+		const rotated = v.bytesOf('Locked (rotated).pdf')!
+		expect((await readEncryption(rotated)).encrypted).toBe(true)
+		const pdf = await readWithPdfjs(rotated, file.password!.user)
+		expect(pdf.numPages).toBe(3)
+		await pdf.destroy()
+	})
+})

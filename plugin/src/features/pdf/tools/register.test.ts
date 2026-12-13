@@ -5,13 +5,13 @@ import { toolIds, toolList, tools } from './catalog'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** What a source file imports STATICALLY (not `import type`, not `import()`): files as paths, and packages. */
+/** What a source file imports STATICALLY (`import` and `export … from`, not their `type` forms, not `import()`): files as paths, and packages. */
 async function staticImports(path: string): Promise<{ files: string[]; packages: string[] }> {
 	const source = await Bun.file(path).text()
 	const files: string[] = []
 	const packages: string[] = []
 	// Indented too: a Svelte component's imports sit inside its <script>.
-	for (const m of source.matchAll(/^\s*import\s+(?!type\b)[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
+	for (const m of source.matchAll(/^\s*(?:import|export)\s+(?!type\b)[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
 		const spec = m[1] ?? m[2]
 		if (!spec.startsWith('.')) {
 			packages.push(spec)

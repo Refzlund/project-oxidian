@@ -4,15 +4,16 @@
 	──────────────────────────────
 	One entry, `followPageChanges`: after a page tool renumbered a PDF (or merge or split moved its pages
 	into other files), every place PDF links live rewrites its own, in the same step, and one notice says
-	how many changed, lists the links whose page was deleted, and offers *Undo link changes*
+	how many changed, lists the links whose page was deleted, and offers *Undo link changes* (not when
+	the PDF goes to the trash after merge or split: the links would be put back at a file that is gone)
 	(Docs/PDFs (design).md → When pages change, links follow).
 
 	→ KEY: each place is a `LinkHolder`. Oxidian's own (notes, drawings, sheets, companion notes, Canvas,
 	  core Bookmarks) are in `link-holders.ts`; a later feature that stores PDF links somewhere new adds
 	  its holder with `registerLinkHolder`, and every page tool reaches it with no other change.
 	→ KEY: a link whose page was deleted is left exactly as it was and listed, never pointed elsewhere.
-	→ GOTCHA: one holder failing doesn't stop the others: the links it would have changed are named in
-	  the notice and the error is logged, so the PDF change (already written) isn't reported as failed.
+	→ GOTCHA: one holder failing doesn't stop the others: the notice names the place it failed in (its
+	  label) and the error is logged, so the PDF change (already written) isn't reported as failed.
 */
 
 import { Notice, TFile, type App } from 'obsidian'
@@ -156,10 +157,11 @@ export function followContext(app: App, change: PageChange): FollowContext {
  * Asks every place PDF links live to rewrite its links to `pdf` after its pages changed, and shows one
  * notice with the count, the links whose page was deleted, and *Undo link changes*.
  *
- * @param notify - show the notice (the default); tests and batch callers can collect the result instead
+ * @param notify - the notice and whether it offers *Undo link changes*; false shows none (tests and
+ *   batch callers collect the result instead)
  * @example await followPageChanges(app, { pdf, remap: [1, 2, null, 3] })
  */
-export async function followPageChanges(app: App, change: PageChange, notify = true): Promise<FollowResult> {
+export async function followPageChanges(app: App, change: PageChange, notify: { undo: boolean } | false = { undo: true }): Promise<FollowResult> {
 	const context = followContext(app, change)
 	const results: HolderResult[] = []
 	const failed: string[] = []
@@ -182,7 +184,7 @@ export async function followPageChanges(app: App, change: PageChange, notify = t
 			for (const r of [...results].reverse()) await r.undo()
 		}
 	}
-	if (notify) showFollowNotice(change.pdf.name, result)
+	if (notify) showFollowNotice(change.pdf.name, result, notify.undo)
 	return result
 }
 
@@ -206,8 +208,12 @@ export function followSummary(pdfName: string, result: Pick<FollowResult, 'chang
 /** The most problem links the notice lists by name; the rest are counted. */
 const listedProblems = 8
 
-/** Shows the notice for a followed change, with *Undo link changes*. */
-function showFollowNotice(pdfName: string, result: FollowResult) {
+/**
+ * Shows the notice for a followed change.
+ *
+ * @param undoable - offer *Undo link changes*
+ */
+function showFollowNotice(pdfName: string, result: FollowResult, undoable: boolean) {
 	const summary = followSummary(pdfName, result)
 	if (!summary) return
 	let notice: Notice | undefined
@@ -220,7 +226,7 @@ function showFollowNotice(pdfName: string, result: FollowResult) {
 			if (result.problems.length > listedProblems) list.createEl('li', { text: `and ${result.problems.length - listedProblems} more` })
 		}
 		if (summary.failedLine) el.createDiv({ text: summary.failedLine })
-		if (result.changed) {
+		if (result.changed && undoable) {
 			const button = el.createEl('button', { text: 'Undo link changes', cls: 'mod-cta' })
 			button.addEventListener('click', (event) => {
 				event.stopPropagation()

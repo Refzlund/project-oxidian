@@ -1,0 +1,58 @@
+import { describe, expect, test } from 'bun:test'
+import { emptyCompanion, writeCompanionNote } from '../core/companion'
+import type { Annotation, Companion } from '../core/types'
+import { firstCover, noteKeepsMore, pageListText, retireBlockers, uncoveredPages } from './retire'
+
+/** A companion note as the store writes it: a bookmark on page 1, nothing else. */
+function plainNote(change: (companion: Companion) => Companion = (c) => c): string {
+	const companion: Companion = {
+		...emptyCompanion(),
+		annotations: [{ id: 'b1', type: 'bookmark', page: 1, map: 0, y: 100, name: 'Start' } as Annotation]
+	}
+	return writeCompanionNote(null, change(companion), 'Paper.pdf')
+}
+
+describe('which pages the new files hold', () => {
+	test('pages no map has are uncovered; several maps of one PDF combine, the first appearance winning', () => {
+		expect(uncoveredPages([1, null, 2, null])).toEqual([2, 4])
+		expect(firstCover([[1, null, null], [null, 5, 6], [null, 9, null]], 3)).toEqual([1, 5, 6])
+		// A page in no map stays uncovered, and so does every page when there are no maps at all.
+		expect(firstCover([[1, null]], 3)).toEqual([1, null, null])
+		expect(firstCover([], 2)).toEqual([null, null])
+	})
+
+	test('pages are said the way a reader says them', () => {
+		expect(pageListText([4])).toBe('4')
+		expect(pageListText([4, 6])).toBe('4 and 6')
+		expect(pageListText([2, 3, 4, 5, 9, 12])).toBe('2–5, 9 and 12')
+	})
+})
+
+describe('what an original’s note would lose', () => {
+	test('a note with only its property, its annotations and their text section loses nothing', () => {
+		expect(noteKeepsMore(plainNote())).toBe(false)
+	})
+
+	test('comment threads, the person’s own text or properties, and unplaced or unreadable annotations would be lost', () => {
+		expect(noteKeepsMore(plainNote() + '\n<!-- oxidian-comments -->\n- a thread\n<!-- /oxidian-comments -->\n')).toBe(true)
+		expect(noteKeepsMore(plainNote() + '\nMy thoughts on this paper.\n')).toBe(true)
+		expect(noteKeepsMore(plainNote().replace('---\n', '---\ntags: reading\n'))).toBe(true)
+		expect(noteKeepsMore(plainNote((c) => ({ ...c, unplaced: [{ ...c.annotations[0], id: 'u1', unplaced: 'page-deleted' } as Annotation] })))).toBe(true)
+		expect(noteKeepsMore(plainNote((c) => ({ ...c, broken: ['{not json'] })))).toBe(true)
+	})
+})
+
+describe('may the original go to the trash?', () => {
+	test('every page covered and nothing else in the note: yes', () => {
+		expect(retireBlockers('Paper.pdf', [1, 2, 3], plainNote())).toEqual([])
+		expect(retireBlockers('Paper.pdf', [1, 2], null)).toEqual([])
+	})
+
+	test('a page left out, or a note with more than annotations: no, and each reason is said', () => {
+		expect(retireBlockers('Paper.pdf', [1, null, null], null)).toEqual(['Paper.pdf can’t go to the trash: pages 2–3 aren’t in the new files.'])
+		const blockers = retireBlockers('Paper.pdf', [null, 1], plainNote() + 'notes\n')
+		expect(blockers).toHaveLength(2)
+		expect(blockers[0]).toContain('page 1 isn’t in the new files')
+		expect(blockers[1]).toContain('comments, text or annotations')
+	})
+})

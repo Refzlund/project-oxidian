@@ -19,7 +19,9 @@
 		if (!password || trying) return
 		trying = true
 		try {
-			await input.unlock(password)
+			const opened = await input.unlock(password)
+			// The owner password was typed: the field now asks for the other one.
+			if (!opened && !input.wrong) password = ''
 		} finally {
 			trying = false
 		}
@@ -27,7 +29,7 @@
 </script>
 
 <form class="oxidian-pdf-tool-unlock" onsubmit={submit}>
-	<p>{input.wrong ? 'That password isn’t right. Try again:' : `${input.file.name} is protected. Its password:`}</p>
+	<p>{input.prompt}</p>
 	<!-- svelte-ignore a11y_autofocus -->
 	<input type="password" autocomplete="off" aria-label="Password" bind:value={password} autofocus />
 	<button type="submit" class="mod-cta" disabled={!password || trying}>Open</button>

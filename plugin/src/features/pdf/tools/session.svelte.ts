@@ -7,8 +7,9 @@
 	show these; they hold no logic of their own.
 
 	→ KEY: a failed run shows its error in the dialog and logs it with its cause; the dialog stays open
-	  so the person can change an option and try again. Nothing half-written is left: every tool writes
-	  its result only after it has been made in memory.
+	  so the person can change an option and try again. No file is half-written (each is made in memory
+	  first), but a tool that writes several files (Split, PDF to images) can stop partway, and the files
+	  it already wrote stay.
 */
 
 import type { App, TFile } from 'obsidian'
@@ -17,6 +18,7 @@ import { PasswordError, readEncryption, type EncryptionInfo } from '../write/loa
 import { pdfShape } from './engine'
 import { openPreview, type PreviewDocument } from './pdfjs-pages'
 import { hasLimits, type KnownPasswords } from './in-place'
+import { unlockingWith } from './password-role'
 import { knownPasswords, rememberPasswords } from './passwords'
 import { readBytes } from './vault-io'
 
@@ -30,6 +32,12 @@ export class InputPdf {
 	passwords = $state<KnownPasswords | undefined>(undefined)
 	/** The last password given was wrong. */
 	wrong = $state(false)
+	/**
+	 * The owner password, when that is what was typed and the open password is still unknown. It opens
+	 * the file but can't be what a rewritten file opens with, so the input stays locked until the open
+	 * password is given too.
+	 */
+	ownerOnly = $state<string | undefined>(undefined)
 
 	constructor(
 		readonly file: TFile,
@@ -47,41 +55,74 @@ export class InputPdf {
 		return this.passwords?.owner || this.passwords?.user
 	}
 
+	/** What the password field asks, after what the last password did. */
+	get prompt(): string {
+		if (this.wrong) return 'That password isn’t right. Try again:'
+		if (this.ownerOnly !== undefined) return 'That is its owner password. Type the password it opens with too, so what you make keeps it:'
+		return `${this.file.name} is protected. Its password:`
+	}
+
 	/**
-	 * Tries a password and, when it opens the PDF, keeps it (for this session too) and reads the pages.
+	 * Tries a password and, when it is the open password, keeps it (for this session too) and reads the
+	 * pages. An owner password is kept too, but leaves the input locked until the open password is given:
+	 * tools write the open password back, and putting the owner password there instead would lock the
+	 * file to everyone who only knows the real one. A file that opens without a password needs no more.
 	 *
-	 * @returns whether it opened
+	 * @returns whether the input is now unlocked
 	 */
 	async unlock(password: string): Promise<boolean> {
+		const shape = await this.#shapeWith(password)
+		this.wrong = !shape
+		if (!shape) return false
+
+		const unlocking = await unlockingWith(this.bytes, password, this.ownerOnly)
+		if (unlocking.kind === 'owner-only') {
+			this.ownerOnly = unlocking.owner
+			return false
+		}
+		this.ownerOnly = undefined
+		this.passwords = unlocking.passwords
+		rememberPasswords(this.file.path, unlocking.passwords)
+		this.pages = shape.pages
+		this.headings = shape.headings
+		return true
+	}
+
+	/** The PDF's pages and headings read with a password, or null when it doesn't open with it. */
+	async #shapeWith(password: string): Promise<Awaited<ReturnType<typeof pdfShape>> | null> {
 		try {
-			const shape = await pdfShape(this.bytes, password)
-			this.passwords = { user: password }
-			rememberPasswords(this.file.path, this.passwords)
-			this.pages = shape.pages
-			this.headings = shape.headings
-			this.wrong = false
-			return true
+			return await pdfShape(this.bytes, password)
 		} catch (error) {
 			if (!(error instanceof PasswordError)) throw error
-			this.wrong = true
-			return false
+			return null
 		}
 	}
 
-	/** Reads the pages of an open PDF (or one whose password is already known). */
-	async open(known?: KnownPasswords): Promise<void> {
+	/**
+	 * Reads the pages of an open PDF, or unlocks a protected one with the passwords already known.
+	 *
+	 * @param known - passwords this session already worked out (`passwords.ts`); trusted as they are
+	 * @param given - a password from elsewhere (the PDF view's): checked like a typed one
+	 */
+	async open(known?: KnownPasswords, given?: string): Promise<void> {
 		if (!this.encryption.encrypted) {
 			const shape = await pdfShape(this.bytes)
 			this.pages = shape.pages
 			this.headings = shape.headings
 			return
 		}
-		if (known) {
-			if (await this.unlock(known.owner || known.user)) this.passwords = known
-			if (!this.locked) return
+		const shape = known && (await this.#shapeWith(known.owner || known.user))
+		if (known && shape) {
+			this.passwords = known
+			this.pages = shape.pages
+			this.headings = shape.headings
+			return
 		}
+		if (given !== undefined && (await this.unlock(given))) return
 		// A PDF that only limits printing or copying opens with an empty password: nothing to ask for.
-		if (!(await this.unlock(''))) this.wrong = false
+		if (this.ownerOnly === undefined) await this.unlock('')
+		// Nobody typed anything yet, so nothing was wrong.
+		this.wrong = false
 	}
 
 	/** Whether it has permission limits that a copy can't keep, because its owner password isn't known. */
@@ -107,7 +148,7 @@ export function limitsNote(input: InputPdf): string | null {
 export async function loadInput(app: App, file: TFile, password?: string): Promise<InputPdf> {
 	const bytes = await readBytes(app, file)
 	const input = new InputPdf(file, bytes, await readEncryption(bytes))
-	await input.open(knownPasswords(file.path) ?? (password !== undefined ? { user: password } : undefined))
+	await input.open(knownPasswords(file.path), password)
 	return input
 }
 
@@ -185,13 +226,13 @@ export class PreviewHolder {
  * Reads a PDF and, when it is protected and its password isn't known, asks for it until it opens or the
  * person gives up.
  *
- * @param ask - asks for the password (`pick.ts` `askPassword`); `wrong` after a wrong one
+ * @param ask - asks for the password (`pick.ts` `askPassword`), saying `input.prompt`
  * @returns the input, unlocked; null when the person gave up
  */
-export async function loadUnlocked(app: App, file: TFile, ask: (name: string, wrong: boolean) => Promise<string | null>): Promise<InputPdf | null> {
+export async function loadUnlocked(app: App, file: TFile, ask: (input: InputPdf) => Promise<string | null>): Promise<InputPdf | null> {
 	const input = await loadInput(app, file)
 	while (input.locked) {
-		const password = await ask(file.name, input.wrong)
+		const password = await ask(input)
 		if (password === null) return null
 		await input.unlock(password)
 	}

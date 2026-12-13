@@ -87,7 +87,58 @@ describe('Apply in place', () => {
 	})
 })
 
+describe('Apply in place refuses and stays safe', () => {
+	test('a file that changed since the tool read it is left alone: nothing trashed, nothing written', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes })
+		const output = await engine.rotate(bytes, [1], 90, {})
+		const stale = bytes.slice()
+		stale[stale.length - 1] ^= 1
+		await expect(applyInPlace(v.app as never, v.file('Paper.pdf') as never, stale, { ...output, pages: 3 })).rejects.toThrow('changed since this tool opened it')
+		expect(v.record.trashed).toEqual([])
+		expect(v.record.writes).toEqual([])
+		expect(v.bytesOf('Paper.pdf')).toEqual(bytes)
+	})
+
+	test('the old version is in the trash before the new bytes are written, and still in the trash under “delete permanently”', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes }, { trashOption: 'none', systemTrash: true })
+		const trashedWhenWritten: number[] = []
+		const modifyBinary = v.app.vault.modifyBinary
+		v.app.vault.modifyBinary = async (file, buffer) => {
+			trashedWhenWritten.push(v.record.trashed.length)
+			return modifyBinary(file, buffer)
+		}
+		const output = await engine.rotate(bytes, [1], 90, {})
+		await applyInPlace(v.app as never, v.file('Paper.pdf') as never, bytes, { ...output, pages: 3 })
+		expect(trashedWhenWritten).toEqual([1])
+		expect(v.record.trashed.map((entry) => entry.where)).toEqual(['local'])
+	})
+})
+
 describe('Save as new PDF', () => {
+	test('a name whose companion note is left over (its PDF gone) isn’t used: the new PDF would take its annotations', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes, 'Paper (compressed).pdf.annotations.md': companionNote('gone') })
+		const file = await saveNewPdf(v.app as never, { folder: '', base: 'Paper (compressed)', bytes, pages: 3 }, { kind: 'none' })
+		expect(file.path).toBe('Paper (compressed) 1.pdf')
+		expect(v.textOf('Paper (compressed).pdf.annotations.md')).toBe(companionNote('gone'))
+	})
+
+	test('a crop saved as new keeps the boxes from before it, so Remove crop works on the new file', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes })
+		const { withCropsKept } = await import('./companion-ops')
+		const output = await engine.crop(bytes, [1], [100, 100, 400, 500], {})
+		const file = await saveNewPdf(v.app as never, { folder: '', base: 'Paper (cropped)', bytes: output.bytes, pages: 3 }, { kind: 'pages', sources: [{ file: v.file('Paper.pdf') as never, map: output.map }] }, false, (c) =>
+			withCropsKept(c ?? emptyCompanion(), output.previous)
+		)
+		const { companion, pdf } = readCompanionNote(v.textOf(companionPathFor(file.path))!)
+		expect(pdf).toBe('Paper (cropped).pdf')
+		expect(companion.header).toMatchObject({ crops: { '1': [0, 0, 612, 792] }, sha256: await sha256Hex(output.bytes), pages: 3 })
+		expect(v.paths()).not.toContain('Paper.pdf.annotations.md')
+	})
+
 	test('a same-pages copy goes next to the input under a free name, with the companion note copied and pointed at it', async () => {
 		const { bytes } = await corpusFile('text')
 		const v = fakeApp({
@@ -120,6 +171,17 @@ describe('retiring an original after a split', () => {
 		})
 		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1, 1], ['Paper (part 1).pdf', 'Paper (part 2).pdf'])
 		expect(v.textOf('Notes/Reading.md')).toBe('[[Paper (part 2).pdf#page=1]] [[Paper (part 1).pdf#page=1]]')
-		expect(v.record.trashedFiles).toEqual(['Paper.pdf.annotations.md', 'Paper.pdf'])
+		expect(v.record.trashedFiles).toEqual([
+			{ path: 'Paper.pdf.annotations.md', system: true },
+			{ path: 'Paper.pdf', system: true }
+		])
+		expect(v.record.fileManagerTrash).toEqual([])
+	})
+
+	test('never deleted outright: with Obsidian set to delete permanently, they go to the vault’s trash', async () => {
+		const v = fakeApp({ 'Paper.pdf': new Uint8Array([1]), 'Paper (part 1).pdf': new Uint8Array([2]) }, { trashOption: 'none' })
+		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1], ['Paper (part 1).pdf'])
+		expect(v.record.trashedFiles).toEqual([{ path: 'Paper.pdf', system: false }])
+		expect(v.record.fileManagerTrash).toEqual([])
 	})
 })
