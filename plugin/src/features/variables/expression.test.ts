@@ -119,8 +119,13 @@ describe('comparisons', () => {
 		expect(value('COUNTIF($list, ">1")')).toBe(1)
 	})
 
-	test('a list has no order: comparing one is an error', () => {
-		expect(value('$list < 3')).toEqual({ error: expect.stringContaining("Can't compare") })
+	test('a list compares element by element, as in Sheets (rule 19)', () => {
+		expect(value('$list < 2')).toEqual([[true, false]])
+	})
+
+	test('text never equals a number, and every number comes before every text, as in Sheets (rule 18)', () => {
+		expect(value('"5" <> 5')).toBe(true)
+		expect(value('"5" < 6')).toBe(false)
 	})
 
 	test('are found anywhere outside a function, for equations to leave alone', () => {
@@ -144,10 +149,10 @@ describe('what stays as it was', () => {
 		expect(parseStrict('01234')).toBeNull()
 	})
 
-	test('a sign before a number, and % as the remainder', () => {
+	test('a sign before a number, and % as a percentage', () => {
 		expect(value('3+-2')).toBe(1)
 		expect(value('3 - -2')).toBe(5)
-		expect(value('10 % 3')).toBe(1)
+		expect(value('50% * 4')).toBe(2)
 		expect(value('-2 ^ 2')).toBe(-4)
 	})
 

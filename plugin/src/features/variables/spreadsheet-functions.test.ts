@@ -34,8 +34,9 @@ describe('functions in note maths', () => {
 		expect(calc('MAX(1, MIN(5, 3)) * 2')).toEqual({ value: 6 })
 	})
 
-	test('note rules still hold around a call: `%` is the remainder, `+` joins text', () => {
-		expect(calc('SUM(10, 0) % 3')).toEqual({ value: 1 })
+	test('the one language holds around a call: `%` is a percentage, `+` joins text', () => {
+		expect(parseStrict('SUM(10, 0) % 3')).toBeNull()
+		expect(calc('SUM(10, 0)%')).toEqual({ value: 0.1 })
 		expect(calc('UPPER("ab") + 1')).toEqual({ value: 'AB1' })
 		expect(calc("LEN('abc')")).toEqual({ value: 3 })
 	})
@@ -47,10 +48,10 @@ describe('functions in note maths', () => {
 	})
 
 	test('an unknown function, a wrong argument count and an argument error are errors', () => {
-		expect(calc('FOO(1)')).toEqual({ error: 'No function FOO' })
+		expect(calc('FOO(1)')).toEqual({ error: "Unknown function: 'FOO'.", code: '#NAME?' })
 		expect('error' in calc('ROUND()')).toBe(true)
-		expect(calc('SUM(1 / 0)')).toEqual({ error: 'Division by zero' })
-		expect(calc('SUM($nope)')).toEqual({ error: '$nope is not assigned above this line' })
+		expect(calc('SUM(1 / 0)')).toEqual({ error: 'Division by zero', code: '#DIV/0!' })
+		expect(calc('SUM($nope)')).toEqual({ error: '$nope is not assigned above this line', code: '#NAME?' })
 	})
 
 	test('arguments are evaluated only when the function reads them', () => {
@@ -62,7 +63,8 @@ describe('functions in note maths', () => {
 		expect(calc('Arthur (the man)')).toEqual({ value: 'Arthur (the man)' })
 		expect(calc('1, 2')).toEqual({ value: '1, 2' })
 		expect(parseStrict('SUM(1, 2')).toBeNull()
-		expect(parseStrict('SUM(1,, 2)')).toBeNull()
+		// An argument left empty is blank, as in Sheets (rule 12).
+		expect(calc('SUM(1,, 2)')).toEqual({ value: 3 })
 	})
 
 	test("a call's variables count, for equations", () => {
@@ -82,8 +84,8 @@ describe('callFunction', () => {
 	})
 
 	test('an unknown name, and a wrong argument count, say so', () => {
-		expect(callFunction('nope', args('1'), resolver())).toEqual({ error: 'No function NOPE' })
-		expect(callFunction('ABS', [], resolver())).toEqual({ error: 'Wrong number of arguments to ABS. Expected 1 arguments, but got 0 arguments.' })
+		expect(callFunction('nope', args('1'), resolver())).toEqual({ error: "Unknown function: 'NOPE'.", code: '#NAME?' })
+		expect(callFunction('ABS', [], resolver())).toEqual({ error: 'Wrong number of arguments to ABS. Expected 1 arguments, but got 0 arguments.', code: '#N/A' })
 	})
 })
 
@@ -99,7 +101,7 @@ describe('formulas with a leading =', () => {
 	test('$variables and {{references}} come from the note', () => {
 		expect(formula('=ROUND($total * 1.25, 2)', { total: 117.6 })).toEqual({ value: 147 })
 		expect(formula('={{$Q1}} + 1', { Q1: 3 })).toEqual({ value: 4 })
-		expect(formula('=$late + 1')).toEqual({ error: '$late is not assigned above this line' })
+		expect(formula('=$late + 1')).toEqual({ error: '$late is not assigned above this line', code: '#NAME?' })
 	})
 
 	test('a spreadsheet’s error cell read into a note formula keeps its code, so IFNA and ERROR.TYPE see it', () => {
@@ -118,15 +120,15 @@ describe('formulas with a leading =', () => {
 		expect(formula('=SUM(Budget:A4:A6) * 2', {}, [[1, 2], [3, 4]])).toEqual({ value: 20 })
 	})
 
-	test('a $ name shaped like a cell is a cell, and a note has none', () => {
-		expect(formula('=$Q1 + 1', { Q1: 3 })).toEqual({ error: 'Q1 is a cell; write {{$Q1}} for a variable of that name' })
-		expect(formula('=SUM($a1, 2)', { a1: 3 })).toEqual({ error: 'a1 is a cell; write {{$a1}} for a variable of that name' })
+	test('a $ name shaped like a cell is the variable in a note, which has no cells (rule 14)', () => {
+		expect(formula('=$Q1 + 1', { Q1: 3 })).toEqual({ value: 4 })
+		expect(formula('=SUM($a1, 2)', { a1: 3 })).toEqual({ value: 5 })
 		expect('error' in formula('=A1 + 1')).toBe(true)
 		expect(formula('=$total + 1', { total: 1 })).toEqual({ value: 2 })
 	})
 
 	test('an unknown function is an error', () => {
-		expect(formula('=FOO(1)')).toEqual({ error: "Unknown function: 'FOO'." })
+		expect(formula('=FOO(1)')).toEqual({ error: "Unknown function: 'FOO'.", code: '#NAME?' })
 	})
 
 	test('what counts as a formula', () => {

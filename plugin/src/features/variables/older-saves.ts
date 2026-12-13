@@ -19,7 +19,8 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	- An older Oxidian, which reads no units, saves an assignment of `5 km` as the text "5 km", of
 	  `10 km / 2 km` as that text, and of `TODAY()` as its serial number. Those stay as they are: other
 	  notes read them as that older version does, and they are rewritten once the value changes. Likewise
-	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text.
+	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text, and what
+	  only the one maths language reads in a note (rule 27): `50%`, `2 & 3`, `5.`, `ROUND(2.5,)`.
 	- An older Oxidian, which reads no ISO dates, answers an assignment of date arithmetic wrongly as a number:
 	  `2026-12-24 - 2026-12-01` as 2026 - 12 - 24 - 2026 - 12 - 1, that is -49, where this version saves 23.
 	  That number is told by working the assignment's text out the older way (`olderDateReading`: each date
@@ -45,11 +46,28 @@ const nothing: Resolver = {
 }
 
 /**
- * Whether a saved text holds the notation only newer versions read: a unit, a conversion or an ISO date, or the
- * paper notation, a percentage or a question in words (`holdsPaperNotation`).
+ * Whether a saved text holds the notation only newer versions read: a unit, a conversion or an ISO date, the
+ * paper notation, a percentage or a question in words (`holdsPaperNotation`), or what the one maths language
+ * added to a note (`holdsOneLanguageNotation`).
  */
 function holdsNewerNotation(node: Node, text: string): boolean {
-	return holdsUnitNotation(node) || holdsPaperNotation(node, text)
+	return holdsUnitNotation(node) || holdsPaperNotation(node, text) || holdsOneLanguageNotation(node, text)
+}
+
+/**
+ * Whether a tree holds what a note reads only since the one maths language (rule 27), where an older version
+ * saved the assignment's text: a percentage (`50%`), `&` or a comparing `=`, an empty argument, a number ending
+ * in its point (`5.`), or a note's cells without braces (`Budget:A4`).
+ */
+function holdsOneLanguageNotation(node: Node, text: string): boolean {
+	const written = text.slice(node.start, node.end)
+	const own =
+		node.type === 'percent' ||
+		node.type === 'empty' ||
+		(node.type === 'binary' && (node.op === '&' || node.op === '=')) ||
+		(node.type === 'number' && written.endsWith('.')) ||
+		(node.type === 'external' && !written.startsWith('{{'))
+	return own || childNodes(node).some((child) => holdsOneLanguageNotation(child, text))
 }
 
 /** Whether a tree holds a unit, a conversion or an ISO date. */

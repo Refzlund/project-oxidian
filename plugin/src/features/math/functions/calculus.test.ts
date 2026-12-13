@@ -343,8 +343,8 @@ describe('integrals', () => {
 	})
 
 	test('a `=` formula in a note, ∞ written as the text "∞" or "inf"', async () => {
-		// Sheets' rules: `-$x^2` is (-$x)^2 there, so this integrand grows without bound.
-		expect(await answer('=INTEGRAL(EXP(-$x^2), $x, "-inf", "inf")')).toBe('error: The integral doesn’t converge, or converges too slowly to work out.')
+		// One language (rule 1): `-$x^2` is -($x^2) in a formula too, so this is the bell curve's integral, √π.
+		expect(await answer('=INTEGRAL(EXP(-$x^2), $x, "-inf", "inf")')).toBe('1.77245385091')
 		expect(await answer('=INTEGRAL(EXP(-($x^2)), $x, "-inf", "inf")')).toBe('1.77245385091')
 	})
 
@@ -421,10 +421,10 @@ describe('limits', () => {
 		expect(await answer('LIMIT(SIN($x) / $x, $x, 0) =')).toBe('1')
 	})
 
-	test('in a `=` formula and a cell, ∞ as the text "∞"', async () => {
+	test('in a `=` formula and a cell, ∞ read from the text "inf", and answered as ∞ (rule 22)', async () => {
 		expect(await answer('=LIMIT(1/$x, $x, "inf")')).toBe('0')
-		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"+")' }, 'A1')).toBe('∞')
-		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"-")' }, 'A1')).toBe('-∞')
+		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"+")' }, 'A1')).toBe(Number.POSITIVE_INFINITY)
+		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"-")' }, 'A1')).toBe(Number.NEGATIVE_INFINITY)
 	})
 })
 

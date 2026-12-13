@@ -15,8 +15,8 @@
 	→ NOTE: text that was a code (`**$car = 320i**`) is now a complex number, and saves as one: `variables`
 	  keeps `320i`, and `variables exact` holds `320i` beside it (`2e3i` now saves as `2000i`). Accepted under
 	  Math Q6 and Q10, as the task makes `3i` a number; quote it (`"320i"`) to keep it text.
-	→ NOTE: `=` formulas don't read `3i`, as Sheets doesn't: there complex numbers are Sheets' text
-	  (`"3+4i"`), which the IM functions read.
+	→ NOTE: `=` formulas and cells read `3i` too (rule 9 of "One maths language"), as Sheets gives it no
+	  meaning; the IM functions still read Sheets' text (`"3+4i"`), so a workbook from Sheets works alike.
 */
 
 import { complex } from '../../math/value'

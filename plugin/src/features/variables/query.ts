@@ -1,7 +1,9 @@
+import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
+import { readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
 import { holdsQuestionInWords } from './note-syntax/words'
-import { isFormula } from './spreadsheet-functions'
+import { isFormula, readsTrees } from './spreadsheet-functions'
 
 /** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
 export interface QueryMatch {
@@ -13,6 +15,11 @@ export interface QueryMatch {
 	answerAt: number
 	/** No space after the `=`, so one is added before the answer. */
 	needsSpace: boolean
+	/**
+	 * Why the stretch asking for its answer is no maths, in words that say what to write instead (`10 % 3 =`:
+	 * write MOD(10, 3); `1,5 + 1 =`: write 1.5): its answer is that error, rather than no answer or a wrong one.
+	 */
+	refused?: string
 }
 
 // What may follow the `=`: spaces, a closing bold/italic marker, a table cell border.
@@ -73,13 +80,18 @@ export function findRendered(rendered: string, expression: string, from = 0): [n
  * before the `=` that is valid maths (with an operator, variable or reference), so in
  * "I had 3 apples and 2 + 2 =" it is `2 + 2`.
  *
- * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`). A question
+ * A stretch that would be maths but for a mistake the grammar can name is found too, refused with the reason
+ * (`refused`): `%` between two operands (`10 % 3`, write MOD(10, 3); rule 3), and a calculation starting straight
+ * after a digit and a comma (`1,5 + 1`, which would answer 6; rule 16).
+ *
+ * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`); one refused for
+ * its separator but holding implicit × (`3,4,5 $total`) reads like prose too. A question
  * in words (`half of 10`, `days until Oct 14`) is never one anywhere else: inside a sentence its words are the
  * sentence's, and the question's last words alone (`km in mi` after `5`) would answer something else. A stretch
  * holding implicit × is one inside a sentence only where no shorter stretch is a calculation: "Week 3 $sales ="
  * answers `$sales`, as it did before implicit × existed, while "2 $x =" answers 2 × $x.
  */
-export function findQuery(line: string): QueryMatch | null {
+export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch | null {
 	if (line.length > maxLineLength) return null
 	const equals = line.lastIndexOf('=')
 	if (equals <= 0) return null
@@ -91,10 +103,10 @@ export function findQuery(line: string): QueryMatch | null {
 	const from = linePrefix.exec(before)?.[0].length ?? 0
 	/** The longest calculation holding implicit × inside a sentence, taken only when no other is found. */
 	let proseLike: QueryMatch | null = null
-	// A line with a formula's `=` in it follows Sheets' rules from there on (see `findFormulas`), so
-	// `=$a % 3 + $b =` never answers `3 + $b` by note rules, whether or not the formula is valid.
+	// A formula's `=` starts maths that runs to the end of the line (see `findFormulas`), so no calculation
+	// starts inside it: `=$a % 3 + $b =` must not answer `3 + $b`, whether or not the formula is valid.
 	// An assignment's `=` (`**$a =5** so $a * 2 =`) and words like `=yes` don't count; anything shaped like a
-	// formula does, valid or not (`=$a % 3 + $b =` must not answer `3 + $b` by note rules).
+	// formula does, valid or not.
 	for (let at = before.indexOf('=', from); at !== -1; at = before.indexOf('=', at + 1)) {
 		if (assignmentEquals.test(before.slice(from, at))) continue
 		if (startsFormula(before, at, from) && formulaShaped.test(before.slice(at + 1))) return null
@@ -107,18 +119,81 @@ export function findQuery(line: string): QueryMatch | null {
 		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 =", "Income − $tax ="); a negative
 		// number is fine.
 		if (danglingOperator(before, i)) continue
-		const expression = before.slice(i).trimEnd()
-		const node = parseStrict(expression)
-		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths.
-		if (!node || !isCalculation(node) || callsUnknownFunction(node)) continue
 		const spaces = after[1].length
-		const match = { expression, expressionStart: i, equals, answerAt: equals + 1 + spaces, needsSpace: spaces === 0 }
+		const placed = (start: number, refused?: string): QueryMatch => ({
+			expression: before.slice(start).trimEnd(),
+			expressionStart: start,
+			equals,
+			answerAt: equals + 1 + spaces,
+			needsSpace: spaces === 0,
+			...(refused !== undefined && { refused })
+		})
+		const expression = before.slice(i).trimEnd()
+		const node = parseStrict(expression, place)
+		// Never straight after a digit and a comma (`1,5 + 1`): the number was written with a separator, and the
+		// stretch after it would be a wrong answer. Refused with why where that stretch is maths. One holding
+		// implicit × reads like prose, as below: `Scores 3,4,5 $total =` gives way to the shorter `$total`.
+		const separated = separatorBefore(before, i, from)
+		if (separated) {
+			if (!node || !isCalculation(node)) continue
+			const refused = placed(separated.start, separated.why)
+			if (!holdsImplicitProduct(node, expression)) return refused
+			proseLike ??= refused
+			continue
+		}
+		if (!node) {
+			const why = remainderRefusal(expression, { readsTrees, place })
+			// Refused even inside a sentence (`About 50% $a =`): giving way to the shorter `$a` would also answer
+			// `Total 10 % $b + 1 =` with `$b + 1`, a wrong answer where the writer meant the remainder.
+			if (why !== null) return placed(i, why)
+			continue
+		}
+		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths. In a cell,
+		// a bare word is prose too (`Total: 2 * 3 =`), as it is in a note: only a formula reads named ranges.
+		if (!isCalculation(node) || callsUnknownFunction(node) || holdsName(node)) continue
+		const match = placed(i)
 		if (startsLine(before, from, i)) return match
 		if (holdsQuestionInWords(node)) continue
 		if (!holdsImplicitProduct(node, expression)) return match
 		proseLike ??= match
 	}
 	return proseLike
+}
+
+/**
+ * The number written with a separator that ends straight before `i` (`1,5`, `1,000` before `5` or `000`), where
+ * it starts, and what to write instead; null when `i` doesn't follow a digit and a comma.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function separatorBefore(text: string, i: number, from: number): { start: number; why: string } | null {
+	if (text[i - 1] !== ',' || !/\d/.test(text[i - 2] ?? '')) return null
+	let start = i - 1
+	while (start > from && /[\d.,]/.test(text[start - 1])) start--
+	let end = i
+	while (end < text.length && /[\d.,]/.test(text[end])) end++
+	const written = text.slice(start, end)
+	if (/^\d{1,3}(?:,\d{3})+$/.test(written)) return { start, why: `Maths has no thousands separators: write ${written.replaceAll(',', '')}` }
+	if (/^\d+,\d+$/.test(written)) return { start, why: `A comma separates a function's arguments: write ${written.replace(',', '.')} for a decimal` }
+	return { start, why: `A comma separates a function's arguments: write ${written} as one number, without commas` }
+}
+
+/**
+ * Why `text` is no maths when it would be but for `%` between two operands (`10 % 3`, `$a%3 + $b`), which was
+ * the remainder in notes and is a percentage in the one language (rule 3): the grammar's reason, naming MOD.
+ * Null for anything else, prose with a `%` in it included ("growth of 10% 3 years running"): the refusal holds
+ * only when reading each such `%` as an operator makes the whole text a calculation.
+ */
+export function remainderRefusal(text: string, options: ReadOptions): string | null {
+	if (!text.includes('%')) return null
+	// One reading with every such `%` read as `*`: `findQuery` asks this at each place a calculation may start,
+	// so reading the text again for each `%` grew with the cube of a long line's length.
+	const reading = readMaths(text, { ...options, remaindersAsTimes: true })
+	return reading.node && reading.remainder ? reading.remainder.why : null
+}
+
+/** Whether a tree reads a named range (a bare word, in a spreadsheet's grammar only). */
+function holdsName(node: Node): boolean {
+	return node.type === 'name' || childNodes(node).some(holdsName)
 }
 
 /**
@@ -142,7 +217,7 @@ function startsLine(line: string, from: number, at: number): boolean {
 }
 
 /**
- * A `=` formula in note text (Sheets rules), e.g. `=SUM(123+24)`. Offsets are within the line.
+ * A `=` formula in note text, e.g. `=SUM(123+24)`: a calculation where a top-level `=` compares. Offsets are within the line.
  * `expression` is the formula with its `=`; the answer goes after it.
  */
 export interface FormulaMatch extends QueryMatch {
@@ -218,7 +293,8 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 	const asking = /\s=$/.test(text)
 	if (asking) {
 		const expression = text.slice(0, -1).trimEnd()
-		if (!isFormula(expression)) return null
+		const refused = isFormula(expression) ? undefined : (remainderRefusal(expression, formulaOptions) ?? null)
+		if (refused === null) return null
 		const spaces = /^\s*/.exec(line.slice(textEnd))?.[0].length ?? 0
 		const answerAt = textEnd + spaces
 		return {
@@ -230,7 +306,8 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 			needsSpace: spaces === 0,
 			end: textEnd,
 			withEquals: false,
-			written: false
+			written: false,
+			...(refused !== undefined && { refused })
 		}
 	}
 
@@ -253,7 +330,8 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 		}
 	}
 
-	if (!isFormula(text)) return null
+	const refused = isFormula(text) ? undefined : (remainderRefusal(text, formulaOptions) ?? null)
+	if (refused === null) return null
 	return {
 		expression: text,
 		expressionStart: at,
@@ -263,8 +341,22 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 		needsSpace: false,
 		end: textEnd,
 		withEquals: true,
-		written: false
+		written: false,
+		...(refused !== undefined && { refused })
 	}
+}
+
+/** How a formula's text (from its `=`) is read: a top-level `=` compares after the leading one (rule 7). */
+const formulaOptions: ReadOptions = { readsTrees, comparesAtTop: true, from: 1 }
+
+/**
+ * Why a value written in a note is no maths, when it would be but for a mistake the grammar names
+ * (`remainderRefusal`): an assignment's value (`**$r = 10 % 3**`, or `= =10 % 3` with its own `=`) is that
+ * error rather than the text, as its meaning changed from the remainder it was.
+ * @param text - the value as written, its own leading `=` included when it has one
+ */
+export function refusedValue(text: string): string | null {
+	return remainderRefusal(text, text.startsWith('=') ? formulaOptions : { readsTrees })
 }
 
 /** The offset of the last ` = ` (spaces around it) outside quotes, `{{…}}` and brackets; -1 when there is none. */

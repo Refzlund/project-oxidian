@@ -54,7 +54,7 @@ export function exactLiterals(node: Node): Node {
 	}
 }
 
-/** EXACTLY: its argument worked out exactly, in the caller's dialect. */
+/** EXACTLY: its argument worked out exactly, wherever it is called. */
 export const exactlyFunctions: FunctionDefinition[] = [
 	defineNodes('Math', 'EXACTLY(value)', 'Works a calculation out exactly: fractions stay fractions and whole numbers keep every digit.', ([arg], bind) =>
 		bind.exactly(exactLiterals(arg))

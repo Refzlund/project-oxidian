@@ -59,21 +59,23 @@ function parsed(formula: string): string {
 	return shape(result.node)
 }
 
+// The one language's precedence (Tasks/One maths language): Sheets', but where Sheets contradicts maths a sign
+// binds looser than `^` (rule 1) and powers in a row go right to left (rule 2). `%` binds tighter than `^`.
 describe('precedence', () => {
 	test.each([
-		['=-2^2', '((-2) ^ 2)'],
+		['=-2^2', '(-(2 ^ 2))'],
 		['=2^-1', '(2 ^ (-1))'],
 		['=1+2&3', '((1 + 2) & 3)'],
 		['=50%', '(50%)'],
-		['=-50%', '((-50)%)'],
-		['=2^3^2', '((2 ^ 3) ^ 2)'],
+		['=-50%', '(-(50%))'],
+		['=2^3^2', '(2 ^ (3 ^ 2))'],
 		['=1+2*3', '(1 + (2 * 3))'],
 		['=1-2-3', '((1 - 2) - 3)'],
 		['=1=2&"x"', '(1 = (2 & "x"))'],
 		['=a1<>b1', '(ref({"col":0,"row":0,"absCol":false,"absRow":false}) <> ref({"col":1,"row":0,"absCol":false,"absRow":false}))'],
 		['=2*3%^2', '(2 * ((3%) ^ 2))'],
 		['=(1+2)*3', '((1 + 2) * 3)'],
-		['=-B1:INDEX(B1:B9,2)%', '((-(ref({"col":1,"row":0,"absCol":false,"absRow":false}) : INDEX(ref({"col":1,"row":0,"absCol":false,"absRow":false}:{"col":1,"row":8,"absCol":false,"absRow":false}) 2)))%)']
+		['=-B1:INDEX(B1:B9,2)%', '(-((ref({"col":1,"row":0,"absCol":false,"absRow":false}) : INDEX(ref({"col":1,"row":0,"absCol":false,"absRow":false}:{"col":1,"row":8,"absCol":false,"absRow":false}) 2))%))']
 	])('%s', (formula, expected) => expect(parsed(formula)).toBe(expected))
 })
 
@@ -110,8 +112,8 @@ describe('values and calls', () => {
 		for (const formula of [...formulas, '=IFERROR(IF(A1==5,1,2),0)', '=ISERROR(SUM(A1==5))', '=ERROR.TYPE(SUM(1==1))', '=QUOTE(SUM(1 == 1))']) {
 			expect([formula, parseFormula(formula)]).toMatchObject([formula, { ok: false, error: { error: '#ERROR!' } }])
 		}
-		// Where it fails is where it always did: at the second `=`.
-		expect(parseFormula('=IF(A1==5,1,2)')).toMatchObject({ ok: false, at: 7 })
+		// Where it fails: at the `==`, read as one token.
+		expect(parseFormula('=IF(A1==5,1,2)')).toMatchObject({ ok: false, at: 6 })
 	})
 
 	test('a list tried as equations and read again as an expression is tried once, however deep the lists nest', () => {

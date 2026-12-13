@@ -88,8 +88,8 @@ describe('formulas in a note', () => {
 		const vars = '**$a = 10** **$b = 20**\n'
 		expect(shown(`${vars}=$a + $b =`)).toEqual(['formula =$a + $b → " 30"'])
 		expect(shown(`${vars}\`\`\`\n=$a + $b =\n\`\`\``)).toEqual(['formula =$a + $b → " 30"'])
-		// Not a valid formula (`%` is percent there), and not note maths either.
-		expect(shown(`${vars}=$a % 3 + $b =`)).toEqual([])
+		// No maths (`%` is a percentage, rule 3): the formula says what to write, and no part of it answers alone.
+		expect(shown(`${vars}=$a % 3 + $b =`)).toEqual(['formula =$a % 3 + $b → error: % is a percentage (50% is 0.5). For the remainder, write MOD($a, 3)'])
 		expect(shown(`${vars}Total: =$a + $b =`)).toEqual(['formula =$a + $b → " 30"'])
 	})
 
@@ -98,8 +98,9 @@ describe('formulas in a note', () => {
 		expect(shown('ROUND(2.5) + 3 * 4 =')).toEqual(['maths ROUND(2.5) + 3 * 4 → " 15"'])
 	})
 
-	test('a formula and note maths on separate lines keep their own rules', () => {
-		expect(shown('10 % 3 =\n=10% * 3')).toEqual(['maths 10 % 3 → " 1"', 'formula =10% * 3 → " = 0.3"'])
+	test('a formula and a calculation read alike: `%` is a percentage in both, and between operands it names MOD', () => {
+		expect(shown('10% * 3 =\n=10% * 3')).toEqual(['maths 10% * 3 → " 0.3"', 'formula =10% * 3 → " = 0.3"'])
+		expect(shown('10 % 3 =')).toEqual(['maths 10 % 3 → error: % is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)'])
 	})
 
 	test('not in code or comments, but in plain code blocks', () => {
@@ -110,14 +111,11 @@ describe('formulas in a note', () => {
 
 	test('an error has no answer', () => {
 		expect(shown('=FOO(1)')).toEqual(["formula =FOO(1) → error: Unknown function: 'FOO'."])
-		expect(shown('=1/0')).toEqual(['formula =1/0 → error: Function DIVIDE parameter 2 cannot be zero.'])
+		expect(shown('=1/0')).toEqual(['formula =1/0 → error: Division by zero'])
 	})
 
-	test('cell-shaped names are cells inside a formula; {{$Q1}} reads the variable', () => {
-		expect(shown('**$Q1 = 3**\n=$Q1 + 1\n={{$Q1}} + 1')).toEqual([
-			'formula =$Q1 + 1 → error: Q1 is a cell; write {{$Q1}} for a variable of that name',
-			'formula ={{$Q1}} + 1 → " = 4"'
-		])
+	test('a cell-shaped name is the variable in a note, which has no cells (rule 14), and {{$Q1}} reads it too', () => {
+		expect(shown('**$Q1 = 3**\n=$Q1 + 1\n={{$Q1}} + 1')).toEqual(['formula =$Q1 + 1 → " = 4"', 'formula ={{$Q1}} + 1 → " = 4"'])
 	})
 })
 
@@ -256,9 +254,13 @@ describe("an assignment's value written as a formula with its own =", () => {
 		expect(values('**\\$a = 4**\n**\\$b = =\\$a * 50%**')).toEqual({ a: 4, b: 2 })
 	})
 
-	test('a lone value is one too; the note-maths value next to it keeps % as the remainder', () => {
+	test('a lone value is one too; the same value without its `=` reads alike, `%` between operands naming MOD', () => {
 		expect(values('**\\$x = =4**')).toEqual({ x: 4 })
-		expect(values('**\\$r = 10 % 3**')).toEqual({ r: 1 })
+		expect(values('**\\$r = 10 % 3**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
+		expect(values('**\\$r = =10 % 3**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
+		// Asking with ` =` changes nothing: the value is the refusal, not the text.
+		expect(values('**\\$r = 10 % 3 =**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
+		expect(values('**\\$p = 50%**')).toEqual({ p: 0.5 })
 	})
 
 	test('asking with ` =` shows its answer, and an answer written after ` = ` is just the answer', () => {

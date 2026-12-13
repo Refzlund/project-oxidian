@@ -1,19 +1,25 @@
 /*
 	──────────────────────────────
-	     Note maths grammar
+	       The maths grammar
 	──────────────────────────────
-	A Pratt parser driven by tables. Each notation (`core.ts`, `arrays.ts`, `equations.ts`…) brings its
-	token readers and its rules; `notations.ts` lists them, and `grammar` builds the tables once.
+	A Pratt parser driven by tables: the one grammar every place that reads maths uses (a calculation, a
+	formula, an assignment, `{{…}}`, a spreadsheet cell, a drawing, a plot, a chart; Tasks/One maths
+	language). Each notation (`core.ts`, `arrays.ts`, `cells.ts`…) brings its token readers and its rules;
+	`notations.ts` lists them, and `grammar` builds the tables once.
 
 	- A prefix rule reads a token that starts an operand: a number, a variable, `(`, a sign, `{`.
-	- An infix rule reads a token that follows an operand: a binary operator, and in time a postfix one
-	  (`5!`). Its `power` is how tightly it binds to the operand on its left; it reads its right operand
-	  with `parser.expression(power)` (left to right) or `power - 1` (right to left, as `^`).
-	- A node evaluator works out a node type only note maths makes (`unit`, `prefix`, `postfix`,
-	  `convert`), so a notation that makes one brings its meaning along (`expression.ts` asks for it).
+	- An infix rule reads a token that follows an operand: a binary or postfix operator. Its `power` is how
+	  tightly it binds to the operand on its left; it reads its right operand with `parser.expression(power)`
+	  (left to right) or `power - 1` (right to left, as `^`).
+	- A whole rule rewrites the tree of the whole text once it is read (`150 + 20%`, `percentages.ts`).
+	- A node evaluator works out a node type only the notations make (`unit`, `prefix`, `postfix`, `convert`),
+	  so a notation that makes one brings its meaning along (`sheets/engine/evaluate.ts` asks for it).
 
-	→ KEY: the tree is the spreadsheet engine's `Node` (`sheets/engine/parse.ts`), with source positions,
-	  so one evaluator runs functions for both dialects and symbolic functions read one kind of tree.
+	→ KEY: the tree is the spreadsheet engine's `Node` (`sheets/engine/parse.ts`), with source positions, so
+	  the one evaluator reads one kind of tree everywhere.
+	→ KEY: the comparison `=` stands only inside brackets, an array or a function's argument, unless the text
+	  started with `=` (`comparesAtTop`): in a note a top-level ` = ` asks for the answer, assigns, or makes an
+	  equation to solve, so it must stay unreadable there (rule 7).
 	→ GOTCHA: two rules for one symbol throw when the tables are built: a notation that shadowed another's
 	  operator would silently change what old notes calculate.
 */
@@ -29,8 +35,10 @@ export interface Parser {
 	 * tokens there aren't one. `expression(0)` is a whole expression.
 	 */
 	expression(power: number): Node | null
+	/** A whole expression inside a bracket or an array's braces, where the comparison `=` may stand (rule 7). */
+	bracketed(): Node | null
 	/**
-	 * A function's argument: a whole expression.
+	 * A function's argument: a whole expression, where the comparison `=` may stand.
 	 * @param readsTrees - the function reads its arguments as trees (`readsTrees`), so an operator marked
 	 *   `argumentOnly` (`==`) may stand here
 	 */
@@ -42,6 +50,23 @@ export interface Parser {
 	 * it opens may hold equations (`SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b})`).
 	 */
 	startsTreeArgument(token: Token): boolean
+	/** Whether a token starts an operand (has a prefix rule) and is no operator that could follow one. */
+	startsOperand(token: Token | undefined): boolean
+	/** The text from `start` to `end`, as written. */
+	source(start: number, end: number): string
+	/**
+	 * Gives up on the text, saying why it is no maths, in words that tell the writer what to write instead
+	 * (`10 % 3`: write MOD(10, 3)). Returns null, for the rule to return.
+	 * @param at - where in the text the cause is (the `%`)
+	 */
+	refuse(reason: string, at: number): null
+	/**
+	 * `%` between two operands (`10 % 3`): refused (`refuse`), or with `remaindersAsTimes` read on as
+	 * `left * right`, the first such reason set aside on the reading (`Reading`'s `remainder`).
+	 * @param right - the operand after the `%`, null when none could be read (then it is always refused)
+	 * @param at - where the `%` is
+	 */
+	remainder(left: Node, right: Node | null, reason: string, at: number): Node | null
 	/** The next token, not read yet. */
 	peek(): Token | undefined
 	/** Reads the next token when its symbol (see `symbolOf`) is `symbol`; null (and nothing read) otherwise. */
@@ -60,7 +85,10 @@ export interface PrefixRule {
 export interface InfixRule {
 	/** The token it reads, by `symbolOf`. */
 	readonly symbol: string
-	/** How tightly it binds to its left operand: 10 comparisons, 20 `+ -`, 30 `* / %`, 40 `^` (`core.ts`). */
+	/**
+	 * How tightly it binds to its left operand: 5 `==` (`equations.ts`), 10 comparisons, 15 `&`, 20 `+ -`,
+	 * 30 `* /`, 40 `^`, 45 `%` (`core.ts`), 50 `!` (`notation.ts`), 60 `:` (a spreadsheet's range, `cells.ts`).
+	 */
 	readonly power: number
 	/**
 	 * It may stand only directly in an argument of a function that reads trees (`SOLVE($x^2 == 4, $x)`), not
@@ -68,24 +96,35 @@ export interface InfixRule {
 	 * maths, as before it existed.
 	 */
 	readonly argumentOnly?: boolean
+	/**
+	 * It may stand only inside brackets, an array or a function's argument, or anywhere in text that started
+	 * with `=` (the comparison `=`; see the KEY above). Elsewhere the text is no maths.
+	 */
+	readonly nestedOnly?: boolean
 	/** The node the operator makes with `left`, the token already read; null when what follows doesn't fit. */
 	parse(left: Node, token: Token, parser: Parser): Node | null
 }
 
-/** The node types only note maths makes, each worked out by the notation that makes it. */
+/** The node types only the notations make, each worked out by the notation that makes it. */
 export type NotationNode = Extract<Node, { type: 'unit' | 'prefix' | 'postfix' | 'convert' }>
 
-/** How note maths works out one note-only node: a unit, a convert, or one prefix or postfix operator. */
+/** How one notation-only node is worked out: a unit, a convert, or one prefix or postfix operator. */
 export interface NodeEvaluator {
 	readonly type: NotationNode['type']
 	/** For `prefix` and `postfix`: the operator it works out (`√`, `!`); a notation may make several. */
 	readonly op?: string
-	/**
-	 * The node's value from its operand's value, worked out by note rules first (an operand's error never
-	 * reaches it: it is the answer).
-	 */
+	/** The node's value from its operand's value (an operand's error never reaches it: it is the answer). */
 	value(operand: unknown, node: NotationNode): Result
 }
+
+/**
+ * A rewrite of the tree of a whole text, once it has been read (`150 + 20%` adds a share of what is before
+ * it only where it ends the text).
+ * @param node - the whole text's tree
+ * @param tokens - the text's tokens, the last one ending the text
+ * @returns the tree to use: `node` itself when the rule doesn't apply
+ */
+export type WholeRule = (node: Node, tokens: readonly Token[]) => Node
 
 /** One notation: what it reads, how it combines, and how its own node types are worked out. */
 export interface Notation {
@@ -94,6 +133,7 @@ export interface Notation {
 	readonly readers?: readonly TokenReader[]
 	readonly prefix?: readonly PrefixRule[]
 	readonly infix?: readonly InfixRule[]
+	readonly whole?: readonly WholeRule[]
 	readonly evaluators?: readonly NodeEvaluator[]
 }
 
@@ -103,11 +143,12 @@ export interface Grammar {
 	readonly readers: readonly TokenReader[]
 	readonly prefix: ReadonlyMap<string, PrefixRule>
 	readonly infix: ReadonlyMap<string, InfixRule>
+	readonly whole: readonly WholeRule[]
 	/** By `evaluatorKey`. */
 	readonly evaluators: ReadonlyMap<string, NodeEvaluator>
 }
 
-/** Where a note-only node's evaluator is filed: its type, and its operator for `prefix` and `postfix`. */
+/** Where a notation-only node's evaluator is filed: its type, and its operator for `prefix` and `postfix`. */
 export function evaluatorKey(type: NotationNode['type'], op?: string): string {
 	return op === undefined ? type : `${type} ${op}`
 }
@@ -133,7 +174,7 @@ export function grammar(notations: readonly Notation[]): Grammar {
 	const owner = new Map<string, string>()
 	const add = <R>(table: Map<string, R>, kind: string, key: string, rule: R, notation: string) => {
 		const owned = `${kind} ${key}`
-		if (table.has(key)) throw new Error(`Note maths: ${notation} and ${owner.get(owned)} both have a ${kind} rule for ${key}`)
+		if (table.has(key)) throw new Error(`Maths grammar: ${notation} and ${owner.get(owned)} both have a ${kind} rule for ${key}`)
 		table.set(key, rule)
 		owner.set(owned, notation)
 	}
@@ -143,18 +184,44 @@ export function grammar(notations: readonly Notation[]): Grammar {
 		for (const rule of notation.evaluators ?? []) add(evaluators, 'evaluator', evaluatorKey(rule.type, rule.op), rule, notation.name)
 	}
 	const readers = notations.flatMap((notation) => notation.readers ?? []).sort((a, b) => a.order - b.order)
-	return { readers, prefix, infix, evaluators }
+	const whole = notations.flatMap((notation) => notation.whole ?? [])
+	return { readers, prefix, infix, whole, evaluators }
+}
+
+/** How a text is read. */
+export interface ParseOptions {
+	/**
+	 * Whether a function of this name reads its arguments as trees (the registry knows; this module doesn't
+	 * import it). Without it none does, so `==` is never an equation.
+	 */
+	readonly readsTrees?: (name: string) => boolean
+	/** The text started with `=` (a formula, a cell's formula): a top-level `=` compares (rule 7). */
+	readonly comparesAtTop?: boolean
+	/**
+	 * Whether `%` between two operands is read as `*` instead of refused, its reason set aside: one reading
+	 * tells whether a text is maths but for its remainders (`query.ts` `remainderRefusal`), where refusing
+	 * them one at a time would read the text again for each `%`.
+	 */
+	readonly remaindersAsTimes?: boolean
 }
 
 /**
- * A whole expression from tokens, or null when they aren't exactly one.
- * @param readsTrees - whether a function of this name reads its arguments as trees (the registry knows;
- *   this module doesn't import it). Without it none does, so `==` is never an equation.
+ * A text read as maths: its tree, or null with where the reading stopped (`at`) and, where a rule knows, why it
+ * is no maths (`why`, with `at` then the cause: the `%` of `10 % 3`). Read with `remaindersAsTimes`, a tree may
+ * carry the first remainder read as `*` and why it is refused otherwise (`remainder`).
  */
-export function parseTokens(tokens: readonly Token[], tables: Grammar, readsTrees: (name: string) => boolean = () => false): Node | null {
-	const parser = new PrattParser(tokens, tables, readsTrees)
+export type Reading = { node: Node; remainder?: { why: string; at: number } } | { node: null; why?: string; at: number }
+
+/**
+ * A whole expression from tokens, or null (with why, where a rule knows) when they aren't exactly one.
+ * @param text - the text the tokens were read from (their positions index it)
+ */
+export function parseTokens(text: string, tokens: readonly Token[], tables: Grammar, options: ParseOptions = {}): Reading {
+	const parser = new PrattParser(text, tokens, tables, options)
 	const node = parser.expression(0)
-	return node && parser.done() ? node : null
+	if (!node || !parser.done()) return parser.refusal ? { node: null, ...parser.refusal } : { node: null, at: parser.position() }
+	const tree = tables.whole.reduce((whole, rule) => rule(whole, tokens), node)
+	return parser.setAside ? { node: tree, remainder: parser.setAside } : { node: tree }
 }
 
 /** The parser the rules drive. */
@@ -162,11 +229,18 @@ class PrattParser implements Parser {
 	private i = 0
 	/** Where the tree argument being read starts (its first token), or -1 outside one. */
 	private treeArgumentAt = -1
+	/** How many brackets, arrays and function calls the token being read is inside. */
+	private depth = 0
+	/** The first reason a rule gave for refusing the text, and where its cause is. */
+	refusal: { why: string; at: number } | undefined
+	/** With `remaindersAsTimes`, the first remainder read as `*`, and why it is refused otherwise. */
+	setAside: { why: string; at: number } | undefined
 
 	constructor(
+		private readonly text: string,
 		private readonly tokens: readonly Token[],
 		private readonly tables: Grammar,
-		readonly readsTrees: (name: string) => boolean
+		private readonly options: ParseOptions
 	) {}
 
 	/** Whether every token has been read. */
@@ -174,12 +248,25 @@ class PrattParser implements Parser {
 		return this.i >= this.tokens.length
 	}
 
+	/** Where the next token starts (the end of the text when there is none): where a failed reading stopped. */
+	position(): number {
+		return this.tokens[this.i]?.start ?? this.text.length
+	}
+
+	readsTrees(name: string): boolean {
+		return this.options.readsTrees?.(name) ?? false
+	}
+
 	expression(power: number): Node | null {
 		return this.climb(power, false)
 	}
 
+	bracketed(): Node | null {
+		return this.inside(() => this.climb(0, false))
+	}
+
 	argument(readsTrees: boolean): Node | null {
-		return this.climb(0, readsTrees)
+		return this.inside(() => this.climb(0, readsTrees))
 	}
 
 	peek(): Token | undefined {
@@ -190,11 +277,42 @@ class PrattParser implements Parser {
 		return this.treeArgumentAt >= 0 && this.tokens[this.treeArgumentAt] === token
 	}
 
+	startsOperand(token: Token | undefined): boolean {
+		if (!token) return false
+		const symbol = symbolOf(token)
+		return this.tables.prefix.has(symbol) && !this.tables.infix.has(symbol)
+	}
+
+	source(start: number, end: number): string {
+		return this.text.slice(start, end)
+	}
+
+	refuse(why: string, at: number): null {
+		this.refusal ??= { why, at }
+		return null
+	}
+
+	remainder(left: Node, right: Node | null, why: string, at: number): Node | null {
+		if (!right || !this.options.remaindersAsTimes) return this.refuse(why, at)
+		this.setAside ??= { why, at }
+		return { type: 'binary', op: '*', left, right, start: left.start, end: right.end }
+	}
+
 	take(symbol: string): Token | null {
 		const token = this.tokens[this.i]
 		if (!token || symbolOf(token) !== symbol) return null
 		this.i++
 		return token
+	}
+
+	/** `read`, one level deeper inside brackets. */
+	private inside(read: () => Node | null): Node | null {
+		this.depth++
+		try {
+			return read()
+		} finally {
+			this.depth--
+		}
 	}
 
 	/**
@@ -211,6 +329,7 @@ class PrattParser implements Parser {
 			const next = this.tokens[this.i]
 			const rule = next && this.tables.infix.get(symbolOf(next))
 			if (!rule || rule.power <= power || (rule.argumentOnly && !inArgument)) break
+			if (rule.nestedOnly && this.depth === 0 && !this.options.comparesAtTop) break
 			this.i++
 			left = rule.parse(left, next, this)
 		}

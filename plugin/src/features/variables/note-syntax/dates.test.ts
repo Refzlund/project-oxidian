@@ -1,10 +1,11 @@
 /*
 	Dates in note maths ([[Unit conversions]], time and dates): an ISO date inside a calculation, durations
-	added to dates, and the date functions answering dates in note maths (`=` formulas keep Sheets' serials).
+	added to dates, and the date functions answering dates everywhere, formulas too (rule 20).
 */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { setSystemTime } from 'bun:test'
+import { dateValue } from '../../math/value'
 import { evaluateNote } from '../evaluate'
 import { evaluate, formatValue, parseStrict, type Result } from '../expression'
 import { findQuery } from '../query'
@@ -41,8 +42,10 @@ describe('dates in calculations', () => {
 		expect(value('DAY(TODAY())')).toBe('12')
 	})
 
-	test("`=` formulas keep Sheets' serial numbers", () => {
-		expect(evaluateFormula('=TODAY()', { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) })).toEqual({ value: 46368 })
+	test('`=` formulas answer a date too, which calculates as its serial (rule 20)', () => {
+		const resolver = { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) }
+		expect(evaluateFormula('=TODAY()', resolver)).toEqual({ value: dateValue(46368, 'date') })
+		expect(evaluateFormula('=2026-12-24 - TODAY()', resolver)).toEqual({ value: 12 })
 	})
 
 	test('a date alone is still text, and a date that does not exist is no date', () => {

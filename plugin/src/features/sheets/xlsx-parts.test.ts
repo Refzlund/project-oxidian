@@ -169,6 +169,11 @@ describe('values as typed input', () => {
 		expect(typedInput(false, undefined)).toEqual({ input: 'FALSE' })
 		expect(typedInput({ error: '#N/A' }, undefined)).toEqual({ input: '=#N/A' })
 	})
+
+	test('text that would ask for an answer gets a leading quote, so a CSV can’t bring a calculation in', () => {
+		const asking = ['2 + 3 =', 'SUM(1,2) =', '-2^2 =', '150 + 20% =', '$a + 1 =']
+		expect(asking.map(textInput)).toEqual(asking.map((text) => `'${text}`))
+	})
 })
 
 describe('importing formulas', () => {

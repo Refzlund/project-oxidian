@@ -46,9 +46,10 @@ describe('constants by symbol', () => {
 		expect(findQuery('Note N_A =')?.expression).toBe('N_A')
 	})
 
-	test('`=` formulas read no bare symbol, only CONST', () => {
+	test('`=` formulas read a bare symbol too, as CONST (one language, rule 8)', () => {
 		const resolver = { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) }
-		expect(evaluateFormula('=N_A * 2', resolver)).toHaveProperty('error')
+		expect(evaluateFormula('=N_A * 2', resolver)).toEqual(evaluateFormula('=CONST("N_A") * 2', resolver))
+		expect(evaluateFormula('=N_A * 2', resolver)).toHaveProperty('value')
 		expect(evaluateFormula('=CONST("NA") * 1', resolver)).toHaveProperty('value')
 	})
 })

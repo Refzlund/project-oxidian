@@ -16,9 +16,10 @@
 	Every symbol comes from the one symbol table the maths editor converts with (`math/notation-symbols.ts`),
 	so a symbol means the same in a maths region and in a calculation.
 
-	→ KEY: only note maths reads any of this. `=` formulas follow Google Sheets exactly (decision 2 of
-	  [[One formula language for notes and sheets]]): there `!` is the sheet separator, `>=` the comparison,
-	  and none of these symbols is a token (`sheets/engine/tokens.ts` is untouched).
+	→ KEY: every place reads this, a `=` formula and a spreadsheet cell too (rule 8 of "One maths language"):
+	  Sheets gives none of these symbols a meaning, so reading them changes no Sheets answer. The one
+	  exception is a spreadsheet's `!` after a sheet's name (`'Sheet 2'!A1`), which the cells notation reads
+	  first (`cells.ts`), so it stays the separator there.
 	→ KEY: implicit × is a zero-width operator token put between two operands that would otherwise stand side
 	  by side, which never parsed before. It goes only before a `$variable` (a space between is fine, and is
 	  how the `$` rule wants it written), before `π √ ∛ ∜`, and before a `(` with NO space after a number, a
@@ -216,23 +217,29 @@ const operatorStart = new RegExp(`[-+*/%^<>!${[...operatorCharacters].join('')}]
  */
 const eReader: TokenReader = {
 	order: 660,
-	read({ text }, at, before) {
-		if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{Nd}_.(]/u.test(text[at + 1] ?? '')) return null
-		const last = lastOf(before)
-		const operatorBefore =
-			last !== undefined &&
-			(last.kind === 'function' ||
-				(last.kind === 'operator' && last.op !== '!' && last.op !== implicitTimes) ||
-				(last.kind === 'punctuation' && (last.char === ',' || last.char === ';')))
-		// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
-		// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
-		// place a calculation could start).
-		let next = at + 1
-		while (superscriptCharacters.includes(text[next] ?? ' ')) next++
-		while (text[next] === ' ' || text[next] === '\t') next++
-		const operatorAfter = operatorStart.test(text[next] ?? '')
-		return operatorBefore || operatorAfter ? { kind: 'constant', name: 'e', start: at, end: at + 1 } : null
-	}
+	read: ({ text }, at, before) => (readsConstantE(text, at, before) ? { kind: 'constant', name: 'e', start: at, end: at + 1 } : null)
+}
+
+/**
+ * Whether the `e` at `at` is the constant (see `eReader`). A spreadsheet's name reader asks too (`cells.ts`), so
+ * an `e` the constant doesn't take is the named range `e`.
+ * @param before - the tokens read so far
+ */
+export function readsConstantE(text: string, at: number, before: readonly Token[]): boolean {
+	if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{Nd}_.(]/u.test(text[at + 1] ?? '')) return false
+	const last = lastOf(before)
+	const operatorBefore =
+		last !== undefined &&
+		(last.kind === 'function' ||
+			(last.kind === 'operator' && last.op !== '!' && last.op !== implicitTimes) ||
+			(last.kind === 'punctuation' && (last.char === ',' || last.char === ';')))
+	// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
+	// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
+	// place a calculation could start).
+	let next = at + 1
+	while (superscriptCharacters.includes(text[next] ?? ' ')) next++
+	while (text[next] === ' ' || text[next] === '\t') next++
+	return operatorBefore || operatorStart.test(text[next] ?? '')
 }
 
 /*
@@ -286,12 +293,14 @@ const plusMinusInfix: InfixRule = {
 function constantNode(token: Token): Node | null {
 	if (token.kind !== 'constant') return null
 	const span = { start: token.start, end: token.end }
-	if (token.name === pi) return { type: 'call', name: 'PI', args: [], ...span }
+	// (`symbol`: a spreadsheet's named range called `π` or `e` wins over the constant, rule 8.)
+	if (token.name === pi) return { type: 'call', name: 'PI', args: [], symbol: pi, ...span }
 	if (token.name === 'e')
 		return {
 			type: 'call',
 			name: 'EXP',
 			args: [{ type: 'number', value: 1, ...span }],
+			symbol: 'e',
 			...span
 		}
 	if (token.name === infinity) return { type: 'value', value: Number.POSITIVE_INFINITY, ...span }
@@ -495,7 +504,7 @@ function writtenAsPaperNotation(node: Node, text: string): boolean {
 		case 'unary':
 			return written()[0] !== node.op
 		case 'binary':
-			return node.left.end > node.right.start || text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
+			return node.left.end > node.right.start || text.slice(node.left.end, node.right.start).trim() !== node.op
 		case 'value':
 			return node.value === Number.POSITIVE_INFINITY
 		default:

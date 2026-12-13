@@ -2,16 +2,15 @@
 	──────────────────────────────
 	   Arithmetic on rich values
 	──────────────────────────────
-	`operate` is where both evaluators send an operator when either operand is rich: the sheet
-	evaluator (`sheets/engine/evaluate.ts` `binary`) and the note evaluator (`variables/expression.ts`).
-	Each first turns its plain operands into numbers by its own dialect's rules, so `"5" + 1/3` reads
-	the text as Sheets does in a formula and as notes do in a note.
+	`operate` is where the one evaluator (`sheets/engine/evaluate.ts` `binary`) sends an operator when
+	either operand is rich, in a note, a formula and a cell alike. It first reads its plain operands as
+	numbers by Sheets' rules, so `"5" + 1/3` reads the text as Sheets does.
 
 	The kinds are tried from the most specific: a date, then a quantity, then a complex number, then
 	exact. So `date + 1/2` is a date-time, `date + 3 weeks` a date, `5 km * 1/2` a quantity, `1/2 + 1i`
 	complex.
 
-	→ KEY: plain numbers never come here: the evaluators keep their own, unchanged, float paths.
+	→ KEY: plain numbers never come here: the evaluator keeps its own float path.
 	→ KEY: an integer-valued float combines exactly (`$third * 3` is exactly 1); any other float makes
 	  the answer a float.
 */

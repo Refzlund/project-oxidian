@@ -164,7 +164,7 @@ describe('forms', () => {
 	})
 
 	test('a time with a zone moves only by a duration: a plain number or another operator is refused', () => {
-		const refused = { error: 'A time with a zone moves only by a duration, as in 15:00 CET + 2 hours.' }
+		const refused = { error: 'A time with a zone moves only by a duration, as in 15:00 CET + 2 hours.', code: '#VALUE!' as const }
 		expect(result('9:30 CET + 2')).toEqual(refused)
 		expect(result('9:30 CET - 2')).toEqual(refused)
 		expect(result('9:30 CET - 5 km')).toEqual(refused)
@@ -172,7 +172,7 @@ describe('forms', () => {
 		expect(result('9:30 CET * 2')).toEqual(refused)
 		expect(result('2 hours - 9:30 CET')).toEqual(refused)
 		expect(result('9:30 CET + 5 km')).toEqual(refused)
-		expect(result('17:00 CET + 08:00 PST')).toEqual({ error: expect.stringContaining('only subtract') })
+		expect(result('17:00 CET + 08:00 PST')).toEqual({ error: expect.stringContaining('only subtract'), code: '#VALUE!' })
 	})
 
 	test('a list converts element by element, and arithmetic keeps the zone', () => {
@@ -186,9 +186,9 @@ describe('forms', () => {
 		expect(value('(2026-12-12 17:00 CET - 2026-12-12 08:00 EST) * 24')).toBe('3')
 		expect(value('2026-12-12 17:00 CET < 2026-12-12 12:00 EST')).toBe('TRUE')
 		expect(value('2026-12-12 17:00 CET < 2026-12-12 11:00 EST')).toBe('FALSE')
-		expect(result('2026-12-12 17:00 CET - TODAY()')).toEqual({ error: expect.stringContaining('write the zone of each') })
+		expect(result('2026-12-12 17:00 CET - TODAY()')).toEqual({ error: expect.stringContaining('write the zone of each'), code: '#VALUE!' })
 		// A date with no zone is in the device's own clock, so comparing with one would differ from device to device.
-		expect(result('2026-12-12 15:30 CET < DATE(2026, 12, 12)')).toEqual({ error: expect.stringContaining('both have a time zone') })
+		expect(result('2026-12-12 15:30 CET < DATE(2026, 12, 12)')).toEqual({ error: expect.stringContaining('both have a time zone'), code: '#VALUE!' })
 		expect(equalValues(dateValue(46368.5, 'datetime', 'CET'), dateValue(46368.5, 'datetime'))).toEqual(expect.objectContaining({ error: '#VALUE!' }))
 	})
 

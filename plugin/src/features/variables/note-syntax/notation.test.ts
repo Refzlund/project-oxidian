@@ -351,7 +351,7 @@ describe('`!` is a factorial only in note maths', () => {
 		expect(readsAsNoteMaths('5 != 3')).toBe(false)
 	})
 
-	test("in a `=` formula it stays Sheets' sheet separator, and no paper notation is read", () => {
+	test("in a spreadsheet's formula `!` after a sheet's name stays the separator, and the paper notation is read (rule 8)", () => {
 		expect(parseFormula("='Sheet 2'!A1")).toMatchObject({
 			ok: true,
 			node: { type: 'reference' }
@@ -361,7 +361,10 @@ describe('`!` is a factorial only in note maths', () => {
 			variable: () => ({ value: 3 }),
 			reference: () => ({ error: 'none' })
 		}
-		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) expect(evaluateFormula(formula, resolver)).toHaveProperty('error')
+		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) {
+			expect([formula, evaluateFormula(formula, resolver)]).toEqual([formula, evaluate(parseStrict(formula.slice(1))!, resolver)])
+		}
+		expect(evaluateFormula('=5!', resolver)).toEqual({ value: 120 })
 		expect(findQuery('=5! =')).toBeNull()
 	})
 })

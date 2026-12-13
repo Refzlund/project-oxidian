@@ -225,7 +225,7 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 	test('a muted ? in the answer’s place, its reason on hover, never written', () => {
 		const [answer] = evaluateNote(scan('2 * $E ='), context).answers
 		expect(answerNotice(answer)).toBe(' ?')
-		expect(answer.result).toEqual({ error: '$E is not assigned above this line' })
+		expect(answer.result).toEqual({ error: '$E is not assigned above this line', code: '#NAME?' })
 		expect(answerText(answer)).toBeNull()
 		expect(answerToWrite(answer, '', '', false)).toBeNull()
 		expect(notices('$E$ =')).toEqual([' ?'])

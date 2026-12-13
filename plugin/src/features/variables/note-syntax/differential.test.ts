@@ -25,10 +25,24 @@
 	  `==` equation is prose now, where the old copy's prose check didn't look inside the equation; and a
 	  `D(…)` in the equations of ODE or DSOLVE is notation they read, not a call of an unknown function.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
+	→ KEY: the one language ("One maths language") changes note maths on purpose, and each change explains
+	  only itself (`oneLanguageChange`): `%` is a percentage, so `10 % 3` is refused, naming MOD (rule 3);
+	  `=` and `&` read, as do error literals (`#N/A`), a number ending in its point (`5.`), a note's cells
+	  without braces (`Budget:A4:A6`), empty arguments, and Sheets' strings, where `""` is a quote and `\` an
+	  ordinary character (rules 5–7, 10, 11, 13, 15, 23); a value may differ where a function reads an
+	  error's code (`ERROR.TYPE`, `IFNA`: rule 23), or where a sign or arithmetic operator meets text, which
+	  is a number when Sheets reads one from it (`"50%" * 2`) and otherwise joins with `+` (rule 2). An
+	  unknown function's message is compared without its wording, the one evaluator's now.
+	→ NOTE: those value explanations hold for a whole tree that holds such a node anywhere (an error reader, an
+	  operator on text, a comparison of non-numbers), so a regression elsewhere in the same tree would pass
+	  here; `one-language.test.ts` grades each of those rules on its own examples, and narrowing them to the
+	  node whose value changed is the upgrade if this oracle is kept.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
 	→ GOTCHA: both sides share every live module the copies import (`scripts/note-syntax-base.ts`), so a
 	  change there, the engine's `callDefinition` above all, is invisible here and graded by its own tests.
+	  That includes `parseFormula`, the one grammar since the one language: the old side's `=` formulas read
+	  as today's, so this grades note maths, and `one-language.test.ts` grades every form against the rules.
 */
 
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
@@ -36,12 +50,13 @@ import { join } from 'node:path'
 import { derivativeNotation } from '../../math/functions/ode-system'
 import { complex, exact, isRich } from '../../math/value'
 import { valueKey } from '../../math/value-key'
+import { isCellError } from '../../sheets/model'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
-import { findQuery } from '../query'
+import { findQuery, remainderRefusal } from '../query'
 import type { ReferenceTarget } from '../reference'
 import { assignedExpression, parseEquation, scan } from '../scan'
 import { evaluateNote as oldEvaluateNote } from './base/evaluate'
@@ -216,9 +231,17 @@ const resolver: Resolver = {
 	isAssigned: (name) => name in assigned || name === 'err'
 }
 
-/** A result as comparable text. */
+/**
+ * A result as comparable text. An unknown function's message is the one evaluator's on both sides: the old
+ * copy's wording ("No function FOO") is not a reading.
+ */
 function resultKey(result: Result): string {
-	return 'error' in result ? `error ${result.error}` : `value ${valueKey(result.value)} ${result.from ?? ''} ${result.property ?? ''}`
+	if ('error' in result) return `error ${result.error.replace(/^No function (\S+)$/, "Unknown function: '$1'.")}`
+	// A list whose every element is the one error is that error now (`value-crossing.ts` `fromEngineValue`).
+	const cells = Array.isArray(result.value) ? result.value.flat() : []
+	const first = cells[0]
+	if (isCellError(first) && cells.every((cell) => isCellError(cell) && cell.error === first.error && cell.message === first.message)) return `error ${first.message ?? first.error}`
+	return `value ${valueKey(result.value)} ${result.from ?? ''} ${result.property ?? ''}`
 }
 
 /** Runs `work` twice with the same random numbers, so RAND answers alike on both sides. */
@@ -276,7 +299,167 @@ function withoutSpans(node: unknown): unknown {
 function holdsNewNotation(node: Node, text: string): boolean {
 	const units = node.type === 'unit' || node.type === 'convert'
 	const own = units || node.type === 'array' || node.type === 'equation' || node.type === 'value' || writtenAsNewNotation(node, text) || writesDerivatives(node)
-	return own || childNodes(node).some((child) => holdsNewNotation(child, text))
+	return own || oneLanguageNode(node, text) || childNodes(node).some((child) => holdsNewNotation(child, text))
+}
+
+/*
+	──────────────────────────────
+	   The one language's changes
+	──────────────────────────────
+	What "One maths language" changed in note maths on purpose (see the header's KEY), each told from the
+	old notation by its own node, token or operator, so none can wave through a difference of another kind.
+*/
+
+/**
+ * Whether a node is one the old note parser couldn't make, read by the one language: a percentage (`50%`,
+ * rule 3), an empty argument, an error literal (`#N/A`, rule 23), `=` or `&` between operands (rules 5–7,
+ * 11), a note's cells without braces (`Budget:A4:A6`, rule 15), a number written ending in its point (`5.`,
+ * rule 13), or a string written with Sheets' escapes, `""` for a quote or a `\` kept (rule 10).
+ */
+function oneLanguageNode(node: Node, text: string): boolean {
+	const written = text.slice(node.start, node.end)
+	switch (node.type) {
+		case 'percent':
+		case 'empty':
+		case 'error':
+			return true
+		case 'binary':
+			return node.op === '=' || node.op === '&'
+		case 'external':
+			return !written.startsWith('{{')
+		case 'number':
+			return /\.$/.test(written)
+		case 'string':
+			return sheetsStringEscapes(written)
+		default:
+			return false
+	}
+}
+
+/** Whether a string literal's text uses Sheets' escapes, which the old note parser read otherwise: a doubled quote, or a `\`. */
+function sheetsStringEscapes(written: string): boolean {
+	return written.includes('\\') || /^(["'])[\s\S]*\1\1[\s\S]*\1$/.test(written)
+}
+
+/**
+ * Whether text reads with a token only the one language reads in a note (`oneLanguageNode`'s pieces): `=` or
+ * `&`, an error literal, a number ending in its point, a string with Sheets' escapes, a note's cells without
+ * braces. The old note parser had a reader for none of them, so text that reads with one couldn't read before.
+ */
+function hasOneLanguageTokens(text: string): boolean {
+	return (noteTokens(text) ?? []).some((token) => {
+		const written = text.slice(token.start, token.end)
+		if (token.kind === 'operator') return token.op === '=' || token.op === '&'
+		if (token.kind === 'number') return /\.$/.test(written)
+		if (token.kind === 'string') return sheetsStringEscapes(written)
+		if (token.kind === 'reference') return !written.startsWith('{{')
+		return token.kind === 'error'
+	})
+}
+
+/** Whether an old tree holds `%` between two operands, the remainder it was in notes. */
+function holdsRemainder(tree: unknown): boolean {
+	if (Array.isArray(tree)) return tree.some(holdsRemainder)
+	if (typeof tree !== 'object' || tree === null) return false
+	if ((tree as { op?: unknown }).op === 'mod') return true
+	return Object.values(tree).some(holdsRemainder)
+}
+
+/**
+ * Whether two trees (positions left out) are the same but for the text of string literals: Sheets' strings
+ * keep a `\` the old note parser dropped (`"a\b"`, rule 10).
+ */
+function sameBesideStrings(old: unknown, now: unknown): boolean {
+	const isString = (tree: unknown) => typeof tree === 'object' && tree !== null && (tree as { type?: unknown }).type === 'string'
+	if (isString(old) && isString(now)) return true
+	if (Array.isArray(old) || Array.isArray(now)) {
+		return Array.isArray(old) && Array.isArray(now) && old.length === now.length && old.every((item, i) => sameBesideStrings(item, now[i]))
+	}
+	if (typeof old !== 'object' || old === null || typeof now !== 'object' || now === null) return Bun.deepEquals(old, now, true)
+	const keys = new Set([...Object.keys(old), ...Object.keys(now)])
+	return [...keys].every((key) => sameBesideStrings((old as Record<string, unknown>)[key], (now as Record<string, unknown>)[key]))
+}
+
+/** The functions that read an error's code, which the one evaluator keeps (rule 23) where the old copy's was `#VALUE!`. */
+const errorReaders = new Set(['ERROR.TYPE', 'ISNA', 'IFNA', 'ISERR', 'ISERROR', 'IFERROR'])
+
+/** Whether a tree calls a function that reads an error's code. */
+function readsErrorCode(node: Node): boolean {
+	return (node.type === 'call' && errorReaders.has(node.name)) || childNodes(node).some(readsErrorCode)
+}
+
+/**
+ * Whether a tree applies a sign or an arithmetic operator to text: Sheets reads a number from text that holds
+ * one (`"50%" * 2` is 1, `"1,000" + 1` is 1001), and `+` joins text that holds none (rule 2), where the old
+ * copy joined or refused.
+ */
+function operatesOnText(node: Node, values: Resolver): boolean {
+	const isText = (part: Node) => {
+		const result = evaluate(part, values)
+		return 'value' in result && (typeof result.value === 'string' || (Array.isArray(result.value) && result.value.flat().some((item) => typeof item === 'string')))
+	}
+	if (node.type === 'unary' && isText(node.operand)) return true
+	if (node.type === 'binary' && ['+', '-', '*', '/', '^'].includes(node.op) && (isText(node.left) || isText(node.right))) return true
+	return childNodes(node).some((child) => operatesOnText(child, values))
+}
+
+/**
+ * Whether a tree compares as Sheets does where the old copy compared otherwise: a comparison with text, a
+ * boolean or a list on a side (numbers come before text, and text before TRUE and FALSE, rule 18; a list
+ * compares element by element, rule 19), or a `+` sign on TRUE or FALSE, which Sheets leaves as it is where
+ * the old copy made it 1 or 0.
+ */
+function comparesAsSheets(node: Node, values: Resolver): boolean {
+	const valueOf = (part: Node) => {
+		const result = evaluate(part, values)
+		return 'value' in result ? result.value : undefined
+	}
+	const notNumber = (value: unknown) => typeof value === 'string' || typeof value === 'boolean' || Array.isArray(value)
+	if (node.type === 'binary' && ['=', '<', '<=', '>', '>=', '<>'].includes(node.op) && (notNumber(valueOf(node.left)) || notNumber(valueOf(node.right)))) return true
+	if (node.type === 'unary' && node.op === '+' && typeof valueOf(node.operand) === 'boolean') return true
+	return childNodes(node).some((child) => comparesAsSheets(child, values))
+}
+
+/** Whether a tree holds a percentage (`10%`). */
+function holdsPercent(node: Node): boolean {
+	return node.type === 'percent' || childNodes(node).some(holdsPercent)
+}
+
+/**
+ * Whether a remainder the old copy read before a sign (`10 % -3`) is a percentage and an operator now, as in
+ * Sheets (`10% - 3`, rule 3): the old tree held the remainder, the new one a percentage, the text a `%` before
+ * a sign. The tree and the value change together there.
+ */
+function percentBeforeSign(text: string, oldTree: unknown, node: Node): boolean {
+	return /%\s*[-+]/.test(text) && holdsRemainder(oldTree) && holdsPercent(node)
+}
+
+/** Whether an old tree holds a string with a quote in it, which the old note parser read from `\"` or `\'`. */
+function holdsQuotedQuote(tree: unknown): boolean {
+	if (Array.isArray(tree)) return tree.some(holdsQuotedQuote)
+	if (typeof tree !== 'object' || tree === null) return false
+	const { type, value } = tree as { type?: unknown; value?: unknown }
+	if (type === 'string' && typeof value === 'string' && /["']/.test(value)) return true
+	return Object.values(tree).some(holdsQuotedQuote)
+}
+
+/**
+ * Whether one text's difference is one the one language makes (the header's KEY), told by the old reading and
+ * the new: a remainder now refused, or before a sign now a percentage; a `\"` that no longer escapes its quote;
+ * strings that keep a `\`; or the same reading whose value differs where a function reads an error's code, an
+ * operator meets text, a comparison or a `+` sign follows Sheets, or zero to a negative power divides by zero.
+ */
+function oneLanguageChange(text: string, before: Reading, after: Reading, node: Node | null): boolean {
+	if (!after.parsed) {
+		const remainder = holdsRemainder(before.tree) && remainderRefusal(text, { place: 'note' }) !== null
+		const escapedQuote = holdsQuotedQuote(before.tree) && /\\["']/.test(text)
+		return remainder || escapedQuote
+	}
+	if (node === null) return false
+	if (percentBeforeSign(text, before.tree, node)) return true
+	if (!Bun.deepEquals(before.tree, after.tree, true)) return sameBesideStrings(before.tree, after.tree) && text.includes('\\')
+	const sameReading = before.maths === after.maths && Bun.deepEquals(before.facts, after.facts, true)
+	return sameReading && (readsErrorCode(node) || operatesOnText(node, resolver) || comparesAsSheets(node, resolver) || zeroToNegativePower(node, before, after))
 }
 
 /** Whether a tree holds an ODE or DSOLVE whose equations write a derivative as `D(…)` (`writesDerivatives`). */
@@ -307,7 +490,7 @@ function writtenAsNewNotation(node: Node, text: string): boolean {
 		case 'unary':
 			return written(node, text)[0] !== node.op
 		case 'binary':
-			return text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
+			return text.slice(node.left.end, node.right.start).trim() !== (node.op === ('mod' as string) ? '%' : node.op)
 		default:
 			return false
 	}
@@ -409,7 +592,9 @@ function hasUnitTokens(text: string): boolean {
 
 /** Whether a tree's positions are sane: each part inside its parent, the root covering the text. */
 function spansNest(node: Node, text: string, outer = { start: 0, end: text.length }): boolean {
-	if (node.start < outer.start || node.end > outer.end || node.start >= node.end) return false
+	// An empty argument (`SUM(1,)`) is the one node with nothing written: it sits where its comma ends.
+	const width = node.type === 'empty' ? node.start <= node.end : node.start < node.end
+	if (node.start < outer.start || node.end > outer.end || !width) return false
 	return childNodes(node).every((child) => spansNest(child, text, node))
 }
 
@@ -453,11 +638,11 @@ function readNew(text: string, parse: (text: string) => Node | null = parseStric
 
 /**
  * Whether text has the new notation's pieces: `==`, a digit straight before an `i` that ends a word (`3i`),
- * a unit, currency, conversion or date token, or a `{` or `}` that isn't part of a `{{…}}`. Only such text
- * may answer differently at all.
+ * a unit, currency, conversion or date token, a token only the one language reads (`hasOneLanguageTokens`),
+ * or a `{` or `}` that isn't part of a `{{…}}`. Only such text may answer differently at all.
  */
 function hasNewCharacters(text: string): boolean {
-	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text) || hasUnitTokens(text) || hasNotationTokens(text)) return true
+	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text) || hasUnitTokens(text) || hasNotationTokens(text) || hasOneLanguageTokens(text)) return true
 	let rest = text
 	for (let before = ''; before !== rest; ) {
 		before = rest
@@ -469,6 +654,7 @@ function hasNewCharacters(text: string): boolean {
 /** A difference the new notation explains: the old parser refused text that now holds an array or equation. */
 function explained(text: string, before: Reading, after: Reading, parse: (text: string) => Node | null = parseStrict): boolean {
 	const node = parse(text)
+	if (before.parsed && oneLanguageChange(text, before, after, node)) return true
 	if (before.parsed) {
 		// An ISO date the old parser read as subtractions (`2026-12-24 - 1` as 2026 - 12 - 24 - 1): a wrong old
 		// answer the dates notation changes, as the task note says (Math Q10).
@@ -484,8 +670,10 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 		return sameReading && node !== null && (operatesOnList(node, resolver) || callsDialectFunction(node) || onlyDatesForSerials(text, node))
 	}
 	if (node) return holdsNewNotation(node, text)
-	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so.
-	return !before.maths && hasNewCharacters(text)
+	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so. Or
+	// they no longer read: a `\"` that no longer escapes its quote (rule 10) leaves the rest of the string open.
+	if (before.maths) return !after.maths && /\\["']/.test(text)
+	return hasNewCharacters(text)
 }
 
 /**
@@ -516,7 +704,7 @@ function operatesOnList(node: Node, values: Resolver): boolean {
 function callsDialectFunction(node: Node): boolean {
 	if (node.type === 'call') {
 		const definition = functionDefinitions.get(node.name)
-		if (definition && (definition.call === 'nodes' || definition.sheetsForm !== undefined)) return true
+		if (definition && (definition.call === 'nodes' || /^(COMPLEX|IM)/.test(node.name))) return true
 	}
 	return childNodes(node).some(callsDialectFunction)
 }
@@ -545,6 +733,61 @@ function formulaHidesProseInEquation(text: string): boolean {
 function holdsNewText(text: string | undefined): boolean {
 	const node = text === undefined ? null : parseStrict(text)
 	return node !== null && text !== undefined && holdsNewNotation(node, text)
+}
+
+/** Whether a calculation or formula's text (a leading `=` allowed) reads as a lone value, which asks nothing (rule 24). */
+function asksNothing(text: string): boolean {
+	const node = parseStrict(text.replace(/^\s*=/, ''))
+	return node !== null && !isCalculation(node)
+}
+
+/**
+ * Whether a power's error is Sheets' `#DIV/0!` where the old copy's was "Not a finite number": zero to a negative
+ * power (`0^-1`), which divides by zero. Both are errors; the one evaluator gives Sheets' (rule 23).
+ */
+function zeroToNegativePower(node: Node, before: Reading, after: Reading): boolean {
+	const holdsPower = (part: Node): boolean => (part.type === 'binary' && part.op === '^') || childNodes(part).some(holdsPower)
+	return before.value === 'error Not a finite number' && after.value === 'error Division by zero' && holdsPower(node)
+}
+
+/** Whether a calculation or formula's text (a leading `=` allowed) is a remainder the one language refuses, naming MOD (rule 3). */
+function refusesRemainder(text: string): boolean {
+	return remainderRefusal(text.replace(/^\s*=/, ''), { place: 'note' }) !== null
+}
+
+/**
+ * Whether an old error is a refusal the one language words otherwise, and still refuses: `$Q1` is a variable in
+ * a note now (rule 14), not "a cell", and a `=` formula reading a cell, which a note has none of, may be refused
+ * by the grammar first (`{{=A1&"}}`, its string open).
+ */
+function changedRefusal(old: string): boolean {
+	return / is a cell; write \{\{\$/.test(old) || old === 'A note has no cells to refer to.'
+}
+
+/**
+ * Whether a calculation the one language refuses (`now`, rules 3 and 16) replaces only what the refusal is
+ * for: the old parser answered nothing, or a remainder (`10 % 3`), or the stretch straight after a number's
+ * comma (`5 + 1` of `1,5 + 1`), which the refusal now covers to the same end.
+ */
+function refusalReplaces(old: Item | null | undefined, now: Item): boolean {
+	if (!old) return true
+	const [oldExpression, nowExpression] = [old.expression ?? '', now.expression ?? '']
+	if (refusedRemainder(oldExpression)) return true
+	const lead = nowExpression.slice(0, old.start - now.start)
+	return old.start > now.start && /\d,$/.test(lead) && nowExpression.endsWith(oldExpression)
+}
+
+/** `refusalReplaces` for a line's calculation found, old and new (`findQuery`'s matches); false when the new one isn't refused. */
+function refusalExplains(old: ReturnType<typeof oldFindQuery>, now: ReturnType<typeof findQuery>): boolean {
+	if (!now?.refused) return false
+	const asItem = (match: { expression: string; expressionStart: number }): Item => ({ start: match.expressionStart, expression: match.expression })
+	return refusalReplaces(old && asItem(old), asItem(now))
+}
+
+/** Whether text the old parser read held a remainder (`10 % 3`) that the one language refuses (rule 3). */
+function refusedRemainder(text: string | undefined): boolean {
+	const node = text === undefined ? null : old.parseStrict(text)
+	return node !== null && text !== undefined && holdsRemainder(fromOld(node)) && remainderRefusal(text, { place: 'note' }) !== null
 }
 
 /** How many inputs differed in a way the new notation explains, for the summary. */
@@ -620,6 +863,8 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			const is = now.get(place)
 			if (Bun.deepEquals(was, is, true)) continue
 			if (is && itemText(is).some(holdsNewText)) continue
+			// An assignment's value the one language refuses as a remainder (`**$r = 10 % 3**`, rule 3).
+			if (kind !== 'queries' && is && itemText(is).some(refusesRemainder)) continue
 			// A maths region asking for its answer (`$\frac12$ =`) is a new kind of calculation ([[Calculate LaTeX
 			// formulas]]), where the old scanner found none. One taking a calculation's place stays a difference.
 			if (kind === 'queries' && !was && is && 'latex' in is && is.latex) continue
@@ -628,12 +873,19 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			if (kind === 'queries' && !was && is && 'maths' in is && is.maths) continue
 			const end = (item: Item) => (item as { end?: number }).end
 			if (kind === 'queries' && was && !is && [...now.values()].some((q) => 'maths' in q && q.maths && end(q) === end(was))) continue
+			// A calculation the one language refuses (rules 3 and 16) where the old parser answered only what the
+			// refusal is for: its place taken, and the old one gone from a later start.
+			const refused = (item: Item) => (item as { refused?: string }).refused !== undefined
+			if (kind === 'queries' && is && refused(is) && refusalReplaces([...old.values()].find((q) => end(q) === end(is)), is)) continue
+			if (kind === 'queries' && was && !is && [...now.values()].some((q) => refused(q) && end(q) === end(was) && refusalReplaces(was, q))) continue
 			// A calculation is the longest stretch of maths before its `=` (Math Q10): new notation before it
 			// (`(2 + 3i) * $z =`) makes it start earlier, so the old one is gone from its place but covered.
 			if (was && !is && grownOver(was, now.values())) continue
 			// The old copy's prose check (`readsProse`) doesn't look inside an `==` equation, so it took
 			// `=DSOLVE(D($y, $t) == B1 * $y, …)` for a formula; a note has no cells, and now it is prose.
 			if (was && !is && itemText(was).some(formulaHidesProseInEquation)) continue
+			// A lone value asks nothing now, with a `=` before it or ` =` after (`={1, 2}`, `=#N/A`: rule 24).
+			if (kind === 'queries' && was && !is && itemText(was).some(asksNothing)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
 		}
 	}
@@ -683,7 +935,8 @@ function leavesOutBoundNames(item: Item): boolean {
  */
 function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: Result, is: Result): boolean {
 	const texts = itemText(item)
-	if (texts.some(holdsNewText)) return true
+	if (texts.some((text) => holdsNewText(text) || refusesRemainder(text))) return true
+	if ('error' in was && 'error' in is && changedRefusal(was.error)) return true
 	// A date function's answer is a date now: the same serial, shown as a date.
 	const callsDates = texts.some((text) => {
 		const node = parseStrict(text)
@@ -704,7 +957,8 @@ function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: 
 			return formula.ok && callsTreeReader(formula.node)
 		}
 		const node = parseStrict(text)
-		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node))
+		const oneLanguage = node !== null && (readsErrorCode(node) || operatesOnText(node, values) || comparesAsSheets(node, values))
+		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node) || oneLanguage)
 	})) return true
 	const names = texts.flatMap((text) => [...text.matchAll(/\\?\$([\p{L}_][\p{L}\p{N}_]*)/gu)].map((m) => m[1]))
 	return names.some((name) => resultKey(before.evaluation.valueAt(name, at)) !== resultKey(after.evaluation.valueAt(name, at)))
@@ -739,15 +993,25 @@ describe('the old note parser against the new one', () => {
 		expect(notes.length).toBeGreaterThan(1000)
 	})
 
-	test('the oracle notices: a parser that reads `-` as `+` differs, and so does one that refuses `%`', () => {
+	test('the oracle notices: a parser that reads `-` as `+` differs, and so do ones that refuse a power or a string', () => {
 		const swapped = (text: string) => {
 			const node = parseStrict(text)
 			return node?.type === 'binary' && node.op === '-' ? { ...node, op: '+' as const } : node
 		}
-		const noRemainder = (text: string) => (text.includes('%') ? null : parseStrict(text))
-		const sample = ['1 - 2', '$a - $b', '10 % 3', '2 + 2']
+		const noPower = (text: string) => (text.includes('^') ? null : parseStrict(text))
+		const noStrings = (text: string) => (text.includes('"') ? null : parseStrict(text))
+		// `10 % 3` is refused by every parser here, as the one language refuses it (rule 3): that explains itself.
+		const sample = ['1 - 2', '$a - $b', '2 ^ 3', '10 % 3', '2 + 2']
 		expect(unexplainedDifferences(sample, swapped).map((d) => d.text)).toEqual(['1 - 2', '$a - $b'])
-		expect(unexplainedDifferences(sample, noRemainder).map((d) => d.text)).toEqual(['10 % 3'])
+		expect(unexplainedDifferences(sample, noPower).map((d) => d.text)).toEqual(['2 ^ 3'])
+		// Only a `\"` the old parser read as an escaped quote explains a string refused now (rule 10).
+		expect(unexplainedDifferences(['"a" + 1', '"a\\"b"'], noStrings).map((d) => d.text)).toEqual(['"a" + 1'])
+		// A refusal explains only what it is for: the stretch after a number's comma, or a remainder, never a
+		// sentence's own calculation it would take the place of (`$total` in `Scores 3,4,5 $total =`).
+		expect(refusalReplaces({ start: 2, expression: '5 + 1' }, { start: 0, expression: '1,5 + 1' })).toBe(true)
+		expect(refusalReplaces({ start: 0, expression: '10 % 3' }, { start: 0, expression: '10 % 3' })).toBe(true)
+		expect(refusalReplaces({ start: 13, expression: '$total' }, { start: 11, expression: '5 $total' })).toBe(false)
+		expect(refusalReplaces({ start: 0, expression: '2 + 2' }, { start: 0, expression: '2 + 2' })).toBe(false)
 		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
 		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through. A sign on a
 		// date stands in for them too (`- 2026-12-01` was (-2026) - 12 - 1), but not past an operator before it.
@@ -812,10 +1076,11 @@ describe('the old note parser against the new one', () => {
 			const after = [query, assigned, equation] as const
 			if (Bun.deepEquals(before, after, true)) continue
 			// Each part that differs must now hold the new notation: the calculation found, the assigned
-			// expression, or a side of the equation.
+			// expression, or a side of the equation. Or the one language refuses it, saying why (`10 % 3`,
+			// `1,5 + 1`: rules 3 and 16): a calculation found and refused, an old expression a remainder.
 			const explainedParts = [
-				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression),
-				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned),
+				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression) || refusalExplains(before[0], query),
+				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]),
 				Bun.deepEquals(before[2], equation, true) || holdsNewText(equation?.left) || holdsNewText(equation?.right)
 			]
 			if (explainedParts.every(Boolean)) continue
