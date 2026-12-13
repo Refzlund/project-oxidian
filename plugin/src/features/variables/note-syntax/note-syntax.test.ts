@@ -6,6 +6,7 @@ import { separatesArguments } from '../function-context'
 import { findQuery } from '../query'
 import { assignedExpression, scan } from '../scan'
 import { evaluateFormula, isFormula } from '../spreadsheet-functions'
+import { equationRefused } from './equations'
 import { grammar, parseTokens, type Notation } from './grammar'
 import { notations } from './notations'
 import { tokenize } from './tokens'
@@ -186,9 +187,9 @@ describe('equations', () => {
 		}
 	})
 
-	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the parse error', () => {
+	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the refusal, which says how to compare', () => {
 		const resolver = { variable: missing, reference: () => ({ error: 'none' }) }
-		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: 'Formula parse error.', code: '#ERROR!' })
+		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: equationRefused, code: '#ERROR!' })
 		expect(evaluateFormula('=QUOTE($x == 1)', { ...resolver, isAssigned: () => false })).toMatchObject({ value: { kind: 'expression' } })
 		// A resolver that can't say what is assigned counts every name as assigned: `$x` is its own error.
 		expect(evaluateFormula('=QUOTE($x == 1)', resolver)).toEqual({ error: '$x is not assigned above this line', code: '#NAME?' })
@@ -202,8 +203,9 @@ describe('equations', () => {
 		expect(assignedExpression(' QUOTE($x^2 == 4) =')).toBe('QUOTE($x^2 == 4)')
 		expect(assignedExpression(' QUOTE($x^2 == 4) = 2')).toBe('QUOTE($x^2 == 4)')
 		expect(assignedExpression(' QUOTE({1, 2} == {3, 4}) =')).toBe('QUOTE({1, 2} == {3, 4})')
-		// As before: what isn't maths before its `=` stays whole.
-		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3) =')
+		// `==` written to compare asks too, and the value is its refusal, as a remainder's is (`$a %3 + 1 =`).
+		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3)')
+		// As before: what isn't maths before its `=` stays whole (a top-level `==` is no comparison either).
 		expect(assignedExpression(' $a == $b =')).toBe('$a == $b =')
 		// `=` compares inside an argument (rule 7), so this is maths asking for its answer.
 		expect(assignedExpression(' IF($a = 1, 2, 3) =')).toBe('IF($a = 1, 2, 3)')

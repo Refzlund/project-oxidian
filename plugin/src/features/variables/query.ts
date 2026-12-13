@@ -145,7 +145,7 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 			continue
 		}
 		if (!node) {
-			const why = remainderRefusal(expression, { readsTrees, place })
+			const why = mistakeRefusal(expression, { readsTrees, place })
 			// Refused even inside a sentence (`About 50% $a =`): giving way to the shorter `$a` would also answer
 			// `Total 10 % $b + 1 =` with `$b + 1`, a wrong answer where the writer meant the remainder.
 			if (why !== null) return placed(i, why)
@@ -181,17 +181,18 @@ function separatorBefore(text: string, i: number, from: number): { start: number
 }
 
 /**
- * Why `text` is no maths when it would be but for `%` between two operands (`10 % 3`, `$a%3 + $b`), which was
- * the remainder in notes and is a percentage in the one language (rule 3): the grammar's reason, naming MOD.
- * Null for anything else, prose with a `%` in it included ("growth of 10% 3 years running"): the refusal holds
- * only when reading each such `%` as an operator makes the whole text a calculation.
+ * Why `text` is no maths when it would be but for a mistake the grammar names: `%` between two operands
+ * (`10 % 3`, `$a%3 + $b`), which was the remainder in notes and is a percentage in the one language (rule 3),
+ * naming MOD; or `==` written to compare (`IF($a == 3, 1, 2)`), which makes an equation, for SOLVE
+ * (`equations.ts`). Null for anything else, prose with a `%` in it included ("growth of 10% 3 years
+ * running"): the refusal holds only when reading each such mistake as what was meant makes the whole text maths.
  */
-export function remainderRefusal(text: string, options: ReadOptions): string | null {
-	if (!text.includes('%')) return null
-	// One reading with every such `%` read as `*`: `findQuery` asks this at each place a calculation may start,
+export function mistakeRefusal(text: string, options: ReadOptions): string | null {
+	if (!text.includes('%') && !text.includes('==')) return null
+	// One reading with every such mistake read on: `findQuery` asks this at each place a calculation may start,
 	// so reading the text again for each `%` grew with the cube of a long line's length.
-	const reading = readMaths(text, { ...options, remaindersAsTimes: true })
-	return reading.node && reading.remainder ? reading.remainder.why : null
+	const reading = readMaths(text, { ...options, setsMistakesAside: true })
+	return reading.node && reading.mistake ? reading.mistake.why : null
 }
 
 /** Whether a tree reads a named range (a bare word, in a spreadsheet's grammar only). */
@@ -296,7 +297,7 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 	const asking = /\s=$/.test(text)
 	if (asking) {
 		const expression = text.slice(0, -1).trimEnd()
-		const refused = isFormula(expression) ? undefined : (remainderRefusal(expression, formulaOptions) ?? null)
+		const refused = isFormula(expression) ? undefined : (mistakeRefusal(expression, formulaOptions) ?? null)
 		if (refused === null) return null
 		const spaces = /^\s*/.exec(line.slice(textEnd))?.[0].length ?? 0
 		const answerAt = textEnd + spaces
@@ -333,7 +334,7 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 		}
 	}
 
-	const refused = isFormula(text) ? undefined : (remainderRefusal(text, formulaOptions) ?? null)
+	const refused = isFormula(text) ? undefined : (mistakeRefusal(text, formulaOptions) ?? null)
 	if (refused === null) return null
 	return {
 		expression: text,
@@ -354,12 +355,12 @@ const formulaOptions: ReadOptions = { readsTrees, comparesAtTop: true, from: 1 }
 
 /**
  * Why a value written in a note is no maths, when it would be but for a mistake the grammar names
- * (`remainderRefusal`): an assignment's value (`**$r = 10 % 3**`, or `= =10 % 3` with its own `=`) is that
+ * (`mistakeRefusal`): an assignment's value (`**$r = 10 % 3**`, or `= =10 % 3` with its own `=`) is that
  * error rather than the text, as its meaning changed from the remainder it was.
  * @param text - the value as written, its own leading `=` included when it has one
  */
 export function refusedValue(text: string): string | null {
-	return remainderRefusal(text, text.startsWith('=') ? formulaOptions : { readsTrees })
+	return mistakeRefusal(text, text.startsWith('=') ? formulaOptions : { readsTrees })
 }
 
 /** The offset of the last ` = ` (spaces around it) outside quotes, `{{…}}` and brackets; -1 when there is none. */

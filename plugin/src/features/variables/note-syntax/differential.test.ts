@@ -57,7 +57,8 @@ import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
-import { findQuery, remainderRefusal } from '../query'
+import { findQuery, mistakeRefusal, refusedValue } from '../query'
+import { equationRefused } from './equations'
 import type { ReferenceTarget } from '../reference'
 import { calculateQuery } from '../latex/calculate'
 import { asksForFormulaAnswer, assignedExpression, parseEquation, scan, type Query } from '../scan'
@@ -453,7 +454,7 @@ function holdsQuotedQuote(tree: unknown): boolean {
  */
 function oneLanguageChange(text: string, before: Reading, after: Reading, node: Node | null): boolean {
 	if (!after.parsed) {
-		const remainder = holdsRemainder(before.tree) && remainderRefusal(text, { place: 'note' }) !== null
+		const remainder = holdsRemainder(before.tree) && mistakeRefusal(text, { place: 'note' }) !== null
 		const escapedQuote = holdsQuotedQuote(before.tree) && /\\["']/.test(text)
 		return remainder || escapedQuote
 	}
@@ -488,7 +489,8 @@ function writtenAsNewNotation(node: Node, text: string): boolean {
 		case 'postfix':
 			return true
 		case 'call':
-			return written(node, text).slice(0, node.name.length).toUpperCase() !== node.name
+			// (A constant written as a symbol or word, `π`, `pi`, `e`, keeps it as its `symbol`.)
+			return node.symbol !== undefined || written(node, text).slice(0, node.name.length).toUpperCase() !== node.name
 		case 'unary':
 			return written(node, text)[0] !== node.op
 		case 'binary':
@@ -754,7 +756,7 @@ function zeroToNegativePower(node: Node, before: Reading, after: Reading): boole
 
 /** Whether a calculation or formula's text (a leading `=` allowed) is a remainder the one language refuses, naming MOD (rule 3). */
 function refusesRemainder(text: string): boolean {
-	return remainderRefusal(text.replace(/^\s*=/, ''), { place: 'note' }) !== null
+	return mistakeRefusal(text.replace(/^\s*=/, ''), { place: 'note' }) !== null
 }
 
 /**
@@ -795,10 +797,18 @@ function refusalExplains(old: ReturnType<typeof oldFindQuery>, now: ReturnType<t
 	return refusalReplaces(old && asItem(old), asItem(now))
 }
 
+/**
+ * Whether an assignment's value is refused for `==` written to compare (`equations.ts`), so it is that refusal now,
+ * as a refused remainder is, where the old copy kept the whole text: the value's own reason, nothing else's.
+ */
+function refusesEquationSign(text: string): boolean {
+	return refusedValue(text) === equationRefused
+}
+
 /** Whether text the old parser read held a remainder (`10 % 3`) that the one language refuses (rule 3). */
 function refusedRemainder(text: string | undefined): boolean {
 	const node = text === undefined ? null : old.parseStrict(text)
-	return node !== null && text !== undefined && holdsRemainder(fromOld(node)) && remainderRefusal(text, { place: 'note' }) !== null
+	return node !== null && text !== undefined && holdsRemainder(fromOld(node)) && mistakeRefusal(text, { place: 'note' }) !== null
 }
 
 /** How many inputs differed in a way the new notation explains, for the summary. */
@@ -1113,7 +1123,7 @@ describe('the old note parser against the new one', () => {
 			// `1,5 + 1`: rules 3 and 16): a calculation found and refused, an old expression a remainder.
 			const explainedParts = [
 				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression) || refusalExplains(before[0], query) || startedInsideTime(line, before[0]?.expressionStart),
-				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]),
+				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]) || refusesEquationSign(assigned),
 				Bun.deepEquals(before[2], equation, true) || holdsNewText(equation?.left) || holdsNewText(equation?.right)
 			]
 			if (explainedParts.every(Boolean)) continue

@@ -343,6 +343,24 @@ describe('`e` only beside an operator, never in prose or `$variables`', () => {
 	})
 })
 
+describe('`pi` is π where `e` would be the constant: beside an operator or as an argument', () => {
+	test('in any case, as a function name is', () => {
+		expect(shown('sin(pi/2)')).toBe('1')
+		expect(shown('2 * pi')).toBe(shown('2 * π'))
+		expect(shown('Pi * 2')).toBe(shown('π * 2'))
+		expect(shown('ROUND(PI, 2)')).toBe('3.14')
+		expect(shown('2 * pi²')).toBe(shown('2 * π²'))
+		expect(findQuery('Circle: 2 * pi * $r =')?.expression).toBe('2 * pi * $r')
+	})
+
+	test('alone, in a word, a name or a call it is no constant', () => {
+		for (const text of ['pi', '(pi)', 'pi pi', 'api * 2', 'pi2 + 1', 'pi_x + 1', '2pi + 1', 'pie + 1', 'pi.x + 1']) expect(shown(text)).toBe('not maths')
+		expect(shown('pi()')).toBe(shown('PI()'))
+		expect(findQuery('Raspberry Pi 4 - 2 =')?.expression).toBe('4 - 2')
+		expect(findQuery('pi =')).toBeNull()
+	})
+})
+
 describe('`!` is a factorial only in note maths', () => {
 	test('it must touch its operand, and `5!=` still asks nothing', () => {
 		for (const text of ['5 !', '5!!', '!5', '"a"!', '{1}!']) expect(shown(text)).toBe('not maths')
