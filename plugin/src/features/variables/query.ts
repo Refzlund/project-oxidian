@@ -2,7 +2,9 @@ import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
 import { readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
+import { writtenFractionAt } from './note-syntax/fractions'
 import { holdsQuestionInWords } from './note-syntax/words'
+import { variableNameSource } from './reference'
 import { isFormula, readsTrees } from './spreadsheet-functions'
 
 /** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
@@ -162,6 +164,11 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths. In a cell,
 		// a bare word is prose too (`Total: 2 * 3 =`), as it is in a note: only a formula reads named ranges.
 		if (!isCalculation(node) || callsUnknownFunction(node) || holdsName(node)) continue
+		// A `$variable` starting the line, then a number (`$a 2 + 1 =`, `$a ½ =`): implicit × never goes before a
+		// number, so the maths would start after the variable and answer without it. Refused with how to write the
+		// product. With words before the variable it is the sentence's, as `Week 3 $sales =` is the other way round.
+		const beside = variableBeside(before, i, from)
+		if (beside && startsLine(before, from, beside.start)) return placed(beside.start, beside.why)
 		const match = placed(i)
 		if (startsLine(before, from, i)) return match
 		if (holdsQuestionInWords(node)) continue
@@ -169,6 +176,26 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		proseLike ??= match
 	}
 	return proseLike
+}
+
+// A `$variable` (or `\$variable`, as typed) and the spaces after it, ending the text.
+const variableThenSpace = new RegExp(String.raw`\\?\$(${variableNameSource})[ \t]+$`, 'u')
+
+// A number as written: digits with a decimal point or without.
+const writtenNumber = /\d*\.?\d+/y
+
+/**
+ * The `$variable` written straight before `i`, a space between, when a number or a set fraction starts at `i`
+ * (`$a 2`, `$a ½`): where the variable starts, and how to write the product meant. Null otherwise.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function variableBeside(text: string, i: number, from: number): { start: number; why: string } | null {
+	writtenNumber.lastIndex = i
+	const end = writtenFractionAt(text, i)?.end ?? (writtenNumber.test(text) ? writtenNumber.lastIndex : null)
+	if (end === null) return null
+	const variable = variableThenSpace.exec(text.slice(from, i))
+	if (!variable) return null
+	return { start: from + variable.index, why: `A number after a $variable isn't multiplied by it: write $${variable[1]} * ${text.slice(i, end)}` }
 }
 
 /**

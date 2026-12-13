@@ -64,6 +64,19 @@ describe('findQuery', () => {
 	test('a negative number after text', () => {
 		expect(expr('Total: -3 + 5 =')).toBe('-3 + 5')
 	})
+
+	test('a $variable starting the line, then a number, is refused with the product to write, never answered without it', () => {
+		const why = (number: string) => `A number after a $variable isn't multiplied by it: write $a * ${number}`
+		expect(findQuery('$a 2 + 1 =')).toMatchObject({ expression: '$a 2 + 1', expressionStart: 0, refused: why('2') })
+		expect(findQuery('- \\$a 2.5 * 2 =')).toMatchObject({ expression: '\\$a 2.5 * 2', refused: why('2.5') })
+		expect(findQuery('| x | $a ½ = |')).toMatchObject({ expression: '$a ½', refused: why('½') })
+		// With words before it, the variable is the sentence's, as `Week 3 $sales =` is the other way round.
+		expect(findQuery('Rent $a 2 + 1 =')).toMatchObject({ expression: '2 + 1' })
+		expect(findQuery('Rent $a 2 + 1 =')?.refused).toBeUndefined()
+		// An operator between, or a number first, is maths as before.
+		expect(findQuery('$a + 2 =')?.refused).toBeUndefined()
+		expect(findQuery('2 $a =')?.refused).toBeUndefined()
+	})
 })
 
 describe('what calculations read since formulas do', () => {

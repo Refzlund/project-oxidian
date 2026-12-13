@@ -771,14 +771,16 @@ function changedRefusal(old: string): boolean {
 /**
  * Whether a calculation the one language refuses (`now`, rules 3 and 16) replaces only what the refusal is
  * for: the old parser answered nothing, or a remainder (`10 % 3`), or the stretch straight after a number's
- * comma (`5 + 1` of `1,5 + 1`), which the refusal now covers to the same end.
+ * comma (`5 + 1` of `1,5 + 1`), or after a `$variable` and a space (`2 + 1` of `$a 2 + 1`, which answered
+ * without the variable), which the refusal now covers to the same end.
  */
 function refusalReplaces(old: Item | null | undefined, now: Item): boolean {
 	if (!old) return true
 	const [oldExpression, nowExpression] = [old.expression ?? '', now.expression ?? '']
 	if (refusedRemainder(oldExpression)) return true
 	const lead = nowExpression.slice(0, old.start - now.start)
-	return old.start > now.start && /\d,$/.test(lead) && nowExpression.endsWith(oldExpression)
+	const afterVariable = /^\\?\$[\p{L}_][\p{L}\p{N}_]*[ \t]+$/u.test(lead)
+	return old.start > now.start && (/\d,$/.test(lead) || afterVariable) && nowExpression.endsWith(oldExpression)
 }
 
 /**
@@ -1058,6 +1060,8 @@ describe('the old note parser against the new one', () => {
 		expect(refusalReplaces({ start: 0, expression: '10 % 3' }, { start: 0, expression: '10 % 3' })).toBe(true)
 		expect(refusalReplaces({ start: 13, expression: '$total' }, { start: 11, expression: '5 $total' })).toBe(false)
 		expect(refusalReplaces({ start: 0, expression: '2 + 2' }, { start: 0, expression: '2 + 2' })).toBe(false)
+		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1' })).toBe(true)
+		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '$a + 2 + 1' })).toBe(false)
 		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
 		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through. A sign on a
 		// date stands in for them too (`- 2026-12-01` was (-2026) - 12 - 1), but not past an operator before it.
