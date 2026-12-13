@@ -19,11 +19,12 @@ import { moveToTrash } from './vault-trash'
 	  again: `tools/vault-io.ts` `updateCompanion`), so a save of the open view landing in between is never
 	  overwritten.
 	→ GOTCHA: a note sync keeps on demand is only a placeholder here: its frontmatter. Read, it looks like a
-	  note with no annotations; written or trashed, sync takes it for a real change and loses its annotations
-	  on every device. So the reader downloads every such note first, the main note too, and refuses the PDF
-	  (`NotesNotHere`) when it can't: before a tool rewrites a PDF, makes a new one, carries annotations or
-	  trashes anything. Without sync to ask, a part without its annotations block is the only sign
-	  (`wholeHere`); a main note can lack one (made for comments before any annotation).
+	  note with no annotations. Trashed, it is a real delete on every device. Written into, sync merges the
+	  write below the note's own text when it comes down, so what was written lands in a second annotations
+	  block that is never read. So the reader downloads every such note first, the main note too, and
+	  refuses the PDF (`NotesNotHere`) when it can't: before a tool rewrites a PDF, makes a new one, carries
+	  annotations or trashes anything. Without sync to ask, a part without its annotations block is the only
+	  sign (`wholeHere`); a main note can lack one (made for comments before any annotation).
 */
 
 /** One of a PDF's notes as read: the file, its text and what it holds. */

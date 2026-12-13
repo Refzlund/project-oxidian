@@ -4,15 +4,16 @@
 	──────────────────────────────
 	Sync's on demand keeps a file as a placeholder on a device: a note another device made arrives as one,
 	and a note unused for a while goes back to one. A note's placeholder is its frontmatter alone. Read, it
-	looks like a companion note with no annotations; written into or trashed, sync takes it for a real change,
-	and the annotations are lost on every device. So whatever reads a PDF's notes asks here first: the live
-	store, and the shared reader every tool uses (`companion-files.ts` `readCompanionFiles`).
+	looks like a companion note with no annotations. Trashed, it is a real delete on every device. Written
+	into, sync merges the write below the note's own text when it comes down, so annotations written into it
+	land in a second annotations block that is never read. So whatever reads a PDF's notes asks here first:
+	the live store, and the shared reader every tool uses (`companion-files.ts` `readCompanionFiles`).
 
 	→ KEY: set once, when the PDF feature loads (`features/pdf/index.ts`), from the plugin's sync engine; none
 	  without sync. Asked through a getter, so sync turned on or off later is followed.
 	→ NOTE: sync clears a file unused for its quiet period (7 days by default), even a note whose PDF is open.
-	  What opens or reads a PDF's notes says it uses them (`markUsed`); what only shows them (embeds,
-	  previews) doesn't.
+	  What opens a PDF or reads its notes for a tool says it uses them (`markUsed`). What only shows them
+	  (embeds, previews) doesn't, though a note an embed has sync download is marked used by sync itself.
 */
 
 /** What the PDF feature asks of sync's files on demand (the plugin's sync engine). */
@@ -61,15 +62,21 @@ export function downloadQueued(path: string): Promise<boolean> {
 	return onDemand()?.downloadNow(path) ?? Promise.resolve(true)
 }
 
+/** The marks still to tell sync, one after another (see `markUsed`). */
+let marking: Promise<void> = Promise.resolve()
+
 /**
  * Tells sync a file is in use here (an open PDF's notes, a tool's read), so the quiet period after which it
  * turns the file back into a placeholder starts again. Nothing without sync. Not waited for: a failure is
  * logged, and costs only that the file may be cleared sooner (it is downloaded again when needed).
+ *
+ * Marks go to sync one after another, each once the one before is done: sync's mark rewrites one whole map of
+ * when each file was used, read as a copy, so two marks at once keep only one of them.
  */
 export function markUsed(path: string): void {
 	const files = onDemand()
 	if (!files) return
-	files.markUsed(path).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
+	marking = marking.then(() => files.markUsed(path)).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
 }
 
 /**

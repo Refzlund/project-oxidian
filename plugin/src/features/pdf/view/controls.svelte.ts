@@ -1,3 +1,16 @@
+import type { CompanionStore } from '../store/companion-store.svelte'
+
+/** What the read-only notice follows of the open PDF's annotations (`CompanionStore`). */
+export type ReadOnlySource = Pick<CompanionStore, 'status' | 'notesMissing' | 'retry'>
+
+/** The read-only notice above the pages: what it says, and whether it offers *Try again*. */
+export interface ReadOnlyNotice {
+	/** The sentence shown: why changes are refused, and until when. */
+	text: string
+	/** *Try again* is offered: some notes couldn't be downloaded, and asking again may bring them. */
+	retry: boolean
+}
+
 /** What the PDF view's controls do; the view supplies these. */
 export interface PdfControlActions {
 	/** Moves the view to a 1-based page. */
@@ -16,14 +29,15 @@ export interface PdfControlActions {
 	back(): void
 	/** Shows or hides what cleared areas cover. */
 	showOriginals(on: boolean): void
-	/** Asks sync again for the notes that couldn't be downloaded (*Try again*). */
-	retryNotes(): void
+	/** Tells the person something (a notice). */
+	say(message: string): void
 }
 
 /**
  * The state of the PDF view's controls at the top of the editor: the page field (`3 / 24`), the zoom, find,
- * *Back* after zoom to area, *Show originals*, and the read-only notice. The view updates it;
- * `PdfControls.svelte` and `PdfZoomLabel.svelte` show it.
+ * *Back* after zoom to area, *Show originals*, and the read-only notice, which follows the open PDF's
+ * annotations (`store`) and says why they can't be changed. The view updates it; `PdfControls.svelte` and
+ * `PdfZoomLabel.svelte` show it.
  */
 export class PdfControls {
 	/** The page in view, 1-based. */
@@ -51,10 +65,20 @@ export class PdfControls {
 	hasCovers = $state(false)
 	/** What cleared areas cover is shown. */
 	uncovered = $state(false)
+	/** The open PDF's annotations, while a PDF is open: what the read-only notice follows. */
+	store: ReadOnlySource | null = $state.raw(null)
 	/** The annotations can't be changed: they wait for the PDF they belong to, or for the notes (`notesMissing`). */
-	waiting = $state(false)
+	waiting = $derived(this.store?.status === 'waiting')
 	/** Some of the notes holding the annotations aren't on this device yet (sync keeps them on demand). */
-	notesMissing = $state(false)
+	notesMissing = $derived(this.store?.notesMissing ?? false)
+	/** What the notice above the pages says while the annotations can't be changed; null while they can. */
+	readOnly: ReadOnlyNotice | null = $derived(
+		this.notesMissing
+			? { text: 'Some notes holding this PDF’s annotations aren’t on this device yet (sync keeps them on demand). Until they’re downloaded, annotations can’t be changed.', retry: true }
+			: this.waiting
+				? { text: 'Waiting for the new version of this PDF. Until it’s here, annotations can’t be changed.', retry: false }
+				: null
+	)
 	/** Why the companion note couldn't be saved (the store tries again); null while saving works. */
 	saveError: string | null = $state(null)
 
@@ -69,5 +93,19 @@ export class PdfControls {
 	closeFind(): void {
 		this.findOpen = false
 		this.actions.findClosed()
+	}
+
+	/** What a change refused while the annotations can't be changed says: why, as the notice above the pages does. */
+	get refusal(): string {
+		if (this.notesMissing) return 'These annotations can’t be changed until all the notes holding them are on this device (sync keeps them on demand). Choose “Try again” above the pages once you’re online.'
+		return 'These annotations wait for the new version of this PDF, and can’t be changed until it’s here.'
+	}
+
+	/** *Try again*: asks the store for the notes again (it says what came of it); a failure to ask is logged and said. */
+	retryNotes(): void {
+		this.store?.retry().catch((error: unknown) => {
+			console.error('[Oxidian] PDFs: the notes couldn’t be asked for again', error)
+			this.actions.say(`The notes couldn’t be asked for again: ${error instanceof Error ? error.message : String(error)}`)
+		})
 	}
 }

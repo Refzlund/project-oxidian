@@ -177,11 +177,7 @@ export class PdfEditor extends Component {
 			zoomMenu: (e) => this.#nav.zoomMenu(e),
 			back: () => this.#zoomArea.back(),
 			showOriginals: (on) => this.#showOriginals(on),
-			retryNotes: () =>
-				void this.#opened.current?.store.retry().catch((error: unknown) => {
-					console.error('[Oxidian] PDFs: the notes couldn’t be asked for again', error)
-					new Notice(`The notes couldn’t be asked for again: ${error instanceof Error ? error.message : String(error)}`)
-				})
+			say: (message) => new Notice(message)
 		})
 		this.#zoomArea = new ZoomArea({
 			marquee: (box) => opened()?.layer.setMarquee(box),
@@ -579,11 +575,12 @@ export class PdfEditor extends Component {
 			if (origin !== opened && this.#opened.current === opened) this.#bridge.storeChanged(opened)
 		})
 		const unwatchStatus = watch(() => store.status, (status) => this.#statusChanged(status))
-		const unwatchNotes = watch(() => store.notesMissing, (missing) => (this.#controls.notesMissing = missing))
+		// (The notice above the pages follows the store: why the annotations are read-only, and *Try again*.)
+		this.#controls.store = store
 		opened.unfollow = () => {
 			unfollowStore()
 			unwatchStatus()
-			unwatchNotes()
+			if (this.#controls.store === store) this.#controls.store = null
 		}
 		this.#controls.pages = doc.numPages
 		// (An embed starts on its first page: the fit is the page in view's.)
@@ -678,8 +675,7 @@ export class PdfEditor extends Component {
 	#refused(): void {
 		if (this.#saidReadOnly) return
 		this.#saidReadOnly = true
-		if (this.#opened.current?.store.notesMissing) new Notice('These annotations can’t be changed until all the notes holding them are on this device (sync keeps them on demand). Choose “Try again” above the pages once you’re online.')
-		else new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+		new Notice(this.#controls.refusal)
 	}
 
 	/**
@@ -709,11 +705,9 @@ export class PdfEditor extends Component {
 		)
 	}
 
-	/** The store's status changed: read-only while it waits for the PDF it belongs to. */
+	/** The store's status changed: the editor looks read-only while it waits (for the PDF, or for its notes). */
 	#statusChanged(status: CompanionStore['status']): void {
-		const waiting = status === 'waiting'
-		this.#controls.waiting = waiting
-		this.contentEl.toggleClass('is-read-only', waiting)
+		this.contentEl.toggleClass('is-read-only', status === 'waiting')
 	}
 
 	/** Reads the text lines of the page under a highlighter press (`line-snap.ts`), once per page. */

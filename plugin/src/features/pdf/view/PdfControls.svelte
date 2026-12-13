@@ -102,13 +102,13 @@
 	{/if}
 </div>
 
-{#if controls.notesMissing}
+{#if controls.readOnly}
 	<p class="oxidian-pdf-waiting" role="status">
-		Some notes holding this PDF’s annotations aren’t on this device yet (sync keeps them on demand). Until they’re downloaded, annotations can’t be changed.
-		<button type="button" onclick={() => controls.actions.retryNotes()}>Try again</button>
+		{controls.readOnly.text}
+		{#if controls.readOnly.retry}
+			<button type="button" onclick={() => controls.retryNotes()}>Try again</button>
+		{/if}
 	</p>
-{:else if controls.waiting}
-	<p class="oxidian-pdf-waiting" role="status">Waiting for the new version of this PDF. Until it’s here, annotations can’t be changed.</p>
 {/if}
 
 {#if controls.saveError}
