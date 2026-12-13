@@ -32,7 +32,9 @@
 				active={placed.id === pane.open}
 				onopen={(pointer) => pane.pinPressed(placed.id, pointer)}
 				onhover={(inside) => pane.setHover(inside ? placed.id : null)}
-				ondrop={pane.host.movePin && !box ? (dx, dy) => pane.host.movePin!(placed.id, { x: placed.at.x + dx, y: placed.at.y + dy }) : undefined}
+				ondrop={pane.host.movePin && !box ? () => pane.dropPin(placed.id) : undefined}
+				ondragmove={pane.host.movePin && !box ? (dx, dy) => pane.dragPin(placed.id, dx, dy) : undefined}
+				ondragcancel={pane.cancelDrag}
 			/>
 		{/if}
 	{/each}

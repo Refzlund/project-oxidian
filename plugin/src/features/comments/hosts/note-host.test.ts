@@ -48,11 +48,14 @@ const { Awareness } = await import('y-protocols/awareness')
 const { yCollab } = await import('y-codemirror.next')
 const { formattingExtension } = await import('../../formatting/live-preview')
 const { markNotation } = await import('../../formatting/format-section')
-const { commentThreadAction, threadButtonState } = await import('../../formatting/format-bar')
+const { commentThreadAction, formatBar, threadButtonState } = await import('../../formatting/format-bar')
+// (Obsidian's DOM helpers, which the format bar builds itself with.)
+await import('../../../testing/obsidian-dom')
 const { writeUntrackedTo } = await import('../../sync/editor-binding')
 const { addComment, anchorsOf, canAddComment, noteComments, noteHostOf, threadLooks } = await import('./note-host')
 const { commentsPresent } = await import('./note-anchor')
 type NoteHost = import('./note-host').NoteHost
+type NoteHostServices = Parameters<typeof noteComments>[0]
 type View = InstanceType<typeof EditorView>
 
 const options = { wysiwyg: () => defaultSettings.wysiwyg, textStyles: () => defaultSettings.textStyles }
@@ -61,7 +64,12 @@ let ids = 0
 const makeId = () => `id${String(++ids).padStart(6, '0')}`
 
 /** A note editor with comments, and what its host asked of the UI. */
-function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }, settings = () => defaultSettings.comments) {
+function noteEditor(
+	doc: string,
+	sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> },
+	settings = () => defaultSettings.comments,
+	more: { mountButton?: NoteHostServices['mountButton']; formatBar?: boolean } = {}
+) {
 	const drafts: Draft[] = []
 	const told: string[] = []
 	const services = {
@@ -75,9 +83,12 @@ function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; un
 		draft: (_host: NoteHost, draft: Draft) => void drafts.push(draft),
 		open: () => {},
 		hover: () => {},
-		noteOf: () => ({ path: 'Note.md', owner: {} })
+		noteOf: () => ({ path: 'Note.md', owner: {} }),
+		openPanel: () => void told.push('panel'),
+		mountButton: more.mountButton
 	}
 	const extensions = [livePreview, markNotation.of('marks'), formattingExtension(options), noteComments(services)]
+	if (more.formatBar) extensions.push(formatBar(options))
 	if (sync) extensions.push(yCollab(sync.ytext, new Awareness(sync.ytext.doc!), { undoManager: sync.undo }))
 	else extensions.push(history())
 	const view = new EditorView({ state: EditorState.create({ doc, extensions }), parent: window.document.body as unknown as HTMLElement })
@@ -233,8 +244,52 @@ describe('typing in a note', () => {
 	})
 })
 
+describe('the "Add comment" button beside the formatting button', () => {
+	test('it follows the selection: dimmed with nothing selected, lit once text is, dimmed again after (mutant: always lit)', async () => {
+		const { view } = noteEditor('Some text here')
+		await hostOf(view)
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: true })
+		select(view, 'text')
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: false })
+		view.dispatch({ selection: { anchor: 0 } })
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: true })
+		view.destroy()
+	})
+
+	test("the format bar mounts it, and lights and dims it as the selection goes (mutants: no mount, no refresh)", async () => {
+		const shown: string[] = []
+		const mountButton = (target: HTMLElement) => {
+			shown.push(`mounted in ${target.className}`)
+			return { update: ({ dimmed }: { dimmed: boolean }) => void shown.push(dimmed ? 'dimmed' : 'lit'), destroy: () => void shown.push('gone') }
+		}
+		const { view } = noteEditor('Some text here', undefined, undefined, { mountButton, formatBar: true })
+		await hostOf(view)
+		expect(shown[0]).toBe('mounted in oxidian-comment-corner is-hidden')
+		shown.length = 0
+		select(view, 'text')
+		expect(shown.at(-1)).toBe('lit')
+		view.dispatch({ selection: { anchor: 0 } })
+		expect(shown.at(-1)).toBe('dimmed')
+		view.destroy()
+		expect(shown.at(-1)).toBe('gone')
+	})
+
+	test('notes get the button: the plugin hands the note host its mount', async () => {
+		const source = await Bun.file(new URL('./register-notes.ts', import.meta.url)).text()
+		expect(source).toMatch(/mountButton: \(target, on\) => mountCommentButton\(target, \{ look: 'round', onadd: on\.add, onpanel: on\.panel \}\)/)
+	})
+
+	test('its right-click opens the comments panel (mutant: the action opens nothing)', async () => {
+		const { view, told } = noteEditor('Some text here')
+		await hostOf(view)
+		view.state.facet(commentThreadAction)!.panel(view)
+		expect(told).toEqual(['panel'])
+		view.destroy()
+	})
+})
+
 describe('with comments turned off', () => {
-	test('the format bar shows no "Add comment thread" button, and the action does nothing', async () => {
+	test('the format bar shows no "Add comment" button, and the action does nothing', async () => {
 		let comments = defaultSettings.comments
 		const { view, drafts } = noteEditor('Some text here', undefined, () => comments)
 		await hostOf(view)

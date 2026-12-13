@@ -13,7 +13,7 @@
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { compile, compileModule } from 'svelte/compiler'
 
 /** Compiled rune modules: where they are, and a way to remove them. */
@@ -57,11 +57,13 @@ let svelteExports: { folder: string; exports: Record<string, string | Record<str
 /**
  * @description Where a component's import is, as a browser resolves it: `svelte` and its subpaths by the
  * package's `browser` export (bun's own resolution takes the server's, whose `onMount` never runs and
- * which has no `mount`), anything else as bun resolves it.
+ * which has no `mount`), `obsidian` as it is (the tests' stand-in), anything else as bun resolves it.
  * @param specifier - the import, as written
  * @param here - the folder the component is in
  */
 function browserPath(specifier: string, here: string): string {
+	// (Obsidian's module has no code to resolve: kept bare, it is the tests' stand-in, `obsidian-module.ts`.)
+	if (specifier === 'obsidian') return specifier
 	if (specifier !== 'svelte' && !specifier.startsWith('svelte/')) return Bun.resolveSync(specifier, here)
 	if (!svelteExports) {
 		const manifest = Bun.resolveSync('svelte/package.json', here)
@@ -140,12 +142,47 @@ export async function compileSvelte(here: string, names: { components: readonly 
 }
 
 /**
+ * @description Where a compiled component's import points: as a browser resolves it (`browserPath`), except
+ *   `obsidian`, which has no code to resolve and is left to the tests' stand-in (`obsidian-module.ts`).
+ */
+function linkTo(specifier: string, from: string): string {
+	return specifier === 'obsidian' ? specifier : browserPath(specifier, from)
+}
+
+/**
  * @description Compiles one component (`name`, as `MathCellEditor` for `MathCellEditor.svelte`) from the
- * folder `here` for bun, its imports resolved as a browser does (`compileSvelte`); its `<style>` is left out.
+ * folder `here` for bun, its imports resolved as a browser does (`browserPath`); its `<style>` is left out.
+ * The components it imports by a relative path (`./Pin.svelte`) are compiled with it, the same way.
  * @param here - the folder the component is in (a test's `import.meta.dir`)
  * @param name - the component's file name, without `.svelte`
  */
 export async function compileComponent<Props extends Record<string, unknown>>(here: string, name: string): Promise<CompiledComponent<Props>> {
-	const compiled = await compileSvelte(here, { components: [name] })
-	return { mount: (target, props) => compiled.mount(name, target, props), remove: () => compiled.remove() }
+	const folder = mkdtempSync(join(tmpdir(), 'oxidian-component-'))
+	const written = new Map<string, string>()
+	/** Compiles the component at `path` (and those it imports) into `folder`; returns where it was written. */
+	const write = async (path: string): Promise<string> => {
+		const known = written.get(path)
+		if (known) return known
+		const out = join(folder, `${written.size}-${basename(path)}.js`)
+		written.set(path, out)
+		const from = dirname(path)
+		const code = compile(await Bun.file(path).text(), { filename: basename(path), generate: 'client', css: 'external' }).js.code
+		const children = new Map<string, string>()
+		for (const [, , specifier] of code.matchAll(/(from\s*|import\s+)["']([^"']+)["']/g)) {
+			if (specifier.startsWith('.') && specifier.endsWith('.svelte')) children.set(specifier, await write(join(from, specifier)))
+		}
+		const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(children.get(specifier) ?? linkTo(specifier, from))}`)
+		await Bun.write(out, linked)
+		return out
+	}
+	const component = (await import(await write(join(here, `${name}.svelte`)))).default
+	const svelte = await import(browserPath('svelte', here))
+	return {
+		mount: (target, props) => {
+			const mounted = svelte.mount(component, { target, props })
+			svelte.flushSync()
+			return () => void svelte.unmount(mounted)
+		},
+		remove: () => rmSync(folder, { recursive: true, force: true })
+	}
 }

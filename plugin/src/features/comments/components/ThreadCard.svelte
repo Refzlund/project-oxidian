@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Thread } from '@oxidian/comments/fold'
-	import { Menu } from 'obsidian'
+	import { Menu, setIcon } from 'obsidian'
 	import type { PaneComments } from '../pane.svelte'
 	import Message from './Message.svelte'
 	import ReplyBox from './ReplyBox.svelte'
@@ -23,6 +23,10 @@
 	const canStep = $derived(!!thread && pane.stepOrder.length > (thread.resolved ? 0 : 1))
 	const starter = $derived(!!thread && !!file?.isStarter(thread.id))
 	const newest = $derived(thread?.messages.at(-1)?.at)
+	/** Draws one of the theme's icons into a button. */
+	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
+	// Named by a hidden span, not `aria-label`: Obsidian shows an aria-label as a tooltip over the whole card.
+	const labelId = $props.id()
 
 	// New messages arriving while the card is open are seen.
 	$effect(() => {
@@ -49,7 +53,7 @@
 <div
 	class={['oxidian-comments-card', 'oxidian-comments-thread', { 'is-resolved': thread?.resolved }]}
 	role="dialog"
-	aria-label={thread ? 'Comment thread' : 'New comment'}
+	aria-labelledby={labelId}
 	tabindex="-1"
 	onkeydown={(event) => {
 		event.stopPropagation()
@@ -60,24 +64,25 @@
 	}}
 	onpointerdown={(event) => event.stopPropagation()}
 >
+	<span id={labelId} class="oxidian-comments-sr-only">{thread ? 'Comment thread' : 'New comment'}</span>
 	<div class="oxidian-comments-header">
 		{#if thread}
-			<button class="clickable-icon oxidian-comments-icon" aria-label="Previous thread" disabled={!canStep} onclick={() => void pane.step(-1)}>‹</button>
-			<button class="clickable-icon oxidian-comments-icon" aria-label="Next thread" disabled={!canStep} onclick={() => void pane.step(1)}>›</button>
+			<button class="clickable-icon oxidian-comments-icon oxidian-comments-step" aria-label="Previous thread" disabled={!canStep} onclick={() => void pane.step(-1)} {@attach icon('chevron-left')}></button>
+			<button class="clickable-icon oxidian-comments-icon oxidian-comments-step" aria-label="Next thread" disabled={!canStep} onclick={() => void pane.step(1)} {@attach icon('chevron-right')}></button>
 			<span class="oxidian-comments-header-gap"></span>
 			{#if starter}
-				<button class="clickable-icon oxidian-comments-icon" aria-label="Thread options" onclick={openMenu}>···</button>
+				<button class="clickable-icon oxidian-comments-icon" aria-label="Thread options" onclick={openMenu} {@attach icon('more-horizontal')}></button>
 			{/if}
 			{#if thread.resolved}
 				<button class="oxidian-comments-text-button" disabled={!!pane.cannotWrite} onclick={() => void pane.reopen()}>Reopen</button>
 			{:else}
-				<button class="clickable-icon oxidian-comments-icon" aria-label="Resolve" disabled={!!pane.cannotWrite} onclick={() => void pane.resolve()}>✓</button>
+				<button class="clickable-icon oxidian-comments-icon" aria-label="Resolve" disabled={!!pane.cannotWrite} onclick={() => void pane.resolve()} {@attach icon('check')}></button>
 			{/if}
 		{:else}
 			<span class="oxidian-comments-header-title">New comment</span>
 			<span class="oxidian-comments-header-gap"></span>
 		{/if}
-		<button class="clickable-icon oxidian-comments-icon" aria-label="Close" onclick={pane.close}>×</button>
+		<button class="clickable-icon oxidian-comments-icon" aria-label="Close" onclick={pane.close} {@attach icon('x')}></button>
 	</div>
 
 	{#if thread}

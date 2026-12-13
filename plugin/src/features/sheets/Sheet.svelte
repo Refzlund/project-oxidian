@@ -14,6 +14,7 @@
 	import MobileKeys from './MobileKeys.svelte'
 	import StyleBar from './StyleBar.svelte'
 	import Tabs from './Tabs.svelte'
+	import CommentButton from '../comments/components/CommentButton.svelte'
 	import SyncNotice from '../../shared/SyncNotice.svelte'
 	import { GridInput } from './grid-input'
 	import { GridView } from './grid-view.svelte'
@@ -81,15 +82,15 @@
 		{#if session.commenting}
 			{@const comments = session.commenting}
 			<div class="oxidian-sheet-bar" role="toolbar" aria-labelledby={`${uid}-comments`}>
-				<button
-					type="button"
-					class={['clickable-icon', { 'is-active': session.commentTool }]}
-					aria-label="Comment: click a cell to place a comment (Shift+F2 comments on the cell)"
-					aria-pressed={session.commentTool}
-					onmousedown={(e) => e.preventDefault()}
-					onclick={() => (session.commentTool ? input.cancelComment() : (session.commentTool = true))}
-					{@attach icon('lucide-message-square-plus')}
-				></button>
+				<!-- The Comment tool: click a cell to place a comment (Shift+F2 comments on the cell); right-click
+				     opens the comments panel. -->
+				<CommentButton
+					look="bar"
+					does="Add comment: click a cell (Shift+F2 comments on the cell)"
+					active={session.commentTool}
+					onadd={() => (session.commentTool ? input.cancelComment() : (session.commentTool = true))}
+					onpanel={() => comments.openPanel()}
+				/>
 				<button
 					type="button"
 					class={['clickable-icon', { 'is-active': comments.shown() }]}
