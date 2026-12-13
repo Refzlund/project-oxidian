@@ -381,6 +381,7 @@ export function ownBinder(bind: Binder, names: readonly string[]): Binder {
 		variable: (name) => (names.includes(name) ? undefined : bind.variable(name)),
 		value: (node) => bind.value(node),
 		exactly: (node) => bind.exactly(node),
+		decimally: (node) => (bind.decimally ? bind.decimally(node) : bind.value(node)),
 		withUnknowns: (more) => ownBinder(bind, [...names, ...more])
 	}
 }

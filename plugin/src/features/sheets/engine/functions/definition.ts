@@ -67,6 +67,13 @@ export interface Binder {
 	 */
 	exactly(node: Node): Value
 	/**
+	 * An argument tree's value worked out outside exact mode, even inside EXACTLY: the functions it calls
+	 * answer through their usual implementations (FACT as a float). What a numeric method reads its points
+	 * with (`math/calculus/formula-points.ts`), as its answer is a decimal either way. The tree's literals stay
+	 * as they are. Absent: `value`, which is the same outside EXACTLY.
+	 */
+	decimally?(node: Node): Value
+	/**
 	 * The same binder with `names` as unknowns that nothing assigns: `variable` gives undefined for them, and
 	 * `value` and `exactly` work an argument out as though nothing assigned them, so a function reading trees
 	 * nested in it (SIMPLIFY inside D) takes them as unknowns too. What a function that binds a name reads

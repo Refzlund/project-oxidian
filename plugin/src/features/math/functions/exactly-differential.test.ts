@@ -13,7 +13,9 @@
 	  (`1/3`, design §1.4), so a text answer, and any answer of `&` or a Text function (LEN, FIND…), may
 	  differ; an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range; and a
 	  number-theory function (ISPRIME…) that refuses a decimal past 2^53 (`#NUM!`: its digits are lost) may
-	  answer inside, where the number is exact. A calculation that reads an error (ERROR.TYPE, ISERROR,
+	  answer inside, where the number is exact; so may a calculation where a function's float overflowed
+	  (`not a finite number`): `SUMOF(1/FACT($k), $k, 0, 200)` has no answer, and inside it is e, its terms
+	  past FACT(170) exact. A calculation that reads an error (ERROR.TYPE, ISERROR,
 	  IFERROR…) may differ too, as that overflow is an error outside and a number inside:
 	  `ERROR.TYPE(2^1024)` is 6 outside and `#N/A` inside. Errors compare by code and complex answers by
 	  their parts.
@@ -132,18 +134,21 @@ function callsNumberTheory(text: string): boolean {
 }
 
 /**
- * Whether a calculation's answer outside EXACTLY is a number-theory function's refusal of a decimal whose
- * digits are lost (its message says "past 2^53"), anywhere in it. A note's error is read again for its message.
+ * Whether a calculation's answer outside EXACTLY is an error a float's limits caused, anywhere in it: a
+ * number-theory function's refusal of a decimal whose digits are lost (its message says "past 2^53"), or a
+ * function's answer that overflowed ("not a finite number", as FACT(171) in `SUMOF(1/FACT($k), $k, 0, 200)`).
+ * A note's error is read again for its message.
  */
-function lostDigitsOutside(text: string, outside: unknown): boolean {
-	if (!callsNumberTheory(text)) return false
+function floatLimitOutside(text: string, outside: unknown): boolean {
+	const lostDigits = callsNumberTheory(text)
+	const limited = (message: string) => message.includes('not a finite number') || (lostDigits && message.includes('past 2^53'))
 	const said = (value: unknown): boolean => {
 		if (Array.isArray(value)) return value.some(said)
 		if (value === noteError) {
 			const result = evaluateNode(parseStrict(text) as Node, noValues)
-			return 'error' in result && result.error.includes('past 2^53')
+			return 'error' in result && limited(result.error)
 		}
-		return isCellError(value) && (value.message ?? '').includes('past 2^53')
+		return isCellError(value) && limited(value.message ?? '')
 	}
 	return said(outside)
 }
@@ -151,18 +156,18 @@ function lostDigitsOutside(text: string, outside: unknown): boolean {
 /**
  * Whether a difference is the design's own (see the header), element by element: text where text was, any
  * answer of a calculation that reads values as text (`readsText`) or errors as values (`readsErrors`), an
- * overflow (an error outside) that is a
- * number past a float's range inside, or a number-theory function's `#NUM!` for lost digits that answers inside.
- * @param lostDigits - whether the answer outside was that refusal (`lostDigitsOutside`)
+ * overflow (an error outside) that is a number past a float's range inside, or an error a float's limits
+ * caused outside that answers inside.
+ * @param floatLimit - whether the answer outside was such an error (`floatLimitOutside`)
  */
-function designed(text: string, outside: unknown, inside: unknown, lostDigits = false): boolean {
+function designed(text: string, outside: unknown, inside: unknown, floatLimit = false): boolean {
 	if (readsText(text) || readsErrors(text)) return true
 	const element = (a: unknown, b: unknown): boolean => {
 		if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => element(x, b[i]))
 		if (typeof a === 'string' && typeof b === 'string') return true
 		const refused = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note')
 		const overflow = refused && typeof b === 'number' && !Number.isFinite(b)
-		const madeExact = refused && lostDigits && !isPart(b, 'error')
+		const madeExact = refused && floatLimit && !isPart(b, 'error')
 		return agree(a, b) || overflow || madeExact
 	}
 	return element(outside, inside)
@@ -224,23 +229,13 @@ async function harvested(): Promise<{ formulas: string[]; texts: string[] }> {
 	return { formulas: [...formulas], texts: [...texts] }
 }
 
-/**
- * Calculations known to differ that the design does not allow, each to be fixed and then removed here.
- *
- * → TODO(math-exact): a sum the main thread works out numerically (`calculus/formula-numerics.ts`) works its
- *   terms out exactly inside EXACTLY, so `1/FACT($k)` to ∞ meets exact factorials and stops on its 150 ms
- *   budget, where outside it is e. Found 2026-12-12 once a function's unknown became its own (this test's
- *   resolver counts every name as assigned, which used to refuse every calculus call on both sides).
- */
-const knownDifferences = new Set(['SUMOF(1/FACT($k), $k, 0, ∞)'])
-
 /** The formulas and note calculations whose answer inside EXACTLY isn't the one outside it, described. */
 function differences(formulas: readonly string[], texts: readonly string[]): string[] {
 	const found: string[] = []
 	const compare = (text: string, outside: unknown, inside: unknown) => {
-		if (outside === undefined || inside === undefined || knownDifferences.has(text)) return
+		if (outside === undefined || inside === undefined) return
 		const [a, b] = [plain(outside), plain(inside)]
-		if (agree(a, b) || designed(text, a, b, lostDigitsOutside(text, outside))) return
+		if (agree(a, b) || designed(text, a, b, floatLimitOutside(text, outside))) return
 		found.push(`${text}: ${JSON.stringify(a)?.slice(0, 80)} became ${JSON.stringify(b)?.slice(0, 80)}`)
 	}
 	for (const formula of formulas) compare(formula, formulaValue(formula), formulaValue(`=EXACTLY(${formula.slice(1)})`))
@@ -277,7 +272,7 @@ describe('inside EXACTLY against outside', () => {
 		expect(designed('ERROR.TYPE(2^1024)', 6, { error: 'note' })).toBe(true)
 		expect(designed('ROUND(2^1024)', 6, { error: 'note' })).toBe(false)
 		// A number-theory function refusing a decimal past 2^53 may answer inside; it may not change an answer.
-		const lost = (text: string, outside: unknown) => designed(text, plain(outside), true, lostDigitsOutside(text, outside))
+		const lost = (text: string, outside: unknown) => designed(text, plain(outside), true, floatLimitOutside(text, outside))
 		expect(lost('ISPRIME(2^61 - 1)', noteValue('ISPRIME(2^61 - 1)'))).toBe(true)
 		expect(lost('=ISPRIME(2^61 - 1)', formulaValue('=ISPRIME(2^61 - 1)'))).toBe(true)
 		expect(lost('=ISPRIME(7)', false)).toBe(false)
@@ -285,6 +280,10 @@ describe('inside EXACTLY against outside', () => {
 		expect(lost('=PREVPRIME(2)', formulaValue('=PREVPRIME(2)'))).toBe(false)
 		expect(lost('PREVPRIME(2)', noteValue('PREVPRIME(2)'))).toBe(false)
 		expect(designed('=ISPRIME(7)', { error: '#NUM!' }, { error: '#VALUE!' }, true)).toBe(false)
+		// A float that overflowed on the way may answer inside, in any function; another #NUM! may not.
+		expect(lost('SUMOF(1/FACT($k), $k, 0, 200)', noteValue('SUMOF(1/FACT($k), $k, 0, 200)'))).toBe(true)
+		expect(lost('=FACT(171) - 1', formulaValue('=FACT(171) - 1'))).toBe(true)
+		expect(lost('=SQRT(-1)', formulaValue('=SQRT(-1)'))).toBe(false)
 	})
 
 	test('every function, formula and calculation answers the same number inside EXACTLY', () => {
