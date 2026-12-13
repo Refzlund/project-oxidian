@@ -70,3 +70,5 @@ panic = "abort"
 [dev-dependencies]
 # Tests build stored zips the way the server does.
 zip = { version = "9", default-features = false }
+# The window's tests run on a desktop of their own, which nobody sees (src/window.rs, `on_hidden_desktop`).
+windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops"] }

@@ -170,7 +170,7 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     // Minutes may have passed since the offer: take the next free name if the chosen folder filled up.
     let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
     progress.update(&format!("Writing the vault into {}", vault.display()), None);
-    write_vault(&ready_vault, &vault, choices.as_ref())?;
+    let answers_lost = write_vault(&ready_vault, &vault, choices.as_ref())?;
     // → NOTE: no test grades this hand-over (unattended end-to-end runs never press Close Obsidian); the
     //   button's own test calls `register` with `Reopen::ids` itself (obsidian_step.rs).
     let listed = vault_list::register(&places.obsidian_json(), &vault, &reopen.ids());
@@ -180,7 +180,8 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     ui.step(Step::List, StepState::Done);
 
     let hand_over = Real { places, obsidian: &obsidian.exe, vault: &vault };
-    finish(ui, &hand_over, &obsidian, &vault, &info, listed, trust, !reopen.ids().is_empty())
+    let ending = Ending { listed, trust, reopening: !reopen.ids().is_empty(), answers_lost };
+    finish(ui, &hand_over, &obsidian, &vault, &info, ending)
 }
 
 /** Why setup stops for a code the server calls used (on `/info` or `/folders`). */
@@ -229,6 +230,7 @@ fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf, trust: bool, mor
  */
 fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>, obsidian: &Obsidian, plugins: Option<&Result<plugin_trust::Trusted>>) -> Finished {
     Finished {
+        answers_lost: None,
         vault: info.vault_label(),
         folder: vault.to_path_buf(),
         unlisted: listed.as_ref().err().map(ToString::to_string),
@@ -254,19 +256,25 @@ fn choose_vault_folder(ui: &dyn Ui, places: &Places, info: &JoinInfo, target: &J
     }
 }
 
-/// Unpacks the ready vault and adds the person's answers to its join file; on failure, removes what was
-/// written (the folder was new or empty).
-fn write_vault(ready_vault: &[u8], vault: &Path, choices: Option<&Choices>) -> Result<()> {
+/**
+ * @description Unpacks the ready vault, then adds the person's answers to its join file. When unpacking fails,
+ *   removes what was written (the folder was new or empty). When only the answers can't be added, the vault
+ *   stays with the server's join file: Oxidian joins without them and asks the name itself.
+ * @returns why the answers couldn't be added, when they couldn't
+ */
+fn write_vault(ready_vault: &[u8], vault: &Path, choices: Option<&Choices>) -> Result<Option<String>> {
     let existed = vault.exists();
-    let written = vault_files::unpack(ready_vault, vault).and_then(|_| choices.map_or(Ok(()), |choices| join_choices::write_choices(vault, choices)));
-    written.inspect_err(|_| {
+    vault_files::unpack(ready_vault, vault).inspect_err(|_| {
         let cleaned = std::fs::remove_dir_all(vault).and_then(|()| if existed { std::fs::create_dir(vault) } else { Ok(()) });
         if let Err(e) = cleaned {
             // RECOVER: the error below is what the person sees; a half-written new folder only costs a "2".
             eprintln!("[oxidian-setup] couldn't clean up {}: {e}", vault.display());
         }
     })?;
-    Ok(())
+    let Some(Err(e)) = choices.map(|choices| join_choices::write_choices(vault, choices)) else { return Ok(None) };
+    // REPORT: the finish screen says Oxidian will ask again; the vault itself is whole.
+    eprintln!("[oxidian-setup] couldn't add the answers to the join file: {e}");
+    Ok(Some(e.to_string()))
 }
 
 /**
@@ -314,17 +322,27 @@ impl HandOver for Real<'_> {
     }
 }
 
+/** How the work before the finish went, for `finish`. */
+struct Ending {
+    /** The vault's id in Obsidian's list, or why it isn't there (then the plugins can't be turned on). */
+    listed: Result<String>,
+    /** The person ticked "turn on this vault's plugins". */
+    trust: bool,
+    /** Close Obsidian closed vaults that the list now marks open again (`launch_link`). */
+    reopening: bool,
+    /** Why the person's answers couldn't be added to the join file, when they couldn't. */
+    answers_lost: Option<String>,
+}
+
 /**
  * @description The end of setup. Turns on the vault's plugins when the person ticked that (Obsidian is closed
  *   now, and starts only at the end, after the finish screen), tells the person what happens next (or what to
  *   choose in Obsidian's trust question when the plugins aren't on), then opens the vault when they ask for
  *   it (or only Obsidian, when the vault list couldn't be written).
- * @param listed - the vault's id in Obsidian's list, or why it isn't there (then the plugins can't be turned on)
- * @param trust - the person ticked "turn on this vault's plugins"
- * @param reopening - Close Obsidian closed vaults that the list now marks open again (`launch_link`)
+ * @param ending - how the work before went (see `Ending`)
  */
-#[allow(clippy::too_many_arguments, reason = "each is one fact the finish screen states")]
-fn finish(ui: &dyn Ui, hand_over: &dyn HandOver, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, listed: Result<String>, trust: bool, reopening: bool) -> Result<()> {
+fn finish(ui: &dyn Ui, hand_over: &dyn HandOver, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, ending: Ending) -> Result<()> {
+    let Ending { listed, trust, reopening, answers_lost } = ending;
     // → GOTCHA: strictly before Obsidian starts: an Obsidian starting while this holds its settings' lock can
     //   destroy them (plugin_trust.rs).
     let plugins = match (&listed, trust) {
@@ -335,7 +353,7 @@ fn finish(ui: &dyn Ui, hand_over: &dyn HandOver, obsidian: &Obsidian, vault: &Pa
         // REPORT: Obsidian then asks, as it did before setup could answer for the person; the finish screen says so.
         eprintln!("[oxidian-setup] couldn't turn on the vault's plugins: {e}");
     }
-    let open = ui.done(&finished(info, vault, &listed, obsidian, plugins.as_ref()));
+    let open = ui.done(&Finished { answers_lost, ..finished(info, vault, &listed, obsidian, plugins.as_ref()) });
     let launch = launch_link(listed.is_ok(), reopening, vault);
 
     let id = listed.as_ref().map_or("no", String::as_str);
@@ -499,7 +517,8 @@ mod tests {
     fn end(recorder: &Recorder, listed: Result<String>, trust: bool) -> (Vec<String>, Finished) {
         let obsidian = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
         let vault = Path::new(r"C:\Docs\Family");
-        finish(recorder, recorder, &obsidian, vault, &info("person", "Arthur", "Family", None), listed, trust, false).unwrap();
+        let ending = Ending { listed, trust, reopening: false, answers_lost: None };
+        finish(recorder, recorder, &obsidian, vault, &info("person", "Arthur", "Family", None), ending).unwrap();
         (recorder.calls.lock().unwrap().clone(), recorder.shown.lock().unwrap().clone().expect("the finish screen showed"))
     }
 
@@ -556,8 +575,43 @@ mod tests {
         write_vault(&bytes, &root.join("with"), Some(&choices)).unwrap();
         let with: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("with").join(".oxidian").join("join.json")).unwrap()).unwrap();
         assert_eq!(with["personName"], "Basia");
-        write_vault(&bytes, &root.join("without"), None).unwrap();
+        assert_eq!(write_vault(&bytes, &root.join("without"), None).unwrap(), None);
         assert_eq!(std::fs::read_to_string(root.join("without").join(".oxidian").join("join.json")).unwrap(), server_file);
+
+        // Answers that can't be added (here: a join file that isn't an object) leave the vault whole, with the
+        // server's join file, and say why.
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("Family/.oxidian/join.json", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(b"[1]").unwrap();
+        let odd = zip.finish().unwrap().into_inner();
+        let lost = write_vault(&odd, &root.join("odd"), Some(&choices)).expect("the vault is kept");
+        assert!(lost.is_some_and(|why| why.contains("join file")));
+        assert_eq!(std::fs::read_to_string(root.join("odd").join(".oxidian").join("join.json")).unwrap(), "[1]");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every run first removes setup's old copy of Obsidian's settings (here: a half-made one a stopped run
+    /// left), before anything can fail: this run stops at once, with no join link.
+    #[test]
+    fn every_run_starts_by_removing_setups_old_copy_of_obsidians_settings() {
+        let root = std::env::temp_dir().join(format!("oxidian-setup-old-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let places = Places {
+            appdata: root.join("Roaming"),
+            local_appdata: root.join("Local"),
+            program_files: vec![],
+            documents: root.join("Documents"),
+            temp: root.join("Temp"),
+            sandboxed: true,
+            dry_run: true,
+            unattended: true,
+            releases: String::new(),
+        };
+        let half_made = places.appdata.join("obsidian").join("Local Storage").join("leveldb-before-oxidian-setup.new");
+        std::fs::create_dir_all(&half_made).unwrap();
+        std::fs::write(half_made.join("000003.log"), "x").unwrap();
+        assert!(run(&Unattended::default(), &places).is_err(), "premise: no link, so the run stops");
+        assert!(!half_made.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

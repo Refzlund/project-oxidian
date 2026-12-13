@@ -302,25 +302,31 @@ pub fn pump() {
     // SAFETY: a standard message loop over a zeroed MSG.
     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
         let Some(main) = with(|state| state.hwnd) else { break };
-        if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) && !list_is_open(message.hwnd) {
-            let key = message.wParam as u16;
-            if key == VK_RETURN || key == VK_ESCAPE {
-                // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
-                // one screen must not also answer the next.
-                if message.lParam & (1 << 30) == 0 {
-                    press_key(main, key == VK_RETURN);
-                }
-                continue;
+        handle(main, &message);
+    }
+}
+
+/// One message of the loop: Enter and Esc go to the screen (`press_key`), unless an open list takes them;
+/// Tab and the other dialog keys to Windows' dialog handling; the rest to its window.
+fn handle(main: HWND, message: &MSG) {
+    if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) && !list_is_open(message.hwnd) {
+        let key = message.wParam as u16;
+        if key == VK_RETURN || key == VK_ESCAPE {
+            // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
+            // one screen must not also answer the next.
+            if message.lParam & (1 << 30) == 0 {
+                press_key(main, key == VK_RETURN);
             }
+            return;
         }
-        // SAFETY: plain calls with the message just read.
-        unsafe {
-            if IsDialogMessageW(main, &message) != 0 {
-                continue;
-            }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+    }
+    // SAFETY: plain calls with the message just read.
+    unsafe {
+        if IsDialogMessageW(main, message) != 0 {
+            return;
         }
+        TranslateMessage(message);
+        DispatchMessageW(message);
     }
 }
 
@@ -1846,7 +1852,6 @@ pub fn showing() -> Option<(String, Option<HWND>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::Offer;
 
     /// The controls rebuild_controls makes for `screen` in a window that is never shown (so it takes neither
     /// the screen nor the foreground), and which of them would get the focus.
@@ -1919,6 +1924,144 @@ mod tests {
                 unsafe { DestroyWindow(control.hwnd()) };
             }
         }
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// Puts this test's thread on a desktop of its own: its windows (shown, focused, a list dropped open) never
+    /// appear on the screen of whoever runs the tests. Call first, before the thread makes any window.
+    fn on_hidden_desktop() {
+        use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        // One desktop for the whole run, made once: tests run side by side.
+        static DESKTOP: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+        let desktop = *DESKTOP.get_or_init(|| {
+            let name = wide(format!("oxidian-setup-tests-{}", std::process::id()));
+            // SAFETY: a desktop of our own; it goes when the test run ends.
+            let desktop = unsafe { CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null()) };
+            assert!(!desktop.is_null(), "Windows made no desktop for the tests");
+            desktop as isize
+        });
+        // SAFETY: set on a thread that has no window yet.
+        assert_ne!(unsafe { SetThreadDesktop(desktop as _) }, 0, "the test thread can't move to its desktop");
+    }
+
+    /// Handles this thread's messages until `done` says so (at most 10 s).
+    fn pump_until(main: HWND, done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        while !done() {
+            assert!(Instant::now() < until, "the window never got there");
+            // SAFETY: a standard non-blocking message loop.
+            while unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut message, null_mut(), 0, 0, 1) } != 0 {
+                handle(main, &message);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The control for `field` (an input) on the screen on show.
+    fn input(field: Field) -> HWND {
+        with(|state| state.controls.iter().find_map(|c| match c {
+            Control::Input { hwnd, field: f, .. } if *f == field => Some(*hwnd),
+            _ => None,
+        }))
+        .flatten()
+        .unwrap_or_else(|| panic!("no {field:?} on screen"))
+    }
+
+    /// Clicks the screen's `action` button, as the person would.
+    fn click(action: Action) {
+        let button = with(|state| state.button(action)).flatten().unwrap_or_else(|| panic!("no {action:?} button"));
+        unsafe { SendMessageW(button, BM_CLICK, 0, 0) };
+    }
+
+    fn showing(kind: &'static str) -> impl Fn() -> bool {
+        move || with(|state| state.ask != 0 && !state.answered && format!("{:?}", state.screen).starts_with(&format!("Some({kind}"))) == Some(true)
+    }
+
+    /// The window's whole answer path: what the person ticks, types and chooses in the real controls reaches
+    /// the flow (Shell's `welcome` and `questions`), including a choice made with no notification (the window
+    /// reads every input back as it answers).
+    #[test]
+    fn what_the_person_ticks_types_and_chooses_reaches_the_flow() {
+        on_hidden_desktop();
+        let (replies_tx, replies_rx) = channel();
+        let (inbox, progress) = (Inbox::default(), Arc::new(Progress::default()));
+        let hwnd = open(replies_tx, inbox.clone(), progress.clone(), Some((false, 96)));
+        let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
+        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
+        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Library"), folder("Notes")] };
+
+        let (choice, answers) = std::thread::scope(|scope| {
+            let flow = scope.spawn(|| {
+                on_hidden_desktop();
+                (shell.welcome(&offer), shell.questions(&asked))
+            });
+            let person = std::panic::catch_unwind(|| {
+                pump_until(hwnd, showing("Welcome"));
+                unsafe { SendMessageW(input(Field::Trust), BM_SETCHECK, BST_CHECKED as usize, 0) };
+                click(Action::SetUp);
+
+                pump_until(hwnd, showing("Names"));
+                click(Action::Continue);
+                pump_until(hwnd, || with(|state| matches!(&state.screen, Some(Screen::Names(form)) if form.missing)) == Some(true));
+                unsafe {
+                    SetWindowTextW(input(Field::PersonName), wide("Basia").as_ptr());
+                    SetWindowTextW(input(Field::DeviceName), wide("Desk").as_ptr());
+                }
+                click(Action::Continue);
+
+                pump_until(hwnd, showing("Folders"));
+                // No notification: as if the list changed and its message never came.
+                unsafe {
+                    SendMessageW(input(Field::Folder(0)), CB_SETCURSEL, 2, 0);
+                    SendMessageW(input(Field::Folder(1)), CB_SETCURSEL, 1, 0);
+                }
+                click(Action::SetUp);
+            });
+            if let Err(failed) = person {
+                // The window goes, and its answers with it, so the flow's thread stops waiting and the test fails
+                // rather than hangs.
+                STATE.with(|cell| cell.borrow_mut().take());
+                let _ = flow.join();
+                std::panic::resume_unwind(failed);
+            }
+            flow.join().expect("the flow's thread")
+        });
+        unsafe { DestroyWindow(hwnd) };
+
+        assert_eq!(choice, Choice::SetUp { trust: true });
+        let answers = answers.expect("answered").expect("asked");
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("Desk".into()), modes: vec![Mode::Skip, Mode::Demand, Mode::Keep], quiet_days: QUIET_DAYS_DEFAULT });
+    }
+
+    /// Enter and Esc in a list that is open choose in the list and close it, as in any Windows dialog; they never
+    /// answer the screen (Esc there would cancel setup).
+    #[test]
+    fn enter_and_esc_in_an_open_list_close_the_list_and_never_answer() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::CB_SHOWDROPDOWN;
+        on_hidden_desktop();
+        let (replies_tx, replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
+        apply(Update::Show { ask: 1, screen: Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 }) });
+        let list = input(Field::Folder(0));
+        for key in [VK_RETURN, VK_ESCAPE] {
+            unsafe {
+                SetFocus(list);
+                SendMessageW(list, CB_SHOWDROPDOWN, 1, 0);
+            }
+            assert!(list_is_open(list), "premise: the list is open");
+            let press = MSG { hwnd: list, message: WM_KEYDOWN, wParam: key as usize, lParam: 1, time: 0, pt: POINT { x: 0, y: 0 } };
+            handle(hwnd, &press);
+            assert!(replies_rx.try_recv().is_err(), "key {key:#x}: the screen was answered");
+            assert!(!list_is_open(list), "key {key:#x}: the list took it and closed");
+        }
+        // The list closed: now Enter answers the screen (its primary button, Set up).
+        let press = MSG { hwnd: list, message: WM_KEYDOWN, wParam: VK_RETURN as usize, lParam: 1, time: 0, pt: POINT { x: 0, y: 0 } };
+        handle(hwnd, &press);
+        assert_eq!(replies_rx.try_recv().map(|reply| reply.action).ok(), Some(Action::SetUp), "premise: Enter does answer once the list is closed");
         unsafe { DestroyWindow(hwnd) };
     }
 }

@@ -126,6 +126,8 @@ pub struct Finished {
     pub plugins_on: bool,
     /** Why setup couldn't turn them on, when the box was ticked and it failed (Obsidian then asks, as before). */
     pub trust_failed: Option<String>,
+    /** Why the person's answers (name, folders) couldn't be added to the vault's join file, when they couldn't. */
+    pub answers_lost: Option<String>,
 }
 
 /** The caption over the server's address, the one line the server can't word. */
@@ -142,7 +144,7 @@ pub const PLUGINS_ON: &str = "The vault's plugins are on, so Obsidian won't ask 
 
 /** The first screen's box, and the note under it (both from the person who knows plugin_trust.rs). */
 pub const TRUST_BOX: &str = "Turn on this vault's plugins, so Obsidian doesn't ask whether to trust them";
-pub const TRUST_NOTE: &str = "The vault comes from the person who invited you and includes Oxidian.";
+pub const TRUST_NOTE: &str = "The vault comes from the person who invited you. This turns on its plugins, Oxidian among them, as Obsidian's Trust button would.";
 
 /** Why setup waits for Obsidian to close, and what to do. */
 pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one), or choose Close Obsidian.";
@@ -178,14 +180,20 @@ impl Finished {
     pub fn plain(&self) -> String {
         let trust = if self.plugins_on { PLUGINS_ON.to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}") };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        let warnings = [self.unlisted_text(), self.obsidian_text(), self.trust_failed_text()];
+        let warnings = [self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
         let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(warnings.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
         parts.join("\n\n")
     }
 
     /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
     pub fn warns(&self) -> bool {
-        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some()
+        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some() || self.answers_lost.is_some()
+    }
+
+    /** @description That Oxidian asks again what setup couldn't save, and why; None when the answers were saved. */
+    pub fn answers_lost_text(&self) -> Option<String> {
+        let why = self.answers_lost.as_ref()?;
+        Some(format!("Setup couldn't save your answers into the vault, so Oxidian asks your name again when it starts. {why}"))
     }
 
     /** @description Why the ticked box didn't turn the plugins on, and that Obsidian asks instead; None otherwise. */
@@ -539,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
-        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None };
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None };
         assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
         assert!(!finished.warns() && !finished.plain().contains("obsidian.md"));
@@ -568,6 +576,10 @@ mod tests {
         let failed = finished.plain();
         assert!(failed.contains("Setup couldn't turn on the vault's plugins itself, so Obsidian will ask. Obsidian's settings aren't"), "{failed}");
         assert!(failed.ends_with(TRUST_WHY) && finished.warns(), "{failed}");
+
+        finished.trust_failed = None;
+        finished.answers_lost = Some("Couldn't write the join file.".into());
+        assert!(finished.warns() && finished.plain().contains("Oxidian asks your name again when it starts. Couldn't write the join file."));
     }
 
     fn asked(person: bool) -> Questions {

@@ -37,6 +37,8 @@ const INPUT_HEIGHT: f32 = 34.0;
 pub const FOLDERS_PER_PAGE: usize = 6;
 /** Space around a panel's content, and its corner radius. */
 const PAD: f32 = 16.0;
+/** Under "Your name" when Continue was chosen without one. */
+pub const NAME_MISSING: &str = "Type your name to go on.";
 /** A checkbox's box, and the space between it and its words. */
 pub const CHECK_BOX: f32 = 18.0;
 pub const CHECK_GAP: f32 = 10.0;
@@ -535,9 +537,17 @@ impl Builder<'_> {
         rect
     }
 
-    /// A caption and, under it, a framed text box holding `text`; returns the frame's bottom edge.
-    fn text_box(&mut self, caption: &str, field: Field, text: &str, x: i32, y: i32, width: i32) -> i32 {
-        let below = self.text(caption, Font::Strong, Ink::Text, Surface::Window, x, y, width, Fit::End);
+    /**
+     * A caption and, under it, a framed text box holding `text`; returns the frame's bottom edge. A `problem`
+     * goes between the two in red: as the words right before the box, it is what a screen reader names the box
+     * by, so it is read out when the box takes the focus.
+     */
+    #[allow(clippy::too_many_arguments, reason = "the same placement arguments as `text`")]
+    fn text_box(&mut self, caption: &str, problem: Option<&str>, field: Field, text: &str, x: i32, y: i32, width: i32) -> i32 {
+        let mut below = self.text(caption, Font::Strong, Ink::Text, Surface::Window, x, y, width, Fit::End);
+        if let Some(problem) = problem {
+            below = self.text(problem, Font::Strong, Ink::Danger, Surface::Window, x, below + self.px(2.0), width, Fit::Wrap);
+        }
         let frame = Rect::at(x, below + self.px(6.0), width, self.px(INPUT_HEIGHT));
         self.view.shapes.push(Shape::Field { rect: frame, field });
         let line = self.measure.size("C:", Font::Body, None).1;
@@ -659,13 +669,10 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let mut y = b.header(if form.ask_person { "Who's joining" } else { "Name this computer" });
             if form.ask_person {
                 y = b.text(&format!("The others in \u{ab}{}\u{bb} see your name beside what you write.", form.vault), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
-                y = b.text_box("Your name", Field::PersonName, &form.person, x, y + b.px(16.0), width);
-                if form.missing {
-                    y = b.text("Type your name to go on.", Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(6.0), width, Fit::Wrap);
-                }
-                y += b.px(20.0);
+                let problem = form.missing.then_some(NAME_MISSING);
+                y = b.text_box("Your name", problem, Field::PersonName, &form.person, x, y + b.px(16.0), width) + b.px(20.0);
             }
-            let y = b.text_box("This computer's name", Field::DeviceName, &form.device, x, y, width);
+            let y = b.text_box("This computer's name", None, Field::DeviceName, &form.device, x, y, width);
             let y = b.text("It tells your devices apart in the vault's list of devices.", Font::Small, Ink::Muted, Surface::Window, x, y + b.px(6.0), width, Fit::Wrap);
             let go = if form.more { (Action::Continue, "Continue", true) } else { (Action::SetUp, "Set up", true) };
             b.footer(y, &[go, (Action::Cancel, "Cancel", false)]);
@@ -727,7 +734,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
             }
-            if let Some(text) = finished.trust_failed_text() {
+            for text in [finished.answers_lost_text(), finished.trust_failed_text()].into_iter().flatten() {
                 y = b.text(&text, Font::Small, Ink::Muted, Surface::Window, x, y, width, Fit::Wrap) + b.px(12.0);
             }
             let y = b.panel(y, Surface::Tint, Some(Stripe::Accent), |b, x, y, width| {
@@ -799,7 +806,8 @@ fn folders(b: &mut Builder, form: &FoldersForm, x: i32, width: i32) {
         for (index, row) in shown_rows {
             let (gap, list) = (b.px(12.0), b.px(INPUT_HEIGHT));
             let name_width = width - list_width - gap;
-            let below = b.text(&row.name, Font::Strong, Ink::Text, Surface::Card, x, y, name_width, Fit::End);
+            // One line, whatever the server sent: no line break, control or direction mark (`label`).
+            let below = b.text(&crate::join_server::label(&row.name, "?"), Font::Strong, Ink::Text, Surface::Card, x, y, name_width, Fit::End);
             let below = b.text(&folder_facts(row.files, row.bytes), Font::Small, Ink::Muted, Surface::Card, x, below, name_width, Fit::End);
             let chosen = Mode::ALL.iter().position(|mode| *mode == row.mode).unwrap_or(0);
             // Below the folder's name in Tab and reading order, so a screen reader names the list by it.
@@ -893,7 +901,7 @@ mod tests {
             Screen::Welcome(offer(&long, &format!("{long} made this link to add this computer for {long} to the Obsidian vault \u{ab}{long}\u{bb}."))),
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Running, StepState::Waiting], cancelling: false },
             Screen::CloseObsidian { closing: CloseState::DidNotClose, updating: false },
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None, plugins_on: false, trust_failed: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None }),
             Screen::Failed { message: "Couldn't download the vault. Check the internet connection.\n\nDetails: ".to_string() + &"x".repeat(2000) },
             // Updating an older Obsidian: its step, why it must close, and both warnings at once (the tallest finish).
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting], cancelling: false },
@@ -905,6 +913,7 @@ mod tests {
                 old_obsidian: Some(format!("Setup couldn't update this computer's Obsidian 1.7.6 to 1.15.1. Details: {}", "x".repeat(300))),
                 plugins_on: false,
                 trust_failed: Some(format!("Obsidian's settings changed while setup read them. Details: {}", "y".repeat(200))),
+                answers_lost: Some("Couldn't write C:\\Docs\\Family\\.oxidian\\join.json.".into()),
             }),
             // The newcomer's questions: a person (name missing), a device, and folders over two pages with
             // one on demand (so the quiet period shows).
@@ -913,7 +922,7 @@ mod tests {
             Screen::Folders(folders_form(11, 1)),
             Screen::Folders(folders_form(3, 0)),
             // The plugins were turned on: no word of Obsidian's question.
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: true, trust_failed: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: true, trust_failed: None, answers_lost: None }),
         ]
     }
 
@@ -1049,7 +1058,7 @@ mod tests {
         offer.folder = folder.clone();
         let screens = [
             Screen::Welcome(offer),
-            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())), plugins_on: false, trust_failed: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())), plugins_on: false, trust_failed: None, answers_lost: None }),
             Screen::Failed { message: format!("Couldn't create the folder {}.\n\nDetails: \u{2066}x\0", folder.display()) },
         ];
         for screen in &screens {
@@ -1162,7 +1171,11 @@ mod tests {
         let view = layout(&Screen::Names(names(true, "", true)), 1.0, &Fixed(1.0));
         assert_eq!(view.first_field, Some(Field::PersonName), "typing starts in the name");
         assert_eq!(tab_stops(&view), ["PersonName", "DeviceName", "Continue", "Cancel"]);
-        assert!(view.labels.iter().any(|l| l.text == "Type your name to go on." && l.ink == Ink::Danger));
+        assert!(view.labels.iter().any(|l| l.text == NAME_MISSING && l.ink == Ink::Danger));
+        // The reminder comes right before the name's box in creation order: a screen reader names the box by it.
+        let order = creation_order(&view);
+        let at = order.iter().position(|p| matches!(p, Piece::Input(i) if view.inputs[*i].field == Field::PersonName)).unwrap();
+        assert!(matches!(order[at - 1], Piece::Label(i) if view.labels[i].text == NAME_MISSING), "{order:?}");
         assert!(view.inputs.iter().any(|i| i.field == Field::DeviceName && i.kind == InputKind::Text { text: "BASIA-LAPTOP".into(), limit: NAME_MAX }));
         // Each text box sits in its frame, right after its caption.
         for input in &view.inputs {
@@ -1206,6 +1219,14 @@ mod tests {
         let Screen::Folders(form) = &all_kept else { unreachable!() };
         assert_eq!(form.rows.iter().map(|r| r.mode).collect::<Vec<_>>(), [Mode::Keep, Mode::Keep, Mode::Skip]);
         assert_eq!(form.quiet_days, 0);
+    }
+
+    #[test]
+    fn a_folder_name_is_shown_on_one_line() {
+        let mut form = folders_form(1, 0);
+        form.rows[0].name = "Two\nlines\u{202E}".into();
+        let view = layout(&Screen::Folders(form), 1.0, &Fixed(1.0));
+        assert!(view.labels.iter().any(|l| l.text == "Two lines"), "{:?}", view.labels.iter().map(|l| &l.text).collect::<Vec<_>>());
     }
 
     #[test]

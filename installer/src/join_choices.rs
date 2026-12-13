@@ -30,6 +30,8 @@ pub const FOLDERS_MAX: usize = 500;
 pub const QUIET_DAYS_DEFAULT: u32 = 7;
 /** The quiet periods offered, in days, 0 meaning never: the plugin's own settings offer these (`QUIET_DAY_CHOICES`). */
 pub const QUIET_DAY_CHOICES: [u32; 7] = [0, 1, 3, 7, 14, 30, 90];
+/** The longest quiet period a join file may carry (`LIMITS.demandDaysMax`); `choices` holds answers to it. */
+pub const QUIET_DAYS_MAX: u32 = 90;
 
 /** The join file, relative to the vault's folder (`JOIN_FILE`). */
 const JOIN_FILE: &str = ".oxidian/join.json";
@@ -157,13 +159,14 @@ pub fn questions(vault: &str, person: bool, folders: Option<Vec<Folder>>, comput
  */
 pub fn choices(questions: &Questions, answers: &Answers) -> Choices {
     let person_name = if questions.ask_person { answers.person_name.as_deref().and_then(clean_name) } else { None };
-    let folders: Vec<FolderChoice> = questions.folders.iter().zip(&answers.modes).take(FOLDERS_MAX).map(|(folder, mode)| FolderChoice { path: folder.name.clone(), mode: *mode }).collect();
+    // At most `FOLDERS_MAX`: the server's offer is cut there (join_server.rs, `folder_offer`).
+    let folders: Vec<FolderChoice> = questions.folders.iter().zip(&answers.modes).map(|(folder, mode)| FolderChoice { path: folder.name.clone(), mode: *mode }).collect();
     let on_demand = folders.iter().any(|folder| folder.mode == Mode::Demand);
     Choices {
         person_name,
         device_name: answers.device_name.as_deref().and_then(clean_name),
         folders,
-        quiet_days: on_demand.then_some(answers.quiet_days.min(*QUIET_DAY_CHOICES.last().expect("not empty"))),
+        quiet_days: on_demand.then_some(answers.quiet_days.min(QUIET_DAYS_MAX)),
     }
 }
 
@@ -184,11 +187,10 @@ pub fn with_choices(join_json: &str, choices: &Choices) -> Result<String> {
         put("deviceName", Value::String(name));
     }
     if !choices.folders.is_empty() {
-        let folders = &choices.folders[..choices.folders.len().min(FOLDERS_MAX)];
-        put("folders", serde_json::to_value(folders).expect("plain data"));
+        put("folders", serde_json::to_value(&choices.folders).expect("plain data"));
     }
     if let Some(days) = choices.quiet_days {
-        put("quietDays", Value::from(days.min(*QUIET_DAY_CHOICES.last().expect("not empty"))));
+        put("quietDays", Value::from(days));
     }
     let mut text = Vec::new();
     let mut writer = serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t"));
@@ -197,14 +199,20 @@ pub fn with_choices(join_json: &str, choices: &Choices) -> Result<String> {
 }
 
 /**
- * @description Adds `choices` to the join file of the vault unpacked in `vault`.
- * @throws when the vault has no join file or it can't be read or written
+ * @description Adds `choices` to the join file of the vault unpacked in `vault`. The new file is written beside
+ *   it and then moved over it, so a failure leaves the server's file whole (Oxidian then joins without the
+ *   answers, and asks the name itself).
+ * @throws when the vault has no join file, it can't be read, or the new one can't be written or moved in
  */
 pub fn write_choices(vault: &Path, choices: &Choices) -> Result<()> {
     let file = vault.join(JOIN_FILE);
     let text = std::fs::read_to_string(&file).context(format!("Couldn't read {}.", file.display()))?;
     let updated = with_choices(&text, choices)?;
-    std::fs::write(&file, updated).context(format!("Couldn't write {}.", file.display()))
+    let next = file.with_extension("json.new");
+    std::fs::write(&next, updated).and_then(|()| std::fs::rename(&next, &file)).inspect_err(|_| {
+        // RECOVER: the half-written copy only; the error below says what failed.
+        let _ = std::fs::remove_file(&next);
+    }).context(format!("Couldn't write {}.", file.display()))
 }
 
 #[cfg(test)]
@@ -260,6 +268,8 @@ mod tests {
 
         let on_demand = choices(&asked, &Answers { modes: vec![Mode::Demand, Mode::Keep], quiet_days: 0, ..answers.clone() });
         assert_eq!(on_demand.quiet_days, Some(0), "0 (never) is a choice");
+        let too_long = choices(&asked, &Answers { modes: vec![Mode::Demand, Mode::Keep], quiet_days: 400, ..answers.clone() });
+        assert_eq!(too_long.quiet_days, Some(QUIET_DAYS_MAX), "held to what the plugin takes");
 
         let device = Questions { ask_person: false, ..asked.clone() };
         assert_eq!(choices(&device, &answers).person_name, None, "a device code joins as its person: no name is written");
@@ -283,6 +293,7 @@ mod tests {
         assert!(write_choices(&dir.join("none"), &choices).is_err());
         std::fs::write(dir.join(".oxidian").join("join.json"), SERVER_FILE).unwrap();
         write_choices(&dir, &choices).unwrap();
+        assert!(!dir.join(".oxidian").join("join.json.new").exists(), "the new file was moved in");
         let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".oxidian").join("join.json")).unwrap()).unwrap();
         assert_eq!(written["personName"], "Basia");
         assert_eq!(written["code"], "AbCd1234efGH");

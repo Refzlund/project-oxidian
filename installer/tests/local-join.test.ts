@@ -15,10 +15,11 @@
 	  reads (src/places.rs): a release list this file serves itself, whose newest Obsidian version each case
 	  picks (`/v/<version>`), or one that answers 503 (`/down`). A dry run downloads nothing, so the list's
 	  GitHub addresses are never fetched.
-	→ KEY: this branch's server has no `/folders` yet, so it answers 404 (an older server: nothing is asked). The
-	  other `/folders` answers come from `standIn`, a server in front of the real one that answers `/folders`
-	  for the codes a case lists in `folderAnswers` and passes everything else through (its Host header too, so
-	  the ready vault's join file names the stand-in, as it would a real server).
+	→ KEY: the `/folders` cases go through `standIn`, a server in front of the real one that answers `/folders`
+	  itself for the codes a case lists in `folderAnswers` (every answer under test, 404 included) and passes
+	  everything else through, its Host header too, so the ready vault's join file names the stand-in as it
+	  would a real server. The other cases go to the real server and give no answers, so whatever it answers
+	  on `/folders`, setup asks nothing there and their join files stay as the server wrote them.
 	→ The installed Obsidian is a stand-in that is never run: a text file (its version can't be read, so it
 	  counts as older), or a copy of Windows' whoami.exe, whose version resource (10.0.x) makes a real
 	  "installed" version to compare.
@@ -372,11 +373,13 @@ describe('the setup program, against a local server', () => {
 
 		test('404 (a server older than the step): nothing is asked, even with answers to give', async () => {
 			const code = await invite('Older server');
+			folderAnswers.set(code, () => new Response('Not found', { status: 404 }));
 			const box = sandbox({ obsidian: true });
 			await prepare(box);
-			const run = await runSetup(box, installerFileName(target(code)), answers);
+			const run = await runSetup(box, installerFileName(standInTarget(code)), answers);
 			expect(run.exitCode).toBe(0);
-			expect(await joinFile(box, 'Older server')).toEqual({ ...target(code), vaultName: 'Older server' });
+			expect(run.stderr).not.toContain('questions:');
+			expect(await joinFile(box, 'Older server')).toEqual({ ...standInTarget(code), vaultName: 'Older server' });
 		}, 60_000);
 
 		test('invite-used on `/folders`: setup stops before anything is written', async () => {
