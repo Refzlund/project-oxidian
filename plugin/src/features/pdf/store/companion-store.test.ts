@@ -858,7 +858,8 @@ describe('a companion in parts loses nothing', () => {
 	 * Sync's on demand over the fake vault: the paths in `held` are placeholders until downloaded, which puts
 	 * back their whole text (online) or fails (offline, until `goOnline`). `marked` lists the paths sync holds as
 	 * used: as sync's own mark, each rewrites one whole map read as a copy a few ms before (IndexedDB), so marks
-	 * made at once keep only one of them. `connect` sets whether sync is connected to its server (at first: `connectedAtFirst`) and says
+	 * made at once keep only one of them; `marksDone(n)` resolves once `n` marks have finished. `connect` sets
+ * whether sync is connected to its server (at first: `connectedAtFirst`) and says
 	 * so, as its `status` event does, and `listening` counts who hears it. Undone after each test (`afterEach`
 	 * below).
 	 */
@@ -867,6 +868,9 @@ describe('a companion in parts loses nothing', () => {
 		for (const path of held) vault.quiet(path, standIn(wholes[path]))
 		const asked: string[] = []
 		let marks: Record<string, number> = {}
+		/** Marks finished, and who waits for a number of them. */
+		let finished = 0
+		const waiting: { count: number; resolve: () => void }[] = []
 		const listeners = new Set<(status: { connected: boolean }) => void>()
 		let reachable = online
 		let connected = connectedAtFirst
@@ -884,6 +888,8 @@ describe('a companion in parts loses nothing', () => {
 				const read = { ...marks }
 				await new Promise((resolve) => setTimeout(resolve, 3))
 				marks = { ...read, [path]: 1 }
+				finished++
+				for (const waiter of waiting) if (finished >= waiter.count) waiter.resolve()
 			},
 			get connected() {
 				return connected
@@ -899,6 +905,7 @@ describe('a companion in parts loses nothing', () => {
 			asked,
 			held,
 			marked: () => Object.keys(marks).sort(),
+			marksDone: (count: number) => new Promise<void>((resolve) => (finished >= count ? resolve() : waiting.push({ count, resolve }))),
 			goOnline: () => void (reachable = true),
 			connect: (on: boolean) => {
 				connected = on
@@ -1362,10 +1369,12 @@ describe('a companion in parts loses nothing', () => {
 			const from = source(null)
 			const store = CompanionStore.open(vault.app as never, pdf as never, from)
 			await store.ready
-			// (Three marks at 3 ms each, one after another.)
-			await new Promise((resolve) => setTimeout(resolve, 40))
 			const notes = vault.paths().filter((path) => path !== 'Paper.pdf')
 			expect(notes).toHaveLength(3)
+			// Once all three have finished, never by the clock: the marks go through one chain shared by every test
+			// (earlier tests' may still be ahead of these), and timers fire late while the thread is busy. Measured
+			// after `ready`, they took 9–30 ms; a fixed 40 ms wait failed 1 run in 5 of the PDF and sheet suites.
+			await sync.marksDone(3)
 			expect(sync.marked()).toEqual(notes)
 			await store.close(from)
 		})
@@ -1602,7 +1611,8 @@ describe('a companion in parts loses nothing', () => {
 			const release = sync.busy()
 			movePair(vault)
 			await settle()
-			store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)
+			// What the case turns on: the ink is refused, so the save has nothing of it to put in the placeholder.
+			expect(store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)).toBe(false)
 			vault.writes.length = 0
 			await store.flush()
 			expect(vault.writes).toEqual([])
