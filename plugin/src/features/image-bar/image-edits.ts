@@ -17,7 +17,8 @@ import { ownEdit } from '../formatting/live-preview'
 import { docLines, knownStyles } from '../formatting/section-state'
 import { lineKinds, type LineKind } from '../formatting/marks'
 import { imageAt, isTableRow, linePrefix, type ImageTarget, type NoteLines } from './image-find'
-import { isPlainLook, withLook, type ImageLook } from './image-look'
+import { isPlainLook, withLook, type ImageLook, type ImageShape } from './image-look'
+import { withStyleOption } from '../image-properties/parse'
 
 const kindsCache = new WeakMap<Text, readonly LineKind[]>()
 
@@ -33,9 +34,23 @@ export function noteLinesOf(state: EditorState): NoteLines {
 	return { source, styleOf: (id) => known.get(id), kinds }
 }
 
-/** The image the bar works on at `pos`, or null (see `imageAt`). */
-export function imageTargetAt(state: EditorState, pos: number): ImageTarget | null {
-	return imageAt(noteLinesOf(state), state.doc.lineAt(pos).number, pos)
+/**
+ * The image the bar works on at `pos`, or null (see `imageAt`).
+ * @param clicked - where a clicked picture starts, so a `{{reference}}` there counts as one (see `image-find.ts`)
+ */
+export function imageTargetAt(state: EditorState, pos: number, clicked?: number): ImageTarget | null {
+	return imageAt(noteLinesOf(state), state.doc.lineAt(pos).number, pos, clicked)
+}
+
+/**
+ * Gives a referenced picture a shape by writing it into the reference's own options (`{{Picture|200|circle}}`),
+ * where its shape already lives; `undefined` removes it, so the property's Picture Style shows.
+ */
+export function setReferenceShape(view: EditorView, target: ImageTarget, shape: ImageShape | undefined) {
+	if (!target.reference) return
+	const insert = withStyleOption(target.reference.raw, shape)
+	if (insert === target.reference.raw) return
+	view.dispatch({ changes: { from: target.from + 2, to: target.to - 2, insert }, annotations: ownEdit })
 }
 
 /** Whether a style says anything besides its image look (a colour someone gave the mark, say). */

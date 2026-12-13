@@ -6,7 +6,6 @@
 	(`dragCrop` does the arithmetic). Saving hands the crop back; the image file itself is never changed.
 */
 import { Modal, type App } from 'obsidian'
-import { imageSource } from '../image-properties/picture'
 import { dragCrop, isUncropped, noCrop, type Crop, type CropHandle } from './image-look'
 
 const handles: CropHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
@@ -16,10 +15,8 @@ export class CropModal extends Modal {
 
 	constructor(
 		app: App,
-		/** The image's source in the note (`![[cell.png]]`, `![](https://…)`). */
-		readonly source: string,
-		/** The note's path, for resolving the link. */
-		readonly notePath: string,
+		/** The image's address to show, or null when it couldn't be found. */
+		readonly src: string | null,
 		start: Crop | undefined,
 		readonly onSave: (crop: Crop) => void
 	) {
@@ -30,7 +27,7 @@ export class CropModal extends Modal {
 	onOpen() {
 		this.modalEl.addClass('oxidian-crop-modal')
 		this.setTitle('Crop image')
-		const src = imageSource(this.app, this.source, this.notePath, { trustUrls: true })
+		const { src } = this
 		if (!src) {
 			this.contentEl.createEl('p', { text: 'This image could not be found.' })
 			return
