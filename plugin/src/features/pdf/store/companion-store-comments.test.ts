@@ -320,7 +320,14 @@ describe("the companion store's comment writes", () => {
 		const store = CompanionStore.open(vault.app as never, pdf as never, from)
 		await store.ready
 		expect(store.exists).toBe(false)
+		let told = 0
+		store.onNoteText(() => told++)
+		// (Told by the store itself: the note's create event isn't heard here.)
+		vault.silent.on = true
 		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
+		vault.silent.on = false
+		expect(told).toBe(1)
+		expect(store.exists).toBe(true)
 		const text = vault.text(note)!
 		expect(readLines(text).map((line) => line.id)).toEqual(['newthrd1'])
 		expect(readCompanionNote(text).companion.annotations).toEqual([])
