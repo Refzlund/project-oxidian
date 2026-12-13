@@ -500,11 +500,41 @@ function addAnnotation(page: PDFPage, dict: PDFDict): PDFRef {
 }
 
 /**
+ * The name the copy's form fonts (`/AcroForm /DR /Font`, where a viewer looks up a `/DA` font) give the font text
+ * boxes are drawn in: added once, under a name no other font there has (an earlier export's is never taken over).
+ *
+ * → GOTCHA: through the catalog, never `doc.getForm()`: pdf-lib's form strips a PDF's XFA data on first use.
+ */
+function formFontName(doc: PDFDocument, font: PDFFont): string {
+	const child = (parent: PDFDict, key: string) => {
+		const found = parent.lookupMaybe(PDFName.of(key), PDFDict)
+		if (found) return found
+		const made = doc.context.obj({}) as PDFDict
+		parent.set(PDFName.of(key), made)
+		return made
+	}
+	const form = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict) ?? doc.context.obj({ Fields: [] })
+	doc.catalog.set(PDFName.of('AcroForm'), form)
+	const fonts = child(child(form, 'DR'), 'Font')
+	for (const [key, value] of fonts.entries()) if (value === font.ref) return key.decodeText()
+	let name = 'OxF0'
+	for (let n = 2; fonts.has(PDFName.of(name)); n++) name = `OxF0_${n}`
+	fonts.set(PDFName.of(name), font.ref)
+	return name
+}
+
+/**
  * The annotation dictionary (without `/AP`) an item becomes in editable mode.
  *
+ * → KEY: a text box is a FreeText whose `/DA` names the font its appearance draws with (`textFont`), at its size
+ *   and colour, so a viewer that sets it again from `/DA` sets it as drawn. One drawn as a picture (a script the
+ *   font lacks), or not drawn at all, is a Stamp: no font in the copy could set its words, so no `/DA` could be
+ *   true; its words stay in `/Contents`.
  * @param bounds - the box its appearance paints, which becomes `/Rect`
+ * @param textFont - a text box drawn in the copy's font: that font's name in the form's fonts (`formFontName`);
+ *   null when it isn't drawn as text
  */
-function annotationDict(doc: PDFDocument, item: ExportItem, bounds: UserRect, page: PDFPage, author: string | undefined): PDFDict | undefined {
+function annotationDict(doc: PDFDocument, item: ExportItem, bounds: UserRect, page: PDFPage, author: string | undefined, textFont: string | null): PDFDict | undefined {
 	const common: Record<string, unknown> = { Type: 'Annot', Rect: bounds, P: page.ref, NM: PDFHexString.fromText(item.id), M: PDFString.of(pdfDate()), F: 4 }
 	if (author) common.T = PDFHexString.fromText(author)
 	const opacity = 'opacity' in item && item.opacity !== undefined && item.opacity < 1 ? { CA: item.opacity } : {}
@@ -538,13 +568,14 @@ function annotationDict(doc: PDFDocument, item: ExportItem, bounds: UserRect, pa
 		return dictOf(doc, { ...base, Subtype: 'PolyLine', Vertices: item.points.flatMap((p) => [p.x, p.y]) })
 	}
 	if (item.kind === 'text') {
+		if (!textFont) return dictOf(doc, { ...common, ...opacity, Subtype: 'Stamp', Contents: PDFHexString.fromText(item.text) })
 		const [r, g, b] = rgbOf(item.color)
 		return dictOf(doc, {
 			...common,
 			...opacity,
 			Subtype: 'FreeText',
 			Contents: PDFHexString.fromText(item.text),
-			DA: PDFString.of(`/Helv ${num(item.fontSize)} Tf ${num(r)} ${num(g)} ${num(b)} rg`),
+			DA: PDFString.of(`/${textFont} ${num(item.fontSize)} Tf ${num(r)} ${num(g)} ${num(b)} rg`),
 			Q: item.align === 'center' ? 1 : item.align === 'right' ? 2 : 0,
 			...(item.fill ? { IC: rgbOf(item.fill) } : {}),
 			BS: { W: 0 }
@@ -772,7 +803,9 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		}
 		const stream = doc.context.register(doc.context.flateStream(rename(appearance.ops), { Type: 'XObject', Subtype: 'Form', BBox: appearance.bounds, Resources: resources }))
 		if (item.kind === 'comment') return writeComment(doc, page, item, stream, options.author)
-		const dict = annotationDict(doc, item, appearance.bounds, page, options.author)
+		// (A text box drawn as text draws with the copy’s one font, as `F0`: `appearanceOf`.)
+		const textFont = item.kind === 'text' && appearance.fonts.F0 ? formFontName(doc, font) : null
+		const dict = annotationDict(doc, item, appearance.bounds, page, options.author, textFont)
 		if (!dict) return
 		dict.set(PDFName.of('Rect'), doc.context.obj(appearance.bounds))
 		dict.set(PDFName.of('AP'), dictOf(doc, { N: stream }))
