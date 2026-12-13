@@ -23,6 +23,10 @@
 	  `setValue` (the new value goes into its first cell, and `''` leaves the empty environment). So the
 	  scratch field, which `carries` and `fieldValue` reuse, is made again whenever `setValue('')` doesn't
 	  empty it.
+	→ GOTCHA: MathLive 0.111.4 moves the page's focus into a field only 60 ms after `focus()` (`onFocus`, a
+	  timer), and a key pressed meanwhile goes wherever the focus was. In a note, a digit typed straight after
+	  `$$` went into the note, before the new formula, and its field closed (the owner, on 0.2.0). So every
+	  field's `focus()` puts the focus in at once (`focusAtOnce`); MathLive's timer then finds it there.
 */
 
 import type { MathfieldElement } from 'mathlive'
@@ -32,6 +36,22 @@ import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
 export type MathLiveModule = typeof import('mathlive')
+
+/**
+ * @description Puts the page's focus in a field MathLive has just been asked to focus, at once: in its
+ * keyboard sink, where MathLive itself puts it 60 ms later (`keyboardDelegate.focus`). Nothing when MathLive
+ * didn't take the focus (a field off the page, or disabled). (Focusing the sink again while it has the focus
+ * does nothing, which MathLive's own delegate relies on too.) MathLive's own timer then finds the focus inside
+ * the field and goes on as usual (`onFocus`).
+ * → GOTCHA: the sink is MathLive's own element (`.ML__keyboard-sink` in the field's shadow root, 0.111.4);
+ *   `maths-editor.test.ts` fails if a new version moves it.
+ * @param field - the field, `focus()` just called on it
+ */
+export function focusAtOnce(field: MathfieldElement) {
+	if (!field.hasFocus()) return
+	const sink = field.shadowRoot?.querySelector<HTMLElement>('.ML__keyboard-sink')
+	sink?.focus({ preventScroll: true })
+}
 
 /** The field class registered as `<math-field>`. */
 type FieldClass = new () => MathfieldElement
@@ -285,6 +305,12 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			})
 			// A screen reader hears a name's box as its name (`name-speech.ts`).
 			speakNames(field)
+			// Focused at once, not 60 ms later (see the file note).
+			const focus = field.focus.bind(field)
+			field.focus = (focusOptions?: FocusOptions) => {
+				focus(focusOptions)
+				focusAtOnce(field)
+			}
 			for (const configure of configurators) configure(field)
 			return field
 		},
