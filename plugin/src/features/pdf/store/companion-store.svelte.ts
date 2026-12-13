@@ -53,11 +53,16 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	  annotations are read-only and nothing is written or trashed. Read as empty, a placeholder main note let
 	  ink be drawn against a fresh numbering (saved on the wrong page once the note came down), and a
 	  placeholder part was trashed and deleted by sync on every device.
-	→ GOTCHA: sync can turn a note back into a placeholder while its PDF is open, and writes it before it
-	  records it, so the change can be read while sync still calls the note whole. A main note whose block
-	  vanished is therefore always waited for (`#lostBlock`), whatever else it holds: the placeholder keeps the
-	  note's properties. Opening the PDF tells sync its notes are in use (`markUsed`), which keeps them from
-	  being cleared at all unless the PDF stays open past sync's quiet period.
+	→ GOTCHA: sync's record of a placeholder, kept by path, can lag the disk: sync writes an eviction before it
+	  records it, and records a move of the PDF (the note follows it) only when its queue gets to it. So a
+	  main note whose text has no annotations block is never taken on that record alone when the store is
+	  waiting for it, or knew it with a block, or knew it without one and the text is just its frontmatter
+	  (`#mayBePlaceholder`): sync's queue is asked first (`#notHere`, `#fetchMissing`), and its answer comes
+	  after any eviction or move it holds. The placeholder keeps the note's properties, so they prove nothing.
+	→ NOTE: opening the PDF tells sync its notes are in use (`markUsed`), one mark after another, so sync's
+	  clean-up of unused files usually leaves them while the PDF is open. Not always: a clean-up that is running
+	  when they are marked writes back the marks it read before, and the PDF may stay open past sync's quiet
+	  period. A note cleared while open is waited for, never lost.
 	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
 	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
 	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
@@ -368,18 +373,29 @@ export class CompanionStore {
 	/* ── Reading ─────────────────────────────────────────────────────────── */
 
 	async #load(): Promise<void> {
-		for (const [key, file] of companionFiles(this.app.vault, this.pdf.path)) {
-			// In use while the PDF is open: sync doesn't turn them back into placeholders meanwhile.
-			markUsed(file.path)
+		const files = companionFiles(this.app.vault, this.pdf.path)
+		// In use while the PDF is open: sync's clean-up of unused files leaves them meanwhile.
+		for (const file of files.values()) markUsed(file.path)
+		const unsure: [PartKey, TFile][] = []
+		for (const [key, file] of files) {
 			const text = (await downloaded(file.path)) ? await this.app.vault.read(file) : null
-			if (text === null || !wholeHere(key, file.path, text)) this.#missing.add(key)
-			else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
+			if (text === null || !wholeHere(key, file.path, text)) {
+				this.#missing.add(key)
+				this.#sayMissing()
+			} else if (key === mainPart && text === frontmatterBlock(text)) {
+				// Its frontmatter alone: maybe sync's placeholder of it, still recorded at its old path while a move of
+				// the PDF waits in sync's queue. Asked of the queue once loaded (`#notHere`). A note holding comments
+				// isn't asked: no placeholder holds more than the frontmatter.
+				this.#missing.add(key)
+				unsure.push([key, file])
+			} else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
 		}
 		if (this.#notes.size) {
 			this.exists = this.#notes.has(mainPart)
 			this.#set(this.#base(), null)
 		}
 		await this.#checkVersion()
+		for (const [key, file] of unsure) this.#notHere(key, file)
 	}
 
 	/**
@@ -389,17 +405,17 @@ export class CompanionStore {
 	#notHere(key: PartKey, file: TFile): void {
 		this.#missing.add(key)
 		this.status = 'waiting'
-		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction.)
-		void downloadQueued(file.path).then(
-			async (done) => {
+		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction,
+		// or a move of the PDF, that it holds.)
+		downloadQueued(file.path)
+			.then(async (done) => {
 				if (!done) {
 					console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
 					return this.#sayMissing()
 				}
 				if (await this.#arrive(key, file)) await this.#checkVersion()
-			},
-			(error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded`, error)
-		)
+			})
+			.catch((error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded or read`, error))
 	}
 
 	/**
@@ -419,11 +435,15 @@ export class CompanionStore {
 		return !this.#missing.size
 	}
 
-	/** Asks sync again for each note that isn't whole here, and takes those that come down. */
+	/**
+	 * Asks sync again for each note that isn't whole here, and takes those that come down. Asked of sync's queue,
+	 * never of its record alone: a move of the PDF waiting there hasn't moved the record of a placeholder yet, so
+	 * the record at the new path says "whole" for a note that isn't.
+	 */
 	async #fetchMissing(): Promise<void> {
 		for (const key of [...this.#missing]) {
 			const file = this.app.vault.getFileByPath(partPath(this.pdf.path, key))
-			if (file && (await downloaded(file.path))) await this.#arrive(key, file)
+			if (file && (await downloadQueued(file.path))) await this.#arrive(key, file)
 		}
 	}
 
@@ -444,16 +464,21 @@ export class CompanionStore {
 	}
 
 	/**
-	 * Whether the main note's new text may be sync's placeholder of it, read before sync records it as one: it has
-	 * lost the annotations block it had (the placeholder is the note's frontmatter, properties and all), or, for a
-	 * note that had none (made for comments first), it is exactly the frontmatter of what it held. Either way it
-	 * is waited for (`#notHere`), never taken for every annotation deleted. The same text written by hand (the
-	 * block taken out, the note emptied to its frontmatter) is taken a moment later: the download asked runs after
-	 * any eviction in sync's queue, and resolves at once for a note sync doesn't hold (`#arrive`).
+	 * Whether the main note's text may be sync's placeholder of it although sync's record, kept by path, doesn't
+	 * say so yet: sync writes an eviction before it records it, and records a move of the PDF (the note follows
+	 * it) only when its queue gets to it. A placeholder is the note's frontmatter alone, properties and all, so a
+	 * text with no annotations block is suspect when the note is waited for already, when the note had a block, or,
+	 * for a note made for comments first, when it is exactly the frontmatter of what it held. Such a text is
+	 * waited for (`#notHere`), never taken for every annotation deleted, and taken once sync's queue answers
+	 * (`#arrive`): its answer comes after any eviction or move it holds. The same text written by hand (the block
+	 * taken out, the note emptied to its frontmatter) waits that long too, which is the queue's time, however long
+	 * it is busy.
 	 */
-	#lostBlock(key: PartKey, text: string): boolean {
+	#mayBePlaceholder(key: PartKey, text: string): boolean {
+		if (key !== mainPart || findFencedBlocks(text).length) return false
+		if (this.#missing.has(key)) return true
 		const known = this.#notes.get(key)
-		if (key !== mainPart || !known || findFencedBlocks(text).length) return false
+		if (!known) return false
 		if (findFencedBlocks(known.text).length) return true
 		return text !== known.text && text === frontmatterBlock(known.text)
 	}
@@ -466,10 +491,10 @@ export class CompanionStore {
 
 	/** Compares the local PDF with the note's header, and acts on it (see the file's notes). */
 	async #checkVersion(): Promise<void> {
-		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is.
+		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is. (Said where a
+		// download is known to have failed, not here: a note may only be waiting for sync's queue to answer.)
 		if (this.#missing.size) {
 			this.status = 'waiting'
-			this.#sayMissing()
 			return
 		}
 		const header = this.companion.header
@@ -545,7 +570,7 @@ export class CompanionStore {
 			if (key === null) return
 			const text = await this.app.vault.read(file as TFile)
 			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
-			if (!wholeHere(key, file.path, text) || this.#lostBlock(key, text)) return this.#notHere(key, file as TFile)
+			if (!wholeHere(key, file.path, text) || this.#mayBePlaceholder(key, text)) return this.#notHere(key, file as TFile)
 			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
 			if (text === (known?.text ?? '') || text === known?.lastWritten) {
@@ -687,7 +712,7 @@ export class CompanionStore {
 		const written = await this.app.vault.process(known.file, (current) => {
 			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
 			// its own text, and never taken for every annotation in it deleted.
-			if (!wholeHere(key, known.file.path, current) || this.#lostBlock(key, current)) throw notHere()
+			if (!wholeHere(key, known.file.path, current) || this.#mayBePlaceholder(key, current)) throw notHere()
 			if (current !== known.text && current !== known.lastWritten) {
 				theirs = current
 				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)

@@ -856,8 +856,9 @@ describe('a companion in parts loses nothing', () => {
 
 	/**
 	 * Sync's on demand over the fake vault: the paths in `held` are placeholders until downloaded, which puts
-	 * back their whole text (online) or fails (offline, until `goOnline`). `used` lists the paths the PDF feature
-	 * said it uses; `connect` sets whether sync is connected to its server (at first: `connectedAtFirst`) and says
+	 * back their whole text (online) or fails (offline, until `goOnline`). `marked` lists the paths sync holds as
+	 * used: as sync's own mark, each rewrites one whole map read as a copy a few ms before (IndexedDB), so marks
+	 * made at once keep only one of them. `connect` sets whether sync is connected to its server (at first: `connectedAtFirst`) and says
 	 * so, as its `status` event does, and `listening` counts who hears it. Undone after each test (`afterEach`
 	 * below).
 	 */
@@ -865,7 +866,7 @@ describe('a companion in parts loses nothing', () => {
 		const held = new Set(Object.keys(wholes))
 		for (const path of held) vault.quiet(path, standIn(wholes[path]))
 		const asked: string[] = []
-		const used: string[] = []
+		let marks: Record<string, number> = {}
 		const listeners = new Set<(status: { connected: boolean }) => void>()
 		let reachable = online
 		let connected = connectedAtFirst
@@ -879,7 +880,11 @@ describe('a companion in parts loses nothing', () => {
 				vault.put(path, wholes[path])
 				return true
 			},
-			markUsed: async (path: string) => void used.push(path),
+			markUsed: async (path: string) => {
+				const read = { ...marks }
+				await new Promise((resolve) => setTimeout(resolve, 3))
+				marks = { ...read, [path]: 1 }
+			},
 			get connected() {
 				return connected
 			},
@@ -893,7 +898,7 @@ describe('a companion in parts loses nothing', () => {
 		return {
 			asked,
 			held,
-			used,
+			marked: () => Object.keys(marks).sort(),
 			goOnline: () => void (reachable = true),
 			connect: (on: boolean) => {
 				connected = on
@@ -911,6 +916,16 @@ describe('a companion in parts loses nothing', () => {
 	const saying = () => {
 		const said: string[] = []
 		return { said, from: { ...source(null), say: (message: string) => void said.push(message) } }
+	}
+
+	/**
+	 * A note whose highlight `h` is on page 5 in numbering 1 (a page tool put two pages in front), with a
+	 * property of the person's when asked (snippets and text boxes read the companion note's properties).
+	 */
+	function renumbered(property: boolean): string {
+		const header = { version: 1 as const, pageMap: 1, remaps: [{ id: 'r1', from: 0, to: 1, pages: [3, 4, 5, 6, 7], sha256: 'b'.repeat(64) }] }
+		const note = writeCompanionNote(null, { header, annotations: [{ ...stroke('h', 5), map: 1 } as Annotation], unplaced: [], broken: [] }, 'Paper.pdf')
+		return property ? note.replace('---\n', '---\ntags: [paper]\n') : note
 	}
 
 	test('a PDF whose main note is a placeholder: it is downloaded before it is read, and ink lands on the page it was drawn on', async () => {
@@ -1041,16 +1056,6 @@ describe('a companion in parts loses nothing', () => {
 
 	describe('sync clearing a note while its PDF is open', () => {
 		/**
-		 * A note whose highlight `h` is on page 5 in numbering 1 (a page tool put two pages in front), with a
-		 * property of the person's when asked (snippets and text boxes read the companion note's properties).
-		 */
-		function renumbered(property: boolean): string {
-			const header = { version: 1 as const, pageMap: 1, remaps: [{ id: 'r1', from: 0, to: 1, pages: [3, 4, 5, 6, 7], sha256: 'b'.repeat(64) }] }
-			const note = writeCompanionNote(null, { header, annotations: [{ ...stroke('h', 5), map: 1 } as Annotation], unplaced: [], broken: [] }, 'Paper.pdf')
-			return property ? note.replace('---\n', '---\ntags: [paper]\n') : note
-		}
-
-		/**
 		 * Sync's on demand for one note it clears while the PDF is open (`evict`), as its engine does: the
 		 * placeholder written first, recorded after (`engine.ts` `clearToPlaceholder`). `heard` says whether the
 		 * store reads the change before the recording or after it; a download asked meanwhile runs after it, in
@@ -1132,6 +1137,29 @@ describe('a companion in parts loses nothing', () => {
 						expect(vault.writes).toEqual([])
 						expect(vault.text(main)).toBe(standIn(whole))
 					})
+
+		test('a main note changed elsewhere (a property) and cleared before the store read either change: waited for, then the change is taken', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			vault.put(main, renumbered(false))
+			const sync = clearing(vault, main, true)
+			const from = source(null)
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			// Sync writes another device's property change, its event not yet here, then clears the note: the
+			// placeholder is the frontmatter of a text the store never read.
+			const withTag = renumbered(true)
+			vault.quiet(main, withTag)
+			sync.evict('before')
+			expect(standIn(withTag)).not.toBe(frontmatterBlock(renumbered(false)))
+			await settle()
+			await settle()
+			expect(store.status).toBe('ready')
+			expect(store.companion.annotations.map((a) => a.id)).toEqual(['h'])
+			expect(store.companion.header.pageMap).toBe(1)
+			await store.close(from)
+			expect(vault.text(main)).toBe(withTag)
+		})
 
 		/** A main note made for comments before any annotation: no annotations block. */
 		const commentsOnly = '---\noxidian-pdf: "[[Paper.pdf]]"\n---\n<!-- oxidian-comments -->\n{"k3a9x2m1":[]}\n<!-- /oxidian-comments -->\n'
@@ -1328,15 +1356,17 @@ describe('a companion in parts loses nothing', () => {
 	})
 
 	describe('notes that can’t be downloaded now', () => {
-		test('opening a PDF tells sync its notes are in use, so they aren’t cleared while it is open', async () => {
+		test('opening a PDF tells sync each of its notes is in use, one mark after another', async () => {
 			const { vault, pdf } = await inParts()
-			const { used } = syncOnDemand(vault, {})
+			const sync = syncOnDemand(vault, {})
 			const from = source(null)
 			const store = CompanionStore.open(vault.app as never, pdf as never, from)
 			await store.ready
+			// (Three marks at 3 ms each, one after another.)
+			await new Promise((resolve) => setTimeout(resolve, 40))
 			const notes = vault.paths().filter((path) => path !== 'Paper.pdf')
-			expect(notes).toContain(part)
-			expect(used.sort()).toEqual(notes)
+			expect(notes).toHaveLength(3)
+			expect(sync.marked()).toEqual(notes)
 			await store.close(from)
 		})
 
@@ -1440,6 +1470,207 @@ describe('a companion in parts loses nothing', () => {
 			expect(store.notesMissing).toBe(true)
 			expect(said).toEqual([expect.stringContaining('couldn’t be downloaded')])
 			await store.close(from)
+		})
+	})
+
+	describe('the PDF moved while its main note is waited for', () => {
+		const moved = `Read/${main}`
+
+		/**
+		 * Sync's on demand with its one queue, as its engine runs it: a move the vault reports is recorded only
+		 * when the queue gets to it (`engine.ts` enqueues the rename, and moves the placeholder's record then), and a
+		 * download asked runs after whatever the queue holds. Placeholders are recorded by path. `busy` holds the
+		 * queue (the PDF's own move, a commit on a slow network) until it is released. Made before the store opens,
+		 * so it hears a rename first, as sync's handler does.
+		 */
+		function queuedSync(vault: ReturnType<typeof fakeVault>, online: boolean) {
+			const records = new Map<string, string>()
+			let tail: Promise<unknown> = Promise.resolve()
+			const enqueue = (task: () => unknown) => void (tail = tail.then(task))
+			let reachable = online
+			vault.app.vault.on('rename', (...args: unknown[]) => {
+				const [file, from] = args as [FakeFile, string]
+				enqueue(() => {
+					const whole = records.get(from)
+					if (whole === undefined) return
+					records.delete(from)
+					records.set(file.path, whole)
+				})
+			})
+			setOnDemandFiles(() => ({
+				placeholderOf: (path: string) => (records.has(path) ? { size: 1 } : null),
+				downloadNow: (path: string) =>
+					new Promise<boolean>((resolve) =>
+						enqueue(() => {
+							const whole = records.get(path)
+							if (whole === undefined) return resolve(true)
+							if (!reachable) return resolve(false)
+							records.delete(path)
+							vault.put(path, whole)
+							resolve(true)
+						})
+					),
+				markUsed: async () => {},
+				...quietSync
+			}))
+			return {
+				/** The note is a placeholder here already (before the store opens: no event). */
+				held(path: string) {
+					const whole = vault.text(path)!
+					records.set(path, whole)
+					vault.quiet(path, standIn(whole))
+				},
+				/** Sync clears the note while the PDF is open: the placeholder written and recorded. */
+				clear(path: string) {
+					const whole = vault.text(path)!
+					records.set(path, whole)
+					vault.put(path, standIn(whole))
+				},
+				/** Holds the queue; returns what releases it. */
+				busy(): () => void {
+					let release = () => {}
+					const held = new Promise<void>((resolve) => (release = resolve))
+					enqueue(() => held)
+					return release
+				},
+				goOnline: () => void (reachable = true)
+			}
+		}
+
+		/** The person moves the PDF into `Read/`, and its note follows it (`pair.ts`). */
+		const movePair = (vault: ReturnType<typeof fakeVault>) => {
+			vault.rename('Paper.pdf', 'Read/Paper.pdf')
+			vault.rename(main, moved)
+		}
+
+		/** A PDF whose main note (highlight `h` on page 5, numbering 1) is a placeholder here, opened offline: waiting. */
+		async function waitingOffline() {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const whole = renumbered(false)
+			vault.put(main, whole)
+			const sync = queuedSync(vault, false)
+			sync.held(main)
+			const from = source(null)
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			expect(store.status).toBe('waiting')
+			return { vault, whole, sync, from, store }
+		}
+
+		test('offline, the move recorded later: still waiting, ink refused, nothing written into the placeholder', async () => {
+			const { vault, whole, sync, from, store } = await waitingOffline()
+			const release = sync.busy()
+			movePair(vault)
+			await settle()
+			expect(store.status).toBe('waiting')
+			expect(store.notesMissing).toBe(true)
+			expect(store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)).toBe(false)
+			release()
+			await settle()
+			await settle()
+			expect(store.status).toBe('waiting')
+			vault.writes.length = 0
+			await store.close(from)
+			expect(vault.writes).toEqual([])
+			expect(vault.text(moved)).toBe(standIn(whole))
+		})
+
+		test('online again before anything is saved: the note comes down at its new place, and ink lands on the page it was drawn on', async () => {
+			const { vault, sync, from, store } = await waitingOffline()
+			const release = sync.busy()
+			movePair(vault)
+			await settle()
+			expect(store.add({ ...stroke('early', 3), map: store.companion.header.pageMap } as Annotation)).toBe(false)
+			sync.goOnline()
+			release()
+			await settle()
+			await settle()
+			expect(store.status).toBe('ready')
+			expect(store.companion.header.pageMap).toBe(1)
+			expect(store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)).toBe(true)
+			await store.close(from)
+			const companion = readCompanionNote(vault.text(moved)!).companion
+			expect(companion.annotations.map((a) => [a.id, a.page, a.map])).toEqual([
+				['h', 5, 1],
+				['fresh', 3, 1]
+			])
+		})
+
+		test('a save asked before sync records the move writes nothing into the placeholder', async () => {
+			const { vault, whole, sync, from, store } = await waitingOffline()
+			const release = sync.busy()
+			movePair(vault)
+			await settle()
+			store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)
+			vault.writes.length = 0
+			await store.flush()
+			expect(vault.writes).toEqual([])
+			expect(vault.text(moved)).toBe(standIn(whole))
+			release()
+			await store.close(from)
+		})
+
+		test('“Try again” while the move waits in sync’s queue waits for it: nothing shown as deleted, the numbering kept', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const whole = renumbered(false)
+			vault.put(main, whole)
+			const sync = queuedSync(vault, false)
+			const { said, from } = saying()
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			// Cleared while the PDF is open, offline: the store read it before, and shows `h` while it waits.
+			sync.clear(main)
+			await settle()
+			expect(store.status).toBe('waiting')
+			const release = sync.busy()
+			movePair(vault)
+			const retrying = store.retry()
+			await settle()
+			expect(store.status).toBe('waiting')
+			expect(store.companion.annotations.map((a) => a.id)).toEqual(['h'])
+			expect(store.companion.header.pageMap).toBe(1)
+			release()
+			await retrying
+			expect(store.status).toBe('waiting')
+			expect(store.companion.annotations.map((a) => a.id)).toEqual(['h'])
+			expect(said.at(-1)).toContain('still couldn’t be downloaded')
+			await store.close(from)
+			expect(vault.text(moved)).toBe(standIn(whole))
+		})
+
+		test('opened right after the move, before sync records it: waited for until sync’s queue answers', async () => {
+			for (const online of [false, true]) {
+				setOnDemandFiles(() => null)
+				const vault = fakeVault()
+				const pdf = vault.pdf('Paper.pdf')
+				const whole = renumbered(false)
+				vault.put(main, whole)
+				const sync = queuedSync(vault, online)
+				sync.held(main)
+				const release = sync.busy()
+				movePair(vault)
+				const { said, from } = saying()
+				const store = CompanionStore.open(vault.app as never, pdf as never, from)
+				await store.ready
+				expect(store.status).toBe('waiting')
+				expect(store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)).toBe(false)
+				// Nothing has failed yet: nothing is said until sync's queue answers.
+				expect(said).toEqual([])
+				release()
+				await settle()
+				await settle()
+				if (online) {
+					expect(store.status).toBe('ready')
+					expect(store.companion.header.pageMap).toBe(1)
+				} else {
+					expect(store.status).toBe('waiting')
+					expect(said).toEqual([expect.stringContaining('couldn’t be downloaded')])
+				}
+				await store.close(from)
+				expect(vault.text(moved)).toBe(online ? whole : standIn(whole))
+			}
 		})
 	})
 })
