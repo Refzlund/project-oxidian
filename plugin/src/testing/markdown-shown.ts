@@ -7,7 +7,7 @@
 */
 
 /** The characters entities name here, by name (CommonMark knows them all; these are the ones tests write). */
-const named: Record<string, string> = { lbrace: '{', lcub: '{', amp: '&' }
+const named: Record<string, string> = { lbrace: '{', lcub: '{', amp: '&', lt: '<', gt: '>' }
 
 /**
  * @description The text Markdown shows of `markdown`: a backslash before ASCII punctuation dropped, and an

@@ -36,7 +36,7 @@ test("a label from the PDF's page labels or title can't embed, link or load in a
 	expect(markdown.indexOf('](')).toBe(markdown.lastIndexOf(']('))
 	// CommonMark reads HTML in a link's text, and Obsidian draws an `<img>`: escaped.
 	const titled = pdfLink(appWith(true), file, { page: 3 }, '<img src="https://t.example/t.png">, p. 3')
-	expect(titled).toBe('[\\<img src="https://t.example/t.png">, p. 3](Read/Paper.pdf#page=3)')
+	expect(titled).toBe('[&lt;img src="https://t.example/t.png">, p. 3](Read/Paper.pdf#page=3)')
 	// A wikilink's alias shows its Markdown as written: only its brackets go.
 	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|Paper, p. 1) !()(https://t.example/x) (x]]')
 })
@@ -44,14 +44,15 @@ test("a label from the PDF's page labels or title can't embed, link or load in a
 test('Copy link and Save image: a label with a lone carriage return stays one line, in either link format', () => {
 	const label = 'T\r<img src="https://example.invalid/b.png">, p. 1'
 	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|T <img src="https://example.invalid/b.png">, p. 1]]')
-	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T \\<img src="https://example.invalid/b.png">, p. 1](Read/Paper.pdf#page=3)')
+	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T &lt;img src="https://example.invalid/b.png">, p. 1](Read/Paper.pdf#page=3)')
 })
 
 test("Copy link and Save image: Templater's `<%` in a label never reaches the copied link, in either format", () => {
 	// An inert command shaped as Templater reads one: copied text can become a new note, where it would run.
 	const label = 'T <% tp.file.title %>, p. 1'
 	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|T <\\% tp.file.title %>, p. 1]]')
-	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T <\\% tp.file.title %>, p. 1](Read/Paper.pdf#page=3)')
+	// (A wikilink's alias is never read for references, so it keeps `<\%`; a Markdown link's text writes `&lt;%`.)
+	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T &lt;% tp.file.title %>, p. 1](Read/Paper.pdf#page=3)')
 })
 
 test("Copy link: a `{{…}}` in a label from the PDF is no template for Oxidian's own note variables, in either link format", () => {
@@ -64,7 +65,7 @@ test("Copy link: a `{{…}}` in a label from the PDF is no template for Oxidian'
 	// A Markdown link's text is Markdown: its braces are escaped, and show as they were, but for a zero-width
 	// non-joiner between two (and before the first), so the page shows no `{{` either.
 	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
-	expect(markdown).toBe('[\u200c\\{\u200c\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{\u200c\\{\u200c\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
+	expect(markdown).toBe('[&#8204;\\{&#8204;\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{&#8204;\\{&#8204;\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
 	for (const written of [wikilink, markdown]) expect(findBraces(written)).toEqual([])
 })
 

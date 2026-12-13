@@ -17,7 +17,7 @@
 	  matter, as headings.
 */
 
-import { breakBraces, entityStart, escapeAssignments } from '../core/markdown-escape'
+import { breakBraces, entityStart, escapeAssignments, nonJoinersAsReferences, tagStart } from '../core/markdown-escape'
 import type { HighlightAnnotation, PageNumber, UserPoint } from '../core/types'
 import { bandBlocks, type Block, dropRepeatedRows, endsSentence, joinPieces, layoutPage, measureText, type PageImage, type TextBlock } from './markdown-layout'
 import { buildRows, type FontStyle, isAllowedUrl, type PageLink, type Piece, piecesText, type TextItem } from './markdown-lines'
@@ -199,11 +199,11 @@ function renderBlock(block: NoteBlock, roles: Map<TextBlock, TextRole>, file: st
 /**
  * @description Escapes text so Markdown and Obsidian read it as written: no stray emphasis, maths (`$`),
  * code, links, embeds and wikilinks, comments (`%%`), highlights (`==`), tags (`#word`), block ids
- * (` ^id`), HTML, Templater's `<%` (written `<\%`: Templater runs `<% … %>` as code in a note as it's
- * created, and *PDF to Markdown* creates one), or what Oxidian's note variables would work out: a `{{…}}`
- * (every `{` written `\{`, a zero-width non-joiner between two of them and an entity's `&` written `\&`, so the
- * page shows none either, as `core/markdown-escape.ts` `escapeQuoted` says why) or an assignment (an `=` after
- * a variable's name written `\=`: `escapeAssignments`).
+ * (` ^id`), HTML (a tag's `<` written `&lt;`), Templater's `<%` (written `&lt;%`: Templater runs `<% … %>` as
+ * code in a note as it's created, and *PDF to Markdown* creates one), or what Oxidian's note variables would
+ * work out: a `{{…}}` (every `{` written `\{`, a zero-width non-joiner (`&#8204;`) between two of them and an
+ * entity's `&` written `\&`, so the page shows none either, as `core/markdown-escape.ts` `escapeQuoted` says
+ * why) or an assignment (an `=` after a variable's name written `\=`: `escapeAssignments`).
  *
  * → GOTCHA: every bracket is escaped, not only `[[`: a PDF's text can spell `![](https://…)`, which would make
  *   the note load a remote picture when it is opened (a tracking beacon), or `[text](url)`, a live link the
@@ -216,17 +216,17 @@ export function escapeInline(text: string): string {
 		.replace(entityStart, '\\&')
 		.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
 		.replace(/([[\]])/g, '\\$1')
-		.replace(/%%/g, '\\%\\%')
+		.replace(/%%/g, '&#37;&#37;')
 		.replace(/==/g, '\\=\\=')
 		.replace(/~~/g, '\\~\\~')
-		.replace(/<%/g, '<\\%')
-		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
+		// (A reference, never `\<`: a table writer's doubled backslash would bring the tag back. See `escapeQuoted`.)
+		.replace(tagStart, '&lt;')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
 		.replace(/(^|\s)\^(?=\S)/g, '$1\\^')
 	// Last: an `=` of a `==` is already `\=`, so only an `=` a variable would read is left to find. (Not
 	// `escapeStatements`: with every `*` and a word's edge `_` escaped no bold span is left, so no bold equation,
 	// and this note writes none around the text.)
-	return escapeAssignments(escaped)
+	return escapeAssignments(nonJoinersAsReferences(escaped))
 }
 
 /** Escapes what a line would otherwise start as a heading, quote, list or rule. */
@@ -240,7 +240,8 @@ function escapeLineStart(text: string): string {
  * Writes pieces as Markdown, a linked run as `[text](url)`.
  *
  * → GOTCHA: a `!` from the PDF's text right before one of its real links would make that link an image
- *   (`Look![here](https://…)`, a picture that loads when the note opens): it's written `\!`. That is the one
+ *   (`Look![here](https://…)`, a picture that loads when the note opens): it's written `&#33;` (not `\!`, which
+ *   a table writer's doubled backslash would undo: `core/markdown-escape.ts`). That is the one
  *   place the PDF's text meets generated Markdown: links the allowlist drops never split the text
  *   (`markdown-lines.ts` filters them first), and pieces without a link are merged before this runs.
  */
@@ -258,7 +259,7 @@ function inline(pieces: readonly Piece[]): string {
 		// A link's own edge spaces stay outside the brackets, so "[ word](…)" never appears.
 		const lead = label.match(/^\s*/)?.[0] ?? ''
 		const trail = label.match(/\s*$/)?.[0] ?? ''
-		if (!lead && written.endsWith('!')) written = `${written.slice(0, -1)}\\!`
+		if (!lead && written.endsWith('!')) written = `${written.slice(0, -1)}&#33;`
 		written += `${lead}[${label.trim()}](${url})${trail}`
 	}
 	return written

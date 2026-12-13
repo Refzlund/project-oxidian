@@ -113,7 +113,7 @@ describe('words from a PDF are escaped before they go into a note', () => {
 
 	test('nothing in it embeds, links, loads, hides or typesets', () => {
 		const safe = escapeQuoted(hostile)
-		expect(safe).toBe('See \\!\\[\\](https://tracker.example/x.png) and \\[\\[Secret\\]\\] \\<iframe src="https://e.example">\\</iframe> \\%\\%hidden\\%\\% \\$x^2\\$ \\`code\\` \\\\ \\#tag a|b')
+		expect(safe).toBe('See &#33;\\[\\](https://tracker.example/x.png) and \\[\\[Secret\\]\\] &lt;iframe src="https://e.example">&lt;/iframe> &#37;&#37;hidden&#37;&#37; \\$x^2\\$ \\`code\\` \\\\ \\#tag a|b')
 		// Every bracket, backtick and dollar is escaped (an even run of backslashes before one would undo it).
 		expect(safe).not.toMatch(/(^|[^\\])(\\\\)*[[\]`$]/)
 		expect(safe).not.toContain('%%')
@@ -122,17 +122,17 @@ describe('words from a PDF are escaped before they go into a note', () => {
 	test('Copy quote and Copy as footnote write the escaped words; the footnote still pastes', () => {
 		const target = passageTarget(part, 'q7')
 		const evil: PdfTextSelection = { parts: [part], text: 'Look ![](https://tracker.example/x.png)' }
-		expect(quoteMarkdown(evil, target, source).split('\n')[1]).toBe('> Look \\!\\[\\](https://tracker.example/x.png)')
+		expect(quoteMarkdown(evil, target, source).split('\n')[1]).toBe('> Look &#33;\\[\\](https://tracker.example/x.png)')
 		const copied = footnoteMarkdown(evil, target, source)
-		expect(copied.startsWith('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')).toBe(true)
-		expect(footnotePaste(copied, '')?.inline).toBe('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')
+		expect(copied.startsWith('"Look &#33;\\[\\](https://tracker.example/x.png)"[^halliday-3]')).toBe(true)
+		expect(footnotePaste(copied, '')?.inline).toBe('"Look &#33;\\[\\](https://tracker.example/x.png)"[^halliday-3]')
 	})
 
 	test('a numeric citation stays as written, so a search finds it; brackets that could link are escaped', () => {
 		expect(escapeQuoted('as shown in [12] and [3, 5–7].')).toBe('as shown in [12] and [3, 5–7].')
 		// A link, a reference, a link's definition, an embed, an inline footnote, a wikilink: escaped.
 		expect(escapeQuoted('[12](https://t.example) [12][r] [12]: https://t.example ![12] ^[12] [[12]]')).toBe(
-			'\\[12\\](https://t.example) \\[12\\]\\[r\\] \\[12\\]: https://t.example \\!\\[12\\] ^\\[12\\] \\[\\[12\\]\\]'
+			'\\[12\\](https://t.example) \\[12\\]\\[r\\] \\[12\\]: https://t.example &#33;\\[12\\] ^\\[12\\] \\[\\[12\\]\\]'
 		)
 	})
 
@@ -143,7 +143,7 @@ describe('words from a PDF are escaped before they go into a note', () => {
 
 	test("custom formats escape the PDF's words and metadata (and | for table rows), never the link made here", () => {
 		const values = { text: 'a|b ![](https://t.example/x)', link: '[[Physics.pdf#page=3&id=q7|p. 3]]', source: 'Title [x]', page: 3, file: 'Physics.pdf', title: 'T`', author: '$A' }
-		expect(fillCopyFormat('| {text} | {link} | {source} | {title} {author} |', values)).toBe('| a\\|b \\!\\[\\](https://t.example/x) | [[Physics.pdf#page=3&id=q7|p. 3]] | Title \\[x\\] | T\\` \\$A |')
+		expect(fillCopyFormat('| {text} | {link} | {source} | {title} {author} |', values)).toBe('| a\\|b &#33;\\[\\](https://t.example/x) | [[Physics.pdf#page=3&id=q7|p. 3]] | Title \\[x\\] | T\\` \\$A |')
 	})
 })
 
@@ -193,7 +193,7 @@ describe("a PDF's own page labels are its text too: safe wherever they go into a
 
 	test('custom formats: {page} and {source} are escaped', () => {
 		const filled = fillCopyFormat('Cite: {text} (p. {page}; {source})', { text: 'words', link: '', source: labelFor(labelled, 3), page: pagesLabel(labelled.labels, 3), file: 'Physics.pdf' })
-		expect(filled).toBe('Cite: words (p. 1\\] \\!\\[\\](https://t.example/x) \\[x; David Halliday, *Physics*, p. 1\\] \\!\\[\\](https://t.example/x) \\[x)')
+		expect(filled).toBe('Cite: words (p. 1\\] &#33;\\[\\](https://t.example/x) \\[x; David Halliday, *Physics*, p. 1\\] &#33;\\[\\](https://t.example/x) \\[x)')
 		expect(acts(filled)).toBe(false)
 	})
 })
@@ -218,7 +218,7 @@ describe("a line break in the PDF's metadata can't end a link's label or a forma
 
 	test('custom formats: the metadata fields are one line; the words keep their paragraphs', () => {
 		const filled = fillCopyFormat('| {title} | {author} | {page} | {source} |\n{text}', { text: 'one\n\ntwo', link: '', source: hostile, page: 'iv\r<b>', file: 'P.pdf', title: hostile, author: 'A\u2028B' })
-		expect(filled.split('\n')[0]).toBe('| T \\<img src="https://example.invalid/b.png"> | A B | iv \\<b> | T \\<img src="https://example.invalid/b.png"> |')
+		expect(filled.split('\n')[0]).toBe('| T &lt;img src="https://example.invalid/b.png"> | A B | iv &lt;b> | T &lt;img src="https://example.invalid/b.png"> |')
 		expect(filled.split('\n').slice(1)).toEqual(['one', '', 'two'])
 		expect(filled).not.toMatch(breaks)
 	})
@@ -412,8 +412,8 @@ describe("custom formats: two of the PDF's fields side by side make nothing eith
 		expect(readBlocks('~~~\nx').code).toHaveLength(1)
 		expect(readBlocks(`${fill('{author}{title}{text}', { author: '~', title: '~', text: '~' })}\nx`).code).toEqual([])
 		// A field's last character already escaped isn't escaped twice; a backslash of the PDF's own before it is text.
-		expect(fill('{title}', { title: 'Up 5%%' })).toBe('Up 5\\%\\%')
-		expect(fill('{title}', { title: 'a\\<' })).toBe('a\\\\\\<')
+		expect(fill('{title}', { title: 'Up 5%%' })).toBe('Up 5&#37;&#37;')
+		expect(fill('{title}', { title: 'a\\<' })).toBe('a\\\\&lt;')
 		// A quote's words have nothing written right after them, so they keep their last `%`.
 		const target = passageTarget(part, 'q1')
 		expect(quoteMarkdown({ parts: [part], text: 'rose by 5%' }, target, source).split('\n')[1]).toBe('> rose by 5%')

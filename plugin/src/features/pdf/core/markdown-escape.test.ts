@@ -37,7 +37,7 @@ describe("Templater's opener, `<%`, which it runs as code in a note as it's crea
 
 	test('words written as Markdown never hold it, and read back as they were', () => {
 		expect(escapeQuoted(command)).not.toContain('<%')
-		expect(escapeQuoted('<% x %>')).toBe('<\\% x %>')
+		expect(escapeQuoted('<% x %>')).toBe('&lt;% x %>')
 		expect(unescapeQuoted(escapeQuoted(command))).toBe(command)
 	})
 
@@ -66,7 +66,7 @@ describe("Oxidian's own note variables, which work out every `{{…}}` a note sh
 		expect(found.escaped).toBeUndefined()
 		// Nor does the page: Reading view, which reads it, finds none to work out.
 		expect(findBraces(shownByMarkdown(`> ${written}`))).toEqual([])
-		expect(escapeQuoted('{{=1}}')).toBe('\u200c\\{\u200c\\{=1}}')
+		expect(escapeQuoted('{{=1}}')).toBe('&#8204;\\{&#8204;\\{=1}}')
 		expect(shownByMarkdown(escapeQuoted('{{=1}}'))).toBe('\u200c{\u200c{=1}}')
 		expect(unescapeQuoted(written)).toBe(words)
 	})

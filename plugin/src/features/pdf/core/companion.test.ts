@@ -211,7 +211,7 @@ describe('the text section', () => {
 				'',
 				'Margin note',
 				'',
-				'ends <\\!-- /oxidian-pdf-text --> early?',
+				'ends &lt;!-- /oxidian-pdf-text --> early?',
 				'',
 				'p. 3',
 				'',
@@ -266,7 +266,7 @@ describe('the text section', () => {
 		for (const pattern of ['!\\[', '\\]\\(', '<[a-z]', '\\[\\[', '`']) expect(words).not.toMatch(unescaped(pattern))
 		// A citation stays as written, so a search finds it; a line break of any kind starts a quote line of its own.
 		expect(words).toContain(' as in [12]')
-		expect(words).toContain('> one\n> two \\!\\[\\](https://example.invalid/q.png)\n> \\<b>three\\</b>')
+		expect(words).toContain('> one\n> two &#33;\\[\\](https://example.invalid/q.png)\n> &lt;b>three&lt;/b>')
 		// Read back: the annotations as they were, and the section written once, save after save.
 		const note = writeCompanionNote(writeCompanionNote(null, quoted, 'Paper.pdf'), quoted, 'Paper.pdf')
 		expect(readCompanionNote(note).companion.annotations.map((x) => (x as { quote: { exact: string } }).quote.exact)).toEqual([hostile, `one\rtwo ![](https://example.invalid/q.png)\u2028<b>three</b>`])
