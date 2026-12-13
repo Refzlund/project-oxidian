@@ -7,7 +7,8 @@
 	change into the same grid and shows the tab, where *Apply* or *Save as new PDF* writes them all.
 	*Extract to a new PDF* writes its pages at once, since it leaves the PDF as it is.
 
-	→ KEY: one `SidebarOrganise` per sidebar (per view), holding the session for the PDF the view shows.
+	→ KEY: one `SidebarOrganise` per sidebar (per view), holding the session for the PDF the view shows; let go
+	  (its documents closed) when the sidebar closes for good (`releaseSidebar`, from the tab's cleanup).
 	  Page numbers from the Pages tab are the PDF's on disk; the grid's positions move as changes are
 	  collected, so menu actions translate them (`gridPositions`).
 	→ KEY: a session follows its file: when the PDF changed on disk (after *Apply*, or a sync) and nothing
@@ -122,6 +123,19 @@ export function organiseFor(app: App, source: SidebarSource): SidebarOrganise {
 	let held = sidebars.get(source)
 	if (!held) sidebars.set(source, (held = new SidebarOrganise(app)))
 	return held
+}
+
+/**
+ * Lets a sidebar's organising go when the sidebar closes for good (its view closed): the session's documents
+ * (pages inserted from other PDFs) are closed, and changes still collected are named, as they won't be applied.
+ */
+export function releaseSidebar(source: SidebarSource): void {
+	const held = sidebars.get(source)
+	if (!held) return
+	sidebars.delete(source)
+	const session = held.session
+	if (session?.grid.steps.length) new Notice(`Organise pages: the changes collected for ${session.input.file.name} were let go, as its view closed.`)
+	held.discard()
 }
 
 /**

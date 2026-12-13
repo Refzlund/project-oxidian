@@ -126,7 +126,10 @@ describe('Apply in place refuses and stays safe', () => {
 		const output = await engine.rotate(bytes, [1], 90, {})
 		const stale = bytes.slice()
 		stale[stale.length - 1] ^= 1
-		await expect(applyInPlace(v.app as never, v.file('Paper.pdf') as never, stale, { ...output, pages: 3 })).rejects.toThrow('changed since this tool opened it')
+		const refused = applyInPlace(v.app as never, v.file('Paper.pdf') as never, stale, { ...output, pages: 3 })
+		await expect(refused).rejects.toThrow('changed since this tool opened it')
+		// (Its remedy for the dialog and for the sidebar's Organise pages, which has no window to close.)
+		await expect(refused).rejects.toThrow(/open the tool again, or choose Discard/)
 		expect(v.record.trashed).toEqual([])
 		expect(v.record.writes).toEqual([])
 		expect(v.bytesOf('Paper.pdf')).toEqual(bytes)

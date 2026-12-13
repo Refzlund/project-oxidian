@@ -114,7 +114,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  */
 export async function replaceInPlace(app: App, file: TFile, before: Uint8Array, after: Uint8Array): Promise<void> {
 	if (!sameBytes(await readBytes(app, file), before)) {
-		throw new Error(`${file.name} changed since this tool opened it, so nothing was written. Close this window and open the tool again.`)
+		throw new Error(`${file.name} changed since this tool opened it, so nothing was written. Start again from the PDF as it is now: open the tool again, or choose Discard in the sidebar’s Organise pages.`)
 	}
 	await trashOldVersion(app, file, before)
 	await app.vault.modifyBinary(file, bufferOf(after))

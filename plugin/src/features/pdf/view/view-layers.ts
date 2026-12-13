@@ -22,12 +22,16 @@ export const viewLayers = ['highlights', 'ink', 'covers', 'forms'] as const
 /** One layer the display menu shows or hides (`viewLayers`). */
 export type ViewLayer = (typeof viewLayers)[number]
 
-/** What each layer holds, in words: its display-menu toggle is *Show* this. */
+/**
+ * What each layer holds, in words: its display-menu toggle is *Show* this. Form fields are named for what hiding
+ * takes away: the values filled in here (the controls over the page); the page itself still draws each field as
+ * the PDF saved it.
+ */
 export const layerNames: Record<ViewLayer, string> = {
 	highlights: 'highlights',
 	ink: 'ink, shapes and text boxes',
 	covers: 'cleared areas',
-	forms: 'form fields'
+	forms: 'form fields as filled in'
 }
 
 /** The editor's tools that only look and select: they draw on no layer. */
