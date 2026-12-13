@@ -12,9 +12,10 @@ import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type 
 	section between `<!-- oxidian-pdf-text -->` markers so Obsidian's search, links and backlinks see quotes and
 	text boxes. It is the drawing format's shape (`@oxidian/drawing/format`), with page-pinned annotations.
 
-	→ KEY: comments are not stored here. They belong to the shared comments system, which keeps its own
+	→ KEY: comment threads are not stored here. They belong to the shared comments system, which keeps its own
 	  `<!-- oxidian-comments -->` section in this note; the writer never touches it (nor anything else it
-	  doesn't own). A `comment` line from before that change is an unknown kind now, kept as a broken line.
+	  doesn't own). Only their pins are, as `comment` lines naming a `thread` (`types.ts`). A `comment` line
+	  from before that change (no `thread`) fails the kind's check, so it is kept as a broken line.
 
 	→ KEY: reading never throws and never loses a line. A line that doesn't parse, an annotation of a kind
 	  this version doesn't know, or a second line with an id already read, is kept in `broken` and written
@@ -73,6 +74,8 @@ const isSelection = (value: unknown) => Array.isArray(value) && value.length ===
 const isQuote = (value: unknown) => isRecord(value) && isString(value.exact) && isString(value.prefix) && isString(value.suffix)
 const isHex = (value: unknown) => isString(value) && /^#[0-9a-f]{6}$/i.test(value)
 const isFieldValue = (value: unknown) => isString(value) || typeof value === 'boolean' || (Array.isArray(value) && value.every(isString))
+/** A comment pin's `on`: the id of what it's on, and optional fractions on it (`fx`/`fy` of its box, `t` along a line). */
+const isPinTarget = (value: unknown) => isRecord(value) && isString(value.id) && value.id !== '' && ['fx', 'fy', 't'].every((key) => isOptional(value[key], isFiniteNumber))
 
 /** What each PDF kind needs beyond the common fields (newer optional fields are simply kept). */
 const kindChecks: Record<string, (a: Record<string, unknown>) => boolean> = {
@@ -81,7 +84,8 @@ const kindChecks: Record<string, (a: Record<string, unknown>) => boolean> = {
 	bookmark: (a) => isString(a.name) && isFiniteNumber(a.y) && isOptional(a.order, isFiniteNumber),
 	cover: (a) => isRect(a.rect) && isHex(a.paper),
 	redaction: (a) => isRects(a.rects) && isOptional(a.color, isString) && isOptional(a.label, isString) && isOptional(a.text, isString),
-	field: (a) => isString(a.name) && isFieldValue(a.value)
+	field: (a) => isString(a.name) && isFieldValue(a.value),
+	comment: (a) => isString(a.thread) && a.thread !== '' && isFiniteNumber(a.x) && isFiniteNumber(a.y) && isOptional(a.on, isPinTarget)
 }
 
 /**

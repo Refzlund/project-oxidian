@@ -2,6 +2,7 @@ import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
+import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
@@ -68,6 +69,10 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
 	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
 	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
+	→ KEY: comment threads (the shared comments system's section of the main note) are written through
+	  `writeComments`, never through `change`: unsaved annotations are saved first, on their own, and the thread's
+	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
+	  `noteText` and `onNoteText` give the main note's text as this store knows it, for the comments host.
 */
 
 /** The longest wait between attempts at a save that keeps failing (ms). */
@@ -165,6 +170,10 @@ export class CompanionStore {
 	#saidMissing = false
 	/** Parts kept for text of their own, said once each. */
 	#saidKept = new Set<PartKey>()
+	/** Hear the main note's text change (`onNoteText`). */
+	#textListeners = new Set<() => void>()
+	/** The main note's text as last told to `#textListeners`. */
+	#toldText = ''
 
 	private constructor(
 		private app: App,
@@ -293,6 +302,79 @@ export class CompanionStore {
 	}
 
 	/**
+	 * The main note's text as this store last read or wrote it ('' while there is none): what its comments section
+	 * holds. Annotations not saved yet aren't in it.
+	 */
+	get noteText(): string {
+		return this.#notes.get(mainPart)?.text ?? ''
+	}
+
+	/** Calls `changed` whenever `noteText` changed (read from disk, or written here). Returns the unsubscribe. */
+	onNoteText(changed: () => void): () => void {
+		this.#textListeners.add(changed)
+		return () => this.#textListeners.delete(changed)
+	}
+
+	/**
+	 * Writes comment-thread edits into the main note's comments section, as their own save.
+	 *
+	 * Unsaved annotations are saved first, on their own (`flush`), so the section's save carries no change of the
+	 * block: sync turns a whole-file save into one replacement from its first changed character to its last, and
+	 * a reply must never carry someone's half-merged block. With `block` (a pin added or taken away, which only a
+	 * thread made, deleted or placed again does), that change is made and saved first, then the section.
+	 *
+	 * @param section - the edits, worked out against the note's text as it is when they are applied
+	 * @param block - the companion change that goes with it (a comment's pin), saved before the section
+	 * @param origin - handed to listeners with `block`'s change
+	 * @throws when changes are refused (read-only: the note waits for its PDF, or isn't on this device yet),
+	 *   when unsaved annotations couldn't be saved first, when there is no note to write into, or when the note
+	 *   isn't whole here (sync's on demand); nothing of the section is written then
+	 */
+	async writeComments(section: (text: string) => readonly Edit[], block?: (companion: Companion) => Companion, origin: unknown = null): Promise<void> {
+		if (this.#closed) throw new Error('This PDF is no longer open')
+		if (this.readOnly) throw new Error(this.notesMissing ? 'Some of this PDF’s notes aren’t on this device yet' : 'The annotations can’t be changed now: they wait for the PDF they belong to')
+		if (block && !this.change(block, origin)) throw new Error('The annotations can’t be changed now')
+		await this.flush()
+		// (Changes made since the flush began are unsaved, and fine: the section's save doesn't carry them.)
+		if (this.error) throw new Error(`the annotations couldn’t be saved first: ${this.error}`)
+		let failure: unknown = null
+		this.#queue = this.#queue.then(() => this.#writeSection(section)).catch((error: unknown) => void (failure = error))
+		await this.#queue
+		if (failure) throw failure
+	}
+
+	/**
+	 * Applies section edits to the main note on disk (`writeComments`). The note's block is never touched. When the
+	 * note is as this store knows it, it knows the result as its own; otherwise (changed elsewhere, its event not
+	 * heard yet) the result is left to arrive as a change made elsewhere, which merges that change.
+	 */
+	async #writeSection(section: (text: string) => readonly Edit[]): Promise<void> {
+		const known = this.#notes.get(mainPart)
+		if (!known) throw new Error(`there is no note for the comments of “${this.pdf.name}” yet`)
+		if (!(await downloaded(known.file.path)) || this.#missing.size) throw new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
+		await this.app.vault.process(known.file, (current) => {
+			if (!wholeHere(mainPart, known.file.path, current) || this.#mayBePlaceholder(mainPart, current)) throw new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
+			const edits = section(current)
+			if (!edits.length) return current
+			const written = applyEdits(current, edits)
+			if (current === known.text || current === known.lastWritten) {
+				known.text = written
+				known.lastWritten = written
+			}
+			return written
+		})
+		this.#announceText()
+	}
+
+	/** Tells `onNoteText` listeners when the main note's text differs from what they were last told. */
+	#announceText(): void {
+		const text = this.noteText
+		if (text === this.#toldText) return
+		this.#toldText = text
+		for (const listener of [...this.#textListeners]) listener()
+	}
+
+	/**
 	 * Searches one annotation's quote again in the PDF as it is now and places it where it is found (the Notes
 	 * tab's *Search for its quote again*, `placeOneAgain`): exactly, off both lists; approximately, under
 	 * *Check this*; not at all, left as it was.
@@ -399,6 +481,7 @@ export class CompanionStore {
 			this.exists = this.#notes.has(mainPart)
 			this.#set(this.#base(), null)
 		}
+		this.#announceText()
 		await this.#checkVersion()
 		for (const [key, file] of unsure) this.#notHere(key, file)
 	}
@@ -583,6 +666,7 @@ export class CompanionStore {
 				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 				this.#take(key, file as TFile, text)
 			}
+			this.#announceText()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
 		})
@@ -604,6 +688,7 @@ export class CompanionStore {
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
 		this.exists = this.#notes.has(mainPart)
 		this.#takeOutside(result)
+		this.#announceText()
 		// Another device recorded a new PDF (a page tool, or a replacement): is this one behind now?
 		if (result.companion.header.sha256 !== before.sha256) void this.#checkVersion()
 	}
@@ -627,6 +712,7 @@ export class CompanionStore {
 		this.#missing.delete(key)
 		this.#notes.delete(key)
 		this.exists = this.#notes.has(mainPart)
+		this.#announceText()
 		// Unsaved changes make a new note; without any, its annotations went with it. The header stays, so new
 		// annotations keep the page numbering and the PDF version it records.
 		if (!this.#pending) this.#set({ ...this.#base(), header: this.companion.header }, null)
@@ -729,6 +815,7 @@ export class CompanionStore {
 		if (theirs !== null) return theirs
 		known.text = written
 		known.companion = companion
+		this.#announceText()
 		return null
 	}
 
@@ -766,6 +853,7 @@ export class CompanionStore {
 		const text = writeCompanionNote(null, companion, linkpath)
 		const file = await this.app.vault.create(partPath(this.pdf.path, key), text)
 		this.#notes.set(key, { file, text, lastWritten: text, companion })
+		this.#announceText()
 	}
 
 	/**
