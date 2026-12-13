@@ -24,7 +24,7 @@ export const pdfKeys: readonly PdfKey[] = [
 	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true },
 	{ modifiers: [], key: 'z', does: 'Back to the previous zoom, after zoom to area', built: true },
 	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas', built: true },
-	...['1', '2', '3', '4', '5', '6'].map((key, i) => ({ modifiers: [] as Modifier[], key, does: `Highlight selected text in the pop-up’s colour ${i + 1}`, built: false }))
+	...['1', '2', '3', '4', '5', '6'].map((key, i) => ({ modifiers: [] as Modifier[], key, does: `Highlight selected text in the pop-up’s colour ${i + 1}`, built: true }))
 ]
 
 /** Whether a key event is one of the view's bare keys, typed outside any field (fields keep their keys). */

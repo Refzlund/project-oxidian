@@ -137,5 +137,17 @@ test("a 1,000-page PDF opens on page 1's size at once, and the other sizes follo
 	// One more update, when page 700 turned out different.
 	expect(updates).toHaveLength(2)
 	expect((last[699] as { rotate: number }).rotate).toBe(90)
+	expect(await stop.measured).toBe(true)
 	stop()
+})
+
+test('a reading stopped before every page is read never says the pages are measured', async () => {
+	let release: () => void = () => {}
+	const gate = new Promise<void>((r) => (release = r))
+	const doc = { numPages: 3, getPage: async (n: number) => (n > 1 && (await gate), { view: [0, 0, 612, 792], rotate: 0 }) } as unknown as PdfDocument
+	const { readGeometries } = await import('./pdfjs')
+	const stop = await readGeometries(doc, () => {})
+	stop()
+	release()
+	expect(await stop.measured).toBe(false)
 })

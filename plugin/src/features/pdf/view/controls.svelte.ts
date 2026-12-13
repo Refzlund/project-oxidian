@@ -49,6 +49,8 @@ export class PdfControls {
 	uncovered = $state(false)
 	/** The annotations wait for the PDF they belong to, and can't be changed. */
 	waiting = $state(false)
+	/** Why the companion note couldn't be saved (the store tries again); null while saving works. */
+	saveError: string | null = $state(null)
 
 	constructor(public actions: PdfControlActions) {}
 

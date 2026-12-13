@@ -1,0 +1,129 @@
+import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } from '../core/source'
+import { writeTarget } from '../core/link'
+import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
+import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
+
+/*
+	──────────────────────────────
+	   Quotes, links and footnotes
+	──────────────────────────────
+	What *Copy quote*, *Copy link*, *Copy as footnote* and the custom *Link and quote formats* put on the
+	clipboard (design → Quotes: text that remembers its source), and the anchor each first writes into the
+	companion note, so the passage is found again by its `id` even after the PDF changes. Pure.
+
+	→ KEY: copying a passage again reuses its anchor (a highlight of it, or an earlier quote anchor of it), so its
+	  links say the same thing twice; that is what lets a note reuse one footnote for a passage quoted twice.
+*/
+
+/** Whether two `selection=` number lists are the same. */
+const sameNumbers = (a: readonly number[] | undefined, b: readonly number[] | undefined) => !!a && !!b && a.length === b.length && a.every((n, i) => n === b[i])
+
+/** Whether two lists of rectangles are the same (to a hundredth of a point). */
+const sameQuads = (a: readonly number[][], b: readonly number[][]) => a.length === b.length && a.every((q, i) => q.every((n, k) => Math.abs(n - b[i][k]) < 0.01))
+
+/**
+ * The anchor of a passage in the companion: the highlight that was clicked, else a highlight or quote anchor
+ * already covering exactly this part (same page, and the same `selection=` or the same lines), else a new
+ * `quote` anchor.
+ * @param newId - makes the id of a new anchor
+ * @returns the companion (the same object when nothing was added) and the anchor's id
+ */
+export function anchorFor(companion: Companion, part: PdfSelectionPart, newId: () => string, clicked?: HighlightAnnotation): { companion: Companion; id: string } {
+	if (clicked) return { companion, id: clicked.id }
+	const covers = (a: Annotation) =>
+		(a.type === 'highlight' || a.type === 'quote') && !a.unplaced && a.page === part.page && (sameNumbers((a as QuoteAnnotation).selection, part.selection) || sameQuads((a as QuoteAnnotation).quads, part.quads))
+	const existing = companion.annotations.find(covers)
+	if (existing) return { companion, id: existing.id }
+	const quote: QuoteAnnotation = { id: newId(), type: 'quote', page: part.page, map: companion.header.pageMap, quads: part.quads, quote: part.quote, ...(part.selection ? { selection: part.selection } : {}) }
+	return { companion: { ...companion, annotations: [...companion.annotations, quote] }, id: quote.id }
+}
+
+/** Where a link to a passage points: its page, Obsidian's `selection=` when known, and its anchor. */
+export const passageTarget = (part: PdfSelectionPart, id: string): PdfTarget => ({ page: part.page, ...(part.selection ? { selection: part.selection } : {}), id })
+
+/** What a source label, footnote name and custom format read about the PDF. */
+export interface QuoteSource {
+	/** The PDF as links name it (`Physics.pdf`, or a path when the name isn't unique). */
+	linkpath: string
+	/** The *Link and quote formats* source label template (`{author}, *{title}*, p. {page}`). */
+	template: string
+	/** The PDF's file name. */
+	file: string
+	title?: string
+	author?: string
+}
+
+/** The source label for a page (`Halliday, *Physics*, p. 3`). */
+export const labelFor = (source: QuoteSource, page: number) => sourceLabel(source.template, sourceMeta(source, page))
+
+const sourceMeta = (source: QuoteSource, page: number): SourceMeta => ({ file: source.file, page, ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
+
+/** The link path and subpath of a passage (`Physics.pdf#page=3&selection=…&id=q7`). */
+const linkOf = (source: QuoteSource, target: PdfTarget) => source.linkpath + writeTarget(target)
+
+/** *Copy quote*: the words in a quote callout whose last line is the source link. */
+export function quoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
+	return quoteCallout(selection.text, linkOf(source, target), labelFor(source, target.page ?? 1))
+}
+
+/**
+ * *Copy as footnote*: the words in quotes with a footnote reference, then the footnote's definition. Pasted
+ * into a note by Oxidian (`footnotePaste`), an existing footnote for the same passage is reused; pasted
+ * anywhere else it is plain Markdown.
+ */
+export function footnoteMarkdown(selection: PdfTextSelection, target: PdfTarget, source: QuoteSource): string {
+	const page = target.page ?? 1
+	const made = footnote({ text: selection.text, link: linkOf(source, target), label: labelFor(source, page), key: footnoteKey(sourceMeta(source, page)) }, '')
+	return `${made.inline}\n\n${made.definition}`
+}
+
+/** The shape *Copy as footnote* writes: `"words"[^key]`, a blank line, `[^key]: [[link|label]]`. */
+const footnoteShape = /^"([\s\S]*)"\[\^([^\]\s]+)\]\n\n\[\^\2\]: \[\[([^|\]]+)\|([^\]]*)\]\]$/
+
+/**
+ * Text that *Copy as footnote* made, pasted into a note: the footnote this note already has for that passage
+ * is reused (`core/source.ts` `footnote`), else a new one is named so it doesn't clash.
+ * @param clipboard - the text pasted
+ * @param noteText - the note it's pasted into
+ * @returns what to put at the cursor, and the definition to add at the note's end (null when reused); null
+ *   when the text isn't a footnote *Copy as footnote* made
+ */
+export function footnotePaste(clipboard: string, noteText: string): { inline: string; definition: string | null } | null {
+	const match = footnoteShape.exec(clipboard.replace(/\r\n?/g, '\n').trim())
+	if (!match) return null
+	const [, text, key, link, label] = match
+	const made = footnote({ text, link, label, key }, noteText)
+	return { inline: made.inline, definition: made.definition }
+}
+
+/** One of the *Link and quote formats* the selection pop-up offers. */
+export interface CopyFormat {
+	name: string
+	template: string
+}
+
+/**
+ * The custom formats from the setting: one per line, `Name: template`; `\n` in a template is a line break.
+ * Lines without a name or a template are skipped.
+ */
+export function parseCopyFormats(setting: string): CopyFormat[] {
+	const formats: CopyFormat[] = []
+	for (const line of setting.split(/\r?\n/)) {
+		const colon = line.indexOf(':')
+		const name = colon > 0 ? line.slice(0, colon).trim() : ''
+		const template = colon > 0 ? line.slice(colon + 1).trim() : ''
+		if (name && template) formats.push({ name, template: template.replace(/\\n/g, '\n') })
+	}
+	return formats
+}
+
+/**
+ * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the
+ * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are.
+ */
+export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number; file: string; title?: string; author?: string }): string {
+	return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
+		const value = (values as Record<string, unknown>)[key]
+		return value === undefined ? whole : String(value)
+	})
+}

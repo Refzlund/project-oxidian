@@ -704,13 +704,46 @@
 		session.setCamera = hostSetCamera
 		session.setTool = hostSetTool
 		session.select = hostSelect
+		session.relocate = hostRelocate
+		session.insert = hostInsert
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
 			if (session.setTool === hostSetTool) session.setTool = null
 			if (session.select === hostSelect) session.select = null
+			if (session.relocate === hostRelocate) session.relocate = null
+			if (session.insert === hostInsert) session.insert = null
 		}
 	})
+
+	/** `DrawingSession.insert`: elements added as one undoable step, each as the host has it (`created`). */
+	function hostInsert(added: DrawingElement[], options?: { select?: boolean }) {
+		if (!added.length) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const made = added.map((el) => hostCreated(el))
+		commit([...elements, ...made])
+		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
+
+	/**
+	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
+	 * which is kept. Not a change of the drawing, so nothing is saved.
+	 */
+	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
+		const moveAll = (list: DrawingElement[]) => {
+			let moved = false
+			const next = list.map((el) => {
+				const out = move(el)
+				if (out !== el) moved = true
+				return out
+			})
+			return moved ? next : list
+		}
+		if (gesture) cancelGesture()
+		history.map(moveAll)
+		elements = moveAll(elements)
+	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {
 		if (mode === 'edit') session.camera = { x: camera.x, y: camera.y, zoom: camera.zoom }

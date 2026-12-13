@@ -5,7 +5,7 @@ import type { DrawingBackground } from '../../drawings/session.svelte'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
 import { isScannedPage } from '../core/paper'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
-import { pageMarkShapes } from './page-marks'
+import { pageMarkShapes, quoteBadges, quoteMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
@@ -31,7 +31,11 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  stretched. Rendering on every frame of a pinch would queue hundreds of renders.
 	→ KEY: the companion note's highlights and cleared areas are drawn here, in each page's display space
 	  (`core/coords.ts`), inside the world div with the canvases: one stacking context, so a highlight's blend
-	  mixes with the page under it. Ink is the drawing editor's.
+	  mixes with the page under it. Ink is the drawing editor's. Underlines, strikethroughs and squiggles are
+	  SVG paths over a transparent box per line (the box takes the selected highlight's outline); passages
+	  quoted in notes get a faint underline and a *quoted in* badge right of the page (`setQuoted`).
+	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
+	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
 */
 
 /** How the pages look and how much they may cost. */
@@ -109,6 +113,10 @@ export class PageLayer implements DrawingBackground {
 	#rotations: number[] = []
 	#geometries: PageGeometry[] = []
 	#annotations: readonly Annotation[] = []
+	/** The highlight selected in the view (outlined), or null. */
+	#selected: string | null = null
+	/** How many notes quote each annotation, by id (`setQuoted`). */
+	#quoted: ReadonlyMap<string, number> = new Map()
 	#flash: Flash | null = null
 	#marquee: HTMLDivElement | null = null
 	#camera: Camera = { x: 0, y: 0, zoom: 1 }
@@ -159,6 +167,19 @@ export class PageLayer implements DrawingBackground {
 	/** The companion note's annotations: highlights and cleared areas are drawn on their pages. */
 	setAnnotations(annotations: readonly Annotation[]): void {
 		this.#annotations = annotations
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/** Outlines a highlight (selected in the view), or none. */
+	setSelected(id: string | null): void {
+		if (id === this.#selected) return
+		this.#selected = id
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/** How many notes quote each annotation (by id): those quoted get a faint underline and a badge. */
+	setQuoted(quoted: ReadonlyMap<string, number>): void {
+		this.#quoted = quoted
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
@@ -404,6 +425,9 @@ export class PageLayer implements DrawingBackground {
 		const task = new this.lib.TextLayer({ textContentSource: content, container: el, viewport })
 		shown.text = { el, task }
 		await task.render()
+		// Obsidian's numbering for `selection=`: each text run's index among PDF.js's runs (see the file's notes).
+		const divs = (task as TextLayerTask & { textDivs?: readonly HTMLElement[] }).textDivs
+		divs?.forEach((span, i) => span.setAttribute('data-idx', String(i)))
 	}
 
 	#hide(index: number): void {
@@ -572,20 +596,48 @@ export class PageLayer implements DrawingBackground {
 		}
 	}
 
-	/** Draws the page's highlights and cleared areas, in the colours and blend of its paper. */
+	/** Draws the page's highlights, cleared areas and quoted passages, in the colours and blend of its paper. */
 	#drawAnnotations(index: number, shown: ShownPage): void {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
 		const paper = paperOf(this.options.mode, this.options.theme.dark)
+		const doc = shown.annotations.ownerDocument
+		let lines: SVGSVGElement | null = null
+		const line = (d: string, width: number, colour: string, cls: string) => {
+			if (!lines) {
+				const slot = this.#slots[index]
+				lines = doc.createElementNS(svgNs, 'svg')
+				lines.setAttribute('class', `oxidian-pdf-mark-lines oxidian-on-paper theme-${paper}`)
+				lines.setAttribute('aria-hidden', 'true')
+				lines.setAttribute('viewBox', `0 0 ${slot?.w ?? 0} ${slot?.h ?? 0}`)
+				shown.annotations.appendChild(lines)
+			}
+			const path = doc.createElementNS(svgNs, 'path')
+			path.setAttribute('d', d)
+			path.setAttribute('class', cls)
+			path.style.setProperty('--oxidian-pdf-mark-colour', colour)
+			path.style.strokeWidth = String(width)
+			lines.appendChild(path)
+		}
 		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
 				at(shown.annotations.createDiv({ cls: 'oxidian-pdf-cover', attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
 				continue
 			}
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
-			const el = at(shown.annotations.createDiv({ cls: ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : [])], attr: { 'data-id': mark.id } }), mark.box)
+			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(mark.id === this.#selected ? ['is-selected'] : [])]
+			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
 			el.style.setProperty('--oxidian-pdf-mark-colour', strokeCss(mark.color))
+			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
+		}
+		const slot = this.#slots[index]
+		if (!slot || !this.#quoted.size) return
+		for (const mark of quoteMarks(this.#annotations, index + 1, matrix, this.#quoted)) line(mark.line.d, mark.line.width, 'var(--text-faint)', 'is-quote')
+		for (const badge of quoteBadges(this.#annotations, index + 1, matrix, slot.w, this.#quoted)) {
+			const label = `Quoted in ${badge.count} ${badge.count === 1 ? 'note' : 'notes'}`
+			const el = at(shown.annotations.createDiv({ cls: 'oxidian-pdf-badge', attr: { 'data-id': badge.id, 'aria-label': label } }), badge.box)
+			el.setText(String(badge.count))
 		}
 	}
 

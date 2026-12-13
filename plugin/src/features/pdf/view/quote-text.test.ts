@@ -1,0 +1,92 @@
+import { expect, test } from 'bun:test'
+import { emptyCompanion } from '../core/companion'
+import { parseQuoteFooter } from '../core/source'
+import type { HighlightAnnotation } from '../core/types'
+import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
+import { anchorFor, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
+
+const part: PdfSelectionPart = { page: 3, selection: [12, 0, 14, 30], start: 100, end: 160, quads: [[72, 697, 400, 712]], quote: { exact: 'Energy is conserved in every closed system we have measured.', prefix: '', suffix: '' } }
+const selection: PdfTextSelection = { parts: [part], text: 'Energy is conserved in every closed system we have measured.' }
+const source: QuoteSource = { linkpath: 'Physics.pdf', template: '{author}, *{title}*, p. {page}', file: 'Physics.pdf', title: 'Physics', author: 'David Halliday' }
+
+test('a passage copied twice keeps one anchor; a highlight of it is its anchor', () => {
+	const first = anchorFor(emptyCompanion(), part, () => 'q7')
+	expect(first.id).toBe('q7')
+	expect(first.companion.annotations).toEqual([{ id: 'q7', type: 'quote', page: 3, map: 0, quads: part.quads, quote: part.quote, selection: [12, 0, 14, 30] }])
+	const again = anchorFor(first.companion, part, () => 'never')
+	expect(again).toEqual({ companion: first.companion, id: 'q7' })
+	// The same lines found without Obsidian's numbers are the same passage.
+	const { selection: _numbers, ...unnumbered } = part
+	expect(anchorFor(first.companion, unnumbered, () => 'never').id).toBe('q7')
+	// A highlight clicked is its own anchor; one covering the passage is found.
+	const highlight = { id: 'h1', type: 'highlight', page: 3, map: 0, color: 'yellow', quads: part.quads, quote: part.quote, selection: part.selection } as HighlightAnnotation
+	expect(anchorFor(emptyCompanion(), part, () => 'x', highlight)).toEqual({ companion: emptyCompanion(), id: 'h1' })
+	expect(anchorFor({ ...emptyCompanion(), annotations: [highlight] }, part, () => 'x').id).toBe('h1')
+	// Another page: a new anchor.
+	expect(anchorFor(first.companion, { ...part, page: 4 }, () => 'q8').id).toBe('q8')
+})
+
+test('Copy quote is a quote callout whose last line is the source link, read back as one', () => {
+	const target = passageTarget(part, 'q7')
+	const markdown = quoteMarkdown(selection, target, source)
+	expect(markdown).toBe(['> [!quote]', '> Energy is conserved in every closed system we have measured.', '> — [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 3]]'].join('\n'))
+	expect(parseQuoteFooter(markdown.split('\n'))?.target).toEqual({ page: 3, selection: [12, 0, 14, 30], id: 'q7' })
+	expect(labelFor({ ...source, author: undefined, title: undefined }, 5)).toBe('*Physics*, p. 5')
+})
+
+test('Copy as footnote names the footnote after the source and page; pasting it reuses a footnote already there', () => {
+	const target = passageTarget(part, 'q7')
+	const copied = footnoteMarkdown(selection, target, source)
+	expect(copied).toBe('"Energy is conserved in every closed system we have measured."[^halliday-3]\n\n[^halliday-3]: [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 3]]')
+
+	// Into a note without it: the reference at the cursor, the definition to add.
+	const fresh = footnotePaste(copied, 'Some note.\n')!
+	expect(fresh.inline).toBe('"Energy is conserved in every closed system we have measured."[^halliday-3]')
+	expect(fresh.definition).toBe('[^halliday-3]: [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 3]]')
+
+	// Into a note that already quotes the passage: the same footnote again, nothing to add.
+	const note = `As the book says, ${fresh.inline}.\n\n${fresh.definition}\n`
+	expect(footnotePaste(copied, note)).toEqual({ inline: fresh.inline, definition: null })
+
+	// Into a note whose halliday-3 is another passage: a new name.
+	const other = '[^halliday-3]: [[Physics.pdf#page=3&id=zz|Halliday, p. 3]]\n'
+	expect(footnotePaste(copied, other)?.inline).toEndWith('[^halliday-3-2]')
+
+	// Anything else pasted is left to Obsidian.
+	expect(footnotePaste('Just text', '')).toBeNull()
+	expect(footnotePaste('"a"[^x]\n\n[^y]: [[P.pdf|p]]', '')).toBeNull()
+})
+
+test('custom formats: one per line, Name: template, filled from the selection and its source', () => {
+	const formats = parseCopyFormats('Plain: {text} ({source})\n\nbroken line\nCallout: > {text}\\n> {link}\n: no name')
+	expect(formats).toEqual([
+		{ name: 'Plain', template: '{text} ({source})' },
+		{ name: 'Callout', template: '> {text}\n> {link}' }
+	])
+	const values = { text: 'Energy is conserved.', link: '[[Physics.pdf#page=3&id=q7|p. 3]]', source: 'p. 3', page: 3, file: 'Physics.pdf' }
+	expect(fillCopyFormat(formats[0].template, values)).toBe('Energy is conserved. (p. 3)')
+	expect(fillCopyFormat('{title} {nope} p{page}', values)).toBe('{title} {nope} p3')
+})
+
+test('quoted in N notes: each note that links a passage by its id counts once, links to other PDFs not at all', () => {
+	const links: NoteLink[] = [
+		{ source: 'Quotes.md', linkpath: 'Physics.pdf', subpath: '#page=3&selection=12,0,14,30&id=q7' },
+		{ source: 'Quotes.md', linkpath: 'Physics.pdf', subpath: '#page=3&id=q7' },
+		{ source: 'Study.md', linkpath: 'Papers/Physics.pdf', subpath: '#id=q7' },
+		{ source: 'Study.md', linkpath: 'Physics.pdf', subpath: '#page=9&id=h1' },
+		{ source: 'Other.md', linkpath: 'Chemistry.pdf', subpath: '#id=q7' },
+		{ source: 'Plain.md', linkpath: 'Physics.pdf', subpath: '#page=3' }
+	]
+	const quoted = quotedIn(links, (linkpath) => linkpath.endsWith('Physics.pdf'))
+	expect([...quoted]).toEqual([
+		['q7', ['Quotes.md', 'Study.md']],
+		['h1', ['Study.md']]
+	])
+	expect([...quotedCounts(quoted)]).toEqual([
+		['q7', 2],
+		['h1', 1]
+	])
+	expect(splitCachedLink('Physics.pdf#page=3&id=q7')).toEqual({ linkpath: 'Physics.pdf', subpath: '#page=3&id=q7' })
+	expect(splitCachedLink('Physics.pdf')).toEqual({ linkpath: 'Physics.pdf', subpath: '' })
+})

@@ -109,6 +109,29 @@ export function inkOnCanvas(annotations: readonly Annotation[], arrangement: Arr
 	return { elements, shown }
 }
 
+/** How far each page moved between two arrangements of the same pages, by 1-based page; pages that stayed are left out. */
+export function pageMoves(before: readonly PageSlot[], after: readonly PageSlot[]): Map<number, { dx: number; dy: number }> {
+	const moves = new Map<number, { dx: number; dy: number }>()
+	after.forEach((slot, i) => {
+		const old = before[i]
+		if (!old) return
+		const dx = slot.page.x - old.page.x
+		const dy = slot.page.y - old.page.y
+		if (dx || dy) moves.set(i + 1, { dx, dy })
+	})
+	return moves
+}
+
+/**
+ * An editor element moved with its page (`pageMoves`); the same object when its page stayed. Points are kept
+ * relative to `x`/`y`, so moving those moves the whole element.
+ * @param page - the page it belongs to (what was stored for it; `el.page` stamped on new ones otherwise)
+ */
+export function movedWith<T extends DrawingElement>(el: T, page: number | undefined, moves: ReadonlyMap<number, { dx: number; dy: number }>): T {
+	const move = page === undefined ? undefined : moves.get(page)
+	return move ? { ...el, x: el.x + move.dx, y: el.y + move.dy } : el
+}
+
 /** Where an element starts: a stroke's or line's first point, else its centre (a pasted shape). */
 function startOf(el: DrawingElement): DisplayPoint {
 	const first = Array.isArray(el.points) ? (el.points as number[][])[0] : null

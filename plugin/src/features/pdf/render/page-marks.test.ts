@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { applyMatrix, displayMatrix } from '../core/coords'
 import type { Annotation, PageGeometry } from '../core/types'
-import { hasCovers, pageMarkShapes } from './page-marks'
+import { badgeSize, hasCovers, markLine, pageMarkShapes, quoteBadges, quoteMarks, type HighlightMark } from './page-marks'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
@@ -48,4 +48,72 @@ test('every line of a multi-line highlight gets its own box, keeping its style',
 	const marks = pageMarkShapes([highlight(1, [[72, 640, 410, 652], [72, 626, 300, 638]], { style: 'underline', unverified: true })], 1, displayMatrix(letter))
 	expect(marks).toHaveLength(2)
 	expect(marks.every((m) => m.kind === 'highlight' && m.style === 'underline' && m.unverified)).toBe(true)
+})
+
+/** The numbers in an SVG path, as [x, y] pairs. */
+const pointsOf = (d: string) => {
+	const n = d.match(/-?\d+(\.\d+)?/g)!.map(Number)
+	return Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i], n[2 * i + 1]])
+}
+
+test('an underline runs along the baseline, a strikethrough through the middle of the letters', () => {
+	// A line of 12 pt type: its rectangle runs from 3 pt below the baseline (y 640) to the top of the type (652).
+	const quad: [number, number, number, number] = [72, 637, 410, 652]
+	const matrix = displayMatrix(letter)
+	const under = pointsOf(markLine('underline', quad, matrix)!.d)
+	const strike = pointsOf(markLine('strike', quad, matrix)!.d)
+	// Display y grows down: the baseline (user 640) is at 152; an underline sits just under it, a strike above it.
+	expect(under.map(([x]) => x)).toEqual([72, 410])
+	expect(under[0][1]).toBeGreaterThan(152)
+	expect(under[0][1]).toBeLessThan(155)
+	expect(strike[0][1]).toBeLessThan(152 - 2)
+	expect(strike[0][1]).toBeGreaterThan(152 - 6)
+	expect(markLine('highlight', quad, matrix)).toBeNull()
+})
+
+test('a squiggle is a wave along the line: it goes both above and below it, from end to end', () => {
+	const quad: [number, number, number, number] = [72, 637, 410, 652]
+	const { d } = markLine('squiggly', quad, displayMatrix(letter))!
+	expect(d.startsWith('M72 ')).toBe(true)
+	expect(d.match(/Q/g)!.length).toBeGreaterThan(10)
+	const ys = pointsOf(d).map(([, y]) => y)
+	const base = ys[0]
+	expect(Math.max(...ys)).toBeGreaterThan(base)
+	expect(Math.min(...ys)).toBeLessThan(base)
+	expect(pointsOf(d).at(-1)![0]).toBeCloseTo(410)
+})
+
+test('on a page turned a quarter, an underline stands upright beside the text, as the text does', () => {
+	const matrix = displayMatrix({ ...letter, rotate: 90 })
+	const [a, b] = pointsOf(markLine('underline', [72, 637, 410, 652], matrix)!.d)
+	// The same x on screen, running down the page.
+	expect(a[0]).toBeCloseTo(b[0])
+	expect(Math.abs(a[1] - b[1])).toBeCloseTo(338)
+})
+
+test('underline, strikethrough and squiggle marks carry their line; highlights none', () => {
+	const marks = pageMarkShapes([highlight(1, [[72, 637, 410, 652]], { style: 'squiggly' })], 1, displayMatrix(letter)) as HighlightMark[]
+	expect(marks[0].line?.d).toContain('Q')
+	expect((pageMarkShapes([highlight(1, [[72, 637, 410, 652]])], 1, displayMatrix(letter))[0] as HighlightMark).line).toBeUndefined()
+})
+
+test('a quote anchor is drawn only once a note quotes it; its badge sits right of the page, badges never overlap', () => {
+	const quote = (id: string, top: number) => ({ id, type: 'quote', page: 1, map: 0, quads: [[72, top - 12, 300, top]], quote: { exact: 'x', prefix: '', suffix: '' } }) as Annotation
+	const annotations = [quote('q1', 700), quote('q2', 698), quote('q3', 400)]
+	const matrix = displayMatrix(letter)
+	expect(pageMarkShapes(annotations, 1, matrix)).toEqual([])
+	expect(quoteMarks(annotations, 1, matrix, new Map())).toEqual([])
+	const quoted = new Map([
+		['q1', 2],
+		['q2', 1]
+	])
+	expect(quoteMarks(annotations, 1, matrix, quoted).map((m) => m.id)).toEqual(['q1', 'q2'])
+	const badges = quoteBadges(annotations, 1, matrix, 612, quoted)
+	expect(badges.map((b) => [b.id, b.count])).toEqual([
+		['q1', 2],
+		['q2', 1]
+	])
+	expect(badges[0].box).toEqual({ x: 612 + badgeSize.gap, y: 92, w: badgeSize.w, h: badgeSize.h })
+	// q2 starts 2 pt lower and is pushed below q1's badge.
+	expect(badges[1].box.y).toBe(92 + badgeSize.h + 2)
 })

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { registerShortcuts, type DrawingCamera } from '../../drawings/session.svelte'
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
-import { selectTextTool, ZoomArea } from './host-tools'
+import { markTools, selectTextTool, ZoomArea } from './host-tools'
 import { pdfKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
@@ -13,7 +13,7 @@ function shortcutKeys(): string[] {
 }
 
 /** The view's host tools, as the view gives them to the editor. */
-const hostTools = () => [selectTextTool, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
+const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
 
 test("the editor's keys are where the test looks for them", () => {
 	// Lists read wrongly would make the checks below pass on nothing.
@@ -64,4 +64,24 @@ test('zoom to area fits the dragged rectangle, and Back returns to the zoom befo
 	zoom.tool.up!({ x: 102, y: 101 }, pointer)
 	expect(fitted).toHaveLength(1)
 	expect(zoom.canGoBack).toBe(false)
+})
+
+test('an area can be waited for (Sign): the next drag gives it after zooming; another tool gives up', async () => {
+	let camera: DrawingCamera = { x: 0, y: 0, zoom: 1 }
+	const zoom = new ZoomArea({ marquee() {}, fit() {}, camera: () => camera, setCamera: (c) => (camera = c), canGoBack() {} })
+	const pointer = {} as PointerEvent
+	const waiting = zoom.pick()
+	zoom.tool.down!({ x: 10, y: 10 }, pointer)
+	zoom.tool.up!({ x: 110, y: 60 }, pointer)
+	expect(await waiting).toEqual({ x: 10, y: 10, w: 100, h: 50 })
+	expect(zoom.canGoBack).toBe(true)
+	const given = zoom.pick()
+	zoom.cancelPick()
+	expect(await given).toBeNull()
+	// A click is no area: still waiting, until given up.
+	const clicked = zoom.pick()
+	zoom.tool.down!({ x: 10, y: 10 }, pointer)
+	zoom.tool.up!({ x: 11, y: 11 }, pointer)
+	zoom.cancelPick()
+	expect(await clicked).toBeNull()
 })
