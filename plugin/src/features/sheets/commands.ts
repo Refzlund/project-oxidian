@@ -426,7 +426,7 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 }
 
 /**
- * Each copied cell's merge, style, number and format code, row by row as `copySelection` copies them
+ * Each copied cell's merge, style, number, format code and whether its text is kept as text, row by row as `copySelection` copies them
  * (hidden rows left out), for the HTML a note reads its looks from (`toHtmlTable`).
  * → NOTE: a merge cut by the copied range spans only its part inside; its anchor is its top-left cell there.
  */
@@ -442,7 +442,8 @@ function copiedLooks(session: SheetSession, range: CellRange, hidden: ReadonlySe
 			line.push({
 				...(cell?.style && Object.keys(cell.style).length ? { style: cell.style } : {}),
 				...(typeof value === 'number' ? { value } : {}),
-				...(code && cell?.format?.kind !== 'automatic' ? { code } : {})
+				...(code && cell?.format?.kind !== 'automatic' ? { code } : {}),
+				...(session.workbook.readsKeptText(session.sheetId, row, col) ? { text: true as const } : {})
 			})
 		}
 		return line
