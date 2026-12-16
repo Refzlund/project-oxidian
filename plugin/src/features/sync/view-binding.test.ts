@@ -204,4 +204,5 @@ test("a level that arrives after binding (opened offline) reaches the view: a re
 	expect(host.link?.readOnly).toBe(true)
 	// A new link object, so a view watching its link (a Svelte `$derived` over it) sees the change.
 	expect(host.attached.length).toBe(2)
+	expect(host.attached[1]).not.toBe(host.attached[0])
 })

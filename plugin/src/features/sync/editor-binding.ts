@@ -132,6 +132,16 @@ export class EditorBindings {
 					this.unbind(cm)
 				}
 			})
+			// The level can arrive after binding (opened offline, or before the socket connected): a reader's editor
+			// turns read-only then, rather than taking typing the server refuses.
+			live.onLevel?.(() => {
+				if (this.bound.get(cm) !== binding) return
+				try {
+					this.configure(cm, binding)
+				} catch {
+					this.unbind(cm)
+				}
+			})
 			live.onClosed((reason) => {
 				this.unbind(cm)
 				new Notice(reason === 'hidden' ? `You no longer have access to ${path}.` : `${path} was deleted.`)

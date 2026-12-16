@@ -178,16 +178,20 @@ describe('the level arriving after binding', () => {
 		laptop.fs.put('Shared/Plan.md', 'A1=1\n');
 		await world.settle();
 		expect(basia.fs.text('Shared/Plan.md')).toBe('A1=1\n');
-		await offline(basia);
-		const note = (await basia.engine.openNote('Shared/Plan.md'))!;
-		// Offline, nothing has said otherwise yet: the note is bound as if it could be edited.
-		expect(note.level).toBe('edit');
-		const changes: string[] = [];
-		note.onLevel?.(() => changes.push(note.level));
-		await online(basia);
-		await until(() => changes.length > 0, 3000);
-		expect(changes).toEqual(['read']);
-		note.close();
-		await laptop.engine.api.setRules([]);
+		try {
+			await offline(basia);
+			const note = (await basia.engine.openNote('Shared/Plan.md'))!;
+			// Offline, nothing has said otherwise yet: the note is bound as if it could be edited.
+			expect(note.level).toBe('edit');
+			const changes: string[] = [];
+			note.onLevel?.(() => changes.push(note.level));
+			await online(basia);
+			await until(() => changes.length > 0, 3000);
+			expect(changes).toEqual(['read']);
+			note.close();
+		} finally {
+			if (!basia.online) await online(basia);
+			await laptop.engine.api.setRules([]);
+		}
 	});
 });
