@@ -611,3 +611,41 @@ describe('a note opened and then let go unbound', () => {
 		expect(laptop.fs.text('Notes/n.md')).toBe('one\nedited elsewhere on this computer\n');
 	}, 60_000);
 });
+
+describe("Obsidian's own settings file, made when it opens the vault", () => {
+	/** A vault with shared settings but no `types.json`, joined through setup by someone whose Obsidian made one. */
+	async function joinedWithTypes(admin: boolean) {
+		world = new World();
+		world.adoptConfig = true;
+		const arthur = await world.setup('Arthur');
+		arthur.fs.put('Notes/a.md', 'alpha\n');
+		arthur.fs.put('.obsidian/snippets/look.css', 'body { color: teal; }\n');
+		await online(arthur);
+		await world.settle();
+		const setup = await setupProgram(await arthur.engine.api.invite('person', admin));
+		// Obsidian writes it on opening the vault, before Oxidian starts.
+		setup.fs.put('.obsidian/types.json', '{"types":{"aliases":"aliases"}}');
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs });
+		await online(basia);
+		await world.settle();
+		return { arthur, basia, fs: setup.fs };
+	}
+
+	test('is not a "differing" setting taken aside; without admin rights it just stays here, unreported', async () => {
+		const { arthur, basia, fs } = await joinedWithTypes(false);
+		expect(basia.events.filter((e) => ['config-adopted', 'refused', 'error', 'conflict'].includes(e.type))).toEqual([]);
+		expect(fs.text('.obsidian/types.json')).toBe('{"types":{"aliases":"aliases"}}');
+		expect(fs.files.has('.oxidian/config-backup/.obsidian/types.json')).toBe(false);
+		expect(arthur.fs.files.has('.obsidian/types.json')).toBe(false);
+		// A setting the person adds is theirs: its refusal is still told.
+		fs.put('.obsidian/snippets/mine.css', 'body { color: red; }\n');
+		await world.settle();
+		expect(basia.events.filter((e) => e.type === 'refused').map((e) => (e.value as { path: string }).path)).toEqual(['.obsidian/snippets/mine.css']);
+	}, 60_000);
+
+	test("with admin rights it goes up to the vault like any new file", async () => {
+		const { arthur, basia } = await joinedWithTypes(true);
+		expect(basia.events.filter((e) => ['config-adopted', 'refused', 'error', 'conflict'].includes(e.type))).toEqual([]);
+		expect(arthur.fs.text('.obsidian/types.json')).toBe('{"types":{"aliases":"aliases"}}');
+	}, 60_000);
+});
