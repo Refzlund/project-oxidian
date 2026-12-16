@@ -192,6 +192,20 @@ describe('the first start of a pairing the setup program made', () => {
 		await moved.sync.stop()
 	})
 
+	test('sync started again after a stop lets editors bind again', async () => {
+		const { sync } = await started()
+		await sync.stop()
+		let resumed = 0
+		const resume = sync.bindings.resume.bind(sync.bindings)
+		sync.bindings.resume = () => {
+			resumed++
+			resume()
+		}
+		await quietly(() => sync.start())
+		expect(resumed).toBe(1)
+		await sync.stop()
+	})
+
 	test('editors waiting for their note bind again when sync connects, once per connection', async () => {
 		const { sync } = await started()
 		let refreshed = 0

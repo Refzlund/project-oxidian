@@ -92,12 +92,21 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 	}
 }
 
+/** A Markdown view showing `path` in `cm`, in editing (`source`) or Reading (`preview`) mode; `mode` switches it. */
+function markdownView(path: string, cm: unknown, mode: 'source' | 'preview' = 'source') {
+	const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path }, editor: { cm }, mode }) as MarkdownView & {
+		mode: 'source' | 'preview'
+	}
+	view.getMode = () => view.mode
+	return view
+}
+
 /** Tabs, each showing a path with an editor text; the files on "disk"; the bindings over them. */
 function tabs(files: Record<string, string>, shown: [path: string, editorText: string][], timings?: BindingTimings) {
 	const disk = new Map(Object.entries(files))
 	const eds = shown.map(([path, text]) => {
 		const ed = editor(text)
-		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path }, editor: { cm: ed.cm } }) as MarkdownView
+		const view = markdownView(path, ed.cm)
 		return { ...ed, view }
 	})
 	const opened: { path: string; answer: (live: LiveNote | null) => void }[] = []
@@ -435,7 +444,7 @@ describe('a note in two panes', () => {
 		await settle()
 		expect(t.eds[0].text()).toBe('one\nfrom elsewhere\n')
 		const second = editor(b)
-		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'N.md' }, editor: { cm: second.cm } }) as MarkdownView
+		const view = markdownView('N.md', second.cm)
 		t.eds.push({ ...second, view })
 		return { ...t, a, b: t.eds[1] }
 	}
@@ -495,7 +504,7 @@ describe('a note in two panes', () => {
 	test('panes that never match: one timer at a time, and only so many tries each, then they wait for a save', async () => {
 		const t = await twoPanes('mine\n')
 		const third = editor('also mine\n')
-		t.eds.push({ ...third, view: Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'N.md' }, editor: { cm: third.cm } }) as MarkdownView })
+		t.eds.push({ ...third, view: markdownView('N.md', third.cm) })
 		const setTimeout = window.setTimeout
 		let timers = 0
 		window.setTimeout = ((fn: () => void, ms?: number) => {
@@ -544,7 +553,7 @@ describe('a note in two panes', () => {
 		t.opened[1].answer(a.live)
 		await settle()
 		const second = editor('one\nfrom')
-		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'N.md' }, editor: { cm: second.cm } }) as MarkdownView
+		const view = markdownView('N.md', second.cm)
 		t.eds.push({ ...second, view })
 		void t.bindings.refresh()
 		await settle()
@@ -586,5 +595,288 @@ describe('a note in two panes', () => {
 		t.b.cm.set('one\nfrom elsewhere\n')
 		await Bun.sleep(10)
 		expect(t.opened.length).toBe(opens + 1)
+	})
+})
+
+describe('Reading mode', () => {
+	test('a pane in Reading mode never binds; switched to editing it binds under the rule; switched back it is let go', async () => {
+		const t = tab('N.md', 'one\n')
+		t.view.mode = 'preview'
+		await t.bindings.refresh()
+		expect(t.opened).toEqual([])
+		t.view.mode = 'source'
+		const binding = t.bindings.refresh()
+		await settle()
+		const n = liveNote('N', 'one\nfrom elsewhere\n')
+		t.opened[0].answer(n.live)
+		await binding
+		expect(t.ed.text()).toBe('one\nfrom elsewhere\n')
+		t.view.mode = 'preview'
+		await t.bindings.refresh()
+		// The editor stays on the note (hidden): released, so its later save is merged, never overwritten.
+		expect(n.released).toEqual(['N'])
+		expect(n.closed).toEqual([])
+		// Its view setting the editor back to an older copy reaches nothing.
+		t.ed.cm.set('one\n')
+		expect(n.now()).toBe('one\nfrom elsewhere\n')
+	})
+
+	test('a pane switched to Reading while its note opens is let go, never bound', async () => {
+		const t = tab('N.md', 'one\n')
+		const binding = t.bindings.refresh()
+		await settle()
+		t.view.mode = 'preview'
+		const n = liveNote('N', 'one\nfrom elsewhere\n')
+		t.opened[0].answer(n.live)
+		await binding
+		await settle()
+		expect(n.released).toEqual(['N'])
+		expect(t.ed.changes).toEqual([])
+		expect(t.opened).toHaveLength(1)
+	})
+
+	test('a pane switched to Reading while its file is read is never opened', async () => {
+		const t = tab('N.md', 'one\n')
+		const release = t.holdRead('N.md')
+		const binding = t.bindings.refresh()
+		await settle()
+		t.view.mode = 'preview'
+		release()
+		await binding
+		await settle()
+		expect(t.opened).toEqual([])
+	})
+
+	test('a pane in Reading mode on another note closes the one it left', async () => {
+		const t = tabs({ 'N.md': 'one\n', 'Q.md': 'q\n' }, [['N.md', 'one\n']])
+		const binding = t.bindings.refresh()
+		await settle()
+		const n = liveNote('N', 'one\n')
+		t.opened[0].answer(n.live)
+		await binding
+		t.eds[0].view.file = { path: 'Q.md' } as MarkdownView['file']
+		t.eds[0].view.mode = 'preview'
+		await t.bindings.refresh()
+		expect(n.closed).toEqual(['N'])
+		expect(t.opened).toHaveLength(1)
+	})
+})
+
+/**
+ * Window timers run by hand: `fire` runs the soonest one still set, and says whether there was one. Restored by
+ * `restore`.
+ */
+function handTimers() {
+	const setTimeout = window.setTimeout
+	const clearTimeout = window.clearTimeout
+	const timers = new Map<number, { at: number; fn: () => void }>()
+	let next = 1
+	let set = 0
+	window.setTimeout = ((fn: () => void, ms = 0) => {
+		set++
+		timers.set(next, { at: ms, fn })
+		return next++
+	}) as unknown as typeof window.setTimeout
+	window.clearTimeout = ((id: number) => void timers.delete(id)) as typeof window.clearTimeout
+	return {
+		pending: () => timers.size,
+		set: () => set,
+		async fire() {
+			const soonest = [...timers].sort(([, a], [, b]) => a.at - b.at)[0]
+			if (!soonest) return false
+			timers.delete(soonest[0])
+			soonest[1].fn()
+			await settle()
+			return true
+		},
+		restore() {
+			window.setTimeout = setTimeout
+			window.clearTimeout = clearTimeout
+		}
+	}
+}
+
+describe('looking again', () => {
+	const timings: BindingTimings = { soonMs: 2, soonTries: 5, openMs: 30, openTries: 1 }
+
+	/** Pane A bound to N (its document ahead of the file); `others` panes of N showing their texts. */
+	async function held(timers: ReturnType<typeof handTimers>, ...others: string[]) {
+		const t = tabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']], timings)
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('N', 'one\nfrom elsewhere\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		for (const text of others) {
+			const ed = editor(text)
+			t.eds.push({ ...ed, view: markdownView('N.md', ed.cm) })
+		}
+		expect(timers.pending()).toBe(0)
+		return { ...t, a }
+	}
+
+	test('tries are counted for each pane: two waiting panes get as many tries each as one alone', async () => {
+		const timers = handTimers()
+		try {
+			const t = await held(timers, 'one\nb', 'one\nc')
+			await t.bindings.refresh()
+			// The first look and four more: each pane has had all but one of its five.
+			for (let i = 0; i < 4; i++) expect(await timers.fire()).toBe(true)
+			t.eds[2].cm.set('one\nfrom elsewhere\n')
+			expect(await timers.fire()).toBe(true)
+			expect(t.opened.map((o) => o.path)).toEqual(['N.md', 'N.md'])
+			t.opened[1].answer(liveNote('N', '', t.a.doc).live)
+			await settle()
+			// Pane B has had all five: no more looks.
+			expect(await timers.fire()).toBe(false)
+		} finally {
+			timers.restore()
+		}
+	})
+
+	test('a sooner look replaces a later one, which then never runs', async () => {
+		const timers = handTimers()
+		try {
+			const t = tabs({ 'Q.md': 'q\n', 'N.md': 'one\n' }, [['Q.md', 'q\n'], ['N.md', 'one\n']], timings)
+			void t.bindings.refresh()
+			await settle()
+			// Q isn't synced yet: looked at again later (its one retry).
+			t.opened[0].answer(null)
+			await settle()
+			t.opened[1].answer(liveNote('N', 'one\nfrom elsewhere\n').live)
+			await settle()
+			expect(timers.pending()).toBe(1)
+			const ed = editor('one\nfrom elsewhere\n')
+			t.eds.push({ ...ed, view: markdownView('N.md', ed.cm) })
+			ed.cm.set('one\nfrom')
+			void t.bindings.refresh()
+			await settle()
+			t.opened[2].answer(null)
+			await settle()
+			// Q's later look gave way to pane B's sooner one.
+			expect(timers.pending()).toBe(1)
+			ed.cm.set('one\nfrom elsewhere\n')
+			expect(await timers.fire()).toBe(true)
+			t.opened[3].answer(null)
+			await settle()
+			expect(t.opened.map((o) => o.path)).toEqual(['Q.md', 'N.md', 'Q.md', 'Q.md', 'N.md'])
+		} finally {
+			timers.restore()
+		}
+	})
+
+	test('a note that binds after not being synced yet no longer waits for the next connection', async () => {
+		const t = tab('N.md', 'one\n')
+		const first = t.bindings.refresh()
+		await settle()
+		t.opened[0].answer(null)
+		await first
+		expect(t.bindings.waiting).toBe(true)
+		const second = t.bindings.refresh()
+		await settle()
+		t.opened[1].answer(liveNote('N', 'one\n').live)
+		await second
+		expect(t.bindings.waiting).toBe(false)
+	})
+})
+
+describe('sync stopping', () => {
+	test('a bind still waiting when sync stops lets go of what it opens, binds nothing, sets no timer', async () => {
+		const timers = handTimers()
+		try {
+			const t = tab('N.md', 'one\n')
+			const binding = t.bindings.refresh()
+			await settle()
+			t.bindings.unbindAll()
+			const n = liveNote('N', 'one\nfrom elsewhere\n')
+			t.opened[0].answer(n.live)
+			await binding
+			expect(n.released).toEqual(['N'])
+			expect(t.ed.changes).toEqual([])
+			// Not synced yet would look again: not once stopped.
+			const u = tab('U.md', 'u\n')
+			const other = u.bindings.refresh()
+			await settle()
+			u.bindings.unbindAll()
+			u.opened[0].answer(null)
+			await other
+			expect(timers.set()).toBe(0)
+		} finally {
+			timers.restore()
+		}
+	})
+
+	test('a refresh under way at the stop binds no pane after it, and opens nothing more', async () => {
+		const t = tabs({ 'N.md': 'one\n', 'Q.md': 'q\n' }, [['N.md', 'one\n'], ['Q.md', 'q\n']])
+		const refresh = t.bindings.refresh()
+		await settle()
+		t.bindings.unbindAll()
+		t.opened[0].answer(liveNote('N', 'one\n').live)
+		await refresh
+		expect(t.opened.map((o) => o.path)).toEqual(['N.md'])
+	})
+
+	test('a stop while the file is read: nothing is opened', async () => {
+		const t = tab('N.md', 'one\n')
+		const release = t.holdRead('N.md')
+		const refresh = t.bindings.refresh()
+		await settle()
+		t.bindings.unbindAll()
+		release()
+		await refresh
+		expect(t.opened).toEqual([])
+	})
+
+	test('a bind begun before a stop never binds after the start that follows', async () => {
+		const t = tab('N.md', 'one\n')
+		const binding = t.bindings.refresh()
+		await settle()
+		t.bindings.unbindAll()
+		t.bindings.resume()
+		const n = liveNote('N', 'one\n')
+		t.opened[0].answer(n.live)
+		await binding
+		expect(n.released).toEqual(['N'])
+	})
+
+	test('stopped, nothing binds until sync starts again', async () => {
+		const t = tab('N.md', 'one\n')
+		t.bindings.unbindAll()
+		await t.bindings.refresh()
+		expect(t.opened).toEqual([])
+		t.bindings.resume()
+		void t.bindings.refresh()
+		await settle()
+		expect(t.opened).toHaveLength(1)
+	})
+
+	test("a pane's tries start over once sync starts again", async () => {
+		const timers = handTimers()
+		try {
+			const t = tabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']], { soonMs: 2, soonTries: 3, openMs: 30, openTries: 1 })
+			void t.bindings.refresh()
+			await settle()
+			const a = liveNote('N', 'one\nfrom elsewhere\n')
+			t.opened[0].answer(a.live)
+			await settle()
+			const ed = editor('one\nb')
+			t.eds.push({ ...ed, view: markdownView('N.md', ed.cm) })
+			await t.bindings.refresh()
+			while (await timers.fire());
+			t.bindings.unbindAll()
+			// Obsidian saved pane A, which held the document's text.
+			t.disk.set('N.md', 'one\nfrom elsewhere\n')
+			t.bindings.resume()
+			void t.bindings.refresh()
+			await settle()
+			t.opened[1].answer(liveNote('N', '', a.doc).live)
+			await settle()
+			// Pane A bound again; pane B, still not showing it, gets its three tries again.
+			let looks = 0
+			while (await timers.fire()) looks++
+			expect(looks).toBe(3)
+		} finally {
+			timers.restore()
+		}
 	})
 })

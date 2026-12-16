@@ -151,8 +151,9 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		}
 	}
 	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
-	// Obsidian's own file, new to the vault, that only an admin may add: it just stays here, as nobody's change.
-	if (result.code === 'forbidden' && !rec && obsidianMade(ctx, path)) return;
+	// Obsidian's own file, made as it opened the vault this device is joining, that only an admin may add: it just
+	// stays here, as nobody's change. Once joined, a change to it is this person's, refused and told as any.
+	if (result.code === 'forbidden' && ctx.adoptConfig && obsidianMade(ctx, path)) return;
 	ctx.events.emit('refused', { path, code: result.code });
 }
 
