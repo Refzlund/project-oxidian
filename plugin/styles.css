@@ -5464,6 +5464,178 @@ button.oxidian-pdf-cleared-marker.is-active {
 	height: 11px;
 }
 
+/* Handles on what's selected on the pages (`view/mark-handles.ts`, `view/rect-handles.ts`): a layer over the
+   editor's canvas, taking no presses itself; only the handles do (no text is selected by dragging them). Above
+   the cleared areas' markers, under the pop-up. */
+.oxidian-pdf-handles {
+	position: absolute;
+	z-index: 3;
+	overflow: hidden;
+	pointer-events: none;
+	user-select: none;
+	display: none;
+}
+
+.oxidian-pdf-handles.is-shown {
+	display: block;
+}
+
+/* A text mark's end: a stem along the edge of its first (or last) character, turned as the page shows the line,
+   and a round knob at its foot, which mouse, pen and finger drag. Placed at the stem's foot. The start's knob
+   hangs out to its left and the end's to its right, as on phones: over one character they'd cover each other. */
+.oxidian-pdf-handle.is-text-end {
+	position: absolute;
+	width: 0;
+	height: 0;
+	transform-origin: 0 0;
+	touch-action: none;
+}
+
+.oxidian-pdf-handle.is-hidden {
+	display: none;
+}
+
+/* (Wider than it looks, so a mouse can take the stem too.) */
+.oxidian-pdf-handle-stem {
+	position: absolute;
+	left: -5px;
+	bottom: 0;
+	width: 10px;
+	height: var(--oxidian-pdf-handle-stem, 12px);
+	cursor: grab;
+	pointer-events: auto;
+}
+
+.oxidian-pdf-handle-stem::before {
+	content: '';
+	position: absolute;
+	left: 4px;
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	border-radius: 1px;
+	background: var(--interactive-accent);
+}
+
+.oxidian-pdf-handle-knob {
+	position: absolute;
+	box-sizing: border-box;
+	left: -13px;
+	top: 0;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	border: 2px solid var(--background-primary);
+	background: var(--interactive-accent);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+	cursor: grab;
+	pointer-events: auto;
+}
+
+/* (Its corner at the stem squared off: a drop hanging from the line.) */
+.oxidian-pdf-handle.is-start .oxidian-pdf-handle-knob {
+	border-radius: 50% 0 50% 50%;
+}
+
+.oxidian-pdf-handle.is-end .oxidian-pdf-handle-knob {
+	left: -1px;
+	border-radius: 0 50% 50% 50%;
+}
+
+/* (A finger's reach: a larger knob, and a larger place to press around it.) */
+.is-mobile .oxidian-pdf-handle-knob {
+	left: -19px;
+	width: 20px;
+	height: 20px;
+}
+
+.is-mobile .oxidian-pdf-handle.is-end .oxidian-pdf-handle-knob {
+	left: -1px;
+}
+
+.oxidian-pdf-handle-knob::before {
+	content: '';
+	position: absolute;
+	inset: -8px;
+	border-radius: 50%;
+}
+
+.is-mobile .oxidian-pdf-handle-knob::before {
+	inset: -12px;
+}
+
+.oxidian-pdf-handle.is-dragging :is(.oxidian-pdf-handle-knob, .oxidian-pdf-handle-stem) {
+	cursor: grabbing;
+}
+
+.oxidian-pdf-handle.is-dragging .oxidian-pdf-handle-knob {
+	transform: scale(1.15);
+}
+
+/* An area's handles (a cleared area, a redaction mark, a region to embed): square knobs on its corners and sides
+   in the drawing editor's look, and its inside, which moves it. */
+.oxidian-pdf-handle-body {
+	position: absolute;
+	cursor: move;
+	touch-action: none;
+	pointer-events: auto;
+}
+
+.oxidian-pdf-handle.is-rect {
+	position: absolute;
+	box-sizing: border-box;
+	width: 10px;
+	height: 10px;
+	margin: -5px 0 0 -5px;
+	border: 1.5px solid var(--interactive-accent);
+	border-radius: 2px;
+	background: var(--background-primary);
+	touch-action: none;
+	pointer-events: auto;
+}
+
+/* (A larger place to press than to see.) */
+.oxidian-pdf-handle.is-rect::before {
+	content: '';
+	position: absolute;
+	inset: -6px;
+}
+
+.is-mobile .oxidian-pdf-handle.is-rect {
+	width: 16px;
+	height: 16px;
+	margin: -8px 0 0 -8px;
+	border-radius: 50%;
+}
+
+.is-mobile .oxidian-pdf-handle.is-rect::before {
+	inset: -10px;
+}
+
+.oxidian-pdf-handle.is-rect.is-dragging {
+	background: var(--interactive-accent);
+}
+
+.oxidian-pdf-handle.is-nw,
+.oxidian-pdf-handle.is-se {
+	cursor: nwse-resize;
+}
+
+.oxidian-pdf-handle.is-ne,
+.oxidian-pdf-handle.is-sw {
+	cursor: nesw-resize;
+}
+
+.oxidian-pdf-handle.is-n,
+.oxidian-pdf-handle.is-s {
+	cursor: ns-resize;
+}
+
+.oxidian-pdf-handle.is-e,
+.oxidian-pdf-handle.is-w {
+	cursor: ew-resize;
+}
+
 /* Marked for redaction: a hatched red outline, the content under it still readable (only the redacted copy removes it). */
 .oxidian-pdf-redaction {
 	position: absolute;

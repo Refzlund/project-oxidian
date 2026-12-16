@@ -8,6 +8,7 @@ import type { PdfKeyHandler, PdfViewContext, PdfViewExtension } from '../view/ex
 import { boxBetween, minDrag } from '../view/host-tools'
 import { bareKey } from '../view/keys'
 import { pdfLink } from '../view/link-format'
+import { RectHandles } from '../view/rect-handles'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { labelFor, type QuoteSource } from '../view/quote-text'
 import { regionOf } from '../view/selection-items'
@@ -27,6 +28,8 @@ import { saveRegionImage } from './save-image'
 	  (Escape lets go of it), and its menu opens: *Copy embed link* (`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=highlights,ink,…]]`,
 	  every layer named, so it shows them whatever the reader's embed setting), *Copy embed link without
 	  annotations* (`&annotations=none`) and *Save as image*.
+	- **Adjust** it before copying: knobs on its corners and sides resize it, and dragging inside it moves it
+	  (`view/rect-handles.ts`), on its page; let go, its menu opens again for the region as it is now.
 	- **Right-click** (or long-press) the region for that menu again; elsewhere on a page, for the page's two
 	  embed links. Other tools keep the editor's own menu.
 	- **Hover** a picture on the page: it is outlined. **Click** it: its exact box becomes the region, and the
@@ -191,6 +194,48 @@ export class RegionTool {
 		}
 	}
 
+	/** The region's knobs and inside (see the file's notes), while one is shown; made when the view mounts the tool. */
+	#handles: RectHandles | null = null
+
+	/**
+	 * Shows handles on the region just drawn while the tool is in use, to resize and move it before it's copied.
+	 * @returns what takes them away
+	 */
+	listenHandles(): () => void {
+		const handles = new RectHandles({
+			el: this.ctx.el,
+			// (The tool in use is followed; the region itself is told of in `#show`.)
+			target: () => (this.ctx.session.activeTool === this.tool.id ? this.#region : null),
+			camera: () => this.ctx.session.camera,
+			pagesPlaced: () => this.ctx.pagesPlaced,
+			page: (page) => {
+				const arrangement = this.ctx.pdf?.arrangement
+				const slot = arrangement?.slots[page - 1]?.page
+				const matrix = arrangement?.matrices[page - 1]
+				return slot && matrix ? { slot, matrix } : null
+			},
+			worldAt: (x, y) => this.ctx.worldAt(x, y),
+			pan: (dx, dy) => {
+				const { x, y, zoom } = this.ctx.session.camera
+				this.ctx.session.setCamera?.({ x: x + dx, y: y + dy, zoom })
+			},
+			// (Let go or called off: the region as it is now, which `moved` has already set when it moved.)
+			preview: (target, rect) => (rect ? this.#outline(this.ctx.worldBox(target.page, rect)) : this.#show()),
+			moved: (target, rect, e) => {
+				this.#press++
+				this.#region = { page: target.page, rect }
+				this.#show()
+				if (this.ctx.file) this.#menuAfter(e, this.#regionActions(this.ctx.file, this.#region, false))
+			}
+		})
+		this.#handles = handles
+		const stop = handles.listen()
+		return () => {
+			stop()
+			if (this.#handles === handles) this.#handles = null
+		}
+	}
+
 	/** Forgets the region and the pictures read (another PDF is shown), and takes the outline away. */
 	reset(): void {
 		this.#pictures.clear()
@@ -216,6 +261,7 @@ export class RegionTool {
 		const had = this.#region || this.#hovered || this.#from
 		this.#region = this.#hovered = this.#from = null
 		if (had) this.ctx.pdf?.layer.setMarquee(null)
+		this.#handles?.redraw()
 	}
 
 	/**
@@ -224,7 +270,12 @@ export class RegionTool {
 	 */
 	hover(world: DisplayPoint): boolean {
 		if (this.ctx.session.activeTool !== this.tool.id || this.#from) return false
-		const found = this.#pictureAt(world, false)
+		// (Over the region just drawn the pointer is on its inside, which moves it: no other picture in it is offered.)
+		const region = this.#region
+		const box = region && this.ctx.worldBox(region.page, region.rect)
+		const inRegion = !!box && world.x >= box.x && world.x <= box.x + box.w && world.y >= box.y && world.y <= box.y + box.h
+		const under = this.#pictureAt(world, false)
+		const found = inRegion && under?.rect.join() !== region?.rect.join() ? null : under
 		const changed = found?.page !== this.#hovered?.page || found?.rect.join() !== this.#hovered?.rect.join()
 		this.#hovered = found
 		if (changed) this.#show()
@@ -434,10 +485,11 @@ export class RegionTool {
 		if (selection && !selection.isCollapsed && selection.anchorNode && this.ctx.el.contains(selection.anchorNode)) selection.removeAllRanges()
 	}
 
-	/** Outlines what the tool shows now: the picture hovered, else the region just drawn. */
+	/** Outlines what the tool shows now: the picture hovered, else the region just drawn (with its handles). */
 	#show(): void {
 		const shown = this.#hovered ?? this.#region
 		this.#outline(shown && this.ctx.worldBox(shown.page, shown.rect))
+		this.#handles?.redraw()
 	}
 
 	/** Shows a world box as the view's marquee; null takes it away. */
@@ -490,6 +542,7 @@ export const regionExtension: PdfViewExtension = {
 		)
 		const stopKey = ctx.onKey(regionKeys(region, Platform.isMacOS))
 		const stopPointer = ctx.onPagePointer({ hover: (_e, world) => region.hover(world) })
+		const stopHandles = region.listenHandles()
 		// (Captured, before the editor's own menu hears it; only while this tool is in use, `contextMenu`.)
 		const onMenu = (e: MouseEvent) => {
 			const world = ctx.worldAt(e.clientX, e.clientY)
@@ -503,6 +556,7 @@ export const regionExtension: PdfViewExtension = {
 			stopPdf()
 			stopKey()
 			stopPointer()
+			stopHandles()
 			ctx.el.removeEventListener('contextmenu', onMenu, { capture: true })
 			region.leave()
 		}

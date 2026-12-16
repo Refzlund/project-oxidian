@@ -4,6 +4,8 @@ import { History, type HostStep } from '../../drawings/edit'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion } from '../core/companion'
 import type { Companion, HighlightAnnotation } from '../core/types'
+import { pageText } from '../render/page-text'
+import type { TextItem } from '../render/pdfjs-types'
 import type { Highlighter as HighlighterClass, HighlighterHost } from './highlighter'
 import type { PdfTextSelection } from './text-selection'
 
@@ -29,6 +31,9 @@ beforeAll(async () => {
 	;({ Highlighter } = await import('./highlighter'))
 })
 afterAll(() => runes.remove())
+
+/** A text run on one line: 12 pt type, 6 pt a character. */
+const run = (str: string): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, 72, 600], width: str.length * 6, height: 12, fontName: 'f', hasEOL: false })
 
 const quote = { exact: 'Contrast', prefix: '', suffix: '' }
 const contrast: PdfTextSelection = { parts: [{ page: 2, selection: [4, 0, 4, 8], quads: [[72.5, 600.25, 130.75, 612.125]], quote }], text: 'Contrast' }
@@ -141,5 +146,25 @@ describe('a lit style button takes the style off (a toggle), as one undo step', 
 		expect([highlighter.popup.colour, highlighter.popup.style]).toEqual(['red', 'underline'])
 		highlighter.popup.actions.pickStyle('underline')
 		expect(marks()).toEqual([])
+	})
+})
+
+describe('a highlight’s ends dragged (its handles)', () => {
+	/** The page `contrast` is on: "Contrast of colours", its run 4 (runs 0–3 are empty). */
+	const page = pageText({ items: [...Array.from({ length: 4 }, () => run('')), run('Contrast of colours')], styles: {} })
+
+	test('a resize is one undo step: Ctrl+Z puts the mark back as it was, id, colour and style kept throughout', () => {
+		const { highlighter, history, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickColour('yellow')
+		const made = marks()[0]
+		// "Contrast of": the end dragged two words on, as the handles hand it over.
+		highlighter.resizeMark(made.id, page, { start: 0, end: 11 })
+		expect(marks()).toMatchObject([{ id: made.id, color: 'yellow', quote: { exact: 'Contrast of' }, selection: [4, 0, 4, 11] }])
+		expect(marks()).toHaveLength(1)
+		expect(history.undo('ink')).toBe('ink')
+		expect(marks()).toEqual([made])
+		history.redo('ink')
+		expect(marks()).toMatchObject([{ id: made.id, quote: { exact: 'Contrast of' } }])
 	})
 })

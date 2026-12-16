@@ -11,8 +11,8 @@ import type { PdfTextSelection } from './text-selection'
 	──────────────────────────────
 	What *Clear area* and *Redact* make and find (design → Clear an area, Redact): an area dragged across the
 	canvas, as a rectangle on the one page it belongs to; the cleared area or redaction mark under a point;
-	and the redaction marks for selected text, in the look new marks get. Pure: `clear-area.ts` and `redact.ts`
-	act on them.
+	one moved or resized; and the redaction marks for selected text, in the look new marks get. Pure:
+	`clear-area.ts`, `redact.ts` and `highlighter.ts` act on them.
 
 	→ KEY: an area belongs to the page its drag started on (else the one it ended on), and is clipped to that
 	  page: a cover or a mark never reaches past its page, where nothing of the PDF is.
@@ -84,6 +84,16 @@ export function coverAt(annotations: readonly Annotation[], page: number, point:
 		if (a.type === 'cover' && a.page === page && !a.unplaced && inRect(point, (a as CoverAnnotation).rect)) return a as CoverAnnotation
 	}
 	return null
+}
+
+/**
+ * A cleared area or redaction mark at a new rectangle; a cleared area with the paper sampled there too (null keeps
+ * its own). Any other annotation is returned as it is.
+ */
+export function movedArea(area: Annotation, rect: UserRect, paper: string | null): Annotation {
+	if (area.type === 'cover') return { ...(area as CoverAnnotation), rect, ...(paper ? { paper } : {}) }
+	if (area.type === 'redaction') return { ...(area as RedactionAnnotation), rects: [rect] }
+	return area
 }
 
 /**
