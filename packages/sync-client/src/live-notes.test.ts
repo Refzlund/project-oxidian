@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { textOf, Y } from '@oxidian/notes';
-import { fromBase64, toBase64 } from '@oxidian/protocol';
+import { fromBase64, LIMITS, toBase64 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
 import { EDITED_NOTES, NoteDocs } from './live-notes';
@@ -55,6 +55,11 @@ function overHttp() {
 	const held = { update: null as Promise<void> | null, mark: null as Promise<void> | null };
 	const marks: number[] = [];
 	const api = {
+		// A split is taken as proposed: the new layout's keys are the note's id with a number per new segment.
+		proposeLayout: async (fileId: string, change: { base: number; segments: string[] }) => ({
+			layout: change.base + 1,
+			keys: change.segments.map((_, i) => `${fileId}~${i + 1}`)
+		}),
 		noteState: async (key: string, sv: string) => ({
 			update: toBase64(Y.encodeStateAsUpdate(serverDoc(key), fromBase64(sv))),
 			sv: toBase64(Y.encodeStateVector(serverDoc(key)))
@@ -160,8 +165,9 @@ describe("an opening's callbacks", () => {
 		expect(heard).toEqual(['second']);
 	});
 
-	test('a callback that ends its own opening leaves the next one still called (closed, dropped, a new level)', async () => {
-		for (const event of ['closed', 'dropped', 'level'] as const) {
+	test('a callback that ends its own opening leaves the next one still called (closed, dropped, a new level, new segments)', async () => {
+		const events = ['closed', 'dropped', 'level', 'started again', 'segments from the server', 'split here'] as const;
+		for (const event of events) {
 			const { notes } = overHttp();
 			const first = await notes.open('n1');
 			const second = await notes.open('n1');
@@ -172,11 +178,20 @@ describe("an opening's callbacks", () => {
 					opening.release();
 				};
 				if (event === 'level') opening.onLevel?.(letGo);
-				else opening.onClosed(letGo);
+				else if (event === 'closed' || event === 'dropped') opening.onClosed(letGo);
+				else opening.onLayout(letGo);
 			}
+			if (event === 'closed') notes.handle({ t: 'closed', file: 'n1', reason: 'deleted' } as never);
 			if (event === 'dropped') await notes.drop('n1');
-			else notes.handle(event === 'closed' ? ({ t: 'closed', file: 'n1', reason: 'deleted' } as never) : opened('n1', 'read'));
-			expect(heard).toEqual(['first', 'second']);
+			if (event === 'level') notes.handle(opened('n1', 'read'));
+			if (event === 'started again') await notes.reset('n1');
+			if (event === 'segments from the server') await notes.adoptLayout('n1', { layout: 1, keys: ['n1', 'n1~2'] });
+			if (event === 'split here') {
+				// Past the size a segment is split at.
+				first.text.insert(0, 'x'.repeat(LIMITS.segmentSplitAt + 1));
+				await notes.checkLayout('n1');
+			}
+			expect({ event, heard }).toEqual({ event, heard: ['first', 'second'] });
 		}
 	});
 });
