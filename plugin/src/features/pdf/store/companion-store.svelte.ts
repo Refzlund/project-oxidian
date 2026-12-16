@@ -7,7 +7,7 @@ import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, ho
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
-import type { Annotation, Companion, UserRect } from '../core/types'
+import type { Annotation, Companion, CompanionHeader, UserRect } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
@@ -98,6 +98,30 @@ export interface CompanionSource {
 	texts(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
+	/**
+	 * What this device kept for the PDF while it had no note (`withDeviceChoices`), for the note when it is first
+	 * made; absent for a source that keeps none.
+	 */
+	deviceChoices?(): DeviceChoices
+}
+
+/** What a device keeps for a PDF while it has no companion note (design → A PDF without a companion note). */
+export interface DeviceChoices {
+	/** *Room to write* (0 or missing for none). */
+	room?: number
+	/** The page look (missing for none). */
+	look?: string
+}
+
+/**
+ * A new companion note's header with what this device kept for the PDF while it had no note: *Room to write* and
+ * the page look move into the note, for every device. Anything the header already holds stays.
+ */
+export function withDeviceChoices(header: CompanionHeader, device: DeviceChoices): CompanionHeader {
+	const moved = { ...header }
+	if (device.room && header.roomToWrite === undefined) moved.roomToWrite = device.room
+	if (device.look && header.look === undefined) moved.look = device.look
+	return moved
 }
 
 /** Passes one save may make: each after a note found changed elsewhere, whose merge the next one writes. */
@@ -422,6 +446,7 @@ export class CompanionStore {
 	/** The PDF's first note, made for a comment: its block empty (unsaved annotations follow in their own save), and the section. */
 	async #createForComments(section: (text: string) => readonly Edit[]): Promise<void> {
 		if (this.app.vault.getFileByPath(this.pdf.path) !== this.pdf) throw new Error(`“${this.pdf.name}” is no longer in the vault`)
+		this.#carryDeviceChoices()
 		const empty: Companion = { ...emptyCompanion(), header: this.companion.header }
 		const base = writeCompanionNote(null, empty, this.app.metadataCache.fileToLinktext(this.pdf, this.path, false))
 		const text = applyEdits(base, section(base))
@@ -813,8 +838,9 @@ export class CompanionStore {
 	async #writePass(): Promise<boolean> {
 		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
 		await this.#stamp()
-		const companion = this.companion
 		if (!this.#notes.has(mainPart)) this.#arrived(mainPart)
+		if (!this.#notes.size) this.#carryDeviceChoices()
+		const companion = this.companion
 		const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, this.path, false)
 		if (!this.#notes.size) {
 			await this.#create(companion, linkpath)
@@ -999,6 +1025,20 @@ export class CompanionStore {
 	}
 
 	/** The header records the PDF the annotations are placed against (and its page labels, when read), on the first save. */
+	/**
+	 * The PDF's first note is about to be made: what a view kept on this device while there was none goes into its
+	 * header (`withDeviceChoices`), whichever write makes it (ink, a highlight, a bookmark, a comment). The device
+	 * is the same for every source of one store, so the first that keeps any is asked.
+	 */
+	#carryDeviceChoices(): void {
+		for (const source of this.#sources) {
+			if (!source.deviceChoices) continue
+			const header = withDeviceChoices(this.companion.header, source.deviceChoices())
+			this.companion = { ...this.companion, header }
+			return
+		}
+	}
+
 	async #stamp(): Promise<void> {
 		if (this.companion.header.sha256) return
 		const local = await this.#fingerprint()

@@ -49,7 +49,8 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { chosenLook, loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
+import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
+import { PageLook } from './page-look'
 import { watch } from './watch.svelte'
 import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 import { pdfScrollSurface, pdfWheelScroll } from './reader-input'
@@ -170,6 +171,8 @@ export class PdfEditor extends Component {
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
 	#loads = 0
 	#memory: PdfViewMemory | null = null
+	/** The pages' look: chosen, kept and followed (`page-look.ts`). */
+	#look: PageLook
 	/**
 	 * An embed's own camera and fit: none until the editor first comes to rest (so the fit goes first), then kept
 	 * while it's edited, never saved (this device's view of the PDF is the view's).
@@ -203,6 +206,17 @@ export class PdfEditor extends Component {
 			back: () => this.#zoomArea.back(),
 			showOriginals: (on) => this.#showOriginals(on),
 			say: (message) => new Notice(message)
+		})
+		this.#look = new PageLook({
+			store: () => this.#opened.current?.store ?? null,
+			origin: () => this.#opened.current,
+			memory: () => this.#memory,
+			remember: (mode) => this.#set({ mode }),
+			settings: () => this.plugin.settings.data.pdf,
+			dark: () => document.body.hasClass('theme-dark'),
+			shown: () => this.#opened.current?.layer.mode ?? null,
+			show: () => this.#applyLook(),
+			refused: () => this.#refused()
 		})
 		this.#zoomArea = new ZoomArea({
 			marquee: (box) => opened()?.layer.setMarquee(box),
@@ -295,8 +309,6 @@ export class PdfEditor extends Component {
 			pagesChanged: () => this.#controls.paper++,
 			coversChanged: (has) => (this.#controls.hasCovers = has),
 			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
-			deviceRoom: () => this.#memory?.roomToWrite,
-			deviceLook: () => this.#memory?.mode,
 			refused: (why) => {
 				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
 				else this.#refused()
@@ -622,7 +634,9 @@ export class PdfEditor extends Component {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
 			texts: () => texts,
-			say: (message) => new Notice(message)
+			say: (message) => new Notice(message),
+			// What this device kept while the PDF had no note goes into the first one made (design → A PDF without a companion note).
+			deviceChoices: () => ({ room: this.#memory?.roomToWrite, look: this.#memory?.mode })
 		}
 		const store = CompanionStore.open(this.app, file, source)
 		const opened: OpenedPdf = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {}, outline: null, meta: {} }
@@ -851,40 +865,14 @@ export class PdfEditor extends Component {
 
 	/* ── Layout and look ─────────────────────────────────────────────────── */
 
-	/** The pages' look: the PDF's own (`#ownMode`), else the settings' for the theme. */
+	/** The pages' look: the PDF's own, else the settings' for the theme (`page-look.ts`). */
 	#mode(): PdfThemeMode {
-		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#ownMode())
-	}
-
-	/** The PDF's own look: its companion note's, else this device's; undefined when it follows the setting. */
-	#ownMode(): PdfThemeMode | undefined {
-		return chosenLook(this.#opened.current?.store.companion.header, this.#memory)
+		return this.#look.mode()
 	}
 
 	/** Shows the pages in the PDF's look again when it changed: the note was read, or another device chose one. */
 	#followLook(opened: OpenedPdf): void {
-		if (this.#opened.current === opened && opened.layer.mode !== this.#mode()) this.#applyLook()
-	}
-
-	/**
-	 * The page look chosen in the display menu: kept in the companion note once there is one, else on this device.
-	 * @param mode - null follows the setting again: the note's look and this device's are both dropped
-	 */
-	#setMode(mode: PdfThemeMode | null): void {
-		const opened = this.#opened.current
-		if (mode === null) {
-			if (opened?.store.exists && opened.store.companion.header.look !== undefined) {
-				const dropped = opened.store.change((c) => {
-					const { look: _dropped, ...header } = c.header
-					return { ...c, header }
-				}, opened)
-				if (!dropped) return
-			}
-			if (this.#memory?.mode !== undefined) this.#set({ mode: undefined })
-		} else if (opened?.store.exists) {
-			if (!opened.store.change((c) => ({ ...c, header: { ...c.header, look: mode } }), opened)) return
-		} else this.#set({ mode })
-		this.#applyLook()
+		if (this.#opened.current === opened) this.#look.follow()
 	}
 
 	/** How the view scrolls over the pages: as chosen for this PDF on this device, else the settings'. */
@@ -1126,9 +1114,9 @@ export class PdfEditor extends Component {
 				this.#set({ scrolling })
 				this.#nav.keepOnPages()
 			},
-			ownMode: () => this.#ownMode(),
-			settingMode: () => pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), undefined),
-			setMode: (mode) => this.#setMode(mode),
+			ownMode: () => this.#look.own(),
+			settingMode: () => this.#look.setting(),
+			setMode: (mode) => void this.#look.choose(mode),
 			room: () => this.#roomToWrite(),
 			setRoom: (room) => this.#setRoom(room),
 			turn: (by) => {
