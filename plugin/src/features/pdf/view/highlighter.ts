@@ -94,6 +94,8 @@ export class Highlighter {
 	#memory: ColourMemory
 	/** Where the open pop-up points, in client pixels, asked again whenever the camera moves. */
 	#anchor: (() => { left: number; top: number; right: number; bottom: number } | null) | null = null
+	/** Says an undo or redo of a change made here was turned away (`changeMarks`). */
+	readonly #refused = () => this.host.refused()
 	/** Counts reads of the native selection, so a slow one that's been overtaken is dropped. */
 	#reads = 0
 
@@ -250,7 +252,7 @@ export class Highlighter {
 		const store = this.host.opened()?.store
 		if (!id || !store) return
 		const gone = (list: readonly Annotation[] | undefined) => (list ?? []).filter((a) => a.id !== id)
-		if (!changeMarks(store, this.host.session, (c) => ({ ...c, annotations: gone(c.annotations), unplaced: gone(c.unplaced) }))) this.host.refused()
+		if (!changeMarks(store, this.host.session, (c) => ({ ...c, annotations: gone(c.annotations), unplaced: gone(c.unplaced) }), this.#refused)) this.host.refused()
 		this.close()
 	}
 
@@ -268,7 +270,7 @@ export class Highlighter {
 	#mark(selection: PdfTextSelection, colour: string, style: TextMarkStyle): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		if (!changeMarks(store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion)) this.host.refused()
+		if (!changeMarks(store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) this.host.refused()
 	}
 
 	/** Recolours or restyles a highlight (a plain highlight is stored without a style). */
@@ -283,7 +285,7 @@ export class Highlighter {
 				if (next.style === 'highlight') delete next.style
 				return next
 			})
-		}))
+		}), this.#refused)
 		if (!accepted) this.host.refused()
 	}
 

@@ -333,14 +333,19 @@ export function frameNamed(elements: readonly DrawingElement[], name: string): D
  * elements), kept in the history's order so one undo order covers both (`History.pushStep`).
  */
 export interface HostStep {
-	/**
-	 * Takes the change back. False when it can't be any more (what it changed was changed again elsewhere, or is
-	 * gone): the step is then dropped, and the undo goes on to the step before it.
-	 */
-	undo(): boolean
-	/** Does the change again; false, as `undo`, when it can't, and the redo goes on to the next step. */
-	redo(): boolean
+	/** Takes the change back (see `HostStepOutcome`). */
+	undo(): HostStepOutcome
+	/** Does the change again (see `HostStepOutcome`). */
+	redo(): HostStepOutcome
 }
+
+/**
+ * What became of a host's step undone or redone: `done`; `stale`, it can't be any more (what it changed was
+ * changed again elsewhere, or is gone), so it is dropped and the undo goes on to the step before it (the redo to
+ * the next); `refused`, not now (the host turns changes away for a while), so it stays where it is and nothing
+ * is undone, to be tried again.
+ */
+export type HostStepOutcome = 'done' | 'stale' | 'refused'
 
 /** A host's step as the history holds it: told apart from a state, whatever a state is. */
 class HostEntry {
@@ -382,11 +387,16 @@ export class History<T> {
 				this.#future.push(current)
 				return previous
 			}
-			// (A step that can't be taken back any more is dropped: the one before it is next.)
-			if (previous.step.undo()) {
+			const outcome = previous.step.undo()
+			if (outcome === 'done') {
 				this.#future.push(previous)
 				return current
 			}
+			if (outcome === 'refused') {
+				this.#past.push(previous)
+				return null
+			}
+			// (Stale: dropped, and the one before it is next.)
 		}
 	}
 
@@ -398,9 +408,14 @@ export class History<T> {
 				this.#past.push(current)
 				return next
 			}
-			if (next.step.redo()) {
+			const outcome = next.step.redo()
+			if (outcome === 'done') {
 				this.#past.push(next)
 				return current
+			}
+			if (outcome === 'refused') {
+				this.#future.push(next)
+				return null
 			}
 		}
 	}

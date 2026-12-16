@@ -50,7 +50,7 @@ describe('collapsing the toolbar (a PDF’s *Collapse the tools*)', () => {
 	})
 
 	test('the editor shows the collapsed bar only with the option, and picking a tool or Escape collapses it again', async () => {
-		// (Read from the source: the editor isn't mounted in tests. Tried live in Obsidian.)
+		// (Read from the source, as the editor isn't mounted in tests: this sees the wiring is there, not that it works.)
 		const source = (await Bun.file(new URL('./Drawing.svelte', import.meta.url)).text()).replace(/\r\n/g, '\n')
 		expect(source).toContain('const toolsCollapsed = $derived(!!session.options.collapseTools && !toolsOpen)')
 		expect(source).toMatch(/function pickTool\(next: string\) \{\n\t\ttoolMenu = null\n\t\ttoolsOpen = false\n/)

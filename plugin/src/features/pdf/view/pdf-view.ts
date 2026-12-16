@@ -11,7 +11,7 @@ import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../..
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import type { VariablesService } from '../../variables/service'
-import { DrawingSession, drawingOptions, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
+import { DrawingSession, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
 import { companionPathFor, pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
@@ -34,6 +34,7 @@ import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
+import { pdfEditorOptions } from './editor-options'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
@@ -1077,7 +1078,7 @@ export class PdfEditor extends Component {
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */
 	#options() {
-		return { ...drawingOptions(this.plugin.settings.data), grid: false, collapseTools: this.plugin.settings.data.pdf.collapseTools }
+		return pdfEditorOptions(this.plugin.settings.data)
 	}
 }
 

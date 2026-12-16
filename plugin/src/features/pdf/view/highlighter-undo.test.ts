@@ -1,0 +1,93 @@
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
+import { History, type HostStep } from '../../drawings/edit'
+import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { emptyCompanion } from '../core/companion'
+import type { Companion, HighlightAnnotation } from '../core/types'
+import type { Highlighter as HighlighterClass, HighlighterHost } from './highlighter'
+import type { PdfTextSelection } from './text-selection'
+
+/*
+	Ctrl+Z after marking text, at the pop-up's buttons (Arthur, 2026-12-16: "Allow CTRL+Z when ex. underlining
+	some text"). The real `Highlighter` and pop-up state, over a stand-in store and the editor's own `History`
+	fed by `recordStep`: a highlighter that changes the note without recording a step fails here, whatever
+	`mark-history.ts`'s own tests say. The pop-up's component and the page listeners are never mounted
+	(`listen` isn't called), so the pop-up's state is driven as the component would.
+*/
+
+let runes: CompiledRunes
+let Highlighter: typeof HighlighterClass
+
+beforeAll(async () => {
+	// The pop-up's rune module compiled for bun, standing in for its source; its component isn't mounted here.
+	runes = await compileRunes(import.meta.dir, ['selection-popup'])
+	const popup = await runes.load<Record<string, unknown>>('selection-popup')
+	mock.module(join(import.meta.dir, 'selection-popup.svelte.ts'), () => popup)
+	mock.module(join(import.meta.dir, 'SelectionPopup.svelte'), () => ({ default: () => {} }))
+	;({ Highlighter } = await import('./highlighter'))
+})
+afterAll(() => runes.remove())
+
+const quote = { exact: 'Contrast', prefix: '', suffix: '' }
+const contrast: PdfTextSelection = { parts: [{ page: 2, selection: [4, 0, 4, 8], quads: [[72.5, 600.25, 130.75, 612.125]], quote }], text: 'Contrast' }
+
+/** A highlighter over a stand-in PDF whose note takes every change, and the editor's undo history. */
+function setUp() {
+	const store = {
+		companion: emptyCompanion() as Companion,
+		change(edit: (c: Companion) => Companion) {
+			this.companion = edit(this.companion)
+			return true
+		}
+	}
+	const history = new History<string>()
+	const doc = { getSelection: () => ({ removeAllRanges() {} }) }
+	const host = {
+		app: { loadLocalStorage: () => null, saveLocalStorage() {} },
+		opened: () => ({ store, layer: { setSelected() {} } }),
+		session: { activeTool: 'pdf-select-text', camera: { x: 0, y: 0, zoom: 1 }, recordStep: (step: HostStep) => history.pushStep(step) },
+		el: { ownerDocument: doc },
+		context: {},
+		elements: () => [],
+		hides: () => false,
+		refused() {}
+	} as unknown as HighlighterHost
+	const highlighter = new Highlighter(host)
+	/** Opens the pop-up on text, or on a highlight clicked, as the page's listeners do. */
+	const open = (selection: PdfTextSelection) => highlighter.popup.show(selection, { items: [], colours: ['yellow', 'red'], annotations: store.companion.annotations })
+	const marks = () => store.companion.annotations as HighlightAnnotation[]
+	return { highlighter, history, open, marks }
+}
+
+describe('Ctrl+Z after the selection pop-up', () => {
+	test('Underline on selected text, then Ctrl+Z and Ctrl+Shift+Z', () => {
+		const { highlighter, history, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('underline')
+		expect(marks()).toMatchObject([{ style: 'underline' }])
+		expect(history.undo('ink')).toBe('ink')
+		expect(marks()).toEqual([])
+		history.redo('ink')
+		expect(marks()).toMatchObject([{ style: 'underline' }])
+	})
+
+	test('a colour on selected text, a recolour of the highlight, and its deletion are each one step', () => {
+		const { highlighter, history, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickColour('yellow')
+		const made = marks()[0]
+		open({ ...contrast, highlight: made })
+		highlighter.popup.actions.pickColour('red')
+		expect(marks()).toMatchObject([{ color: 'red' }])
+		open({ ...contrast, highlight: marks()[0] })
+		highlighter.popup.actions.remove()
+		expect(marks()).toEqual([])
+		history.undo('ink')
+		expect(marks()).toMatchObject([{ color: 'red' }])
+		history.undo('ink')
+		expect(marks()).toMatchObject([{ color: 'yellow' }])
+		history.undo('ink')
+		expect(marks()).toEqual([])
+		expect(history.canUndo).toBe(false)
+	})
+})

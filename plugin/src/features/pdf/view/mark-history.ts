@@ -1,5 +1,6 @@
-import { sameJson } from '../../drawings/remote-rebase'
+import type { HostStepOutcome } from '../../drawings/edit'
 import type { DrawingSession } from '../../drawings/session.svelte'
+import { annotationLine } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
 
 /*
@@ -12,10 +13,16 @@ import type { Annotation, Companion } from '../core/types'
 	(`DrawingSession.recordStep`), so Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y and the Undo and Redo buttons take
 	them back and do them again in one order with ink.
 
-	→ KEY: a step puts back exactly the annotations it changed, and only while each is still as the step left it
-	  (compared as the note writes it). One changed or deleted since (another pane, another device, the note
-	  edited) makes the step one that can't be taken back: it is dropped, and the undo goes on to the step
-	  before it, rather than putting back a mark over someone's later change.
+	→ KEY: a step puts back exactly the annotations it changed, and only while each is still as the step left it,
+	  compared as the note writes it (`annotationLine`). One changed or deleted since (another pane, another
+	  device, the note edited) makes the step stale: it is dropped, and the undo goes on to the step before it,
+	  rather than putting back a mark over someone's later change.
+	→ GOTCHA: compared as written, never as held. The note rounds coordinates to 1/100 pt, and a change to the
+	  note from elsewhere (a bookmark added on the phone) replaces every annotation with the copy read back from
+	  it (`store/outside.ts`): compared exactly, every mark's step went stale at once, and Ctrl+Z undid an older,
+	  unrelated stroke instead.
+	→ NOTE: while the note turns changes away (it waits for its PDF), an undo or redo is refused, not dropped:
+	  the step stays, to be tried again.
 	→ NOTE: comment pins have their own undo (`comments/hosts/pdf-pin-history.ts`), asked before this history.
 */
 
@@ -59,7 +66,7 @@ export function withStep(annotations: readonly Annotation[], changes: readonly M
 	for (const change of changes) {
 		const expected = from(change)
 		const current = byId.get(change.id)
-		if (expected ? !current || !sameJson(current, expected) : current) return null
+		if (expected ? !current || annotationLine(current) !== annotationLine(expected) : current) return null
 	}
 	const replaced = new Map(changes.filter((c) => from(c) && to(c)).map((c) => [c.id, to(c)!]))
 	const gone = new Set(changes.filter((c) => !to(c)).map((c) => c.id))
@@ -80,18 +87,24 @@ export interface MarkStore {
  * Changes the companion's marks (see the file's notes) as one step of the editor's undo history.
  * @param session - the editor's: its `recordStep` takes the step (none while the editor isn't shown)
  * @param edit - returns the new companion from the current one (never mutate it)
- * @returns false when the store refused the change (the note waits for its PDF)
+ * @param refused - says so when an undo or redo of the step is turned away by the note (it waits for its PDF)
+ * @returns false when the store refused the change itself (no step is recorded then)
  */
-export function changeMarks(store: MarkStore, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion): boolean {
+export function changeMarks(store: MarkStore, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion, refused?: () => void): boolean {
 	const before = store.companion.annotations
 	if (!store.change(edit)) return false
 	const changes = markChanges(before, store.companion.annotations)
-	if (changes.length) session.recordStep?.({ undo: () => travel(store, changes, 'undo'), redo: () => travel(store, changes, 'redo') })
+	const travel = (direction: 'undo' | 'redo') => {
+		const outcome = travelled(store, changes, direction)
+		if (outcome === 'refused') refused?.()
+		return outcome
+	}
+	if (changes.length) session.recordStep?.({ undo: () => travel('undo'), redo: () => travel('redo') })
 	return true
 }
 
-/** Takes a step back or does it again in the store; false when it can't (see the file's notes) or the store refused. */
-function travel(store: MarkStore, changes: readonly MarkChange[], direction: 'undo' | 'redo'): boolean {
+/** Takes a step back or does it again in the store (see the file's notes and `HostStepOutcome`). */
+function travelled(store: MarkStore, changes: readonly MarkChange[], direction: 'undo' | 'redo'): HostStepOutcome {
 	let applied = false
 	const accepted = store.change((companion) => {
 		const annotations = withStep(companion.annotations, changes, direction)
@@ -99,5 +112,6 @@ function travel(store: MarkStore, changes: readonly MarkChange[], direction: 'un
 		applied = true
 		return { ...companion, annotations }
 	})
-	return accepted && applied
+	if (!accepted) return 'refused'
+	return applied ? 'done' : 'stale'
 }

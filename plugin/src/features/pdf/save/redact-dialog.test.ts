@@ -63,3 +63,27 @@ describe('Redact every match: how its boxes look', () => {
 		expect('label' in store.companion.annotations[0]).toBe(false)
 	})
 })
+
+describe('Redact every match: one undo step in the pane', () => {
+	test('the marks go through the pane’s undo (`saveContext`’s `changeMarks`), and Ctrl+Z takes them all back', async () => {
+		const { History } = await import('../../drawings/edit')
+		const { saveContext } = await import('../view/save-wiring')
+		const { store } = pane()
+		const history = new History<string>()
+		// The pane as `saveContext` sees it: its open PDF's store, and its editor's session taking steps.
+		const view = {
+			app: {},
+			pdf: { file: {}, store },
+			plugin: { settings: { data: { pdf: { redactColour: '#000000', redactLabel: '' } } } },
+			session: { recordStep: (step: Parameters<typeof history.pushStep>[0]) => history.pushStep(step) },
+			refused: () => {}
+		} as unknown as Parameters<typeof saveContext>[0]
+		const model = new dialog.RedactDialogModel(saveContext(view)!, () => {})
+		model.pages = [page]
+		model.result = { matches: [{ page: 1, start: 7, end: 11 }] }
+		model.mark()
+		expect(store.companion.annotations.map((a) => a.type)).toEqual(['redaction'])
+		expect(history.undo('ink')).toBe('ink')
+		expect(store.companion.annotations).toEqual([])
+	})
+})

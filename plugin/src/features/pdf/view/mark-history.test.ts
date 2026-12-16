@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { History, type HostStep } from '../../drawings/edit'
-import { emptyCompanion } from '../core/companion'
+import { emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
+import { outsideChange } from '../store/outside'
 import type { Annotation, Companion, HighlightAnnotation } from '../core/types'
 import { markSelection } from './highlights'
 import { changeMarks, markChanges, withStep, type MarkStore } from './mark-history'
@@ -104,8 +105,46 @@ test('a mark changed or deleted elsewhere since is never put back over that chan
 	s.companion = { ...s.companion, annotations: s.companion.annotations.map((a) => ({ ...a, color: 'blue' }) as Annotation) }
 	expect(history.undo('after')).toBe('before')
 	expect(highlights(s)).toMatchObject([{ color: 'blue' }])
-	// The same mark, as the note writes it, still is as the step left it.
-	expect(withStep([{ ...highlights(s)[0] }], markChanges([], [highlights(s)[0]]), 'undo')).toEqual([])
+})
+
+test('a mark that only went through the note (saved, then read back after a change elsewhere) is still undone', () => {
+	// Fractional coordinates, as a selection's lines are: the note rounds them to 1/100 pt.
+	const fractional: PdfTextSelection = { ...contrast, parts: [{ ...contrast.parts[0], quads: [[72.123456, 600.98765, 130.55555, 612.004321]] }] }
+	const s = store()
+	const { history, session } = editor()
+	history.push('the stroke before')
+	changeMarks(s, session, (c) => markSelection(c, fractional, 'red', 'underline', ids).companion)
+	const saved = s.companion
+	const written = writeCompanionNote(null, saved, 'Paper.pdf')
+	// A bookmark added on the phone: the note on disk is ours plus it, and nothing here is unsaved.
+	const bookmark = { id: 'b1', type: 'bookmark', page: 1, map: 0, name: 'Phone', y: 10.5 } as unknown as Annotation
+	const theirs = readCompanionNote(writeCompanionNote(written, { ...readCompanionNote(written).companion, annotations: [...readCompanionNote(written).companion.annotations, bookmark] }, 'Paper.pdf')).companion
+	const outside = outsideChange(saved, saved, theirs, false, null)
+	s.companion = outside.companion
+	// (The premise: what is held now is the copy read back, rounded, not the mark the step made.)
+	expect(highlights(s)[0]).not.toBe(saved.annotations[0])
+	expect(highlights(s)[0].quads).not.toEqual((saved.annotations[0] as HighlightAnnotation).quads)
+	// Ctrl+Z takes back the underline, not the stroke before it; the phone's bookmark stays.
+	expect(history.undo('the stroke after')).toBe('the stroke after')
+	expect(s.companion.annotations.map((a) => a.id)).toEqual(['b1'])
+	expect(history.redo('the stroke after')).toBe('the stroke after')
+	expect(s.companion.annotations.map((a) => a.type)).toEqual(['highlight', 'bookmark'])
+})
+
+test('an undo the note turns away for now keeps its step: nothing else is undone, it is said, and it works later', () => {
+	const s = store()
+	const { history, session } = editor()
+	let said = 0
+	history.push('the stroke before')
+	changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion, () => said++)
+	s.refuse = true
+	expect(history.undo('now')).toBeNull()
+	expect(said).toBe(1)
+	expect(highlights(s)).toHaveLength(1)
+	s.refuse = false
+	expect(history.undo('now')).toBe('now')
+	expect(highlights(s)).toEqual([])
+	expect(history.undo('now')).toBe('the stroke before')
 })
 
 test('a change the store turns away records no step; a change that changes nothing records none either', () => {

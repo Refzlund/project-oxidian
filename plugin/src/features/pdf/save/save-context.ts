@@ -44,4 +44,10 @@ export interface SaveContext {
 	 * every match* starts from; black and unlabelled when not given.
 	 */
 	redaction?: { color: string; label: string }
+	/**
+	 * Changes the companion as one step of the pane's undo (`view/mark-history.ts`), as `store.change` otherwise
+	 * does: what *Redact every match* marks is undone by Ctrl/Cmd+Z in the pane. False when changes are refused.
+	 * Absent where there is no pane's undo: `store.change` is used.
+	 */
+	changeMarks?(edit: (companion: Companion) => Companion): boolean
 }

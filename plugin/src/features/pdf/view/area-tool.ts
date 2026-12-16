@@ -70,11 +70,17 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, made: (area: P
  * @returns whether they were added
  */
 export function addToCompanion(pdf: OpenedPdf, session: Pick<DrawingSession, 'recordStep'>, make: (companion: Companion) => Annotation[]): boolean {
-	const accepted = changeMarks(pdf.store, session, (companion) => {
-		const added = make(companion)
-		return added.length ? { ...companion, annotations: [...companion.annotations, ...added] } : companion
-	})
-	if (!accepted) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+	const say = () => new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+	const accepted = changeMarks(
+		pdf.store,
+		session,
+		(companion) => {
+			const added = make(companion)
+			return added.length ? { ...companion, annotations: [...companion.annotations, ...added] } : companion
+		},
+		say
+	)
+	if (!accepted) say()
 	return accepted
 }
 
