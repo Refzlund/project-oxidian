@@ -89,7 +89,7 @@ fn sample_all(dir: &Path) -> std::io::Result<usize> {
         let look = if dark { "dark" } else { "light" };
         let scale = dpi * 100 / 96;
         for (index, (name, updates, step_text)) in samples().into_iter().enumerate() {
-            if !all && !["welcome", "working", "done", "names", "folders", "folders-menu", "folders-many", "welcome-ticked", "done-plugins-on"].contains(&name) {
+            if !all && !["welcome", "working", "done", "names", "folders", "folders-menu", "folders-many", "welcome-ticked", "done-plugins-on", "joined-files", "done-joined-partial"].contains(&name) {
                 continue;
             }
             if let Some((text, fraction)) = step_text {
@@ -144,6 +144,10 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
     many_tree.selected = 17;
     many_tree.scroll_to_selected(crate::screens::TREE_ROWS_MAX);
     let many = FoldersForm { tree: many_tree, ..folders.clone() };
+    let synced = |files_here: u64, invalid_names: usize, left_in_place: u64, clock_skew_ms: Option<i64>| crate::ui::Synced { files_total: Some(5678), files_here, invalid_names, left_in_place, clock_skew_ms };
+    let joined_all = Finished { plugins_on: true, synced: Some(synced(5678, 0, 0, None)), ..finished.clone() };
+    let joined_partial = Finished { synced: Some(synced(5000, 12, 3, Some(-7 * 60_000))), ..finished.clone() };
+    let joined_unticked = Finished { synced: Some(synced(5678, 0, 0, None)), ..finished.clone() };
     let kept_old = Finished {
         old_obsidian: Some("Setup couldn't update this computer's Obsidian 1.7.6 to the newest, 1.15.1 (Couldn't download Obsidian: GitHub answered 503), so the vault opens in the one it has.".into()),
         ..finished.clone()
@@ -186,6 +190,36 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         ("done-plugins-on", vec![Update::Show { ask: 15, screen: Screen::Done(plugins_on) }], None),
         ("done-trust-failed", vec![Update::Show { ask: 16, screen: Screen::Done(trust_failed) }], None),
         ("folders-menu", vec![Update::Show { ask: 17, screen: Screen::Folders(folders) }], None),
+        // Setup joins the vault itself: six steps, the claim, then the files (Cancel reads Skip), and the finishes.
+        (
+            "joined-join",
+            vec![
+                Update::Plan { vault: "Family Home".into(), steps: Step::ALL.to_vec() },
+                Update::Step(Step::Link, StepState::Done),
+                Update::Step(Step::Vault, StepState::Done),
+                Update::Step(Step::Obsidian, StepState::Skipped),
+                Update::Step(Step::Files, StepState::Waiting),
+                Update::Step(Step::List, StepState::Waiting),
+                Update::Step(Step::Join, StepState::Running),
+            ],
+            Some(("Adding this computer to the vault", None)),
+        ),
+        (
+            "joined-files",
+            vec![
+                Update::Plan { vault: "Family Home".into(), steps: Step::ALL.to_vec() },
+                Update::Step(Step::Link, StepState::Done),
+                Update::Step(Step::Vault, StepState::Done),
+                Update::Step(Step::Obsidian, StepState::Skipped),
+                Update::Step(Step::Join, StepState::Done),
+                Update::Step(Step::List, StepState::Waiting),
+                Update::Step(Step::Files, StepState::Running),
+            ],
+            Some(("Downloading the vault's files: 1,234 of 5,678 \u{b7} 120 MB of 3.4 GB", Some(0.12))),
+        ),
+        ("done-joined-all", vec![Update::Show { ask: 18, screen: Screen::Done(joined_all) }], None),
+        ("done-joined-partial", vec![Update::Show { ask: 19, screen: Screen::Done(joined_partial) }], None),
+        ("done-joined-unticked", vec![Update::Show { ask: 20, screen: Screen::Done(joined_unticked) }], None),
     ]
 }
 

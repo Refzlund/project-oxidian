@@ -168,6 +168,18 @@ pub enum Fetched {
 /** The download's progress: (files done, files total, attachment bytes done, attachment bytes total). */
 pub type OnProgress<'a> = &'a mut dyn FnMut(u64, u64, u64, u64);
 
+/** What the "Files" step downloads for: the pairing, its key, and where. */
+pub struct Download<'a> {
+    pub device: &'a DeviceInfo,
+    pub keys: DeviceKeys,
+    /** The vault's own Oxidian version: the build setup signs in as. */
+    pub build: &'a str,
+    /** The vault's folder. */
+    pub vault: &'a Path,
+    /** The person's folder choices. */
+    pub settings: &'a [FolderChoice],
+}
+
 /** Everything the join does outside this process; `RealEffects` is setup's, the tests have a stand-in. */
 pub trait Effects: Sync {
     /** @description `plugin_trust::preflight`: Obsidian's settings are ones setup can add to. */
@@ -175,7 +187,7 @@ pub trait Effects: Sync {
     /** @description `vault_api::claim`, with its retries. */
     fn claim(&self, target: &JoinTarget, request: &ClaimRequest) -> Claimed;
     /** @description Signs in, reads the vault's list and downloads what this computer keeps (`presync::download`). */
-    fn files(&self, device: &DeviceInfo, keys: DeviceKeys, build: &str, vault: &Path, settings: &[FolderChoice], progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched;
+    fn files(&self, download: Download, progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched;
     /** @description Whether Obsidian runs now. */
     fn obsidian_running(&self) -> bool;
     /** @description Close Obsidian (remembering the vaults it had open). */
@@ -203,8 +215,9 @@ impl Effects for RealEffects<'_> {
         crate::vault_api::claim(&target.server, &target.vault, request, &mut |wait| if !quick { std::thread::sleep(wait) })
     }
 
-    fn files(&self, device: &DeviceInfo, keys: DeviceKeys, build: &str, vault: &Path, settings: &[FolderChoice], progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched {
+    fn files(&self, download: Download, progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched {
         use crate::vault_api::{VaultApi, system_clock_ms};
+        let Download { device, keys, build, vault, settings } = download;
         let hooks = self.places.hooks.clone();
         let offset = hooks.clock_offset_ms;
         let api = VaultApi::with_clock(device.clone(), keys, build.to_string(), Box::new(move || system_clock_ms().saturating_add_signed(offset)));
@@ -568,7 +581,7 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
         progress.update(&text, fraction);
     };
     let skip = || progress.take_cancel();
-    let fetched = effects.files(device, keys, build, &journal.folder, &settings, &mut on_progress, &skip);
+    let fetched = effects.files(Download { device, keys, build, vault: &journal.folder, settings: &settings }, &mut on_progress, &skip);
     // A Cancel given as the download ended was meant for it too: a Skip, never a stop.
     progress.take_cancel();
     progress.close_cancel()?;

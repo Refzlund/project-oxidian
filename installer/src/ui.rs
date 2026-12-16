@@ -177,7 +177,7 @@ pub fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -296,7 +296,7 @@ impl Finished {
     pub fn clock_text(&self) -> Option<String> {
         let skew = self.synced.as_ref()?.clock_skew_ms?;
         let minutes = (skew.unsigned_abs() + 30_000) / 60_000;
-        let way = if skew > 0 { "behind" } else { "ahead" };
+        let way = if skew > 0 { "behind" } else { "ahead of" };
         let amount = if minutes == 1 { "1 minute".to_string() } else { format!("{} minutes", count(minutes)) };
         Some(format!(
             "This computer's clock is {amount} {way} the vault's server, and Oxidian can't sync until it is right. In Windows' Settings, under Time & language, turn on \u{ab}Set time automatically\u{bb}."
@@ -774,7 +774,7 @@ mod tests {
         finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, left_in_place: 1, clock_skew_ms: Some(-60_000) });
         assert_eq!(finished.left_in_place_text().as_deref(), Some("1 file was already here and left as it was; Oxidian syncs it when Obsidian opens."));
         assert_eq!(finished.invalid_names_text().as_deref(), Some("1 file has a name Windows can't use."));
-        assert!(finished.clock_text().unwrap().starts_with("This computer's clock is 1 minute ahead"));
+        assert!(finished.clock_text().unwrap().starts_with("This computer's clock is 1 minute ahead of the vault's server"));
 
         finished.plugins_on = true;
         assert!(finished.plain().ends_with(PLUGINS_ON_JOINED));

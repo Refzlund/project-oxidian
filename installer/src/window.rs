@@ -120,7 +120,8 @@ struct Reply {
 
 /** How waiting for an answer ended. */
 enum Waited {
-    Answer(Reply),
+    /** Boxed: a screen (the finish's counts among it) makes a reply far larger than the other variants. */
+    Answer(Box<Reply>),
     TimedOut,
     /** The window is gone: treated as Cancel. */
     Gone,
@@ -166,7 +167,7 @@ impl Shell {
                 Some(deadline) => replies.recv_timeout(deadline.saturating_duration_since(Instant::now())),
             };
             match reply {
-                Ok(reply) if reply.ask == ask => return Waited::Answer(reply),
+                Ok(reply) if reply.ask == ask => return Waited::Answer(Box::new(reply)),
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => return Waited::TimedOut,
                 Err(RecvTimeoutError::Disconnected) => return Waited::Gone,
@@ -178,7 +179,7 @@ impl Shell {
     fn ask(&self, screen: Screen) -> Option<Reply> {
         let ask = self.show_question(screen);
         match self.wait(ask, None) {
-            Waited::Answer(reply) => Some(reply),
+            Waited::Answer(reply) => Some(*reply),
             Waited::TimedOut | Waited::Gone => None,
         }
     }
@@ -252,7 +253,7 @@ impl Ui for Shell {
             self.post(Update::Closing(screens::CloseState::Closing));
         }
         match self.wait(ask, Some(wait)) {
-            Waited::Answer(Reply { action: Action::CloseObsidian, .. }) => {
+            Waited::Answer(reply) if reply.action == Action::CloseObsidian => {
                 self.closing.store(true, Ordering::Relaxed);
                 CloseAnswer::CloseIt
             }
@@ -751,17 +752,28 @@ fn set_window_icons(hwnd: HWND) {
     ──────────────────────────────
 */
 
+/** What applying an update leaves to do. */
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    /** Lay the screen out again. */
+    Rebuild,
+    /** Nothing shows differently yet (a plan made before the steps are on screen). */
+    Nothing,
+    /** The flow ended: close the window. */
+    Close,
+}
+
 /** @description Applies an update from the flow (or, for screenshots, from shots.rs). */
 pub fn apply(update: Update) {
     let Some(hwnd) = with(|state| state.hwnd) else { return };
-    let rebuild = with(|state| match update {
+    let after = with(|state| match update {
         Update::Show { ask, screen } => {
             if let Screen::Welcome(offer) = &screen {
                 state.vault = offer.vault.clone();
             }
             (state.ask, state.answered) = (ask, false);
             state.screen = Some(screen);
-            true
+            After::Rebuild
         }
         Update::Plan { vault, steps } => {
             let was = std::mem::take(&mut state.steps);
@@ -772,9 +784,9 @@ pub fn apply(update: Update) {
             match &mut state.screen {
                 Some(Screen::Working { vault, steps, .. }) => {
                     (*vault, *steps) = (state.vault.clone(), state.steps.clone());
-                    true
+                    After::Rebuild
                 }
-                _ => false,
+                _ => After::Nothing,
             }
         }
         Update::Step(step, step_state) => {
@@ -785,26 +797,26 @@ pub fn apply(update: Update) {
             let cancelling = matches!(state.screen, Some(Screen::Working { cancelling: true, .. }));
             state.screen = Some(Screen::Working { vault: state.vault.clone(), steps: state.steps.clone(), cancelling });
             state.ask = 0;
-            true
+            After::Rebuild
         }
         Update::Closing(closing) => {
             state.answered = false;
             let updating = matches!(state.screen, Some(Screen::CloseObsidian { updating: true, .. }));
             state.screen = Some(Screen::CloseObsidian { closing, updating });
-            true
+            After::Rebuild
         }
         Update::Finished(code) => {
             state.exit = Some(code);
-            false
+            After::Close
         }
     });
-    match rebuild {
-        Some(true) => rebuild_controls(hwnd, Focus::Initial),
+    match after {
+        Some(After::Rebuild) => rebuild_controls(hwnd, Focus::Initial),
         // SAFETY: our own window; WM_DESTROY ends the message loop.
-        Some(false) => unsafe {
+        Some(After::Close) => unsafe {
             DestroyWindow(hwnd);
         },
-        None => {}
+        Some(After::Nothing) | None => {}
     }
 }
 
@@ -1956,6 +1968,49 @@ mod tests {
         assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
         assert_eq!(focus_on(Screen::Welcome(offer)).as_deref(), Some("SetUp"));
+    }
+
+    /// The flow plans its steps while a question is still on screen (main.rs does, before its first step): the
+    /// window stays, with the question; the next step shows the planned steps, each as far as it got; a Skip the
+    /// flow took back reads Skip again; a later plan drops what the run no longer does.
+    #[test]
+    fn a_plan_keeps_the_window_and_shapes_the_steps() {
+        on_hidden_desktop();
+        let (replies, _) = channel();
+        let progress = Arc::new(Progress::default());
+        let hwnd = open(replies, Inbox::default(), progress.clone(), Some((false, 96)));
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
+        apply(Update::Show { ask: 1, screen: Screen::Welcome(offer) });
+        apply(Update::Plan { vault: "Family".into(), steps: Step::ALL.to_vec() });
+        assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) }, 0, "a plan never closes the window");
+        assert!(matches!(with(|state| state.screen.clone()).flatten(), Some(Screen::Welcome(_))), "the question stays");
+
+        apply(Update::Step(Step::Files, StepState::Running));
+        let working = || match with(|state| state.screen.clone()).flatten() {
+            Some(Screen::Working { vault, steps, cancelling }) => (vault, steps, cancelling),
+            other => panic!("the steps, not {other:?}"),
+        };
+        let cancel_label = || with(|state| state.view.buttons.iter().find(|b| b.action == Action::Cancel).map(|b| b.label.clone())).flatten();
+        let (vault, steps, _) = working();
+        assert_eq!(vault, "Family");
+        let expected: Vec<(Step, StepState)> = Step::ALL.iter().map(|&s| (s, match s { Step::Link => StepState::Done, Step::Files => StepState::Running, _ => StepState::Waiting })).collect();
+        assert_eq!(steps, expected);
+        assert_eq!(cancel_label().as_deref(), Some("Skip"));
+
+        // The person presses Skip; the flow takes it back and the download stops; the button reads Skip again.
+        progress.open_cancel();
+        act(hwnd, Action::Cancel);
+        assert!(working().2 && cancel_label().as_deref() == Some("Skipping\u{2026}"));
+        assert!(progress.take_cancel());
+        tick(hwnd);
+        assert!(!working().2, "taken back");
+        assert_eq!(cancel_label().as_deref(), Some("Skip"));
+
+        apply(Update::Plan { vault: "Family".into(), steps: Step::PLAIN.to_vec() });
+        let (_, steps, _) = working();
+        assert_eq!(steps.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Step::PLAIN, "Join and Files dropped at once");
+        assert_eq!(steps[0], (Step::Link, StepState::Done), "states kept");
+        unsafe { DestroyWindow(hwnd) };
     }
 
     /// The name question starts in the name, so the person can type at once; the folder question in its first list.

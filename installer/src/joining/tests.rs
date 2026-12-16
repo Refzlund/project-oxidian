@@ -130,6 +130,8 @@ enum Files {
     Ran(Report),
     /** Presses Cancel while it runs (the person's Skip), then ends as Skipped if the flow took it as one. */
     CancelPressed,
+    /** Cancel arrives as the download ends, too late for it to ask `skip`. */
+    CancelAtTheEnd,
     NoList(ApiError),
 }
 
@@ -149,6 +151,8 @@ struct Fake {
     progress: Mutex<Option<&'static Progress>>,
     /** The progress words while the files came down. */
     shown: Mutex<Option<String>>,
+    /** The flow answered the download's `skip` with yes (the person's Cancel, taken as Skip). */
+    skipped: AtomicBool,
 }
 
 impl Default for Fake {
@@ -165,6 +169,7 @@ impl Default for Fake {
             keys: Mutex::default(),
             progress: Mutex::default(),
             shown: Mutex::default(),
+            skipped: AtomicBool::new(false),
         }
     }
 }
@@ -196,7 +201,8 @@ impl Effects for Fake {
         self.claims.lock().unwrap().pop_front().expect("a claim the row expects")
     }
 
-    fn files(&self, device: &DeviceInfo, _keys: DeviceKeys, build: &str, vault: &Path, settings: &[FolderChoice], progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched {
+    fn files(&self, download: Download, progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched {
+        let Download { device, build, vault, settings, .. } = download;
         assert_eq!(device.device_id, "d1");
         assert_eq!(settings, [FolderChoice { path: "Archive".into(), mode: Mode::Skip }], "the person's folder choices");
         *self.at_files.lock().unwrap() = Some((vault.join(PENDING_FILE).exists(), vault.join(JOIN_FILE).exists()));
@@ -206,10 +212,15 @@ impl Effects for Fake {
         match self.files.lock().unwrap().take().expect("one download") {
             Files::Ran(report) => Fetched::Ran { report, clock_skew_ms: None },
             Files::NoList(error) => Fetched::NoList { error, clock_skew_ms: None },
+            Files::CancelAtTheEnd => {
+                assert!(self.progress.lock().unwrap().expect("the test hands over its progress").request_cancel());
+                Fetched::Ran { report: report(Ended::Finished, 12, 12, None), clock_skew_ms: None }
+            }
             Files::CancelPressed => {
                 let given = self.progress.lock().unwrap().expect("the test hands over its progress").request_cancel();
                 assert!(given, "Cancel is open while the files come down");
                 let skipped = skip();
+                self.skipped.store(skipped, Ordering::SeqCst);
                 let ended = if skipped { Ended::Skipped } else { Ended::Finished };
                 Fetched::Ran { report: report(ended, 3, 12, None), clock_skew_ms: Some(-600_000) }
             }
@@ -487,8 +498,18 @@ fn cancel_during_the_download_is_a_skip_and_the_join_goes_on() {
     let Joined::Done { synced, .. } = fresh(&world, &fake, &ui, false).unwrap() else { panic!("joined after a Skip") };
     assert_eq!((synced.files_here, synced.files_total, synced.clock_skew_ms), (3, Some(12), Some(-600_000)));
     assert!(fake.calls().iter().any(|c| c.starts_with("register")));
+    assert!(fake.skipped.load(Ordering::SeqCst), "the download heard the Cancel as its Skip");
     assert!(!ui.progress.cancelled(), "the Cancel was taken back as a Skip");
     assert_eq!(fake.shown.lock().unwrap().as_deref(), Some("Downloading the vault's files: 3 of 12"), "the download's own progress words");
+}
+
+/// A Cancel given as the download ended was meant for the download too: a Skip of nothing, never a stop of the join.
+#[test]
+fn a_cancel_as_the_download_ends_is_still_a_skip() {
+    let world = World::new("late-skip");
+    let (fake, ui) = (Fake { files: Mutex::new(Some(Files::CancelAtTheEnd)), ..Fake::default() }, Seen::new());
+    assert!(matches!(fresh(&world, &fake, &ui, false), Ok(Joined::Done { .. })));
+    assert!(!ui.progress.cancelled());
 }
 
 /// Step 13: the server removed this device meanwhile (`revoked`, on the list or partway): stop, journal gone.
