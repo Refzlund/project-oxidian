@@ -47,3 +47,23 @@ test("in Theme mode in a dark theme the pages' paper is dark, and in Sepia sepia
 		expect(layer.paperAreas()[0].paper).toBe(paper)
 	}
 })
+
+test("a page's text is read with its glyph boxes: its characters are placed from them, the boxes dropped, its drawing never read", async () => {
+	const asked: unknown[] = []
+	const page = {
+		getTextContent: async (options?: unknown) => {
+			asked.push(options)
+			return { items: [{ str: 'ab', dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false, chars: [{ c: 'a', r: [0, -2.5, 5, 7.5] }, { c: 'b', r: [5, -2.5, 10, 7.5] }] }], styles: {} }
+		},
+		getOperatorList: async () => {
+			throw new Error('the drawing was read')
+		},
+		commonObjs: { get: () => undefined }
+	}
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const content = await layer.textContent(1)
+	expect(asked).toEqual([{ includeChars: true }])
+	expect(content.items.some((item) => 'chars' in item)).toBe(false)
+	expect(layer.edgesIfRead(1)).toEqual([[0, 5, 10]])
+	expect(await layer.charEdges(1)).toEqual([[0, 5, 10]])
+})

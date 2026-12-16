@@ -74,7 +74,11 @@ export interface PdfPage {
 	view: number[]
 	getViewport(options: { scale: number; rotation?: number; offsetX?: number; offsetY?: number; dontFlip?: boolean }): PageViewport
 	render(params: RenderParams): RenderTask
-	getTextContent(): Promise<TextContent>
+	/**
+	 * `includeChars` is Obsidian's own PDF.js option (5.3.34 in Obsidian 1.15.1, not upstream): its runs then carry
+	 * their glyphs' boxes (`TextItem.chars`). Other builds ignore it.
+	 */
+	getTextContent(options?: { includeChars?: boolean }): Promise<TextContent>
 	getAnnotations(options?: { intent?: string }): Promise<PdfAnnotation[]>
 	getOperatorList(): Promise<OperatorList>
 	/** What the document's pages share (their fonts), by PDF.js's names: `get` calls back once one has arrived. */
@@ -127,6 +131,21 @@ export interface TextItem {
 	height: number
 	fontName: string
 	hasEOL: boolean
+	/**
+	 * Its glyphs, in drawing order, when the text content was asked for with `includeChars` and the PDF.js has it
+	 * (Obsidian's): absent otherwise, and on the runs PDF.js makes up itself (a space put in a gap).
+	 */
+	chars?: TextChar[]
+}
+
+/**
+ * One glyph of a run, as Obsidian's PDF.js gives it (`pushChar` in its evaluator): its text, and the bounding box
+ * (user space: x1, y1, x2, y2) of its advance across the font's ascent and descent, turned as the run is.
+ */
+export interface TextChar {
+	c: string
+	u?: string
+	r: number[]
 }
 
 export interface TextContent {

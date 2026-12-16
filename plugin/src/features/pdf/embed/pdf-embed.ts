@@ -383,7 +383,8 @@ export class PdfEmbed extends Component {
 		const { doc, lib } = this.#opened!
 		try {
 			const pdfPage = await doc.getPage(page)
-			const content = await pdfPage.getTextContent()
+			// (With its glyphs' boxes where PDF.js gives them, so `pageEdges` needn't read the page's drawing.)
+			const content = await pdfPage.getTextContent({ includeChars: true })
 			let text = pageText(content)
 			const range = selectionRange(text, selection)
 			if (!range) return []

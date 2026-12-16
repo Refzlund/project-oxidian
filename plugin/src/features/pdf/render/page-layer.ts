@@ -9,7 +9,7 @@ import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } 
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
-import { pageEdges, runBox } from './glyph-edges'
+import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
 import type { PageEdges } from './page-text'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
@@ -45,7 +45,7 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  readable: only a redacted copy removes it.
 	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
 	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
-	→ KEY: once a page's drawing is read for where its characters sit (`charEdges`, `glyph-edges.ts`), its text
+	→ KEY: once a page's glyphs are read for where its characters sit (`charEdges`, `glyph-edges.ts`), its text
 	  layer is laid out again on those glyphs (`text-fit.ts`), so a selection covers the letters drawn.
 */
 
@@ -367,20 +367,33 @@ export class PageLayer implements DrawingBackground {
 		return { x: across === null ? slot.x : slot.x + shown.x, y: down === null ? slot.y : slot.y + shown.y }
 	}
 
-	/** A page's text (read once, then kept): for find, and its text layer. */
+	/**
+	 * A page's text (read once, then kept): for find, and its text layer. Read with its glyphs' boxes where PDF.js
+	 * gives them (Obsidian's, `glyph-edges.ts` `charsEdges`): its characters' places are taken from them at once,
+	 * and the boxes dropped, so the text kept is as small as without them and its page's drawing is never read again.
+	 */
 	textContent(page: number): Promise<TextContent> {
 		const index = page - 1
 		let text = this.#texts.get(index)
 		if (!text) {
-			text = this.#page(index).then((p) => p.getTextContent())
+			text = this.#page(index).then(async (p) => {
+				const content = await p.getTextContent({ includeChars: true })
+				const edges = charsEdges(content)
+				if (edges && !this.#edgesRead.has(index)) {
+					this.#edgesRead.set(index, edges)
+					this.#edges.set(index, Promise.resolve(edges))
+				}
+				return withoutChars(content)
+			})
 			this.#texts.set(index, text)
 		}
 		return text
 	}
 
 	/**
-	 * Where a page's characters sit along its text runs (`glyph-edges.ts`), read once from its drawing: for its
-	 * text layer, and for marks made from its text (`PageTexts.placed`).
+	 * Where a page's characters sit along its text runs (`glyph-edges.ts`), read once: with its text where PDF.js
+	 * gives its glyphs' boxes (`textContent`), else from its drawing. For its text layer, and for marks made from
+	 * its text (`PageTexts.placed`).
 	 * @throws what PDF.js throws reading the page
 	 */
 	charEdges(page: number): Promise<PageEdges> {
@@ -396,6 +409,9 @@ export class PageLayer implements DrawingBackground {
 
 	async #readEdges(index: number): Promise<PageEdges> {
 		const [page, content] = await Promise.all([this.#page(index), this.textContent(index + 1)])
+		// (Read with the text, from its glyphs' boxes; only a PDF.js without them reads the page's drawing.)
+		const known = this.#edgesRead.get(index)
+		if (known) return known
 		const edges = await pageEdges(page, content, this.lib.OPS)
 		this.#edgesRead.set(index, edges)
 		return edges

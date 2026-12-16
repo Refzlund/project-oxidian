@@ -3,7 +3,7 @@ import { PDFDocument, PDFName, StandardFonts } from '@cantoo/pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { appendContent, corpusFile, corpusNames } from '../testing/corpus'
 import { readWithPdfjs, testRenderer } from '../write/pdfjs-in-tests'
-import { pageEdges, placedGlyphs, runBox, runEdges, usualBox, type PlacedGlyph } from './glyph-edges'
+import { charsEdges, fontNames, loadedFonts, pageEdges, placedGlyphs, runBox, runEdges, usualBox, withoutChars, type PlacedGlyph } from './glyph-edges'
 import { matchRects, pageText, PageTexts, placeRuns } from './page-text'
 import { isTextItem, type PdfPage, type TextContent, type TextItem } from './pdfjs-types'
 
@@ -356,5 +356,153 @@ describe('pages placed for marks', () => {
 		} finally {
 			console.error = original
 		}
+	})
+})
+
+describe("the glyph boxes Obsidian's PDF.js gives with the text (includeChars)", () => {
+	/**
+	 * The text content as Obsidian's PDF.js gives it with `includeChars`, made from the drawing's glyphs as its
+	 * evaluator's `pushChar` makes it: each glyph's advance across its run's descent (-0.25) and ascent (0.75), as
+	 * an upright box; each glyph given to the run it lies on; whitespace glyphs boxed for none.
+	 *
+	 * → NOTE: the tests' PDF.js (`pdfjs-dist`) hasn't the option, so real boxes can't be compared here (see the
+	 *   premise below). This builds them by `pushChar`'s arithmetic, which grades the reading of a box, not
+	 *   PDF.js's making of it.
+	 */
+	function withChars(content: TextContent, glyphs: readonly PlacedGlyph[]): TextContent {
+		const items = content.items.filter(isTextItem).map((item) => ({ ...item, chars: [] as { c: string; r: number[] }[] }))
+		let last = 0
+		for (const g of glyphs) {
+			if (!g.text.trim()) continue
+			const fits = (item: TextItem) => {
+				const [a, b, c, d, e, f] = item.transform
+				const length = Math.hypot(a, b)
+				const height = Math.hypot(c, d)
+				const along = ((g.x0 - e) * a + (g.y0 - f) * b) / length
+				const off = Math.abs(((g.y0 - f) * a - (g.x0 - e) * b) / length)
+				return off <= height * 0.3 && along >= -height * 0.5 && along <= item.width + height * 0.5 && item.str.normalize('NFKC').includes(g.text.normalize('NFKC'))
+			}
+			let at = items.findIndex((item, i) => i >= last && fits(item))
+			if (at < 0) at = items.findIndex(fits)
+			if (at < 0) continue
+			last = at
+			const [, , c, d] = items[at].transform
+			const corners = [g.x0, g.y0, g.x1, g.y1].flatMap((_, i, all) => (i % 2 ? [] : [-0.25, 0.75].map((share) => [all[i] + c * share, all[i + 1] + d * share])))
+			const xs = corners.map(([x]) => x)
+			const ys = corners.map(([, y]) => y)
+			items[at].chars.push({ c: g.text, r: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] })
+		}
+		return { items, styles: content.styles }
+	}
+
+	/** A page's text content, its glyphs boxed (`withChars`), and its edges from the drawing (`pageEdges`). */
+	async function bothWays(bytes: Uint8Array, pageNumber = 1) {
+		const pdf = await readWithPdfjs(bytes)
+		const page = await pdf.getPage(pageNumber)
+		const content = (await page.getTextContent()) as unknown as TextContent
+		const operators = await page.getOperatorList()
+		const fonts = await loadedFonts(page as unknown as PdfPage, fontNames(operators, OPS))
+		const glyphs = placedGlyphs(operators, OPS, (name) => fonts.get(name))
+		const drawn = await pageEdges(page as unknown as PdfPage, content, OPS)
+		await pdf.destroy()
+		return { content, boxed: withChars(content, glyphs), drawn }
+	}
+
+	/** Two runs' edges the same to a thousandth of a point. */
+	const same = (a: readonly number[] | null, b: readonly number[] | null) => !!a && !!b && a.length === b.length && a.every((edge, i) => Math.abs(edge - b[i]) < 1e-3)
+
+	test("the premise: the tests' PDF.js gives no glyph boxes, so it reads the drawing", async () => {
+		const pdf = await readWithPdfjs((await corpusFile('text')).bytes)
+		const content = (await (await pdf.getPage(1)).getTextContent({ includeChars: true } as never)) as unknown as TextContent
+		await pdf.destroy()
+		expect(content.items.filter(isTextItem).some((item) => 'chars' in item)).toBe(false)
+		expect(charsEdges(content)).toBeNull()
+	})
+
+	test('a page whose text carries its glyph boxes is placed from them: its drawing is never read', async () => {
+		const { boxed, drawn } = await bothWays(await oddWidths())
+		const page = {
+			getOperatorList: async () => {
+				throw new Error('the drawing was read')
+			},
+			commonObjs: { get: () => undefined }
+		}
+		expect(await pageEdges(page as unknown as PdfPage, boxed, OPS)).toEqual(charsEdges(boxed)!)
+		// Plain, spaced, squeezed, kerned, turned a quarter and in a form: the same edges as the drawing gives.
+		const items = boxed.items.filter(isTextItem)
+		items.forEach((item, i) => {
+			if (drawn[i]) expect([item.str, same(charsEdges(boxed)![i], drawn[i])]).toEqual([item.str, true])
+		})
+		expect(drawn.filter(Boolean).length).toBe(6)
+	})
+
+	test('a slanted line (a shear in its matrix): the lean of its boxes is taken off', async () => {
+		const doc = await PDFDocument.create({ updateMetadata: false })
+		const page = doc.addPage([612, 792])
+		const font = await doc.embedFont(StandardFonts.Helvetica)
+		page.drawText('Slanted words', { x: 50, y: 700, size: 12, font })
+		const name = (page.node.Resources()!.lookup(PDFName.of('Font')) as never as { keys(): PDFName[] }).keys()[0].asString()
+		appendContent(page, `BT ${name} 12 Tf 1 0 0.4 1 50 650 Tm (Slanted words) Tj ET`)
+		const { boxed, drawn } = await bothWays(await doc.save({ useObjectStreams: false }))
+		const items = boxed.items.filter(isTextItem)
+		const slanted = items.findIndex((item) => item.str === 'Slanted words' && item.transform[2] !== 0)
+		expect(slanted).toBeGreaterThanOrEqual(0)
+		expect(drawn[slanted]).not.toBeNull()
+		expect(same(charsEdges(boxed)![slanted], drawn[slanted])).toBe(true)
+		// (Read without taking the lean off, the boxes reach further: the run's last edge is past its width.)
+		const leaning = boxed.items.filter(isTextItem)[slanted].chars!.at(-1)!.r[2] - items[slanted].transform[4]
+		expect(leaning).toBeGreaterThan(items[slanted].width + 1)
+	})
+
+	test('every corpus page: the glyph boxes give the drawing’s edges wherever the drawing places a run', async () => {
+		const differ: string[] = []
+		let compared = 0
+		for (const name of corpusNames) {
+			const file = await corpusFile(name)
+			if (file.password || name === 'xfa') continue
+			for (let p = 1; p <= Math.min(file.pages, 3); p++) {
+				const { boxed, drawn } = await bothWays(file.bytes, p)
+				const fromBoxes = charsEdges(boxed)
+				boxed.items.filter(isTextItem).forEach((item, i) => {
+					if (!drawn[i]) return
+					compared++
+					if (!same(fromBoxes?.[i] ?? null, drawn[i])) differ.push(`${name} p${p}: ${item.str}`)
+				})
+			}
+		}
+		expect(differ).toEqual([])
+		// (43 runs when this was written: the corpus places that many in its first three pages.)
+		expect(compared).toBeGreaterThan(40)
+	}, 30_000)
+
+	test('its glyph boxes are dropped from the text once read: only the edges are kept', () => {
+		const content: TextContent = { items: [{ str: 'ab', dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false, chars: [{ c: 'a', r: [0, -2.5, 5, 7.5] }, { c: 'b', r: [5, -2.5, 10, 7.5] }] }, { type: 'beginMarkedContent' }], styles: {} }
+		expect(charsEdges(content)).toEqual([[0, 5, 10]])
+		expect(withoutChars(content)).toBe(content)
+		expect(content.items.some((item) => 'chars' in item)).toBe(false)
+		expect(charsEdges(content)).toBeNull()
+	})
+
+	test("a page with a run of letters and no boxes (Obsidian's PDF.js gives none to text in a form) is placed from its drawing", async () => {
+		const { content, boxed, drawn } = await bothWays(await oddWidths())
+		const items = boxed.items.filter(isTextItem)
+		// The run drawn in the form: the last `Mi`. Without its boxes, as Obsidian's PDF.js gives it, the page's drawing is read.
+		const inForm = items.findLastIndex((item) => item.str === 'Mi')
+		items[inForm].chars = []
+		expect(charsEdges(boxed)).toBeNull()
+		let read = 0
+		const pdf = await readWithPdfjs(await oddWidths())
+		const page = await pdf.getPage(1)
+		const counted = { getOperatorList: () => (read++, page.getOperatorList()), commonObjs: page.commonObjs }
+		expect(await pageEdges(counted as unknown as PdfPage, boxed, OPS)).toEqual(drawn)
+		expect(read).toBe(1)
+		await pdf.destroy()
+		expect(content.items.length).toBe(boxed.items.length)
+	})
+
+	test('a run turned at an angle, or with no boxes, is left to be spread evenly', () => {
+		const turned: TextItem = { str: 'ab', dir: 'ltr', transform: [7, 7, -7, 7, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false, chars: [{ c: 'a', r: [0, 0, 5, 9] }, { c: 'b', r: [4, 4, 9, 13] }] }
+		const bare: TextItem = { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 3, height: 10, fontName: 'f', hasEOL: false }
+		expect(charsEdges({ items: [turned, bare], styles: {} })).toEqual([null, null])
 	})
 })

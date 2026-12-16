@@ -1,4 +1,4 @@
-import { isTextItem, type PdfPage, type TextContent, type TextItem } from './pdfjs-types'
+import { isTextItem, type PdfPage, type TextChar, type TextContent, type TextItem } from './pdfjs-types'
 
 /*
 	──────────────────────────────
@@ -12,12 +12,19 @@ import { isTextItem, type PdfPage, type TextContent, type TextItem } from './pdf
 	following the text state as PDF.js's canvas does (`showText` in its `canvas.js`) gives each glyph's place on
 	the page. A run's characters are then matched to those glyphs, in order.
 
+	Obsidian's own PDF.js (5.3.34 in Obsidian 1.15.1) hands each run's glyphs over with its text content when asked
+	(`includeChars`, `TextItem.chars`): their boxes, worked out in its worker as it reads the text. That is the first
+	source (`charsEdges`), and the page's drawing is read only with a PDF.js without it (`pdfjs-dist` in the tests):
+	reading the drawing evaluates the whole page a second time, pictures decoded again included.
+
 	→ KEY: a run's edges are distances along it from its start (user space units), one more than its characters:
 	  character k runs from edge k to edge k + 1, in DRAWING order (a right-to-left run's string is reversed).
 	→ KEY: a character with no glyph of its own (a space PDF.js puts in a gap) takes the gap around it.
 	→ NOTE: a run whose characters can't all be matched to glyphs in order (vertical writing, text mixing
 	  directions, glyphs whose text PDF.js changed beyond NFKC) gets no edges, and readers spread its width
 	  evenly as before.
+	→ NOTE: a run drawn at an angle to the page's axes gets no edges from glyph boxes (a turned box mixes a glyph's
+	  advance with its height); it is spread evenly, as a run the drawing can't place is.
 	→ GOTCHA: mirrors PDF.js 4.2–5.3's operator list. `setTextMatrix` comes as one array in 5.x and as six numbers
 	  before; glyphs inside an annotation's appearance are skipped, as the text content has none of them.
 */
@@ -339,8 +346,24 @@ const widthSlackPoints = 0.5
  * @param glyphs - the page's glyphs (`placedGlyphs`)
  */
 export function runEdges(items: readonly TextItem[], styles: Readonly<Record<string, unknown>>, glyphs: readonly PlacedGlyph[]): (number[] | null)[] {
+	const formsOf = glyphForms()
+	let next = 0
+	return items.map((item) => {
+		if (isVertical(item, styles)) return null
+		const found = edgesOf(item, glyphs, next, formsOf)
+		if (!found) return null
+		next = found.next
+		return found.edges
+	})
+}
+
+/**
+ * The forms of a glyph's text a run's characters may show (none for a blank glyph; its NFKC form too, as PDF.js
+ * puts a ligature's letters in the text), kept per text: pages repeat few glyphs many times.
+ */
+function glyphForms(): (text: string) => string[] {
 	const forms = new Map<string, string[]>()
-	const formsOf = (text: string): string[] => {
+	return (text) => {
 		let known = forms.get(text)
 		if (!known) {
 			const nfkc = text.normalize('NFKC')
@@ -349,15 +372,10 @@ export function runEdges(items: readonly TextItem[], styles: Readonly<Record<str
 		}
 		return known
 	}
-	let next = 0
-	return items.map((item) => {
-		if ((styles[item.fontName] as { vertical?: boolean } | undefined)?.vertical) return null
-		const found = edgesOf(item, glyphs, next, formsOf)
-		if (!found) return null
-		next = found.next
-		return found.edges
-	})
 }
+
+/** Whether a run is written top to bottom (its font's style says so), which no edges follow. */
+const isVertical = (item: TextItem, styles: Readonly<Record<string, unknown>>) => !!(styles[item.fontName] as { vertical?: boolean } | undefined)?.vertical
 
 /**
  * One run's edges, matching its characters to glyphs from `from` on (where the run before ended), else from
@@ -457,13 +475,96 @@ function gapsFilled(starts: Float64Array, ends: Float64Array, width: number): nu
 	return edges
 }
 
+/*
+	──────────────────────────────
+	   Glyph boxes from the text
+	──────────────────────────────
+	Obsidian's PDF.js gives a run's glyphs with its text content (`includeChars`): each one's text, and the box of
+	its advance from the font's descent to its ascent, as an upright rectangle on the page. Read along the run,
+	a box's two ends are where its glyph's advance starts and ends; matched to the run's characters as the
+	drawing's glyphs are (`edgesOf`), they give the same edges without reading the drawing.
+
+	→ KEY: each run carries its own glyphs, so a run is matched to its own and nothing is searched for.
+	→ GOTCHA: PDF.js puts a space it makes up between runs (a run of its own, with no glyphs) among the NEXT
+	  run's glyphs, and boxes a space it adds inside a run on the glyph after it. Blank glyphs are passed over,
+	  as the drawing's are: a space takes the gap around it.
+	→ GOTCHA: Obsidian's PDF.js gives no boxes for text drawn in a form (a Form XObject): its `getTextContent`
+	  doesn't pass `includeChars` on when it reads a form's text (5.3.34, read in Obsidian 1.15.1's app.asar). Such a
+	  run has letters and an empty `chars`, and its page is placed from its drawing instead (`charsEdges` gives null).
+	→ GOTCHA: a slanted run (a shear in its matrix, as a made-up italic) leans its box, which then reaches
+	  further along than the advance by its lean over the box's height. That lean is taken off.
+*/
+
 /**
- * A page's runs' edges, in its text content's run order (`runEdges`), read from its drawing. A page without
- * words (a scan) has none to read, and its drawing isn't read for them.
+ * A run's glyph from its box (see the section's notes): its advance as two points on the run's baseline.
+ * @returns null when the run isn't drawn along one of the page's axes, or has no height
+ */
+function glyphOfChar(char: TextChar, item: TextItem): PlacedGlyph | null {
+	const [a, b, c, d, e, f] = item.transform
+	const [x1, y1, x2, y2] = char.r
+	const alongX = b === 0 && a !== 0
+	if (!alongX && !(a === 0 && b !== 0)) return null
+	// The axis the run runs along, and the one across it: the box's range on each, where the run starts, its baseline.
+	const [lo, hi, acrossLo, acrossHi, origin, base, across, slant] = alongX ? [x1, x2, y1, y2, e, f, d, c] : [y1, y2, x1, x2, f, e, c, d]
+	if (!across) return null
+	const lean = slant / across
+	const leanLo = Math.min(lean * (acrossLo - base), lean * (acrossHi - base))
+	const leanHi = Math.max(lean * (acrossLo - base), lean * (acrossHi - base))
+	const from = lo - leanLo
+	const to = Math.max(from, hi - leanHi)
+
+	// Distances along the run from its start; a run drawn against its axis (a, or b, negative) counts down it.
+	const sign = Math.sign(alongX ? a : b)
+	const [s, t] = sign > 0 ? [from - origin, to - origin] : [origin - to, origin - from]
+	const [ux, uy] = alongX ? [sign, 0] : [0, sign]
+	return { text: char.c, x0: e + s * ux, y0: f + s * uy, x1: e + t * ux, y1: f + t * uy }
+}
+
+/**
+ * @description Each run's edges from the glyph boxes its text content carries (see the section's notes), in the
+ *   order `runEdges` gives them: null for a run they can't place.
+ * @returns null when the boxes don't cover the page's words: none at all (a PDF.js without `includeChars`, or
+ *   content read without it), or a run with letters and no boxes (text in a form, see the section's notes). The
+ *   page's drawing is read for it then.
+ */
+export function charsEdges(content: TextContent): (number[] | null)[] | null {
+	const items = content.items.filter(isTextItem)
+	if (!items.some((item) => Array.isArray(item.chars))) return null
+	if (items.some((item) => item.str.trim() && !item.chars?.length)) return null
+	const formsOf = glyphForms()
+	return items.map((item) => {
+		if (isVertical(item, content.styles) || !item.chars?.length) return null
+		const glyphs: PlacedGlyph[] = []
+		for (const char of item.chars) {
+			const glyph = glyphOfChar(char, item)
+			if (!glyph) return null
+			glyphs.push(glyph)
+		}
+		return edgesOf(item, glyphs, 0, formsOf)?.edges ?? null
+	})
+}
+
+/**
+ * @description Drops the glyph boxes from a page's text content once its edges are read (`charsEdges`): they
+ *   take about a hundred bytes a character, and the text content is kept for every page read (find reads them
+ *   all), where its edges take eight.
+ * @returns the same text content, changed in place
+ */
+export function withoutChars(content: TextContent): TextContent {
+	for (const item of content.items) if (isTextItem(item)) delete item.chars
+	return content
+}
+
+/**
+ * A page's runs' edges, in its text content's run order (`runEdges`): from the glyph boxes its text content
+ * carries when it has them (`charsEdges`), else read from its drawing. A page without words (a scan) has none to
+ * read, and its drawing isn't read for them.
  * @param OPS - PDF.js's operator numbers (`pdfjsLib.OPS`)
  * @throws what PDF.js throws reading the page's drawing
  */
 export async function pageEdges(page: Pick<PdfPage, 'getOperatorList' | 'commonObjs'>, content: TextContent, OPS: Record<string, number>): Promise<(number[] | null)[]> {
+	const fromChars = charsEdges(content)
+	if (fromChars) return fromChars
 	const items = content.items.filter(isTextItem)
 	if (!items.some((item) => item.str.trim())) return items.map(() => null)
 	const operators = await page.getOperatorList()
@@ -487,6 +588,10 @@ interface IntentState {
  * dense text holds about a megabyte, so every page read would otherwise stay twice in memory. The price: a
  * later `getOperatorList` for the page (its pictures, in Theme mode or for the Region tool, `page-layer.ts`
  * `#factsOf`) has PDF.js's worker read the page again, once.
+ *
+ * → NOTE: only a PDF.js without glyph boxes reads the drawing (`charsEdges`). There, reading it evaluates the
+ *   page a second time beside its render, decoding its pictures again, and PDF.js keeps those decoded copies
+ *   (its `page.objs`) while the page has a render state. This lets go of the list, not of them.
  *
  * → GOTCHA: `_intentStates` isn't PDF.js's public API (4.2–5.3 have it). Only the state that handed out these
  *   operators is dropped, and only when nothing is using it, as PDF.js's own cleanup drops them all; a PDF.js

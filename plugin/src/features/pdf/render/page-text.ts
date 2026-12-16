@@ -16,8 +16,9 @@ import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 	  (`core/normalize.ts`), so searching as you type and re-placing hundreds of quotes stay cheap.
 	→ KEY: a match's rectangle runs along its run from its first character's glyph to its last one's (the
 	  run's `edges`, `glyph-edges.ts`), and across it from the font's descent to its ascent (`box`): the glyphs'
-	  own box, which the text layer's selection covers too (`text-fit.ts`). A page's edges are read only when
-	  asked for (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
+	  own box, which the text layer's selection covers too (`text-fit.ts`). A page's edges come with its text where
+	  PDF.js gives its glyphs' boxes (Obsidian's), else are read from its drawing only when asked for
+	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
 	→ NOTE: `selection=` counts the text layer's spans, one per text run (markers aren't runs); runs with
 	  no characters count too, as PDF.js's text layer gives them a span.
 */
@@ -216,9 +217,9 @@ export class PageTexts {
 	}
 
 	/**
-	 * A page's text placed on its glyphs if where they sit is known already (the page was shown, or a mark made
-	 * on it), else `text` as it is: for find, whose marks follow the glyphs where they're known without reading
-	 * every page's drawing.
+	 * A page's text placed on its glyphs if where they sit is known already (its text came with its glyphs' boxes,
+	 * the page was shown, or a mark made on it), else `text` as it is: for find, whose marks follow the glyphs
+	 * where they're known without reading every page's drawing.
 	 * @param text - the page's text (`text(page)`)
 	 */
 	placedIfKnown(page: number, text: PageText): PageText {
