@@ -55,7 +55,7 @@ interface OpenNotice {
 /**
  * On a phone or tablet, which has no status bar: one notice kept open while a big sync runs, its words changed
  * in place as the count moves (never closed and opened again), and closed when the sync ends. Tapped away, it
- * stays away until the next big sync.
+ * stays away until that sync ends: a pause between its retries (offline, the server's limits) doesn't end it.
  */
 export class SyncProgressNotice {
 	private notice: OpenNotice | null = null
@@ -64,15 +64,24 @@ export class SyncProgressNotice {
 	/** @param open - Opens a notice that stays until hidden (Obsidian's, with no timeout); tests replace it. */
 	constructor(private readonly open: (words: string) => OpenNotice = (words) => new Notice(words, 0)) {}
 
-	/** @param words - What the notice says now, or null to close it (the sync ended). */
-	show(words: string | null): void {
-		if (words === null) {
-			this.notice?.hide()
-			this.notice = null
-			return
-		}
-		if (!this.notice) this.notice = this.open(words)
-		else if (words !== this.words) this.notice.setMessage(words)
+	/** A big sync runs: `words` say how far it got. Opens the notice, unless this sync's is open or was tapped away. */
+	show(words: string): void {
+		if (this.notice) return this.keep(words)
+		this.notice = this.open(words)
 		this.words = words
+	}
+
+	/** The sync paused between retries: the words change if the notice is there, and nothing opens. */
+	keep(words: string): void {
+		if (!this.notice || words === this.words) return
+		this.notice.setMessage(words)
+		this.words = words
+	}
+
+	/** The sync ended (or sync stopped): the notice closes, and the next big sync opens one again. */
+	close(): void {
+		this.notice?.hide()
+		this.notice = null
+		this.words = ''
 	}
 }

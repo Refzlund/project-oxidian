@@ -169,7 +169,10 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	if (!ctx.notes.isLive(file.fileId)) {
 		try {
 			const traffic = await ctx.notes.sync(file.fileId);
-			if (traffic.received) ctx.progress.downloaded.files++;
+			if (traffic.changed) {
+				ctx.progress.downloaded.files++;
+				ctx.progress.notesChanged.add(file.fileId);
+			}
 		} catch (e) {
 			if (e instanceof SyncError && e.code === 'not-found') return;
 			throw e;

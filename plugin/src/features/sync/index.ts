@@ -307,6 +307,8 @@ export class SyncController {
 	}
 
 	async stop(): Promise<void> {
+		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
+		this.progressNotice.close()
 		this.pluginSync?.unload()
 		this.pluginSync = null
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
@@ -668,9 +670,12 @@ export class SyncController {
 	/** The big download views without a status bar announce now (see `bigDownload`): its size as it started. */
 	private announced: number | null = null
 
-	/** A big download running now, by its size as it started, or null: views listen through `onChange`. */
+	/**
+	 * A big download running now, by its size as it started, or null: views listen through `onChange`. Never on a
+	 * phone: there the progress notice says it already, and one notice is enough.
+	 */
 	get bigDownload(): number | null {
-		return this.announced
+		return this.isMobile ? null : this.announced
 	}
 
 	/** Whether this is a phone or tablet, which has no status bar. Tests replace it. */
@@ -682,15 +687,26 @@ export class SyncController {
 		const progress = this.progress
 		const state = this.device
 		if (!progress || !state) {
-			this.progressNotice.show(null)
+			this.progressNotice.close()
 			this.announce(null)
 			return
 		}
 		const text = describe(progress, state.device.server, Date.now())
 		this.status.show(this.state, text.short, text.beside)
 		const big = bigDownload(progress)
-		if (this.isMobile) this.progressNotice.show(big === null ? null : text.short)
+		if (this.isMobile) this.showOnPhone(progress, big, text.short)
 		this.announce(big)
+	}
+
+	/**
+	 * A phone's progress notice: open while a big download runs, and still there (saying why) while it waits to go
+	 * on: offline, or its read cut off by the server, to be tried again. Closed once it's over.
+	 */
+	private showOnPhone(progress: SyncProgress, big: number | null, words: string): void {
+		const waiting = progress.state === 'offline' || progress.incomplete.pullFailed !== null
+		if (big !== null) this.progressNotice.show(words)
+		else if (waiting) this.progressNotice.keep(words)
+		else this.progressNotice.close()
 	}
 
 	/**

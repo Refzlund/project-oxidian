@@ -56,6 +56,12 @@ const STORE_FOLDER = 'store-folder';
  * downloads from the server's list of files (see `SyncProgress.pull`). Cleared once the read reaches the end.
  */
 const READING_ALL = 'reading-whole-log';
+/**
+ * Store key: set once a read of the log has reached its end. Until then a read from the log's start is a first
+ * sync (new, or after the store started over for another folder: then its proven records stay, and its position
+ * goes); after, it's a device reading back its own uploads, which needs no list to count them.
+ */
+const READ_THROUGH = 'log-read-through';
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
 const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
 /** What a device takes from a store it shared with another device (`Ports.adoptFrom`): its own choices only. */
@@ -1840,17 +1846,27 @@ export class SyncEngine {
 	/** Whether this session asked for the whole list already (once per session, whatever the answer). */
 	private wholeListAsked = false;
 
+	/**
+	 * Whether a read from `from` is a first sync's, worth the server's whole list to count: from the log's start
+	 * before any read reached its end (a first device reading back its own uploads has nothing to fetch), or one
+	 * a restart cut short.
+	 */
+	private async firstSyncRead(from: number): Promise<boolean> {
+		if (from === 0) return !(await this.ports.store.get<boolean>(READ_THROUGH));
+		return !!(await this.ports.store.get<boolean>(READING_ALL));
+	}
+
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
+		// Notes changed outside a read (opened, retried) aren't this read's.
+		this.progressOf.notesChanged.clear();
 		try {
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
 				const page = await this.api.changes(from);
 				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
-				// From the start, only for a device holding nothing yet: a first device reading back its own uploads
-				// has nothing to fetch, and its list would be asked for in vain.
-				if (first && page.more && !this.wholeListAsked && (from === 0 ? this.tree.size === 0 : await this.ports.store.get<boolean>(READING_ALL))) {
+				if (first && page.more && !this.wholeListAsked && (await this.firstSyncRead(from))) {
 					this.wholeListAsked = true;
 					if (from === 0) await this.ports.store.set(READING_ALL, true);
 					if (await this.expectWholeList(count)) this.wholeCount = count;
@@ -1867,8 +1883,8 @@ export class SyncEngine {
 					const path = entry.action === 'hidden' ? entry.path : entry.file.path;
 					this.progressOf.current = path;
 					// A note this device has comes down only if the log's change isn't already here (its own upload
-					// is logged too, with nothing to tell it apart): it's counted once its sync says it received some.
-					const received = this.progressOf.downloaded.files;
+					// is logged too, with nothing to tell it apart): it's counted once its sync says it changed it.
+					if (entry.action !== 'hidden') this.progressOf.notesChanged.delete(entry.file.fileId);
 					try {
 						await this.apply(entry);
 						if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
@@ -1890,7 +1906,7 @@ export class SyncEngine {
 					} finally {
 						this.progressOf.current = null;
 						if (entry.action !== 'hidden') {
-							if (entry.file.kind === 'note' && this.progressOf.downloaded.files > received) count.expect(entry.file.fileId, 0);
+							if (this.progressOf.notesChanged.delete(entry.file.fileId)) count.expect(entry.file.fileId, 0);
 							count.applied(entry.file.fileId);
 						}
 					}
@@ -1902,6 +1918,7 @@ export class SyncEngine {
 			}
 			this.wholeCount = null;
 			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
+			if (!(await this.ports.store.get<boolean>(READ_THROUGH))) await this.ports.store.set(READ_THROUGH, true);
 			this.progressOf.pullFailed = null;
 			await this.placeStagedPlugins();
 		} catch (e) {

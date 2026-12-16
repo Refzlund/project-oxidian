@@ -49,12 +49,24 @@ test('the progress notice: opened once, words changed only when they change, clo
 		said.push(`open: ${words}`)
 		return { setMessage: (m: string) => said.push(`now: ${m}`), hide: () => said.push('closed') }
 	})
-	notice.show(null)
+	// Nothing open: closing or a pause does nothing.
+	notice.close()
+	notice.keep('Offline')
 	notice.show('Syncing: 1 of 300 files')
 	notice.show('Syncing: 1 of 300 files')
 	notice.show('Syncing: 2 of 300 files')
-	notice.show(null)
-	notice.show(null)
+	// A pause changes the words in place; the sync going on again doesn't open another.
+	notice.keep('Offline')
+	notice.show('Syncing: 3 of 300 files')
+	notice.close()
+	notice.close()
 	notice.show('Syncing: 1 of 900 files')
-	expect(said).toEqual(['open: Syncing: 1 of 300 files', 'now: Syncing: 2 of 300 files', 'closed', 'open: Syncing: 1 of 900 files'])
+	expect(said).toEqual([
+		'open: Syncing: 1 of 300 files',
+		'now: Syncing: 2 of 300 files',
+		'now: Offline',
+		'now: Syncing: 3 of 300 files',
+		'closed',
+		'open: Syncing: 1 of 900 files'
+	])
 })
