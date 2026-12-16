@@ -68,7 +68,7 @@ import { comparesAtTop, expressionText, splitInput, type InputShape } from './in
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
-import { calculateTypedValue, canBeTypedMaths, formulaMathsValue, isTypedFormula, readTypedInput } from './typed-maths'
+import { askedLatex, calculateTypedValue, canBeTypedMaths, formulaMathsValue, isTypedFormula, mathsVariables, readTypedInput } from './typed-maths'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { err, isRange, sameValue, simplify, solutionsColumn, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
@@ -565,11 +565,13 @@ export class Workbook {
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
+		// Maths asking for its answer (`$x^2=$`) reads the sheet's variables, so it is calculated in the pass too.
+		const asked = shape.kind === 'literal' && canBeTypedMaths(input) ? askedLatex(input) : null
 		if (shape.kind === 'literal' && canBeTypedMaths(input)) {
 			node.typed = true
 			// A typed formula (`$\operatorname{SOLVE}(x^2=4, x)$`) is calculated in the pass, as a formula is, so a
 			// list it answers can spill; other typed maths has its value at once, as before.
-			if (isTypedFormula(input)) node.isFormula = true
+			if (isTypedFormula(input) || asked !== null) node.isFormula = true
 			// (Only a typed formula answers a list: `calculateTypedValue`.)
 			else node.value = this.typedValue(node) as CellValue
 		} else if (shape.kind === 'literal') node.value = readTypedInput(input).value
@@ -590,6 +592,8 @@ export class Workbook {
 			sheet.inputExtent.cols = Math.max(sheet.inputExtent.cols, col + 1)
 		}
 		if (node.formula) this.register(node, node.formula)
+		// (Its variables, recorded as a `maths` part's are, so it is worked out again when one changes.)
+		if (asked !== null) this.register(node, { type: 'maths', latex: asked, start: 0, end: 0 })
 		for (const piece of node.template ?? []) if (typeof piece !== 'string' && piece.parsed.ok) this.register(node, piece.parsed.node, node.name)
 		if (node.name !== undefined) {
 			let definers = this.nameDefinitions.get(node.name)
@@ -693,6 +697,13 @@ export class Workbook {
 	 */
 	private register(node: CellNode, formula: Node, ownName?: string): void {
 		const dependencies = node.dependencies
+		const readsVariable = (name: string) => {
+			if (name === ownName) return
+			dependencies.variables.push(name)
+			let readers = this.variableReaders.get(name)
+			if (!readers) this.variableReaders.set(name, (readers = new Set()))
+			readers.add(node)
+		}
 		const visit = (part: Node): void => {
 			switch (part.type) {
 				case 'reference': {
@@ -710,14 +721,13 @@ export class Workbook {
 					if (named && !isCellError(named)) this.addRange(node, named.sheet, named.range)
 					return
 				}
-				case 'variable': {
-					if (part.name === ownName) return
-					dependencies.variables.push(part.name)
-					let readers = this.variableReaders.get(part.name)
-					if (!readers) this.variableReaders.set(part.name, (readers = new Set()))
-					readers.add(node)
+				case 'variable':
+					readsVariable(part.name)
 					return
-				}
+				case 'maths':
+					// Its letters are the sheet's variables (`typed-maths.ts` `formulaMathsValue`), but for its calculus'.
+					for (const name of mathsVariables(part.latex)) readsVariable(name)
+					return
 				case 'external':
 					node.volatile = true
 					return
@@ -1027,7 +1037,7 @@ export class Workbook {
 		try {
 			// (Pending whatever its functions did with an answer still working: note maths sees to that, per call.)
 			// The jobs it used are its step-by-step working, as a formula's are.
-			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedValue(node.input))))
+			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedValue(node.input, this.context))))
 			value = recorded.value
 			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
 		} finally {
@@ -1458,7 +1468,7 @@ export class Workbook {
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
 			// The maths is the cell's own calculation, so RAND and NOW in it draw as the cell's do.
-			maths: (latex) => formulaMathsValue(latex, book.cellVolatile),
+			maths: (latex) => formulaMathsValue(latex, book.cellVolatile, book.context),
 			isUnknown: (name) => {
 				// A named cell is never an unknown (a template reading its own name owns it too).
 				if (book.ownerOf(name)) return false

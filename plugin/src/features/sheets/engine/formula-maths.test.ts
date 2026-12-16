@@ -151,7 +151,7 @@ describe('the value of a $…$ formula in a = formula', () => {
 
 	test('its errors and its values without a plain number are the formula’s, as anything in a = formula', () => {
 		const book = workbookWith({ A1: '=$x^2$', A2: '=$\\frac10$', A3: '=$5\\,\\mathrm{km}$' })
-		expect(valueOf(book, 'A1')).toMatchObject({ message: 'x has no value: maths between $ signs in a cell reads no variables' })
+		expect(valueOf(book, 'A1')).toMatchObject({ error: '#NAME?', message: "Unknown variable: '$x'." })
 		expect(valueOf(book, 'A2')).toMatchObject({ error: '#DIV/0!' })
 		expect(valueOf(book, 'A3')).toMatchObject({ kind: 'quantity', value: 5, unit: 'km' })
 	})

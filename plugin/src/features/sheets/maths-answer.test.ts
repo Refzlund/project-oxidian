@@ -8,6 +8,7 @@
 import { describe, expect, test } from 'bun:test'
 import { drawnAsMarkdown, shownText, shownValue } from './display'
 import { splitInput } from './engine/input'
+import { mathsVariables } from './engine/typed-maths'
 import { valueOf, workbookWith } from './engine/workbook-fixture'
 
 describe('maths asking for its answer is the answer', () => {
@@ -104,7 +105,7 @@ describe('text cells ending in = that now ask (they were text before)', () => {
 		expect(splitInput('Total: $x$ =')).toMatchObject({ kind: 'formula', query: true, start: 7 })
 		const book = workbookWith({ A1: '$\\frac12$ + 1 =', A2: 'Total: $x$ =', A3: 'Total: $\\frac12$ =' })
 		expect(valueOf(book, 'A1')).toBe(1.5)
-		expect(valueOf(book, 'A2')).toMatchObject({ message: 'x has no value: maths between $ signs in a cell reads no variables' })
+		expect(valueOf(book, 'A2')).toMatchObject({ error: '#NAME?', message: "Unknown variable: '$x'." })
 		expect(valueOf(book, 'A3')).toBe(0.5)
 	})
 
@@ -112,5 +113,44 @@ describe('text cells ending in = that now ask (they were text before)', () => {
 		expect(splitInput('from $5 to $6 =')).toMatchObject({ kind: 'literal' })
 		expect(splitInput('a $1+1$ b =')).toMatchObject({ kind: 'literal' })
 		expect(splitInput('$1+1$ = 2')).toMatchObject({ kind: 'literal' })
+	})
+})
+
+describe('maths in a cell reads the sheet’s $variables, as a note’s maths reads the note’s', () => {
+	test('=$x^2$, $x$ = and $x^2=$ read the named cell $x, and follow it when it changes', () => {
+		const book = workbookWith({ A1: '$x = 3', A2: '=$x^2$', A3: '$x$ =', A4: '$x^2=$', A5: '=$\\frac{x}{2}$+1', B4: '=A4+1' })
+		expect(['A2', 'A3', 'A4', 'A5', 'B4'].map((cell) => valueOf(book, cell))).toEqual([9, 3, 9, 2.5, 10])
+		const changed = book.setInput('s1', 'A1', '$x = 4')
+		expect(['A2', 'A3', 'A4', 'A5', 'B4'].map((cell) => valueOf(book, cell))).toEqual([16, 4, 16, 3, 17])
+		// Each was worked out again because it reads $x, not because everything was.
+		expect([...changed].sort()).toEqual(expect.arrayContaining(['s1!A2', 's1!A3', 's1!A4', 's1!A5', 's1!B4']))
+	})
+
+	test('and the note’s variables above an inline sheet, as a cell’s =$r does', () => {
+		const external = { variable: (name: string) => (name === 'r' ? 0.5 : undefined), reference: () => null }
+		const book = workbookWith({ A1: '=$2r$', A2: '$4r=$', A3: '=$r' }, { external })
+		expect(['A1', 'A2', 'A3'].map((cell) => valueOf(book, cell))).toEqual([1, 2, 0.5])
+	})
+
+	test('an unknown variable is #NAME?, wherever it stands; maths asking with its own = and no number stays text', () => {
+		const book = workbookWith({ A1: '=$y$', A2: '=$y^2$+1', A3: '$y$ =', A4: '$y^2=$' })
+		expect(['A1', 'A2', 'A3'].map((cell) => valueOf(book, cell))).toEqual([
+			expect.objectContaining({ error: '#NAME?' }),
+			expect.objectContaining({ error: '#NAME?' }),
+			expect.objectContaining({ error: '#NAME?' })
+		])
+		expect(valueOf(book, 'A4')).toBe('$y^2=$')
+	})
+
+	test('typed maths that asks nothing still reads no variables: a note doesn’t calculate it either', () => {
+		const book = workbookWith({ A1: '$x = 3', A2: '$x^2$' })
+		expect(valueOf(book, 'A2')).toBe('$x^2$')
+	})
+
+	test('the variables its calculus works over are its own, not the sheet’s', () => {
+		expect(mathsVariables('x^2 + \\int_0^1 t\\,dt')).toEqual(['x'])
+		expect(mathsVariables('\\sum_{k=1}^{n} k')).toEqual(['n'])
+		expect(mathsVariables('\\frac{d}{dx}(x^2 y)')).toEqual(['y'])
+		expect(mathsVariables('\\frac{1}{2}')).toEqual([])
 	})
 })

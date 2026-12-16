@@ -24,7 +24,8 @@
 	→ NOTE: linear: half 1 reads only up to the next `$` (`inlineMathsClose`), and half 2 reads the formula only up
 	  to the closing `$` (`readTokens`' `until`), so checking every `$` of a formula reads it about twice.
 	→ NOTE: only a spreadsheet has this notation (`notations.ts`): in a note `$…$` is maths already.
-	→ NOTE: the maths reads no variables and no cells, as typed maths reads none: `=$x^2$` is no value of `$x`.
+	→ NOTE: the maths reads the sheet's `$variables` as a note's maths reads the note's (`=$x^2$` squares the named
+	  cell `$x`), but no cells: its `A1` is the letters A times 1 (`sheets/engine/typed-maths.ts`).
 */
 
 import type { PrefixRule, Notation } from './grammar'

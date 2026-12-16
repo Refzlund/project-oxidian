@@ -25,8 +25,9 @@
 	  arithmetic, criteria): those follow Google Sheets, where `VALUE("$\frac12$")` is #VALUE! (decision 2).
 	  So `literal.ts`, which formulas read text with, doesn't import this module.
 	→ NOTE: maths with no plain number for an answer stays text: one reading a variable or a `{{…}}`, a unit,
-	  a comparison, a complex number, an exact fraction asked for with EXACTLY, an error. A typed input has
-	  no dependencies in the workbook, so it reads no variables; `=` formulas do that.
+	  a comparison, a complex number, an exact fraction asked for with EXACTLY, an error. Typed maths that asks
+	  nothing (`$x^2$`) has no dependencies in the workbook, so it reads no variables (a note doesn't calculate
+	  it either); maths asking for its answer and maths in a `=` formula do (below).
 	→ KEY: the variable calculus works over (`\int … dx`, `\sum_{k=…}`, `\lim_{x \to …}`, `\frac{d}{dx}`) is
 	  local to it (`calculateLatex`), as in a note. Any other letter has a value as far as functions can
 	  tell, so `\sum_{i=1}^{n} i` or a SIMPLIFY of free letters asks no job and stays text at once.
@@ -41,12 +42,15 @@
 	  loads as its number.
 	→ KEY: a formula ending in an `=` of its own (`$1+1=$`) asks for its answer, by the note's rule
 	  (`equalsInMaths`): the cell is the number the formula before that `=` works out to, shown as written with
-	  the answer after it (`display.ts`). One with no number (`$f(x)=$`, how a definition starts) stays text, as a
-	  note shows no answer for it. (`$1+1$ =`, with the `=` after the maths, is a calculation: `input.ts` reads it
+	  the answer after it (`display.ts`). It reads the sheet's `$variables` (`calculateTypedValue` with the
+	  workbook's `read`), and the workbook records them (`mathsVariables`), so `$x^2=$` follows the named cell `$x`.
+	  One with no number (`$f(x)=$`, how a definition starts, or a letter nothing assigns) stays text, as a note
+	  shows no answer for it. (`$1+1$ =`, with the `=` after the maths, is a calculation: `input.ts` reads it
 	  with `findQuery`, its `$…$` read by `note-syntax/formula-maths.ts`.)
 	→ GOTCHA: so a text cell holding exactly such a formula with a number loads as that number too.
 	→ KEY: a `$…$` inside a `=` formula (`=$1+1$`, `=$\frac12$*2`; `note-syntax/formula-maths.ts` finds it) is
-	  worked out here too (`formulaMathsValue`), reading nothing, in the formula's own job watch; there a value
+	  worked out here too (`formulaMathsValue`), reading the sheet's `$variables` as a note's maths reads the
+	  note's (the workbook records them: `mathsVariables`), in the formula's own job watch; there a value
 	  with no plain number (a unit, a complex number, EXACTLY's fraction) is the formula's value as it is, and an
 	  error is the formula's error, as anything in a `=` formula is.
 */
@@ -54,10 +58,11 @@
 import { defaultJobBudget, jobWatch, watching, type JobWatch } from '../../math/jobs'
 import { exactToNumber } from '../../math/kinds/exact'
 import { isRich } from '../../math/value'
-import { pendingJob, type Resolver, type Result } from '../../variables/expression'
+import { freeVariablesOf, pendingJob, type Resolver, type Result } from '../../variables/expression'
 import { wholeMaths } from '../../variables/inline'
 import { calculateLatex, equalsInMaths } from '../../variables/latex/calculate'
-import { toEngineValue } from '../../variables/value-crossing'
+import { readLatex } from '../../variables/latex/read'
+import { fromEngineValue, toEngineValue } from '../../variables/value-crossing'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { busyError, type BusyError } from '../model'
 import { functionDefinitions } from './functions/registry'
@@ -90,10 +95,18 @@ export function calculateTypedInput(input: string | undefined): Literal {
 /**
  * `calculateTypedInput` as the workbook reads a cell, with a typed formula's answer as a `=` formula's is
  * (`isTypedFormula`): SOLVE's solutions or a list as they are, for the cell to spill; an expression as itself;
- * an error as the cell's error, saying why. Any other typed maths is `calculateTypedInput`'s value.
+ * an error as the cell's error, saying why. Maths asking for its answer (`$x^2=$`, `askedLatex`) reads the sheet's
+ * variables through `read`. Any other typed maths is `calculateTypedInput`'s value.
  * @param input - the cell's input as stored
+ * @param read - the cell's variables; without them maths asking for its answer is worked out as typed maths, reading none
  */
-export function calculateTypedValue(input: string | undefined): Value {
+export function calculateTypedValue(input: string | undefined, read?: CellVariables): Value {
+	const asked = read ? askedLatex(input) : null
+	if (asked !== null && read) {
+		// Maths asking for its answer reads the sheet's variables, as a note's does; with no number it is its text.
+		const { result, watch } = answerIn(asked, cellResolver(read))
+		return plainAnswer(result, watch, asked) ?? readLiteral(input).value
+	}
 	if (!input || !isTypedFormula(input)) return calculateTypedInput(input).value
 	const { start, end } = unwrapEmphasis(input)
 	const latex = wholeMaths(input.slice(start, end).trim())
@@ -208,9 +221,18 @@ export function askingLatex(text: string): string | null {
  * @param input - the cell's input as stored
  */
 export function asksTypedAnswer(input: string | undefined): boolean {
-	if (!input?.includes('=')) return false
+	return askedLatex(input) !== null
+}
+
+/**
+ * @description The LaTeX a cell's typed maths asks the answer of (`askingLatex`, inside any emphasis round the
+ * input), or null. A typed formula (`isTypedFormula`) is none: it shows its answer as a `=` formula does.
+ * @param input - the cell's input as stored
+ */
+export function askedLatex(input: string | undefined): string | null {
+	if (!input?.includes('=') || isTypedFormula(input)) return null
 	const { start, end } = unwrapEmphasis(input)
-	return askingLatex(input.slice(start, end).trim()) !== null
+	return askingLatex(input.slice(start, end).trim())
 }
 
 /**
@@ -246,25 +268,57 @@ function plainAnswer(result: Result, watch: JobWatch, latex: string): number | B
 	return isRich(result.value) && result.value.kind === 'exact' && unasked ? exactToNumber(result.value) : null
 }
 
-/**
- * What maths written in a `=` formula reads: nothing, as typed maths (`nothingToRead`), in words that say where.
- */
-const nothingInFormula: Resolver = {
-	variable: (name) => ({ error: `${name} has no value: maths between $ signs in a cell reads no variables` }),
-	reference: () => ({ error: 'Maths between $ signs in a cell reads no references' })
+/** What maths in a cell reads its variables through: the workbook's own reading of `$name` (its `EvalContext`). */
+export interface CellVariables {
+	/** `$name`: the sheet's named cell, else the note's variable above the sheet, else why there is none. */
+	variable(name: string): Value
+	/** Whether `$name` has no value here at all, so a function reading trees (SIMPLIFY) takes it as an unknown. */
+	isUnknown?(name: string): boolean
 }
 
 /**
- * @description The value of maths written in a `=` formula (a `maths` node, `=$\frac12$*2`), worked out as typed
- * maths works out a cell (`calculateLatex`, reading nothing) in the job watch the formula is calculated in, so a
- * job still working makes the cell `#BUSY!` and wait. Its plain number where typed maths has one (`plainAnswer`);
- * otherwise what the maths answered, as a `=` formula holds it (a unit, a complex number, an exact fraction), or
- * its error, saying why.
- * @param volatile - what RAND and NOW read: the formula's own cell's, so the maths draws as the formula does
- * @example formulaMathsValue('1+1', source) // 2
+ * The resolver maths in a cell reads through: its letters are the sheet's `$variables`, as a note's maths reads the
+ * note's (`x` in `$x^2$ =` is the named cell `$x`). A `{{…}}` inside the maths reads nothing.
  */
-export function formulaMathsValue(latex: string, volatile: VolatileSource): Value {
+function cellResolver(read: CellVariables): Resolver {
+	return {
+		variable: (name) => fromEngineValue(read.variable(name)),
+		reference: () => ({ error: 'Maths between $ signs in a cell reads no {{…}}' }),
+		isAssigned: (name) => !(read.isUnknown?.(name) ?? false)
+	}
+}
+
+/** The answer of `latex` read with `resolver`, in a job watch of its own (nested in the cell's), and that watch. */
+function answerIn(latex: string, resolver: Resolver): { result: Result; watch: JobWatch } {
 	const watch = jobWatch()
-	const result = watching(watch, () => withVolatile(volatile, () => calculateLatex(latex, nothingInFormula)))
+	return { result: watching(watch, () => calculateLatex(latex, resolver)), watch }
+}
+
+/**
+ * @description The variables maths in a cell reads (`x` in `$x^2$`), which the workbook records as what the cell
+ * depends on, so the cell is worked out again when one changes. Not the variables its calculus works over (`x` in
+ * `\int_0^1 x\,dx`), which are its own. None for LaTeX that can't be read.
+ * @example mathsVariables('x^2 + \int_0^1 t\,dt') // ['x']
+ */
+export function mathsVariables(latex: string): string[] {
+	const reading = readLatex(latex)
+	if ('error' in reading) return []
+	// (Free variables only: the calculus' own, a sum's k or a derivative's x, are bound by its function.)
+	return [...freeVariablesOf(reading.node, () => true)]
+}
+
+/**
+ * @description The value of maths written in a `=` formula or a calculation (a `maths` node, `=$\frac12$*2`,
+ * `$x^2$ =`), worked out as typed maths works out a cell (`calculateLatex`) but reading the sheet's variables, as a
+ * note's maths reads the note's, in the job watch the formula is calculated in, so a job still working makes the
+ * cell `#BUSY!` and wait. Its plain number where typed maths has one (`plainAnswer`); otherwise what the maths
+ * answered, as a `=` formula holds it (a unit, a complex number, an exact fraction), or its error, saying why (an
+ * unknown variable is `#NAME?`, as `=$x` is).
+ * @param volatile - what RAND and NOW read: the formula's own cell's, so the maths draws as the formula does
+ * @param read - the cell's variables (`mathsVariables` lists the ones the workbook must record)
+ * @example formulaMathsValue('1+1', source, context) // 2
+ */
+export function formulaMathsValue(latex: string, volatile: VolatileSource, read: CellVariables): Value {
+	const { result, watch } = withVolatile(volatile, () => answerIn(latex, cellResolver(read)))
 	return plainAnswer(result, watch, latex) ?? toEngineValue(result)
 }

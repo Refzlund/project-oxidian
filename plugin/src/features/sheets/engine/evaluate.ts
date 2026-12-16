@@ -93,7 +93,7 @@ export interface EvalContext {
 	readonly exact?: boolean
 	/**
 	 * The value of maths written in a formula (a `maths` node, `=$\frac12$*2`), worked out as typed maths in a cell
-	 * is (`typed-maths.ts` `formulaMathsValue`). Absent outside a workbook (a note draws its `$…$` as maths and
+	 * is but reading this context's `$variables` (`typed-maths.ts` `formulaMathsValue`). Absent outside a workbook (a note draws its `$…$` as maths and
 	 * calculates it its own way), where such a node is an error saying so.
 	 * → NOTE: a method of the context rather than an import here: importing `typed-maths.ts` into this module closed
 	 *   an import cycle that loaded `variables/query.ts` before a binding it reads at load time (`readsTrees`).
