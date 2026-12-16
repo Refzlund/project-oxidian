@@ -854,6 +854,18 @@ describe('sync stopping', () => {
 		expect(t.opened.map((o) => o.path)).toEqual(['N.md'])
 	})
 
+	test('a stop and a start while the file is read: the pane is looked at afresh, and bound', async () => {
+		const t = tab('N.md', 'one\n')
+		const release = t.holdRead('N.md')
+		const refresh = t.bindings.refresh()
+		await settle()
+		t.bindings.unbindAll()
+		t.bindings.resume()
+		release()
+		await refresh
+		expect(await eventually(() => t.opened.length === 1)).toBe(true)
+	})
+
 	test('a stop while the file is read: nothing is opened', async () => {
 		const t = tab('N.md', 'one\n')
 		const release = t.holdRead('N.md')
@@ -942,12 +954,21 @@ describe('letting go of a bound editor that stays on its note', () => {
 		expect(t.n.closed).toEqual([])
 	})
 
-	test('none known (the view was cleared): against the text it shares with the document', async () => {
-		for (const saved of [null, undefined]) {
-			const t = await bound(saved)
-			t.bindings.unbindAll()
-			expect(t.n.bases).toEqual(['one\ntwo\n'])
-		}
+	test('a view cleared on unloading (no save known, its editor emptied): the agreed text, never the empty editor', async () => {
+		const t = await bound('one\n')
+		;(t.view as unknown as { lastSavedData: null }).lastSavedData = null
+		t.ed.cm.set('')
+		t.bindings.unbindAll()
+		expect(t.n.bases).toEqual([undefined])
+	})
+
+	test("a view already on another note (before the refresh): the agreed text, never that note's save", async () => {
+		const t = await bound('one\n')
+		t.view.file = { path: 'Q.md' } as MarkdownView['file']
+		;(t.view as unknown as { lastSavedData: string }).lastSavedData = 'q\n'
+		t.ed.cm.set('q\n')
+		t.bindings.unbindAll()
+		expect(t.n.bases).toEqual([undefined])
 	})
 
 	test('never bound: the agreed text, as any let-go', async () => {

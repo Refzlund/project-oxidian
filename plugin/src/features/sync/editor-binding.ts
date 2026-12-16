@@ -355,8 +355,11 @@ export class EditorBindings {
 		if (left) return binding.live.close()
 		// The document holds every change the editor made; what Obsidian last saved from it is the base its file is
 		// merged against, so an older save isn't taken for an edit (`lastSavedData`, set by each save and load).
+		// → GOTCHA: only while the view still shows this note. A view cleared on unloading holds null (its editor
+		//   empty), and one switched to another note holds that note's text until the refresh; either way the agreed
+		//   text is the base, never the editor's.
 		const saved = (binding.view as unknown as { lastSavedData?: string | null }).lastSavedData
-		binding.live.release(typeof saved === 'string' ? saved : cm.state.doc.toString())
+		binding.live.release(binding.view.file?.path === binding.path && typeof saved === 'string' ? saved : undefined)
 	}
 
 	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */
