@@ -25,9 +25,8 @@
 	  until it answers or asks again): the change is made without it, and what it typed meanwhile meets the change
 	  later, through the race machinery as before (`own-changes.ts`).
 	→ KEY: a device whose pane closes, or switches to another note, while holding stays bound until the change came
-	  (or was withdrawn, or `holdWait` ran out) and takes it in as it would have, then lets go (the view's
-	  `#agreedBeforeLeaving`).
-	→ GOTCHA: one that lets go at once while holding (sync stopping, the plugin unloading, the note closed under it)
+	  (or was withdrawn, or `holdWait` ran out), takes it in, then lets go (the view's `#agreedBeforeLeaving`).
+	→ GOTCHA: one that lets go at once while holding (sync stopping: the plugin unloading; the note closed under it)
 	  sends what it typed meanwhile with its last send (the view's `liveLeaving`), racing the change it held for. If
 	  that change lands first, an edit of a line it moved arrives at the line's old place, and its author is gone to
 	  move it. So does a pane closed while holding whose `holdWait` ran out (the change never came).

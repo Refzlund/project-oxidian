@@ -71,8 +71,9 @@ export interface LiveHost {
 	liveLeaving?(): void
 	/**
 	 * While the view, letting its note go, still waits for something it must take in first (a spreadsheet holding
-	 * its sends for a change another device asked for: `barrier.ts`), what settles once it did: the binding lets
-	 * the note go then, not before (`ViewBindings.unbind`). Null when nothing is waited for. Optional.
+	 * its sends for a change another device asked for: `barrier.ts`), what settles once it did and committed what
+	 * was being typed: the binding lets the note go then, sending that, not before (`ViewBindings.unbind`). Null when
+	 * nothing is waited for. Optional.
 	 */
 	liveSettling?(): Promise<void> | null
 }

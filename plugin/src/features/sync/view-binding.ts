@@ -116,15 +116,18 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
+		const bound = { path } as Bound
 		live = new LiveText(note, {
 			text: () => host.liveText(),
 			incoming: (text, arrived) => host.liveIncoming(text, arrived),
 			sent: (text) => host.liveSent(text),
-			valid: () => host.liveFile() === path,
+			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
+			valid: () => host.liveFile() === bound.path,
 			...ops,
 			...held
 		})
-		this.bound.set(host, { path, live })
+		bound.live = live
+		this.bound.set(host, bound)
 		// (Guarded: closing the view's opening drops this, but the note may be part-way through its callbacks then.)
 		note.onClosed(() => {
 			if (this.bound.get(host)?.live === live) this.unbind(host, false, true)

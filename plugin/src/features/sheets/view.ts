@@ -179,7 +179,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	 */
 	#opsSinceWrite: LineOp[] = []
 	/** Letting the note go, waiting for the change this view holds its sends for (`#agreedBeforeLeaving`). */
-	#settling: { settled: Promise<void>; settle: () => void } | null = null
+	#settling: { settled: Promise<void>; settle: () => void; cap: ReturnType<typeof setTimeout> } | null = null
+	/** What the binding waits for to let the note go: the wait, and what was being typed committed after it (`onUnloadFile`). */
+	#letGo: { done: Promise<void>; go: () => void } | null = null
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -251,43 +253,69 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	async onUnloadFile(file: TFile) {
-		// What is being typed belongs in the save Obsidian makes now.
-		this.#session.commitEdit(null)
 		await this.#agreedBeforeLeaving()
+		// What is being typed belongs in the save Obsidian makes now: begun before the wait, or during it (a pane
+		// switching to another note still shows this one while it waits, and can be typed in).
+		this.#session.commitEdit(null)
+		// (The binding lets the note go now, sending that first: `liveSettling`.)
+		this.#letGo?.go()
+		this.#letGo = null
 		await super.onUnloadFile(file)
 	}
 
 	/**
 	 * The view is letting its note go (Obsidian's `loadFile`: the pane closes, or shows another note) while it holds
-	 * its sends for a change another device asked for (`barrier.ts`). It stays bound until that change came, or was
-	 * withdrawn, or the wait for it ran out (`#endHolding`), and takes it in as any bound view does, carrying what was
-	 * typed meanwhile to where its records went, and sends it (at once: `LiveText`'s next task, before Obsidian's save
-	 * can clear the view). Obsidian waits for this before its last save and moving on, and the binding lets the note
-	 * go after it (`liveSettling`).
+	 * its sends: for a change another device asked for (`barrier.ts`), or for the answer to a race this device won
+	 * (`#held`). It stays bound until that came, or the change was withdrawn, or `holdWait` ran out from the start of
+	 * this wait (a hold answered meanwhile doesn't start it again), and takes it in, carrying what was typed meanwhile
+	 * to where its records went. What it then has goes out on the microtask `LiveText` queued as it took it in, before
+	 * Obsidian's save can clear the view. Obsidian waits for this before its last save and moving on, and the
+	 * binding lets the note go after it (`liveSettling`).
 	 * → GOTCHA: only Obsidian's own letting go can wait. Sync stopping (the plugin unloading or updating) or the note
 	 *   closed under the view lets go at once (`ViewBindings.unbind`'s `now`): what was typed then goes with the last
-	 *   send, racing the change (`liveLeaving`). Quitting Obsidian ends sync that way, if it ends it at all.
+	 *   send, racing the change (`liveLeaving`). Obsidian quitting doesn't unbind at all, and may not wait: the save
+	 *   made before the wait is all that's left, its cells as they were before the change; sync merges it into the
+	 *   note on the next start (`note-sync.ts`: line by line, or a conflict copy), so a value can land beside the
+	 *   wrong record, but none is dropped.
 	 */
 	async #agreedBeforeLeaving(): Promise<void> {
-		// (The wait runs from the send that carried the answer, which a bound view always makes, offline too: `liveSent`.
-		// Obsidian letting go again meanwhile waits for the same.)
-		if (!this.#settling && this.#live && this.#barrier?.answered) {
+		// (Obsidian letting go again meanwhile waits for the same.)
+		if (!this.#settling && this.#holds()) {
 			let settle = () => {}
 			const settled = new Promise<void>((resolve) => (settle = resolve))
-			this.#settling = { settled, settle }
+			const cap = setTimeout(() => this.#waitedEnough(), holdWait)
+			this.#settling = { settled, settle, cap }
+			let go = () => {}
+			this.#letGo = { done: new Promise<void>((resolve) => (go = resolve)), go }
+			// (What was typed is on disk before the wait, at its cells as they are now. Obsidian quitting unbinds nothing
+			// and may not wait: that save is then all that's left, which sync merges into the note on the next start.)
+			this.#session.commitEdit(null)
+			await this.save()
 		}
 		await this.#settling?.settled
 	}
 
-	liveSettling(): Promise<void> | null {
-		return this.#settling?.settled ?? null
+	/** Whether, bound, this view holds its sends (for a change it answered, or a race's answer): see `#agreedBeforeLeaving`. */
+	#holds(): boolean {
+		return !!this.#live && (!!this.#barrier?.answered || this.#held !== null)
 	}
 
-	/** Ends `#agreedBeforeLeaving`'s wait once this view holds its sends for no change, or isn't bound any more. */
+	liveSettling(): Promise<void> | null {
+		return this.#letGo?.done ?? null
+	}
+
+	/** Ends `#agreedBeforeLeaving`'s wait once this view holds its sends no more, or isn't bound any more. */
 	#settled() {
-		if (!this.#settling || (this.#live && this.#barrier?.answered)) return
+		if (!this.#settling || this.#holds()) return
+		clearTimeout(this.#settling.cap)
 		this.#settling.settle()
 		this.#settling = null
+	}
+
+	/** A view letting go waited `holdWait` in all: it stops holding, as its timers would have, and lets go. */
+	#waitedEnough() {
+		this.#stopHolding()
+		if (this.#barrier?.answered) this.#endHolding()
 	}
 
 	async onClose() {
@@ -623,6 +651,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#writeData()
 		if (this.#release(held)) this.#live?.changed()
 		this.#tellLost()
+		this.#settled()
 	}
 
 	/** Another device's text taken in (see `liveIncoming`): whether this device still has changes it lacks. */
@@ -687,7 +716,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#waiting = null
 		this.#asked = []
 		if (barrier.mine) barrier.end(false)
-		if (given) new Notice(`Oxidian: ${given > 1 ? `${given} changes` : 'your change'} of rows or columns ${given > 1 ? "weren't" : "wasn't"} made: ${this.file?.basename ?? 'the spreadsheet'} was closed before the others with it open answered.`)
+		if (given) new Notice(`Oxidian: ${given > 1 ? `${given} changes` : 'your change'} of rows or columns ${given > 1 ? "weren't" : "wasn't"} made: the others with ${this.file?.basename ?? 'the spreadsheet'} open hadn't answered when this pane let it go.`)
 		if (!barrier.answered) return
 		barrier.stopHolding()
 		this.#clearHoldTimer()

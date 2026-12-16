@@ -387,3 +387,19 @@ test('a view let go sends what it held back with its last send (`liveLeaving`), 
 	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nheld back\n')
 	expect(notes.get('Budget.md')!.closed).toBe(true)
 })
+
+test('a renamed note keeps its edits flowing both ways: what is typed after the rename is sent, and what arrives is taken in', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.path = 'Costs.md'
+	bindings.fileRenamed('Budget.md', 'Costs.md')
+	host.type('a\nb\n')
+	await Bun.sleep(0)
+	const note = notes.get('Budget.md')!
+	expect(note.text.toString()).toBe('a\nb\n')
+	note.text.insert(0, 'z')
+	expect(host.text).toBe('za\nb\n')
+	await bindings.refresh()
+	expect(note.closed).toBe(false)
+})
