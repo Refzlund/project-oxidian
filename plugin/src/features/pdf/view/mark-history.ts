@@ -23,6 +23,12 @@ import type { Annotation, Companion } from '../core/types'
 	  unrelated stroke instead.
 	→ NOTE: while the note turns changes away (it waits for its PDF), an undo or redo is refused, not dropped:
 	  the step stays, to be tried again.
+	→ GOTCHA: a step acts only on the store it was made in, and only while that is still the PDF's store now
+	  (asked for when it is undone, never held as the only answer). The pane reloads the PDF after any in-place
+	  page tool (Organise, delete, rotate, crop) or a changed PDF from sync: that closes the store and opens a
+	  new one, while the editor keeps its undo history (same path). A step of the closed store is stale, never
+	  refused: kept, it sat on top of the history for good, said "wait for the new version" falsely, and every
+	  later Ctrl+Z stopped on it.
 	→ NOTE: comment pins have their own undo (`comments/hosts/pdf-pin-history.ts`), asked before this history.
 */
 
@@ -80,22 +86,27 @@ export function withStep(annotations: readonly Annotation[], changes: readonly M
 /** What `changeMarks` changes: the companion store's part it needs. */
 export interface MarkStore {
 	readonly companion: Companion
+	/** Let go of (the PDF closed or reloaded): it takes no change ever again. */
+	readonly closed?: boolean
 	change(edit: (companion: Companion) => Companion): boolean
 }
 
 /**
  * Changes the companion's marks (see the file's notes) as one step of the editor's undo history.
+ * @param current - the PDF's store now (the view's open PDF's); asked again when the step is undone or redone
  * @param session - the editor's: its `recordStep` takes the step (none while the editor isn't shown)
  * @param edit - returns the new companion from the current one (never mutate it)
- * @param refused - says so when an undo or redo of the step is turned away by the note (it waits for its PDF)
- * @returns false when the store refused the change itself (no step is recorded then)
+ * @param refused - says so when an undo or redo of the step is turned away by the note for now (it waits for its PDF)
+ * @returns false when there's no store, or it refused the change itself (no step is recorded then)
  */
-export function changeMarks(store: MarkStore, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion, refused?: () => void): boolean {
+export function changeMarks(current: () => MarkStore | null | undefined, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion, refused?: () => void): boolean {
+	const store = current()
+	if (!store) return false
 	const before = store.companion.annotations
 	if (!store.change(edit)) return false
 	const changes = markChanges(before, store.companion.annotations)
 	const travel = (direction: 'undo' | 'redo') => {
-		const outcome = travelled(store, changes, direction)
+		const outcome = travelled(store, current(), changes, direction)
 		if (outcome === 'refused') refused?.()
 		return outcome
 	}
@@ -103,8 +114,13 @@ export function changeMarks(store: MarkStore, session: Pick<DrawingSession, 'rec
 	return true
 }
 
-/** Takes a step back or does it again in the store (see the file's notes and `HostStepOutcome`). */
-function travelled(store: MarkStore, changes: readonly MarkChange[], direction: 'undo' | 'redo'): HostStepOutcome {
+/**
+ * Takes a step back or does it again in the store (see the file's notes and `HostStepOutcome`).
+ * @param store - the store the step was made in
+ * @param now - the PDF's store now: the step is stale unless it is still `store`, open
+ */
+function travelled(store: MarkStore, now: MarkStore | null | undefined, changes: readonly MarkChange[], direction: 'undo' | 'redo'): HostStepOutcome {
+	if (now !== store || store.closed) return 'stale'
 	let applied = false
 	const accepted = store.change((companion) => {
 		const annotations = withStep(companion.annotations, changes, direction)

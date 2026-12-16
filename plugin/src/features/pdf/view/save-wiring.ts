@@ -23,7 +23,7 @@ export function saveContext(ctx: PdfViewContext): SaveContext | null {
 		store: pdf.store,
 		redaction: { color: redactColour, label: redactLabel },
 		comments: () => extensionExportComments(ctx),
-		changeMarks: (edit) => changeMarks(pdf.store, ctx.session, edit, () => ctx.refused()),
+		changeMarks: (edit) => changeMarks(() => ctx.pdf?.store, ctx.session, edit, () => ctx.refused()),
 		...(ctx.password ? { password: ctx.password } : {})
 	}
 }

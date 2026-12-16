@@ -19,9 +19,9 @@ import { boxAround } from './targets'
 	layer draws the PDF's own kinds (highlights, cleared areas), and the pages make room for the writing beside
 	them.
 
-	→ KEY: the editor is given the drawing again (which clears its undo history) only when the ink itself
-	  changed elsewhere. When only the pages moved (writing beside a page grew its slot), the editor's elements
-	  are moved with them and its history kept (`relocate`).
+	→ KEY: the editor is given the drawing again only when the ink itself changed elsewhere (it rebases its
+	  undo history onto it, and keeps it across a reload of the same PDF). When only the pages moved (writing
+	  beside a page grew its slot), the editor's elements are moved with them (`relocate`).
 */
 
 /** A highlight's box in world units, for arrows to attach to. */
@@ -63,7 +63,11 @@ export class EditorBridge {
 
 	constructor(private host: EditorBridgeHost) {}
 
-	/** Gives the editor the companion's ink (its undo history starts afresh), and the page layer its own kinds. */
+	/**
+	 * Gives the editor the companion's ink, and the page layer its own kinds. The editor takes it as a change made
+	 * elsewhere: for the same PDF (a reload in this pane included) its undo history is KEPT, its steps rebased onto
+	 * it; only another PDF's starts it afresh (`Drawing.svelte` `takeElsewhere` / `showOtherNote`).
+	 */
 	show(opened: OpenedPdf): void {
 		const { companion } = opened.store
 		const { elements, shown } = inkOnCanvas(companion.annotations, opened.arrangement)
@@ -86,8 +90,8 @@ export class EditorBridge {
 	storeChanged(opened: OpenedPdf): void {
 		const { companion } = opened.store
 		const placed = this.arrange(opened)
-		// Only when the ink itself changed is the editor given the drawing again, which clears its undo
-		// history: a highlight added by a tool leaves the editor as it is.
+		// Only when the ink itself changed is the editor given the drawing again (its undo history kept and
+		// rebased, as `show` says): a highlight added by a tool leaves the editor as it is.
 		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
 		const sameInk = ink.length === this.#shown.size && ink.every((a) => sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
