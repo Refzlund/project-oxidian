@@ -443,7 +443,10 @@ pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journ
             Claimed::NoAnswer(e) => return Err(fail(no_answer(&vault_label, &e))),
         }
     }
-    ui.step(Step::Join, StepState::Done);
+    // A join stored already shows neither Join nor Files (main.rs plans only what is left).
+    if journal.state != State::Stored {
+        ui.step(Step::Join, StepState::Done);
+    }
     finish_join(ui, effects, held, journal, &vault_label, &build)
 }
 
@@ -520,7 +523,6 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
         eprintln!("[oxidian-setup] stored the pairing: {trusted:?}");
         Some((synced, trusted))
     } else {
-        ui.step(Step::Files, StepState::Skipped);
         progress.close_cancel()?;
         ui.step(Step::List, StepState::Running);
         None
@@ -542,7 +544,7 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
     let (synced, plugins) = match synced {
         Some((synced, trusted)) => (synced, trust.then(|| format!("{trusted:?}"))),
         // Stored by an earlier run, with the trust answer when ticked: what came down then isn't counted again.
-        None => (Synced { files_total: None, files_here: 0, invalid_names: 0, clock_skew_ms: None }, trust.then(|| "stored by an earlier run".to_string())),
+        None => (Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms: None }, trust.then(|| "stored by an earlier run".to_string())),
     };
     Ok(Joined::Done { vault, app_id, plugins, synced })
 }
@@ -577,19 +579,19 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
             if report.ended == Ended::Refused && report.refusal.as_ref().is_some_and(|r| r.code.as_deref() == Some("revoked")) {
                 return Ok(None);
             }
-            Synced { files_total: Some(report.files_total), files_here: report.files_done, invalid_names: report.invalid_names, clock_skew_ms }
+            Synced { files_total: Some(report.files_total), files_here: report.files_done, invalid_names: report.invalid_names, left_in_place: report.left_in_place, clock_skew_ms }
         }
         Fetched::NoList { error, clock_skew_ms } => {
             eprintln!("[oxidian-setup] files: none ({error})");
             if error.is_code("revoked") {
                 return Ok(None);
             }
-            Synced { files_total: None, files_here: 0, invalid_names: 0, clock_skew_ms }
+            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms }
         }
         Fetched::Failed(why) => {
             // REPORT: what came down without a line is the plugin's to settle; it fetches the rest.
             eprintln!("[oxidian-setup] files: stopped ({why})");
-            Synced { files_total: None, files_here: 0, invalid_names: 0, clock_skew_ms: None }
+            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms: None }
         }
     };
     ui.step(Step::Files, StepState::Done);

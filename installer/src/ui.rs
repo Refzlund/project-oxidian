@@ -147,6 +147,8 @@ pub struct Synced {
     pub files_here: u64,
     /** Files this computer keeps whose names Windows can't hold. */
     pub invalid_names: usize,
+    /** Files setup found in the vault already and left as they were (Oxidian syncs them). */
+    pub left_in_place: u64,
     /**
      * How far this computer's clock is from the server's, in milliseconds (positive: the computer is behind), when
      * it is far enough off that sync is about to fail (`vault_api::CLOCK_SKEW_WARN_MS`).
@@ -237,7 +239,7 @@ impl Finished {
     pub fn plain(&self) -> String {
         let trust = if self.plugins_on { self.plugins_on_text().to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {}", self.trust_why()) };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        let notes = [self.files_text(), self.invalid_names_text(), self.clock_text(), self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
+        let notes = [self.files_text(), self.invalid_names_text(), self.left_in_place_text(), self.clock_text(), self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
         let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(notes.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
         parts.join("\n\n")
     }
@@ -281,6 +283,13 @@ impl Finished {
             1 => Some("1 file has a name Windows can't use.".to_string()),
             n => Some(format!("{} files have names Windows can't use.", count(n as u64))),
         }
+    }
+
+    /** @description "3 files were already here and were left as they were; …"; None when setup found none. */
+    pub fn left_in_place_text(&self) -> Option<String> {
+        let n = self.synced.as_ref()?.left_in_place;
+        let (files, left, them) = if n == 1 { ("1 file was".to_string(), "it was", "it") } else { (format!("{} files were", count(n)), "they were", "them") };
+        (n > 0).then(|| format!("{files} already here and left as {left}; Oxidian syncs {them} when Obsidian opens."))
     }
 
     /** @description That this computer's clock is off and sync needs it right; None when it is near enough. */
@@ -737,7 +746,7 @@ mod tests {
     /// and the trust words for an Oxidian already paired. Today's finish says none of it.
     #[test]
     fn a_joined_finish_says_what_came_down_and_what_is_left() {
-        let synced = |total: Option<u64>, here: u64| Some(Synced { files_total: total, files_here: here, invalid_names: 0, clock_skew_ms: None });
+        let synced = |total: Option<u64>, here: u64| Some(Synced { files_total: total, files_here: here, invalid_names: 0, left_in_place: 0, clock_skew_ms: None });
         let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None };
         assert_eq!((finished.files_text(), finished.invalid_names_text(), finished.clock_text()), (None, None, None), "today's flow: Oxidian joins");
         assert!(finished.plain().ends_with(TRUST_WHY));
@@ -756,12 +765,14 @@ mod tests {
         finished.synced = synced(None, 0);
         assert!(finished.files_text().unwrap().contains("when Obsidian opens"));
 
-        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 12, clock_skew_ms: Some(7 * 60_000 + 20_000) });
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 12, left_in_place: 2, clock_skew_ms: Some(7 * 60_000 + 20_000) });
+        assert_eq!(finished.left_in_place_text().as_deref(), Some("2 files were already here and left as they were; Oxidian syncs them when Obsidian opens."));
         assert_eq!(finished.invalid_names_text().as_deref(), Some("12 files have names Windows can't use."));
         let clock = finished.clock_text().unwrap();
         assert!(clock.starts_with("This computer's clock is 7 minutes behind the vault's server"), "{clock}");
         assert!(finished.warns() && finished.plain().contains(&clock));
-        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, clock_skew_ms: Some(-60_000) });
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, left_in_place: 1, clock_skew_ms: Some(-60_000) });
+        assert_eq!(finished.left_in_place_text().as_deref(), Some("1 file was already here and left as it was; Oxidian syncs it when Obsidian opens."));
         assert_eq!(finished.invalid_names_text().as_deref(), Some("1 file has a name Windows can't use."));
         assert!(finished.clock_text().unwrap().starts_with("This computer's clock is 1 minute ahead"));
 
