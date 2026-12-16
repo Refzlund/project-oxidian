@@ -90,6 +90,17 @@ unsafe extern "system" fn menu_shot(hwnd: HWND, _message: u32, _id: usize, _time
     unsafe { EndMenu() };
 }
 
+/// Tests only: a menu still open after 5 s is closed, so a test whose keys went astray fails instead of hanging.
+#[cfg(test)]
+unsafe extern "system" fn close_stuck_menu(hwnd: HWND, _message: u32, id: usize, _time: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EndMenu, KillTimer};
+    // SAFETY: our own timer, and the menu this thread has open.
+    unsafe {
+        KillTimer(hwnd, id);
+        EndMenu();
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /** Keys a test presses in the next menu once it is open (after the window's own). */
@@ -494,6 +505,11 @@ fn menu_shown(hwnd: HWND, popup: HWND) {
     let Some((current, keyboard, false)) = MENU.with(Cell::get) else { return };
     MENU.with(|menu| menu.set(Some((current, keyboard, true))));
     highlight_current(hwnd, current, keyboard);
+    // SAFETY: a timer on our own control, run by the menu's loop.
+    #[cfg(test)]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, 79, 5000, Some(close_stuck_menu))
+    };
     #[cfg(feature = "screenshots")]
     if MENU_SHOT.with(|shot| shot.borrow().is_some()) {
         MENU_POPUP.with(|at| at.set(popup as isize));
