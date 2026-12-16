@@ -161,6 +161,58 @@ describe("the controller and the engine's database", () => {
 	})
 })
 
+describe('the first start of a pairing the setup program made', () => {
+	/**
+	 * A controller whose engine starts for real on an empty store (offline: its server can't be reached), with its
+	 * welcome recorded rather than shown.
+	 */
+	async function started(takeFrom?: string) {
+		const env = obsidian()
+		;(env.app.workspace as unknown as { getLeavesOfType: () => unknown[] }).getLeavesOfType = () => []
+		const stores = new Map<string, MemoryStore & { close(): Promise<void> }>()
+		const { sync } = withEnv(env, (name) => {
+			const store = stores.get(name) ?? Object.assign(new MemoryStore(), { close: async () => {} })
+			stores.set(name, store)
+			return store
+		})
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC', joined: true, store: localStoreName(device) })
+		const welcomed: string[] = []
+		;(sync as unknown as { welcomeSetupPairing: (e: unknown, s: DeviceState) => Promise<void> }).welcomeSetupPairing = async (_e, s) =>
+			void welcomed.push(s.deviceName)
+		await quietly(() => sync.start(takeFrom))
+		return { sync, welcomed }
+	}
+
+	test('is welcomed once; a store moved off a shared one is not a new pairing', async () => {
+		const first = await started()
+		expect(first.welcomed).toEqual(['PC'])
+		await first.sync.stop()
+		const moved = await started('oxidian-sync/family/p1')
+		expect(moved.welcomed).toEqual([])
+		await moved.sync.stop()
+	})
+
+	test('editors waiting for their note bind again when sync connects, once per connection', async () => {
+		const { sync } = await started()
+		let refreshed = 0
+		sync.bindings.refresh = async () => void refreshed++
+		let waiting = true
+		Object.defineProperty(sync.bindings, 'waiting', { get: () => waiting })
+		const emit = (connected: boolean) => sync.engine!.events.emit('status', { state: connected ? 'idle' : 'offline', connected })
+		emit(true)
+		emit(true)
+		expect(refreshed).toBe(1)
+		emit(false)
+		emit(true)
+		expect(refreshed).toBe(2)
+		waiting = false
+		emit(false)
+		emit(true)
+		expect(refreshed).toBe(2)
+		await sync.stop()
+	})
+})
+
 describe('the status bar during a long sync', () => {
 	const idle: SyncProgress = {
 		connected: true,

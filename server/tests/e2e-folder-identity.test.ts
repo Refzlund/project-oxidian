@@ -11,7 +11,7 @@ import {
 	type DeviceInfo,
 	type SocketLike
 } from '@oxidian/sync-client';
-import { online, World, type TestDevice } from './harness';
+import { online, until, World, type TestDevice } from './harness';
 
 /**
  * A store's file list is a folder's: a missing file is a deletion only against the list of THAT folder. A vault
@@ -334,10 +334,21 @@ describe('starting over keeps what the folder proves', () => {
 		net.offline = true;
 		engine = make();
 		await engine.start();
+		// Whenever the edit is agreed, it's already listed as not sent: a crash between the two can't lose it.
+		const unlisted: string[] = [];
+		const set = d.store.set.bind(d.store);
+		d.store.set = async (key, value) => {
+			const fileId = key.startsWith('text:') ? key.slice(5) : null;
+			const listed = ((d.store.data.get('edited-notes') as [string, number][] | undefined) ?? []).some(([id]) => id === fileId);
+			if (fileId && String(value).includes('EDIT1') && !listed) unlisted.push(fileId);
+			return set(key, value);
+		};
 		fs.put(path, 'one\nEDIT1\ntwo\nthree\n');
 		engine.fileChanged(path);
 		await engine.idle();
 		await engine.stop();
+		d.store.set = set;
+		expect(unlisted).toEqual([]);
 		// The edit is in the store as agreed, and listed as not sent.
 		expect(await d.store.get(`text:${(await d.store.get<{ fileId: string }>(`tree:${path}`))!.fileId}`)).toBe('one\nEDIT1\ntwo\nthree\n');
 		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
@@ -414,5 +425,69 @@ describe('starting over keeps what the folder proves', () => {
 		expect(laptop.fs.text(path)).toBe('from here\none\ntwo\nthree\nfour\nfrom the laptop\n');
 		expect(fs.text(path)).toBe(laptop.fs.text(path));
 		expect([...fs.files.keys()].filter((p) => p.startsWith('Notes/Cid (conflict'))).toEqual([]);
+	});
+
+	test("moving off a shared store never takes a note with an edit not sent: it's kept as a copy", async () => {
+		const path = 'Notes/Dee.md';
+		laptop.fs.put(path, 'one\ntwo\nthree\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		const d = await newDevice('Dee');
+		const fs = new MemoryFs(undefined, true);
+		const net = { offline: false };
+		const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (net.offline) throw new TypeError('fetch failed (offline)');
+			return fetch(input, init);
+		}) as typeof fetch;
+		const make = () => new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch: fetcher, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
+		let engine = make();
+		await engine.start();
+		await settle(engine);
+		await engine.stop();
+		net.offline = true;
+		engine = make();
+		await engine.start();
+		fs.put(path, 'one\nEDIT1\ntwo\nthree\n');
+		engine.fileChanged(path);
+		await engine.idle();
+		await engine.stop();
+
+		// The same person's copy of the folder, paired as another device, moving off the store it shared.
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('device', false, undefined, { personId: d.device.personId }), deviceName: "Dee's copy" }, keys);
+		const copy = new MemoryFs(undefined, true);
+		for (const [p, file] of fs.files) if (p !== FOLDER_ID_FILE) copy.files.set(p, { ...file });
+		const moved = new SyncEngine({ fs: copy, store: new MemoryStore(), keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' }, adoptFrom: d.store });
+		await moved.start();
+		await settle(moved);
+		await moved.stop();
+		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+		const kept = [...laptop.fs.files.keys()].filter((p) => p.startsWith('Notes/Dee (conflict'));
+		expect(kept.map((p) => laptop.fs.text(p))).toEqual(['one\nEDIT1\ntwo\nthree\n']);
+	});
+
+	test('an edit the server took (its mark sent over HTTP, with no socket) is no longer listed as not sent', async () => {
+		const path = 'Notes/Eve.md';
+		laptop.fs.put(path, 'one\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		const d = await newDevice('Eve');
+		const fs = new MemoryFs(undefined, true);
+		// The socket's ticket never comes: everything goes over HTTP, and no welcome ever counts the edits.
+		const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).includes('/ticket')) await new Promise(() => {});
+			return fetch(input, init);
+		}) as typeof fetch;
+		const engine = new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch: fetcher, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
+		await engine.start();
+		await engine.syncNow();
+		const fileId = (await d.store.get<{ fileId: string }>(`tree:${path}`))!.fileId;
+		fs.put(path, 'one\ntwo\n');
+		engine.fileChanged(path);
+		await engine.idle();
+		await until(() => laptop.engine.syncNow().then(() => laptop.fs.text(path) === 'one\ntwo\n'), 5000);
+		const listed = async () => ((await d.store.get<[string, number][]>('edited-notes')) ?? []).map(([id]) => id);
+		await until(async () => !(await listed()).includes(fileId), 5000);
+		await engine.stop();
 	});
 });
