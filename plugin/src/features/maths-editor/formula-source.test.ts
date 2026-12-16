@@ -2,16 +2,18 @@ import { describe, expect, test } from 'bun:test'
 import { useTestDom } from './test-dom'
 
 /*
-	An editor's own formula source (`formula-state.ts`, `formulaSource`): what an editor that holds no note uses
-	in place of a note's parser (a spreadsheet cell's). Every editor here has the stand-in for Obsidian's parser
-	(`test-editor.ts`), so each test can tell the source's formulas from the parser's. Without a source, nothing
-	of a note's editor changes: these tests say so, and the maths editor's whole suite runs without one.
+	An editor's own formula source (`formula-state.ts`, `formulaSource`): what an editor whose text is not
+	Markdown uses in place of a note's parser (a spreadsheet cell's). Every editor here has the stand-in for
+	Obsidian's parser (`test-editor.ts`), so each test can tell the source's formulas from the parser's. Without
+	a source, nothing of a note's editor changes: these tests say so, and the maths editor's whole suite runs
+	without one.
 */
 
 useTestDom()
 const { Compartment } = await import('@codemirror/state')
 const { editor, hostsOf, typeInNote } = await import('./test-editor')
 const { blocksOf, drawnRange, formulaSource, formulasOf } = await import('./formula-state')
+const { editsNote } = await import('./line-below-block')
 type Formula = import('./formulas').Formula
 type View = import('./test-editor').View
 
@@ -39,6 +41,12 @@ describe('without a source (every note’s editor)', () => {
 	test('the formulas are the syntax tree’s, and the tables and callouts are found in the text', () => {
 		const view = editor(`|${table}`)
 		expect(spans(view)).toEqual([[table.length - 3, table.length]])
+		expect(blocksOf(view.state).map((block) => block.kind)).toEqual(['table'])
+		view.destroy()
+	})
+
+	test('in an editor that holds no note (Obsidian’s for one table cell), the tables and callouts are still found in the text (mutant: none where no note is held)', () => {
+		const view = editor(`|${table}`, { before: [editsNote.of(false)] })
 		expect(blocksOf(view.state).map((block) => block.kind)).toEqual(['table'])
 		view.destroy()
 	})
@@ -81,11 +89,13 @@ describe('with a source', () => {
 		view.destroy()
 	})
 
-	test('no tables or callouts: an editor with its own source holds no note', () => {
+	test('no tables or callouts, its text being read by the source’s rules and not as Markdown, whether or not it holds a note (mutant: read where it holds one)', () => {
 		const { source } = sourceOf(() => [])
-		const view = editor(`|${table}`, { before: [formulaSource.of(source)] })
-		expect(blocksOf(view.state)).toEqual([])
-		view.destroy()
+		for (const holdsNote of [true, false]) {
+			const view = editor(`|${table}`, { before: [formulaSource.of(source), editsNote.of(holdsNote)] })
+			expect(blocksOf(view.state)).toEqual([])
+			view.destroy()
+		}
 	})
 
 	test('a display formula it says is in the text is drawn there, never as a block, though it has its lines to itself', () => {

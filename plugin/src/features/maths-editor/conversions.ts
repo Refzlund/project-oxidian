@@ -470,8 +470,8 @@ const lineHighFields = new WeakSet<MathfieldElement>()
 
 /**
  * @description Makes every fraction made in a field `\frac`, whatever size the settings choose: the field is a
- * line high (a spreadsheet cell's and its formula bar's, `sheets/math-cell.ts`), and a full-size fraction would
- * be cut off at its top. Side effect: how `/` and a palette pick make a fraction there, from its next mount.
+ * line high (a spreadsheet cell's and its formula bar's, `sheets/cell-text-editor.ts`), and a full-size fraction
+ * would be cut off at its top. Side effect: how `/` and a palette pick make a fraction there, from its next mount.
  * @param field - a field just made, not yet mounted
  */
 export function keepFractionsLineSize(field: MathfieldElement) {

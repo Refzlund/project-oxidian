@@ -3,9 +3,11 @@ import { Facet, StateField, type EditorState, type Text, type Transaction } from
 import { blockRanges, formulasIn, type BlockRange, type Formula, type TokenNode } from './formulas'
 
 /**
- * Where an editor that holds no note finds its formulas: by its own rules, Obsidian's parser not being there
- * (a spreadsheet cell's editor, `sheets/cell-text-editor.ts`). An editor without one, every note's, reads
- * them from its syntax tree as before, and finds its tables and callouts in its text.
+ * Where an editor finds its formulas by its own rules, its text not being Markdown that Obsidian's parser reads
+ * (a spreadsheet cell's editor, `sheets/cell-text-editor.ts`); such a text has no tables or callouts either. An
+ * editor without one, every note's, reads them from its syntax tree as before, and finds its tables and
+ * callouts in its text. Whether an editor holds a note, where a formula can be a block, is another question
+ * (`editsNote`): Obsidian's editor for one table cell holds none, and has no source.
  */
 export interface FormulaSource {
 	/**
@@ -51,7 +53,10 @@ export const formulaField = StateField.define<Formula[]>({
 	}
 })
 
-/** The note's tables and callouts (`blockRanges`); none in an editor with its own formula source, which holds no note. */
+/**
+ * The note's tables and callouts (`blockRanges`). None in an editor with its own formula source, whose text is
+ * read by the source's rules, not as Markdown, whether or not it holds a note (`editsNote`).
+ */
 const readBlocks = (state: EditorState): BlockRange[] => (state.facet(formulaSource) ? [] : blockRanges(state.doc.iterLines()))
 
 /** The note's tables and callouts (`readBlocks`), read again on every change of the text. */

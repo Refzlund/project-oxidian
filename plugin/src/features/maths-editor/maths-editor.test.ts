@@ -1395,6 +1395,19 @@ describe('what a screen reader hears of a drawn formula', () => {
 		view.destroy()
 	})
 
+	test('Obsidian shows no tooltip of that label on hover: the drawing opts out with `--no-tooltip`, as drawn and drawn again (mutant: the rule gone)', async () => {
+		const view = editor('Area $\\frac12$ and |')
+		/** Whether Obsidian's tooltip leaves the editor's first drawn formula alone: its `--no-tooltip`, as Obsidian reads it. */
+		const noTooltip = () => {
+			const drawing = hostsOf(view)[0].firstElementChild as HTMLElement
+			return [drawing.getAttribute('aria-label'), window.getComputedStyle(drawing as never).getPropertyValue('--no-tooltip').trim()]
+		}
+		expect(noTooltip()).toEqual(['half', 'true'])
+		view.dispatch({ changes: { from: 6, to: 13, insert: '\\sqrt{16}' } })
+		expect(noTooltip()).toEqual(['the square root of 16. End square root', 'true'])
+		view.destroy()
+	})
+
 	test('a formula MathLive can’t draw is its LaTeX as text, read as it is: no label', async () => {
 		const mathlive = await importMathLive()
 		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)

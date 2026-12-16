@@ -145,8 +145,8 @@ const boundSinks = new WeakSet<Element>()
 export const fieldIn = (host: Element): MathfieldElement | null => host.querySelector('math-field') as MathfieldElement | null
 
 /**
- * @description Where a note's field is: its editor, and where its formula starts in it. Null for a field that
- * is no formula of a note's (a sheet cell's), or whose formula is gone.
+ * @description Where a formula's field is: its editor (a note's, or a spreadsheet cell's), and where its formula
+ * starts in it. Null for a field that is no formula's (one another plugin made), or whose formula is gone.
  * @param field - the field
  */
 export function fieldPlace(field: MathfieldElement): { view: EditorView; position: number } | null {

@@ -15,11 +15,13 @@ const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
 const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField, typeInNote } = await import('../test-editor')
+const { keepFractionsLineSize } = await import('../conversions')
 const { undo } = await import('@codemirror/commands')
 const { Decoration, EditorView, WidgetType } = await import('@codemirror/view')
 const { StateField } = await import('@codemirror/state')
 type DecorationSet = import('@codemirror/view').DecorationSet
 type View = import('../test-editor').View
+type EditorOptions = import('../test-editor').EditorOptions
 type PaletteItem = import('./palette-items').PaletteItem
 
 /**
@@ -188,27 +190,6 @@ describe('when the button shows', () => {
 		expect(latest!.closed).toBe(true)
 		await settle()
 		expect(isHidden(barOf(view))).toBe(true)
-		view.destroy()
-	})
-
-	test('while a sheet’s cell in the note is edited in its maths field', async () => {
-		const view = withPalette('Area | now')
-		view.focus()
-		view.dispatch({})
-		expect(isHidden(barOf(view))).toBe(true)
-		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
-		cell.addEventListener('mount', () => cell.focus(), { once: true })
-		view.dom.appendChild(cell as unknown as Node)
-		await settle()
-		cell.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
-		await settle()
-		expect(isHidden(barOf(view))).toBe(false)
-		// The field loses the focus to the page (no update of the note's editor follows): hidden.
-		cell.hasFocus = () => false
-		cell.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
-		await settle()
-		expect(isHidden(barOf(view))).toBe(true)
-		cell.remove()
 		view.destroy()
 	})
 
@@ -419,44 +400,6 @@ describe('a pick from the palette', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('Area $x\\pm+y$ now')
 		expect(fieldsOf(view)[0].hasFocus()).toBe(true)
-		view.destroy()
-	})
-
-	test('into a field of no formula of the note that had the focus (a sheet cell’s, in a sheet in the note)', async () => {
-		const view = withPalette('Area | now')
-		// A spreadsheet in the note, its cell edited in a field of its own (`sheets/math-cell.ts`).
-		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
-		cell.addEventListener('mount', () => {
-			cell.setValue('x', { silenceNotifications: true, mode: 'math' })
-			cell.focus()
-		}, { once: true })
-		view.dom.appendChild(cell as unknown as Node)
-		await settle()
-		const inputs: string[] = []
-		cell.addEventListener('input', () => inputs.push(cell.getValue('latex')))
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		await settle()
-		expect(view.state.doc.toString()).toBe('Area  now')
-		expect(cell.getValue('latex')).toBe('x\\frac{\\placeholder{}}{\\placeholder{}}')
-		expect(inputs.length).toBeGreaterThan(0)
-		expect(cell.hasFocus()).toBe(true)
-		cell.remove()
-		view.destroy()
-	})
-
-	test('Escape closes the popover and gives such a field the focus back', async () => {
-		const view = withPalette('Area | now')
-		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
-		cell.addEventListener('mount', () => cell.focus(), { once: true })
-		view.dom.appendChild(cell as unknown as Node)
-		await settle()
-		press(view)
-		let focused = 0
-		cell.focus = () => void focused++
-		view.dom.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
-		expect([latest!.closed, focused]).toEqual([true, 1])
-		cell.remove()
 		view.destroy()
 	})
 
@@ -825,15 +768,16 @@ describe('where the button stands in a drawing', () => {
 describe('a field of an editor inside the note (a spreadsheet cell’s, in a sheet drawn in the note)', () => {
 	/**
 	 * A note with the palette, and an editor of its own drawn inside it at its end, in a block widget, as a
-	 * sheet's cell editor is: the inner editor holds `inner`.
+	 * sheet's cell editor is: the inner editor holds `inner`, made with `options` (a sheet's keeps its fields'
+	 * fractions a line high).
 	 */
-	function noteAround(inner: string) {
+	function noteAround(inner: string, options: EditorOptions = {}) {
 		let nested: View | null = null
 		/** The sheet's place in the note: a box holding the inner editor. */
 		class Sheet extends WidgetType {
 			toDOM() {
 				const box = window.document.createElement('div') as unknown as HTMLElement
-				nested = editor(inner, { parent: box })
+				nested = editor(inner, { ...options, parent: box })
 				return box
 			}
 		}
@@ -845,6 +789,40 @@ describe('a field of an editor inside the note (a spreadsheet cell’s, in a she
 		const note = editor('Intro| here', { before: [palette(), sheet] })
 		return { note, inner: nested! as View }
 	}
+
+	test('the note’s button shows while that editor’s field has the focus, and hides once it leaves (mutant: only the note’s own fields seen)', async () => {
+		const { note, inner } = noteAround('Area $x$| now')
+		note.focus()
+		note.dispatch({})
+		expect(isHidden(barOf(note))).toBe(true)
+		keyInNote(inner, 'ArrowLeft')
+		await settle()
+		// (Premise: the field is the inner editor’s, and has the focus.)
+		expect([fieldsOf(note).length, fieldsOf(inner)[0]?.hasFocus()]).toEqual([1, true])
+		expect(isHidden(barOf(note))).toBe(false)
+		await focusLeaves(inner, fieldsOf(inner)[0])
+		expect(isHidden(barOf(note))).toBe(true)
+		inner.destroy()
+		note.destroy()
+	})
+
+	test('a pick goes into its field, at its caret; the Fraction there is `\\frac` when that editor keeps its fractions a line high, whatever the setting (mutant: the setting’s size)', async () => {
+		try {
+			host.fraction = 'dfrac'
+			const { note, inner } = noteAround('Area $x$| now', { configureField: keepFractionsLineSize })
+			keyInNote(inner, 'ArrowLeft')
+			await settle()
+			const [field] = fieldsOf(inner)
+			press(note)
+			latest!.pick(itemNamed('Fraction'))
+			await settle()
+			expect([note.state.doc.toString(), inner.state.doc.toString(), field.hasFocus()]).toEqual(['Intro here', 'Area $x\\frac{}{}$ now', true])
+			inner.destroy()
+			note.destroy()
+		} finally {
+			host.fraction = 'frac'
+		}
+	})
 
 	test('a pick after a new empty formula there went (the search took the focus, so the formula was taken away) starts a formula there, never in the note (mutant: written into the note)', async () => {
 		const { note, inner } = noteAround('Area |')
