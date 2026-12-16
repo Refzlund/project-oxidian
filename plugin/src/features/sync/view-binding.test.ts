@@ -40,8 +40,11 @@ function liveNote(text: string) {
 			this.closed = true
 		},
 		released: false,
-		release() {
+		/** What the release merged the file against (undefined: the text agreed before opening). */
+		base: undefined as string | undefined,
+		release(base?: string) {
 			this.released = true
+			this.base = base
 		}
 	}
 	return note
@@ -49,6 +52,8 @@ function liveNote(text: string) {
 
 /** A view that shows one note's text as is; `show` loads another note into it (as a pane switching notes). */
 class TextHost implements LiveHost {
+	/** What Obsidian last saved from (or loaded into) the view, as a `TextFileView` keeps it. */
+	lastSavedData: string | null = null
 	link: LiveLink | null = null
 	attached: (LiveLink | null)[] = []
 	constructor(
@@ -247,4 +252,67 @@ test("a level that arrives after binding (opened offline) reaches the view: a re
 	// A new link object, so a view watching its link (a Svelte `$derived` over it) sees the change.
 	expect(host.attached.length).toBe(2)
 	expect(host.attached[1]).not.toBe(host.attached[0])
+})
+
+test("released at sync stop, the file is merged against the view's last save, not the text agreed when it opened", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.type('a\nb\n')
+	host.lastSavedData = 'a\nb\n'
+	await Bun.sleep(0)
+	bindings.unbindAll()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+	expect(notes.get('Budget.md')!.base).toBe('a\nb\n')
+})
+
+test("released with no save known (the view cleared), the agreed text is the base, never the view's", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	bindings.unbindAll()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+	expect(notes.get('Budget.md')!.base).toBeUndefined()
+})
+
+test("closed by the server, the view's last save is the base too", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.lastSavedData = 'a\n'
+	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
+	expect(notes.get('Budget.md')!.base).toBe('a\n')
+})
+
+test('a renamed note keeps its view bound: never closed (written over the file) for having "moved"', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes, opened } = setup([host], { 'Budget.md': 'a\n', 'Plans/Budget.md': 'a\n' })
+	await bindings.refresh()
+	const link = host.link
+	host.path = 'Plans/Budget.md'
+	bindings.fileRenamed('Budget.md', 'Plans/Budget.md')
+	await bindings.refresh()
+	expect(notes.get('Budget.md')!.closed).toBe(false)
+	expect(notes.get('Budget.md')!.released).toBe(false)
+	expect(host.link).toBe(link)
+	expect(opened).toEqual(['Budget.md'])
+	// A folder renamed around it moves it too; a folder whose name only starts the same doesn't.
+	host.path = 'Old/Budget.md'
+	bindings.fileRenamed('Plans', 'Old')
+	bindings.fileRenamed('Ol', 'Other')
+	await bindings.refresh()
+	expect(host.link).toBe(link)
+	expect(notes.get('Budget.md')!.closed).toBe(false)
+})
+
+test("closed by the server after the view moved on (no refresh yet): released against the agreed text, never the other note's save", async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n' })
+	await bindings.refresh()
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	host.lastSavedData = 'two\n'
+	for (const fn of notes.get('One.md')!.closedFns) fn('deleted')
+	expect(notes.get('One.md')!.released).toBe(true)
+	expect(notes.get('One.md')!.base).toBeUndefined()
 })

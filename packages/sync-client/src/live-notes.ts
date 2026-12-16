@@ -35,6 +35,11 @@ export interface LiveNote {
 	onLayout(fn: () => void): void;
 	awareness: Awareness;
 	level: 'read' | 'edit';
+	/**
+	 * Whether the server has answered this opening (since the last reconnect): until then `level` is a default
+	 * ('edit'), not the server's word.
+	 */
+	readonly answered?: boolean;
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
 	/**
@@ -581,6 +586,9 @@ export class NoteDocs {
 			awareness: entry.awareness,
 			get level() {
 				return entry.level;
+			},
+			get answered() {
+				return entry.opened;
 			},
 			onClosed: (fn) => listen(entry.closed, fn),
 			onLevel: (fn) => listen(entry.levelChanged, fn),

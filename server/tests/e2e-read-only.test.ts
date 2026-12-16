@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { claimInvite, generateKeys, keysFrom, type DeviceInfo } from '@oxidian/sync-client';
-import { online, until, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
  * What the engine knows of a person's level on a note without opening it live (`mayOnlyRead`): an editor that
@@ -116,5 +116,68 @@ describe('a note made read-only after it arrived (the server logs nothing for th
 		expect(basia.engine.mayOnlyRead('Late2/Note.md')).toBe(true);
 		await arthur.engine.api.setRules([]);
 		await world.settle();
+	});
+});
+
+describe('asking the server for one note (an editor that cannot open it live)', () => {
+	test('corrects a level changed with nothing logged, once a session; a new session asks again', async () => {
+		await arthur.engine.api.setRules([]);
+		arthur.fs.put('Check/Note.md', 'check\n');
+		await world.settle();
+		await arthur.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Check")', who: 'everyone', level: 'read' }]);
+		await world.settle();
+		expect(basia.engine.mayOnlyRead('Check/Note.md')).toBe(false);
+		const events = readOnlyEvents(basia);
+		await basia.engine.checkLevel('Check/Note.md');
+		expect(basia.engine.mayOnlyRead('Check/Note.md')).toBe(true);
+		expect(events).toEqual(['Check/Note.md']);
+		// Loosened again: this session asked already, so it isn't asked again (each editor refresh calls it).
+		await arthur.engine.api.setRules([]);
+		await world.settle();
+		await basia.engine.checkLevel('Check/Note.md');
+		expect(basia.engine.mayOnlyRead('Check/Note.md')).toBe(true);
+		// A new session asks once more.
+		await offline(basia);
+		await online(basia);
+		await until(() => basia.engine.connected);
+		await basia.engine.checkLevel('Check/Note.md');
+		expect(basia.engine.mayOnlyRead('Check/Note.md')).toBe(false);
+		// A path no synced file has: nothing asked, nothing learned.
+		await basia.engine.checkLevel('Nowhere.md');
+		expect(basia.engine.mayOnlyRead('Nowhere.md')).toBe(false);
+	});
+
+	test('a device synced before levels were kept learns a read-only note by asking', async () => {
+		await arthur.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Old")', who: 'everyone', level: 'read' }]);
+		arthur.fs.put('Old/Note.md', 'old\n');
+		await world.settle();
+		expect(basia.engine.mayOnlyRead('Old/Note.md')).toBe(true);
+		// What a device from before kept: no levels at all.
+		await offline(basia);
+		for (const key of await basia.store.keys('ro:')) await basia.store.delete(key);
+		await online(basia);
+		await until(() => basia.engine.connected);
+		expect(basia.engine.mayOnlyRead('Old/Note.md')).toBe(false);
+		await basia.engine.checkLevel('Old/Note.md');
+		expect(basia.engine.mayOnlyRead('Old/Note.md')).toBe(true);
+		await arthur.engine.api.setRules([]);
+		await world.settle();
+	});
+});
+
+describe("an opening's answer", () => {
+	test('is not answered offline (its level is a default), answered once the server says', async () => {
+		arthur.fs.put('Answer.md', 'a\n');
+		await world.settle();
+		try {
+			await offline(basia);
+			const note = (await basia.engine.openNote('Answer.md'))!;
+			expect(note.answered).toBe(false);
+			await online(basia);
+			await until(() => note.answered === true, 3000);
+			note.release();
+		} finally {
+			if (!basia.online) await online(basia);
+		}
 	});
 });

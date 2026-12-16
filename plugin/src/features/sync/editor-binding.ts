@@ -62,6 +62,9 @@ interface Binding {
 	unwatch?: () => void
 }
 
+/** The guard's read-only facet: one value, so the editor's state says whether the guard is on. */
+const GUARD = EditorState.readOnly.of(true)
+
 /** A note never bound (see the class banner): its text holds a `\r`, or starts with a BOM. */
 const unbindable = (text: string) => text.includes('\r') || text.startsWith('\uFEFF')
 
@@ -101,16 +104,19 @@ const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openT
  *   `\r`: the editor shows its line breaks as `\n` and hides the BOM, so live edits would land at shifted places
  *   (and binding would rewrite the file). It syncs through its saves alone; Oxidian never rewrites it (Obsidian's
  *   own saves may).
- * → KEY: a reader's editor is read-only whether or not it's bound. Bound, its note's level says so (`configure`);
- *   not bound (never, as above, or waiting to bind), what the engine last heard of this person's level on the note
- *   does (`mayOnlyRead`, which opens nothing), so typing the server would refuse is never taken. Bound, the note's
- *   own level wins: it's the server's answer to this opening. While sync is stopped, no editor is kept read-only.
+ * → KEY: a reader's editor is read-only whether or not it's bound. Bound, its note's level says so (`configure`)
+ *   once the server answered the opening; until then, and while not bound (never, as above, or waiting to bind),
+ *   what the engine last heard of this person's level on the note does (`mayOnlyRead`, which opens nothing; an
+ *   editor left unbound has the engine ask the server once a session, `checkLevel`). So typing the server would
+ *   refuse is never taken. While sync is stopped, no editor is kept read-only.
+ * → GOTCHA: Obsidian replaces an editor's whole state when it loads a note into the tab (and on `clear`): every
+ *   compartment is back to its first value. So whether the guard is on is read from the editor's state, never kept.
  */
 export class EditorBindings {
 	readonly compartment = new Compartment()
-	/** Holds the read-only guard of an editor not bound (see the class banner); bound, `compartment` decides. */
+	/** Holds the read-only guard (see the class banner); bound to a note the server answered, `compartment` decides. */
 	private readonly guardCompartment = new Compartment()
-	/** Editors the guard holds read-only now. */
+	/** Editors the guard was put on, for sync stopping to let go of (each one's state says whether it still is). */
 	private readonly guarded = new Set<EditorView>()
 	private readonly bound = new Map<EditorView, Binding>()
 	private readonly pending = new Set<EditorView>()
@@ -139,13 +145,13 @@ export class EditorBindings {
 		return [this.compartment.of([]), this.guardCompartment.of([])]
 	}
 
-	/** Makes an editor not bound read-only (`on`) or not, when that changes. */
+	/** Makes an editor read-only through the guard (`on`) or not, when its state says otherwise. */
 	private guard(cm: EditorView, on: boolean): void {
-		if (on === this.guarded.has(cm)) return
 		if (on) this.guarded.add(cm)
 		else this.guarded.delete(cm)
+		if (on === (this.guardCompartment.get(cm.state) === GUARD)) return
 		try {
-			cm.dispatch({ effects: this.guardCompartment.reconfigure(on ? EditorState.readOnly.of(true) : []) })
+			cm.dispatch({ effects: this.guardCompartment.reconfigure(on ? GUARD : []) })
 		} catch {
 			// the editor was already destroyed
 			this.guarded.delete(cm)
@@ -170,13 +176,19 @@ export class EditorBindings {
 				if (current) this.unbind(cm, current.path !== view.file.path)
 				continue
 			}
-			if (current?.path === view.file.path) continue
+			if (current?.path === view.file.path) {
+				// Bound before the server answered: what the engine knew still holds it (see the class banner).
+				this.guard(cm, current.live.answered === false && !!engine?.mayOnlyRead(current.path))
+				continue
+			}
 			// The tab shows another note now (a rename keeps the binding's path in step, see `fileRenamed`).
 			if (current) this.unbind(cm, true)
 			// Not bound, or not yet: a reader's editor is read-only all the same (binding lifts it, see `bind`).
 			this.guard(cm, !!engine?.mayOnlyRead(view.file.path))
 			if (engine && !this.pending.has(cm)) await this.bind(engine, view, cm, view.file.path)
 			if (this.generation !== generation) return
+			// Left unbound (it can't bind, or waits): the server is asked for its level, once a session.
+			if (engine && !this.bound.has(cm) && !this.pending.has(cm)) void engine.checkLevel(view.file.path)
 		}
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
 		for (const cm of [...this.guarded]) if (!seen.has(cm)) this.guarded.delete(cm)
@@ -283,8 +295,8 @@ export class EditorBindings {
 			}
 			this.soon.delete(cm)
 			const binding: Binding = { path, live, view, undo: null }
-			// Bound: the note's own level decides (`configure`), not the engine's last word on it.
-			this.guard(cm, false)
+			// Bound: the note's own level decides (`configure`), once the server answered (see the class banner).
+			this.guard(cm, live.answered === false && engine.mayOnlyRead(path))
 			this.configure(cm, binding)
 			this.watchLineBreaks(cm, binding)
 			this.retries.delete(path)

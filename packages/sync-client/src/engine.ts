@@ -46,8 +46,8 @@ const NOTE_HEADS_SERVER = '0.1.29';
 const PERSON_COLOR_SERVER = '0.1.32';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
-/** Store key: the ids of the files this person may only read (see `SyncEngine.mayOnlyRead`). */
-const READ_ONLY = 'read-only';
+/** Store key prefix: one key per file this person may only read, by id (see `SyncEngine.mayOnlyRead`). */
+const READ_ONLY = 'ro:';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
 /** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
@@ -137,6 +137,8 @@ export class SyncEngine {
 	 * file arrived with, the level opening a note answered with, or a save refused as read-only. Kept in the store.
 	 */
 	private readOnly = new Set<string>();
+	/** Files whose level `checkLevel` asked the server for this session (each once a session). */
+	private levelChecked = new Set<string>();
 	private queue: Promise<void> = Promise.resolve();
 	private queued = 0;
 	private position = 0;
@@ -291,7 +293,8 @@ export class SyncEngine {
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			await this.checkFolder();
 			await this.tree.load();
-			this.readOnly = new Set((await this.ports.store.get<string[]>(READ_ONLY)) ?? []);
+			this.readOnly = new Set((await this.ports.store.keys(READ_ONLY)).map((key) => key.slice(READ_ONLY.length)));
+			this.levelChecked = new Set();
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
 			// Files the Windows setup program downloaded before Obsidian first opened: recorded as synced before the
@@ -963,11 +966,28 @@ export class SyncEngine {
 	 * @description Whether the server last said this person may only read the file at `path` (synced here), without
 	 *   opening it: an editor that can't be bound live is kept from typing the server would refuse.
 	 * → GOTCHA: a level changed with nothing else about the file is never in the log; it's learned only when the note
-	 *   is next opened, a save of it is refused, or the file next changes. Until then this says what it said before.
+	 *   is next opened, a save of it is refused, the file next changes, or `checkLevel` asks. Until then this says
+	 *   what it said before (and nothing, on a device synced before levels were kept).
 	 */
 	mayOnlyRead(path: string): boolean {
 		const rec = this.tree.get(path);
 		return !!rec && this.readOnly.has(rec.fileId);
+	}
+
+	/**
+	 * @description Asks the server, once a session per file, for this person's level on the note at `path` now, for
+	 *   an editor that can't be opened live (which would say): it corrects a level changed with nothing logged, and
+	 *   one never learned. A `read-only` event follows when it changed. Never rejects: offline, or a file it can't
+	 *   see, leaves the level as it was, asked again on the next call.
+	 */
+	async checkLevel(path: string): Promise<void> {
+		const rec = this.tree.get(path);
+		if (!rec || this.levelChecked.has(rec.fileId)) return;
+		this.levelChecked.add(rec.fileId);
+		// RECOVER: what was known stands; the next editor to show the note asks again.
+		const file = await this.api.file(rec.fileId).catch(() => null);
+		if (!file || file.deleted) return void this.levelChecked.delete(rec.fileId);
+		await this.learnLevel(rec.fileId, file.level);
 	}
 
 	/** Records the level the server gave this person on a file, and says so when it changed. */
@@ -976,7 +996,9 @@ export class SyncEngine {
 		if (only === this.readOnly.has(fileId)) return;
 		if (only) this.readOnly.add(fileId);
 		else this.readOnly.delete(fileId);
-		await this.ports.store.set(READ_ONLY, [...this.readOnly]);
+		// One key per file: learning a whole vault's levels on a first sync writes each once.
+		if (only) await this.ports.store.set(READ_ONLY + fileId, true);
+		else await this.ports.store.delete(READ_ONLY + fileId);
 		const path = this.tree.byFile(fileId)?.path;
 		if (path) this.events.emit('read-only', { path, readOnly: only });
 	}
@@ -2179,7 +2201,7 @@ export class SyncEngine {
 		await this.tree.delete(rec.path);
 		await this.notes.drop(fileId, 'hidden');
 		// (Hygiene: a path no record holds is never read-only, so a hidden file's level only takes room.)
-		if (this.readOnly.delete(fileId)) await this.ports.store.set(READ_ONLY, [...this.readOnly]);
+		if (this.readOnly.delete(fileId)) await this.ports.store.delete(READ_ONLY + fileId);
 		await this.ports.store.delete(`text:${fileId}`);
 		await this.ports.store.delete(`base:${fileId}`);
 		this.events.emit('file-removed', { path: rec.path, reason: 'hidden' });

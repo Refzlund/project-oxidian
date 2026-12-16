@@ -35,8 +35,9 @@ function editor(initial: string) {
 	let text = initial
 	const changes: { from: number; to: number; insert: string; history: boolean }[] = []
 	const cm = {
+		// A real state (holding no compartment: the bindings read whether their guard is on from it).
 		get state() {
-			return { doc: { toString: () => text, length: text.length } }
+			return EditorState.create({ doc: text })
 		},
 		dispatch(spec: { changes?: { from: number; to: number; insert: string }; annotations?: { value: unknown }[] }) {
 			if (!spec.changes) return
@@ -145,7 +146,8 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 	let reads = 0
 	const engine = {
 		openNote: (p: string) => new Promise<LiveNote | null>((answer) => opened.push({ path: p, answer })),
-		mayOnlyRead: () => false
+		mayOnlyRead: () => false,
+		checkLevel: async () => {}
 	} as unknown as SyncEngine
 	const app = {
 		workspace: { getLeavesOfType: () => eds.map(({ view }) => ({ view })) },
@@ -1097,7 +1099,7 @@ describe("the note's level", () => {
 
 	/** A real editor showing `text` in a Markdown tab on Note.md (its file holds the same), with its bindings. */
 	function realTab(text: string, live: ReturnType<typeof levelNote>) {
-		const engine = { openNote: async () => live.note, mayOnlyRead: () => false }
+		const engine = { openNote: async () => live.note, mayOnlyRead: () => false, checkLevel: async () => {} }
 		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Note.md' }, mode: 'source' }) as MarkdownView & {
 			mode: 'source' | 'preview'
 		}
@@ -1181,12 +1183,15 @@ describe("a reader's editor that isn't bound", () => {
 		const readers = new Set<string>()
 		const notes = new Map<string, ReturnType<typeof liveNote>>()
 		const opened: string[] = []
+		/** The paths `checkLevel` was asked about, in order. */
+		const checked: string[] = []
 		const engine = {
 			openNote: async (path: string) => {
 				opened.push(path)
 				return notes.get(path)?.live ?? null
 			},
-			mayOnlyRead: (path: string) => readers.has(path)
+			mayOnlyRead: (path: string) => readers.has(path),
+			checkLevel: async (path: string) => void checked.push(path)
 		}
 		const views = shown.map(([path]) => {
 			const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path }, mode: 'source' }) as MarkdownView & {
@@ -1209,16 +1214,77 @@ describe("a reader's editor that isn't bound", () => {
 		/** Types `text` at the end of editor `i`, as a person would (a user event, not the binding's own change). */
 		const type = (i: number, text: string) => cms[i].dispatch({ changes: { from: cms[i].state.doc.length, insert: text }, userEvent: 'input.type' })
 		const destroy = () => cms.forEach((cm) => cm.destroy())
-		return { disk, readers, notes, opened, bindings, views, cms, type, destroy }
+		return { disk, readers, notes, opened, checked, bindings, views, cms, type, destroy }
 	}
 
-	/** A live note for `path` holding `text`, at `level`, handed out by the engine from then on. */
-	function serve(t: ReturnType<typeof readerTabs>, path: string, text: string, level: 'read' | 'edit') {
+	/**
+	 * A live note for `path` holding `text`, at `level`, handed out by the engine from then on. `answered`: whether
+	 * the server's answer to opening has come (until then `level` is the default).
+	 */
+	function serve(t: ReturnType<typeof readerTabs>, path: string, text: string, level: 'read' | 'edit', answered = true) {
 		const n = liveNote(path, text)
 		;(n.live as { level: string }).level = level
+		;(n.live as { answered: boolean }).answered = answered
 		t.notes.set(path, n)
 		return n
 	}
+
+	test('Obsidian loading another note into the tab (a new editor state) keeps a reader read-only', async () => {
+		const t = readerTabs({ 'A.md': 'a\r\n', 'B.md': 'b\r\n' }, [['A.md', 'a\n']])
+		t.readers.add('A.md')
+		t.readers.add('B.md')
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		// As Obsidian's `set(text, clear)`: a fresh state built from the registered extensions, then the refresh.
+		;(t.views[0] as unknown as { file: { path: string } }).file = { path: 'B.md' }
+		t.cms[0].setState(EditorState.create({ doc: 'b\n', extensions: [t.bindings.extension()] }))
+		expect(t.cms[0].state.readOnly).toBe(false)
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		t.destroy()
+	})
+
+	test('an editor out of sight for a refresh, back as one that may edit, is writable', async () => {
+		const t = readerTabs({ 'W.md': 'a\r\n' }, [['W.md', 'a\n']])
+		t.readers.add('W.md')
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		const [view] = t.views.splice(0)
+		await t.bindings.refresh()
+		t.readers.delete('W.md')
+		t.views.push(view)
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		t.destroy()
+	})
+
+	test('an editor that stays unbound asks the engine to check the level; a bound one does not', async () => {
+		const t = readerTabs({ 'W.md': 'a\r\n', 'N.md': 'one\n' }, [['W.md', 'a\n'], ['N.md', 'one\n']])
+		serve(t, 'N.md', 'one\n', 'edit')
+		await t.bindings.refresh()
+		await settle()
+		expect(t.checked).toEqual(['W.md'])
+		t.destroy()
+	})
+
+	test('bound before the server answered, a reader stays read-only; once it answers, its level governs', async () => {
+		const t = readerTabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']])
+		t.readers.add('N.md')
+		const n = serve(t, 'N.md', 'one\n', 'edit', false)
+		await t.bindings.refresh()
+		await settle()
+		expect(t.opened).toEqual(['N.md'])
+		expect(n.released).toEqual([])
+		expect(t.cms[0].state.readOnly).toBe(true)
+		// The answer: this person may edit (the engine's `read-only` event brings a refresh, its level not yet learned).
+		;(n.live as { answered: boolean }).answered = true
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		// Still bound: the note's text reaches the editor.
+		n.segments()[0].insert(0, 'zero\n')
+		expect(t.cms[0].state.doc.toString()).toBe('zero\none\n')
+		t.destroy()
+	})
 
 	test('a note with CRLF or a BOM is never bound, and is read-only for a reader all the same', async () => {
 		for (const file of ['a\r\nb\r\n', '\uFEFFa\nb\n']) {

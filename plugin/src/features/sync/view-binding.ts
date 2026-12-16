@@ -16,7 +16,9 @@ interface Bound {
  * → KEY: letting a note go follows the editor binding's rule. Only a view that LEFT the note (it shows another, or
  *   closed) closes it, which writes the document over the file. A view still on it releases it, and so does an
  *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a
- *   queued write.
+ *   queued write. Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't
+ *   taken for an edit (undoing a later change, or clashing with an edit taken in since).
+ * → KEY: a renamed note keeps its view bound (`fileRenamed`): it never left the note.
  */
 export class ViewBindings {
 	private readonly bound = new Map<LiveHost, Bound>()
@@ -137,15 +139,30 @@ export class ViewBindings {
 		this.bound.delete(host)
 		// Its last changes go before the note is let go.
 		bound.live.sync()
+		// What Obsidian last saved from the view, while it still shows this note (a view cleared or moved on holds
+		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
+		const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
+		const base = host.liveFile() === bound.path && typeof saved === 'string' ? saved : undefined
 		try {
 			host.liveAttach(null)
 		} finally {
 			if (left) bound.live.close()
-			else bound.live.release()
+			else bound.live.release(base)
 		}
 	}
 
 	/** Sync stops: a view still on its note releases it; one that left it (no refresh since) closes it. */
+	/**
+	 * A file or folder was renamed (Obsidian's `rename`): views bound to a note in it stay bound under its new path,
+	 * rather than being taken for views that moved to another note.
+	 */
+	fileRenamed(from: string, to: string): void {
+		for (const bound of this.bound.values()) {
+			if (bound.path === from) bound.path = to
+			else if (bound.path.startsWith(from + '/')) bound.path = to + bound.path.slice(from.length)
+		}
+	}
+
 	unbindAll(): void {
 		const open = new Set(this.hosts())
 		for (const [host, bound] of [...this.bound]) this.unbind(host, !open.has(host) || host.liveFile() !== bound.path)
