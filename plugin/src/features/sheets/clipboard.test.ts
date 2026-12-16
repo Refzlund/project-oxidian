@@ -129,6 +129,16 @@ describe('HTML tables', () => {
 		expect(toHtmlTable([['Month', 'Cost']])).toContain('<thead>')
 	})
 
+	// Mutants killed: a cell's hex colours not written as CSS (a sheet pasting the copy reads only that); a
+	// see-through one written solid; a theme colour written as CSS (a variable, meaningless outside Obsidian).
+	test('a cell’s `#hex` text colour and fill go as CSS, see-through ones as `rgba()`, and paste back into a sheet the same', () => {
+		const html = toHtmlTable([['a', 'b', 'c']], [], [[{ style: { fill: '#ef4444/40', color: '#3b82f6' } }, { style: { fill: '#F80', color: '#ffffff/60' } }, { style: { fill: 'red', color: 'blue' } }]])
+		expect(html).toContain('style="font-weight: normal; color: #3b82f6; background-color: rgba(239, 68, 68, 0.4)"')
+		expect(html).not.toContain('var(--')
+		const cells = parseHtmlTableCells(html, parser)!
+		expect(cells[0].map((c) => c.style)).toEqual([{ color: '#3b82f6', fill: '#ef4444/40' }, { color: '#ffffff/60', fill: '#ff8800' }, undefined])
+	})
+
 	test('colours', () => {
 		expect(parseColor('#ABC')).toBe('#aabbcc')
 		expect(parseColor('rgb(255, 0, 16)')).toBe('#ff0010')

@@ -8,11 +8,17 @@
 	colour) and number formats with their decimals. Each builder reads and acts through a `StyleTarget`
 	(`style-menus.ts` makes one from the session), so this file draws and decides without the grid.
 
+	→ KEY: given a `ColorHost`, the colour pickers' swatches are in tabs (`shared/color-tabs.ts`: Vibrant,
+	  Faded, My Palette) and the opacity row is always there, dimmed while there is no colour to fade. Without
+	  one (the table style bar, `formatting/table-style-bar.ts`, until it adopts them) they offer the theme's
+	  colours only, as before.
+
 	→ NOTE: border positions are ACTIONS (they never show as on); the line and colour are the "pen" the
 	  next border is drawn with, and picking one also redraws the borders the selection already has.
 */
 
 import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
+import { colorTabSections, type ColorHost, type ColorTabsOptions } from '../../shared/color-tabs'
 import { opacitySection, swatchSection } from '../../shared/picker-swatches'
 import { section, svgEl, textLines, type PickerSection } from '../../shared/visual-picker'
 import type { BorderChoice } from './edit'
@@ -46,14 +52,35 @@ const themeColors = colorNames.filter((name) => name !== 'default')
 
 // ─── Colours ───
 
+/** How a colour picker's swatches are offered (`swatchesOf`): the colour tabs' options but the host and the theme's colours. */
+type Swatches = Omit<ColorTabsOptions, 'host' | 'themeNames'>
+
 /**
- * Text colour or fill: swatches of the theme's colours (by name, so they follow light and dark themes),
- * after "Default" (the text colour) or "No fill".
+ * A colour picker's swatches: in tabs with a `ColorHost` (Vibrant, Faded, My Palette), else the theme's
+ * colours (by name, so they follow light and dark themes) after the unset swatch.
  */
-export function colorSections(target: StyleTarget, key: 'color' | 'fill'): PickerSection<unknown>[] {
+function swatchesOf(swatches: Swatches, colors: ColorHost | undefined): PickerSection<unknown>[] {
+	if (colors) return colorTabSections({ ...swatches, host: colors, themeNames: themeColors })
+	const label = swatches.label ?? ((name: string) => name)
+	const choices = [swatches.unset, ...themeColors.map((name) => ({ value: name, label: label(title(name)), css: swatches.css(name) }))]
+	return [swatchSection(choices, swatches.now, swatches.pick)]
+}
+
+/**
+ * The opacity row while there is no colour to fade ("No fill", a tab with no colour): there, so the picker
+ * doesn't change size when a colour is picked, but dimmed and doing nothing, its title saying why.
+ */
+const idleOpacity = (title: string) => ({ ...opacitySection((alpha) => strokeCss(withAlpha('default', alpha)), () => -1, () => {}, title), disabled: true })
+
+/**
+ * Text colour or fill: the swatches (`swatchesOf`), after "Default" (the text colour) or "No fill", and the
+ * opacity. A new colour keeps the opacity chosen.
+ *
+ * @param colors - The colour tabs' host; without it, the theme's colours only, and no opacity row for no fill.
+ */
+export function colorSections(target: StyleTarget, key: 'color' | 'fill', colors?: ColorHost): PickerSection<unknown>[] {
 	const unset = key === 'fill' ? { value: 'none', label: 'No fill', css: '' } : { value: '', label: 'Default', css: strokeCss('default') }
 	const css = key === 'fill' ? fillCss : strokeCss
-	const choices = [unset, ...themeColors.map((name) => ({ value: name, label: title(name), css: css(name) }))]
 	const current = () => (target.style()[key] as string | undefined) ?? unset.value
 	/** The colour the opacity row fades: the cell's own, or the default text colour; none without a fill. */
 	const fadable = () => {
@@ -62,14 +89,16 @@ export function colorSections(target: StyleTarget, key: 'color' | 'fill'): Picke
 	}
 	/** A value to store: the default text colour fully opaque is no colour of its own. */
 	const stored = (value: string) => (value === unset.value || (key === 'color' && value === 'default') ? undefined : value)
-	const sections = [
-		swatchSection(
-			choices,
-			() => parseColor(current()).base,
+	const sections = swatchesOf(
+		{
+			unset,
+			css,
+			now: () => parseColor(current()).base,
 			// A new colour keeps the opacity chosen (the unset choice has none to keep).
-			(value) => target.setStyle({ [key]: value === unset.value ? undefined : stored(withAlpha(value, alphaOf(current()))) })
-		)
-	]
+			pick: (value) => target.setStyle({ [key]: value === unset.value ? undefined : stored(withAlpha(value, alphaOf(current()))) })
+		},
+		colors
+	)
 	if (fadable() !== null) {
 		sections.push(
 			opacitySection(
@@ -78,23 +107,32 @@ export function colorSections(target: StyleTarget, key: 'color' | 'fill'): Picke
 				(alpha) => target.setStyle({ [key]: stored(withAlpha(fadable() ?? 'default', alpha)) })
 			)
 		)
-	}
+	} else if (colors) sections.push(idleOpacity('Opacity (needs a fill)'))
 	return sections
 }
 
 /**
- * A tab's colour: "None" and the theme's colours (drawn as a tab shows them, as a line's colour), then
- * an opacity row once the tab has a colour. A new colour keeps the opacity chosen.
+ * A tab's colour: "None" and the swatches (`swatchesOf`, drawn as a tab shows them, as a line's colour),
+ * then its opacity. A new colour keeps the opacity chosen.
  *
  * @param current - The tab's colour now (undefined: none).
  * @param set - Sets the tab's colour (undefined removes it).
+ * @param colors - The colour tabs' host; without it, the theme's colours only, and no opacity row for none.
  */
-export function tabColorSections(current: () => string | undefined, set: (color: string | undefined) => void): PickerSection<unknown>[] {
-	const choices = [{ value: 'none', label: 'None', css: '' }, ...themeColors.map((name) => ({ value: name, label: title(name), css: strokeCss(name) }))]
+export function tabColorSections(current: () => string | undefined, set: (color: string | undefined) => void, colors?: ColorHost): PickerSection<unknown>[] {
 	const now = () => current() ?? 'none'
-	const sections = [swatchSection(choices, () => parseColor(now()).base, (value) => set(value === 'none' ? undefined : withAlpha(value, alphaOf(now()))))]
+	const sections = swatchesOf(
+		{
+			unset: { value: 'none', label: 'None', css: '' },
+			css: strokeCss,
+			now: () => parseColor(now()).base,
+			pick: (value) => set(value === 'none' ? undefined : withAlpha(value, alphaOf(now())))
+		},
+		colors
+	)
 	const base = parseColor(now()).base
 	if (base !== 'none') sections.push(opacitySection((alpha) => strokeCss(withAlpha(base, alpha)), () => alphaOf(now()), (alpha) => set(withAlpha(base, alpha))))
+	else if (colors) sections.push(idleOpacity('Opacity (needs a colour)'))
 	return sections
 }
 
@@ -211,14 +249,16 @@ const sideOf = (style: BorderSide['style'], color: string | undefined): BorderSi
 
 /**
  * Borders: where (a glyph of a 2 × 2 block with the affected lines drawn in the pen's line and colour),
- * then the line, the colour and its opacity. A line, colour or opacity becomes the pen for the next borders
- * placed AND redraws the borders the selection already has.
+ * then the line, the colour (`swatchesOf`) and its opacity. A line, colour or opacity becomes the pen for
+ * the next borders placed AND redraws the borders the selection already has.
  *
  * → KEY: both, because people place a border first and then pick its colour, expecting it to change (a
  *   pen-only picker left those borders white and thin). Two colours in one range are still possible: the
  *   second colour on a selection of just the cells that should have it.
+ *
+ * @param colors - The colour tabs' host; without it, the theme's colours only.
  */
-export function borderSections(target: StyleTarget, pen: BorderPen): PickerSection<unknown>[] {
+export function borderSections(target: StyleTarget, pen: BorderPen, colors?: ColorHost): PickerSection<unknown>[] {
 	const repen = (side: BorderSide) => {
 		pen.set(side)
 		target.restyleBorders(side)
@@ -238,11 +278,16 @@ export function borderSections(target: StyleTarget, pen: BorderPen): PickerSecti
 			isOn: (v) => pen.get().style === v,
 			pick: (style) => repen(sideOf(style, pen.get().color))
 		}),
-		swatchSection(
-			[{ value: '', label: 'Default colour', css: strokeCss('default') }, ...themeColors.map((name) => ({ value: name, label: `${title(name)} borders`, css: strokeCss(name) }))],
-			() => parseColor(pen.get().color ?? '').base,
-			// A new colour keeps the pen's opacity.
-			(color) => repen(sideOf(pen.get().style, penColor(withAlpha(color || 'default', alphaOf(pen.get().color ?? '')))))
+		...swatchesOf(
+			{
+				unset: { value: '', label: 'Default colour', css: strokeCss('default') },
+				css: strokeCss,
+				label: (name) => `${name} borders`,
+				now: () => parseColor(pen.get().color ?? '').base,
+				// A new colour keeps the pen's opacity.
+				pick: (color) => repen(sideOf(pen.get().style, penColor(withAlpha(color || 'default', alphaOf(pen.get().color ?? '')))))
+			},
+			colors
 		),
 		opacitySection(
 			(alpha) => strokeCss(withAlpha(parseColor(pen.get().color ?? 'default').base, alpha)),

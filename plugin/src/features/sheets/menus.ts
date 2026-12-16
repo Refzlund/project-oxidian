@@ -306,8 +306,9 @@ export function rememberMenuPosition(x: number, y: number) {
 }
 
 /**
- * Keeps a menu inside the window while it grows: the tab colour picker gains its opacity row once a
- * colour is picked, and the tabs sit at the window's bottom, so the row would open below the edge.
+ * Keeps a menu inside the window while it grows: the tab colour picker grows with a long palette (and,
+ * without the colour tabs, gains its opacity row once a colour is picked), and the tabs sit at the window's
+ * bottom, so it would grow below the edge.
  */
 function keepOnScreen(menu: Menu): Menu {
 	const dom = (menu as unknown as { dom?: HTMLElement }).dom
@@ -323,8 +324,8 @@ function keepOnScreen(menu: Menu): Menu {
 	return menu
 }
 
-/** A tab's colour: the theme's colours as swatches, and its opacity (the style bar's picker). */
+/** A tab's colour: the colours as swatches (in their tabs, as the style bar's pickers), and its opacity. */
 function colorMenu(session: SheetSession, sheetId: string): Menu {
 	const current = () => session.spreadsheet.sheets.find((s) => s.sheet === sheetId)?.color
-	return pickerMenu('Tab colour', () => tabColorSections(current, (color) => colorTab(session, sheetId, color)))
+	return pickerMenu('Tab colour', () => tabColorSections(current, (color) => colorTab(session, sheetId, color), session.host.colors))
 }

@@ -1543,6 +1543,80 @@ body.theme-dark {
 	opacity: 1;
 }
 
+/* A part of a picker that does nothing yet (the opacity row while there is no fill): its choices dimmed, its
+   title (which says why) left readable. */
+.oxidian-picker-part.is-disabled .oxidian-picker-cell {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Tabs over colour swatches (`shared/color-tabs.ts`): a line under them all, a bar under the open one. */
+.oxidian-picker-tab-line {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+
+.oxidian-picker-tab-bar {
+	opacity: 0;
+}
+
+.oxidian-picker-cell.is-on .oxidian-picker-tab-bar {
+	opacity: 1;
+}
+
+/* "Add colour…": a plus in a dashed circle. */
+.oxidian-picker-swatch.is-add {
+	fill: none;
+	stroke: currentColor;
+	stroke-dasharray: 2.5 2;
+}
+
+.oxidian-picker-swatch-plus {
+	stroke: currentColor;
+	stroke-width: 1.5;
+}
+
+/* The × that takes a colour of one's own away: shown on hover and keyboard focus, always on phones (no hover). */
+.oxidian-picker-remove {
+	opacity: 0;
+	cursor: pointer;
+}
+
+.oxidian-picker-remove circle {
+	fill: var(--background-primary);
+	stroke: var(--text-muted);
+	stroke-width: 1;
+}
+
+.oxidian-picker-remove path {
+	fill: none;
+	stroke: var(--text-muted);
+	stroke-width: 1.25;
+	stroke-linecap: round;
+}
+
+.oxidian-picker-cell:hover .oxidian-picker-remove,
+.oxidian-picker-cell:focus-visible .oxidian-picker-remove,
+.is-mobile .oxidian-picker-remove {
+	opacity: 1;
+}
+
+.oxidian-picker-remove:hover circle,
+.oxidian-picker-remove:hover path {
+	stroke: var(--text-error);
+}
+
+/* The system's colour picker opens from this input (`shared/color-host.ts`), never seen itself. */
+.oxidian-color-input {
+	position: fixed;
+	right: 24px;
+	bottom: 24px;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+
 /* Dashes moving along a line (`flow`): the dash offset runs one pattern length, over and over. */
 .oxidian-flow {
 	animation-name: oxidian-dash-flow;

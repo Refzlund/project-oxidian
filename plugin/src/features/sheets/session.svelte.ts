@@ -34,6 +34,7 @@ import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
+import type { ColorHost } from '../../shared/color-tabs'
 import { effectiveFormat, shownText, shownValue } from './display'
 import { seededSource, seedOf, type VolatileSource } from '../variables/volatile'
 import { selectionStats, statusText } from './stats'
@@ -120,6 +121,11 @@ export interface SheetHost {
 	app?: App
 	/** Comments on cells (`comment-host.ts`); absent where none are shown, and then copies carry none. */
 	comments?: CellCommenting
+	/**
+	 * The colour pickers' tabs (`shared/color-tabs.ts`): the tab last shown and the person's own palette.
+	 * Absent, the pickers offer the theme's colours only.
+	 */
+	colors?: ColorHost
 }
 
 /** What the command palette asks of the grid shown (its charts and filter panel live there). */

@@ -91,6 +91,13 @@ describe('withDefaults', () => {
 		expect(withDefaults({ math: { answerFractions: true } }).math.answerFractions).toBe('dfrac')
 	})
 
+	// Mutant killed: the palette taken as saved (a hand-edited data.json could put anything in the pickers).
+	test('My Palette: its hex colours kept long and lower case, once each, in order; anything else dropped', () => {
+		expect(withDefaults({ colors: { palette: ['#EF4444', '#f80', 'red', 42, '#ef4444', 'x; url(a)'] } }).colors.palette).toEqual(['#ef4444', '#ff8800'])
+		expect(withDefaults({ colors: 'x' }).colors).toEqual({ palette: [] })
+		expect(withDefaults({}).colors).toEqual({ palette: [] })
+	})
+
 	test('keeps unknown top-level sections for future features', () => {
 		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
 	})

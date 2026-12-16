@@ -80,6 +80,7 @@ import { vaultLinkTargets } from './link-suggest'
 import { propertySources } from '../variables/brace-suggest'
 import { appLocale, sheetOptionsFrom } from './sheet-options'
 import { openLink } from '../../shared/open-link'
+import { pluginColorHost } from '../../shared/color-host'
 import type { SheetCells } from './cells-service'
 import { loadSheetView, saveSheetView } from './view-store'
 import { onValuesArrived } from '../../shared/values-arrived'
@@ -254,7 +255,8 @@ export class SheetView extends TextFileView implements LiveHost {
 					reference: (raw) => this.cells.resolver(path()).reference(raw)
 				},
 				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
-				app: this.app
+				app: this.app,
+				colors: pluginColorHost(plugin)
 			},
 			(next) => this.#changed(next)
 		)

@@ -286,6 +286,17 @@ describe('the selection’s sum', () => {
 	})
 })
 
+describe('the colour pickers’ palette', () => {
+	// Mutant killed: an embed's or a block's host made without the plugin's colour host (no tabs, no palette).
+	test('an embed and a block edited in place offer the person’s own colours, from the settings', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })
+		Object.assign(vault.plugin.settings.data, { colors: { palette: ['#abcdef'] } })
+		for (const { session } of [await embed(vault), await block(vault, 'Budget')]) {
+			expect((session.host as { colors?: { palette(): readonly string[] } }).colors?.palette()).toEqual(['#abcdef'])
+		}
+	})
+})
+
 describe('following the settings', () => {
 	test('a changed setting reaches an embed’s and a block’s cells, as it does the sheet view’s', async () => {
 		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })

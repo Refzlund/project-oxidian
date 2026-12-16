@@ -16,6 +16,11 @@ export interface PickerOption<T> {
 	label: string
 	/** Draws the option into its cell, `w` × `h` from (0, 0). Strokes and fills should use `currentColor`. */
 	draw: (g: SVGGElement, w: number, h: number) => void
+	/**
+	 * Takes the option itself away (a colour of one's own): a small × on it (shown on hover and focus), a
+	 * right-click, or Delete or Backspace while it has the focus. The picture is drawn again after.
+	 */
+	remove?: () => void
 }
 
 /** One part of a picker: a set of choices (or, with `toggle`, switches that are each on or off). */
@@ -26,9 +31,20 @@ export interface PickerSection<T> {
 	columns: number
 	cell: { w: number; h: number }
 	isOn: (value: T) => boolean
+	/**
+	 * Picks an option. A pick that finishes later (a colour from the system's colour picker) returns a
+	 * promise, and the picture is drawn again once it settles, if the menu is still open. (Typed `void`, so
+	 * a pick written as an assignment, returning what it assigned, still fits.)
+	 */
 	pick: (value: T) => void
 	/** Each option switches on and off (a checkbox), instead of one being chosen (a radio). */
 	toggle?: boolean
+	/** The options are tabs (`tablist`): the one on says which choices the sections under it show. */
+	tabs?: boolean
+	/** Shown dimmed, and picking does nothing (the options can still be reached, and are read out as unavailable). */
+	disabled?: boolean
+	/** At least this many rows tall, so sections whose options come and go (tabs of colours) keep the picture's size. */
+	rows?: number
 	/** Drawn behind the section's options (such as a baseline). */
 	backdrop?: (g: SVGGElement, w: number, h: number) => void
 }
@@ -58,11 +74,13 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	if (!holder) {
 		// (Not the menu this was written for: a plain list.)
 		const fallback = new Menu()
-		for (const s of sections()) for (const o of s.options) fallback.addItem((i) => i.setTitle(s.title ? `${s.title}: ${o.label}` : o.label).setChecked(s.isOn(o.value)).onClick(() => s.pick(o.value)))
+		for (const s of sections()) {
+			if (s.disabled) continue
+			for (const o of s.options) fallback.addItem((i) => i.setTitle(s.title ? `${s.title}: ${o.label}` : o.label).setChecked(s.isOn(o.value)).onClick(() => void s.pick(o.value)))
+		}
 		return fallback
 	}
 	const host = holder
-	host.empty()
 	host.className = 'oxidian-picker-holder'
 	// A click on the picture between its parts isn't a click on the menu's item (which would close it).
 	host.addEventListener('click', (e) => e.stopPropagation())
@@ -70,20 +88,76 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 
 	const doc = host.ownerDocument
 	const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
-	const scale = doc.body.hasClass('is-mobile') ? 1.5 : 1
-	let cells: { el: SVGGElement; key: string; x: number; y: number; choose: () => void }[] = []
+	const picture = drawPicture(host, label, sections, doc.body.classList.contains('is-mobile') ? 1.5 : 1)
+	// Obsidian's keymap sees keys first, and a menu's own scope takes arrows and Enter: the picture's go there,
+	// ahead of the menu's own handlers (which would move through its items instead).
+	const scope = (menu as unknown as { scope?: { keys?: unknown[]; register?(mods: string[], key: string, fn: (e: KeyboardEvent) => boolean | void): unknown } }).scope
+	for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', 'Delete', 'Backspace']) {
+		const handler = scope?.register?.([], key, (e) => (picture.onKey(e) ? false : undefined))
+		const keys = scope?.keys
+		if (handler && keys && keys[keys.length - 1] === handler) keys.unshift(keys.pop())
+	}
+	// Opened from the keyboard: the current choice takes the focus (not when opened by hovering, which
+	// leaves the menu no keys).
+	if (opener?.matches('.oxidian-format-item:focus-visible')) {
+		requestAnimationFrame(() => {
+			if (scope?.keys?.length === 0) return
+			picture.focusCurrent()
+		})
+	}
+	// Closed: the focus goes back where it was (a drawing in a note loses its keys when focus leaves it).
+	// (A menu is unloaded when it hides; its \`onHide\` holds one callback, which the style bar uses.)
+	menu.register(() => {
+		const active = doc.activeElement
+		if (opener?.isConnected && (!active || active === doc.body || host.contains(active))) opener.focus({ preventScroll: true })
+	})
+	return menu
+}
+
+/** A picker's picture as drawn into its holder (`drawPicture`): what the menu's keys go to. */
+export interface PickerPicture {
+	/** Handles a key for the picture; true when it did. */
+	onKey(e: KeyboardEvent): boolean
+	/** Puts the focus on the current choice (a menu opened from the keyboard). */
+	focusCurrent(): void
+}
+
+/** One drawn part of the picture, where it is (its centre, for the arrow keys) and what it does. */
+interface DrawnCell {
+	el: SVGGElement
+	/** Its section and value, which stay the same from one drawing to the next (see `draw`). */
+	key: string
+	x: number
+	y: number
+	choose: () => void
+	/** Takes the option away (`PickerOption.remove`), for Delete and Backspace. */
+	remove?: () => void
+}
+
+/**
+ * Draws a picker's picture into `host` (`pickerMenu`'s holder), and again after each pick, and handles its
+ * keys when they reach it (`keydown` on the host; a menu also passes them on from its scope, `onKey`).
+ *
+ * @param label - The picture's name for screen readers (and an untitled section's).
+ * @param sections - Asked again for each drawing.
+ * @param scale - How much bigger than its picker units the picture is drawn (1.5 on phones).
+ */
+export function drawPicture(host: HTMLElement, label: string, sections: () => PickerSection<unknown>[], scale = 1): PickerPicture {
+	const doc = host.ownerDocument
+	let cells: DrawnCell[] = []
 
 	const draw = (focusKey: string | null) => {
 		// (Kept in the picture only if it was there: a mouse pick leaves keys with the drawing.)
 		const hadFocus = host.contains(doc.activeElement)
-		host.empty()
+		host.replaceChildren()
 		const parts = sections()
+		const rowsOf = (s: PickerSection<unknown>) => Math.max(s.rows ?? 0, Math.ceil(s.options.length / s.columns))
 		const widths = parts.map((s) => s.columns * s.cell.w)
 		const width = Math.max(...widths) + pad * 2
 		let height = pad
 		const tops = parts.map((s) => {
 			const top = height + (s.title ? titleHeight : 0)
-			height = top + Math.ceil(s.options.length / s.columns) * s.cell.h + gap
+			height = top + rowsOf(s) * s.cell.h + gap
 			return top
 		})
 		height += pad - gap
@@ -91,33 +165,40 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 		cells = []
 		parts.forEach((s, si) => {
 			const left = pad + (width - pad * 2 - widths[si]) / 2
-			const rows = Math.ceil(s.options.length / s.columns)
-			const group = svgEl('g', { transform: `translate(${left} ${tops[si]})`, role: s.toggle ? 'group' : 'radiogroup', 'aria-label': s.title ?? label }, svg)
+			const role = s.tabs ? { group: 'tablist', cell: 'tab', state: 'aria-selected' } : s.toggle ? { group: 'group', cell: 'checkbox', state: 'aria-checked' } : { group: 'radiogroup', cell: 'radio', state: 'aria-checked' }
+			const group = svgEl('g', { class: s.disabled ? 'oxidian-picker-part is-disabled' : 'oxidian-picker-part', transform: `translate(${left} ${tops[si]})`, role: role.group, 'aria-label': s.title ?? label }, svg)
 			if (s.title) {
 				const t = svgEl('text', { class: 'oxidian-picker-title', x: 2, y: -6, 'aria-hidden': 'true' }, group)
 				t.textContent = s.title
 			}
-			s.backdrop?.(svgEl('g', { class: 'oxidian-picker-backdrop' }, group), widths[si], rows * s.cell.h)
+			s.backdrop?.(svgEl('g', { class: 'oxidian-picker-backdrop' }, group), widths[si], rowsOf(s) * s.cell.h)
+			// (Untitled sections by their place among the untitled ones: titled sections added in front don't move them.)
+			const keyOf = (value: unknown) => `${s.title ?? `#${parts.slice(0, si).filter((x) => !x.title).length}`}:${String(value)}`
 			s.options.forEach((option, i) => {
 				const cx = (i % s.columns) * s.cell.w
 				const cy = Math.floor(i / s.columns) * s.cell.h
 				const on = s.isOn(option.value)
-				// (Untitled sections by their place among the untitled ones: titled sections added in front don't move them.)
-				const key = `${s.title ?? `#${parts.slice(0, si).filter((x) => !x.title).length}`}:${String(option.value)}`
-				const cell = svgEl('g', { class: on ? 'oxidian-picker-cell is-on' : 'oxidian-picker-cell', transform: `translate(${cx} ${cy})`, role: s.toggle ? 'checkbox' : 'radio', 'aria-checked': String(on), 'aria-label': option.label, tabindex: -1 }, group)
+				const key = keyOf(option.value)
+				const attrs: Record<string, string | number> = { class: on ? 'oxidian-picker-cell is-on' : 'oxidian-picker-cell', transform: `translate(${cx} ${cy})`, role: role.cell, [role.state]: String(on), 'aria-label': option.label, tabindex: -1 }
+				if (s.disabled) attrs['aria-disabled'] = 'true'
+				if (option.remove) attrs['aria-keyshortcuts'] = 'Delete'
+				const cell = svgEl('g', attrs, group)
 				// The whole cell is the target, so the picture has no gaps.
 				svgEl('rect', { class: 'oxidian-picker-hit', width: s.cell.w, height: s.cell.h, rx: 4 }, cell)
 				option.draw(svgEl('g', { class: 'oxidian-picker-glyph' }, cell), s.cell.w, s.cell.h)
 				const choose = () => {
-					s.pick(option.value)
+					if (s.disabled) return
+					const done: unknown = s.pick(option.value)
 					draw(key)
+					if (done instanceof Promise) void done.then(() => host.isConnected && draw(key))
 				}
 				cell.addEventListener('click', (e) => {
 					e.preventDefault()
 					e.stopPropagation()
 					choose()
 				})
-				cells.push({ el: cell, key, x: left + cx + s.cell.w / 2, y: tops[si] + cy + s.cell.h / 2, choose })
+				const remove = option.remove && removing(cell, option.remove, s.cell.w, () => draw(keyOf((s.options[i + 1] ?? s.options[i - 1])?.value)))
+				cells.push({ el: cell, key, x: left + cx + s.cell.w / 2, y: tops[si] + cy + s.cell.h / 2, choose, remove })
 			})
 		})
 		const target = cells.find((c) => c.key === focusKey) ?? cells.find((c) => c.el.classList.contains('is-on')) ?? cells[0]
@@ -128,8 +209,8 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 
 	const focusedCell = () => cells.find((c) => c.el === doc.activeElement)
 	/** The nearest part in a direction (the picture's parts aren't all in one grid). */
-	const nearest = (from: (typeof cells)[number], dx: number, dy: number) => {
-		let best: (typeof cells)[number] | null = null
+	const nearest = (from: DrawnCell, dx: number, dy: number) => {
+		let best: DrawnCell | null = null
 		let bestScore = Infinity
 		for (const c of cells) {
 			const ox = c.x - from.x
@@ -144,13 +225,17 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 		}
 		return best
 	}
-	/** Handles a key for the picture; true when it did. */
 	const onKey = (e: KeyboardEvent): boolean => {
 		const at = focusedCell()
 		if (e.key === 'Enter' || e.key === ' ') {
 			at?.choose()
 			// Taken even with no part focused: the key mustn't go on to the drawing (Enter edits text there).
 			return true
+		}
+		if (e.key === 'Delete' || e.key === 'Backspace') {
+			// (Only on a part that can go: anywhere else the key is left alone.)
+			at?.remove?.()
+			return !!at?.remove
 		}
 		const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
 		if (!dir) return false
@@ -168,29 +253,37 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 			e.stopPropagation()
 		}
 	})
-	// Obsidian's keymap sees keys first, and a menu's own scope takes arrows and Enter: the picture's go there,
-	// ahead of the menu's own handlers (which would move through its items instead).
-	const scope = (menu as unknown as { scope?: { keys?: unknown[]; register?(mods: string[], key: string, fn: (e: KeyboardEvent) => boolean | void): unknown } }).scope
-	for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ']) {
-		const handler = scope?.register?.([], key, (e) => (onKey(e) ? false : undefined))
-		const keys = scope?.keys
-		if (handler && keys && keys[keys.length - 1] === handler) keys.unshift(keys.pop())
+	return { onKey, focusCurrent: () => cells.find((c) => c.el.getAttribute('tabindex') === '0')?.el.focus() }
+}
+
+/**
+ * Makes a drawn cell removable (`PickerOption.remove`): a small × in its top right corner (CSS shows it on
+ * hover and focus, and always on phones) and a right-click both take it away.
+ *
+ * @param w - The cell's width, in picker units (the × sits in its corner).
+ * @param redraw - Draws the picture again, the focus on the part beside the one taken away.
+ * @returns What Delete and Backspace run on the cell: the same.
+ */
+function removing(cell: SVGGElement, remove: () => void, w: number, redraw: () => void): () => void {
+	const run = () => {
+		remove()
+		redraw()
 	}
-	// Opened from the keyboard: the current choice takes the focus (not when opened by hovering, which
-	// leaves the menu no keys).
-	if (opener?.matches('.oxidian-format-item:focus-visible')) {
-		requestAnimationFrame(() => {
-			if (scope?.keys?.length === 0) return
-			cells.find((c) => c.el.getAttribute('tabindex') === '0')?.el.focus()
-		})
-	}
-	// Closed: the focus goes back where it was (a drawing in a note loses its keys when focus leaves it).
-	// (A menu is unloaded when it hides; its \`onHide\` holds one callback, which the style bar uses.)
-	menu.register(() => {
-		const active = doc.activeElement
-		if (opener?.isConnected && (!active || active === doc.body || host.contains(active))) opener.focus({ preventScroll: true })
+	const badge = svgEl('g', { class: 'oxidian-picker-remove', 'aria-hidden': 'true' }, cell)
+	svgEl('circle', { cx: w - 6, cy: 6, r: 5.5 }, badge)
+	svgEl('path', { d: `M${w - 8.25},3.75 L${w - 3.75},8.25 M${w - 3.75},3.75 L${w - 8.25},8.25` }, badge)
+	badge.addEventListener('click', (e) => {
+		e.preventDefault()
+		// (Before the cell's own click, which would pick it.)
+		e.stopPropagation()
+		run()
 	})
-	return menu
+	cell.addEventListener('contextmenu', (e) => {
+		e.preventDefault()
+		e.stopPropagation()
+		run()
+	})
+	return run
 }
 
 /** Three lines of "text", as an alignment places them in a `w` × `h` box with `inset` room around. */

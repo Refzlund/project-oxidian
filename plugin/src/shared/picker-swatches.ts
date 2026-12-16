@@ -16,8 +16,10 @@ export interface SwatchChoice {
 	value: string
 	/** The colour's name, such as "Red" or "No fill". */
 	label: string
-	/** The CSS colour the swatch is filled with (ignored for `none`). */
+	/** The CSS colour the swatch is filled with (ignored for `none` and `add`). */
 	css: string
+	/** Takes the swatch's colour away (one of the person's own, `color-palette.ts`); see `PickerOption.remove`. */
+	remove?: () => void
 }
 
 /**
@@ -25,7 +27,8 @@ export interface SwatchChoice {
  *
  * @param choices - The swatches, in order.
  * @param now - The value chosen now (ringed); one matching no choice rings none.
- * @param pick - Called with the picked swatch's value.
+ * @param pick - Called with the picked swatch's value; a promise it returns draws the picker again once
+ *   settled (see `PickerSection.pick`).
  * @param title - Shown small above the swatches (and read out); none by default.
  */
 export function swatchSection(choices: readonly SwatchChoice[], now: () => string, pick: (value: string) => void, title?: string): PickerSection<unknown> {
@@ -33,7 +36,7 @@ export function swatchSection(choices: readonly SwatchChoice[], now: () => strin
 		title,
 		columns: 6,
 		cell: { w: 30, h: 30 },
-		options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c) })),
+		options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c), remove: c.remove })),
 		isOn: (v) => now() === v,
 		pick
 	})
@@ -42,13 +45,17 @@ export function swatchSection(choices: readonly SwatchChoice[], now: () => strin
 /**
  * Draws one swatch centred in a `w` × `h` cell: the ring (shown when chosen or hovered) round a filled disc.
  * `none` is drawn crossed out; `custom` (the system's colour picker) as a little colour wheel until a custom
- * colour is chosen, then as that colour.
+ * colour is chosen, then as that colour; `add` (a colour added to one's own, `color-tabs.ts`) as a plus in a
+ * dashed circle.
  */
 export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice) {
 	svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
 	if (c.value === 'none') {
 		svgEl('circle', { class: 'oxidian-picker-swatch is-none', cx: w / 2, cy: h / 2, r: 8.5 }, g)
 		svgEl('line', { class: 'oxidian-picker-swatch-slash', x1: w / 2 - 6, y1: h / 2 + 6, x2: w / 2 + 6, y2: h / 2 - 6 }, g)
+	} else if (c.value === 'add') {
+		svgEl('circle', { class: 'oxidian-picker-swatch is-add', cx: w / 2, cy: h / 2, r: 8.5 }, g)
+		svgEl('path', { class: 'oxidian-picker-swatch-plus', d: `M${w / 2 - 4.5},${h / 2} H${w / 2 + 4.5} M${w / 2},${h / 2 - 4.5} V${h / 2 + 4.5}` }, g)
 	} else if (c.value === 'custom' && !c.css) {
 		const hues = ['#e5484d', '#f5a524', '#f7d61c', '#30a46c', '#0091ff', '#8e4ec6']
 		const r = 8.5

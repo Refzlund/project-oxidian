@@ -302,7 +302,7 @@ async function openView(notes: Record<string, string>, name: string, prepare?: (
 	const vault = fakeApp(notes)
 	// (What the device had before this opening: its storage, say.)
 	prepare?.(vault.app)
-	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
+	const plugin = { app: vault.app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
 	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
 	await view.onOpen()
 	vault.watch(view)
@@ -321,6 +321,16 @@ describe('the selection’s sum', () => {
 		const host = session.host as { showsSum?: boolean; setStatus?: unknown }
 		expect(host.showsSum).toBe(true)
 		expect(host.setStatus).toBeUndefined()
+	})
+})
+
+describe('the colour pickers’ memory', () => {
+	// Mutant killed: the view's host made without the plugin's colour host (its pickers would have no tabs).
+	test('the view’s pickers keep the tab last shown on the device', async () => {
+		const { vault, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const host = session.host as { colors?: { setTab(tab: string): void } }
+		host.colors!.setTab('vibrant')
+		expect(vault.app.loadLocalStorage('oxidian-color-tab')).toBe('vibrant')
 	})
 })
 

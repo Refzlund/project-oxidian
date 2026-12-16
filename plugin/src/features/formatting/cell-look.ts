@@ -18,7 +18,7 @@
 	  rules at `;` outside quotes only (`splitRuleParts`). A code holding `-->` or a line break can't be
 	  written at all: it would end the section's HTML comment.
 */
-import { isColor } from '../../shared/colors'
+import { fullHex, isColor, parseColor } from '../../shared/colors'
 
 /** A border line, from thinnest; the same lines a spreadsheet's border picker offers. */
 export const borderLines = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double'] as const
@@ -190,14 +190,16 @@ export const hasCellLook = (look: CellLook | undefined): look is CellLook => !!l
  *   theme's light text can't be read; the cell's own text colour (a mark's colour) still wins.
  */
 export function textOnFill(fill: string): string | undefined {
-	const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:\/(\d{1,3}))?$/i.exec(fill)
-	if (!m || (m[4] !== undefined && Number(m[4]) < 50)) return undefined
+	const { base, alpha } = parseColor(fill)
+	// (The short form too: `#f80` is `#ff8800`.)
+	const hex = fullHex(base)
+	if (!hex || alpha < 50) return undefined
 	// Relative luminance (WCAG): each channel made linear, weighted by how bright it looks.
-	const linear = (hex: string) => {
-		const c = Number.parseInt(hex, 16) / 255
+	const linear = (at: number) => {
+		const c = Number.parseInt(hex.slice(at, at + 2), 16) / 255
 		return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
 	}
-	const luminance = 0.2126 * linear(m[1]) + 0.7152 * linear(m[2]) + 0.0722 * linear(m[3])
+	const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
 	// (Where black and white text contrast equally: (L + 0.05) * (L + 0.05) = 1.05 * 0.05.)
 	return luminance > 0.179 ? '#000000' : '#ffffff'
 }

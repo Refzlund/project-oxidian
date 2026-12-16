@@ -29,7 +29,7 @@ import { quoteSourceOf, type QuoteSource } from './pdf-parts'
 import { columnName, formatCell, inRange, maxCols, maxRows, type CellPosition, type CellRange } from './address'
 import { mergesOf } from './edit'
 import { typesetCell } from './cell-typeset'
-import { cellCss, cellDrawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
+import { cellCss, cellDrawnAsMarkdown, cellInk, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
 import type { JobRef } from '../math/jobs'
 import { coloredRanges } from './formula-editing'
 import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, rowHeaderWidth } from './layout'
@@ -504,7 +504,8 @@ export class GridView {
 			source: quoteSourceOf(cell),
 			css: cellCss(color ? { ...style, color } : style),
 			emphasis: emphasisOf(cell?.input),
-			colored: !!(color ?? style?.color),
+			// (Black or white on a solid fill counts: emphasis in the cell takes it too, `.has-color`.)
+			colored: !!(color ?? cellInk(style)),
 			opaque: !!merge || overflowLeft > 0 || overflowRight > 0,
 			id: cellId(this.uid, row, col),
 			active: active && !this.readonly,

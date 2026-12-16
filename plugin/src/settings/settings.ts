@@ -2,6 +2,7 @@ import { pictureStyles, type PictureStyle } from '../features/image-properties/p
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
+import { savedPaletteOf } from '../shared/color-palette'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 import { fractionSizes, typedTimesSigns, type FractionSize, type TypedTimesSign } from '../features/math/notation-symbols'
@@ -163,6 +164,12 @@ export interface SpreadsheetsSettings {
 	fillLists: string
 	/** A faint Flash Fill preview shows under the second example typed in a column. */
 	flashFillPreview: boolean
+}
+
+/** What the colour pickers keep for the person (`shared/color-tabs.ts`); the tab last shown is the device's, not here. */
+export interface ColorsSettings {
+	/** My Palette: the person's own colours, each `#rrggbb`, in the order added (`shared/color-palette.ts`). */
+	palette: string[]
 }
 
 export const pdfThemeModes = ['theme', 'original', 'sepia'] as const
@@ -330,6 +337,7 @@ export interface OxidianSettings {
 	textStyles: TextStylesSettings
 	drawings: DrawingsSettings
 	spreadsheets: SpreadsheetsSettings
+	colors: ColorsSettings
 	autoScroll: AutoScrollSettings
 	pdf: PdfSettings
 	comments: CommentsSettings
@@ -442,6 +450,7 @@ export const defaultSettings: OxidianSettings = {
 		fillLists: '',
 		flashFillPreview: true
 	},
+	colors: { palette: [] },
 	autoScroll: { enabled: true },
 	// Arthur's choices (Docs/PDFs (design).md): companions hidden (2026-12-12); pages in their original colours in
 	// every theme, as any PDF reader shows them, with only what's around them following the theme (2026-12-16).
@@ -524,6 +533,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
+		// (Each colour checked on its own: one that doesn't read doesn't lose the others.)
+		colors: { palette: savedPaletteOf(isRecord(data.colors) ? data.colors.palette : undefined) },
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
 		pdf: section(withOriginalPages(withEmbedLayerKinds(data.pdf)), defaultSettings.pdf, {
 			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),

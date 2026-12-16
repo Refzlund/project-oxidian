@@ -3,9 +3,9 @@
 	   Drawing a table cell's look
 	──────────────────────────────
 	A rendered mark (`<o-5>` in Reading view, or in a Live Preview table's cell) whose rule has a cell look
-	(`cell-look.ts`) styles the `<td>`/`<th>` around it: fill and borders as a sheet draws them (`cellCss`),
-	text that reads on a `#hex` fill (`textOnFill`),
-	alignment, its number shown in the rule's format, and a merge drawn as one cell spanning the others.
+	(`cell-look.ts`) styles the `<td>`/`<th>` around it: fill and borders as a sheet draws them (`cellCss`,
+	which also gives a `#hex` fill text that reads on it, `textOnFill`), alignment, its number shown in the
+	rule's format, and a merge drawn as one cell spanning the others.
 
 	→ KEY: a cell has one look: its outermost mark with a cell look decides it (a coloured word inside a
 	  filled cell doesn't undo the fill). Each mark's number is its own.
@@ -26,7 +26,7 @@ import { strokeCss } from '../../shared/colors'
 import { cellCss } from '../sheets/display'
 import type { CellStyle } from '../sheets/model'
 import { formatCellDisplay } from '../sheets/number-format'
-import { borderSides, hasCellLook, textOnFill, type CellLook } from './cell-look'
+import { borderSides, hasCellLook, type CellLook } from './cell-look'
 
 /** On a cell: the CSS this file set on it, as JSON `[property, value][]`. */
 const cssAttribute = 'data-oxidian-cell-css'
@@ -124,8 +124,6 @@ function drawCell(cell: HTMLTableCellElement, look: CellLook) {
 		const colon = declaration.indexOf(':')
 		if (colon > 0) css.push([declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim()])
 	}
-	const ink = look.fill ? textOnFill(look.fill) : undefined
-	if (ink) css.push(['color', ink])
 	if (look.align) css.push(['text-align', look.align])
 	if (look.valign) css.push(['vertical-align', look.valign])
 	if (!css.length) return

@@ -17,7 +17,7 @@
 	  or every pasted cell would stay black on white in a dark theme.
 */
 
-import { withAlpha } from '../../shared/colors'
+import { alphaOf, fullHex, withAlpha } from '../../shared/colors'
 import type { Emphasis } from './emphasis'
 import type { CellStyle, ColorName } from './model'
 import { parseDelimited, toDelimited } from './csv'
@@ -144,8 +144,7 @@ export interface CopiedCell {
 
 /**
  * A copied cell's attributes: spans, `data-oxidian-cell` (JSON of style, value and code) and inline CSS
- * for alignment, which every app reads. Colours stay in the JSON only: the sheet's colours are theme
- * names and CSS variables, which mean nothing outside Obsidian.
+ * for alignment and for its `#hex` text colour and fill (`hexColorCss`), which every app reads.
  */
 function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
 	const parts: string[] = []
@@ -157,9 +156,33 @@ function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
 	if (cell?.code) data.code = cell.code
 	if (Object.keys(data).length) parts.push(`data-oxidian-cell="${escapeHtml(JSON.stringify(data))}"`)
 	if (cell?.quote) parts.push('data-oxidian-quote')
-	const css = [extraCss, cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
+	const css = [extraCss, ...hexColorCss(cell?.style), cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
 	if (css) parts.push(`style="${css}"`)
 	return parts.length ? ` ${parts.join(' ')}` : ''
+}
+
+/**
+ * A cell's own `#hex` text colour and fill as CSS, for the apps that read a copy's inline CSS (a sheet
+ * pasting it among them, `parseHtmlTableCells`): `#rrggbb`, or `rgba()` for a see-through one, which
+ * `parseColor` reads back with its opacity (`#ff8800/40`).
+ *
+ * → Theme colours stay in the JSON only: they are CSS variables, which mean nothing outside Obsidian.
+ * → GOTCHA: pasted into a sheet, black text and a white fill come back as none (`inkOf`, `fillOf`): Sheets
+ *   writes those on every cell, so they can't be told from a choice.
+ */
+function hexColorCss(style: CellStyle | undefined): string[] {
+	const css = (value: string | undefined) => {
+		if (!value) return null
+		const hex = fullHex(withAlpha(value, 100))
+		if (!hex) return null
+		const alpha = alphaOf(value)
+		if (alpha >= 100) return hex
+		const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16))
+		return `rgba(${r}, ${g}, ${b}, ${alpha / 100})`
+	}
+	const color = css(style?.color)
+	const fill = css(style?.fill)
+	return [color ? `color: ${color}` : '', fill ? `background-color: ${fill}` : '']
 }
 
 /** HTML wrapped in the tags for a cell's Markdown emphasis (bold `<strong>`, italic `<em>`, strike `<del>`, highlight `<mark>`). */

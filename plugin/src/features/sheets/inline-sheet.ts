@@ -52,6 +52,7 @@ import { propertySources } from '../variables/brace-suggest'
 import { appLocale, sheetOptionsFrom } from './sheet-options'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { openLink } from '../../shared/open-link'
+import { pluginColorHost } from '../../shared/color-host'
 import { anchorCell } from './sheet-charts'
 import { answersStillWorking, isNotesOwnSheet } from './sheet-blocks'
 import { applyEdits, sheetReading, spreadsheetToMarkdown, styledTableEdits, turnIntoTableQuestion, type MarkersFor } from './table-convert'
@@ -186,6 +187,7 @@ export class InlineSheet {
 			askSort: (range, header, names) => askSort(app, range, header, names),
 			askSeries: (range, dated) => askSeries(app, range, dated),
 			askFormatCode: (code, value) => askFormatCode(app, code, value),
+			colors: pluginColorHost(plugin),
 			done: () => void this.done()
 		}
 		if (source.moveToNote) host.moveToNote = () => void this.#moveToNote()

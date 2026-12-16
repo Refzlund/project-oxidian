@@ -58,6 +58,18 @@ export function withAlpha(value: string, percent: number): string {
 	return alpha >= 100 ? base : `${base}/${alpha}`
 }
 
+/**
+ * @description A hex code in its long, lower-case form, so two spellings of one colour compare equal.
+ * @param value - a colour without its opacity
+ * @returns `#rrggbb`; undefined for anything but `#rgb` or `#rrggbb` (a theme name, `none`, `red/50`)
+ * @example fullHex('#F80') // '#ff8800'
+ */
+export function fullHex(value: string): string | undefined {
+	if (!hex.test(value)) return undefined
+	const digits = value.slice(1).toLowerCase()
+	return `#${digits.length === 3 ? [...digits].map((d) => d + d).join('') : digits}`
+}
+
 /** Whether a value is a colour this file can draw: `none`, a hex code or a theme name, with an optional opacity. */
 export function isColor(value: string): boolean {
 	const { base, alpha } = parseColor(value)
