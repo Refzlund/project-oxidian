@@ -4,8 +4,9 @@
     ──────────────────────────────
     The setup window's look, with no Windows call in it: the two palettes (light and dark, plus the
     person's own high-contrast colours) and a small pixel buffer that draws smooth rounded rectangles,
-    rings and strokes. The window paints its panels, buttons, step marks and progress bar here, then
-    copies the buffer to the screen in one go.
+    rings and strokes, and a few of Lucide's icons (the ones the plugin's Sharing view shows). The window
+    paints its panels, buttons, step marks, progress bar and folder tree here, then copies the buffer to the
+    screen in one go.
 
     → NOTE: GDI's own RoundRect/Ellipse draw jagged edges at 100% scaling; each shape here is a signed
       distance field (negative inside), and a pixel's cover is how much of it lies inside, so every edge is
@@ -62,6 +63,15 @@ pub struct Palette {
     pub track: Rgb,
     /** The keyboard focus ring. */
     pub focus: Rgb,
+    /** The faintest text still readable: a folder this device doesn't keep, a row's mode icon (Obsidian's `--text-faint`). */
+    pub faint: Rgb,
+    /** A tree row or menu item under the mouse. */
+    pub row_hover: Rgb,
+    /** The selected tree row, and the words on it. */
+    pub row_selected: Rgb,
+    pub row_selected_text: Rgb,
+    /** The person's high-contrast colours: a hover is shown by an edge, a selection in their highlight colours. */
+    pub high_contrast: bool,
 }
 
 impl Palette {
@@ -91,6 +101,11 @@ impl Palette {
             danger: 0xC42B1C,
             track: 0xDCDAE2,
             focus: 0x1B1B1F,
+            faint: 0x86868F,
+            row_hover: 0xEBEAEF,
+            row_selected: 0xE6DCFB,
+            row_selected_text: 0x1B1B1F,
+            high_contrast: false,
         }
     }
 
@@ -120,6 +135,11 @@ impl Palette {
             danger: 0xFF99A4,
             track: 0x45454D,
             focus: 0xF5F5F7,
+            faint: 0x8E8E97,
+            row_hover: 0x35353B,
+            row_selected: 0x3B3252,
+            row_selected_text: 0xF5F5F7,
+            high_contrast: false,
         }
     }
 
@@ -154,7 +174,125 @@ impl Palette {
             danger: text,
             track: muted,
             focus: text,
+            faint: muted,
+            row_hover: window,
+            row_selected: highlight,
+            row_selected_text: on_highlight,
+            high_contrast: true,
         }
+    }
+}
+
+/**
+ * A Lucide icon (lucide.dev, ISC licence, © Lucide Contributors): the ones the plugin's Sharing view shows,
+ * redrawn from their 24 × 24 outlines so the setup window looks like Obsidian.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    ChevronRight,
+    ChevronDown,
+    Folder,
+    FolderOpen,
+    /** "Keep on this device". */
+    HardDrive,
+    /** "On demand on this device". */
+    Cloud,
+    /** "Don't keep on this device". */
+    CloudOff,
+    /** The chosen item of a menu. */
+    Check,
+}
+
+/** Builds an icon's strokes in its 24-unit box: straight runs, circular arcs and rounded corners, as points. */
+struct Outline {
+    lines: Vec<Vec<(f32, f32)>>,
+}
+
+impl Outline {
+    fn new() -> Outline {
+        Outline { lines: Vec::new() }
+    }
+
+    /** Starts a new stroke at `point`. */
+    fn start(&mut self, point: (f32, f32)) -> &mut Self {
+        self.lines.push(vec![point]);
+        self
+    }
+
+    fn to(&mut self, point: (f32, f32)) -> &mut Self {
+        self.lines.last_mut().expect("a stroke was started").push(point);
+        self
+    }
+
+    /** An arc of the circle at (cx, cy), from angle `from` to `to` in degrees (y down, so growing is clockwise). */
+    fn arc(&mut self, (cx, cy): (f32, f32), radius: f32, from: f32, to: f32) -> &mut Self {
+        let steps = ((to - from).abs() / 12.0).ceil().max(1.0) as usize;
+        for step in 0..=steps {
+            let angle = (from + (to - from) * step as f32 / steps as f32).to_radians();
+            self.to((cx + radius * angle.cos(), cy + radius * angle.sin()));
+        }
+        self
+    }
+
+    /** A curve to `end` bent towards `corner` (a rounded corner that isn't a right angle). */
+    fn bend(&mut self, corner: (f32, f32), end: (f32, f32)) -> &mut Self {
+        let start = *self.lines.last().and_then(|line| line.last()).expect("a stroke was started");
+        for step in 1..=6 {
+            let t = step as f32 / 6.0;
+            let along = |a: f32, b: f32, c: f32| (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * b + t * t * c;
+            self.to((along(start.0, corner.0, end.0), along(start.1, corner.1, end.1)));
+        }
+        self
+    }
+}
+
+impl Icon {
+    /** @description Its strokes, as Lucide draws them in a 24 × 24 box. */
+    fn outline(self) -> Vec<Vec<(f32, f32)>> {
+        let mut o = Outline::new();
+        match self {
+            Icon::ChevronRight => {
+                o.start((9.0, 18.0)).to((15.0, 12.0)).to((9.0, 6.0));
+            }
+            Icon::ChevronDown => {
+                o.start((6.0, 9.0)).to((12.0, 15.0)).to((18.0, 9.0));
+            }
+            Icon::Check => {
+                o.start((20.0, 6.0)).to((9.0, 17.0)).to((4.0, 12.0));
+            }
+            Icon::Folder => {
+                // M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z
+                o.start((20.0, 20.0)).arc((20.0, 18.0), 2.0, 90.0, 0.0).to((22.0, 8.0)).arc((20.0, 8.0), 2.0, 0.0, -90.0).to((12.1, 6.0));
+                o.arc((12.1, 4.0), 2.0, 90.0, 146.9).to((9.6, 3.9)).arc((7.93, 5.0), 2.0, -33.4, -90.0).to((4.0, 3.0));
+                o.arc((4.0, 5.0), 2.0, -90.0, -180.0).to((2.0, 18.0)).arc((4.0, 18.0), 2.0, 180.0, 90.0).to((20.0, 20.0));
+            }
+            Icon::FolderOpen => {
+                // m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2
+                o.start((6.0, 14.0)).to((7.5, 11.1)).bend((8.07, 10.0), (9.24, 10.0)).to((20.0, 10.0)).arc((20.0, 12.0), 2.0, -90.0, 14.5);
+                o.to((20.4, 18.5)).bend((20.02, 20.0), (18.45, 20.0)).to((4.0, 20.0)).arc((4.0, 18.0), 2.0, 90.0, 180.0).to((2.0, 5.0));
+                o.arc((4.0, 5.0), 2.0, 180.0, 270.0).to((7.9, 3.0)).arc((7.9, 5.0), 2.0, -90.0, -33.4).to((10.4, 5.1));
+                o.arc((12.07, 4.0), 2.0, 146.6, 90.0).to((18.0, 6.0)).arc((18.0, 8.0), 2.0, -90.0, 0.0).to((20.0, 10.0));
+            }
+            Icon::HardDrive => {
+                // line 22,12 → 2,12; M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z; two dots at y 16
+                o.start((22.0, 12.0)).to((2.0, 12.0));
+                o.start((5.45, 5.11)).to((2.0, 12.0)).to((2.0, 18.0)).arc((4.0, 18.0), 2.0, 180.0, 90.0).to((20.0, 20.0)).arc((20.0, 18.0), 2.0, 90.0, 0.0);
+                o.to((22.0, 12.0)).to((18.55, 5.11)).bend((17.99, 4.0), (16.76, 4.0)).to((7.24, 4.0)).bend((6.01, 4.0), (5.45, 5.11));
+                o.start((6.0, 16.0));
+                o.start((10.0, 16.0));
+            }
+            Icon::Cloud => {
+                // M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z
+                o.start((17.5, 19.0)).to((9.0, 19.0)).arc((9.0, 12.0), 7.0, 90.0, 343.4).to((17.5, 10.0)).arc((17.5, 14.5), 4.5, -90.0, 90.0);
+            }
+            Icon::CloudOff => {
+                // m2 2 20 20; M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193; M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07
+                o.start((2.0, 2.0)).to((22.0, 22.0));
+                o.start((5.782, 5.782)).arc((9.0, 12.0), 7.0, 242.6, 90.0).to((17.5, 19.0)).arc((17.5, 14.5), 4.5, 90.0, 73.1);
+                o.start((21.532, 16.5)).arc((17.5, 14.5), 4.5, 26.4, -90.0).to((15.71, 10.0)).arc((9.0, 12.0), 7.0, -16.6, -81.8);
+            }
+        }
+        o.lines
     }
 }
 
@@ -315,6 +453,41 @@ impl Canvas {
         let bounds = (ax.min(bx) - reach, ay.min(by) - reach, ax.max(bx) + reach, ay.max(by) + reach);
         self.shade(bounds, color, |x, y| segment_distance(x, y, ax, ay, bx, by) - width / 2.0);
     }
+
+    /**
+     * @description Strokes with round ends and joins along each of `lines` (each a run of points; one point is a
+     *   dot), all in one pass, so where they meet is no darker than anywhere else.
+     */
+    pub fn strokes(&mut self, lines: &[Vec<(f32, f32)>], width: f32, color: Rgb) {
+        let points = lines.iter().flatten();
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in points {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        if x0 > x1 {
+            return;
+        }
+        self.shade((x0 - width, y0 - width, x1 + width, y1 + width), color, |x, y| {
+            let mut nearest = f32::MAX;
+            for line in lines {
+                let pairs = line.windows(2).map(|pair| (pair[0], pair[1]));
+                let single = (line.len() == 1).then(|| (line[0], line[0]));
+                for (a, b) in pairs.chain(single) {
+                    nearest = nearest.min(segment_distance(x, y, a.0, a.1, b.0, b.1));
+                }
+            }
+            nearest - width / 2.0
+        });
+    }
+
+    /**
+     * @description Draws `icon` in the `size`-pixel square at (x, y), its stroke Lucide's 2 units of 24, scaled.
+     */
+    pub fn icon(&mut self, icon: Icon, x: f32, y: f32, size: f32, color: Rgb) {
+        let unit = size / 24.0;
+        let lines: Vec<Vec<(f32, f32)>> = icon.outline().into_iter().map(|line| line.into_iter().map(|(px, py)| (x + px * unit, y + py * unit)).collect()).collect();
+        self.strokes(&lines, 2.0 * unit, color);
+    }
 }
 
 /// Signed distance from (x, y) to a rounded rectangle (negative inside).
@@ -399,5 +572,25 @@ mod tests {
         assert_eq!(canvas.at(12, 20), 0x000000, "inside the cut");
         assert_eq!(canvas.at(14, 20), 0xFFFFFF, "the rest of the shape is untouched");
         assert_eq!(canvas.at(10, 10), 0xFFFFFF, "and the cut keeps the shape's rounded corner");
+    }
+
+    #[test]
+    fn each_icon_draws_inside_its_box_and_a_dot_is_a_dot() {
+        for icon in [Icon::ChevronRight, Icon::ChevronDown, Icon::Folder, Icon::FolderOpen, Icon::HardDrive, Icon::Cloud, Icon::CloudOff, Icon::Check] {
+            let mut canvas = Canvas::new(40, 40, 0xFFFFFF);
+            canvas.icon(icon, 8.0, 8.0, 24.0, 0x000000);
+            let inked: Vec<(i32, i32)> = (0..40).flat_map(|y| (0..40).map(move |x| (x, y))).filter(|&(x, y)| canvas.at(x, y) != 0xFFFFFF).collect();
+            assert!(inked.len() > 20, "{icon:?} draws something");
+            assert!(inked.iter().all(|&(x, y)| (7..34).contains(&x) && (7..34).contains(&y)), "{icon:?} stays in its box");
+            // Every point of the outline lies within Lucide's 24-unit box.
+            assert!(icon.outline().iter().flatten().all(|&(x, y)| (0.0..=24.0).contains(&x) && (0.0..=24.0).contains(&y)), "{icon:?}");
+        }
+        let mut canvas = Canvas::new(40, 40, 0xFFFFFF);
+        canvas.icon(Icon::Folder, 8.0, 8.0, 24.0, 0x000000);
+        assert_eq!(canvas.at(20, 20), 0xFFFFFF, "an outline, not a fill");
+        assert_eq!(canvas.at(20, 27), 0x000000, "its bottom edge (y 20 of 24)");
+        let mut dot = Canvas::new(10, 10, 0xFFFFFF);
+        dot.strokes(&[vec![(5.0, 5.0)]], 4.0, 0x000000);
+        assert_eq!((dot.at(5, 5), dot.at(0, 0)), (0x000000, 0xFFFFFF));
     }
 }

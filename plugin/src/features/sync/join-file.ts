@@ -15,10 +15,14 @@
 	  from its own join (same server and vault), and leaves any other one alone.
 	→ GOTCHA: a failed join keeps the file, so the next start (or the form in settings) can try again; only a
 	  code the server says is used up or expired is reported as such, and the file stays for the person to see.
+
+	The setup program may also join by itself and download the vault before Obsidian opens. Once it has used the
+	code it replaces the join file with `SETUP_PENDING_FILE` until this device's pairing is stored: a plugin that
+	finds that file and no pairing can't join (the code is spent), so it tells the person to finish in setup.
 */
 
 import type { App, DataAdapter } from 'obsidian'
-import { JOIN_FILE, joinFileChoices, joinTarget, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
+import { JOIN_FILE, joinFileChoices, joinTarget, parseSetupPending, SETUP_PENDING_FILE, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
 import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
@@ -181,14 +185,15 @@ export interface JoinFilePorts {
 const pairedVault = (ports: Pick<JoinFilePorts, 'app'>) => loadDevice(ports.app)?.device ?? null
 
 /**
- * @description Startup's use of the join file: does nothing without one or on a joined device (except delete its
- *   own leftover), otherwise checks the code and joins by itself, asks, or reports it unusable. The file is
+ * @description Startup's use of the join file: does nothing on a joined device (except delete its own leftover),
+ *   nor without one (except report setup's unfinished join, `setupPendingMessage`); otherwise checks the code and
+ *   joins by itself, asks, or reports it unusable. The file is
  *   deleted only by a successful join (`ports.join` ends in `tidyJoinFile`); every failure leaves it.
  * @throws what reading or deleting the file throws (the caller is a boundary that reports it)
  */
 export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 	const { adapter } = ports
-	if (!(await adapter.exists(JOIN_FILE))) return
+	if (!(await adapter.exists(JOIN_FILE))) return setupPendingNotice(ports)
 	const file = readJoinFile(await adapter.read(JOIN_FILE))
 	const plan = planJoinFile(pairedVault(ports), file)
 	if (plan === 'none') return
@@ -224,6 +229,44 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 	}
 	const welcome = action.personName ? `Welcome, ${action.personName}! This` : 'Oxidian: this'
 	ports.notify(`${welcome} device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+}
+
+/**
+ * @description What the person reads when the setup program used the vault's join code but didn't finish storing
+ *   this device's pairing (it stopped, or was closed): running it again finishes, without a new code.
+ */
+export function setupPendingMessage(vaultName?: string): string {
+	return `Oxidian setup didn't finish joining this vault${vaultName ? ` ("${vaultName}")` : ''}: run the setup program again to finish. It won't use up a new invite.`
+}
+
+/**
+ * @description Startup without a join file: when the setup program's pending marker is there and this device has no
+ *   pairing, says so (sticky). Leaves the marker: the setup program deletes it when it finishes.
+ * @throws what reading the marker throws (the caller is a boundary that reports it)
+ */
+async function setupPendingNotice(ports: Pick<JoinFilePorts, 'app' | 'adapter' | 'notify'>): Promise<void> {
+	if (pairedVault(ports) || !(await ports.adapter.exists(SETUP_PENDING_FILE))) return
+	const pending = parseSetupPending(await ports.adapter.read(SETUP_PENDING_FILE))
+	ports.notify(setupPendingMessage(pending?.vaultName), true)
+}
+
+/**
+ * @description Whether this start is the first of a pairing the plugin didn't make here: the setup program joined
+ *   (it stores the pairing before Obsidian opens), so nobody has welcomed the person or told them about their
+ *   recovery link yet, as the plugin's own join does.
+ * @param newStore - the engine found its store empty at this start (`SyncEngine.newStore`).
+ *   → NOTE: a store lost since (IndexedDB cleared) reads the same, and is welcomed again.
+ * @param joined - the pairing joined an existing vault (`DeviceState.joined`)
+ * @param pairedHere - this plugin made the pairing since Obsidian started (its own join or setup already spoke)
+ * @param movedFromShared - the store started from a store it shared with another device: a pairing moving house
+ */
+export function welcomesSetupPairing(newStore: boolean, joined: boolean | undefined, pairedHere: boolean, movedFromShared: boolean): boolean {
+	return newStore && !!joined && !pairedHere && !movedFromShared
+}
+
+/** @description The welcome on the first start of a pairing the setup program made (`welcomesSetupPairing`). */
+export function setupWelcomeMessage(deviceName: string, personName?: string): string {
+	return `${personName ? `Welcome, ${personName}! This` : 'Oxidian: this'} device ("${deviceName}") has joined the vault. Sync is catching up with it now.`
 }
 
 /** What `joinWith` may do: read the vault's join file, claim the code, and keep the pairing (then start syncing). */

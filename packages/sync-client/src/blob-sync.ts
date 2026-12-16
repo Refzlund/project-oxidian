@@ -90,7 +90,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	if (adopting(ctx, path, rec) && (await ctx.fs.stat(CONFIG_BACKUP + path))) return;
 	// Joining a vault that has settings: this device's own plugins, themes and snippets aren't sent to everyone.
 	// Its personal settings are new for its person, so they go up as usual.
-	if (adopting(ctx, path, rec) && adminOnly(classify(ctx, path)) && ctx.tree.all().some((r) => r.path.startsWith(ctx.configDir + '/'))) {
+	if (adopting(ctx, path, rec) && adminOnly(classify(ctx, path)) && !obsidianMade(ctx, path) && ctx.tree.all().some((r) => r.path.startsWith(ctx.configDir + '/'))) {
 		await backUpConfig(ctx, path);
 		return;
 	}
@@ -151,6 +151,15 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		}
 	}
 	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
+	if (result.code === 'forbidden' && !rec && obsidianMade(ctx, path)) {
+		// Obsidian's own file, new to the vault, that only an admin may add. Made as Obsidian opened the vault this
+		// device is joining, it's nobody's change: it just stays here, untold, and its content is kept, so the
+		// refusal at each later start stays untold too. A change to it after is this person's: told once.
+		const key = `made-here:${path}`;
+		const known = (await ctx.store.get<string>(key)) === up.hash;
+		await ctx.store.set(key, up.hash);
+		if (ctx.adoptConfig || known) return;
+	}
 	ctx.events.emit('refused', { path, code: result.code });
 }
 
@@ -266,6 +275,16 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, rem
 
 const adopting = (ctx: Ctx, path: string, rec: TreeRecord | undefined) => ctx.adoptConfig && !rec && ctx.adoptPaths.has(path);
 
+/**
+ * Admin-only settings files Obsidian writes by itself when it opens a vault, whatever the person chose. One the
+ * vault doesn't have isn't this device's setting: a device taking the vault's settings doesn't move it aside as a
+ * "differing" one (it simply goes up, or stays here when only an admin may add it, unreported).
+ * → NOTE: only the admin-only ones need naming: Obsidian's other defaults (`app.json`, `appearance.json`,
+ *   `core-plugins.json`) are personal, which a joining device sends as usual, and `workspace.json` is per device.
+ */
+const OBSIDIAN_MADE = ['types.json'];
+const obsidianMade = (ctx: Ctx, path: string) => OBSIDIAN_MADE.some((name) => path === `${ctx.configDir}/${name}`);
+
 /** Moves (or copies) this device's own copy of a settings file to the backup (never synced), replacing an older one. */
 async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void> {
 	const to = CONFIG_BACKUP + path;
@@ -277,7 +296,11 @@ async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void>
 	ctx.configAdopted.push(path);
 }
 
-async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
+/**
+ * @description Keeps a text file's synced content as the base the next clash is merged against (`base:<fileId>`),
+ *   when it is text and at most `BASE_TEXT_MAX`. Reads the file at `path`, which its record must already describe.
+ */
+export async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
 	const rec = ctx.tree.get(path);
 	if (!rec || !isText(classify(ctx, path), path) || rec.size > BASE_TEXT_MAX) return;
 	await ctx.store.set(`base:${fileId}`, await ctx.fs.readText(path));

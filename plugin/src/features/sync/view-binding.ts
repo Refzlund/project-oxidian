@@ -109,7 +109,7 @@ export class ViewBindings {
 			valid: () => host.liveFile() === path
 		})
 		this.bound.set(host, { path, live })
-		// (The note's own list: still called after this view moved on, while another pane keeps the note open.)
+		// (Guarded: closing the view's opening drops this, but the note may be part-way through its callbacks then.)
 		note.onClosed(() => {
 			if (this.bound.get(host)?.live === live) this.unbind(host)
 		})

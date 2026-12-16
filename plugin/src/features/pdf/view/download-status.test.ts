@@ -13,6 +13,7 @@ const progress = (changed: Partial<SyncProgress> = {}): SyncProgress => ({
 	connected: true,
 	state: 'syncing',
 	scan: null,
+	pull: null,
 	log: { position: 10, head: 10 },
 	current: null,
 	uploaded: { files: 0, bytes: 0 },

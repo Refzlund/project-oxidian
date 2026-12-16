@@ -3,8 +3,8 @@ process.env.OXIDIAN_LOCAL = '1';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cf, createTestContext, env } from 'devflare/test';
 import { contentHash, sha256 } from '@oxidian/content';
-import { docFrom, freshDocument, textFromUpdate, textOf, Y } from '@oxidian/notes';
-import { decodeFrame, encodeFrame, FRAME, fromBase64, sessionChallenge, toBase64 } from '@oxidian/protocol';
+import { docFrom, freshDocument, layoutText, textFromUpdate, textOf, Y } from '@oxidian/notes';
+import { decodeFrame, encodeFrame, FRAME, fromBase64, LIMITS, sessionChallenge, toBase64, type NoteTextsAnswer } from '@oxidian/protocol';
 import { generateKeys, keysFrom } from '@oxidian/sync-client';
 
 /** The real Worker, Durable Object (SQLite) and R2, in workerd through devflare. */
@@ -113,7 +113,11 @@ describe('the Worker on workerd', () => {
 		const joined = (await (
 			await post('claim', { code: inv.code, personName: 'Basia', deviceName: 'Phone', publicKey: await basiaKeys.publicKey() })
 		).json()) as { personId: string; deviceId: string };
-		expect((await post('claim', { code: inv.code, personName: 'X', deviceName: 'Y', publicKey: await basiaKeys.publicKey() })).status).toBe(409);
+		// The code works once; only the same device claiming again (its answer lost) gets the same ids back.
+		const otherKeys = keysFrom(await generateKeys());
+		expect((await post('claim', { code: inv.code, personName: 'X', deviceName: 'Y', publicKey: await otherKeys.publicKey() })).status).toBe(409);
+		const again = await post('claim', { code: inv.code, personName: 'Basia', deviceName: 'Phone', publicKey: await basiaKeys.publicKey() });
+		expect(await again.json()).toEqual({ ...joined, personName: 'Basia' });
 		const basia = await signIn(joined.deviceId, basiaKeys);
 		await post('commit', { ops: [{ op: 'note', path: 'Secret.md', update: toBase64(freshDocument('---\nPrivate: true\n---\nzanzibar\n')), mtime: 1 }] }, token);
 		const seen = (await (await get('changes?since=0', basia)).json()) as { entries: { file: { path: string } }[] };
@@ -161,6 +165,34 @@ describe('the Worker on workerd', () => {
 		expect(textFromUpdate(fromBase64(state.update))).toBe('# Hi\nfrom a\n');
 		await a.close();
 		await b.close();
+	});
+
+	test("notes/texts in the Durable Object: a multi-MiB note's bytes come back whole; one over the cap is listed as large", async () => {
+		/** A note committed in segments, as a device uploads a large one. */
+		const commitNote = async (path: string, text: string) => {
+			const pieces = layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap })!;
+			const segments = pieces.map((piece) => {
+				const doc = new Y.Doc();
+				textOf(doc).insert(0, piece);
+				return toBase64(Y.encodeStateAsUpdate(doc));
+			});
+			const res = await post('commit', { ops: [{ op: 'note', path, update: '', mtime: 1, segments }] }, token);
+			const [result] = ((await res.json()) as { results: { ok: boolean; fileId: string }[] }).results;
+			expect([path, result.ok]).toEqual([path, true]);
+			return result.fileId;
+		};
+		// Just under the cap, with characters of one to four bytes; and three times the cap.
+		const line = 'plain ascii, ø, € and \u{1F600} on every line\n';
+		const near = line.repeat(Math.floor(LIMITS.noteTextsNoteMax / new TextEncoder().encode(line).length));
+		const nearId = await commitNote('Near the cap.md', near);
+		const overId = await commitNote('Over the cap.md', 'x'.repeat(1023).concat('\n').repeat((3 * LIMITS.noteTextsNoteMax) / 1024));
+		expect(new TextEncoder().encode(near).length).toBeGreaterThan(LIMITS.noteTextsNoteMax - 64);
+
+		const res = await post('notes/texts', { ids: [overId, nearId] }, token);
+		expect(res.status).toBe(200);
+		const answer = (await res.json()) as NoteTextsAnswer;
+		expect([answer.notes.map((n) => n.fileId), answer.large, answer.missing, answer.later]).toEqual([[nearId], [overId], [], []]);
+		expect(Buffer.from(fromBase64(answer.notes[0].utf8)).equals(Buffer.from(near, 'utf8'))).toBe(true);
 	});
 });
 

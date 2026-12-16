@@ -52,6 +52,13 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 	},
 	toggleClass(this: HTMLElement, classes: string | string[], value: boolean) {
 		for (const name of [classes].flat()) this.classList.toggle(name, value)
+	},
+	setText(this: HTMLElement, text: string) {
+		this.textContent = text
+	},
+	// (As Obsidian's: hidden by an inline `display: none`, shown by removing it.)
+	toggle(this: HTMLElement, show: boolean) {
+		this.style.display = show ? '' : 'none'
 	}
 })
 // happy-dom's classes are shared by every page in the process, so this runs once whoever imports it;

@@ -13,6 +13,9 @@ const agreed = (ctx: Ctx, fileId: string) => ctx.store.get<string>(`text:${fileI
 
 async function agree(ctx: Ctx, path: string, fileId: string, version: number, text: string): Promise<void> {
 	const stat = await ctx.fs.stat(path);
+	// The edit just put into the document is listed as not sent (`EDITED_NOTES`) before it's agreed: a crash in
+	// between must never leave an agreed edit the list doesn't name (a start over would read it as sent).
+	await ctx.notes.saved();
 	await ctx.store.set(`text:${fileId}`, text);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? 0 });
 }
@@ -34,6 +37,10 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 		return;
 	}
+	// A note with a record but no Yjs state here (imported from the setup program's list, or kept through a folder
+	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
+	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
+	if (!(await ctx.notes.hasState(rec.fileId))) await ctx.notes.sync(rec.fileId);
 	const texts = await ctx.notes.texts(rec.fileId);
 	const last = (await agreed(ctx, rec.fileId)) ?? '';
 	const current = joinTexts(texts);
@@ -169,7 +176,10 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	if (!ctx.notes.isLive(file.fileId)) {
 		try {
 			const traffic = await ctx.notes.sync(file.fileId);
-			if (traffic.received) ctx.progress.downloaded.files++;
+			if (traffic.changed) {
+				ctx.progress.downloaded.files++;
+				ctx.progress.notesChanged.add(file.fileId);
+			}
 		} catch (e) {
 			if (e instanceof SyncError && e.code === 'not-found') return;
 			throw e;
@@ -178,8 +188,23 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
 	await writeNote(ctx, file.fileId, file);
 }
 
-/** Writes a note's document to the disk, merging any disk edit not yet read in. */
-export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, docWins = false): Promise<void> {
+/** How `writeNote` treats what the disk holds. */
+export interface WriteHow {
+	/** The document is written over the file, whatever it holds (an editor bound to it closed). */
+	docWins?: boolean;
+	/** The note was let go (an editor, or a refusal): a file missing now was deleted or moved meanwhile, and that stands. */
+	leaving?: boolean;
+	/**
+	 * The text the file's changes are merged against, instead of the last agreed text: an editor bound to the note
+	 * let it go, and this is what Obsidian last saved from it (the agreed text is from before it opened, since a
+	 * held note's saves aren't read in).
+	 */
+	base?: string;
+}
+
+/** Writes a note's document to the disk, merging any disk edit not yet read in (see `WriteHow`). */
+export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: WriteHow = {}): Promise<void> {
+	const { docWins = false, leaving = false, base } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
 	if (!path || ctx.held.has(fileId)) return;
@@ -187,8 +212,8 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, docWi
 	const texts = await ctx.notes.texts(fileId);
 	const current = joinTexts(texts);
 	const stat = await ctx.fs.stat(path);
-	// Closing an editor whose file was deleted meanwhile mustn't bring the file back.
-	if (!stat && docWins) return;
+	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
+	if (!stat && leaving) return;
 	const disk = stat ? await ctx.fs.readText(path) : null;
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
@@ -217,7 +242,7 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, docWi
 		ctx.again(copy);
 		return;
 	}
-	await mergeIntoDoc(ctx, path, { ...rec, version }, texts, (await agreed(ctx, fileId)) ?? '', disk, current);
+	await mergeIntoDoc(ctx, path, { ...rec, version }, texts, base ?? (await agreed(ctx, fileId)) ?? '', disk, current);
 }
 
 /** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */

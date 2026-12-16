@@ -11,7 +11,7 @@
 import { toJsonSchemaDefs } from '@valibot/to-json-schema';
 import * as protocol from '../src/index';
 
-/** Every schema the app sends or reads, by the name its generated type gets. */
+/** Every schema the companion app or the setup program sends or reads, by the name its generated type gets. */
 const DEFINITIONS = {
 	ClaimRequest: protocol.ClaimRequest,
 	SessionRequest: protocol.SessionRequest,
@@ -31,7 +31,10 @@ const DEFINITIONS = {
 	DeviceAnswer: protocol.DeviceAnswerSchema,
 	WidgetFoldersAnswer: protocol.WidgetFoldersAnswerSchema,
 	ReminderStatusAnswer: protocol.ReminderStatusAnswerSchema,
-	ErrorAnswer: protocol.ErrorAnswerSchema
+	ErrorAnswer: protocol.ErrorAnswerSchema,
+	// The setup program's note download before Obsidian opens (server 0.1.33+).
+	NoteTextsRequest: protocol.NoteTextsRequest,
+	NoteTextsAnswer: protocol.NoteTextsAnswerSchema
 };
 
 /** The whole document, deterministic, so `--check` compares text. */

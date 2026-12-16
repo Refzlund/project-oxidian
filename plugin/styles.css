@@ -1913,6 +1913,17 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	max-width: 40%;
 }
 
+/* Sync's status bar item (`features/sync/status.ts`): its icon, and a long sync's count beside it. */
+.oxidian-sync-status {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
+}
+
+.oxidian-sync-status-icon {
+	display: flex;
+}
+
 /* Sync needs attention (`shared/SyncNotice.svelte`): a quiet notice at a view's top middle, under a
    drawing's zoom or over a spreadsheet's column letters (details on hover and for screen readers). */
 .oxidian-sync-notice {

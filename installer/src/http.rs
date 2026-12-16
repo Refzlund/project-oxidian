@@ -19,9 +19,24 @@ use crate::failure::{Context, Failure, Result, fail};
 
 /** A shared client: setup makes a handful of requests, one at a time. */
 pub fn agent() -> Agent {
+    configured(10)
+}
+
+/**
+ * @description The client for a vault's API (src/vault_api.rs): the same TLS and timeouts as `agent`, but it never
+ *   follows a redirect, so a request carrying a session token or a join code never reaches another address.
+ *   A 3xx answer comes back as it is.
+ */
+pub fn api_agent() -> Agent {
+    configured(0)
+}
+
+/** @description A client with Windows' TLS and certificate store and setup's timeouts, following up to `redirects`. */
+fn configured(redirects: u32) -> Agent {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     Agent::config_builder()
         .tls_config(tls)
+        .max_redirects(redirects)
         .http_status_as_error(false)
         .user_agent(concat!("oxidian-setup/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(Duration::from_secs(20)))

@@ -1,0 +1,3 @@
+{"v":1,"server":"https://sync.example.com","vault":"family","deviceId":"d_9x","made":1765584000000}
+{"fileId":"f1","path":"Pics/Łódź café.png","kind":"blob","version":3,"hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":0,"mtime":1700000000123}
+{"fileId":"f2","path":"Notes/\"quoted\".md","kind":"note","version":9,"hash":"ea3948106c12d96eaf84d4bb8be214b194c3442acb99a3005251960b0ec2ba63","size":6,"mtime":1700000000124}
