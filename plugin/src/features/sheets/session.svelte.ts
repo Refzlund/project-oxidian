@@ -47,7 +47,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
-import { cellShift, followedSelection } from './line-shift'
+import { cellShift, followedSelection, type CellMoved } from './line-shift'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -327,8 +327,8 @@ export class SheetSession {
 	/**
 	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
 	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
-	 * view is kept: the tab, the selection (following its cells where rows or columns were inserted or
-	 * deleted, kept inside the grid and round whole merges), and the cell being typed in with what was
+	 * view is kept: the tab, the selection (following its cells where rows or columns were inserted, deleted,
+	 * moved or sorted, kept inside the grid and round whole merges), and the cell being typed in with what was
 	 * typed, which is written when the edit is committed (see `#editFollowing`). The history is kept
 	 * past a change of cells only (see `#keepHistory`), else cleared, as drawings do: undo must never write
 	 * an older sheet over work that arrived from another device.
@@ -346,36 +346,38 @@ export class SheetSession {
 		const before = this.spreadsheet
 		this.#keepHistory(before, spreadsheet)
 		this.#setSpreadsheet(spreadsheet, false)
+		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
+		const editing = this.editing
+		const shown = this.sheetId
+		let shownMoved: CellMoved | null = null
+		const movedOn = (sheetId: string): CellMoved => (sheetId === shown ? (shownMoved ??= cellShift(before, spreadsheet, shown)) : cellShift(before, spreadsheet, sheetId))
 		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
-		if (!spreadsheet.sheets.some((s) => s.sheet === this.sheetId)) {
+		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
 			this.selection = selectionAtA1()
-		} else this.selection = keepSelection(followedSelection(this.selection, cellShift(before, spreadsheet, this.sheetId)), this.gridInfo())
-		if (this.editing) this.editing = this.#editFollowing(this.editing, before, spreadsheet)
+		} else this.selection = keepSelection(followedSelection(this.selection, movedOn(shown)), this.gridInfo())
+		if (editing) this.editing = spreadsheet.sheets.some((s) => s.sheet === editing.sheetId) ? this.#editFollowing(editing, movedOn(editing.sheetId)) : null
 	}
 
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on the cell it was
-	 * typed in wherever that went (rows or columns inserted or deleted before it, `line-shift.ts`), so Enter
-	 * never writes into whatever cell took its address.
+	 * typed in wherever its row and column went (inserted, deleted, moved or sorted, `line-shift.ts`), so Enter
+	 * never writes into another record that took its address.
 	 * @param editing - the edit going on
-	 * @param before - the spreadsheet it was going on in
-	 * @param after - the one that arrived
-	 * @returns the edit to go on with, or null to end it: its tab was deleted, or its cell was and another's
-	 *   content took its address. Then what was typed (if anything) is shown in a notice, never written.
-	 * @sideeffect may tell the person, through the host, what was typed into a deleted cell
+	 * @param moved - where the cells of its sheet went (`cellShift`)
+	 * @returns the edit to go on with, or null to end it: its row or column was deleted, or there's no telling
+	 *   where it went and another record now stands there. Then what was typed (if anything) is shown in a
+	 *   notice, never written.
+	 * @sideeffect may tell the person, through the host, what was typed into a cell that is lost
 	 */
-	#editFollowing(editing: EditState, before: Spreadsheet, after: Spreadsheet): EditState | null {
-		if (!after.sheets.some((s) => s.sheet === editing.sheetId)) return null
-		const at = cellShift(before, after, editing.sheetId)({ row: editing.row, col: editing.col })
+	#editFollowing(editing: EditState, moved: CellMoved): EditState | null {
+		const at = moved({ row: editing.row, col: editing.col })
 		if (at && at.row === editing.row && at.col === editing.col) return editing
 		// (Moved: picking cells for a formula starts again from there.)
 		if (at) return { ...editing, ...at, point: null }
 
-		// Deleted. Left empty where it was, typing goes on there: committing writes over nothing.
-		if (!this.cellAt(editing.row, editing.col, editing.sheetId)?.input) return editing
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		if (typed) this.host.notify(`Someone deleted the cell you were typing in, so this wasn't saved: ${editing.text}`)
+		if (typed) this.host.notify(`Someone deleted or moved the cell you were typing in, so this wasn't saved: ${editing.text}`)
 		return null
 	}
 
