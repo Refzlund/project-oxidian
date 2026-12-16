@@ -48,6 +48,8 @@ mod paint;
 mod pairing;
 mod places;
 mod plugin_trust;
+#[allow(dead_code)]
+mod presync;
 mod screens;
 #[cfg(feature = "screenshots")]
 mod shots;

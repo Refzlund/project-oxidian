@@ -64,7 +64,13 @@ pub fn entry_path(name: &str) -> Option<(String, PathBuf)> {
     rest.components().all(|c| matches!(c, Component::Normal(_))).then(|| (top.to_string(), rest))
 }
 
-fn safe_part(part: &str) -> bool {
+/**
+ * @description Whether one path component is a name Windows writes as it is and that stays inside its folder: not
+ *   empty, `.` or `..`, no trailing dot or space (Windows drops them), no character below U+0020 and none of
+ *   `< > : " | ? *`. Separators aren't checked: the caller has split on them. presync.rs adds the rest of
+ *   Windows' rules (reserved names, length) for the vault's own files.
+ */
+pub fn safe_part(part: &str) -> bool {
     !part.is_empty()
         && part != "."
         && part != ".."

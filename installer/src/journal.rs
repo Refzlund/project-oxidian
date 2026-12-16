@@ -226,7 +226,7 @@ pub enum Opened {
     /** Another setup holds this link's journal: it is still running. */
     Busy,
     /** This setup holds it now; `journal` is what an earlier run left (None: nothing). */
-    Held { held: Held, journal: Option<Journal> },
+    Held { held: Held, journal: Option<Box<Journal>> },
 }
 
 /**
@@ -245,7 +245,7 @@ pub fn open(dir: &Path, server: &str, vault: &str, code: &str) -> Result<Opened>
         Err(std::fs::TryLockError::Error(e)) => return Err(e).context("Couldn't lock setup's notes."),
     }
     let held = Held { path, lock };
-    let journal = held.read()?;
+    let journal = held.read()?.map(Box::new);
     Ok(Opened::Held { held, journal })
 }
 
@@ -407,7 +407,7 @@ mod tests {
     /** @description Opens the test link's journal, expecting to hold it. */
     fn hold(dir: &Path) -> (Held, Option<Journal>) {
         match open(dir, "https://s.example/", "family", CODE).unwrap() {
-            Opened::Held { held, journal } => (held, journal),
+            Opened::Held { held, journal } => (held, journal.map(|j| *j)),
             Opened::Busy => panic!("held by another"),
         }
     }
