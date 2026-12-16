@@ -25,19 +25,20 @@
       turns on YAOS (then the plugin decides, as when it joins by itself).
     → KEY: resumable: a run finds the seed lines an earlier run wrote, keeps those the disk still proves and skips
       their files, removes its own untouched copies at paths the server moved or deleted since, and removes
-      `*.oxidian-part` leftovers. A line stays until a newer copy of its file is renamed in, so setup never forgets
-      a file it wrote.
+      `*.oxidian-part` leftovers. A line stays until a newer copy of its file is renamed in, and is never dropped
+      for a file still as setup wrote it (an excluded one, an attachment skipped for room, a stuck old copy): the
+      plugin skips a line it won't sync, and moves or removes an old copy by its line.
     → KEY: setup puts a file only into an empty spot (a rename that refuses an existing file), over its own earlier
       copy that is still exactly as it wrote it, or over the ready vault's plugin list as the server made it.
       Anything else is left as it was, with no seed line, and the plugin makes a conflict copy if it differs.
-      → GOTCHA: replacing its own copy checks it right before the rename; a change in the moment between the two
-        is the one window left (the plugin's own writes have the same one).
+      → GOTCHA: a check and the act after it are two steps: a change in the moment between them (before replacing
+        its own copy, before removing an old one) is not seen. The plugin's own writes have the same window.
     → KEY: the seed holds at most one line per file id and per path (in any letter case).
     → GOTCHA: Windows compares names without case, the plugin's rules compare them exactly: `.OBSIDIAN/…`,
       `.Oxidian/…` and `…/Project-Oxidian/main.js` are the same files on this disk, so setup compares its own names
       (`.oxidian`, the config folder, Oxidian's code, data.json, the plugin list) without case, and leaves a path
-      whose first folder differs only in case to the plugin. A name shaped like an 8.3 short name (`OBSIDI~1`,
-      `DRAFT~2.MD`) can name another file or folder on this disk, so it is left to the plugin too.
+      whose first folder differs only in case to the plugin. A name shaped like an 8.3 short name (`OBSIDI~1`) can
+      name another file or folder on this disk, so it is left to the plugin too.
     → GOTCHA: `to_lowercase` and JS `toLowerCase` can differ for rare characters (mode and case rules); the plugin
       imports the seed before it applies the join choices, so a drift costs a download, never a wrong file.
       → NOTE: NTFS folds case by its own upcase table, not Unicode's: two names Rust lower-cases apart (σ and ς)
@@ -240,10 +241,12 @@ pub fn windows_safe(path: &str) -> bool {
 }
 
 /**
- * @description A component shaped like an 8.3 short name Windows makes for a longer one (`OBSIDI~1`,
- *   `PROGRA~12.TXT`): up to 8 characters ending in `~` and digits, no space, at most one dot and a 1-3 character
- *   extension. Such a name can be another file's or folder's alias on this disk (any letter case).
- * @example `Draft~2.md` is one (a second "Draft notes.md" gets `DRAFT~2.MD`); `2023~2024 Budget.xlsx` isn't
+ * @description A component shaped like an 8.3 short name Windows makes for a longer one (`OBSIDI~1` for
+ *   `.obsidian`, `PROGR~12.TXT`): up to 8 characters ending in `~` and digits, no space, at most one dot and a 1-3
+ *   character extension. Such a name can be another file's or folder's alias on this disk (any letter case).
+ *   Windows builds an alias from the long name's first characters, spaces and dots removed (up to 6, fewer when
+ *   the name has fewer), so a short one such as `Draft~2.md` can be one too (of a second `Dra ft.md`, say).
+ * @example `Draft~2.md` and `obsidi~1` are; `2023~2024 Budget.xlsx` and `LONGNAME~1.md` aren't
  */
 pub fn short_name(part: &str) -> bool {
     let (base, ext) = part.split_once('.').unwrap_or((part, ""));
@@ -338,6 +341,17 @@ impl Plan {
     }
 }
 
+/**
+ * @description Whether a path could name another place on this disk: a first folder that is `.oxidian` or the
+ *   config folder in another letter case (the same folder here, another to the plugin's rules), or a component
+ *   shaped like a short name (`short_name`).
+ */
+fn lookalike(path: &str, config_dir: &str) -> bool {
+    let first = path.split('/').next().unwrap_or_default();
+    let case_twin = (first.eq_ignore_ascii_case(".oxidian") || first.eq_ignore_ascii_case(config_dir)) && first != config_dir;
+    case_twin || path.split('/').any(short_name)
+}
+
 /** @description Whether a path is one of Oxidian's code files, in any letter case (this disk ignores case). */
 fn is_own_code(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -357,15 +371,11 @@ pub fn plan(files: &[FileMeta], ctx: &PathContext, settings: &[FolderChoice]) ->
         if file.deleted || file.kind == FileKind::Other || !syncs(classify_path(&file.path, ctx)) || mode_for(&file.path, settings) != Mode::Keep {
             continue;
         }
-        // A first folder that is `.oxidian` or the config folder in another letter case: the same folder on this disk,
-        // but not to the plugin's rules (see the file's header).
-        let first = file.path.split('/').next().unwrap_or_default();
-        let lookalike = (first.eq_ignore_ascii_case(".oxidian") || first.eq_ignore_ascii_case(&ctx.config_dir)) && first != ctx.config_dir;
         if !windows_safe(&file.path) {
             plan.invalid_names += 1;
             continue;
         }
-        if lookalike || file.path.split('/').any(short_name) {
+        if lookalike(&file.path, &ctx.config_dir) {
             plan.lookalikes += 1;
             continue;
         }
@@ -482,7 +492,9 @@ struct Seed {
     lines: Vec<SeedLine>,
     /** `id:<file id>` and `path:<lower-cased path>` of every line. */
     taken: HashSet<String>,
-    file: File,
+    /** Open for appending; None only while the file is rewritten (closed first: FAT and exFAT refuse a rename over an
+     *  open file). */
+    file: Option<File>,
 }
 
 impl Seed {
@@ -510,14 +522,7 @@ impl Seed {
         fs::write(&staged, text)?;
         fs::rename(&staged, &path)?;
         let file = File::options().append(true).open(&path)?;
-        Ok(Seed { path, header, lines: kept, taken, file })
-    }
-
-    /** @description Keeps only the lines `keep` says (the file is rewritten whole). */
-    fn retain(self, keep: impl Fn(&SeedLine) -> bool) -> std::io::Result<Seed> {
-        let Seed { path, header, lines, file, .. } = self;
-        drop(file);
-        Seed::write(path, header, lines.into_iter().filter(|line| keep(line)).collect())
+        Ok(Seed { path, header, lines: kept, taken, file: Some(file) })
     }
 
     /**
@@ -547,6 +552,8 @@ impl Seed {
 
     /** @description Rewrites the whole file with `lines` (beside, then renamed over) and reopens it. */
     fn rewrite(&mut self, lines: Vec<SeedLine>) -> std::io::Result<()> {
+        // Closed before the rename over it; a failed rewrite leaves it closed, and the next append says so.
+        self.file = None;
         let fresh = Seed::write(self.path.clone(), self.header.clone(), lines)?;
         *self = fresh;
         Ok(())
@@ -563,7 +570,8 @@ impl Seed {
         }
         let mut text = serde_json::to_string(line).expect("serializes");
         text.push('\n');
-        self.file.write_all(text.as_bytes())?;
+        let file = self.file.as_mut().ok_or_else(|| std::io::Error::other("the seed couldn't be reopened after a rewrite"))?;
+        file.write_all(text.as_bytes())?;
         self.taken.extend([id, lower]);
         self.lines.push(line.clone());
         Ok(())
@@ -579,7 +587,7 @@ struct Started {
     earlier: HashMap<String, SeedLine>,
     /** Files setup wrote at a path the snapshot no longer lists for them (moved or gone on the server), removed. */
     removed: u64,
-    /** Such copies that couldn't be removed (read-only, held open): left, and logged. */
+    /** Such copies that couldn't be removed (held open): left with their line, and logged. */
     stuck: u64,
 }
 
@@ -604,7 +612,7 @@ fn start_seed(vault: &Path, header: SeedHeader, by_id: &HashMap<&str, &FileMeta>
         let first = lines.next().and_then(|first| serde_json::from_str::<SeedHeader>(first).ok());
         if let Some(first) = first.filter(|e| e.v == 1 && e.server == header.server && e.vault == header.vault && e.device_id == header.device_id) {
             header.made = first.made;
-            for line in lines.filter_map(|l| serde_json::from_str::<SeedLine>(l).ok()).filter(|l| windows_safe(&l.path)) {
+            for line in lines.filter_map(|l| serde_json::from_str::<SeedLine>(l).ok()).filter(|l| windows_safe(&l.path) && !lookalike(&l.path, CONFIG_DIR)) {
                 let disk = on_disk(vault, &line.path);
                 if !matches_line(&disk, &line) {
                     continue;
@@ -621,12 +629,17 @@ fn start_seed(vault: &Path, header: SeedHeader, by_id: &HashMap<&str, &FileMeta>
                         earlier.insert(line.path.to_lowercase(), line);
                     }
                     // Moved or gone on the server: setup's own copy at the old path goes.
-                    _ => match fs::remove_file(&disk) {
+                    moved => match fs::remove_file(&disk) {
                         Ok(()) => removed += 1,
                         Err(e) => {
-                            // RECOVER: the plugin meets it as a file of this device's (unlined); the count says so.
+                            // RECOVER: it keeps its line, so the plugin's first pass moves it (a moved file, which then
+                            // isn't fetched again here) or removes it (a deleted one), never uploads it as new.
                             eprintln!("[oxidian-setup] couldn't remove the old copy {}: {e}", disk.display());
                             stuck += 1;
+                            if moved.is_some() {
+                                already.insert(line.file_id.clone());
+                            }
+                            kept.push(line);
                         }
                     },
                 }
@@ -777,7 +790,10 @@ pub struct Report {
     pub left_in_place: u64,
     /** Files an earlier run wrote that moved or went on the server since: removed. */
     pub removed: u64,
-    /** Such old copies that couldn't be removed (read-only, held open): left as they were. */
+    /**
+     * Such old copies that couldn't be removed (held open): left with their seed line, so the plugin's first pass
+     * moves a moved one to its new path (not fetched here) and removes a deleted one.
+     */
     pub old_copies_left: u64,
     /** Files left to the plugin because their path could name another place on this disk (`Plan::lookalikes`). */
     pub lookalikes: usize,
@@ -863,7 +879,7 @@ struct Shared<'a> {
     vault: &'a Path,
     now_ms: u64,
     tuning: &'a Tuning,
-    /** The seed (taken out only between the two phases, to keep the plan's lines). */
+    /** The seed. */
     seed: Mutex<Option<Seed>>,
     /** Setup's own earlier lines still matching their file, by lower-cased path (see `start_seed`). */
     earlier: HashMap<String, SeedLine>,
@@ -1319,24 +1335,19 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
     let mut plan = plan(&snapshot.files, &ctx, options.settings);
     (report.invalid_names, report.case_clashes, report.lookalikes) = (plan.invalid_names, plan.case_clashes, plan.lookalikes);
 
-    // Room for everything, or notes only.
-    let free = options.free_bytes.map_or_else(|| crate::win::free_space(options.vault).ok(), Some);
-    let notes_bytes = plan.notes.iter().fold(0u64, |sum, n| sum.saturating_add(n.size));
-    report.notes_only = free.is_some_and(|free| plan.blob_bytes().saturating_add(notes_bytes).saturating_add(SPARE_BYTES) > free);
-    if report.notes_only {
-        plan.blobs.clear();
-        plan.own_code.retain(|f| on_disk(options.vault, &f.path).exists());
-    }
-
-    // Only lines for files in the plan stay (a file left out now, by an exclusion or a case clash, is the plugin's),
-    // and data.json's, when it was fetched above.
+    // Room for what is still to come, or notes only. What is here already (an earlier run's, the ready vault's own
+    // code, data.json fetched above) needs none, and keeps its line either way.
     let fetched_data = data.as_ref().filter(|d| !already.contains(&d.file_id));
     let data_planned = fetched_data.is_some_and(|d| plan.blobs.iter().any(|f| f.file_id == d.file_id));
-    {
-        let planned: HashSet<&str> = plan.notes.iter().chain(&plan.blobs).chain(&plan.own_code).map(|f| f.file_id.as_str()).chain(fetched_data.map(|d| d.file_id.as_str())).collect();
-        let mut guard = shared.seed.lock().expect("never poisoned");
-        let seed = guard.take().expect("open");
-        *guard = Some(seed.retain(|line| planned.contains(line.file_id.as_str())).map_err(|e| seed_failed(e.to_string()))?);
+    let to_come = |file: &&FileMeta| !already.contains(&file.file_id) && fetched_data.is_none_or(|d| d.file_id != file.file_id) && !(is_own_code(&file.path) && on_disk(options.vault, &file.path).exists());
+    let blob_bytes = plan.blobs.iter().chain(&plan.own_code).filter(to_come).fold(0u64, |sum, f| sum.saturating_add(f.size));
+    let notes_bytes = plan.notes.iter().filter(|n| !already.contains(&n.file_id)).fold(0u64, |sum, n| sum.saturating_add(n.size));
+    let free = options.free_bytes.map_or_else(|| crate::win::free_space(options.vault).ok(), Some);
+    report.notes_only = free.is_some_and(|free| blob_bytes.saturating_add(notes_bytes).saturating_add(SPARE_BYTES) > free);
+    if report.notes_only {
+        let here = |file: &FileMeta| !to_come(&file);
+        plan.blobs.retain(here);
+        plan.own_code.retain(here);
     }
 
     // The totals: the plan, and data.json when it was fetched above though the plan now leaves it out. data.json's
@@ -1368,7 +1379,7 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
             && let Ok(stat) = fs::metadata(&target)
         {
             let line = SeedLine { size: stat.len(), mtime: stat.modified().map(mtime_ms).unwrap_or(0), ..seed_line(file, SeedKind::Blob, file.version, file.hash.clone()) };
-            if let Err(e) = shared.seed.lock().expect("never poisoned").as_mut().expect("open").append(&line) {
+            if let Err(e) = shared.seed.lock().expect("never poisoned").as_mut().expect("open").put(&line) {
                 own_failed.get_or_insert(e.to_string());
             }
         }
@@ -2172,20 +2183,139 @@ mod tests {
     }
 
     #[test]
-    fn an_old_copy_that_cant_be_removed_is_counted_and_the_download_goes_on() {
+    fn an_old_copy_that_cant_be_removed_keeps_its_line_and_the_download_goes_on() {
+        // Kills: a stuck old copy aborting the run, or losing its line (the plugin would upload it as a new file),
+        // or a moved one fetched again at its new path beside it.
         let vault = Vault::new("readonly");
-        let (mut snapshot, fake) = world(&[("c", "c.bin", b"cccc"), ("d", "d.bin", b"dddd")], &[]);
+        let (mut snapshot, fake) = world(&[("c", "c.bin", b"cccc"), ("m", "m.bin", b"mmmm"), ("d", "d.bin", b"dddd")], &[]);
         let device = device();
         let options = options(&vault.0, &device, &[]);
         run(&snapshot, &fake, &options);
-        // Held open sharing nothing (an antivirus scanning it, say), so it can't be removed now.
+        // Held open sharing nothing (an antivirus scanning them, say), so they can't be removed now.
         use std::os::windows::fs::OpenOptionsExt;
-        let held = File::options().read(true).share_mode(0).open(on_disk(&vault.0, "c.bin")).unwrap();
+        let held: Vec<File> = ["c.bin", "m.bin"].iter().map(|p| File::options().read(true).share_mode(0).open(on_disk(&vault.0, p)).unwrap()).collect();
         snapshot.files[0].deleted = true;
+        snapshot.files[1].path = "New/m.bin".into();
+        let calls = fake.chunk_calls.load(Ordering::SeqCst);
         let report = download(&snapshot, &fake, &options, &mut |_, _, _, _| {}, &|| false);
         drop(held);
         let report = report.unwrap();
-        assert_eq!((report.old_copies_left, report.removed, report.files_done), (1, 0, 1));
+        assert_eq!((report.old_copies_left, report.removed, report.files_done), (2, 0, 2));
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), calls, "the moved one isn't fetched again: the plugin moves it");
+        assert!(vault.read("New/m.bin").is_none());
+        let lined: HashSet<String> = vault.seed().into_iter().map(|l| l.path).collect();
+        assert_eq!(lined, HashSet::from(["c.bin".to_string(), "m.bin".to_string(), "d.bin".to_string()]));
+    }
+
+    /** A file the test holds open with no delete sharing, until it lets go (the rename over it fails meanwhile). */
+    static HELD: Mutex<Option<File>> = Mutex::new(None);
+
+    #[test]
+    fn a_replacement_whose_rename_fails_puts_the_old_line_back() {
+        // Kills: take_back not restoring the line it replaced (setup would forget it wrote the old copy).
+        let vault = Vault::new("takeback");
+        let (mut snapshot, mut fake) = world(&[("x", "x.bin", b"version1")], &[]);
+        let device = device();
+        let options = options(&vault.0, &device, &[]);
+        run(&snapshot, &fake, &options);
+        snapshot.files[0] = FileMeta { version: 2, ..listed(&mut fake, "x", "x.bin", b"version2!") };
+        let target = on_disk(&vault.0, "x.bin");
+        *fake.on_fetch.lock().unwrap() = Some(Box::new(move || {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ only: reading it (the check) works, replacing it fails (os error 5).
+            *HELD.lock().unwrap() = Some(File::options().read(true).share_mode(1).open(&target).unwrap());
+        }));
+        let (report, _) = run(&snapshot, &fake, &options);
+        HELD.lock().unwrap().take();
+        assert_eq!((report.given_up, report.files_done), (1, 0));
+        let seed = vault.seed();
+        assert_eq!((seed.len(), seed[0].version), (1, 1), "the old line is back");
+        assert_eq!(vault.read("x.bin").unwrap(), b"version1");
+    }
+
+    #[test]
+    fn room_is_counted_from_what_is_still_to_come_and_lines_survive_notes_only() {
+        // Kills: files already here counted as room needed (a resumed run would go notes-only for nothing), and
+        // notes-only dropping the lines of attachments setup wrote.
+        let vault = Vault::new("room");
+        let (mut snapshot, mut fake) = world(&[("a", "a.bin", &[1; 8]), ("b", "b.bin", &[2; 8])], &[("n", "n.md", "note")]);
+        let device = device();
+        let mut options = options(&vault.0, &device, &[]);
+        options.free_bytes = Some(SPARE_BYTES + 16);
+        let (first, _) = run(&snapshot, &fake, &options);
+        assert_eq!((first.notes_only, first.files_done), (false, 3));
+
+        options.free_bytes = Some(SPARE_BYTES);
+        let (second, _) = run(&snapshot, &fake, &options);
+        assert!(!second.notes_only, "nothing left to fetch needs room");
+        assert_eq!(second.files_done, 3);
+
+        // A new attachment that doesn't fit: notes only, and the two already here keep their lines.
+        snapshot.files.push(listed(&mut fake, "c", "c.bin", &[3; 8]));
+        let (third, _) = run(&snapshot, &fake, &options);
+        assert!(third.notes_only);
+        assert_eq!((third.files_done, third.files_total), (3, 3));
+        assert!(vault.read("c.bin").is_none());
+        let lined: HashSet<String> = vault.seed().into_iter().map(|l| l.path).collect();
+        assert_eq!(lined, HashSet::from(["a.bin".to_string(), "b.bin".to_string(), "n.md".to_string()]));
+    }
+
+    #[test]
+    fn an_attachment_edited_to_another_size_at_the_same_time_is_the_persons() {
+        // Kills: a blob's line proven without its size.
+        let vault = Vault::new("blobsize");
+        let (mut snapshot, mut fake) = world(&[("x", "x.bin", b"version1")], &[]);
+        let device = device();
+        let options = options(&vault.0, &device, &[]);
+        run(&snapshot, &fake, &options);
+        let target = on_disk(&vault.0, "x.bin");
+        let before = fs::metadata(&target).unwrap().modified().unwrap();
+        fs::write(&target, b"longer edit").unwrap();
+        File::options().write(true).open(&target).unwrap().set_modified(before).unwrap();
+        snapshot.files[0] = FileMeta { version: 2, ..listed(&mut fake, "x", "x.bin", b"version2!") };
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!((report.files_done, report.left_in_place), (0, 1));
+        assert_eq!(vault.read("x.bin").unwrap(), b"longer edit");
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_letter_case_replaces_setups_copy_in_place() {
+        let vault = Vault::new("caserename");
+        let (mut snapshot, fake) = world(&[("x", "notes/x.bin", b"xxxx")], &[]);
+        let device = device();
+        let options = options(&vault.0, &device, &[]);
+        run(&snapshot, &fake, &options);
+        snapshot.files[0].path = "notes/X.bin".into();
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!((report.files_done, report.left_in_place, report.removed), (1, 0, 0));
+        assert_eq!(vault.read("notes/X.bin").unwrap(), b"xxxx");
+        let seed = vault.seed();
+        assert_eq!(seed.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["notes/X.bin"], "one line, under the new name");
+    }
+
+    #[test]
+    fn a_seed_line_with_a_lookalike_path_touches_nothing() {
+        // Kills: seed lines filtered by Windows' names alone (a short name or a case twin of .oxidian could name
+        // another file here, which the "gone on the server" branch would remove).
+        let vault = Vault::new("lookalikeline");
+        let header = SeedHeader { v: 1, server: "https://s.example".into(), vault: "family".into(), device_id: "d".into(), made: 1 };
+        fs::create_dir_all(vault.0.join(".oxidian")).unwrap();
+        let mut text = serde_json::to_string(&header).unwrap() + "\n";
+        for path in ["ABCDE~1.bin", ".Oxidian/keep.bin"] {
+            let disk = on_disk(&vault.0, path);
+            fs::create_dir_all(disk.parent().unwrap()).unwrap();
+            fs::write(&disk, b"keep me").unwrap();
+            let stat = fs::metadata(&disk).unwrap();
+            let line = SeedLine { file_id: path.into(), path: path.into(), kind: SeedKind::Blob, version: 1, hash: String::new(), size: stat.len(), mtime: mtime_ms(stat.modified().unwrap()) };
+            text += &(serde_json::to_string(&line).unwrap() + "\n");
+        }
+        fs::write(vault.0.join(SEED_FILE), text).unwrap();
+        let (snapshot, fake) = world(&[], &[]);
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!(report.removed, 0);
+        assert_eq!(vault.read("ABCDE~1.bin").unwrap(), b"keep me");
+        assert_eq!(vault.read(".Oxidian/keep.bin").unwrap(), b"keep me");
     }
 
     #[test]
