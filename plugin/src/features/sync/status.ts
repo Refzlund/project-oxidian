@@ -1,4 +1,4 @@
-import { setIcon } from 'obsidian'
+import { Notice, setIcon } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { SyncState } from './index'
 
@@ -43,5 +43,36 @@ export class SyncStatusBar {
 		this.el.setAttribute('aria-label', detail ?? label.text)
 		this.el.setAttribute('data-tooltip-position', 'top')
 		this.el.toggle(state !== 'off')
+	}
+}
+
+/** The part of Obsidian's `Notice` a progress notice uses. */
+interface OpenNotice {
+	setMessage(message: string): unknown
+	hide(): void
+}
+
+/**
+ * On a phone or tablet, which has no status bar: one notice kept open while a big sync runs, its words changed
+ * in place as the count moves (never closed and opened again), and closed when the sync ends. Tapped away, it
+ * stays away until the next big sync.
+ */
+export class SyncProgressNotice {
+	private notice: OpenNotice | null = null
+	private words = ''
+
+	/** @param open - Opens a notice that stays until hidden (Obsidian's, with no timeout); tests replace it. */
+	constructor(private readonly open: (words: string) => OpenNotice = (words) => new Notice(words, 0)) {}
+
+	/** @param words - What the notice says now, or null to close it (the sync ended). */
+	show(words: string | null): void {
+		if (words === null) {
+			this.notice?.hide()
+			this.notice = null
+			return
+		}
+		if (!this.notice) this.notice = this.open(words)
+		else if (words !== this.words) this.notice.setMessage(words)
+		this.words = words
 	}
 }

@@ -264,6 +264,9 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
+		this.wholeCount = null;
+		this.wholeListAsked = false;
 		this.ready = (async () => {
 			await this.claimStore();
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
@@ -1087,7 +1090,7 @@ export class SyncEngine {
 		const wanted = files.filter((file) => partOf(file.path) && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !this.tree.byFile(file.fileId));
 		const count = new PullCount();
 		for (const file of wanted) {
-			const bytes = this.arriving(file, false);
+			const bytes = this.arriving(file);
 			if (bytes !== null) count.expect(file.fileId, bytes);
 		}
 		await this.counting(count, async () => {
@@ -1851,28 +1854,39 @@ export class SyncEngine {
 	 * pass, so it can't hold up everything after it.
 	 */
 	private async pullNow(): Promise<void> {
-		const count = new PullCount();
+		// A read the server stopped (its limits, the network) goes on, next time, with the whole list's count it had.
+		const count = this.wholeCount ?? new PullCount();
 		return this.counting(count, () => this.readLog(count));
 	}
 
+	/**
+	 * The count of a first sync's read made from the server's whole list, kept until the read reaches the end of the
+	 * log, so a read retried within this session (after a failure) neither loses its total nor asks for the list
+	 * again: the list is the heaviest request there is. A new session (a restart) asks for it once more.
+	 */
+	private wholeCount: PullCount | null = null;
+	/** Whether this session asked for the whole list already (once per session, whatever the answer). */
+	private wholeListAsked = false;
+
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
-		// Whether `count` holds the server's whole list (then later pages can't add more than stragglers).
-		let listed = false;
 		try {
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
 				const page = await this.api.changes(from);
 				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
-				if (first && page.more && (from === 0 || (await this.ports.store.get<boolean>(READING_ALL)))) {
+				// From the start, only for a device holding nothing yet: a first device reading back its own uploads
+				// has nothing to fetch, and its list would be asked for in vain.
+				if (first && page.more && !this.wholeListAsked && (from === 0 ? this.tree.size === 0 : await this.ports.store.get<boolean>(READING_ALL))) {
+					this.wholeListAsked = true;
 					if (from === 0) await this.ports.store.set(READING_ALL, true);
-					listed = await this.expectWholeList(count);
+					if (await this.expectWholeList(count)) this.wholeCount = count;
 				}
-				count.more = page.more && !listed;
+				count.more = page.more && count !== this.wholeCount;
 				for (const entry of page.entries) {
 					if (entry.action === 'hidden') continue;
-					const bytes = this.arriving(entry.file, entry.action === 'note');
+					const bytes = this.arriving(entry.file);
 					if (bytes !== null) count.expect(entry.file.fileId, bytes);
 				}
 				this.headsAhead.clear();
@@ -1880,6 +1894,9 @@ export class SyncEngine {
 				for (const entry of page.entries) {
 					const path = entry.action === 'hidden' ? entry.path : entry.file.path;
 					this.progressOf.current = path;
+					// A note this device has comes down only if the log's change isn't already here (its own upload
+					// is logged too, with nothing to tell it apart): it's counted once its sync says it received some.
+					const received = this.progressOf.downloaded.files;
 					try {
 						await this.apply(entry);
 						if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
@@ -1900,7 +1917,10 @@ export class SyncEngine {
 						this.events.emit('error', { message: why, path });
 					} finally {
 						this.progressOf.current = null;
-						if (entry.action !== 'hidden') count.applied(entry.file.fileId);
+						if (entry.action !== 'hidden') {
+							if (entry.file.kind === 'note' && this.progressOf.downloaded.files > received) count.expect(entry.file.fileId, 0);
+							count.applied(entry.file.fileId);
+						}
 					}
 				}
 				this.position = page.next;
@@ -1908,6 +1928,7 @@ export class SyncEngine {
 				await this.ports.store.set('position', this.position);
 				if (!page.more) break;
 			}
+			this.wholeCount = null;
 			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
 			this.progressOf.pullFailed = null;
 			await this.placeStagedPlugins();
@@ -1948,7 +1969,7 @@ export class SyncEngine {
 		}
 		for (const file of files) {
 			if (this.retryRemote.has(file.fileId)) continue;
-			const bytes = this.arriving(file, false);
+			const bytes = this.arriving(file);
 			if (bytes !== null) count.expect(file.fileId, bytes);
 		}
 		return true;
@@ -1956,11 +1977,13 @@ export class SyncEngine {
 
 	/**
 	 * Whether applying the server's `file` writes it here: its bytes counted, or null when nothing comes down
-	 * (deleted, not kept here, only followed by a placeholder, or the same content). A placeholder counts 0 bytes (its content isn't fetched), and so does a note: the server's
-	 * list doesn't carry a note's size. `changed`: the log says a note changed (its entry carries no content hash).
+	 * (deleted, not kept here, only followed by a placeholder, or the same content). A placeholder counts 0 bytes
+	 * (its content isn't fetched), and so does a note: the server's list doesn't carry a note's size. A note this
+	 * device has is never expected here: nothing in the list or the log says whether its change is already here
+	 * (this device's own uploads are logged too), so `readLog` counts it only once it has really come down.
 	 * Mirrors `apply`'s choices; a miss only skews the count, never what's synced.
 	 */
-	private arriving(file: FileMeta, changed: boolean): number | null {
+	private arriving(file: FileMeta): number | null {
 		if (file.deleted || !syncs(classify(this.ctx, file.path))) return null;
 		const rec = this.tree.byFile(file.fileId);
 		if (!rec) {
@@ -1970,7 +1993,7 @@ export class SyncEngine {
 			return placeholder || file.kind === 'note' ? 0 : file.size;
 		}
 		if (rec.placeholder) return null;
-		if (file.kind === 'note') return changed && !this.notes.isLive(file.fileId) ? 0 : null;
+		if (file.kind === 'note') return null;
 		return file.hash === rec.hash ? null : file.size;
 	}
 

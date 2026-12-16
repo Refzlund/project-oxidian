@@ -28,7 +28,7 @@ import { PluginSync } from './plugin-sync'
 import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
 import type { NoteText } from './rules'
 import { bigDownload, describe } from './status-text'
-import { SyncStatusBar } from './status'
+import { SyncProgressNotice, SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
@@ -687,32 +687,42 @@ export class SyncController {
 		return me ? { name: me.name, admin: !!me.admin } : null
 	}
 
-	/** The size of the download views without a status bar announce now (see `bigDownload`), as last told them. */
+	/** The big download views without a status bar announce now (see `bigDownload`): its size as it started. */
 	private announced: number | null = null
 
-	/** The download views without a status bar announce now, or null: they listen through `onChange`. */
+	/** A big download running now, by its size as it started, or null: views listen through `onChange`. */
 	get bigDownload(): number | null {
 		return this.announced
 	}
+
+	/** Whether this is a phone or tablet, which has no status bar. Tests replace it. */
+	isMobile = Platform.isMobile
+	/** On a phone, where a big download's count shows instead of in the status bar. */
+	private readonly progressNotice = new SyncProgressNotice()
 
 	private showProgress(): void {
 		const progress = this.progress
 		const state = this.device
 		if (!progress || !state) {
-			if (this.announced !== null) {
-				this.announced = null
-				this.emit()
-			}
+			this.progressNotice.show(null)
+			this.announce(null)
 			return
 		}
 		const text = describe(progress, state.device.server, Date.now())
 		this.status.show(this.state, text.short, text.beside)
-		// Listeners hear of a big download starting and ending, never of each second's count.
 		const big = bigDownload(progress)
-		if (big !== this.announced) {
-			this.announced = big
-			this.emit()
-		}
+		if (this.isMobile) this.progressNotice.show(big === null ? null : text.short)
+		this.announce(big)
+	}
+
+	/**
+	 * Tells listeners when a big download starts or ends, never when its count moves: its total can grow by a
+	 * file or two (made meanwhile), and a view would show its notice again for each.
+	 */
+	private announce(big: number | null): void {
+		if ((big === null) === (this.announced === null)) return
+		this.announced = big
+		this.emit()
 	}
 
 	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */

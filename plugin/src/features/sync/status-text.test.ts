@@ -74,6 +74,15 @@ test('words beside the status bar icon only while there is a lot to do', () => {
 		expect(at(over).beside).toBeNull()
 })
 
+test('offline, the state is said rather than a count, and no download is announced', () => {
+	const s = at({ connected: false, state: 'offline', lastSynced: 1_000_000 - 3_600_000, pull: { done: 10, total: 300, bytesDone: 0, bytesTotal: 0, more: false } })
+	expect(s.activity).toBe('Offline. Last in sync an hour ago.')
+	expect(s.short).toBe('Offline: changes are kept and sent when back online')
+	expect(s.beside).toBeNull()
+	expect(s.fraction).toBeNull()
+	expect(bigDownload({ ...base, connected: false, state: 'offline', pull: { done: 10, total: 300, bytesDone: 0, bytesTotal: 0, more: false } })).toBeNull()
+})
+
 test('a big download is announced by its size, only while its total is known', () => {
 	const p = (total: number, more = false) => ({ ...base, state: 'syncing' as const, pull: { done: 7, total, bytesDone: 0, bytesTotal: 0, more } })
 	expect(bigDownload(p(BIG_DOWNLOAD))).toBe(BIG_DOWNLOAD)

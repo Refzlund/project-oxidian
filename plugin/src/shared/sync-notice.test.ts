@@ -32,8 +32,9 @@ describe('sync notice', () => {
 			for (const fn of listeners) fn()
 		}
 		set({ bigDownload: 5000 })
-		// Each second's refresh, and other changes, while the same download runs: nothing new.
+		// Each second's refresh, and other changes, while the same download runs: nothing new, even its size moving.
 		set({})
+		set({ bigDownload: 5001 })
 		set({ state: 'syncing' })
 		// Offline wins while it lasts; the download is announced again after.
 		set({ state: 'offline' })
@@ -46,7 +47,7 @@ describe('sync notice', () => {
 			null,
 			'Syncing: Syncing: receiving 5,000 files from the server. Oxidian settings show how far it got.',
 			'Offline: Offline: changes are kept and sent when back online',
-			'Syncing: Syncing: receiving 5,000 files from the server. Oxidian settings show how far it got.',
+			'Syncing: Syncing: receiving 5,001 files from the server. Oxidian settings show how far it got.',
 			null,
 			'Syncing: Syncing: receiving 300 files from the server. Oxidian settings show how far it got.',
 			null

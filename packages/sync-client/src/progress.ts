@@ -10,13 +10,16 @@ export interface SyncProgress {
 	/**
 	 * The files coming down from the server now, counted per file as each is written here: by count and by the
 	 * files' sizes (what they are, not what travelled: chunks already here don't travel). Null when nothing is.
-	 * - A read of the server's changes counts the files it will write here: new ones, and changed ones (a blob whose
-	 *   content differs; a note the log says changed). Not files this device doesn't keep, deletions, moves, nor
-	 *   files only followed by a placeholder. A file arriving as a placeholder (on demand) counts as one file of
-	 *   0 bytes: it's written, but nothing of its content is fetched. Notes count 0 bytes too (the server's list
-	 *   doesn't carry their size), so the bytes are the attachments' alone: go by `done`/`total` for how far along.
-	 * - A first sync, or one a restart cut short, counts from the server's whole list of files, so `total` is
-	 *   known from the start and `more` is false. Otherwise the total grows as each page of the log is read (500
+	 * - A read of the server's changes counts the files it will write here: new ones, and blobs whose content
+	 *   differs. A note this device already has counts only once its change has really come down (`total` grows
+	 *   with it): the log can't tell another device's edit from this device's own upload. Not counted: files this
+	 *   device doesn't keep, deletions, moves, files only followed by a placeholder, and this device's own uploads.
+	 *   A file arriving as a placeholder (on demand) counts as one file of 0 bytes: it's written, but nothing of its
+	 *   content is fetched. Notes count 0 bytes too (the server's list doesn't carry their size), so the bytes are
+	 *   the attachments' alone: go by `done`/`total` for how far along.
+	 * - A first sync longer than a page, or one a restart cut short, counts from the server's whole list of files
+	 *   (asked for once per session), so `total` is known from the start and `more` is false. If the list can't
+	 *   be had, it counts like any other read. Otherwise the total grows as each page of the log is read (500
 	 *   entries at a time), and `more` says further pages wait: the total so far is a lower bound.
 	 * - Downloads of parts this device keeps again count the same way, with `more` false.
 	 * A file that fails counts as done (it's set aside and tried again later): `done` reaches `total`.
