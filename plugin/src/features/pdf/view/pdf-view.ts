@@ -12,6 +12,8 @@ import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
+import { createTextEditor } from '../../drawings/markdown-editor'
+import { plainFieldTyping, typingRulesOf } from '../../variables/plain-field-typing'
 import type { VariablesService } from '../../variables/service'
 import { DrawingSession, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
@@ -246,6 +248,12 @@ export class PdfEditor extends Component {
 		}
 		const host: DrawingHost = {
 			renderText: (el, text, id, edit) => this.#renderText(el, text, id, edit),
+			// Text boxes are typed in Obsidian's editor, as a drawing's are: maths, `{{` values and answers live as
+			// they're typed. Its note is the companion note, as for `renderText`.
+			createTextEditor: (el, options) => createTextEditor(this.app, el, { ...options, sourcePath: this.#notePath() }),
+			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(this.plugin.settings.data)),
+			// (A double-click that misses a word meant to be selected mustn't leave a text box: the Text tool places one.)
+			textOnDoubleClick: false,
 			// The embed tools (B and W): links are read from the companion note, as text boxes' are.
 			renderEmbed: (el, link) => renderVaultEmbed(this.app, el, link, this.#notePath()),
 			pickEmbed: () => pickEmbedTarget(this.app, this.#notePath()),
