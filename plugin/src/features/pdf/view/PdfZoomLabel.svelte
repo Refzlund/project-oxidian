@@ -1,5 +1,5 @@
 <!--
-	The zoom in the editor's top centre, as people count it for a PDF: 100% is actual size (96 dpi, a point
+	The zoom (in the view's top-left column, `controls-place.ts`; an embed's top centre), as people count it for a PDF: 100% is actual size (96 dpi, a point
 	being 1/72 inch), not one world unit per pixel as the editor's own label counts. Click for 100%, right-click
 	(or long-press, or Shift+F10) for fits. It stands in for the editor's label, which the PDF view hides.
 -->

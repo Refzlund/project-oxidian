@@ -1,5 +1,6 @@
 <!--
-	The PDF view's controls in the editor's top centre, before its zoom: the page field (`3 / 24`, type a page
+	The PDF view's controls in the editor's top left, under undo and redo and above its zoom
+	(`controls-place.ts`): the page field (`3 / 24`, type a page
 	number and press Enter), find (Ctrl/Cmd+F), whose bar opens below them, *Back* after a zoom to area, *Show
 	originals* when a page has cleared areas, the read-only notice and a failed save's notice. State lives in `controls.svelte.ts`;
 	this is markup and wiring only.

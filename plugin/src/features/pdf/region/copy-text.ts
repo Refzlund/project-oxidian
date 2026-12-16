@@ -1,4 +1,5 @@
-import type { PdfTarget } from '../core/types'
+import { embedLayers, type EmbedLayer, type PdfTarget } from '../core/types'
+import { layersFromSetting } from '../embed/plan'
 import { safeFileName } from '../tools/naming'
 import type { PageRegion } from './geometry'
 
@@ -29,6 +30,24 @@ export function embedChoice(region: PageRegion | null, selected: PageRegion | nu
 	if (region) return { target: { page: region.page, rect: region.rect }, what: 'Region embed copied' }
 	if (selected) return { target: { page: selected.page, rect: selected.rect }, what: 'Embed of the selection copied' }
 	return page === null ? null : { target: { page }, what: `Embed of page ${page} copied` }
+}
+
+/**
+ * A place to embed, saying whether its annotations show (*Copy embed link* and *Copy embed link without
+ * annotations*). The link says only what differs from the `embedLayers` setting for its kind, as an embed's
+ * own menu writes `&annotations=` (`embed/plan.ts` `withLayers`): with every layer on by default (the
+ * setting's default), a link with annotations is the bare link, and one without ends in `&annotations=none`.
+ * @param withAnnotations - true: every layer an embed can show; false: none of them
+ * @param setting - the `embedLayers` setting for the target's kind (`embed/plan.ts` `embedKindOf`)
+ * @example embedTarget({ page: 3 }, false, 'highlights,ink,shapes,text,comments,bookmarks,covers') // { page: 3, annotations: [] }
+ */
+export function embedTarget(target: PdfTarget, withAnnotations: boolean, setting: string): PdfTarget {
+	const wanted: EmbedLayer[] = withAnnotations ? [...embedLayers] : []
+	const fallback = layersFromSetting(setting)
+	const rest = { ...target }
+	delete rest.annotations
+	// (Both are subsets of the same layers, so the same count is the same set: all of them, or none.)
+	return fallback.length === wanted.length ? rest : { ...rest, annotations: wanted }
 }
 
 /**
