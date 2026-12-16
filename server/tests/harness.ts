@@ -4,6 +4,7 @@ import {
 	keysFrom,
 	MemoryFs,
 	MemoryStore,
+	type NoteMerges,
 	setupVault,
 	SyncEngine,
 	type DeviceInfo,
@@ -37,6 +38,8 @@ export interface JoinOptions {
 	fs?: MemoryFs;
 	/** Its network (default: `fetch`), for a test that counts or holds requests. */
 	fetch?: typeof fetch;
+	/** Features' merges for notes no editor holds (as the plugin's sync feature gives every engine). */
+	merges?: NoteMerges;
 }
 
 export class World {
@@ -83,7 +86,8 @@ export class World {
 			adoptConfig: joined && this.adoptConfig,
 			liveBatchMs: this.liveBatchMs,
 			build: this.build,
-			joinChoices
+			joinChoices,
+			merges: options.merges
 		});
 		const events: TestDevice['events'] = [];
 		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)

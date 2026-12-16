@@ -40,25 +40,35 @@ export class Transfers {
 		return { hash: await contentHash(chunks), size: chunks.reduce((n, c) => n + c.size, 0), chunks };
 	}
 
-	/** Downloads a file's chunks, checking each hash, into a temporary file renamed into place. */
 	/**
 	 * Downloads a file's chunks, checking each hash, into a temporary file renamed into place. The chunk list must
-	 * add up to the file's recorded size and hash first: a list that doesn't is refused, never written.
+	 * add up to the file's recorded size and hash first: a list that doesn't is refused, never written. While it
+	 * runs, `Progress.file` names it with its bytes so far.
 	 */
 	async download(meta: FileMeta, path: string): Promise<void> {
 		const api = this.api;
 		const progress = this.progress;
 		const chunks = meta.chunks ?? [];
 		if (chunks.reduce((n, c) => n + c.size, 0) !== meta.size || (await contentHash(chunks)) !== meta.hash) throw new SyncError('bad-hash');
+		// Its own entry, so a later download can't be cleared by this one's end (only one runs at a time today).
+		const file = { path, bytesDone: 0, bytesTotal: meta.size };
 		async function* pieces(): AsyncGenerator<Uint8Array> {
 			for (const c of chunks) {
 				const bytes = await api.getChunk(c.hash);
 				if (bytes.length !== c.size || (await sha256(bytes)) !== c.hash) throw new SyncError('bad-hash');
-				if (progress) progress.downloaded.bytes += bytes.length;
+				if (progress) {
+					progress.downloaded.bytes += bytes.length;
+					file.bytesDone += bytes.length;
+				}
 				yield bytes;
 			}
 		}
-		await this.fs.write(path, pieces());
+		if (progress) progress.file = file;
+		try {
+			await this.fs.write(path, pieces());
+		} finally {
+			if (progress?.file === file) progress.file = null;
+		}
 	}
 
 	async text(meta: FileMeta): Promise<string> {

@@ -3,6 +3,7 @@ import {
 	claimInvite,
 	generateKeys,
 	keysFrom,
+	NoteMerges,
 	setupVault,
 	SyncEngine,
 	StoreOfAnotherDevice,
@@ -44,6 +45,11 @@ const RESCAN_MS = 60_000
 /** Everything sync does inside Obsidian: pairing, the engine's lifetime, vault events, editors, status. */
 export class SyncController {
 	engine: SyncEngine | null = null
+	/**
+	 * Features' own merges for notes no editor holds (`merges.register(owner, owns, merge)`): kept for the plugin's
+	 * life and given to every engine, so a feature registers once, whether or not sync is on yet.
+	 */
+	readonly merges = new NoteMerges()
 	/** The Sharing view and the vault's marks for Private folders. */
 	sharing: SharingFeature | null = null
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
@@ -230,6 +236,7 @@ export class SyncController {
 			fetch: (input, init) => fetch(input, init),
 			socket: (url) => new WebSocket(url) as unknown as SocketLike,
 			build: this.plugin.manifest.version,
+			merges: this.merges,
 			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine

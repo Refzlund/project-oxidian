@@ -9,6 +9,7 @@ const base: SyncProgress = {
 	pull: null,
 	log: { position: 10, head: 10 },
 	current: null,
+	file: null,
 	uploaded: { files: 0, bytes: 0 },
 	downloaded: { files: 0, bytes: 0 },
 	synced: 0,

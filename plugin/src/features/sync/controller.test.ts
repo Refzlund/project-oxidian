@@ -216,6 +216,19 @@ describe('the first start of a pairing the setup program made', () => {
 		}
 	})
 
+	test("features' merges reach every engine sync starts, the same ones after a stop and start", async () => {
+		const { sync } = await started()
+		const mergesOf = () => (sync.engine as unknown as { ctx: { merges: unknown } }).ctx.merges
+		expect(mergesOf()).toBe(sync.merges)
+		await sync.stop()
+		await quietly(() => sync.start())
+		try {
+			expect(mergesOf()).toBe(sync.merges)
+		} finally {
+			await sync.stop()
+		}
+	})
+
 	test('editors waiting for their note bind again when sync connects, once per connection', async () => {
 		const { sync } = await started()
 		let refreshed = 0
@@ -256,6 +269,7 @@ describe('the status bar during a long sync', () => {
 		pull: null,
 		log: { position: 0, head: 0 },
 		current: null,
+		file: null,
 		uploaded: { files: 0, bytes: 0 },
 		downloaded: { files: 0, bytes: 0 },
 		synced: 0,
