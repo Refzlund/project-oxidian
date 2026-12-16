@@ -31,6 +31,16 @@ export interface SyncProgress {
 	log: { position: number; head: number };
 	/** The file being uploaded or downloaded now. */
 	current: string | null;
+	/**
+	 * The one file being downloaded whole now, with its bytes so far: a placeholder brought down (`downloadNow`, or
+	 * its part kept again) or a file the server changed. What a view waiting for that file shows as a bar.
+	 * - A file other than a note counts its chunks as they arrive: `bytesDone` climbs to `bytesTotal`.
+	 * - A note comes down as one document, not in chunks: `bytesDone` stays 0 until it is written, and the entry
+	 *   then goes. `bytesTotal` is its size as the placeholder recorded it.
+	 * Null when no such download is running. (A text file's chunks read for a merge, and a version brought back
+	 * from history, aren't this: the first isn't named, the second sets `file` without `current`.)
+	 */
+	file: { path: string; bytesDone: number; bytesTotal: number } | null;
 	/** Since the engine started. Bytes count what actually travelled (chunks the server already had don't). */
 	uploaded: { files: number; bytes: number };
 	downloaded: { files: number; bytes: number };
@@ -97,6 +107,8 @@ export class Progress {
 	position = 0;
 	head = 0;
 	current: string | null = null;
+	/** See `SyncProgress.file`; set by the download itself (`Transfers.download`, `SyncEngine.downloadPlaceholder`). */
+	file: SyncProgress['file'] = null;
 	readonly uploaded = { files: 0, bytes: 0 };
 	readonly downloaded = { files: 0, bytes: 0 };
 	/**
@@ -125,6 +137,7 @@ export class Progress {
 			pull: this.pull?.view() ?? null,
 			log: { position: this.position, head: Math.max(this.head, this.position) },
 			current: this.current,
+			file: this.file && { ...this.file },
 			uploaded: { ...this.uploaded },
 			downloaded: { ...this.downloaded },
 			synced,

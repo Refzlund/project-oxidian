@@ -2,6 +2,7 @@
  * The engine talks only to these. The plugin passes Obsidian-backed ones; tests pass in-memory ones.
  */
 import type { DeviceModeSetting } from './device-modes';
+import type { NoteMerges } from './note-merges';
 
 export interface Stat {
 	size: number;
@@ -108,6 +109,11 @@ export interface Ports {
 	deviceFiles?: string[];
 	/** This device joined an existing vault: on its first complete sync the vault's settings win (see `Ctx.adoptConfig`). */
 	adoptConfig?: boolean;
+	/**
+	 * Features' own merges for notes no editor holds, by path (see `NoteMerges`): kept by the caller, so they outlive
+	 * the engine. None: every note merges line by line.
+	 */
+	merges?: NoteMerges;
 	/** How long an open note's edits are gathered before they go out (default `LIMITS.liveBatchMs`; tests use less). */
 	liveBatchMs?: number;
 	/**
