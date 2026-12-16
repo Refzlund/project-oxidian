@@ -226,6 +226,11 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	(sql) => {
 		addColumn(sql, 'people', 'color', 'TEXT');
 		addColumn(sql, 'devices', 'build', 'TEXT');
+	},
+	// 22 (server 0.1.33, setup sync): the device an invite made, so the same device claiming it again (the setup
+	// program retrying a claim whose answer it lost) gets the same ids instead of `invite-used`.
+	(sql) => {
+		addColumn(sql, 'invites', 'used_by', 'TEXT');
 	}
 ];
 

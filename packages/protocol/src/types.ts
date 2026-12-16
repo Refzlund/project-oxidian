@@ -275,6 +275,8 @@ export interface JoinInfo {
  * - 403 `{"error":"forbidden"}`: a device code made by someone for another person's device (the answer would show
  *   the maker that person's own folders). Skip the folder choice; a device name may still be written.
  * - 404: a server older than 0.1.31. Skip the whole step, as for `plugin-too-old`.
+ *
+ * With `?nested=1` the answer is `JoinNestedFolders` instead (every depth); without it, always this one.
  */
 export interface JoinFolders {
 	/**
@@ -289,13 +291,51 @@ export interface JoinFolders {
 /** One top-level folder: its name (a path of one part, as `JoinFolderChoice.path` takes it) and what's in it. */
 export interface JoinFolder {
 	name: string;
-	/** Files in it, at any depth, that the joiner would get. */
+	/** Files in it, at any depth (hidden subfolders' too), that the joiner would get. */
 	files: number;
 	/**
 	 * The total size of its files other than notes, in bytes: roughly what keeping it here downloads. Notes count
 	 * as 0 (the server keeps them as edits, and knows no size for them); they're small next to pictures and PDFs.
 	 */
 	bytes: number;
+}
+
+/**
+ * GET `/join/<vault>/<code>/folders?nested=1` (server 0.1.33+): the vault's folders at EVERY depth, for a setup
+ * program that shows them as a tree. The same gate, refusals, privacy and one-minute keeping as `JoinFolders`
+ * (which stays the answer without `?nested=1`, unchanged for setup programs already out).
+ *
+ * → GOTCHA: a server older than 0.1.33 ignores `?nested=1` and answers `JoinFolders`, whose entries carry no
+ *   `path`. Those are top-level folders: read a missing `path` as `name` and the answer is a tree one level deep.
+ */
+export interface JoinNestedFolders {
+	/**
+	 * Each folder, at any depth, holding at least one file both the joiner and the code's maker may see (counted as
+	 * for `JoinFolders`). Ordered part by part, each part case-insensitively A to Z, so a folder's subfolders follow
+	 * it straight away (`Notes`, `Notes/Deep`, `Notes b`). Hidden folders (a part starting with `.`) are left out with
+	 * everything under them, at any depth. At most `LIMITS.joinFoldersMax`: the top level first (its first ones, as
+	 * `JoinFolders`), then each deeper level only if all of it fits; a level that doesn't is left out with everything
+	 * deeper, and the folders above it carry `more`. So every listed folder's parent is listed too, and no folder
+	 * shows only some of its subfolders. Its top-level entries are worked out as `JoinFolders`' folders are, but the
+	 * two shapes are kept apart (a minute each), so two answers may differ by what changed in between.
+	 */
+	folders: JoinNestedFolder[];
+}
+
+/** One folder of `JoinNestedFolders`: where it is (as `JoinFolderChoice.path` takes it), and what's in it. */
+export interface JoinNestedFolder extends JoinFolder {
+	/**
+	 * Its full path, parts joined by `/`, with no `/` at either end; its last part is `name`. Folders differing only
+	 * in letter case are one, each part spelled as the first in A-to-Z order, so a child's path starts with its
+	 * parent's path and a `/`.
+	 */
+	path: string;
+	/**
+	 * It has subfolders that weren't listed: the answer reached `LIMITS.joinFoldersMax` at their depth (server
+	 * 0.1.33+; absent otherwise). They are chosen with it (a choice covers everything below), and can't be chosen
+	 * about one by one.
+	 */
+	more?: true;
 }
 
 /** Who is signed in, as carried in a session token or socket ticket. */

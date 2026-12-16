@@ -63,6 +63,29 @@ export const DeviceAnswerSchema = v.object({
 	folders: v.nullable(v.array(v.string()))
 });
 
+/**
+ * `POST notes/texts` (0.1.33+): the asked-for notes' texts, in the order asked.
+ * → GOTCHA: `utf8` is standard base64 (with padding) of the text's UTF-8 bytes, never the text as a JSON string:
+ *   a Yjs text may hold a lone surrogate, which JSON writes as `\udXXX` and strict readers (Rust's serde_json)
+ *   refuse. WHATWG UTF-8 encoding writes it as EF BF BD, the bytes Obsidian's `writeFile(…, 'utf8')` writes, so
+ *   these bytes are exactly what a device's disk holds after it syncs the note.
+ */
+export const NoteTextsAnswerSchema = v.object({
+	notes: v.array(
+		v.object({
+			fileId: v.string(),
+			/** The file's version, as the snapshot lists it (a live edit to the text doesn't change it). */
+			version: v.number(),
+			utf8: v.string()
+		})
+	),
+	/** Ids that aren't a live note the caller may see: unknown, deleted, hidden from them, or a file kept whole. */
+	missing: v.array(v.string()),
+	/** Ids not looked at, because the answer reached `LIMITS.noteTextsBytes`: ask for them again. */
+	later: v.array(v.string())
+});
+export type NoteTextsAnswer = v.InferOutput<typeof NoteTextsAnswerSchema>;
+
 /** `POST devices/folders`: the key's folders as stored (`Calendar` always first). */
 export const WidgetFoldersAnswerSchema = v.object({ folders: v.array(v.string()) });
 

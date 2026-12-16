@@ -33,7 +33,7 @@ export const PONG = 'pong';
  * The newest server release this code knows. The server reports its own in /api/health; when it's older than the
  * plugin's, the plugin offers "Server update available". Bump it with each server release.
  */
-export const SERVER_VERSION = '0.1.32';
+export const SERVER_VERSION = '0.1.33';
 
 /**
  * The first release of the plugin that applies a join file's choices (`JoinChoices`: joining by itself with the
@@ -42,6 +42,21 @@ export const SERVER_VERSION = '0.1.32';
  * least this; otherwise it answers `plugin-too-old`. Keep it at or below `plugin/manifest.json` (a plugin test checks).
  */
 export const JOIN_CHOICES_PLUGIN = '0.1.1';
+
+/**
+ * The first server release the setup program may join and download a vault through before Obsidian opens: it has
+ * `POST notes/texts` (`NoteTextsRequest`) and answers a repeated claim by the same device key with the same ids.
+ * The setup program reads `/api/health`'s `version` and, for an older server, joins as before (on first start).
+ */
+export const SETUP_SYNC_SERVER = '0.1.33';
+
+/**
+ * The first plugin release that imports the setup program's file list (`.oxidian/setup-seed.jsonl`) on its first
+ * start, and fetches a note's server state before merging a disk edit into a note it never loaded. The setup
+ * program downloads a vault only when the ready vault's own copy of Oxidian is at least this; otherwise it joins
+ * as before. Keep it at or below `plugin/manifest.json` once that release ships (a plugin test checks).
+ */
+export const SETUP_SYNC_PLUGIN = '0.2.1';
 
 /** Whether release `a` is older than `b` (both "major.minor.patch"). */
 export function olderVersion(a: string, b: string): boolean {

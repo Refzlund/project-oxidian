@@ -49,8 +49,10 @@ export interface JoinTarget {
  * → KEY: `folders` and `quietDays` are in place before the device's first sync (kept with the pairing, and applied
  *   while the engine loads at every start until its store marks them applied, so a crash or a failed start doesn't
  *   lose them), so a folder set `skip` never comes down and a `demand` folder's files arrive as placeholders. Paths are inside the vault, with `/`, any
- *   depth (the setup program offers the top-level ones: GET `/join/<vault>/<code>/folders`, `JoinFolders`); a
- *   parent's choice is applied before its subfolders', in any order here. At most `LIMITS.joinFoldersMax` entries.
+ *   depth (the setup program offers them: GET `/join/<vault>/<code>/folders`, `JoinFolders`, the top-level ones, or
+ *   with `?nested=1`, `JoinNestedFolders`, every depth); a parent's choice is applied before its subfolders', in any
+ *   order here. At most `LIMITS.joinFoldersMax` entries, the most either answer lists, so a choice for every folder
+ *   offered fits.
  * → KEY: the vault's OWN synced copy of the plugin reads this file (the ready vault ships it), so the choices work
  *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one ignores them (0.1.0, released before join
  *   files existed, doesn't read the file at all). The server's `/folders` answers `plugin-too-old` then, and the
