@@ -405,6 +405,9 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 					update.docChanged ||
 					update.viewportChanged ||
 					update.selectionSet ||
+					// Obsidian shows a touched block's source only while the editor has focus, so where a block's answer
+					// goes (`inDisplayDrawing`) changes with focus alone.
+					update.focusChanged ||
 					modeChanged ||
 					parsed ||
 					refreshed ||
@@ -693,7 +696,8 @@ export function placeDisplayAnswers(view: EditorView, wanted: readonly DisplayAn
 		moved = true
 		// Obsidian's block draws its maths a promise later, emptying itself: after that (see the GOTCHA above).
 		if (drawing.classList.contains(mathsClass)) drawing.append(element)
-		else queueMicrotask(() => drawing.isConnected && drawing.append(element))
+		// (Not once a later placing has taken the answer off or drawn another: it would come back, kept by nothing.)
+		else queueMicrotask(() => drawing.isConnected && placed.get(from)?.element === element && drawing.append(element))
 	}
 	for (const [from, entry] of placed) {
 		if (kept.has(from)) continue

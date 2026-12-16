@@ -78,6 +78,7 @@ const { evaluateNote } = await import('./evaluate')
 const { variablesLivePreview } = await import('./live-preview')
 const { rememberDrawnText, setAnswerMenuHost } = await import('./answer-menu')
 const { bindFormulaMenu, registerCalculateInEditorMenu } = await import('./formula-menu')
+const { variablesReadingView } = await import('./reading-view')
 const { scan } = await import('./scan')
 const { editor, hostsOf } = await import('../maths-editor/test-editor')
 type View = import('../maths-editor/test-editor').View
@@ -265,7 +266,7 @@ describe('Reading view: the formula’s right-click', () => {
 		// (As the post-processor records it, for the answers' own menus.)
 		rememberDrawnText(answers, text)
 		bindFormulaMenu(maths, noteScan.maths![0], answers, text)
-		return { file, maths }
+		return { file, maths, containerEl }
 	}
 
 	afterEach(() => {
@@ -293,5 +294,27 @@ describe('Reading view: the formula’s right-click', () => {
 		file.text = 'Intro, edited\n\n$$\n1 + 2 \\mathrel{=}\n$$'
 		expect(rightClick(maths)).toBe(false)
 		expect(menus).toEqual([])
+	})
+
+	test('bound by the post-processor itself, each drawn formula to its own place in the note', async () => {
+		const text = 'One $1 + 1\\mathrel{=}$ and two $2 + 2\\mathrel{=}$'
+		const { file, containerEl } = await reading(text)
+		// The section as Obsidian draws it (MathJax's drawing holds its maths as text) and hands it over.
+		const section = containerEl.appendChild(window.document.createElement('p') as unknown as HTMLElement)
+		const drawn = (latex: string) => `<span class="math math-inline is-loaded"><mjx-container>${latex}</mjx-container></span>`
+		section.innerHTML = `One ${drawn('1+1=')} and two ${drawn('2+2=')}`
+		const settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' }
+		const postProcess = variablesReadingView({ settings: { data: { variables: settings, math: settings } } } as never, {
+			...service,
+			scan: (noteText: string) => scan(noteText)
+		} as never)
+		const ctx = { sourcePath: file.path, getSectionInfo: () => ({ text, lineStart: 0, lineEnd: 0 }) }
+		void postProcess(section, ctx as never)
+
+		// The second formula: its own mark is taken back, not the first's.
+		expect(rightClick(section.querySelectorAll('.math')[1])).toBe(true)
+		entry('Calculate')!.run()
+		await settle()
+		expect(file.text).toBe('One $1 + 1\\mathrel{=}$ and two $2 + 2=$')
 	})
 })
