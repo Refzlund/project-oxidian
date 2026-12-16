@@ -456,6 +456,14 @@ describe("the editor's pin filters, each in one tested place (Drawing.svelte cal
 		expect([...selectableIds([rect('a'), pin('p'), arrow('l')])]).toEqual(['a', 'l'])
 	})
 
+	test('Select all and the eraser leave locked elements alone (mutant: locked ignored)', () => {
+		const els: DrawingElement[] = [rect('a'), { ...rect('k', 200), locked: true }]
+		expect([...selectableIds(els)]).toEqual(['a'])
+		const offered: string[] = []
+		eraseElements(els, (el) => (offered.push(el.id), []))
+		expect(offered).toEqual(['a'])
+	})
+
 	test('a copy takes the selected elements, never a pin even when its id is asked for', () => {
 		expect(copiedElements([rect('a'), pin('p'), rect('b')], new Set(['a', 'p'])).map((el) => el.id)).toEqual(['a'])
 	})

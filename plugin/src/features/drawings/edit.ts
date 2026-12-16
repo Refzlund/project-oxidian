@@ -42,8 +42,8 @@ export function drawnElements(
 	return out.some((el) => isPath(el) && (el.start || el.end)) ? steps.route(out) : out
 }
 
-/** What Select all selects (Ctrl+A and the menu's): every element but comment pins, which are never selected. */
-export const selectableIds = (elements: readonly DrawingElement[]): Set<string> => new Set(canvasElements(elements).map((el) => el.id))
+/** What Select all selects (Ctrl+A and the menu's): every element but comment pins, which are never selected, and locked ones. */
+export const selectableIds = (elements: readonly DrawingElement[]): Set<string> => new Set(canvasElements(elements).filter((el) => !el.locked).map((el) => el.id))
 
 /** What copying, cutting or duplicating takes of `ids`: those elements, never a pin (pins come along by `copiesWithPins`). */
 export const copiedElements = (elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] => canvasElements(elements).filter((el) => ids.has(el.id))
@@ -62,13 +62,13 @@ export function moveSnapping(before: readonly DrawingElement[], ids: ReadonlySet
  * @description The elements after the eraser has passed: each element but a comment pin is offered to `erase`,
  *   which answers null to leave it, or what's left of it (nothing, or a stroke's pieces). Null when nothing was
  *   erased. Pins are never offered: they aren't drawn on the canvas, and as a 0×0 box one would be hit wherever
- *   it sits.
+ *   it sits. Locked elements aren't either: locking is how something is kept safe from the eraser.
  */
 export function eraseElements(elements: readonly DrawingElement[], erase: (el: DrawingElement) => DrawingElement[] | null): DrawingElement[] | null {
 	let changed = false
 	const next: DrawingElement[] = []
 	for (const el of elements) {
-		const left = isComment(el) ? null : erase(el)
+		const left = isComment(el) || el.locked ? null : erase(el)
 		if (left === null) next.push(el)
 		else {
 			changed = true

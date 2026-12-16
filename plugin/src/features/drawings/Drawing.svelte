@@ -852,6 +852,8 @@
 			route: reroute
 		})
 	})
+	/** What a press can pick, a marquee box or a lasso select: `shown` without locked elements (the same array when none are). */
+	const pickable: DrawingElement[] = $derived(shown.some((el) => el.locked) ? shown.filter((el) => !el.locked) : shown)
 	const bindErrors = $derived.by(() => {
 		void session.valuesVersion
 		const values = session.values
@@ -1482,6 +1484,15 @@
 				}
 				return
 			}
+			case 'bucket': {
+				// The fill chosen in the style bar (none, too: that takes a fill away), given to the shape clicked.
+				if (e.button !== 0) return
+				const hit = pickAt(world, tolerance)
+				if (!hit || !takesFill(hit)) return
+				const fill = style.fill
+				commit(update(elements, new Set([hit.id]), (el) => ({ ...el, fill })))
+				return
+			}
 			case 'rectangle':
 			case 'ellipse':
 			case 'diamond':
@@ -1882,7 +1893,7 @@
 				if (!box) return
 				// Anything it touches (`marquee.ts`), lines as drawn.
 				void routes
-				const inside = shown.filter((el) => touchedBy(box, el)).flatMap((el) => [...selectionFor(elements, el)])
+				const inside = pickable.filter((el) => touchedBy(box, el)).flatMap((el) => [...selectionFor(elements, el)])
 				selected = new Set([...(g.add ? selected : []), ...inside])
 				// (And the host's own marks it touches: a PDF's cleared areas.)
 				host.marks?.marqueed(box, g.add)
@@ -2117,7 +2128,10 @@
 				return
 			}
 			if (isPath(hit)) {
-				labelLine(hit, world, e)
+				// On one of its ends: that end's arrowhead on or off (as Excalidraw); anywhere else, its label.
+				const end = !hit.closed ? lineEndNear(hit, world, 10 / camera.zoom) : null
+				if (end) toggleHeadOf(hit, end === 'start')
+				else labelLine(hit, world, e)
 				return
 			}
 			startEditing(hit.id, false, e)
@@ -2125,6 +2139,9 @@
 		}
 		if (!hit && host.textOnDoubleClick !== false) placeText(snapPoint(world, e))
 	}
+
+	/** What the Fill tool fills: shapes, sticky notes and closed lines (a polygon); not texts, pictures, charts or frames. */
+	const takesFill = (el: DrawingElement) => el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond' || (isPath(el) && !!el.closed)
 
 	/** When a task was last ticked (`performance.now()`): a double-click right after isn't for editing. */
 	let lastTick = -Infinity
@@ -3452,9 +3469,27 @@
 				if (shift) commit(ungroup(elements, selected))
 				else commit(group(elements, selected))
 				return true
+			case 'l':
+				// (Ctrl/Cmd+L alone is Obsidian's "toggle checkbox": only with Shift.)
+				if (!shift) return false
+				lockSelected()
+				return true
+			case "'":
+				toggleGrid()
+				return true
 		}
 		return false
 	}
+
+	/** The grid on or off (Ctrl/Cmd+'), saved to the settings where the host can (`DrawingHost.saveSettings`). */
+	function toggleGrid() {
+		const grid = !session.options.grid
+		session.options.grid = grid
+		session.host.saveSettings?.({ grid })
+	}
+
+	/** Zen: the corners, tools and style bar hidden, the drawing alone (Alt+Z; the button left in their place, or Escape, ends it). */
+	let zen = $state(false)
 
 	$effect(() => {
 		if (mode !== 'edit') return
@@ -3527,6 +3562,7 @@
 				return
 			}
 			if (selected.size) selected = new Set()
+			else if (zen) zen = false
 			else if (styleOpen && styleContext) styleOpen = false
 			else session.host.done?.()
 			tool = 'select'
@@ -3562,6 +3598,10 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
+		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyZ') {
+			// (By the key's place: Alt+Z types Ω on a Mac.)
+			e.preventDefault()
+			zen = !zen
 		} else if (!mod && !e.altKey) {
 			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
 			const action = bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting)
@@ -3595,12 +3635,15 @@
 		const fromKeyboard = e.target === root
 		const r = svg!.getBoundingClientRect()
 		const world = fromKeyboard ? toWorld(r.left + size.w / 2, r.top + size.h / 2) : toWorld(e.clientX, e.clientY)
+		// A locked element under the pointer: picking skips it, so the menu offers to unlock it instead.
+		let lockedHit: DrawingElement | null = null
 		if (!fromKeyboard) {
 			const point = { x: world.x, y: world.y, w: 0, h: 0 }
 			const hit = pickAt(world, 6 / camera.zoom) ?? [...shown].reverse().find((el) => el.type === 'frame' && contains(boundsOf(el), point))
 			// As in most editors: what's under the pointer becomes the selection, unless it's already in it.
 			if (hit && !selected.has(hit.id)) selected = selectionFor(elements, hit)
 			else if (!hit) selected = new Set()
+			if (!hit) lockedHit = elementAt(shown.filter((el) => el.locked), world, 6 / camera.zoom)
 		}
 		const has = selected.size > 0
 		const clipboard = navigator.clipboard
@@ -3699,12 +3742,47 @@
 			menu.addItem((i) => i.setTitle('Send to back').setIcon('lucide-send-to-back').onClick(() => commit(sendToBack(elements, selected))))
 			menu.addItem((i) => i.setTitle('Group').setIcon('lucide-group').setDisabled(selected.size < 2).onClick(() => commit(group(elements, selected))))
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
+			menu.addItem((i) => i.setTitle(titleWithShortcut('Lock', ['Mod', 'Shift', 'L'])).setIcon('lucide-lock').onClick(lockSelected))
+		}
+		if (lockedHit) {
+			const ids = selectionFor(elements, lockedHit)
+			menu.addSeparator()
+			menu.addItem((i) => i.setTitle('Unlock').setIcon('lucide-lock-open').onClick(() => unlock(ids)))
+		}
+		if (elements.some((el) => el.locked)) {
+			if (!lockedHit) menu.addSeparator()
+			menu.addItem((i) => i.setTitle('Unlock all').setIcon('lucide-lock-open').onClick(() => unlock(new Set(elements.filter((el) => el.locked).map((el) => el.id)))))
 		}
 		menu.addSeparator()
 		const selectable = selectableIds(elements, hostHides)
 		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.size).onClick(() => (selected = selectable)))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
+	}
+
+	// ── Locking ─────────────────────────────────────────────────────────────────
+
+	/**
+	 * Locks the selection (whole groups, as selected): it can't be selected, moved, resized or erased until
+	 * unlocked from the right-click menu. It leaves the selection, which it can no longer be in.
+	 */
+	function lockSelected() {
+		if (!selected.size || readOnly) return
+		const ids = movingIds(elements, selected)
+		commit(update(elements, ids, (el) => ({ ...el, locked: true })))
+		selected = new Set()
+	}
+
+	/** Unlocks these elements, and selects them (so they can be moved straight away). */
+	function unlock(ids: ReadonlySet<string>) {
+		commit(
+			update(elements, ids, (el) => {
+				const next: Record<string, unknown> = { ...el }
+				delete next.locked
+				return next as DrawingElement
+			})
+		)
+		selected = new Set(ids)
 	}
 
 	/** A field over the canvas (properties, values, a host's form field or comment card) has the keys and clipboard to itself. */
@@ -4592,11 +4670,12 @@
 	 */
 	function pickAt(world: Point, tolerance: number): DrawingElement | null {
 		void routes
-		const hit = elementAt(shown, world, tolerance)
+		// (Never a locked element: it can't be selected until unlocked, from the right-click menu.)
+		const hit = elementAt(pickable, world, tolerance)
 		const label = lineLabelAt(world)
 		// A label is part of its line, on top of whatever the line is on top of.
 		if (label && (!hit || shown.indexOf(label) >= shown.indexOf(hit))) return label
-		return hit ?? outlinedShapeAround(shown, world)
+		return hit ?? outlinedShapeAround(pickable, world)
 	}
 
 	// ── Labels on lines ────────────────────────────────────────────────────────
@@ -4623,7 +4702,7 @@
 	function lineLabelAt(world: Point): PathElement | null {
 		for (let i = shown.length - 1; i >= 0; i--) {
 			const el = shown[i]
-			if (!isPath(el) || !el.text || el.id === editing) continue
+			if (!isPath(el) || !el.text || el.id === editing || el.locked) continue
 			const label = labelLayout(el, lineOf(el))
 			if (label && world.x >= label.box.x && world.x <= label.box.x + label.box.w && world.y >= label.box.y && world.y <= label.box.y + label.box.h) return el
 		}
@@ -5185,6 +5264,33 @@
 		commit(update(elements, new Set(lines.map((el) => el.id)), (el) => ({ ...el, [key]: headMemory.get(headKey(el.id, atStart)) ?? 'arrow' })))
 	}
 
+	/** Which end of a line, as drawn, a world point is within `reach` of; null when neither (the nearer when both). */
+	function lineEndNear(line: PathElement, at: Point, reach: number): 'start' | 'end' | null {
+		const points = lineOf(line)
+		if (points.length < 2) return null
+		const toStart = Math.hypot(at.x - points[0].x, at.y - points[0].y)
+		const last = points[points.length - 1]
+		const toEnd = Math.hypot(at.x - last.x, at.y - last.y)
+		if (Math.min(toStart, toEnd) > reach) return null
+		return toStart <= toEnd ? 'start' : 'end'
+	}
+
+	/** One line's end off, or back on as the type it had (an arrow if it never had one): a double-click on that end. */
+	function toggleHeadOf(line: PathElement, atStart: boolean) {
+		const key = atStart ? 'startHead' : 'endHead'
+		const had = line[key] ?? 'none'
+		if (had !== 'none') headMemory.set(headKey(line.id, atStart), had)
+		const next = had !== 'none' ? 'none' : (headMemory.get(headKey(line.id, atStart)) ?? 'arrow')
+		commit(
+			update(elements, new Set([line.id]), (el) => {
+				const changed: Record<string, unknown> = { ...el, [key]: next }
+				// (No end is saved as no field, as the style bar saves it.)
+				if (next === 'none') delete changed[key]
+				return changed as DrawingElement
+			})
+		)
+	}
+
 	function headMenu(atStart: boolean): Menu {
 		const label = (v: HeadType) => headTypes.find((c) => c.value === v)?.label ?? v
 		return pickerMenu(atStart ? 'Line start' : 'Line end', () =>
@@ -5505,10 +5611,11 @@
 	const iconsOnly = $derived(selected.size > 0 && selectedElements.every(isIcon))
 	/** Only charts and plots selected: the style bar holds "Edit chart…" / "Edit plot…" alone (one), or isn't there (several). */
 	const chartsOnly = $derived(selected.size > 0 && selectedElements.every(isGraph))
-	const styleContext = $derived(!readOnly && ((selected.size > 0 && !imagesOnly && !(chartsOnly && !single)) || ['rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'table', 'pen', 'highlighter'].includes(tool)))
+	const styleContext = $derived(!readOnly && ((selected.size > 0 && !imagesOnly && !(chartsOnly && !single)) || ['rectangle', 'ellipse', 'diamond', 'sticky', 'bucket', 'line', 'arrow', 'text', 'table', 'pen', 'highlighter'].includes(tool)))
 	const penMode = $derived(tool === 'pen' || tool === 'highlighter')
 	// (Pen strokes can be filled once drawn; new ones aren't, so the pen tool has no fill.)
-	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || isPath(el) || el.type === 'text' || isImage(el) || isIcon(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
+	// (A closed line is a polygon, filled as a shape is.)
+	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || (isPath(el) && !el.closed) || el.type === 'text' || isImage(el) || isIcon(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
 	const showText = $derived(styleContext && (tool === 'text' || tool === 'table' || selectedElements.some((el) => el.text !== undefined || holdsText(el))))
 	/** Only text boxes (or the text tool): no line width, line style or line colour, but a text colour. */
 	const textOnly = $derived(selected.size ? selectedElements.every((el) => el.type === 'text' || isImage(el)) : tool === 'text' || tool === 'table')
@@ -5728,8 +5835,66 @@
 	function colorSections(choices: ColorChoice[], now: string, pick: (value: string) => void, input: HTMLInputElement | undefined, css: (value: string) => string, title?: string) {
 		const { base } = parseColor(now)
 		const swatches = colorSection(choices, now, pick, input, title)
-		if (!base || base === 'none') return [swatches]
-		return [swatches, opacitySection((alpha) => css(withAlpha(base, alpha)), () => alphaOf(now), (alpha) => pick(withAlpha(base, alpha)))]
+		const own = ownColorsSection(now, pick, css)
+		if (!base || base === 'none') return [own, swatches]
+		return [own, swatches, opacitySection((alpha) => css(withAlpha(base, alpha)), () => alphaOf(now), (alpha) => pick(withAlpha(base, alpha)))]
+	}
+
+	/** The system's screen colour picker (Chromium's `EyeDropper`), where there is one. */
+	type EyeDropperLike = new () => { open(): Promise<{ sRGBHex: string }> }
+	const eyeDropper = (globalThis as { EyeDropper?: EyeDropperLike }).EyeDropper
+
+	/** Most colours kept in "Your colours" (`DrawingsSettings.colorPicks`). */
+	const ownColorsMax = 12
+
+	/**
+	 * "Your colours", above every colour menu's swatches: a pipette that takes any colour on the screen (where
+	 * the system offers it), the colours the person kept (newest first), and a button keeping the colour now
+	 * chosen, or, when it's already kept, letting it go.
+	 */
+	function ownColorsSection(now: string, pick: (value: string) => void, css: (value: string) => string) {
+		const kept = session.options.colorPicks ?? []
+		const { base } = parseColor(now)
+		const keepable = !!base && base !== 'none' && base !== 'default'
+		const isKept = keepable && kept.includes(base)
+		const options: { value: string; label: string; draw: (g: SVGGElement, w: number, h: number) => void }[] = []
+		if (eyeDropper) options.push({ value: 'tool:pipette', label: 'Pick a colour from the screen', draw: (g, w, h) => drawToolGlyph(g, w, h, pipetteGlyph) })
+		for (const color of kept) options.push({ value: color, label: colorTitle(color), draw: (g, w, h) => drawSwatch(g, w, h, { value: color, label: color, css: css(color) }) })
+		if (keepable) options.push({ value: 'tool:keep', label: isKept ? 'Remove from your colours' : 'Keep this colour in your colours', draw: (g, w, h) => drawToolGlyph(g, w, h, isKept ? minusGlyph : plusGlyph) })
+		return section({
+			title: 'Your colours',
+			columns: 6,
+			cell: { w: 30, h: 30 },
+			options,
+			isOn: (v) => v === base,
+			pick: (v) => {
+				if (v === 'tool:pipette') {
+					// (Dismissed with Escape: the promise is refused, and nothing changes.)
+					new eyeDropper!().open().then(
+						(result) => pick(withAlpha(result.sRGBHex, alphaOf(now))),
+						(error: unknown) => {
+							if ((error as { name?: string })?.name !== 'AbortError') console.error('[Oxidian] Drawing: the screen colour picker failed.', error)
+						}
+					)
+				} else if (v === 'tool:keep') {
+					const next = isKept ? kept.filter((c) => c !== base) : [base, ...kept.filter((c) => c !== base)].slice(0, ownColorsMax)
+					session.options.colorPicks = next
+					session.host.saveSettings?.({ colorPicks: next })
+				} else pick(withAlpha(v, alphaOf(now)))
+			}
+		})
+	}
+
+	/** Lucide's pipette, plus and minus, in a 24 × 24 box. */
+	const pipetteGlyph = ['m2 22 1-1h3l9-9', 'M3 21v-3l9-9', 'm15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z']
+	const plusGlyph = ['M5 12h14', 'M12 5v14']
+	const minusGlyph = ['M5 12h14']
+
+	/** A tool's glyph in a swatch's place: drawn small in the middle of the cell. */
+	function drawToolGlyph(g: SVGGElement, w: number, h: number, paths: string[]) {
+		svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
+		const glyph = svgEl('g', { class: 'oxidian-picker-tool-glyph', transform: `translate(${w / 2 - 8} ${h / 2 - 8}) scale(${16 / 24})` }, g)
+		for (const d of paths) svgEl('path', { d }, glyph)
 	}
 
 	/** A custom colour from the system's picker (only ever opaque), given the opacity the current colour has. */
@@ -6097,7 +6262,7 @@
 	<!-- (Hovering a link only previews its note, as in notes: nothing a key would do.) -->
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_mouse_events_have_key_events -->
 	<div
-		class={['oxidian-drawing-editor', `is-tool-${tool}`, { 'has-background': !!background, 'is-pass-through': !!hostTool?.passThrough }]}
+		class={['oxidian-drawing-editor', `is-tool-${tool}`, { 'has-background': !!background, 'is-pass-through': !!hostTool?.passThrough, 'is-zen': zen }]}
 		style:height={height ? `${height}px` : undefined}
 		bind:this={root}
 		onfocusin={onFocusIn}
@@ -6396,6 +6561,11 @@
 					autofocus
 				/>
 			{/if}
+		{/if}
+
+		{#if zen}
+			<!-- Zen hides the corners, tools and style bar; this one button brings them back. -->
+			<button type="button" class="oxidian-drawing-zen-exit" onclick={() => (zen = false)}>Show the tools <kbd>Alt+Z</kbd></button>
 		{/if}
 
 		<div class="oxidian-drawing-corner is-top-left">

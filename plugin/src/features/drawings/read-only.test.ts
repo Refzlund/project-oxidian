@@ -22,7 +22,7 @@ describe('what a read-only person is offered', () => {
 	})
 
 	test('only V and H pick a tool; Shift+C still hides or shows comments', () => {
-		const picked = tools.map((t) => bareKey(t.key, false, [], readOnlyHidden, true)).filter((a) => a !== null)
+		const picked = tools.flatMap((t) => (t.key ? [bareKey(t.key, false, [], readOnlyHidden, true)] : [])).filter((a) => a !== null)
 		expect(picked).toEqual([
 			{ kind: 'tool', tool: 'select' },
 			{ kind: 'tool', tool: 'hand' }
