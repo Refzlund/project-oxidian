@@ -10,7 +10,7 @@ import { importMathLive, settle, useTestDom, window } from './test-dom'
 
 useTestDom()
 const { Decoration, EditorView, keymap, ViewPlugin, WidgetType } = await import('@codemirror/view')
-const { EditorSelection, EditorState, Prec, StateField } = await import('@codemirror/state')
+const { EditorSelection, EditorState, Prec, StateField, Transaction } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
 const { historyKeymap, undo, redo } = await import('@codemirror/commands')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
@@ -1117,7 +1117,7 @@ describe('starting a formula', () => {
 		view.destroy()
 	})
 
-	test('`$$` stays as typed on an empty line, after `\\$` or `$$`, inside `{{`, in code, after a formula, with a selection or several cursors, in a read-only note, and in Source mode', () => {
+	test('`$$` stays as typed on an empty line, after `\\$` or `$$`, inside `{{`, in code, after a formula, with a selection or several cursors, in a read-only note, and in Source mode', async () => {
 		/** A marked note, its options, and what to select before the second `$` is typed. */
 		const cases: [string, EditorOptions, ((view: View) => void)?][] = [
 			['  |', {}],
@@ -1138,12 +1138,14 @@ describe('starting a formula', () => {
 			if (!before.slice(0, at).endsWith('$')) typeInNote(view, '$')
 			select?.(view)
 			typeInNote(view, '$')
+			// (What an update queued runs before the next key: `emptyPairOpensField`.)
+			await settle(0)
 			expect(view.state.doc.toString()).not.toContain('{}')
 			view.destroy()
 		}
 	})
 
-	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a table', () => {
+	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a table', async () => {
 		for (const [before, typed] of [
 			['Before\n', '$$E=mc^2$$'],
 			['', '$$\nx+y\n$$'],
@@ -1157,8 +1159,106 @@ describe('starting a formula', () => {
 		]) {
 			const view = editor('|')
 			view.dispatch({ changes: { from: 0, insert: before }, selection: { anchor: before.length } })
-			for (const key of typed) typeInNote(view, key)
+			for (const key of typed) {
+				typeInNote(view, key)
+				// (What an update queued runs before the next key: `emptyPairOpensField`.)
+				await settle(0)
+			}
 			expect(view.state.doc.toString()).toBe(before + typed)
+			view.destroy()
+		}
+	})
+
+	/**
+	 * A stand-in for Easy Typing's rule "builtin-conv-formula" (6.0.10, the owner's): once a key has made `$$`
+	 * before the cursor, its update listener writes `$|$` there, dispatching from inside the listener, with a
+	 * user event of its own that is no `input` (`EasyTyping.change`). Registered before the maths editor, as
+	 * Obsidian loads it before Oxidian in the owner's vault.
+	 */
+	const easyTyping = EditorView.updateListener.of((update) => {
+		if (!update.docChanged || update.transactions.some((tr) => tr.isUserEvent('EasyTyping') || tr.isUserEvent('undo') || tr.isUserEvent('redo'))) return
+		const at = update.state.selection.main.head
+		if (update.state.sliceDoc(at - 2, at) !== '$$' || update.state.sliceDoc(at, at + 1) === '$') return
+		update.view.dispatch({ changes: { from: at - 2, to: at, insert: '$$' }, selection: { anchor: at - 1 }, userEvent: 'EasyTyping.change' })
+	})
+
+	/** Types `$$` into a note as keys, each a task of its own, and lets what the last one queued run. */
+	async function typeDollars(view: View) {
+		for (const key of '$$') {
+			typeInNote(view, key)
+			await settle(0)
+		}
+	}
+
+	test('an empty pair `$|$` another plugin writes around the cursor (Easy Typing’s `$$`) opens a field, on an empty line, after `- ` and after `> `', async () => {
+		for (const [line, opened] of [
+			['|', '${}$'],
+			['- |', '- ${}$'],
+			['> |', '> ${}$'],
+			['Area |', 'Area ${}$']
+		]) {
+			const view = editor(line, { before: [easyTyping] })
+			await typeDollars(view)
+			expect([line, view.state.doc.toString()]).toEqual([line, opened])
+			const [field] = fieldsOf(view)
+			expect([line, focusIn(view)]).toEqual([line, 'field'])
+			await typeWhereFocused(view, '1')
+			expect(view.state.doc.toString()).toBe(opened.replace('{}', '1'))
+			view.destroy()
+		}
+	})
+
+	test('one undo straight after gives back the pair as the other plugin wrote it, `$|$`, with no `{}` left, and leaves it so', async () => {
+		const view = editor('- |', { before: [easyTyping] })
+		await typeDollars(view)
+		const [field] = fieldsOf(view)
+		await keyInField(field, 'z', { ctrlKey: true })
+		expect([shown(view), fieldsOf(view).length]).toEqual(['- $|$', 0])
+		// (The undo is no new pair: nothing opens again.)
+		await settle()
+		expect(shown(view)).toBe('- $|$')
+		view.destroy()
+	})
+
+	test('a pair another plugin writes in one transaction with the key (an auto-pair), and a `$` typed against a `$` already there', async () => {
+		/** Pairs `$` as it is typed: `$|$`, in the key's own transaction. */
+		const autoPair = EditorView.inputHandler.of((view, from, to, text) => {
+			if (text !== '$' || from !== to || view.state.sliceDoc(from - 1, from) === '$') return false
+			view.dispatch({ changes: { from, insert: '$$' }, selection: { anchor: from + 1 }, userEvent: 'input.type' })
+			return true
+		})
+		let view = editor('|', { before: [autoPair] })
+		typeInNote(view, '$')
+		await settle(0)
+		expect(view.state.doc.toString()).toBe('${}$')
+		expect(focusIn(view)).toBe('field')
+		view.destroy()
+		// One side typed, the other the opening `$` of a formula: that formula is left alone.
+		view = editor('Area |$x$')
+		typeInNote(view, '$')
+		await settle(0)
+		expect(view.state.doc.toString()).toBe('Area $$x$')
+		view.destroy()
+	})
+
+	test('a pair written where no field would open, or not by the note’s own editing, stays as written', async () => {
+		/** A note, its options, and how the pair is written around the cursor. */
+		const kept = (insert: string, at: number) => ({ changes: { from: at, insert }, selection: { anchor: at + 1 } })
+		const cases: [string, EditorOptions, (view: View) => void][] = [
+			['Area |', { livePreview: false }, (view) => view.dispatch({ ...kept('$$', 5), userEvent: 'EasyTyping.change' })],
+			['Area |', { readOnly: true }, (view) => view.dispatch({ ...kept('$$', 5), userEvent: 'EasyTyping.change' })],
+			['Code `|`', {}, (view) => view.dispatch({ ...kept('$$', 6), userEvent: 'EasyTyping.change' })],
+			['Total {{Note|', {}, (view) => view.dispatch({ ...kept('$$', 12), userEvent: 'EasyTyping.change' })],
+			// Another device's change, or the disk's (sync keeps them out of the undo history).
+			['Area |', {}, (view) => view.dispatch({ ...kept('$$', 5), annotations: Transaction.addToHistory.of(false) })],
+			// The cursor moved between two `$` already there.
+			['Area $$|', {}, (view) => view.dispatch({ selection: { anchor: 6 } })]
+		]
+		for (const [marked, options, write] of cases) {
+			const view = editor(marked, options)
+			write(view)
+			await settle(0)
+			expect([marked, view.state.doc.toString().includes('{}'), fieldsOf(view).length]).toEqual([marked, false, 0])
 			view.destroy()
 		}
 	})

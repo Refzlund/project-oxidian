@@ -2,23 +2,27 @@
 	──────────────────────────────
 	   Starting a formula
 	──────────────────────────────
-	Two ways in, neither of which changes what a single `$` does (it still starts a `$variable` or an
-	assignment): typing `$$` in a line, and the "Insert maths" command.
+	Three ways in, none of which changes what a single `$` does (it still starts a `$variable` or an
+	assignment): typing `$$` in a line, an empty pair `$|$` written around the cursor (another plugin's
+	`$$`), and the "Insert maths" command.
 
 	→ KEY: a new inline formula is written `${}$` at once (an empty group, which every renderer reads
 	  as nothing) and its field opened; leaving it empty removes it (`field-widget.ts`). An empty `$$`
 	  can't stand for it: two `$` in a row open display maths.
-	→ KEY: both write a formula only where it would be drawn as a field (`opensField`): the note as the
+	→ KEY: each writes a formula only where it would be drawn as a field (`opensField`): the note as the
 	  change would leave it must hold a formula exactly over what was written, which Live Preview draws
 	  (`drawsFormula`). That one test covers what each special case would: code, a `$` inside other maths
 	  (the closing `$$` of display maths typed by hand), `\$`, tables, Source mode, and a formula a field
 	  would damage. (In a callout, the new formula's field floats under it: `floating-field.ts`.)
 	→ GOTCHA: Obsidian doesn't pair `$` as it types (its auto-pairing covers `( [ { ' "` and `* _ \``,
-	  Obsidian 1.15.1's app.js), so the second `$` is a key Oxidian sees.
+	  Obsidian 1.15.1's app.js), so the second `$` is a key Oxidian sees. Other plugins do write `$|$`,
+	  after the keys, in a transaction of their own: Easy Typing turns `$$` typed where Oxidian leaves it
+	  (a line's start, where it opens a display block) into `$|$`, an empty pair, which is no formula, so
+	  nothing was drawn (the owner's). `emptyPairOpensField` gives such a pair the field `$$` would have.
 */
 
-import { EditorSelection, type EditorState, type Extension } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { EditorSelection, Transaction, type EditorState, type Extension } from '@codemirror/state'
+import { EditorView, type ViewUpdate } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { blockMarks } from './contexts'
 import { fieldTarget, hostOfFormula, openField, type FieldTarget } from './field-widget'
@@ -78,9 +82,75 @@ export function dollarDollarChange(state: EditorState, from: number): TextChange
 	const line = state.doc.lineAt(from)
 	const before = state.doc.sliceString(line.from, from)
 	if (!before.endsWith('$') || lineStart.test(before.slice(0, -1))) return null
-	if (before.lastIndexOf('{{') > before.lastIndexOf('}}')) return null
+	if (inReference(before)) return null
 	const change = { from: from - 1, to: from, insert: `$${emptyInline}$` }
 	return opensField(state, change, { from: change.from, to: change.from + change.insert.length }) ? change : null
+}
+
+/**
+ * @description Whether a line's text up to a point ends inside an open `{{` (a Variables reference).
+ * @param before - the line's text before the point
+ */
+const inReference = (before: string): boolean => before.lastIndexOf('{{') > before.lastIndexOf('}}')
+
+/**
+ * @description What an empty pair `$|$` around the cursor becomes: a new inline formula with its field open,
+ * as `$$` typed in a line gives (`dollarDollarChange`), where that formula would be drawn as a field
+ * (`opensField`). Not with several cursors or a selection, and not inside an open `{{`.
+ * @param state - the editor's state, the pair in it
+ * @returns the change to make (the pair, written `${}$`); null when the cursor isn't in an empty pair, or
+ *   no field would open there
+ */
+function emptyPairChange(state: EditorState): TextChange | null {
+	const { ranges, main } = state.selection
+	if (ranges.length !== 1 || !main.empty || main.head < 1) return null
+	const at = main.head
+	if (state.doc.sliceString(at - 1, at + 1) !== '$$') return null
+	const line = state.doc.lineAt(at)
+	if (inReference(state.doc.sliceString(line.from, at))) return null
+	const change = { from: at - 1, to: at + 1, insert: `$${emptyInline}$` }
+	return opensField(state, change, { from: change.from, to: change.from + change.insert.length }) ? change : null
+}
+
+/**
+ * @description Whether an update wrote the characters on both sides of the cursor, as part of the note's own
+ * editing: one change inserting over both, in a transaction the undo history keeps (not another device's, nor
+ * the disk's, which sync keeps out of it), and not undo or redo (which give back a pair the user had). Not a
+ * `$` typed before a `$` already there (the start of a formula), which writes one side only.
+ * @param update - the editor's update
+ */
+function wroteAroundCursor(update: ViewUpdate): boolean {
+	if (!update.docChanged) return false
+	const kept = update.transactions.filter((tr) => tr.docChanged && tr.annotation(Transaction.addToHistory) !== false)
+	if (kept.length === 0 || kept.some((tr) => tr.isUserEvent('undo') || tr.isUserEvent('redo'))) return false
+	const head = update.state.selection.main.head
+	let wrote = false
+	update.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+		if (fromB < head && head < toB) wrote = true
+	})
+	return wrote
+}
+
+/**
+ * @description An empty pair `$|$` written around the cursor (by another plugin, after the keys: see the file
+ * note) gets the field `$$` would have given: `emptyPairChange`, as its own undo step, so one undo gives the
+ * pair back. Side effects: the note, and the new formula's field takes the focus.
+ * @returns the extension to register (with the maths editor's own)
+ */
+export function emptyPairOpensField(): Extension {
+	return EditorView.updateListener.of((update) => {
+		if (!wroteAroundCursor(update)) return
+		const { view } = update
+		// Once the update is over: the plugin that wrote the pair may be dispatching from its own listener,
+		// with the other listeners still to hear of the change before it. The note as it is then decides (a
+		// second update that wrote around the cursor finds the pair already a formula).
+		queueMicrotask(() => {
+			const change = emptyPairChange(view.state)
+			if (!change) return
+			view.dispatch({ changes: change, selection: EditorSelection.cursor(change.from), userEvent: startUserEvent })
+			if (!focusFormulaAt(view, change.from, 'start')) requestAnimationFrame(() => focusFormulaAt(view, change.from, 'start'))
+		})
+	})
 }
 
 /**

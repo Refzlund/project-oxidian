@@ -50,7 +50,7 @@ const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
 const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
-const { body, fieldsOf, keyInNote, obsidianMaths, testStyles } = await import('./test-editor')
+const { body, fieldsOf, keyInNote, obsidianMaths, testStyles, typeInNote } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
 
 /** What a test started, taken down after it. */
@@ -173,6 +173,17 @@ describe('starting the maths editor', () => {
 		expect(listeners.size).toBe(1)
 		view.destroy()
 		expect(listeners.size).toBe(0)
+	})
+
+	test('`$$` typed in a line, and an empty pair `$|$` another plugin writes around the cursor, each open a field', async () => {
+		const { extensions } = await start()
+		let view = noteWith(extensions, 'Area ')
+		for (const key of '$$') typeInNote(view, key)
+		expect([view.state.doc.toString(), fieldsOf(view).length]).toEqual(['Area ${}$', 1])
+		view = noteWith(extensions, '- ')
+		view.dispatch({ changes: { from: 2, insert: '$$' }, selection: { anchor: 3 }, userEvent: 'EasyTyping.change' })
+		await settle(0)
+		expect([view.state.doc.toString(), fieldsOf(view).length]).toEqual(['- ${}$', 1])
 	})
 
 	test('the palette shows only with its setting on (opt-in), and follows it as it changes', async () => {

@@ -20,7 +20,7 @@ const { history } = await import('@codemirror/commands')
 const { Tag } = await import('@lezer/highlight')
 const { mathsEditorExtension } = await import('./live-preview')
 const { fieldIn, mathsClass } = await import('./field-widget')
-const { dollarDollar } = await import('./insert-maths')
+const { dollarDollar, emptyPairOpensField } = await import('./insert-maths')
 const { mathsEditorCss } = await import('./maths-css')
 const { loadMathRuntime } = await import('./mathlive-runtime')
 
@@ -125,7 +125,8 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 			history(),
 			obsidianMaths,
 			mathsEditorExtension({ runtime, mathsKeyboard: options.mathsKeyboard ?? (() => false), mac: false, scope: options.scope, isLivePreview }),
-			dollarDollar()
+			dollarDollar(),
+			emptyPairOpensField()
 		]
 	})
 	return new EditorView({ state, parent: options.parent ?? (window.document.body as unknown as HTMLElement) })
