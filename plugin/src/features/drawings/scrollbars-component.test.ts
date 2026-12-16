@@ -90,3 +90,47 @@ describe('the scrollbars', () => {
 		unmount()
 	})
 })
+
+describe('a long document’s bar, once its track is measured', () => {
+	/**
+	 * Tracks laid out 1000 px long (happy-dom lays nothing out): their size is read through `clientHeight` and
+	 * `clientWidth`, as the component binds them, for as long as `run` runs.
+	 */
+	async function withTracks(run: () => Promise<void> | void) {
+		const proto = (window as unknown as { HTMLElement: typeof HTMLElement }).HTMLElement.prototype
+		// (happy-dom's own getters, put back after: every test file shares this window.)
+		const own = { clientHeight: Object.getOwnPropertyDescriptor(proto, 'clientHeight'), clientWidth: Object.getOwnPropertyDescriptor(proto, 'clientWidth') }
+		const along = (el: HTMLElement, vertical: boolean) => (el.classList.contains(vertical ? 'is-vertical' : 'is-horizontal') ? 1000 : 0)
+		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return along(this, true) } })
+		Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: HTMLElement) { return along(this, false) } })
+		try {
+			await run()
+		} finally {
+			for (const [name, descriptor] of Object.entries(own)) {
+				if (descriptor) Object.defineProperty(proto, name, descriptor)
+				else delete (proto as unknown as Record<string, unknown>)[name]
+			}
+		}
+	}
+
+	const long = { x: 0, y: 0, w: 1000, h: 1_000_000 }
+
+	test('its thumb is at least 20 px long, whole at the end, and a drag along its travel reaches the end', () =>
+		withTracks(async () => {
+			const last = long.h - size.h
+			const { target, track, moves, unmount } = mounted({ x: 0, y: -last, zoom: 1 }, long)
+			await Promise.resolve()
+			const bar = track('vertical')!
+			const thumb = bar.querySelector<HTMLElement>('.oxidian-drawing-scroll-thumb')!
+			expect(Number.parseFloat(thumb.style.height)).toBeCloseTo(2)
+			expect(Number.parseFloat(thumb.style.top) + Number.parseFloat(thumb.style.height)).toBeCloseTo(100)
+
+			// From the end, up half the thumb's travel (980 px of the 1000 px track): half the range.
+			thumb.dispatchEvent(pointer('pointerdown', 990))
+			bar.dispatchEvent(pointer('pointermove', 990 - 490))
+			bar.dispatchEvent(pointer('pointerup', 990 - 490))
+			expect(-moves.at(-1)!.y).toBeCloseTo(last / 2)
+			unmount()
+			target.remove()
+		}))
+})
