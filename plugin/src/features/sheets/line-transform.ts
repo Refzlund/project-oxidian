@@ -4,12 +4,24 @@
 	──────────────────────────────
 	Two structural changes made at the same moment on one sheet (`sheet-ops.ts`): what each becomes when done after
 	the other, so both apply and the two orders agree (operational transformation: `a` then `b'` gives the same
-	lines as `b` then `a'`). Exact for inserted and deleted rows or columns against each other, for anything against
-	a change of the other axis, and for a move or a sort against a change of lines wholly outside it. Anything else
-	(a sort racing a sort over the same cells, a move racing a change inside the lines it moves) has no exact
-	composition: null, and `own-changes.ts` undoes the loser's change instead.
+	lines as `b` then `a'`). Exact:
+	  - for changes on two sheets, and for inserted and deleted rows or columns against each other;
+	  - for an insertion, deletion or move against a change of the other axis, except a sort against a column move
+	    whose lines reach into the sort's columns (`colsThrough`: the sorted columns wouldn't be one span any more).
+	    A sort whose columns are all deleted is simply dropped;
+	  - for a move or a sort against a change of its own axis wholly outside the lines it moves (`touched`): an
+	    insertion at either edge of them is outside, a deletion only when it ends at or before their first line or
+	    starts after their last;
+	  - for two sorts whose rows, or whose columns, don't overlap (meeting at an edge is apart).
+	Anything else (a sort racing a sort over the same cells, a move racing a change inside the lines it moves, a sort
+	against a column move through its columns) has no exact composition: null, and `own-changes.ts` undoes the
+	loser's change instead.
 
 	→ KEY: ties go to the winner: rows both inserted at one place put the winner's first.
+	→ NOTE: "the same lines" is every cell in the same place, not always every formula's text: a range reference can
+	  read differently in the two orders by the engine's range rules, when one change inserts lines inside it where
+	  the other deletes, or moves some of its lines out while the other deletes the rest. `line-transform.test.ts`
+	  (`raceOver`) names both races and counts them.
 	→ KEY: inverting a change (`inverseOp`) maps every line it kept back where it was; a line it created has nowhere
 	  to go back to (`movedAddress` through the inverse is null).
 */
