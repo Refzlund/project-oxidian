@@ -30,6 +30,9 @@ import type { Annotation, Companion } from '../core/types'
 	  refused: kept, it sat on top of the history for good, said "wait for the new version" falsely, and every
 	  later Ctrl+Z stopped on it.
 	→ NOTE: comment pins have their own undo (`comments/hosts/pdf-pin-history.ts`), asked before this history.
+	→ NOTE: a change finished later, after something it waits for (a cleared area moved takes the paper's colour
+	  once it's sampled), joins the step it finishes (`finishStep`) rather than making one of its own: a second
+	  step would make Ctrl+Z undo half of one move.
 */
 
 /** One annotation a step changed: as it was before (null: the step made it) and after (null: it deleted it). */
@@ -97,9 +100,10 @@ export interface MarkStore {
  * @param session - the editor's: its `recordStep` takes the step (none while the editor isn't shown)
  * @param edit - returns the new companion from the current one (never mutate it)
  * @param refused - says so when an undo or redo of the step is turned away by the note for now (it waits for its PDF)
+ * @param recorded - given the step's changes when one is recorded, for a change finished later (`finishStep`)
  * @returns false when there's no store, or it refused the change itself (no step is recorded then)
  */
-export function changeMarks(current: () => MarkStore | null | undefined, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion, refused?: () => void): boolean {
+export function changeMarks(current: () => MarkStore | null | undefined, session: Pick<DrawingSession, 'recordStep'>, edit: (companion: Companion) => Companion, refused?: () => void, recorded?: (changes: MarkChange[]) => void): boolean {
 	const store = current()
 	if (!store) return false
 	const before = store.companion.annotations
@@ -110,8 +114,28 @@ export function changeMarks(current: () => MarkStore | null | undefined, session
 		if (outcome === 'refused') refused?.()
 		return outcome
 	}
-	if (changes.length) session.recordStep?.({ undo: () => travel('undo'), redo: () => travel('redo') })
+	if (changes.length) {
+		session.recordStep?.({ undo: () => travel('undo'), redo: () => travel('redo') })
+		recorded?.(changes)
+	}
 	return true
+}
+
+/**
+ * @description Finishes an annotation a step changed, as part of that step (see the file's notes): it is
+ *   replaced in the note, and the step's undo and redo then take it from, and back to, the finished one.
+ * @param changes - the step's changes (`changeMarks`'s `recorded`)
+ * @param finished - the annotation as finished, with the id of one the step changed
+ * @returns false, changing nothing, when the annotation isn't as the step left it now (undone, changed
+ *   elsewhere, deleted), or the note refused it
+ */
+export function finishStep(store: MarkStore, changes: MarkChange[], finished: Annotation): boolean {
+	const change = changes.find((c) => c.id === finished.id)
+	const now = store.companion.annotations.find((a) => a.id === finished.id)
+	if (store.closed || !change?.after || !now || annotationLine(now) !== annotationLine(change.after)) return false
+	const accepted = store.change((companion) => ({ ...companion, annotations: companion.annotations.map((a) => (a.id === finished.id ? finished : a)) }))
+	if (accepted) change.after = finished
+	return accepted
 }
 
 /**

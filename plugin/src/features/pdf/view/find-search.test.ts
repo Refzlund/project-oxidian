@@ -34,7 +34,7 @@ test('find, as the view runs it, lists a text box’s match after the pages’ a
 	const revealed: unknown[] = []
 	const opened = {
 		doc: { numPages: 1 },
-		texts: { text: async () => ({ items: [] }), prepared: async () => [''] },
+		texts: { text: async () => ({ items: [] }), prepared: async () => [''], placedIfKnown: (_page: number, text: unknown) => text },
 		layer: { setMarks: (marks: unknown) => marked.push(marks), worldPoint: (page: number, x: number, y: number) => ({ x, y }) },
 		arrangement: { slots: [{ page: { x: 0, y: 0, w: 612, h: 792 } }] },
 		store: { companion: { annotations: [box] } }

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import type { App, TFile } from 'obsidian'
 import { pdfLink } from '../view/link-format'
-import { embedChoice, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
+import { parseTarget } from '../core/link'
+import { embedChoice, embedTarget, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
 
 /** A vault as `pdfLink` reads it: wikilinks, or Markdown links when `markdown`. */
 function vault(markdown = false): App {
@@ -74,4 +75,27 @@ test('Save image copies the picture’s embed, then the source line a quote ends
 	expect(savedImageText('![[Paper p2.png]]', '[[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]')).toBe(
 		'![[Paper p2.png]]\n— [[Paper.pdf#page=2&rect=72,300,410,460|Halliday, Physics, p. 2]]'
 	)
+})
+
+/** Every layer, as the `embedLayers` setting writes them by default. */
+const allLayers = 'highlights,ink,shapes,text,comments,bookmarks,covers'
+
+test('with or without annotations, an embed link pins it itself, whatever the reader’s embed setting', () => {
+	const region = { page: 3, rect: [72, 300, 410, 460] as [number, number, number, number] }
+	const link = (withAnnotations: boolean) => pdfLink(vault(), paper, embedTarget(region, withAnnotations), undefined, true)
+
+	// Every layer named (as the embed's own menu names them when the setting hides some), or none.
+	expect(link(true)).toBe(`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=${allLayers}]]`)
+	expect(link(false)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460&annotations=none]]')
+	// A layer list already on the target is replaced, not added to.
+	expect(embedTarget({ ...region, annotations: ['ink'] }, false)).toEqual({ ...region, annotations: [] })
+	expect(embedTarget({ ...region, annotations: ['ink'] }, true)).toEqual({ ...region, annotations: allLayers.split(',') as never })
+	// Markdown links carry the same subpath.
+	expect(pdfLink(vault(true), paper, embedTarget(region, false), undefined, true)).toBe('![Paper](Paper.pdf#page=3&rect=72,300,410,460&annotations=none)')
+})
+
+test('the links read back as embeds of the same place, showing all layers or none', () => {
+	const without = parseTarget('page=3&rect=72,300,410,460&annotations=none')
+	expect(without).toMatchObject({ page: 3, rect: [72, 300, 410, 460], annotations: [] })
+	expect(parseTarget(`page=3&annotations=${allLayers}`).annotations as string[] | undefined).toEqual(allLayers.split(','))
 })

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { displayMatrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { Annotation, PageGeometry, RedactionAnnotation } from '../core/types'
-import { areaAt, areaOnPage, coverAt, redactionLook, redactionsFromSelection } from './area-marks'
+import { areaAt, areaOnPage, coverAt, coversTouched, redactionLook, redactionsFromSelection } from './area-marks'
 import type { PdfTextSelection } from './text-selection'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
@@ -74,6 +74,30 @@ describe('areaAt', () => {
 	})
 })
 
+describe('coversTouched (Select’s marquee)', () => {
+	const cover = (id: string, page: number, rect: [number, number, number, number], extra: Partial<Annotation> = {}) => ({ id, type: 'cover', page, map: 0, rect, paper: '#ffffff', ...extra }) as Annotation
+	/** Page 1 at the world's origin and page 2 at y 1000, user space taken as world space (y down here). */
+	const worldBox = (page: number, [left, bottom, right, top]: [number, number, number, number]) => (page > 2 ? null : { x: left, y: bottom + (page - 1) * 1000, w: right - left, h: top - bottom })
+
+	test('what it touches, not only what is wholly in it, on any page; never a redaction mark or an unplaced area', () => {
+		const annotations = [
+			cover('inside', 1, [10, 10, 50, 50]),
+			cover('crossed', 1, [90, 90, 200, 200]),
+			cover('outside', 1, [300, 300, 400, 400]),
+			cover('page 2', 2, [10, 10, 50, 50]),
+			cover('unplaced', 1, [10, 10, 50, 50], { unplaced: 'not-found' }),
+			cover('no page', 3, [10, 10, 50, 50]),
+			{ id: 'redaction', type: 'redaction', page: 1, map: 0, rects: [[10, 10, 50, 50]] } as Annotation
+		]
+		const ids = (box: { x: number; y: number; w: number; h: number }) => coversTouched(annotations, box, worldBox).map((a) => a.id)
+		expect(ids({ x: 0, y: 0, w: 100, h: 100 })).toEqual(['inside', 'crossed'])
+		expect(ids({ x: 0, y: 0, w: 100, h: 1100 })).toEqual(['inside', 'crossed', 'page 2'])
+		// (Touching an edge counts, as the editor's marquee counts it.)
+		expect(ids({ x: 50, y: 50, w: 1, h: 1 })).toEqual(['inside'])
+		expect(ids({ x: 500, y: 500, w: 10, h: 10 })).toEqual([])
+	})
+})
+
 describe('redactionsFromSelection', () => {
 	test('one mark per page part: its lines padded and joined, its words kept for the leak check', () => {
 		const selection: PdfTextSelection = {
@@ -91,6 +115,16 @@ describe('redactionsFromSelection', () => {
 		])
 		// Padded a fifth of the line's height left and right, a fiftieth above and below.
 		expect((marks[1] as RedactionAnnotation).rects[0]).toEqual([70, 759.8, 122, 770.2])
+	})
+
+	test("a selected part's whole-type lines are what it hides, not its marks' (an accent over a capital reaches past a mark)", () => {
+		const selection: PdfTextSelection = {
+			text: 'Åse',
+			parts: [{ page: 1, quads: [[100, 697.93, 130, 707.18]], cover: [[100, 697.5, 130, 710]], quote: { exact: 'Åse', prefix: '', suffix: '' } }]
+		}
+		const [mark] = redactionsFromSelection(selection, 0, () => 'r') as RedactionAnnotation[]
+		// The cover, 12.5 tall, padded: 2.5 to each side, 0.25 above and below.
+		expect(mark.rects[0]).toEqual([97.5, 697.25, 132.5, 710.25])
 	})
 
 	test('a part without lines makes no mark', () => {

@@ -1,11 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
-import { findQuote } from '../core/anchor'
-import { pageText } from '../render/page-text'
+import { findQuote, type QuoteMatch } from '../core/anchor'
+import { emptyCompanion } from '../core/companion'
+import { preparePages } from '../core/normalize'
+import type { Companion, HighlightAnnotation } from '../core/types'
+import { matchRects, pageText, PageTexts, selectionOf } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
+import { placeAgain } from '../store/refind'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
-import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText } from './text-selection'
+import { redactionsFromSelection } from './area-marks'
+import { highlightSelection } from './highlights'
+import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText, withCover, type PdfTextSelection } from './text-selection'
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
@@ -49,6 +55,32 @@ test('a DOM selection is numbered as Obsidian numbers it: runs, empty ones count
 	expect(rangeInLayer(range, el)).toBeNull()
 })
 
+test('a run laid out on its glyphs (a span per character) is numbered the same, wherever a boundary lands', () => {
+	const el = layer([[0, 'Hello world']])
+	const span = el.querySelector('span')!
+	// As \`render/text-fit.ts\` lays it out: the run's text, one element per character.
+	span.replaceChildren(
+		...[...'Hello world'].map((ch) => {
+			const letter = doc.createElement('span')
+			letter.className = 'oxidian-pdf-char'
+			letter.textContent = ch
+			return letter
+		})
+	)
+	const letters = [...span.querySelectorAll('.oxidian-pdf-char')]
+	const range = doc.createRange()
+	// In a letter's text, on a letter element, and on the run's span between letters.
+	range.setStart(letters[6].firstChild!, 0)
+	range.setEnd(letters[8], 1)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 6 }, end: { run: 0, offset: 9 } })
+	range.setStart(span, 2)
+	range.setEnd(letters[10].firstChild!, 1)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 2 }, end: { run: 0, offset: 11 } })
+	range.setStart(letters[4], 0)
+	range.setEnd(span, 5)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 4 }, end: { run: 0, offset: 5 } })
+})
+
 test("a selection's part: its words, Obsidian's numbers, one rectangle per line, and a quote that finds it again", () => {
 	const text = pageText({
 		items: [run('Energy is conserved in', 72, 700), run(' every closed', 204, 700, true), run('', 0, 0), run('system we have measured.', 72, 686, true)],
@@ -60,11 +92,65 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 	// Two runs on the first line make one rectangle; the second line its own.
 	expect(part.quads).toHaveLength(2)
 	expect(part.quads[0][3]).toBeGreaterThan(part.quads[1][3])
+	// What a redaction of it hides: the same lines, reaching the whole type (12 pt: 3 below, 12 above).
+	expect(part.cover!.map((line) => [line[0], line[1], line[2], line[3]])).toEqual(part.quads.map(([l, , r], i) => [l, [697, 683][i], r, [712, 698][i]]))
 	expect(part.quote).toEqual({ exact: 'conserved in every closed system', prefix: 'Energy is', suffix: 'we have measured.' })
 	expect(findQuote(part.quote, [text.text], 1)).toMatchObject({ page: 1, start: part.start, end: part.end, fuzzy: false })
 	expect(selectionText([part], [text])).toBe('conserved in every closed system')
 	// Nothing selected: no part.
 	expect(selectionPart(3, text, { run: 0, offset: 4 }, { run: 0, offset: 4 })).toBeNull()
+})
+
+test("a highlight clicked gets its whole-type lines read again from its page, by its selection= numbers", async () => {
+	const texts = new PageTexts(1, async () => pageText({ items: [run('Hello world', 100, 500)], styles: {} }))
+	const clicked: PdfTextSelection = { text: 'world', parts: [{ page: 1, selection: [0, 6, 0, 11], quads: [[136, 497.6, 166, 509.6]], quote: { exact: 'world', prefix: '', suffix: '' } }] }
+	const covered = await withCover(clicked, texts)
+	expect(covered.parts[0].cover).toEqual([[136, 497, 166, 512]])
+	// One without numbers is found by its quote; one whose quote the page doesn't hold keeps its marks' lines.
+	const bare: PdfTextSelection = { ...clicked, parts: [{ ...clicked.parts[0], selection: undefined }] }
+	expect((await withCover(bare, texts)).parts[0].cover).toEqual([[136, 497, 166, 512]])
+	const gone: PdfTextSelection = { ...clicked, parts: [{ ...clicked.parts[0], selection: undefined, quote: { exact: 'not here', prefix: '', suffix: '' } }] }
+	expect((await withCover(gone, texts)).parts[0].cover).toBeUndefined()
+	// With nothing to read from, nothing changes.
+	expect(await withCover(clicked, null)).toBe(clicked)
+})
+
+describe('a highlight re-placed after its PDF changed, then redacted', () => {
+	// Version 1: "Payment details" over "card 4242 4242"; the highlight is on the card number, runs [1, 0, 1, 14].
+	const before = pageText({ items: [run('Payment details', 72, 700, true), run('card 4242 4242', 72, 686, true)], styles: {} })
+	// Version 2 adds a line above both: run 1 is now "Payment details", and the card number is run 2, lower down.
+	const after = pageText({ items: [run('Invoice 17', 72, 714, true), run('Payment details', 72, 700, true), run('card 4242 4242', 72, 686, true)], styles: {} })
+	const made = selectionPart(1, before, { run: 1, offset: 0 }, { run: 1, offset: 14 })!
+	const highlight: HighlightAnnotation = { id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: made.quads, quote: made.quote, selection: made.selection }
+	const texts = new PageTexts(1, async () => after)
+	/** Where the redaction of a clicked highlight lands, and the text it says it hides. */
+	const redacted = async (mark: HighlightAnnotation) => redactionsFromSelection(await withCover(highlightSelection(mark), texts), 1, () => 'r1')[0]
+	/** The card number's line in version 2, as a fresh selection of it covers it. */
+	const card = selectionPart(1, after, { run: 2, offset: 0 }, { run: 2, offset: 14 })!
+
+	test('the premise: its old numbers name other words on the new page', () => {
+		expect(made.selection).toEqual([1, 0, 1, 14])
+		expect(after.runs[1].item.str).toBe('Payment details')
+	})
+
+	test('a note written before the fix (stale numbers kept) is still redacted over the quote, not the numbers', async () => {
+		const stale: HighlightAnnotation = { ...highlight, quads: card.quads }
+		const mark = await redacted(stale)
+		expect(mark.text).toBe('card 4242 4242')
+		expect(mark.rects).toEqual(redactionsFromSelection({ parts: [card], text: 'card 4242 4242' }, 1, () => 'r1')[0].rects)
+	})
+
+	test('re-placing it gives it the numbers of the words found, so links, styles and redaction agree', async () => {
+		const placeOf = (match: QuoteMatch) => ({ quads: matchRects(after, match.start, match.end), selection: selectionOf(after, match.start, match.end) ?? undefined })
+		const companion: Companion = { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], sha256: 'old', size: 1, pages: 1 }, annotations: [highlight] }
+		const placed = placeAgain(companion, preparePages([after.text]), { id: 'r1', sha256: 'new', size: 1, count: 1 }, placeOf).annotations[0] as HighlightAnnotation
+		expect(placed.selection).toEqual([2, 0, 2, 14])
+		expect((await redacted(placed)).rects).toEqual(redactionsFromSelection({ parts: [card], text: 'card 4242 4242' }, 1, () => 'r1')[0].rects)
+		// Re-placed with no numbers to give, it keeps none rather than the stale ones.
+		const unnumbered = placeAgain(companion, preparePages([after.text]), { id: 'r1', sha256: 'new', size: 1, count: 1 }).annotations[0] as HighlightAnnotation
+		expect(unnumbered.selection).toBeUndefined()
+		expect((await redacted({ ...unnumbered, quads: card.quads })).text).toBe('card 4242 4242')
+	})
 })
 
 test('a selection over a page break reads as one passage: one paragraph, a word hyphenated across it joined', () => {

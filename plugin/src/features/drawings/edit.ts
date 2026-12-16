@@ -347,9 +347,15 @@ export interface HostStep {
  */
 export type HostStepOutcome = 'done' | 'stale' | 'refused'
 
-/** A host's step as the history holds it: told apart from a state, whatever a state is. */
+/**
+ * A host's step as the history holds it: told apart from a state, whatever a state is. `joined`: it is one action
+ * with the change recorded just before it (`History.pushStep`).
+ */
 class HostEntry {
-	constructor(readonly step: HostStep) {}
+	constructor(
+		readonly step: HostStep,
+		readonly joined: boolean
+	) {}
 }
 
 /**
@@ -368,9 +374,14 @@ export class History<T> {
 		this.#keep(before)
 	}
 
-	/** Records a change the host made (see `HostStep`), after the changes before it: nothing is left to redo. */
-	pushStep(step: HostStep) {
-		this.#keep(new HostEntry(step))
+	/**
+	 * Records a change the host made (see `HostStep`), after the changes before it: nothing is left to redo.
+	 * @param joined - the change is part of the one recorded just before it (the editor deleting its selection
+	 *   and the host the marks of its own selected with it): one undo takes both back and one redo does both
+	 *   again. A joined step found stale is dropped and the change before it still goes back; one refused holds both.
+	 */
+	pushStep(step: HostStep, joined = false) {
+		this.#keep(new HostEntry(step, joined))
 	}
 
 	#keep(entry: T | HostEntry) {
@@ -388,14 +399,14 @@ export class History<T> {
 				return previous
 			}
 			const outcome = previous.step.undo()
-			if (outcome === 'done') {
-				this.#future.push(previous)
-				return current
-			}
 			if (outcome === 'refused') {
 				this.#past.push(previous)
 				return null
 			}
+			if (outcome === 'done') this.#future.push(previous)
+			// (Joined: the change before it is the same action and goes back with it, whatever became of this one.)
+			if (previous.joined) return this.undo(current) ?? current
+			if (outcome === 'done') return current
 			// (Stale: dropped, and the one before it is next.)
 		}
 	}
@@ -406,6 +417,7 @@ export class History<T> {
 			if (next === undefined) return null
 			if (!(next instanceof HostEntry)) {
 				this.#past.push(current)
+				this.#redoJoined()
 				return next
 			}
 			const outcome = next.step.redo()
@@ -418,6 +430,17 @@ export class History<T> {
 				return null
 			}
 		}
+	}
+
+	/** A state was done again: the host's step joined to it (`pushStep`), next in line, is done again with it. */
+	#redoJoined() {
+		const next = this.#future.at(-1)
+		if (!(next instanceof HostEntry) || !next.joined) return
+		this.#future.pop()
+		const outcome = next.step.redo()
+		if (outcome === 'done') this.#past.push(next)
+		// (Refused for now: it waits at the front of the redo, alone.)
+		else if (outcome === 'refused') this.#future.push(next)
 	}
 
 	/**
@@ -443,6 +466,33 @@ export class History<T> {
 		this.#past = []
 		this.#future = []
 	}
+}
+
+/** The host's marks as Delete reaches them (`DrawingHost.marks`, in `session.svelte.ts`). */
+export interface DeletableMarks {
+	/** Whether some of the host's marks are selected now. */
+	selected(): boolean
+	/** Deletes the host's selected marks; returns the step that takes that back, or null when nothing was deleted. */
+	deleteSelected(): HostStep | null
+}
+
+/**
+ * Delete (Backspace, the menu's *Delete*) of the editor's selection and the host's marks selected with it: the
+ * editor's own first, then the host's, whose step joins the editor's deletion as ONE undo step only when the
+ * editor deleted something too. With the host's marks alone selected, joining it would take back, with the same
+ * Ctrl+Z, whatever change was recorded before: an unrelated edit of the user's, undone unseen.
+ * @param history - where the host's step is recorded
+ * @param deleteOwn - deletes the editor's own selection (recording its state step); returns whether it had one
+ * @param marks - the host's marks; undefined when it has none, or they can't be changed now (read-only)
+ * @returns whether the host's step was recorded (the history changed)
+ */
+export function deleteWithHostMarks(history: Pick<History<unknown>, 'pushStep'>, deleteOwn: () => boolean, marks: DeletableMarks | undefined): boolean {
+	const ownToo = deleteOwn()
+	if (!marks?.selected()) return false
+	const step = marks.deleteSelected()
+	if (!step) return false
+	history.pushStep(step, ownToo)
+	return true
 }
 
 /** What the editor holds besides its undo history that moving what's under the elements moves too. */

@@ -11,10 +11,11 @@ import { isShownHighlight, type Annotation, type CoverAnnotation, type Highlight
 	page), and areas marked for redaction (hatched outlines over the content, which stays readable). The
 	drawing editor draws ink; bookmarks and form values have no look here.
 
-	→ KEY: a text line's rectangle (`render/page-text.ts` `matchRects`) runs from a quarter of the type's height
-	  below the baseline to its top, so the baseline sits at a fifth of its height. Underline, strikethrough and
-	  squiggle are placed from that in user space, then turned into display space with the page: on a turned
-	  page they stay under (or through) the text.
+	→ KEY: a text line's rectangle (`render/page-text.ts` `matchRects`) runs from its font's descent to its
+	  ascent, about a fifth of the type's height below the baseline and four fifths above (marks made before
+	  that ran from a quarter below to the type's top). Either way the baseline sits about a fifth of the way
+	  up, so underline, strikethrough and squiggle are placed at shares of its height, in user space, then
+	  turned into display space with the page: on a turned page they stay under (or through) the text.
 */
 
 /** One highlight box (a line of a highlight, underline, strikethrough or squiggle). */
@@ -84,7 +85,8 @@ const r = (n: number) => Math.round(n * 100) / 100
 export function markLine(style: TextMarkStyle, quad: UserRect, matrix: Matrix): MarkLine | null {
 	if (style === 'highlight') return null
 	const [left, bottom, right, top] = quad
-	// (The rectangle is 1.25 times the type's height: see the file's notes.)
+	// (The type's height as the older rectangles had it, 1.25 times: on a font's own box the lines come out a
+	// little thinner, which reads the same. See the file's notes.)
 	const type = (top - bottom) / 1.25
 	const width = Math.max(0.6, type * 0.07)
 	const at = bottom + (top - bottom) * (style === 'strike' ? strikeAt : style === 'squiggly' ? squiggleAt : underlineAt)

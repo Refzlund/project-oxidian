@@ -1,7 +1,7 @@
 import { findQuote, type QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { forwardPage, placedByQuote, recordReplacement, type Refinding, type RemapStep } from '../core/remap'
-import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote, UserRect } from '../core/types'
+import type { Annotation, Companion, CompanionHeader, PageNumber, TextQuote } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -27,20 +27,25 @@ export function searchedFor(companion: Companion): (Annotation & { quote: TextQu
 	return [...companion.annotations.filter(hasQuote), ...(companion.unplaced ?? []).filter((a) => a.unplaced === 'not-found').filter(hasQuote)]
 }
 
+/** Where a quote was found on its page: its rectangles and `selection=` numbers, each when the page's text gives them. */
+export type FoundPlace = Omit<Refinding, 'match'>
+
+/** A found place without empty rectangles, which would leave a mark nothing to draw (its old ones are kept instead). */
+const usable = ({ quads, selection }: FoundPlace): FoundPlace => ({ ...(quads?.length ? { quads } : {}), ...(selection ? { selection } : {}) })
+
 /**
  * The companion placed against a changed PDF.
  * @param pages - the new PDF's page texts, prepared (`PageTexts.all`)
  * @param step - the new PDF: a new remap id, its SHA-256, page count and size
- * @param quadsOf - an annotation's rectangles where its quote was found (from the text layer), or undefined
- *   to keep its old ones
+ * @param placeOf - an annotation's rectangles and `selection=` numbers where its quote was found (from the
+ *   text layer); without rectangles it keeps its old ones, without numbers it has none
  * @returns the new companion (the input is left as it was)
  */
-export function placeAgain(companion: Companion, pages: PreparedPages, step: Omit<RemapStep, 'pages' | 'replaced'> & { count: number }, quadsOf: (match: QuoteMatch) => UserRect[] | undefined = () => undefined): Companion {
+export function placeAgain(companion: Companion, pages: PreparedPages, step: Omit<RemapStep, 'pages' | 'replaced'> & { count: number }, placeOf: (match: QuoteMatch) => FoundPlace = () => ({})): Companion {
 	const refound = new Map<string, Refinding>()
 	for (const annotation of searchedFor(companion)) {
 		const match = findQuote(annotation.quote, pages, annotation.page)
-		const quads = match ? quadsOf(match) : undefined
-		refound.set(annotation.id, { match, ...(quads?.length ? { quads } : {}) })
+		refound.set(annotation.id, { match, ...(match ? usable(placeOf(match)) : {}) })
 	}
 	return recordReplacement(companion, refound, step)
 }
@@ -69,10 +74,11 @@ export type PlaceAgainOutcome =
  * quote again*), with the rules a changed PDF uses (`findQuote`, `placedByQuote`). Nothing is recorded as a
  * remap: the PDF hasn't changed, only where this one annotation is.
  * @param pages - the PDF's page texts, prepared (`PageTexts.all`)
- * @param quadsOf - its rectangles where the quote was found (from the text layer); undefined keeps its old ones
+ * @param placeOf - its rectangles and `selection=` numbers where the quote was found (from the text layer); without
+ *   rectangles it keeps its old ones
  * @returns the new companion (the input when nothing changed) and the outcome
  */
-export function placeOneAgain(companion: Companion, id: string, pages: PreparedPages, quadsOf: (match: QuoteMatch) => UserRect[] | undefined = () => undefined): { companion: Companion; outcome: PlaceAgainOutcome } {
+export function placeOneAgain(companion: Companion, id: string, pages: PreparedPages, placeOf: (match: QuoteMatch) => FoundPlace = () => ({})): { companion: Companion; outcome: PlaceAgainOutcome } {
 	const annotation = [...companion.annotations, ...(companion.unplaced ?? [])].find((a) => a.id === id)
 	if (!annotation || !hasQuote(annotation)) return { companion, outcome: 'no-quote' }
 	const { header } = companion
@@ -80,8 +86,7 @@ export function placeOneAgain(companion: Companion, id: string, pages: PreparedP
 	const from = forwardPage(annotation.page, annotation.map, header.remaps, header.pageMap)
 	const match = findQuote(annotation.quote, pages, from.status === 'placed' ? from.page : annotation.page)
 	if (!match) return { companion, outcome: 'not-found' }
-	const quads = quadsOf(match)
-	const placed = placedByQuote(annotation, { match, ...(quads?.length ? { quads } : {}) }, header.pageMap)
+	const placed = placedByQuote(annotation, { match, ...usable(placeOf(match)) }, header.pageMap)
 	return {
 		companion: {
 			...companion,

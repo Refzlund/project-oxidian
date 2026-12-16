@@ -1,4 +1,4 @@
-import type { PdfTarget } from '../core/types'
+import { embedLayers, type EmbedLayer, type PdfTarget } from '../core/types'
 import { safeFileName } from '../tools/naming'
 import type { PageRegion } from './geometry'
 
@@ -29,6 +29,19 @@ export function embedChoice(region: PageRegion | null, selected: PageRegion | nu
 	if (region) return { target: { page: region.page, rect: region.rect }, what: 'Region embed copied' }
 	if (selected) return { target: { page: selected.page, rect: selected.rect }, what: 'Embed of the selection copied' }
 	return page === null ? null : { target: { page }, what: `Embed of page ${page} copied` }
+}
+
+/**
+ * A place to embed, pinned to show its annotations or not (*Copy embed link* and *Copy embed link without
+ * annotations*): the link names every layer (`&annotations=highlights,ink,…`) or none (`&annotations=none`)
+ * itself, so what it shows never depends on the reader's `embedLayers` setting, changed later or different on
+ * another device. (Ctrl/Cmd+Shift+C's bare link promises neither, and leaves that to the setting.)
+ * @param withAnnotations - true: every layer an embed can show; false: none of them
+ * @example embedTarget({ page: 3 }, false) // { page: 3, annotations: [] }
+ */
+export function embedTarget(target: PdfTarget, withAnnotations: boolean): PdfTarget {
+	const annotations: EmbedLayer[] = withAnnotations ? [...embedLayers] : []
+	return { ...target, annotations }
 }
 
 /**

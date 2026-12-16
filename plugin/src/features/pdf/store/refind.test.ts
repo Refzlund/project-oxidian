@@ -31,7 +31,7 @@ test('only highlights and quotes are searched for, and those not found last time
 
 test('a page inserted at the front: quotes are found one page on, and drawings follow the shift they agree on', () => {
 	const newPages = ['A new title page.', ...oldPages]
-	const next = placeAgain(companion, preparePages(newPages), { id: 'r1', sha256: 'new', size: 120, count: 3 }, () => [[1, 2, 3, 4]])
+	const next = placeAgain(companion, preparePages(newPages), { id: 'r1', sha256: 'new', size: 120, count: 3 }, () => ({ quads: [[1, 2, 3, 4]] }))
 	const byId = new Map(next.annotations.map((a) => [a.id, a]))
 	expect(byId.get('h1')).toMatchObject({ page: 2, map: 1, quads: [[1, 2, 3, 4]] })
 	expect(byId.get('h2')).toMatchObject({ page: 3, map: 1 })
@@ -59,7 +59,7 @@ describe('placeOneAgain', () => {
 	const withLost: Companion = { ...companion, annotations: [companion.annotations[0]], unplaced: [lost] }
 
 	test("a Couldn't place quote found exactly is placed and leaves the list", () => {
-		const { companion: next, outcome } = placeOneAgain(withLost, 'h2', preparePages(oldPages), () => [[1, 2, 3, 4]])
+		const { companion: next, outcome } = placeOneAgain(withLost, 'h2', preparePages(oldPages), () => ({ quads: [[1, 2, 3, 4]] }))
 		expect(outcome).toBe('placed')
 		expect(next.unplaced).toEqual([])
 		const placed = next.annotations.find((a) => a.id === 'h2')!

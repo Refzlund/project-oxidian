@@ -1137,6 +1137,37 @@ body:not(.is-mobile) .oxidian-format-bar {
 	--oxidian-highlighter-blend: lighten;
 }
 
+/* The bright colours a highlight on a PDF's light paper is a tint of (`shared/highlight-colors.ts`): the dark
+   theme's named colours, which are light. A dark theme's own; in a light theme, where they can't be read,
+   Obsidian's default dark ones. (Set on `body`, so an element on light paper, with `theme-light`, inherits the
+   app's values as they are; a theme may set these too.) */
+body {
+	--oxidian-highlight-default: #dadada;
+	--oxidian-highlight-muted: #b3b3b3;
+	--oxidian-highlight-accent: var(--color-accent);
+	--oxidian-highlight-red: #fb464c;
+	--oxidian-highlight-orange: #e9973f;
+	--oxidian-highlight-yellow: #e0de71;
+	--oxidian-highlight-green: #44cf6e;
+	--oxidian-highlight-cyan: #53dfdd;
+	--oxidian-highlight-blue: #027aff;
+	--oxidian-highlight-purple: #a882ff;
+	--oxidian-highlight-pink: #fa99cd;
+}
+
+body.theme-dark {
+	--oxidian-highlight-default: var(--text-normal);
+	--oxidian-highlight-muted: var(--text-muted);
+	--oxidian-highlight-red: var(--color-red);
+	--oxidian-highlight-orange: var(--color-orange);
+	--oxidian-highlight-yellow: var(--color-yellow);
+	--oxidian-highlight-green: var(--color-green);
+	--oxidian-highlight-cyan: var(--color-cyan);
+	--oxidian-highlight-blue: var(--color-blue);
+	--oxidian-highlight-purple: var(--color-purple);
+	--oxidian-highlight-pink: var(--color-pink);
+}
+
 .oxidian-drawing-el .is-highlighter {
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
 }
@@ -5154,6 +5185,26 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	--scale-round-x: 1px;
 	--scale-round-y: 1px;
 	pointer-events: none;
+	/* Letters are as wide as a canvas measures them (`render/text-fit.ts`): no kerning or ligatures, which Obsidian
+	   turns on and which moved letters off their glyphs, and nothing else that changes a font's widths. */
+	font-kerning: none;
+	font-variant: normal;
+	font-variant-ligatures: none;
+	font-feature-settings: normal;
+	font-variation-settings: normal;
+	font-weight: normal;
+	font-style: normal;
+	font-stretch: normal;
+	letter-spacing: normal;
+	word-spacing: normal;
+	text-transform: none;
+	text-rendering: auto;
+}
+
+/* A run laid out on its glyphs holds a span per character (`render/text-fit.ts`): in the run's line, not placed
+   on its own as PDF.js's spans are. */
+.oxidian-pdf-text .oxidian-pdf-char {
+	position: static;
 }
 
 .oxidian-pdf-pages.is-selecting-text .oxidian-pdf-text {
@@ -5197,12 +5248,53 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	cursor: pointer !important;
 }
 
-/* The page field and find, on one line with the editor's zoom; find's bar below them. */
+/* The top centre of a PDF: an embed's zoom, the sync notice (the view's page field and zoom are top left). */
 .oxidian-pdf-view .oxidian-drawing-corner.is-top-center {
 	flex-direction: row;
 	flex-wrap: wrap;
 	justify-content: center;
 	max-width: 60%;
+}
+
+/* The view's page field, then its zoom, then find's bar and the status lines, in a column under undo and redo
+   (`view/controls-place.ts`): top centre, they sat over the paper. An embed's zoom stays top centre. */
+.oxidian-drawing-corner > .oxidian-pdf-nav {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	pointer-events: none;
+}
+
+.oxidian-pdf-nav > * {
+	pointer-events: auto;
+}
+
+/* Over a page zoomed past the pane's width, the page's text must not show through them. */
+.oxidian-pdf-nav :is(.oxidian-pdf-controls, .oxidian-drawing-zoom) {
+	border-radius: var(--radius-m);
+	background: color-mix(in srgb, var(--background-primary) 92%, transparent);
+}
+
+/* A narrow pane (a phone, a side pane) wraps the page field's buttons rather than running off the corner. */
+.oxidian-pdf-nav .oxidian-pdf-controls {
+	flex-wrap: wrap;
+}
+
+/* Find's bar and the status lines may be wider than the column's buttons, up to the pane's width. */
+.oxidian-pdf-nav :is(.oxidian-pdf-find, .oxidian-pdf-waiting) {
+	flex-basis: auto;
+	max-width: calc(100cqw - 2 * var(--oxidian-drawing-inset));
+	text-align: start;
+}
+
+.oxidian-pdf-nav .oxidian-pdf-find {
+	width: min(320px, calc(100cqw - 2 * var(--oxidian-drawing-inset)));
+}
+
+.oxidian-pdf-nav .oxidian-pdf-waiting {
+	width: max-content;
+	max-width: min(420px, calc(100cqw - 2 * var(--oxidian-drawing-inset)));
 }
 
 .oxidian-pdf-top {
@@ -5380,11 +5472,228 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
 }
 
-/* A cleared area or a redaction mark clicked (its pop-up deletes it). */
+/* A cleared area or a redaction mark clicked (its pop-up deletes it), or cleared areas selected with Select. */
 .oxidian-pdf-cover.is-selected,
 .oxidian-pdf-redaction.is-selected {
 	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
 	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* A cleared area whose marker beside the pages is hovered. */
+.oxidian-pdf-cover.is-hovered:not(.is-selected) {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) dashed var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* Cleared areas' markers beside the pages (`view/cleared-markers.ts`): a layer over the editor's canvas,
+   taking no presses itself; each marker is a small round button in the comment pins' manner. */
+.oxidian-pdf-cleared-markers {
+	position: absolute;
+	z-index: 3;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+button.oxidian-pdf-cleared-marker,
+button.oxidian-pdf-cleared-marker:hover {
+	position: absolute;
+	box-sizing: border-box;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 9px;
+	border: 2px solid var(--background-primary);
+	background: var(--background-modifier-border-hover);
+	color: var(--text-muted);
+	/* (A small shadow: a wide one smudges the page beside it.) */
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+	cursor: pointer;
+	pointer-events: auto;
+	transition: transform 120ms ease;
+}
+
+button.oxidian-pdf-cleared-marker:hover,
+button.oxidian-pdf-cleared-marker.is-active {
+	transform: scale(1.12);
+	box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+	color: var(--text-normal);
+}
+
+button.oxidian-pdf-cleared-marker.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.oxidian-pdf-cleared-marker svg {
+	width: 11px;
+	height: 11px;
+}
+
+/* Handles on what's selected on the pages (`view/handle-layer.ts`): a layer over the editor's canvas, taking no
+   presses itself; only the handles do (no text is selected by dragging them). Under the pop-up. */
+.oxidian-pdf-handles {
+	position: absolute;
+	z-index: 3;
+	overflow: hidden;
+	pointer-events: none;
+	user-select: none;
+	display: none;
+}
+
+.oxidian-pdf-handles.is-shown {
+	display: block;
+}
+
+/* A text mark's end: a stem along the edge of its first (or last) character, turned as the page shows the line,
+   and a round knob at its foot, which mouse, pen and finger drag. Placed at the stem's foot. The start's knob
+   hangs out to its left and the end's to its right, as on phones: over one character they'd cover each other. */
+.oxidian-pdf-handle.is-text-end {
+	position: absolute;
+	width: 0;
+	height: 0;
+	transform-origin: 0 0;
+	touch-action: none;
+}
+
+.oxidian-pdf-handle.is-hidden {
+	display: none;
+}
+
+/* (Wider than it looks, so a mouse can take the stem too.) */
+.oxidian-pdf-handle-stem {
+	position: absolute;
+	left: -5px;
+	bottom: 0;
+	width: 10px;
+	height: var(--oxidian-pdf-handle-stem, 12px);
+	cursor: grab;
+	pointer-events: auto;
+}
+
+.oxidian-pdf-handle-stem::before {
+	content: '';
+	position: absolute;
+	left: 4px;
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	border-radius: 1px;
+	background: var(--interactive-accent);
+}
+
+.oxidian-pdf-handle-knob {
+	position: absolute;
+	box-sizing: border-box;
+	left: -13px;
+	top: 0;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	border: 2px solid var(--background-primary);
+	background: var(--interactive-accent);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+	cursor: grab;
+	pointer-events: auto;
+}
+
+/* (Its corner at the stem squared off: a drop hanging from the line.) */
+.oxidian-pdf-handle.is-start .oxidian-pdf-handle-knob {
+	border-radius: 50% 0 50% 50%;
+}
+
+.oxidian-pdf-handle.is-end .oxidian-pdf-handle-knob {
+	left: -1px;
+	border-radius: 0 50% 50% 50%;
+}
+
+/* (A finger's reach: a larger knob, and a larger place to press around it.) */
+.is-mobile .oxidian-pdf-handle-knob {
+	left: -19px;
+	width: 20px;
+	height: 20px;
+}
+
+.is-mobile .oxidian-pdf-handle.is-end .oxidian-pdf-handle-knob {
+	left: -1px;
+}
+
+.oxidian-pdf-handle-knob::before {
+	content: '';
+	position: absolute;
+	inset: -8px;
+	border-radius: 50%;
+}
+
+.is-mobile .oxidian-pdf-handle-knob::before {
+	inset: -12px;
+}
+
+.oxidian-pdf-handle.is-dragging :is(.oxidian-pdf-handle-knob, .oxidian-pdf-handle-stem) {
+	cursor: grabbing;
+}
+
+.oxidian-pdf-handle.is-dragging .oxidian-pdf-handle-knob {
+	transform: scale(1.15);
+}
+
+/* An area's handles (a cleared area, a redaction mark, a region to embed): square knobs on its corners and sides
+   in the drawing editor's look. Its inside is the editor's canvas (`view/rect-handles.ts`). */
+.oxidian-pdf-handle.is-rect {
+	position: absolute;
+	box-sizing: border-box;
+	width: 10px;
+	height: 10px;
+	margin: -5px 0 0 -5px;
+	border: 1.5px solid var(--interactive-accent);
+	border-radius: 2px;
+	background: var(--background-primary);
+	touch-action: none;
+	pointer-events: auto;
+}
+
+/* (A larger place to press than to see.) */
+.oxidian-pdf-handle.is-rect::before {
+	content: '';
+	position: absolute;
+	inset: -6px;
+}
+
+.is-mobile .oxidian-pdf-handle.is-rect {
+	width: 16px;
+	height: 16px;
+	margin: -8px 0 0 -8px;
+	border-radius: 50%;
+}
+
+.is-mobile .oxidian-pdf-handle.is-rect::before {
+	inset: -10px;
+}
+
+.oxidian-pdf-handle.is-rect.is-dragging {
+	background: var(--interactive-accent);
+}
+
+.oxidian-pdf-handle.is-nw,
+.oxidian-pdf-handle.is-se {
+	cursor: nwse-resize;
+}
+
+.oxidian-pdf-handle.is-ne,
+.oxidian-pdf-handle.is-sw {
+	cursor: nesw-resize;
+}
+
+.oxidian-pdf-handle.is-n,
+.oxidian-pdf-handle.is-s {
+	cursor: ns-resize;
+}
+
+.oxidian-pdf-handle.is-e,
+.oxidian-pdf-handle.is-w {
+	cursor: ew-resize;
 }
 
 /* Marked for redaction: a hatched red outline, the content under it still readable (only the redacted copy removes it). */
@@ -5466,6 +5775,16 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	cursor: text;
 }
 
+/* Alt held (`view/text-hover.ts`): the canvas takes every press, over text and under a text tool too, so Alt
+   and the middle button zoom it there as anywhere. */
+.oxidian-pdf-editor.is-alt-held .oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas {
+	pointer-events: auto;
+}
+
+.oxidian-pdf-editor.is-alt-held .oxidian-pdf-text {
+	pointer-events: none;
+}
+
 /* The pop-up over selected text or a clicked highlight (`view/SelectionPopup.svelte`). */
 .oxidian-pdf-popup {
 	position: absolute;
@@ -5478,7 +5797,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
 	background: var(--background-primary);
-	box-shadow: var(--shadow-s);
+	/* A shadow that ends within the gap to the passage (`popup-place.ts`, 8 px): Obsidian's `--shadow-s` reaches
+	   about 45 px, and darkened the selected highlight under the pop-up (a yellow one looked dark orange). */
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 5px rgba(0, 0, 0, 0.14);
 	user-select: none;
 }
 
@@ -6186,14 +6507,11 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 }
 
 /* A highlight mixes with the page under it, in its paper's highlight palette (`shared/highlight-colors.ts`):
-   `multiply` on light paper, `lighten` on dark (the paper's class), where it's drawn in full as in the view. */
+   `multiply` on light paper, `lighten` on dark (the paper's class), drawn in full as in the view. (Light paper's
+   palette is a see-through tint itself, so it isn't faded again here: before 2026-12-16 it was full strength,
+   and embeds drew it at 40%.) */
 .oxidian-pdf-embed-highlight {
-	opacity: 0.4;
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
-}
-
-.oxidian-pdf-embed-marks.theme-dark .oxidian-pdf-embed-highlight {
-	opacity: 1;
 }
 
 .oxidian-pdf-embed-marks .is-highlighter {

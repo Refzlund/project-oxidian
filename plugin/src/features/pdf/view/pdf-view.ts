@@ -8,6 +8,7 @@ import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import { registerScrollSurface } from '../../auto-scroll/surfaces'
 import type { DrawingElement } from '../../drawings/model'
+import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
@@ -36,6 +37,7 @@ import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
 import { pdfEditorOptions } from './editor-options'
+import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
@@ -47,6 +49,7 @@ import { pagesBox, scrollRange } from './page-scroll'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
+import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
@@ -75,7 +78,7 @@ import { WheelGlide } from './wheel-scroll'
 	Opening a PDF never writes anything.
 
 	→ KEY: the editor's host contract (`DrawingHost.background`, `hostTools`, `hiddenTools`, `paperAt`,
-	  `highlightPaperAt`, `drawn`, `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
+	  `highlightPaperAt`, `paperAreas`, `drawn`, `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
 	  under it and lets the view move its camera.
 	→ KEY: an embed's editor and a view of the same PDF share one companion store (`CompanionStore.open`), so
 	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
@@ -86,7 +89,8 @@ import { WheelGlide } from './wheel-scroll'
 	→ GOTCHA: whether there are scrollbars (`DrawingHost.scrollBounds`) is read once, as the editor mounts: the
 	  method is given in the constructor, never later.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
-	  class), and the zoom label replaces the editor's own, as the editor has no slot for a host's controls.
+	  class), the editor's zoom is moved under its top left's undo and redo (`controls-place.ts`), and the zoom
+	  label replaces the editor's own, as the editor has no slot for a host's controls.
 	→ GOTCHA: closing the pane (or loading another PDF) ends any text being typed FIRST, while the PDF is still
 	  open: the editor's last change has nowhere to go once `#close` has let go of it.
 */
@@ -109,6 +113,9 @@ export interface PdfViewModes {
  *   which leaves them out and says so (`write/drawing-items.ts`), and a PDF embed in a note draws one as its box.
  */
 const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'image', 'icon', 'frame']
+
+/** The pages' paper before a PDF has opened: none, and the same array each time (`DrawingHost.paperAreas`). */
+const noAreas: readonly PaperArea[] = []
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -263,6 +270,11 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return opened()?.layer.highlightPaperAt(x, y) ?? null
 			},
+			// (Ink across a page's edge is drawn in each paper's colours, `drawings/paper-split.ts`.)
+			paperAreas: () => {
+				void this.#controls.paper
+				return opened()?.layer.paperAreas() ?? noAreas
+			},
 			scrollWheel: (e) => this.#wheel(e),
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
 			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),
@@ -272,7 +284,13 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return this.#bridge.attachTargets(opened())
 			},
-			hides: (el) => this.#hidden.hides(el)
+			hides: (el) => this.#hidden.hides(el),
+			// Cleared areas, selected beside the elements (`highlighter.ts`).
+			marks: {
+				marqueed: (box, add) => this.#highlighter.marqueed(box, add),
+				selected: () => this.#highlighter.areas.ids.length > 0,
+				deleteSelected: () => this.#highlighter.deleteAreas()
+			}
 		}
 		// (The editor shows *Done*, and takes Escape with nothing selected for it.)
 		if (embed) host.done = () => embed.done()
@@ -418,6 +436,27 @@ export class PdfEditor extends Component {
 		})
 	}
 
+	/** The cleared areas' markers beside the pages (`cleared-markers.ts`), on the comments' side. */
+	#clearedMarkers(): ClearedMarkers {
+		return new ClearedMarkers({
+			el: this.#editor,
+			opened: () => {
+				const now = this.#opened.current
+				return now && { annotations: now.store.companion.annotations, slots: now.arrangement.slots }
+			},
+			camera: () => this.#session.camera,
+			pagesPlaced: () => this.#controls.paper,
+			worldBox: (page, rect) => this.#worldBox(page, rect),
+			hides: (mark) => this.#hidden.hides(mark),
+			side: () => this.plugin.settings.data.comments.side,
+			areas: this.#highlighter.areas,
+			hover: (id) => this.#opened.current?.layer.setHovered(id),
+			select: (id) => this.#highlighter.selectArea(id),
+			// (The view moves the opposite way to what comes into it.)
+			pan: (dx, dy) => this.#nav.scrollBy(-dx, -dy)
+		})
+	}
+
 	/** The editor's elements but those hidden (`#hidden`): a hidden shape over a highlight or text doesn't take its click. */
 	#shownElements(): DrawingElement[] {
 		return this.#bridge.canvasElements().filter((el) => !this.#hidden.hides(el))
@@ -476,6 +515,8 @@ export class PdfEditor extends Component {
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
 		this.#textHover.listen(this)
+		// Each cleared area's marker beside the pages (the view only: an embed has no gutter).
+		if (!embed) this.#clearedMarkers().listen(this)
 		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
 		this.registerDomEvent(this.#editor, 'pointerdown', (e) => this.#readLinesAt(e), { capture: true })
 		this.registerDomEvent(window, 'blur', () => this.#opened.current?.layer.setUncovered(this.#controls.uncovered))
@@ -629,7 +670,7 @@ export class PdfEditor extends Component {
 				if (this.#sidebar) this.#sidebar.source.currentPage = page
 			}
 		})
-		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)))
+		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
 		const source: CompanionSource = {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
@@ -1061,13 +1102,15 @@ export class PdfEditor extends Component {
 	/* ── The editor's chrome ─────────────────────────────────────────────── */
 
 	/**
-	 * Puts the page field and find before the editor's zoom, its own zoom label in place of the editor's, and the
-	 * display menu in its top right. An embed's editor gets only the zoom label.
+	 * Puts the page field and find, then the editor's zoom, in a column under the top left's undo and redo
+	 * (`controls-place.ts`), its own zoom label in place of the editor's, and the display menu in its top right.
+	 * An embed's editor gets only the zoom label, its zoom staying in the top centre as a drawing's does.
 	 */
 	#placeControls(): void {
 		const embed = this.options.embed
 		const centre = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-center') ?? this.#editor.createDiv({ cls: 'oxidian-pdf-top' })
-		const controls = embed ? null : mount(PdfControlsView, { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
+		const place = controlsPlace(this.#editor, centre, !!embed)
+		const controls = place ? mount(PdfControlsView, { ...place, props: { controls: this.#controls } }) : null
 		// The editor's label counts one world unit per pixel; a PDF's 100% is actual size (the editor's is hidden by CSS).
 		const ownLabel = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-zoom .oxidian-drawing-zoom-level')
 		const zoom = ownLabel?.parentElement ? mount(PdfZoomLabelView, { target: ownLabel.parentElement, anchor: ownLabel, props: { controls: this.#controls } }) : null

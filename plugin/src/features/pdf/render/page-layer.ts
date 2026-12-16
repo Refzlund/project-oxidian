@@ -3,14 +3,18 @@ import { strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
+import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
 import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } from '../core/paper'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
-import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
+import { charsEdges, pageEdges, runBox, withoutChars } from './glyph-edges'
+import type { PageEdges } from './page-text'
+import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
+import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -41,6 +45,8 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  readable: only a redacted copy removes it.
 	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
 	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
+	→ KEY: once a page's glyphs are read for where its characters sit (`charEdges`, `glyph-edges.ts`), its text
+	  layer is laid out again on those glyphs (`text-fit.ts`), so a selection covers the letters drawn.
 */
 
 /** How the pages look and how much they may cost. */
@@ -95,6 +101,12 @@ const sampleRing = 3
 /** How long a link's target flashes (ms); the CSS animation fades it over the same time. */
 const flashFor = 1600
 
+/** How long laying a text layer out on its glyphs may run before the browser draws a frame (ms, `#fitText`). */
+const fitSlice = 4
+
+/** Resolves when the browser is idle (or after a tenth of a second at most): between slices of work. */
+const idle = (view: Window) => new Promise<void>((resolve) => (view.requestIdleCallback ? view.requestIdleCallback(() => resolve(), { timeout: 100 }) : view.setTimeout(resolve, 0)))
+
 /** What's known about a page's content once it's been looked at. */
 interface PageFacts {
 	pictures: UserRect[]
@@ -120,10 +132,16 @@ export class PageLayer implements DrawingBackground {
 	#filterId = `oxidian-pdf-paper-${++layers}`
 	#slots: Box[] = []
 	#rotations: number[] = []
+	/** Every page's paper (`paperAreas`), kept while the slots and the paper stay the same. */
+	#areas: { slots: Box[]; paper: HighlightPaper; areas: PaperArea[] } | null = null
 	#geometries: PageGeometry[] = []
 	#annotations: readonly Annotation[] = []
-	/** The highlight selected in the view (outlined), or null. */
-	#selected: string | null = null
+	/** The highlight, cleared areas or redaction marks selected in the view (outlined). */
+	#selected: ReadonlySet<string> = new Set()
+	/** A mark drawn in place of the stored one with its id while its ends or sides are dragged (`setStandIn`). */
+	#standIn: Annotation | null = null
+	/** The cleared area whose gutter marker is hovered (outlined), or null. */
+	#hovered: string | null = null
 	/** How many notes quote each annotation, by id (`setQuoted`). */
 	#quoted: ReadonlyMap<string, number> = new Map()
 	/** The cleared area shown uncovered while it's pressed and held, or null. */
@@ -135,6 +153,9 @@ export class PageLayer implements DrawingBackground {
 	#shown = new Map<number, ShownPage>()
 	#pages = new Map<number, Promise<PdfPage>>()
 	#texts = new Map<number, Promise<TextContent>>()
+	/** Where each page's characters sit (`charEdges`), read once; and those read already, by page index. */
+	#edges = new Map<number, Promise<PageEdges>>()
+	#edgesRead = new Map<number, PageEdges>()
 	#links = new Map<number, PdfLink[]>()
 	#facts = new Map<number, Promise<PageFacts>>()
 	/** Each shown page's picture mask (`picture-outline.ts`), by `index:rotation`; dropped when the page goes. */
@@ -183,10 +204,29 @@ export class PageLayer implements DrawingBackground {
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
-	/** Outlines a highlight, cleared area or redaction mark (selected in the view), or none. */
-	setSelected(id: string | null): void {
-		if (id === this.#selected) return
-		this.#selected = id
+	/**
+	 * Draws a mark in place of the stored one with the same id, on the same page, until set to null: a text mark's
+	 * ends or an area's sides being dragged (`view/mark-handles.ts`, `view/rect-handles.ts`), shown as they move
+	 * before the note is changed once, on release.
+	 */
+	setStandIn(mark: Annotation | null): void {
+		const pages = new Set([this.#standIn?.page, mark?.page])
+		this.#standIn = mark
+		for (const [index, shown] of this.#shown) if (pages.has(index + 1)) this.#drawAnnotations(index, shown)
+	}
+
+	/** Outlines a highlight, cleared area or redaction mark (selected in the view), several cleared areas, or none. */
+	setSelected(ids: string | readonly string[] | null): void {
+		const next = new Set(ids === null ? [] : typeof ids === 'string' ? [ids] : ids)
+		if (next.size === this.#selected.size && [...next].every((id) => this.#selected.has(id))) return
+		this.#selected = next
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/** Outlines a cleared area whose gutter marker is hovered, or none. */
+	setHovered(id: string | null): void {
+		if (id === this.#hovered) return
+		this.#hovered = id
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
@@ -289,6 +329,18 @@ export class PageLayer implements DrawingBackground {
 		return slotAt(this.#slots, x, y) >= 0 ? highlightPaperOf(this.options.mode, this.options.theme.dark) : null
 	}
 
+	/**
+	 * Every page's paper in world units, for ink that crosses a page's edge (`drawings/paper-split.ts`): the
+	 * same array until the pages move or their paper changes. (Every page has the same paper now: the look is
+	 * the PDF's; the areas carry it per page so pages with papers of their own need nothing more.)
+	 */
+	paperAreas(): readonly PaperArea[] {
+		const paper = highlightPaperOf(this.options.mode, this.options.theme.dark)
+		const kept = this.#areas?.slots === this.#slots && this.#areas.paper === paper
+		if (!kept) this.#areas = { slots: this.#slots, paper, areas: this.#slots.map(({ x, y, w, h }) => ({ x, y, w, h, paper })) }
+		return this.#areas!.areas
+	}
+
 	/** The PDF link under a world point, on a page whose links have been read (every page near the view). */
 	linkAt(x: number, y: number): PageLink | null {
 		const index = slotAt(this.#slots, x, y)
@@ -315,15 +367,59 @@ export class PageLayer implements DrawingBackground {
 		return { x: across === null ? slot.x : slot.x + shown.x, y: down === null ? slot.y : slot.y + shown.y }
 	}
 
-	/** A page's text (read once, then kept): for find, and its text layer. */
+	/**
+	 * A page's text (read once, then kept): for find, and its text layer. Read with its glyphs' boxes where PDF.js
+	 * gives them (Obsidian's, `glyph-edges.ts` `charsEdges`): its characters' places are taken from them at once,
+	 * and the boxes dropped, so the text kept is as small as without them and its page's drawing is never read again.
+	 */
 	textContent(page: number): Promise<TextContent> {
 		const index = page - 1
 		let text = this.#texts.get(index)
 		if (!text) {
-			text = this.#page(index).then((p) => p.getTextContent())
+			text = this.#page(index).then(async (p) => {
+				const content = await p.getTextContent({ includeChars: true })
+				const edges = charsEdges(content)
+				if (edges && !this.#edgesRead.has(index)) {
+					this.#edgesRead.set(index, edges)
+					this.#edges.set(index, Promise.resolve(edges))
+				}
+				return withoutChars(content)
+			})
 			this.#texts.set(index, text)
 		}
 		return text
+	}
+
+	/**
+	 * Where a page's characters sit along its text runs (`glyph-edges.ts`), read once: with its text where PDF.js
+	 * gives its glyphs' boxes (`textContent`), else from its drawing. For its text layer, and for marks made from
+	 * its text (`PageTexts.placed`).
+	 * @throws what PDF.js throws reading the page
+	 */
+	charEdges(page: number): Promise<PageEdges> {
+		const index = page - 1
+		let edges = this.#edges.get(index)
+		if (!edges) {
+			edges = this.#readEdges(index)
+			this.#edges.set(index, edges)
+			edges.catch(() => this.#edges.delete(index))
+		}
+		return edges
+	}
+
+	async #readEdges(index: number): Promise<PageEdges> {
+		const [page, content] = await Promise.all([this.#page(index), this.textContent(index + 1)])
+		// (Read with the text, from its glyphs' boxes; only a PDF.js without them reads the page's drawing.)
+		const known = this.#edgesRead.get(index)
+		if (known) return known
+		const edges = await pageEdges(page, content, this.lib.OPS)
+		this.#edgesRead.set(index, edges)
+		return edges
+	}
+
+	/** Where a page's characters sit if that's been read already (`charEdges`), else null: nothing is read. */
+	edgesIfRead(page: number): PageEdges | null {
+		return this.#edgesRead.get(page - 1) ?? null
 	}
 
 	/**
@@ -505,6 +601,40 @@ export class PageLayer implements DrawingBackground {
 		// Obsidian's numbering for `selection=`: each text run's index among PDF.js's runs (see the file's notes).
 		const divs = (task as TextLayerTask & { textDivs?: readonly HTMLElement[] }).textDivs
 		divs?.forEach((span, i) => span.setAttribute('data-idx', String(i)))
+		if (divs?.length) await this.#fitText(index, shown, content, viewport, divs)
+	}
+
+	/**
+	 * Lays a page's text layer out on its glyphs once their places are read (`text-fit.ts`). Until then, and when
+	 * they can't be read (reported), the layer keeps PDF.js's layout. Runs are laid out a slice at a time
+	 * (`fitSlice`), the browser drawing frames between: a page of dense text costs its letters' elements to lay
+	 * out, and one go would hold up scrolling for a tenth of a second. A run holding an end of the selection waits
+	 * for it to leave (`fitLayer`): laying it out would move that end to the run's start.
+	 * @param divs - the layer's spans, one per text run (PDF.js's `textDivs`)
+	 */
+	async #fitText(index: number, shown: ShownPage, content: TextContent, viewport: PageViewport, divs: readonly HTMLElement[]): Promise<void> {
+		let edges: PageEdges
+		try {
+			edges = await this.charEdges(index + 1)
+		} catch (error) {
+			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s characters couldn't be placed on their glyphs; its text keeps PDF.js's layout`, error)
+			return
+		}
+		if (this.#shown.get(index) !== shown) return
+		const letters = lettersFor(shown.el.ownerDocument)
+		const { pageWidth, pageHeight, pageX, pageY } = viewport.rawDims
+		const layer = { width: pageWidth, height: pageHeight, x: pageX, y: pageY }
+		const view = shown.el.ownerDocument.defaultView ?? window
+		await fitLayer({
+			divs,
+			content,
+			edges,
+			fit: (span, item, found) => fitRun(span, item, found, runBox(content.styles[item.fontName]), layer, letters),
+			// (Gone meanwhile: what's left isn't laid out.)
+			alive: () => this.#shown.get(index) === shown,
+			pause: () => idle(view),
+			slice: fitSlice
+		})
 	}
 
 	#hide(index: number): void {
@@ -715,6 +845,8 @@ export class PageLayer implements DrawingBackground {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
+		const standIn = this.#standIn
+		const annotations = standIn ? this.#annotations.map((a) => (a.id === standIn.id ? standIn : a)) : this.#annotations
 		const paper = paperOf(this.options.mode, this.options.theme.dark)
 		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
 		const doc = shown.annotations.ownerDocument
@@ -735,26 +867,26 @@ export class PageLayer implements DrawingBackground {
 			path.style.strokeWidth = String(width)
 			lines.appendChild(path)
 		}
-		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
+		for (const mark of pageMarkShapes(annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
-				const cls = ['oxidian-pdf-cover', ...(mark.id === this.#selected ? ['is-selected'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
+				const cls = ['oxidian-pdf-cover', ...(this.#selected.has(mark.id) ? ['is-selected'] : []), ...(mark.id === this.#hovered ? ['is-hovered'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
 				at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
 				continue
 			}
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
-			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(mark.id === this.#selected ? ['is-selected'] : [])]
+			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(this.#selected.has(mark.id) ? ['is-selected'] : [])]
 			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
 			// (A highlight's box in its paper's highlight palette, `shared/highlight-colors.ts`; a line's in the ink's.)
 			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
 		}
-		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {
-			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(mark.id === this.#selected ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
+		for (const mark of redactionMarks(annotations, index + 1, matrix)) {
+			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(this.#selected.has(mark.id) ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
 		}
 		const slot = this.#slots[index]
 		if (!slot || !this.#quoted.size) return
-		for (const mark of quoteMarks(this.#annotations, index + 1, matrix, this.#quoted)) line(mark.line.d, mark.line.width, 'var(--text-faint)', 'is-quote')
-		for (const badge of quoteBadges(this.#annotations, index + 1, matrix, slot.w, this.#quoted)) {
+		for (const mark of quoteMarks(annotations, index + 1, matrix, this.#quoted)) line(mark.line.d, mark.line.width, 'var(--text-faint)', 'is-quote')
+		for (const badge of quoteBadges(annotations, index + 1, matrix, slot.w, this.#quoted)) {
 			const label = `Quoted in ${badge.count} ${badge.count === 1 ? 'note' : 'notes'}`
 			const el = at(shown.annotations.createDiv({ cls: 'oxidian-pdf-badge', attr: { 'data-id': badge.id, 'aria-label': label } }), badge.box)
 			el.setText(String(badge.count))

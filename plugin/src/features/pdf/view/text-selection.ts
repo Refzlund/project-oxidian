@@ -1,7 +1,8 @@
+import { findQuote } from '../core/anchor'
 import { normalizeText } from '../core/normalize'
 import { quoteText } from '../core/source'
 import type { HighlightAnnotation, TextQuote, UserRect } from '../core/types'
-import { matchRects, type PageText } from '../render/page-text'
+import { coverRects, matchRects, selectionRange, type PageText, type PageTexts } from '../render/page-text'
 
 /*
 	──────────────────────────────
@@ -24,8 +25,13 @@ export interface PdfSelectionPart {
 	/** Where the part is in the page's text (`render/page-text.ts` `pageText`); absent for a highlight clicked. */
 	start?: number
 	end?: number
-	/** One rectangle per line of text, in user space. */
+	/** One rectangle per line of text, in user space: the glyphs' box (`matchRects`), what a mark covers. */
 	quads: UserRect[]
+	/**
+	 * One rectangle per line reaching the whole type (`coverRects`): what a redaction must hide. Absent for a
+	 * highlight clicked until it's read again from the page (`withCover`).
+	 */
+	cover?: UserRect[]
 	/** The words with a little context either side, normalized as the core compares them (`core/anchor.ts`). */
 	quote: TextQuote
 }
@@ -46,21 +52,15 @@ export interface SpanPoint {
 	offset: number
 }
 
-/** Characters of a span's text before a boundary point inside it (`node` is the span or a node within it). */
+/**
+ * Characters of a span's text before a boundary point inside it (`node` is the span or a node within it, at any
+ * depth: a span laid out on its glyphs holds one element per character, `render/text-fit.ts`).
+ */
 function offsetInSpan(span: Element, node: Node, offset: number): number {
-	if (node === span) {
-		let count = 0
-		for (let i = 0; i < offset && i < span.childNodes.length; i++) count += span.childNodes[i].textContent?.length ?? 0
-		return count
-	}
-	if (node.nodeType !== 3) return node.textContent?.length ?? 0
-	const walker = span.ownerDocument.createTreeWalker(span, 4)
-	let count = 0
-	for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-		if (text === node) return count + offset
-		count += text.textContent?.length ?? 0
-	}
-	return count
+	const before = span.ownerDocument.createRange()
+	before.setStart(span, 0)
+	before.setEnd(node, offset)
+	return before.toString().length
 }
 
 /**
@@ -143,8 +143,51 @@ export function selectionPart(page: number, text: PageText, begin: SpanPoint, en
 		start,
 		end: stop,
 		quads: lineQuads(matchRects(text, start, stop)),
+		cover: lineQuads(coverRects(text, start, stop)),
 		quote: quoteAt(text.text, start, stop)
 	}
+}
+
+/**
+ * @description Where a mark's words are in its page's text: its `selection=` numbers when they name its quote's
+ *   words, else its quote found on the page.
+ *
+ *   → GOTCHA: the numbers alone are not enough. They count the runs of the PDF the mark was made on, so after the
+ *   PDF changed they can name other words (`core/remap.ts` `placedByQuote` refreshes them, but notes written
+ *   before it still carry stale ones). Only the quote says which words the mark is on.
+ * @param mark - a text mark, or a clicked highlight's selection part: its quote, and its numbers when it has them
+ * @returns null when neither finds them (a page with no text, a quote the page doesn't hold)
+ */
+export function markStretch(mark: { quote: TextQuote; selection?: readonly [number, number, number, number] }, text: PageText): { start: number; end: number } | null {
+	const words = normalizeText(mark.quote.exact).text
+	const numbered = mark.selection ? selectionRange(text, mark.selection) : null
+	if (numbered && normalizeText(text.text.slice(numbered.start, numbered.end)).text === words) return numbered
+	if (!words) return null
+	const found = findQuote(mark.quote, [text.text], 1)
+	return found ? { start: found.start, end: found.end } : null
+}
+
+/**
+ * A selection whose parts all have their `cover`: a clicked highlight's read again from its page, over the
+ * words `markStretch` finds for it. A part whose words can't be found or read (reported) keeps none, and its
+ * marks' lines stand in.
+ */
+export async function withCover(selection: PdfTextSelection, texts: PageTexts | null): Promise<PdfTextSelection> {
+	if (!texts || selection.parts.every((part) => part.cover)) return selection
+	const parts = await Promise.all(
+		selection.parts.map(async (part) => {
+			if (part.cover) return part
+			try {
+				const text = await texts.placed(part.page)
+				const range = markStretch(part, text)
+				return range ? { ...part, cover: lineQuads(coverRects(text, range.start, range.end)) } : part
+			} catch (error) {
+				console.error(`[Oxidian] PDFs: page ${part.page}'s text couldn't be read to cover the highlight's whole type; its lines are redacted as marked`, error)
+				return part
+			}
+		})
+	)
+	return { ...selection, parts }
 }
 
 /**

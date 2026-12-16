@@ -15,6 +15,7 @@ import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
+import type { PaperArea } from './paper-split'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
@@ -134,6 +135,13 @@ export interface DrawingHost {
 	 */
 	highlightPaperAt?(x: number, y: number): 'light' | 'sepia' | 'dark' | null
 	/**
+	 * Every page's paper, in world units (`paper-split.ts`): an element that crosses a page's edge is drawn
+	 * once per paper it lies on, each part clipped to it, so the part beside the pages follows the app's
+	 * theme. Without it, an element takes the paper under its centre (`paperAt`). Asked as `paperAt` is;
+	 * return the same array while nothing changes (it's indexed once per array).
+	 */
+	paperAreas?(): readonly PaperArea[]
+	/**
 	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
 	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
 	 * it (so it may still be dropped, a click too short for a line), a stroke when the pen lifts, texts,
@@ -167,6 +175,11 @@ export interface DrawingHost {
 	 *   hidden shape as if the shape weren't there.
 	 */
 	hides?(el: DrawingElement): boolean
+	/**
+	 * Marks of the host's own, outside the elements, that Select selects beside them (a PDF's cleared areas).
+	 * Without it the editor is as it was.
+	 */
+	marks?: HostMarks
 
 	/**
 	 * A layer the host draws ABOVE the canvas, fixed to the editor's box (not moving with the camera): what
@@ -179,6 +192,26 @@ export interface DrawingHost {
 	 * pastes. Without it there is no Comment tool, and copies leave pins behind.
 	 */
 	comments?: DrawingComments
+}
+
+/**
+ * A host's own marks that Select selects beside the elements (`DrawingHost.marks`). The host keeps which are
+ * selected and shows them so; a press elsewhere lets them go (the host's own listeners).
+ */
+export interface HostMarks {
+	/**
+	 * A marquee (Select) ended over this world box: the host selects its marks it touches, beside the elements
+	 * it caught; `add` (Shift held) keeps those selected before.
+	 */
+	marqueed(box: { x: number; y: number; w: number; h: number }, add: boolean): void
+	/** Whether some of the host's marks are selected now. */
+	selected(): boolean
+	/**
+	 * Delete, Backspace or the menu's *Delete*: the host deletes its selected marks (after the editor deleted its
+	 * own selected elements) and returns the step that takes that back, which the editor keeps as ONE undo step
+	 * with its own deletion; null when nothing was deleted (none selected, or the host refused).
+	 */
+	deleteSelected(): HostStep | null
 }
 
 /** A host's layer above the canvas (`DrawingHost.overlay`). */
@@ -336,8 +369,9 @@ export interface DrawingOptions {
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
 	/**
-	 * The toolbar shows only the tool in use until it's clicked, then every tool until one is picked (a PDF's
-	 * *Collapse the tools* setting). Absent or false: every tool, as a drawing has them.
+	 * The toolbar shows only the tool in use until it's clicked or a mouse points at it, then every tool until
+	 * one is picked or the pointer leaves (`tools-hover.ts`; a PDF's *Collapse the tools (expand on hover)*
+	 * setting). Absent or false: every tool, as a drawing has them.
 	 */
 	collapseTools?: boolean
 }

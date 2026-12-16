@@ -210,7 +210,10 @@ export interface PdfSettings {
 	coreBookmarks: boolean
 	/** A highlighter stroke held straight over a line of text snaps to the line's height. */
 	snapToLines: boolean
-	/** The PDF view's tools at the bottom left show only the tool in use until clicked (`DrawingOptions.collapseTools`). */
+	/**
+	 * The PDF view's tools at the bottom left show only the tool in use until pointed at or clicked
+	 * (`DrawingOptions.collapseTools`, `drawings/tools-hover.ts`); off, every tool always shows.
+	 */
 	collapseTools: boolean
 	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
 	sourceLabel: string

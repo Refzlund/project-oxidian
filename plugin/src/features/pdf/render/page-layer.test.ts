@@ -28,3 +28,42 @@ test('on a page turned a quarter, a height alone keeps the page’s top in view 
 	const both = layerWith({ ...letter, rotate: 90 }).worldPoint(1, 72, 692)!
 	expect(both).toEqual({ x: 100 + 692, y: 200 + 72 })
 })
+
+test("every page's paper is given with its place, as the same array until the pages move", () => {
+	const layer = layerWith(letter)
+	const areas = layer.paperAreas()
+	expect(areas).toEqual([{ x: 100, y: 200, w: 612, h: 792, paper: 'light' }])
+	// The same array while nothing changed: the editor indexes it once (`drawings/paper-split.ts`).
+	expect(layer.paperAreas()).toBe(areas)
+	layer.setLayout([{ x: 0, y: 0, w: 612, h: 792 }, { x: 0, y: 812, w: 612, h: 792 }], [0, 0], [letter, letter])
+	expect(layer.paperAreas().map((a) => [a.y, a.paper])).toEqual([[0, 'light'], [812, 'light']])
+})
+
+test("in Theme mode in a dark theme the pages' paper is dark, and in Sepia sepia", () => {
+	const theme = { dark: true, background: [30, 30, 30] as [number, number, number], text: [220, 220, 220] as [number, number, number] }
+	for (const [mode, paper] of [['theme', 'dark'], ['sepia', 'sepia'], ['original', 'light']] as const) {
+		const layer = new PageLayer({} as never, {} as never, { mode, theme, keepPictures: false, mobile: false })
+		layer.setLayout([{ x: 0, y: 0, w: 612, h: 792 }], [0], [letter])
+		expect(layer.paperAreas()[0].paper).toBe(paper)
+	}
+})
+
+test("a page's text is read with its glyph boxes: its characters are placed from them, the boxes dropped, its drawing never read", async () => {
+	const asked: unknown[] = []
+	const page = {
+		getTextContent: async (options?: unknown) => {
+			asked.push(options)
+			return { items: [{ str: 'ab', dir: 'ltr', transform: [10, 0, 0, 10, 0, 0], width: 10, height: 10, fontName: 'f', hasEOL: false, chars: [{ c: 'a', r: [0, -2.5, 5, 7.5] }, { c: 'b', r: [5, -2.5, 10, 7.5] }] }], styles: {} }
+		},
+		getOperatorList: async () => {
+			throw new Error('the drawing was read')
+		},
+		commonObjs: { get: () => undefined }
+	}
+	const layer = new PageLayer({ OPS: {} } as never, { getPage: async () => page } as never, { mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false, mobile: false })
+	const content = await layer.textContent(1)
+	expect(asked).toEqual([{ includeChars: true }])
+	expect(content.items.some((item) => 'chars' in item)).toBe(false)
+	expect(layer.edgesIfRead(1)).toEqual([[0, 5, 10]])
+	expect(await layer.charEdges(1)).toEqual([[0, 5, 10]])
+})

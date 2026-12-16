@@ -3,7 +3,8 @@ import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
 import type { EmbedContext } from '../../../shared/embeds'
 import { parseTarget } from '../core/link'
 import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget, type UserRect } from '../core/types'
-import { matchRects, pageText, selectionRange } from '../render/page-text'
+import { pageEdges } from '../render/glyph-edges'
+import { matchRects, pageText, placeRuns, selectionRange } from '../render/page-text'
 import { readGeometries, PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
 import { pageMarks } from './layers'
@@ -374,12 +375,26 @@ export class PdfEmbed extends Component {
 		scroll(30)
 	}
 
-	/** The rectangles Obsidian's `selection=` names on a page (user space); none when its text can't be read. */
+	/**
+	 * The rectangles Obsidian's `selection=` names on a page (user space), on its glyphs as the view marks text
+	 * (`render/glyph-edges.ts`); none when its text can't be read.
+	 */
 	async #selectionRects(page: number, selection: [number, number, number, number]): Promise<UserRect[]> {
+		const { doc, lib } = this.#opened!
 		try {
-			const text = pageText(await (await this.#opened!.doc.getPage(page)).getTextContent())
+			const pdfPage = await doc.getPage(page)
+			// (With its glyphs' boxes where PDF.js gives them, so `pageEdges` needn't read the page's drawing.)
+			const content = await pdfPage.getTextContent({ includeChars: true })
+			let text = pageText(content)
 			const range = selectionRange(text, selection)
-			return range ? matchRects(text, range.start, range.end) : []
+			if (!range) return []
+			try {
+				text = placeRuns(text, await pageEdges(pdfPage, content, lib.OPS))
+			} catch (error) {
+				// (Recovered: the passage is marked with its runs spread evenly, as before edges.)
+				console.error(`[Oxidian] PDFs: where page ${page} of ${this.file.path}'s characters sit couldn't be read; the passage is marked approximately`, error)
+			}
+			return matchRects(text, range.start, range.end)
 		} catch (error) {
 			// (Recovered: the page shows without the passage marked.)
 			console.error(`[Oxidian] PDFs: page ${page} of ${this.file.path} could not be read to mark the passage`, error)

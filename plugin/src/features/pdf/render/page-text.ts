@@ -1,5 +1,6 @@
 import { preparePages, type PreparedPages } from '../core/normalize'
 import type { UserRect } from '../core/types'
+import { runBox, usualBox, type RunBox } from './glyph-edges'
 import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 
 /*
@@ -13,24 +14,43 @@ import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 
 	→ KEY: `PageTexts` reads each page once per document, and prepares its normalized forms once
 	  (`core/normalize.ts`), so searching as you type and re-placing hundreds of quotes stay cheap.
+	→ KEY: a match's rectangle runs along its run from its first character's glyph to its last one's (the
+	  run's `edges`, `glyph-edges.ts`), and across it from the font's descent to its ascent (`box`): the glyphs'
+	  own box, which the text layer's selection covers too (`text-fit.ts`). A page's edges come with its text where
+	  PDF.js gives its glyphs' boxes (Obsidian's), else are read from its drawing only when asked for
+	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
 	→ NOTE: `selection=` counts the text layer's spans, one per text run (markers aren't runs); runs with
 	  no characters count too, as PDF.js's text layer gives them a span.
 */
 
+/** One text run of a page's text: where its characters are in the page's `text`, and how they sit on the page. */
+export interface PageRun {
+	start: number
+	end: number
+	item: TextItem
+	/** Its font's ascent and descent (`runBox`); the usual box when absent. */
+	box?: RunBox
+	/**
+	 * Where its characters sit along it (`glyph-edges.ts` `runEdges`: one more than its characters, in drawing
+	 * order); absent until the page's glyphs are read (`PageTexts.placed`), and for runs they can't place.
+	 */
+	edges?: readonly number[]
+}
+
 /** A page's text, and which run each stretch of it came from. */
 export interface PageText {
 	text: string
-	/** In page order: where each run's characters are in `text`, and the run. */
-	runs: { start: number; end: number; item: TextItem }[]
+	/** In page order. */
+	runs: PageRun[]
 }
 
 /** Joins a page's text runs: a line break after each run that ends a line. */
 export function pageText(content: TextContent): PageText {
 	let text = ''
-	const runs: PageText['runs'] = []
+	const runs: PageRun[] = []
 	for (const item of content.items) {
 		if (!isTextItem(item)) continue
-		runs.push({ start: text.length, end: text.length + item.str.length, item })
+		runs.push({ start: text.length, end: text.length + item.str.length, item, box: runBox(content.styles[item.fontName]) })
 		text += item.str
 		if (item.hasEOL) text += '\n'
 	}
@@ -38,32 +58,54 @@ export function pageText(content: TextContent): PageText {
 }
 
 /**
- * The rectangles (user space) a stretch of a page's text covers: one per run it touches. A right-to-left run
- * (`dir: 'rtl'`) holds its characters in reading order, so its first character is at its far end.
+ * Where characters `lo` to `hi` of a run lie along it, in points from its start: from its edges when it has
+ * them, else its width spread evenly. A right-to-left run (`dir: 'rtl'`) holds its characters in reading order
+ * and its edges in drawing order, so its first character is at its far end.
  */
-export function matchRects(page: PageText, start: number, end: number): UserRect[] {
+function alongRun(run: PageRun, lo: number, hi: number): [number, number] {
+	const length = run.item.str.length
+	const [first, last] = run.item.dir === 'rtl' ? [length - hi, length - lo] : [lo, hi]
+	const edges = run.edges
+	if (edges?.length === length + 1) return [edges[first], edges[last]]
+	return [(first / length) * run.item.width, (last / length) * run.item.width]
+}
+
+/** The rectangles (user space) a stretch of a page's text covers: one per run it touches (see the file's notes). */
+export const matchRects = (page: PageText, start: number, end: number): UserRect[] => rectsAcross(page, start, end, (run) => run.box ?? usualBox)
+
+/** A quarter of the type's height below the baseline to its full height above: where any letter's ink can reach. */
+export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
+
+/**
+ * The rectangles a stretch of a page's text must be HIDDEN by (a redaction): as `matchRects` along the runs, and
+ * across them the whole type (`typeBox`), or the font's box where that reaches further. A font's ascent leaves
+ * out an accent over a capital (`Å` reaches 0.93 of Helvetica's size, its ascent 0.72), which a mark may, and a
+ * redaction may not.
+ */
+export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
+	rectsAcross(page, start, end, (run) => {
+		const { ascent, descent } = run.box ?? usualBox
+		return { ascent: Math.max(ascent, typeBox.ascent), descent: Math.min(descent, typeBox.descent) }
+	})
+
+/** One rectangle per run a stretch of a page's text touches: along it from its characters' edges, across it the box given. */
+function rectsAcross(page: PageText, start: number, end: number, boxOf: (run: PageRun) => RunBox): UserRect[] {
 	const rects: UserRect[] = []
 	for (const run of page.runs) {
 		if (run.end <= start || run.start >= end || !run.item.str.length) continue
 		const [a, b, c, d, e, f] = run.item.transform
-		const length = run.item.str.length
-		// The run's width is spread evenly over its characters: close enough to mark the words.
-		const first = (Math.max(start, run.start) - run.start) / length
-		const last = (Math.min(end, run.end) - run.start) / length
-		// A right-to-left run's characters are in reading order: its first is at the end the run is drawn towards.
-		const rtl = run.item.dir === 'rtl'
-		const from = rtl ? 1 - last : first
-		const to = rtl ? 1 - first : last
+		const [from, to] = alongRun(run, Math.max(start, run.start) - run.start, Math.min(end, run.end) - run.start)
+		const { ascent, descent } = boxOf(run)
 		const across = Math.hypot(a, b) || 1
 		const up = Math.hypot(c, d) || run.item.height || 1
 		const [ux, uy] = [a / across, b / across]
 		const [vx, vy] = [c / up, d / up]
 		const corners = [
-			[from, -0.25],
-			[to, -0.25],
-			[from, 1],
-			[to, 1]
-		].map(([along, height]) => [e + ux * along * run.item.width + vx * height * up, f + uy * along * run.item.width + vy * height * up])
+			[from, descent],
+			[to, descent],
+			[from, ascent],
+			[to, ascent]
+		].map(([along, height]) => [e + ux * along + vx * height * up, f + uy * along + vy * height * up])
 		const xs = corners.map((p) => p[0])
 		const ys = corners.map((p) => p[1])
 		rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
@@ -85,22 +127,110 @@ export function selectionRange(page: PageText, [beginSpan, beginOffset, endSpan,
 }
 
 /**
+ * @description `selectionRange` the other way: the `selection=` numbers that name a stretch of `page.text`. It
+ *   begins in the first run with characters that ends after `start` (at `start`, or that run's own start when
+ *   `start` is a line break before it), and ends in the last run with characters that starts before `end`.
+ * @returns begin span, begin offset, end span, end offset; null when the stretch holds no run's characters
+ * @example selectionOf(page, 6, 11) // [0, 6, 0, 11] on a page whose first run is "Hello world"
+ */
+export function selectionOf(page: PageText, start: number, end: number): [number, number, number, number] | null {
+	const first = page.runs.findIndex((run) => run.end > run.start && run.end > start)
+	const last = page.runs.findLastIndex((run) => run.end > run.start && run.start < end)
+	const begin = page.runs[first]
+	const stop = page.runs[last]
+	if (!begin || !stop || last < first) return null
+	return [first, Math.max(0, start - begin.start), last, Math.min(end, stop.end) - stop.start]
+}
+
+/** A page's runs' edges, in its runs' order (`glyph-edges.ts` `runEdges`): null for a run they can't place. */
+export type PageEdges = readonly (readonly number[] | null)[]
+
+/**
+ * A page's text with its runs placed: each run given the edges read for it, when they fit its text. A new
+ * object (its runs too, where placed): a text already handed out never changes under its holder.
+ */
+export function placeRuns(text: PageText, edges: PageEdges): PageText {
+	return {
+		text: text.text,
+		runs: text.runs.map((run, i) => {
+			const found = edges[i]
+			return found?.length === run.item.str.length + 1 ? { ...run, edges: found } : run
+		})
+	}
+}
+
+/**
  * Every page's text, read once per document and kept: for find, re-placing quotes, and making them.
- * @example const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)))
+ * @example const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
  */
 export class PageTexts {
 	#read = new Map<number, Promise<PageText>>()
+	#placed = new Map<number, Promise<PageText>>()
+	/** The pages placed so far (`placed`, `placedIfKnown`). */
+	#placedNow = new Map<number, PageText>()
 	#single = new Map<number, PreparedPages>()
 	#all: Promise<PreparedPages> | null = null
 
 	/**
 	 * @param count - the document's page count
 	 * @param read - reads a 1-based page's text from the PDF (asked at most once per page, unless it fails)
+	 * @param edges - reads where a 1-based page's characters sit (`placed`); without it pages are never placed
+	 * @param known - where a page's characters sit if that's been read already, else null (`placedIfKnown`)
 	 */
 	constructor(
 		public readonly count: number,
-		private read: (page: number) => Promise<PageText>
+		private read: (page: number) => Promise<PageText>,
+		private edges?: (page: number) => Promise<PageEdges>,
+		private known?: (page: number) => PageEdges | null
 	) {}
+
+	/**
+	 * One page's text (1-based) with its characters placed on their glyphs (its runs' `edges`), for marks made
+	 * from it: placed once and kept, a different object from `text`'s (which never gets edges).
+	 * @throws what reading the page's text throws. Edges that can't be read are reported, and the text comes
+	 *   back without them (marks then spread runs evenly, as before edges), to be tried again next time.
+	 */
+	placed(page: number): Promise<PageText> {
+		let placed = this.#placed.get(page)
+		if (!placed) {
+			placed = this.#place(page)
+			this.#placed.set(page, placed)
+			placed.catch(() => this.#placed.delete(page))
+		}
+		return placed
+	}
+
+	async #place(page: number): Promise<PageText> {
+		const text = await this.text(page)
+		if (!this.edges) return text
+		let edges: PageEdges
+		try {
+			edges = await this.edges(page)
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: where page ${page}'s characters sit couldn't be read; marks there spread each run's width evenly`, error)
+			this.#placed.delete(page)
+			return text
+		}
+		const placed = placeRuns(text, edges)
+		this.#placedNow.set(page, placed)
+		return placed
+	}
+
+	/**
+	 * A page's text placed on its glyphs if where they sit is known already (its text came with its glyphs' boxes,
+	 * the page was shown, or a mark made on it), else `text` as it is: for find, whose marks follow the glyphs
+	 * where they're known without reading every page's drawing.
+	 * @param text - the page's text (`text(page)`)
+	 */
+	placedIfKnown(page: number, text: PageText): PageText {
+		const done = this.#placedNow.get(page)
+		if (done) return done
+		const edges = this.known?.(page)
+		if (!edges) return text
+		const placed = placeRuns(text, edges)
+		this.#placedNow.set(page, placed)
+		return placed
+	}
 
 	/** One page's text (1-based). */
 	text(page: number): Promise<PageText> {

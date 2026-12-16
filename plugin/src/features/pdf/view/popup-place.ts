@@ -7,7 +7,7 @@ export interface Edges {
 }
 
 /** Room kept between the pop-up and what it points at, and from the container's edges (pixels). */
-const gap = 8
+export const gap = 8
 
 /**
  * Where the selection pop-up goes: centred over what it points at (a selection, a highlight), above it when it

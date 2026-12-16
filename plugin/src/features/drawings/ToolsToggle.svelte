@@ -1,7 +1,7 @@
 <!--
-	The collapsed toolbar's toggle (`DrawingOptions.collapseTools`, a PDF's *Collapse the tools*). Collapsed, the
-	tool in use and an arrow, either of which opens every tool; opened, an arrow at the end that collapses them
-	again. Both say whether the tools are shown (`aria-expanded`). Markup and wiring only: `Drawing.svelte` holds
+	The collapsed toolbar's toggle (`DrawingOptions.collapseTools`, a PDF's *Collapse the tools (expand on
+	hover)*). Collapsed, the tool in use and an arrow, either of which opens every tool (a mouse pointing at the
+	toolbar opens them too: `tools-hover.ts`); opened, an arrow at the end that collapses them again. Both say whether the tools are shown (`aria-expanded`). Markup and wiring only: `Drawing.svelte` holds
 	whether they're open.
 -->
 <script lang="ts">

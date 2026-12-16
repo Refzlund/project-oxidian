@@ -286,17 +286,31 @@ export interface Refinding {
 	match: QuoteMatch | null
 	/** Its rectangles on the new page, from the text layer; when missing its old ones are kept. */
 	quads?: UserRect[]
+	/** Obsidian's `selection=` numbers for the words found, from the new page's text runs; when missing it has none. */
+	selection?: [number, number, number, number]
 }
 
 /**
  * An annotation put where its quote was found: on the match's page in numbering `map`, with the rectangles
  * found (its old ones kept when there are none), out of *Couldn't place*, and marked `unverified`
  * (*Check this*) exactly when the match was fuzzy, so an exact match clears an earlier flag.
+ *
+ * → GOTCHA: its old `selection=` numbers never survive. They count the runs of the page the quote was found on
+ * before, so on the new page they can name other words: a link, a style button or a redaction that trusted
+ * them would land there. It gets the numbers of the words found when they're known, else none, and a quote
+ * alone still finds it (`view/text-selection.ts` `markStretch`).
  * @param map - the numbering the match's page is counted in (the header's `pageMap` of the PDF searched)
  */
 export function placedByQuote(annotation: Annotation, found: Refinding & { match: QuoteMatch }, map: number): Annotation {
-	const { unplaced: _gone, unverified: _old, ...rest } = annotation
-	return { ...rest, page: found.match.page, map, ...(found.quads ? { quads: found.quads } : {}), ...(found.match.fuzzy ? { unverified: true } : {}) } as Annotation
+	const { unplaced: _gone, unverified: _old, selection: _stale, ...rest } = annotation as Annotation & { selection?: unknown }
+	return {
+		...rest,
+		page: found.match.page,
+		map,
+		...(found.quads ? { quads: found.quads } : {}),
+		...(found.selection ? { selection: found.selection } : {}),
+		...(found.match.fuzzy ? { unverified: true } : {})
+	} as Annotation
 }
 
 /**

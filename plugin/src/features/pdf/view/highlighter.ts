@@ -1,22 +1,28 @@
 import type { App, Component } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import { newId } from '@oxidian/drawing/model'
+import type { HostStep } from '../../drawings/edit'
 import { elementAt } from '../../drawings/geometry'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
-import type { DisplayPoint } from '../core/coords'
-import type { Annotation, HighlightAnnotation, TextMarkStyle, UserRect } from '../core/types'
-import { areaAt, clearAreaToolId, redactToolId, type AreaAnnotation } from './area-marks'
+import type { DisplayBox, DisplayPoint } from '../core/coords'
+import type { Annotation, Companion, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
+import type { PageText } from '../render/page-text'
+import { areaAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type AreaAnnotation } from './area-marks'
+import { AreaSelection } from './area-selection.svelte'
 import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from './extensions'
 import { popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
 import { coveringMarks, highlightAt, highlightSelection, markSelection } from './highlights'
 import { markStyleOf, selectsText } from './host-tools'
-import { changeMarks } from './mark-history'
 import type { KeyCapture } from './keys-capture'
+import { withMarkResized, type Stretch } from './mark-ends'
+import { MarkHandles } from './mark-handles'
+import { changeMarks, finishStep, type MarkChange } from './mark-history'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointer } from './page-pointer'
 import { popupKey, pressEndsSelection } from './popup-input'
 import type { Edges } from './popup-place'
+import { RectHandles, type PageRect } from './rect-handles'
 import SelectionPopup from './SelectionPopup.svelte'
 import { readSelection } from './selection-reader'
 import { copyRegionItemId } from './selection-items'
@@ -35,6 +41,11 @@ import { watch } from './watch.svelte'
 	items act on it. Clicking a cleared area or a redaction mark selects it the same way, to delete it. Arrows
 	attach to highlights through the editor's `attachTargets` (`editor-bridge.ts`).
 
+	Cleared areas are selected beside the editor's elements too (`DrawingHost.marks`): Select's marquee takes
+	those it touches, Shift and a click adds one or lets it go, and Delete, Backspace or the editor's *Delete*
+	deletes them with the elements selected, as ONE undo step (`History.pushStep`'s `joined`). Only their gutter
+	markers and their outline show them selected: the pop-up is for one clicked alone.
+
 	→ KEY: what the pop-up acts on is read when it opens and kept: pressing a button in it neither moves the
 	  focus nor clears the selection, but even a selection that changes meanwhile can't change what is marked.
 	→ NOTE: the colour picked last (and the custom colours used lately) are this device's, for every PDF.
@@ -42,8 +53,14 @@ import { watch } from './watch.svelte'
 	  style picked for other text: a lit button means the text has that mark. Its style buttons mark in the
 	  colour picked last; its colours mark in the style the text has, or as a plain highlight. A lit style
 	  button takes that style off (the marks in it covering the text, whole), as a toggle does.
-	→ KEY: each change made here (marked, recoloured, restyled, deleted) is one step of the editor's undo
-	  (`mark-history.ts`), in one order with ink.
+	→ KEY: each change made here (marked, recoloured, restyled, resized, deleted) is one step of the editor's
+	  undo (`mark-history.ts`), in one order with ink.
+	→ KEY: a highlight clicked has a handle at each end (`mark-handles.ts`): dragging one moves that end over the
+	  page's text, and the pop-up stays out of the way until it's let go. A cleared area or redaction mark
+	  clicked is moved and resized the same way (`rect-handles.ts`): with Select, a press on it (not on a shape
+	  over it) moves it. A cleared area moved takes the paper's colour around its new place, sampled as a new
+	  one's is, once it's there. A redaction mark made from text keeps its shape: its words are what the
+	  redacted copy checks are gone.
 	→ KEY: with the pointer tool, a shape over a highlight or area is the editor's: clicking it selects the
 	  shape, never what's under it, or Delete would delete what the person doesn't see selected. A press
 	  elsewhere lets go of what was clicked, for the same reason.
@@ -90,8 +107,13 @@ const edgesIn = (rect: { left: number; top: number; right: number; bottom: numbe
 	bottom: rect.bottom - container.top
 })
 
+/** A marquee smaller than this on screen (pixels) is a click, which the click selects with (`#clicked`). */
+const clickSlop = 4
+
 export class Highlighter {
 	readonly popup: SelectionPopupState
+	/** The cleared areas and redaction marks selected now: one clicked, or cleared areas a marquee or Shift took. */
+	readonly areas = new AreaSelection()
 	#memory: ColourMemory
 	/** Where the open pop-up points, in client pixels, asked again whenever the camera moves. */
 	#anchor: (() => { left: number; top: number; right: number; bottom: number } | null) | null = null
@@ -101,6 +123,12 @@ export class Highlighter {
 	readonly #refused = () => this.host.refused()
 	/** Counts reads of the native selection, so a slow one that's been overtaken is dropped. */
 	#reads = 0
+	/** The handles on the highlight clicked; made when the view listens. */
+	#handles: MarkHandles | null = null
+	/** One of them is held: the pop-up isn't placed meanwhile. */
+	#resizing = false
+	/** The handles on a cleared area or redaction mark clicked; made when the view listens. */
+	#areaHandles: RectHandles | null = null
 
 	constructor(private host: HighlighterHost) {
 		this.#memory = readColourMemory(host.app.loadLocalStorage(colourMemoryKey))
@@ -128,8 +156,41 @@ export class Highlighter {
 		})
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
-		owner.register(keys.add((e, down) => this.#key(e, down)))
-		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (_e, world) => this.#clicked(world) }))
+		owner.register(keys.add((e, down) => this.key(e, down)))
+		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (e, world) => this.#clicked(e, world) }))
+		this.#handles = new MarkHandles({
+			el,
+			selected: () => this.#clickedHighlight(),
+			opened: () => this.host.opened(),
+			camera: () => session.camera,
+			pagesPlaced: () => this.host.context.pagesPlaced,
+			worldAt: (x, y) => this.host.context.worldAt(x, y),
+			pan: (dx, dy) => this.#pan(dx, dy),
+			dragging: (on) => this.#holdPopup(on),
+			resize: (id, text, stretch) => this.resizeMark(id, text, stretch)
+		})
+		this.#handles.listen(owner)
+		this.#areaHandles = new RectHandles({
+			el,
+			target: () => this.#movableArea(),
+			camera: () => session.camera,
+			pagesPlaced: () => this.host.context.pagesPlaced,
+			page: (page) => {
+				const arrangement = this.host.opened()?.arrangement
+				const slot = arrangement?.slots[page - 1]?.page
+				const matrix = arrangement?.matrices[page - 1]
+				return slot && matrix ? { slot, matrix } : null
+			},
+			worldAt: (x, y) => this.host.context.worldAt(x, y),
+			pan: (dx, dy) => this.#pan(dx, dy),
+			preview: (target, rect) => this.#previewArea(target, rect),
+			moved: (target, rect) => {
+				if (target.id) void this.moveArea(target.id, rect)
+			}
+		})
+		owner.register(this.#areaHandles.listen())
+		// (After `#pressed`, which keeps the area selected for a press on it.)
+		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressedOnArea(e), { capture: true })
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
 		owner.register(watch(() => this.host.opened()?.store.companion, () => this.#followHighlight()))
@@ -142,14 +203,156 @@ export class Highlighter {
 				}
 			)
 		)
+		// What's selected is outlined on the pages: the highlight clicked, else the areas.
+		owner.register(watch(() => this.popup.selection?.highlight?.id ?? this.areas.ids, (ids) => this.host.opened()?.layer.setSelected(ids)))
 	}
 
-	/** Closes the pop-up and lets go of a selected highlight; `clearText` also clears the selected text. */
+	/**
+	 * Moves a text mark's ends over other words of its page (its handles dragged), as one undo step; its id,
+	 * colour, style and comment stay (`mark-ends.ts` `withMarkResized`). Says so when the note refuses it.
+	 * @param text - the mark's page's text, as the stretch was found in
+	 */
+	resizeMark(id: string, text: PageText, stretch: Stretch): void {
+		if (!this.host.opened()?.store) return
+		if (!changeMarks(this.#store, this.host.session, (companion) => withMarkResized(companion, id, text, stretch), this.#refused)) this.host.refused()
+	}
+
+	/** The highlight clicked, while it's shown: the one whose ends have handles. Reads `$state`. */
+	#clickedHighlight(): HighlightAnnotation | null {
+		const highlight = this.popup.selection?.highlight
+		return highlight && !this.host.hides(highlight) ? highlight : null
+	}
+
+	/** Moves the view by screen pixels, the zoom kept, through the editor's camera (the view's limits apply). */
+	#pan(dx: number, dy: number): void {
+		const { x, y, zoom } = this.host.session.camera
+		this.host.session.setCamera?.({ x: x + dx, y: y + dy, zoom })
+	}
+
+	/** A handle is held (the pop-up hides, so it covers no text the end could go to) or let go (it comes back). */
+	#holdPopup(on: boolean): void {
+		this.#resizing = on
+		if (on) this.popup.anchor = null
+		else this.#place()
+	}
+
+	/* ── Areas moved and resized (their handles, `rect-handles.ts`) ───────── */
+
+	/**
+	 * Moves or resizes a cleared area or redaction mark to a rectangle on its page, as one undo step. A cleared
+	 * area then takes the paper's colour around its new place, once sampled, as part of that same step
+	 * (`finishStep`); not when it has changed again by then. Says so when the note refuses it.
+	 * @returns once the paper is sampled (a test waits for it); the move itself is made at once
+	 */
+	async moveArea(id: string, rect: UserRect): Promise<void> {
+		const pdf = this.host.opened()
+		const area = pdf?.store.companion.annotations.find((a) => a.id === id && !a.unplaced)
+		if (!pdf || !area) return
+		let step: MarkChange[] = []
+		const edit = (companion: Companion) => ({ ...companion, annotations: companion.annotations.map((a) => (a.id === id ? movedArea(a, rect, null) : a)) })
+		if (!changeMarks(this.#store, this.host.session, edit, this.#refused, (changes) => (step = changes))) {
+			this.host.refused()
+			return
+		}
+		if (area.type !== 'cover') return
+		const paper = await pdf.layer.paperAround(area.page, rect).catch((error: unknown) => {
+			console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour around a cleared area moved; it keeps its own', error)
+			return null
+		})
+		const moved = step.find((change) => change.id === id)?.after
+		if (paper && moved && this.host.opened() === pdf) finishStep(pdf.store, step, movedArea(moved, rect, paper))
+	}
+
+	/**
+	 * The cleared area or redaction mark clicked (its pop-up open), shown, while it can be moved: every cleared
+	 * area, and a redaction mark of one rectangle not made from text. Reads `$state`.
+	 * → NOTE: not areas a marquee or Shift took: the editor's own elements may be selected with them, and only the
+	 *   editor moves those.
+	 */
+	#movableArea(): PageRect | null {
+		const id = this.popup.area?.id
+		const area = id ? this.host.opened()?.store.companion.annotations.find((a) => a.id === id && !a.unplaced) : null
+		if (!area || this.host.hides(area)) return null
+		if (area.type === 'cover') return { id: area.id, page: area.page, rect: (area as CoverAnnotation).rect }
+		const mark = area as RedactionAnnotation
+		if (area.type === 'redaction' && mark.rects.length === 1 && !mark.text) return { id: area.id, page: area.page, rect: mark.rects[0] }
+		return null
+	}
+
+	/** An area being dragged is drawn where it would go (null: as the note has it), and the pop-up keeps out of the way. */
+	#previewArea(target: PageRect, rect: UserRect | null): void {
+		const area = this.host.opened()?.store.companion.annotations.find((a) => a.id === target.id)
+		this.host.opened()?.layer.setStandIn(rect && area ? movedArea(area, rect, null) : null)
+		this.#holdPopup(!!rect)
+	}
+
+	/**
+	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it, nor with Shift,
+	 * which adds to the selection): the area's handles take it, to move it, and the editor never hears it.
+	 */
+	#pressedOnArea(e: PointerEvent): void {
+		const target = this.#movableArea()
+		const onCanvas = (e.target as Element | null)?.closest?.('.oxidian-drawing-canvas, .oxidian-drawing-background')
+		if (!target || !onCanvas || e.shiftKey || this.host.session.activeTool !== 'select') return
+		const world = this.host.context.worldAt(e.clientX, e.clientY)
+		if (!world || this.#markUnder(world)?.id !== target.id) return
+		if (this.#areaHandles?.pressInside(e)) e.stopPropagation()
+	}
+
+	/** Closes the pop-up and lets go of a selected highlight or areas; `clearText` also clears the selected text. */
 	close(clearText = false): void {
 		this.popup.close()
 		this.#anchor = null
+		this.areas.set([])
 		this.host.opened()?.layer.setSelected(null)
 		if (clearText) this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+	}
+
+	/* ── Areas selected beside the editor's elements (`DrawingHost.marks`) ──── */
+
+	/**
+	 * Select's marquee ended over a world box: the cleared areas shown that it touches are selected (with those
+	 * before, `add`). A marquee too small to be one is the click's, which selects as a click does (`#clicked`).
+	 */
+	marqueed(box: DisplayBox, add: boolean): void {
+		const zoom = this.host.session.camera.zoom
+		if (box.w * zoom < clickSlop && box.h * zoom < clickSlop) return
+		const touched = coversTouched(this.#shownAnnotations(), box, (page, rect) => this.host.context.worldBox(page, rect)).map((cover) => cover.id)
+		// (The pop-up is for one area clicked alone, or text: a marquee's selection has none.)
+		if (this.popup.selection || this.popup.area) this.#closePopup()
+		this.areas.set(touched, add)
+	}
+
+	/**
+	 * Deletes the areas selected (their originals come back) as one change to the note, and lets them go.
+	 * @returns the step that takes it back, for the editor to keep with its own deletion; null when none were
+	 *   selected or the note refused it (said so)
+	 */
+	deleteAreas(): HostStep | null {
+		const ids = new Set(this.areas.ids)
+		if (!ids.size) return null
+		let step: HostStep | null = null
+		this.#removeIds(ids, { recordStep: (made) => (step = made) })
+		this.close()
+		return step
+	}
+
+	/**
+	 * Selects an area as a click on it does (its pop-up opens), from outside the pages (its gutter marker).
+	 * Nothing when it's hidden or gone.
+	 */
+	selectArea(id: string): void {
+		const area = this.#shownAnnotations().find((a): a is AreaAnnotation => a.id === id && (a.type === 'cover' || a.type === 'redaction') && !a.unplaced)
+		if (!area) return
+		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		this.areas.set([area.id])
+		this.#openArea(area)
+	}
+
+	/** Closes the pop-up alone, the areas selected staying. */
+	#closePopup(): void {
+		this.popup.close()
+		this.#anchor = null
 	}
 
 	/* ── Reading what's selected ─────────────────────────────────────────── */
@@ -189,6 +392,7 @@ export class Highlighter {
 
 	#open(selection: PdfTextSelection, anchor: () => { left: number; top: number; right: number; bottom: number } | null): void {
 		this.#anchor = anchor
+		this.areas.set([])
 		this.popup.show(selection, { items: selectionItemsFor(selection, this.host.context), colours: popupColours(this.#memory.recent), annotations: this.#shownAnnotations() })
 		this.#place()
 	}
@@ -205,10 +409,11 @@ export class Highlighter {
 
 	/** Points the open pop-up at what it acts on (again, after the camera moved). */
 	#place(): void {
-		if (!this.#anchor || (!this.popup.selection && !this.popup.area)) return
+		if (this.#resizing || !this.#anchor || (!this.popup.selection && !this.popup.area)) return
 		const rect = this.#anchor()
 		if (!rect) {
-			this.close()
+			// (Nowhere to point: the pop-up closes, the areas selected stay selected.)
+			this.#closePopup()
 			return
 		}
 		const box = this.host.el.getBoundingClientRect()
@@ -265,18 +470,22 @@ export class Highlighter {
 
 	/** Deletes what was clicked: a highlight, or a cleared area (its original comes back) or redaction mark. */
 	#remove(): void {
-		const id = this.popup.selection?.highlight?.id ?? this.popup.area?.id
-		if (!id) return
-		this.#removeIds(new Set([id]))
+		const highlight = this.popup.selection?.highlight?.id
+		const ids = highlight ? [highlight] : this.areas.ids.length ? this.areas.ids : this.popup.area ? [this.popup.area.id] : []
+		if (!ids.length) return
+		this.#removeIds(new Set(ids))
 		this.close()
 	}
 
-	/** Deletes annotations from the note, as one undo step (`changeMarks`); nothing when none are given. */
-	#removeIds(ids: ReadonlySet<string>): void {
+	/**
+	 * Deletes annotations from the note, as one undo step (`changeMarks`); nothing when none are given.
+	 * @param history - what takes the step: the editor's history (by default), or a caller that keeps it
+	 */
+	#removeIds(ids: ReadonlySet<string>, history: Pick<DrawingSession, 'recordStep'> = this.host.session): void {
 		const store = this.host.opened()?.store
 		if (!ids.size || !store) return
 		const kept = (list: readonly Annotation[] | undefined) => (list ?? []).filter((a) => !ids.has(a.id))
-		if (!changeMarks(this.#store, this.host.session, (c) => ({ ...c, annotations: kept(c.annotations), unplaced: kept(c.unplaced) }), this.#refused)) this.host.refused()
+		if (!changeMarks(this.#store, history, (c) => ({ ...c, annotations: kept(c.annotations), unplaced: kept(c.unplaced) }), this.#refused)) this.host.refused()
 	}
 
 	/** The companion's annotations the person can see now (the view hides none of them). */
@@ -322,11 +531,17 @@ export class Highlighter {
 	 * now, or closes when it's gone.
 	 */
 	#followHighlight(): void {
+		const annotations = this.host.opened()?.store.companion.annotations ?? []
+		this.areas.keep((id) => annotations.some((a) => a.id === id && !a.unplaced))
 		const area = this.popup.area
 		if (area) {
 			const now = this.host.opened()?.store.companion.annotations.find((a) => a.id === area.id) as AreaAnnotation | undefined
 			if (!now || now.unplaced) this.close()
-			else if (now !== area) this.popup.area = now
+			else if (now !== area) {
+				this.popup.area = now
+				// (Moved or resized: the pop-up points at it again.)
+				this.#place()
+			}
 			return
 		}
 		const highlight = this.popup.selection?.highlight
@@ -340,12 +555,17 @@ export class Highlighter {
 		this.popup.selection = highlightSelection(now)
 		this.popup.colour = now.color
 		this.popup.style = now.style ?? 'highlight'
+		// (Resized, its lines moved: the pop-up points at them again.)
+		this.#place()
 	}
 
-	/** Whether the highlight, cleared area or redaction mark clicked is hidden now. */
+	/** Whether the highlight, cleared area or redaction mark clicked, or an area selected, is hidden now. */
 	#clickedHidden(): boolean {
 		const mark = this.popup.area ?? this.popup.selection?.highlight
-		return !!mark && this.host.hides(mark)
+		if (mark && this.host.hides(mark)) return true
+		if (!this.areas.ids.length) return false
+		const annotations = this.host.opened()?.store.companion.annotations ?? []
+		return annotations.some((a) => this.areas.has(a.id) && this.host.hides(a))
 	}
 
 	/* ── Highlights, cleared areas and redaction marks on the pages ────────── */
@@ -370,25 +590,43 @@ export class Highlighter {
 	 * A click on a highlight, cleared area or redaction mark selects it (outlined, with its pop-up); a click
 	 * elsewhere lets a selected one go.
 	 */
-	#clicked(world: DisplayPoint): boolean {
+	#clicked(e: MouseEvent, world: DisplayPoint): boolean {
 		const mark = this.#markUnder(world)
+		const adding = e.shiftKey && this.host.session.activeTool === 'select'
 		if (!mark) {
-			if (this.popup.selection?.highlight || this.popup.area) this.close()
+			// (Shift and a click with Select keeps the selection, as the editor keeps its own.)
+			if (adding && !this.popup.area && !this.popup.selection) return false
+			if (this.popup.selection?.highlight || this.popup.area || this.areas.ids.length) this.close()
 			return false
 		}
 		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
-		this.host.opened()?.layer.setSelected(mark.id)
-		if (mark.type === 'highlight') this.#open(highlightSelection(mark), () => this.#clientBox(mark.id))
-		else this.#openArea(mark)
+		// Shift and a click with Select: a cleared area joins the areas selected beside the elements, or leaves them.
+		if (adding && mark.type === 'cover') {
+			this.#closePopup()
+			this.areas.toggle(mark.id)
+			return true
+		}
+		if (mark.type === 'highlight') {
+			this.#open(highlightSelection(mark), () => this.#clientBox(mark.id))
+			return true
+		}
+		this.areas.set([mark.id])
+		this.#openArea(mark)
 		return true
 	}
 
-	/** A press away from what was clicked (a marquee, a stroke, another tool's press) lets go of it. */
+	/**
+	 * A press away from what's selected (a marquee, a stroke, another tool's press) lets go of it. With Select
+	 * and Shift, the areas selected stay: the press adds to the selection.
+	 */
 	#pressed(e: PointerEvent): void {
 		const clicked = this.popup.area?.id ?? this.popup.selection?.highlight?.id
-		if (!clicked || !pressEndsSelection(e.target)) return
+		if ((!clicked && !this.areas.ids.length) || !pressEndsSelection(e.target)) return
+		if (e.shiftKey && !clicked && this.host.session.activeTool === 'select') return
 		const world = this.host.context.worldAt(e.clientX, e.clientY)
-		if ((world && this.#markUnder(world)?.id) !== clicked) this.close()
+		const under = world && this.#markUnder(world)?.id
+		if (under && (under === clicked || (!clicked && this.areas.has(under)))) return
+		this.close()
 	}
 
 	/** A highlight's lines (or an area's rectangles), together, in client pixels; null when it isn't placed. */
@@ -410,9 +648,21 @@ export class Highlighter {
 
 	/**
 	 * The pop-up's keys (`popup-input.ts`): 1–6 pick a colour, Delete removes a selected highlight, Escape closes,
-	 * Ctrl/Cmd+Shift+C copies an embed of the selection's region.
+	 * Ctrl/Cmd+Shift+C copies an embed of the selection's region. Areas selected without the pop-up (a marquee's)
+	 * are deleted by the editor's Delete, with its own selection (`DrawingHost.marks`); Escape lets them go,
+	 * and the editor's own selection with them, and stops there.
+	 * @returns whether the key was taken (it goes no further, to the editor)
 	 */
-	#key(e: KeyboardEvent, down: boolean): boolean {
+	key(e: KeyboardEvent, down: boolean): boolean {
+		// (Escape while a handle is held puts the mark back as it was, and goes no further.)
+		if (down && e.key === 'Escape' && (this.#handles?.cancel() || this.#areaHandles?.cancel())) return true
+		if (down && e.key === 'Escape' && !this.popup.selection && !this.popup.area && this.areas.ids.length) {
+			this.close()
+			// (Taken, so the editor's own selection is let go here. Passed on, an editor with nothing of its own
+			// selected takes the same Escape as *Done*, and an embed edited in place would close with the areas.)
+			this.host.session.select?.([])
+			return true
+		}
 		if (!down || (!this.popup.selection && !this.popup.area)) return false
 		const action = popupKey(e, { colours: !!this.popup.selection, deletes: !!this.popup.selection?.highlight || !!this.popup.area })
 		if (!action) return false

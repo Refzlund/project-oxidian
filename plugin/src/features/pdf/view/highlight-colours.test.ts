@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { colourForKey, keyedColours, maxRecent, popupColours, readColourMemory, withRecent } from './highlight-colours'
-import { placePopup } from './popup-place'
+import { gap, placePopup } from './popup-place'
 
 test('keys 1–6 pick the six named colours; other keys none', () => {
 	expect(['1', '2', '6'].map(colourForKey)).toEqual(['yellow', 'green', 'orange'])
@@ -33,4 +33,17 @@ test('the pop-up sits centred above what it points at, below when there is no ro
 	expect(placePopup({ left: 780, top: 300, right: 800, bottom: 320 }, size, bounds).x).toBe(592)
 	// A selection taller than the pane: the pop-up stays on screen.
 	expect(placePopup({ left: 300, top: -100, right: 500, bottom: 900 }, size, bounds).y).toBe(512)
+})
+
+test('the pop-up’s shadow ends within its gap, so it never darkens the passage or highlight it points at', async () => {
+	// (Obsidian's `--shadow-s` reaches about 45 px below: over a selected yellow highlight, it looked dark orange.)
+	const css = (await Bun.file(new URL('../../../../styles.css', import.meta.url)).text()).replace(/\r\n/g, '\n')
+	const at = css.indexOf('\n.oxidian-pdf-popup {\n')
+	expect(at).toBeGreaterThanOrEqual(0)
+	const shadow = /\n\tbox-shadow: ([^;]+);/.exec(css.slice(at, css.indexOf('\n}', at)))?.[1] ?? ''
+	expect(shadow).not.toContain('var(')
+	const layers = shadow.split(/,(?![^(]*\))/).map((layer) => layer.trim().split(/\s+/).slice(0, 3).map((n) => Number.parseFloat(n)))
+	expect(layers.length).toBeGreaterThan(0)
+	// Each layer's reach below the pop-up: its downward offset plus its blur.
+	for (const [, y, blur] of layers) expect(y + blur).toBeLessThanOrEqual(gap)
 })
