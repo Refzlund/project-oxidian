@@ -28,10 +28,17 @@ import java.time.ZoneId
 	──────────────────────────────
 	Two channels, made once and never changed (Android doesn't let an app change a channel's importance
 	or sound after it exists, so they are planned up front):
-	  • `reminders`: heads-up, with Snooze and Dismiss; tapping opens the event.
-	  • `alarm_reminders`: an alarm (alarm sound, alarm category) that opens the full-screen reminder
-	    screen, for calendars the person chose, when Android allows full-screen; else heads-up.
+	  • `reminders`: the notification sound, with Snooze and Dismiss; tapping opens the event.
+	  • `alarm_reminders`: the same with the alarm sound and alarm category, when the person turned on
+	    alarm-style reminders.
 	A third, `sync`, is silent: Android below 12 shows it briefly while a push's fetch runs.
+
+	→ KEY: every reminder that rings on time carries the full-screen intent, so a locked or dark phone
+	  wakes and shows the reminder screen over the lock screen (Android shows a heads-up instead while the
+	  phone is in use). The notification stays in the shade either way. Without Android's full-screen
+	  permission it is only a heads-up, which can't wake the screen; Settings says so.
+	→ NOTE: with the full-screen intent, a heads-up shown while the phone is in use stays until it's acted
+	  on (stock Android) instead of fading after a few seconds. Deliberate: a reminder is meant to be seen.
 */
 object Notifier {
     private const val TAG = "OxidianCompanion"
@@ -48,7 +55,7 @@ object Notifier {
         }
         val alarmSound: Uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val alarms = NotificationChannel(CHANNEL_ALARMS, "Alarm-style reminders", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Reminders when they are set to ring like an alarm, full screen"
+            description = "Reminders when they are set to ring with the alarm sound"
             enableVibration(true)
             setSound(alarmSound, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             setBypassDnd(false)
@@ -94,7 +101,7 @@ object Notifier {
     }
 
     /**
-     * @description Shows a reminder's notification (heads-up, or alarm-style with the full-screen screen).
+     * @description Shows a reminder's notification, with the full-screen reminder screen when Android allows it.
      * Quietly does nothing when notifications are off: the status already says reminders are off.
      */
     fun show(context: Context, ring: Ring) {
@@ -131,7 +138,8 @@ object Notifier {
             .setContentIntent(openEvent(context, ring))
             .addAction(0, "Snooze $snooze mins", action(context, ring, ReminderReceiver.ACTION_SNOOZE))
             .addAction(0, "Dismiss", action(context, ring, ReminderReceiver.ACTION_DISMISS))
-        if (alarm && !ring.missed && DeviceState.fullScreen(context)) builder.setFullScreenIntent(fullScreen(context, ring), true)
+        // A missed reminder (the phone was off) doesn't take the screen over; it waits in the shade.
+        if (!ring.missed && DeviceState.fullScreen(context)) builder.setFullScreenIntent(fullScreen(context, ring), true)
         notify(context, ring.notificationId, builder.build())
     }
 
@@ -146,8 +154,9 @@ object Notifier {
         }
     }
 
-    /** @description Removes a reminder's notification. */
+    /** @description Removes a reminder's notification, and closes its reminder screen if that is up. */
     fun cancel(context: Context, ring: Ring) {
         NotificationManagerCompat.from(context).cancel(ring.notificationId)
+        ReminderActivity.closeFor(ring.key)
     }
 }

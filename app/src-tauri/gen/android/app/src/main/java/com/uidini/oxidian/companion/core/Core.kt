@@ -238,6 +238,7 @@ object Core {
             .put("notifications", DeviceState.notifications(appContext))
             .put("exactAlarms", DeviceState.exactAlarms(appContext))
             .put("fullScreen", DeviceState.fullScreen(appContext))
+            .put("askedNotifications", state.optBoolean("askedNotifications"))
             .put("plannedUntil", plan.plannedUntil ?: JSONObject.NULL)
             .put("scheduled", plan.scheduled)
         val push = JSONObject()

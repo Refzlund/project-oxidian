@@ -4,7 +4,7 @@
         <!-- Customize your theme here. -->
     </style>
 
-    <!-- The alarm-style reminder screen: full screen, light text over its own gradient. -->
+    <!-- The reminder screen: full screen, light text over its own gradient. -->
     <style name="Theme.oxidian_companion.Reminder" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@drawable/bg_reminder</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

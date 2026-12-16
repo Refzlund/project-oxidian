@@ -462,7 +462,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 when (kind) {
-                    "notifications" -> requestNotifications(invoke)
+                    "notifications" -> requestNotifications(invoke, invoke.getArgs().optBoolean("promptOnly"))
                     "exactAlarm" ->
                         if (Build.VERSION.SDK_INT >= 31 && !DeviceState.exactAlarms(activity)) settings(invoke, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
                         else answered(invoke)
@@ -479,14 +479,22 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** @description The notification permission: the prompt when Android still offers it, else the app's notification settings. */
-    private fun requestNotifications(invoke: Invoke) {
+    /**
+     * @description The notification permission: the prompt when Android still offers it, else the app's
+     * notification settings.
+     * @param promptOnly - the app asking by itself: show the prompt or nothing, never a settings screen the
+     *   person didn't ask for (below 13, or notifications turned off by hand, they chose "off")
+     */
+    private fun requestNotifications(invoke: Invoke, promptOnly: Boolean) {
         if (DeviceState.notifications(activity)) return answered(invoke)
         val needsPrompt = Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED
         val askedBefore = Core.store.readJson(Store.STATE)?.optBoolean("askedNotifications") == true
+        // Recorded on either path: the app's one ask by itself (the layout) reads it, and must not repeat.
+        Core.store.update(Store.STATE) { it.put("askedNotifications", true) }
         if (needsPrompt && !(askedBefore && getPermissionState("notifications") == PermissionState.DENIED)) {
-            Core.store.update(Store.STATE) { it.put("askedNotifications", true) }
             requestPermissionForAlias("notifications", invoke, "notificationsAnswered")
+        } else if (promptOnly) {
+            answered(invoke)
         } else {
             settings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
         }

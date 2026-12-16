@@ -28,8 +28,10 @@ export interface Pairing {
 export interface ReminderHealth {
 	notifications: boolean
 	exactAlarms: boolean
-	/** Android's full-screen permission, needed only for alarm-style calendars. */
+	/** Android's full-screen permission: a reminder wakes a locked phone and shows its screen only with it. */
 	fullScreen: boolean
+	/** Whether the app has asked for the notification permission before; it asks once by itself, then only from Settings. */
+	askedNotifications: boolean
 	/** When the planned reminders run out, ms since epoch; null when nothing is planned. */
 	plannedUntil: number | null
 	/** How many reminders are scheduled right now. */
@@ -166,7 +168,7 @@ export type CommandResult =
 /** Per-phone preferences (never synced into the vault). */
 export interface Prefs {
 	/**
-	 * Reminders ring alarm-style (full screen, with the alarm sound). Prefs stored with the old per-calendar
+	 * Reminders ring alarm-style (with the alarm sound; every reminder shows full screen on a locked phone). Prefs stored with the old per-calendar
 	 * `alarmCalendars` read as on when that list held any calendar (Kotlin `Prefs.fromStored`).
 	 */
 	alarms: boolean
@@ -264,7 +266,14 @@ export interface NativeMethods {
 	getPrefs: { args: Record<string, never>; result: Prefs }
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/** Opens Android's screen for one permission. */
-	requestPermission: { args: { kind: 'notifications' | 'exactAlarm' | 'fullScreen' | 'unrestricted' }; result: Status }
+	requestPermission: {
+		args: {
+			kind: 'notifications' | 'exactAlarm' | 'fullScreen' | 'unrestricted'
+			/** Notifications only: show Android's prompt if it still can, and never open a settings screen instead. */
+			promptOnly?: boolean
+		}
+		result: Status
+	}
 	/** Opens a note in Obsidian through `obsidian://open`. */
 	openInObsidian: { args: { path: string }; result: null }
 	/** Opens a map app at the coordinates (or searches the address). */

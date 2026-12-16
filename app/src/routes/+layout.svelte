@@ -8,6 +8,8 @@
 	import { page } from '$app/state'
 	import NoticeBar from '#lib/components/NoticeBar.svelte'
 	import { launchPath } from '#lib/launch.ts'
+	import { call } from '#lib/native/index.ts'
+	import { shouldAskNotifications } from '#lib/settings/notification-ask.ts'
 	import { announceUpdate } from '#lib/settings/updates.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 
@@ -29,6 +31,20 @@
 	// While paired, changes arrive over a live connection when the app is on screen (pushes otherwise).
 	$effect(() => {
 		if (app.ready && app.paired) return app.listenLive()
+	})
+
+	// Reminders can't show without Android's notification permission, and nothing else asks for it: once
+	// the phone is paired and has reminders planned, ask once by itself, with Android's prompt only
+	// (later only Settings' Allow asks, and may open Android's settings).
+	let askedNotifications = false
+	$effect(() => {
+		if (!app.ready || askedNotifications || !shouldAskNotifications(app.paired, app.status?.reminders)) return
+		askedNotifications = true
+		void call('requestPermission', { kind: 'notifications', promptOnly: true }).then(
+			(status) => (app.status = status),
+			// REPORT: the prompt didn't open; Settings still shows "Reminders are off" with its Allow button.
+			(error) => console.error('[oxidian-companion] asking for notifications failed', error)
+		)
 	})
 
 	// Until paired there's nothing to show but pairing (or joining, with a join link).
