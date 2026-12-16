@@ -9,6 +9,8 @@
 
 	→ KEY: undo keeps whole snapshots (spreadsheets are immutable values, so a snapshot is one
 	  reference), with the tab and selection of the moment, as drawings' History does.
+	→ KEY: a change from another device keeps the history when it only changed cells: each step taken back
+	  gets those cells as they are now (`arrived-cells.ts`), so undo never writes over someone else's work.
 	→ KEY: the workbook follows the spreadsheet by the cells that changed (`setInput`), and is loaded
 	  afresh only when sheets or named ranges change, so typing in a big sheet stays quick.
 	→ GOTCHA: `version` goes up after every recalculation; anything showing values must read it, or
@@ -26,7 +28,8 @@ import { History } from '../drawings/edit'
 import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
-import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
+import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
+import { arrivedCells, withArrivedCells } from './arrived-cells'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText, shownValue } from './display'
@@ -130,6 +133,8 @@ interface Snapshot {
 	spreadsheet: Spreadsheet
 	sheetId: string
 	selection: Selection
+	/** How many changes from other devices had arrived (`SheetSession.#arrivals`): later ones are put into it when it is gone back to. */
+	arrivals: number
 }
 
 /** The cell being typed in. */
@@ -235,6 +240,10 @@ export class SheetSession {
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
+	/** Changes from other devices taken in while there was history to keep, counted (`Snapshot.arrivals`). */
+	#arrivals = 0
+	/** The cells those changes touched, by `cellKey`, each as it is now and the count when it last changed. */
+	#arrived = new Map<string, { cell: CellData | null; at: number }>()
 
 	/**
 	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
@@ -302,13 +311,14 @@ export class SheetSession {
 	/**
 	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
 	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
-	 * view is kept and the history is cleared, as drawings do: undo must never write an older sheet
-	 * over work that arrived from another device.
+	 * view is kept: the tab, the selection (kept inside the grid and round whole merges), and the cell
+	 * being typed in with what was typed, which is written when the edit is committed. The history is kept
+	 * past a change of cells only (see `#keepHistory`), else cleared, as drawings do: undo must never write
+	 * an older sheet over work that arrived from another device.
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
 		if (fresh) {
-			this.history.clear()
-			this.historyVersion++
+			this.#clearHistory()
 			this.editing = null
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
@@ -316,11 +326,38 @@ export class SheetSession {
 			return
 		}
 		if (spreadsheet === this.spreadsheet) return
+		this.#keepHistory(this.spreadsheet, spreadsheet)
+		this.#setSpreadsheet(spreadsheet, false)
+		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
+		if (!spreadsheet.sheets.some((s) => s.sheet === this.sheetId)) {
+			this.sheetId = sortedSheets(spreadsheet)[0].sheet
+			this.selection = selectionAtA1()
+		} else this.selection = keepSelection(this.selection, this.gridInfo())
+		if (this.editing && !spreadsheet.sheets.some((s) => s.sheet === this.editing!.sheetId)) this.editing = null
+	}
+
+	/**
+	 * Another device's change, from `before` to `after`, is being taken in. When it changed cells only, the
+	 * history is kept and those cells are noted, to be put into any step gone back to (`#travel`); otherwise
+	 * the history is cleared.
+	 */
+	#keepHistory(before: Spreadsheet, after: Spreadsheet) {
+		// (Nothing to undo: nothing to note, and nothing to compare.)
+		if (!this.history.canUndo && !this.history.canRedo) {
+			this.#arrived.clear()
+			return
+		}
+		const changed = arrivedCells(before, after)
+		if (!changed) return this.#clearHistory()
+		if (!changed.size) return
+		this.#arrivals++
+		for (const [key, cell] of changed) this.#arrived.set(key, { cell, at: this.#arrivals })
+	}
+
+	#clearHistory() {
 		this.history.clear()
 		this.historyVersion++
-		this.#setSpreadsheet(spreadsheet, false)
-		if (!spreadsheet.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(spreadsheet)[0].sheet
-		if (this.editing && !spreadsheet.sheets.some((s) => s.sheet === this.editing!.sheetId)) this.editing = null
+		this.#arrived.clear()
 	}
 
 	/**
@@ -383,8 +420,12 @@ export class SheetSession {
 
 	#travel(step: (current: Snapshot) => Snapshot | null) {
 		this.editing = null
-		const target = step(this.#snapshot())
-		if (!target) return
+		const stepped = step(this.#snapshot())
+		if (!stepped) return
+		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`).
+		const since = new Map<string, CellData | null>()
+		for (const [key, { cell, at }] of this.#arrived) if (at > stepped.arrivals) since.set(key, cell)
+		const target = { ...stepped, spreadsheet: withArrivedCells(stepped.spreadsheet, since, this.spreadsheet) }
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		this.historyVersion++
@@ -396,7 +437,7 @@ export class SheetSession {
 	}
 
 	#snapshot(): Snapshot {
-		return { spreadsheet: this.spreadsheet, sheetId: this.sheetId, selection: this.selection }
+		return { spreadsheet: this.spreadsheet, sheetId: this.sheetId, selection: this.selection, arrivals: this.#arrivals }
 	}
 
 	/** Replaces the spreadsheet and brings the workbook up to date with it. */

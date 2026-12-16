@@ -216,6 +216,28 @@ export function growToMerges(range: CellRange, grid: GridInfo): CellRange {
 	return current
 }
 
+/**
+ * @description The selection kept on the same cells after the sheet changed under it (another device's
+ * change): each range cut to the grid (rows or columns removed at its end), grown to whole merges (cells
+ * merged since), and the active cell and focus kept inside the grid and on a merge's top-left cell.
+ * @returns `selection` itself when it still fits, so nothing that follows it is told of a change
+ */
+export function keepSelection(selection: Selection, grid: GridInfo): Selection {
+	const ranges = selection.ranges.map((range) => growToMerges(rangeOf(clamp(range.start, grid), clamp(range.end, grid)), grid))
+	const inside = clamp(selection.active, grid)
+	const merge = grid.mergeAt(inside.row, inside.col)
+	const active = merge ? merge.start : inside
+	const focus = clamp(selection.focus, grid)
+	const same =
+		ranges.every((range, i) => sameRange(range, selection.ranges[i])) &&
+		active.row === selection.active.row &&
+		active.col === selection.active.col &&
+		focus.row === selection.focus.row &&
+		focus.col === selection.focus.col
+	if (same) return selection
+	return { ...selection, ranges, active: { ...active }, focus }
+}
+
 /** Keeps a position inside the grid. */
 export function clamp(at: CellPosition, grid: GridInfo): CellPosition {
 	return { row: Math.max(0, Math.min(grid.rows - 1, at.row)), col: Math.max(0, Math.min(grid.cols - 1, at.col)) }

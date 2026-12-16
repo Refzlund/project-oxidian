@@ -2,7 +2,8 @@
 	A spreadsheet as shown in its view (or edited in place in a note): undo and redo, the formula bar and
 	the note's controls along the top (as drawings have them; Done and "Move to its own spreadsheet note"
 	when edited in place), the grid with its charts, the chart editor beside or under it, the tabs along
-	the bottom (with the selection's sum), the style button, and sync's notice at the top middle. Draws and wires only; the session holds the state and
+	the bottom (with the selection's sum and dots for who is on another tab), the style button, sync's notice at
+	the top middle, and other people's places while the note is live. Draws and wires only; the session holds the state and
 	`grid-input.ts` answers the input.
 -->
 <script lang="ts">
@@ -22,11 +23,15 @@
 	import type { SheetSession } from './session.svelte'
 	import { icon } from './attachments'
 	import { shownText } from './commands'
+	import { SheetPresence } from './peers.svelte'
 
 	let { session }: { session: SheetSession } = $props()
 
 	// (The session is the view's for the component's whole life.)
-	const view = new GridView(untrack(() => session))
+	// Other people in the live note, and this person's place sent to them (`peers.svelte.ts`).
+	const presence = new SheetPresence(untrack(() => session))
+	onDestroy(() => presence.stop())
+	const view = new GridView(untrack(() => session), { peers: () => presence.peers })
 	const input = new GridInput(view, systemClipboard)
 	const uid = view.uid
 	let root: HTMLElement | undefined = $state()
@@ -147,7 +152,7 @@
 			<FilterPanel {view} />
 		{/key}
 	{/if}
-	<Tabs {session} bind:this={tabs} />
+	<Tabs {session} peers={presence.peers} bind:this={tabs} />
 	<!-- (The chart editor's buttons sit where the style button does.) -->
 	{#if !view.charts.editing}
 		<StyleBar {session} />
