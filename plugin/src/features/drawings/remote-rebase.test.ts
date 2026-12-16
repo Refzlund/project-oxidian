@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { History, moveBy } from './edit'
 import type { BoxElement, DrawingElement, StrokeElement } from './model'
-import { rebased, remoteChange, takeRemote } from './remote-rebase'
+import { mergeDrawings } from './merge'
+import { rebased, remoteChange, sameJson, takeRemote, type RebaseOptions, type RemoteChange } from './remote-rebase'
 
 /*
 	A change from elsewhere arriving while this person is in the middle of something (`remote-rebase.ts`), played
@@ -141,4 +142,187 @@ describe('undo across a change from elsewhere', () => {
 		expect(rebased(step, change, { order: 'list' })[0]).toMatchObject({ y: 80 })
 		expect(rebased(step, change, { order: 'list' })[0].stroke).toBeUndefined()
 	})
+})
+
+/*
+	The cheap ways a change is worked out and taken through undo steps (`sameJson`, `inListOrder`) against the
+	way they replaced: writing both elements as JSON, and `rebased` as it was before, with a lookup of the whole
+	list for every step (copied here from the commit that replaced it, so it can't drift with the code it grades).
+*/
+
+/** `rebased` before undo steps were taken through without a lookup: the oracle. */
+function rebasedBefore(list: readonly DrawingElement[], change: RemoteChange, options: RebaseOptions): DrawingElement[] {
+	const same = (a: DrawingElement, b: DrawingElement) => a === b || JSON.stringify(a) === JSON.stringify(b)
+	if (!change.arrives && !list.some((el) => change.touched.has(el.id))) return list as DrawingElement[]
+	const pinned = options.pinned ?? new Set<string>()
+	const kept = options.kept ?? new Set<string>()
+	const listById = new Map(list.map((el) => [el.id, el]))
+	const decide = (id: string): DrawingElement | null => {
+		const o = listById.get(id) ?? null
+		if (pinned.has(id) || !change.touched.has(id)) return o
+		const b = change.saved.get(id)
+		const t = change.incoming.get(id)
+		if (!b) return o ?? t ?? null
+		if (!t) return o && (kept.has(id) || !same(o, b)) ? o : null
+		if (!o) return t
+		if (same(o, b)) return t
+		return mergeDrawings({ version: 1, elements: [b] }, { version: 1, elements: [o] }, { version: 1, elements: [t] }).drawing.elements[0] ?? o
+	}
+	const [primary, secondary] = options.order === 'incoming' ? [change.order, list] : [list, change.order]
+	const result: DrawingElement[] = []
+	const seen = new Set<string>()
+	for (const el of primary) {
+		if (seen.has(el.id)) continue
+		seen.add(el.id)
+		const out = decide(el.id)
+		if (out) result.push(out)
+	}
+	secondary.forEach((el, index) => {
+		if (seen.has(el.id)) return
+		seen.add(el.id)
+		const out = decide(el.id)
+		if (!out) return
+		let at = -1
+		for (let i = index - 1; i >= 0 && at === -1; i--) {
+			const before = secondary[i].id
+			at = result.findIndex((x) => x.id === before)
+		}
+		result.splice(at + 1, 0, out)
+	})
+	return result
+}
+
+/** A seeded random number in [0, 1) (mulberry32), so a failing case can be run again. */
+function seeded(seed: number): () => number {
+	return () => {
+		seed = (seed + 0x6d2b79f5) | 0
+		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+}
+
+/** A list changed at random: some elements moved or recoloured, some taken out, some added, some swapped in order. */
+function shuffled(list: readonly DrawingElement[], random: () => number, prefix: string): DrawingElement[] {
+	const out: DrawingElement[] = []
+	for (const el of list) {
+		const roll = random()
+		if (roll < 0.1) continue
+		if (roll < 0.2) out.push({ ...el, x: el.x + 1 })
+		else if (roll < 0.25) out.push({ ...el, stroke: 'red' } as DrawingElement)
+		else out.push(el)
+		if (random() < 0.08) out.push(rect(`${prefix}${out.length}-${Math.floor(random() * 1e6)}`, random() * 100))
+	}
+	for (let i = 0; i + 1 < out.length; i++) if (random() < 0.05) [out[i], out[i + 1]] = [out[i + 1], out[i]]
+	return out
+}
+
+describe('taking undo steps through a change, cheaply', () => {
+	test('gives what the lookup of the whole list gave, for random steps and changes', () => {
+		for (let seed = 1; seed <= 300; seed++) {
+			const random = seeded(seed)
+			const saved = Array.from({ length: 30 }, (_, i) => rect(`e${i}`, i * 10))
+			// A step from before this person's last changes, and a change from elsewhere on what they saved.
+			const step = shuffled(saved, random, 'mine')
+			const incoming = shuffled(saved, random, 'theirs')
+			const change = remoteChange(saved, incoming)
+			if (!change) continue
+			const pinned = random() < 0.3 ? new Set([saved[Math.floor(random() * 30)].id]) : undefined
+			for (const order of ['list', 'incoming'] as const) {
+				const options = { order, pinned }
+				expect({ seed, order, ids: ids(rebased(step, change, options)) }).toEqual({ seed, order, ids: ids(rebasedBefore(step, change, options)) })
+				expect(rebased(step, change, options)).toEqual(rebasedBefore(step, change, options))
+			}
+		}
+	})
+
+	test('a step holding an id twice is taken through as before (the first place, each id once)', () => {
+		const step = [rect('a'), rect('b'), rect('a', 5)]
+		const change = remoteChange([rect('a'), rect('b')], [rect('a'), rect('b'), rect('c')])!
+		expect(rebased(step, change, { order: 'list' })).toEqual(rebasedBefore(step, change, { order: 'list' }))
+	})
+
+	test('builds no lookup per undo step: the work of a change stays the same with 200 steps as with none', () => {
+		const saved = Array.from({ length: 2000 }, (_, i) => rect(`e${i}`, i))
+		const steps = (count: number) => {
+			const history = new History<DrawingElement[]>()
+			for (let s = 0; s < count; s++) history.push(saved.map((el, i) => (i === s ? { ...el, y: 1 } : el)))
+			return history
+		}
+		/** How many `Map`s taking one change in builds (each a lookup of a whole list). */
+		const mapsBuilt = (history: History<DrawingElement[]>) => {
+			// (Taken through one change first: a step is checked for repeated ids once, the first time.)
+			takeRemote({ elements: saved, gestureBefore: null, editBefore: null }, history, saved, [...saved.map((el): DrawingElement => ({ ...el })), stroke('first')], nothingHeld)
+			const incoming = [...saved, stroke('first'), stroke('second')]
+			const real = globalThis.Map
+			let built = 0
+			globalThis.Map = class extends real<unknown, unknown> {
+				constructor(entries?: Iterable<readonly [unknown, unknown]> | null) {
+					super(entries)
+					built++
+				}
+			} as MapConstructor
+			try {
+				takeRemote({ elements: incoming, gestureBefore: null, editBefore: null }, history, [...saved, stroke('first')], incoming, nothingHeld)
+			} finally {
+				globalThis.Map = real
+			}
+			return built
+		}
+		expect(mapsBuilt(steps(200))).toBe(mapsBuilt(steps(0)))
+	})
+
+	test('a change is found without writing any element as JSON', () => {
+		const saved = Array.from({ length: 200 }, (_, i) => rect(`e${i}`, i))
+		const incoming = saved.map((el) => ({ ...el }))
+		incoming[7] = rect('e7', 7, 40)
+		const real = JSON.stringify
+		let written = 0
+		JSON.stringify = ((...args: Parameters<typeof real>) => {
+			written++
+			return real(...args)
+		}) as typeof JSON.stringify
+		let change: RemoteChange | null
+		try {
+			change = remoteChange(saved, incoming)
+		} finally {
+			JSON.stringify = real
+		}
+		expect([...change!.touched]).toEqual(['e7'])
+		expect(written).toBe(0)
+	})
+})
+
+describe('sameJson: whether two values write the same JSON', () => {
+	const cases: [unknown, unknown][] = [
+		[{ a: 1, b: [1, 2] }, { a: 1, b: [1, 2] }],
+		[{ a: 1, b: 2 }, { b: 2, a: 1 }],
+		[{ a: 1, b: undefined }, { a: 1 }],
+		[{ a: 1, f: () => 1 }, { a: 1 }],
+		[{ a: undefined, b: 1 }, { b: 1, c: undefined }],
+		[[1, undefined], [1, null]],
+		[[1, () => 1], [1, null]],
+		[{ a: NaN }, { a: null }],
+		[{ a: Infinity }, { a: -Infinity }],
+		[{ a: 0 }, { a: -0 }],
+		[{ a: 1 }, { a: '1' }],
+		[{ a: null }, { a: undefined }],
+		[{ a: [] }, { a: {} }],
+		[{ a: [1, 2] }, { a: [1, 2, 3] }],
+		[{ a: { b: { c: [1, [2, 3]] } } }, { a: { b: { c: [1, [2, 4]] } } }],
+		[{ a: new Date(0) }, { a: '1970-01-01T00:00:00.000Z' }],
+		[{ a: true }, { a: 1 }],
+		[{ a: new Number(1) }, { a: 1 }],
+		[{ a: new Map([[1, 2]]) }, { a: {} }],
+		[{ a: 'x' }, { a: 'x' }],
+		[{ points: [[0, 0, 0.5], [1, 1, 0.5]] }, { points: [[0, 0, 0.5], [1, 1, 0.5]] }],
+		[{ points: [[0, 0, 0.5], [1, 1, 0.5]] }, { points: [[0, 0, 0.5], [1, 1, 0.25]] }]
+	]
+	for (const [a, b] of cases) {
+		const expected = JSON.stringify(a) === JSON.stringify(b)
+		test(`${JSON.stringify(a)} vs ${JSON.stringify(b)}: ${expected ? 'same' : 'different'}`, () => {
+			expect(sameJson(a, b)).toBe(expected)
+			expect(sameJson(b, a)).toBe(expected)
+		})
+	}
 })

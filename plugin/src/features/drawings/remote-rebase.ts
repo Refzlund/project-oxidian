@@ -32,10 +32,68 @@ export interface RemoteChange {
 	touched: ReadonlySet<string>
 	/** Whether it added or changed any (not only deleted): those reach a list even where it doesn't hold them. */
 	arrives: boolean
+	/**
+	 * The ids it added or changed, each once, in `order`'s order, with where each first is there: worked out once
+	 * here, so a list that doesn't hold one gets it (`rebased`) without looking through all of `order`.
+	 */
+	arriving: readonly { id: string; index: number }[]
 }
 
-/** Two elements with the same fields (as written to the note: key order aside, values compared as JSON). */
-const same = (a: DrawingElement, b: DrawingElement) => a === b || JSON.stringify(a) === JSON.stringify(b)
+/**
+ * @description Whether two elements write the same JSON (`JSON.stringify(a) === JSON.stringify(b)`), worked out
+ *   without writing either: a change from elsewhere compares every element of the drawing, several times a
+ *   second while someone draws, and writing a stroke's every point as text is most of that cost.
+ * @remarks Exactly as JSON writes it: keys in their order, a key whose value is undefined (or a function) left
+ *   out, in an array written `null`, as a number that isn't finite is. Anything but a plain object or array
+ *   (one with `toJSON`, a `Date`) is compared by writing it.
+ * @param a - a value read from a note or made by the editor (an element, or a field of one)
+ * @param b - the value it is compared with
+ */
+export function sameJson(a: unknown, b: unknown): boolean {
+	if (a === b) return true
+	// (A Date is written as its `toJSON`, a `new Number(1)` as 1: either may equal a string or a number.)
+	if (!plain(a) || !plain(b)) return JSON.stringify(a) === JSON.stringify(b)
+	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return (leftOut(a) && leftOut(b)) || jsonNumber(a) === jsonNumber(b)
+	const listA = Array.isArray(a)
+	if (listA || Array.isArray(b)) {
+		if (!listA || !Array.isArray(b) || a.length !== b.length) return false
+		for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !sameJson(inArray(a[i]), inArray(b[i]))) return false
+		return true
+	}
+	const left = a as Record<string, unknown>
+	const right = b as Record<string, unknown>
+	const keysA = Object.keys(left)
+	const keysB = Object.keys(right)
+	// Key by key in their order, each side passing over the keys JSON leaves out.
+	let i = 0
+	let j = 0
+	for (;;) {
+		while (i < keysA.length && leftOut(left[keysA[i]])) i++
+		while (j < keysB.length && leftOut(right[keysB[j]])) j++
+		if (i === keysA.length || j === keysB.length) return i === keysA.length && j === keysB.length
+		if (keysA[i] !== keysB[j] || !sameJson(left[keysA[i]], right[keysB[j]])) return false
+		i++
+		j++
+	}
+}
+
+/** What JSON leaves out of an object (and writes `null` for in an array). */
+const leftOut = (v: unknown) => v === undefined || typeof v === 'function' || typeof v === 'symbol'
+/** An array's item as JSON has it. */
+const inArray = (v: unknown) => (leftOut(v) ? null : v)
+/** A number as JSON has it (`null` when it isn't finite); anything else as it is. */
+const jsonNumber = (v: unknown) => (typeof v === 'number' && !Number.isFinite(v) ? null : v)
+/** Anything but an object, an array, or an object JSON writes key by key (no `toJSON`, no class of its own). */
+function plain(v: unknown): boolean {
+	if (typeof v !== 'object' || v === null) return true
+	if (typeof (v as { toJSON?: unknown }).toJSON === 'function') return false
+	if (Array.isArray(v)) return true
+	const proto = Object.getPrototypeOf(v)
+	return proto === Object.prototype || proto === null
+}
+
+/** Two elements with the same fields, as written to the note (`sameJson`). */
+const same = (a: DrawingElement, b: DrawingElement) => sameJson(a, b)
 
 /**
  * @description What another side changed: `incoming` against `saved`, element by element.
@@ -54,7 +112,14 @@ export function remoteChange(saved: readonly DrawingElement[], incoming: readonl
 	const arrives = touched.size > 0
 	for (const id of savedById.keys()) if (!incomingById.has(id)) touched.add(id)
 	if (!touched.size) return null
-	return { saved: savedById, incoming: incomingById, order: incoming, touched, arrives }
+	const arriving: { id: string; index: number }[] = []
+	const listed = new Set<string>()
+	incoming.forEach((el, index) => {
+		if (!touched.has(el.id) || listed.has(el.id)) return
+		listed.add(el.id)
+		arriving.push({ id: el.id, index })
+	})
+	return { saved: savedById, incoming: incomingById, order: incoming, touched, arrives, arriving }
 }
 
 /** How a list held by the editor takes a change from elsewhere (`rebased`). */
@@ -86,11 +151,9 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 	if (!change.arrives && !list.some((el) => change.touched.has(el.id))) return list as DrawingElement[]
 	const pinned = options.pinned ?? new Set<string>()
 	const kept = options.kept ?? new Set<string>()
-	const listById = new Map(list.map((el) => [el.id, el]))
 
-	/** The element `id` takes in the result, or null for none. */
-	const decide = (id: string): DrawingElement | null => {
-		const o = listById.get(id) ?? null
+	/** The element `id` takes in the result, or null for none, where the list has it as `o` (null: not at all). */
+	const decide = (id: string, o: DrawingElement | null): DrawingElement | null => {
 		if (pinned.has(id) || !change.touched.has(id)) return o
 		const b = change.saved.get(id)
 		const t = change.incoming.get(id)
@@ -104,8 +167,84 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 		return mergeDrawings({ version: 1, elements: [b] }, { version: 1, elements: [o] }, { version: 1, elements: [t] }).drawing.elements[0] ?? o
 	}
 
+	if (options.order === 'list' && uniqueIds(list)) return markedUnique(inListOrder(list, change, decide))
+	const listById = new Map(list.map((el) => [el.id, el]))
+	const decideHeld = (id: string) => decide(id, listById.get(id) ?? null)
 	const [primary, secondary] = options.order === 'incoming' ? [change.order, list] : [list, change.order]
-	return interleaved(primary, secondary, decide)
+	return markedUnique(interleaved(primary, secondary, decideHeld))
+}
+
+/*
+	Lists known to hold each id once. An undo step is taken through every change from elsewhere (up to 200 steps,
+	several changes a second while someone draws), and building a lookup of a 2,000-element step costs about ten
+	times walking it (measured: 0.16 ms against 0.014 ms). A list whose ids are known to be unique is taken
+	through without one (`inListOrder`), with the result `interleaved` would give. What `rebased` returns holds
+	each id once by construction, so each step is checked once, when it's first taken through.
+
+	→ NOTE: the steps are still all taken through each change as it arrives, not when undone: a log of the
+	  changes since each step would cost the same in the end whenever the steps outlive the changes (someone
+	  drawing while this person doesn't undo), and would hold a whole drawing per change until then.
+
+	→ GOTCHA: a list is marked by identity, so it must not change after: the editor's lists never do (each
+	  change makes a new one), and a list changed in place would keep a mark it may no longer deserve.
+*/
+const knownUnique = new WeakSet<readonly DrawingElement[]>()
+
+/** Marks `list` as holding each id once (what `rebased` returns does); returns it. */
+function markedUnique(list: DrawingElement[]): DrawingElement[] {
+	knownUnique.add(list)
+	return list
+}
+
+/** Whether `list` holds each id once (remembered for the list, `knownUnique`). */
+function uniqueIds(list: readonly DrawingElement[]): boolean {
+	if (knownUnique.has(list)) return true
+	const ids = new Set<string>()
+	for (const el of list) {
+		if (ids.has(el.id)) return false
+		ids.add(el.id)
+	}
+	knownUnique.add(list)
+	return true
+}
+
+/**
+ * `interleaved(list, change.order, …)` for a list holding each id once, without a lookup of either: what the
+ * list holds keeps its place (decided where the change touched it), then what the change added or changed that
+ * the list doesn't hold goes after the nearest element before it in `order` that's in the result. Untouched
+ * elements the list doesn't hold are never added (`decide` gives what the list has: nothing), so only the
+ * change's `arriving` are looked at.
+ */
+function inListOrder(list: readonly DrawingElement[], change: RemoteChange, decide: (id: string, o: DrawingElement | null) => DrawingElement | null): DrawingElement[] {
+	const result: DrawingElement[] = []
+	const held = new Set<string>()
+	for (const el of list) {
+		// (Untouched: as the list has it, which is all `decide` would say, without asking it 2,000 times.)
+		if (!change.touched.has(el.id)) {
+			result.push(el)
+			continue
+		}
+		held.add(el.id)
+		const out = decide(el.id, el)
+		if (out) result.push(out)
+	}
+	for (const { id, index } of change.arriving) {
+		if (held.has(id)) continue
+		const out = decide(id, null)
+		if (!out) continue
+		result.splice(placeAfter(result, change.order, index) + 1, 0, out)
+	}
+	return result
+}
+
+/** Where in `result` the element at `index` of `order` goes after: the nearest before it in `order` that's in `result` (-1: none). */
+function placeAfter(result: readonly DrawingElement[], order: readonly DrawingElement[], index: number): number {
+	let at = -1
+	for (let i = index - 1; i >= 0 && at === -1; i--) {
+		const before = order[i].id
+		at = result.findIndex((x) => x.id === before)
+	}
+	return at
 }
 
 /**
@@ -126,12 +265,7 @@ function interleaved(primary: readonly DrawingElement[], secondary: readonly Dra
 		seen.add(el.id)
 		const out = decide(el.id)
 		if (!out) return
-		let at = -1
-		for (let i = index - 1; i >= 0 && at === -1; i--) {
-			const before = secondary[i].id
-			at = result.findIndex((x) => x.id === before)
-		}
-		result.splice(at + 1, 0, out)
+		result.splice(placeAfter(result, secondary, index) + 1, 0, out)
 	})
 	return result
 }

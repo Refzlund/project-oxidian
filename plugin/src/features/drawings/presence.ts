@@ -9,7 +9,8 @@
 
 	→ KEY: a place is read from another device, so it's checked before it's drawn (`drawingPlaceOf`): anything
 	  that isn't a drawing's place, or has a pointer that isn't a pair of finite numbers, draws nothing.
-	→ NOTE: sending is throttled by sync (50 ms); `placePublisher` only skips sending a place that hasn't changed.
+	→ NOTE: sync sends the awareness at most every 50 ms; `placePublisher` also skips a place that hasn't changed and
+	  sends a pointer that only moved at most every `pointerInterval` (a changed selection goes at once).
 */
 
 import type { Awareness } from 'y-protocols/awareness'
@@ -45,7 +46,8 @@ export function drawingPlaceOf(place: Place | null): DrawingPlace | null {
 	if (!place || typeof place !== 'object' || place.kind !== 'drawing') return null
 	const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
 	const on = finite(place.x) && finite(place.y)
-	const selected = Array.isArray(place.selected) ? place.selected.filter((id): id is string => typeof id === 'string').slice(0, maxOutlined) : []
+	// (Each id once: the outlines are keyed by id, and a repeated one would break that.)
+	const selected = Array.isArray(place.selected) ? [...new Set(place.selected.filter((id): id is string => typeof id === 'string'))].slice(0, maxOutlined) : []
 	return { kind: 'drawing', x: on ? place.x : null, y: on ? place.y : null, selected }
 }
 
@@ -139,16 +141,81 @@ export interface PlacePublisher {
 	leave(): void
 }
 
-/** A publisher of this person's place into `awareness` (`PLACE_FIELD`). */
-export function placePublisher(awareness: Awareness): PlacePublisher {
+/**
+ * The least time between two places sent when only the pointer moved, in ms. Sync sends the awareness at most
+ * every 50 ms, so a pointer moving over the drawing would go out 20 times a second: about 3,600 of the server's
+ * billed requests an hour (socket messages count 1/20) with nothing typed, over the 3,500 an hour a person's
+ * live editing is budgeted (`server/tests/e2e-budget.test.ts`). At 120 ms it's about 8 a second, ≈1,500 an hour,
+ * still smooth enough to follow. A changed selection isn't held back: it's what others act on.
+ */
+export const pointerInterval = 120
+
+/** The clock a publisher is timed by: the real one, or a test's. */
+export interface PublishClock {
+	/** Now, in ms. */
+	now(): number
+	/** Calls `fn` in `ms`; returns a function that stops it. */
+	later(fn: () => void, ms: number): () => void
+}
+
+/** The real clock. */
+const realClock: PublishClock = {
+	now: () => Date.now(),
+	later(fn, ms) {
+		const timer = setTimeout(fn, ms)
+		return () => clearTimeout(timer)
+	}
+}
+
+/**
+ * @description A publisher of this person's place into `awareness` (`PLACE_FIELD`). A place that only moves the
+ *   pointer is sent at most every `pointerInterval`: one arriving sooner waits, and only the latest waiting one
+ *   goes when the time is up, so the last place always arrives. Any other change (the selection, the first
+ *   place) goes at once, and takes the waiting one's place.
+ * @param clock - what it's timed by (tests pass their own)
+ */
+export function placePublisher(awareness: Awareness, clock: PublishClock = realClock): PlacePublisher {
+	/** The place last sent, and when. */
 	let last: DrawingPlace | null = null
+	let sentAt = 0
+	/** A pointer move waiting for `pointerInterval` to pass, and the timer that sends it. */
+	let waiting: DrawingPlace | null = null
+	let stopTimer: (() => void) | null = null
+
+	const send = (place: DrawingPlace) => {
+		stopTimer?.()
+		stopTimer = null
+		waiting = null
+		last = place
+		sentAt = clock.now()
+		awareness.setLocalStateField(PLACE_FIELD, place)
+	}
+	const pointerOnly = (place: DrawingPlace) => !!last && samePlace(last, { ...place, x: last.x, y: last.y })
+
 	return {
 		publish(place) {
-			if (samePlace(last, place)) return
-			last = place
-			awareness.setLocalStateField(PLACE_FIELD, place)
+			if (samePlace(last, place)) {
+				// (Back where it was sent from: nothing waits to go.)
+				stopTimer?.()
+				stopTimer = null
+				waiting = null
+				return
+			}
+			const wait = sentAt + pointerInterval - clock.now()
+			if (!pointerOnly(place) || wait <= 0) {
+				send(place)
+				return
+			}
+			waiting = place
+			stopTimer ??= clock.later(() => {
+				stopTimer = null
+				if (waiting) send(waiting)
+			}, wait)
 		},
 		leave() {
+			stopTimer?.()
+			stopTimer = null
+			waiting = null
 			last = null
 			// (The awareness may already be gone with the link: then there's nothing to take back.)
 			if (awareness.getLocalState()) awareness.setLocalStateField(PLACE_FIELD, null)
