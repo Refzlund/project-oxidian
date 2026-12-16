@@ -26,21 +26,22 @@
 	  the notice, as links that may now point at the wrong pages. Nothing is deferred to a later run, which
 	  would apply an old change to text written since. Merge and split keep the original then.
 	→ GOTCHA: sync's record of what is a placeholder lags a move (it is kept by path, and its queue records
-	  the move later). So while sync has a placeholder on record where there is no file
-	  (`placeholderMoveUnrecorded`), a note no more than a placeholder at a path sync has no record of
-	  (`unknownToSync`) is counted too, and asked of sync's queue (`downloadQueued`), which answers after any
-	  move it holds: never `isPlaceholder` alone. With no such move, those are files sync doesn't sync (excluded
-	  and git folders) or new ones, and aren't counted.
-	→ NOTE: sync has no "does this path sync" query, so during such a move a note it doesn't sync, or a new one,
-	  that is only properties is counted as well (and downloading it is a no-op). Telling them apart needs one
-	  from sync (or a way to wait for its queue to record what it holds).
+	  the move later). So the search waits for sync's queue to record the moves it was told of
+	  (`movesRecorded`) before asking sync's record anything. A placeholder's move that is still unrecorded
+	  after (one renamed to another kind of file, which needs the server; one whose vault event hasn't reached
+	  sync) leaves sync a placeholder on record where there is no file (`placeholderMoveUnrecorded`): then a
+	  note no more than a placeholder, at a path sync syncs (`syncsPath`) but has no record of (`unknownToSync`),
+	  is counted too, and asked of sync's queue (`downloadQueued`), which answers after any move it holds:
+	  never `isPlaceholder` alone. Notes in paths sync doesn't sync (excluded and git folders) never are.
+	→ NOTE: during such a move, a note new on this device that is only properties is counted as well
+	  (downloading it is a no-op): sync's record can't tell it from the moved placeholder until the move is.
 */
 
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { Notice, TFile, type App } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { LinkChange, LinkRemap } from '../core/rewrite'
-import { downloadQueued, placeholderMoveUnrecorded, placeholderSize, unknownToSync } from '../store/on-demand'
+import { downloadQueued, movesRecorded, placeholderMoveUnrecorded, placeholderSize, syncsPath, unknownToSync } from '../store/on-demand'
 import { builtInHolders } from './link-holders'
 import { mentionsFile } from './link-texts'
 
@@ -246,8 +247,10 @@ export interface KeptOnDemand {
 export async function findKeptOnDemand(app: App): Promise<KeptOnDemand> {
 	const paths: string[] = []
 	let bytes = 0
-	// Files sync has no record of are counted only while a placeholder's move is unrecorded: otherwise they are
-	// files it doesn't sync, or new ones, and none is a placeholder.
+	// Sync's record of placeholders, once it follows the moves sync was told of.
+	await movesRecorded()
+	// Files sync has no record of are counted only while a placeholder's move is still unrecorded: otherwise they are
+	// new ones, and none is a placeholder.
 	const moving = placeholderMoveUnrecorded((path) => !!app.vault.getAbstractFileByPath(path))
 	for (const file of app.vault.getFiles()) {
 		if (!textKinds.has(file.extension)) continue
@@ -255,7 +258,7 @@ export async function findKeptOnDemand(app: App): Promise<KeptOnDemand> {
 		if (size !== null) {
 			paths.push(file.path)
 			bytes += size
-		} else if (moving && unknownToSync(file.path) && mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) paths.push(file.path)
+		} else if (moving && syncsPath(file.path) && unknownToSync(file.path) && mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) paths.push(file.path)
 	}
 	return { paths: paths.sort(), bytes }
 }

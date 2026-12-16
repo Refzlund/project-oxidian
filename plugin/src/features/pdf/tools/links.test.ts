@@ -135,8 +135,11 @@ describe('following page changes across the vault', () => {
  * @param options.whole - files whole on this device from the start (sync has a record of each)
  * @param options.lagging - placeholders sync has no record of at their path yet (a move its queue hasn't
  *   recorded): `placeholderOf` says no and `fileIdOf` null, but its queue downloads them
+ * @param options.recorded - of those, the moves its queue records when asked to finish them (`movesRecorded`);
+ *   the others stay unrecorded (renamed to another kind of file while offline)
+ * @param options.unsynced - whole files sync has no record of; with `excluded`, ones in paths it doesn't sync
  */
-function keptOnDemandVault(local: Record<string, string>, server: Record<string, string>, options: { whole?: Record<string, string | Uint8Array>; lagging?: string[]; unsynced?: string[]; bookmarks?: unknown[] } = {}) {
+function keptOnDemandVault(local: Record<string, string>, server: Record<string, string>, options: { whole?: Record<string, string | Uint8Array>; lagging?: string[]; recorded?: string[]; unsynced?: string[]; excluded?: string[]; bookmarks?: unknown[] } = {}) {
 	const v = fakeApp({ 'Papers/Paper.pdf': new Uint8Array([1]), ...options.whole, ...local }, { bookmarks: options.bookmarks })
 	const onServerOnly = new Set(Object.keys(local))
 	const recordSays = new Set(Object.keys(local).filter((path) => !options.lagging?.includes(path)))
@@ -158,7 +161,17 @@ function keptOnDemandVault(local: Record<string, string>, server: Record<string,
 	setOnDemandFiles(() => ({
 		placeholderOf: (path: string) => (recordSays.has(path) ? { size: 1000 } : null),
 		fileIdOf: (path: string) => (noRecord.has(path) ? null : `id:${path}`),
-		placeholders: () => [...recordSays, ...(options.lagging ?? []).filter((path) => onServerOnly.has(path)).map(movedFrom)],
+		placeholders: () => [...recordSays, ...(options.lagging ?? []).filter((path) => onServerOnly.has(path) && !recordSays.has(path)).map(movedFrom)],
+		willSync: (path: string) => !options.excluded?.includes(path),
+		async movesRecorded() {
+			// (After a turn of the queue: a search that didn't wait reads the record before it follows the moves.)
+			await new Promise((resolve) => setTimeout(resolve, 1))
+			for (const path of options.recorded ?? []) {
+				if (!onServerOnly.has(path)) continue
+				recordSays.add(path)
+				noRecord.delete(path)
+			}
+		},
 		async downloadNow(path: string) {
 			sync.asked.push(path)
 			if (!onServerOnly.has(path)) return true
@@ -256,7 +269,7 @@ describe('notes and canvases sync keeps on demand', () => {
 		expect(result.changed).toBe(4)
 	})
 
-	test('while a move of placeholders is unrecorded, a note no more than a placeholder where sync has no record is counted, and downloaded in the same pass', async () => {
+	test('while a move of placeholders stays unrecorded, a note no more than a placeholder where sync has no record is counted, and downloaded in the same pass', async () => {
 		const { v, sync } = keptOnDemandVault(
 			{ 'Courses/Moved.md': head, 'Courses/Away.md': head },
 			{ 'Courses/Moved.md': `${head}See [[Paper.pdf#page=3]].\n`, 'Courses/Away.md': `${head}See [[Paper.pdf#page=3]].\n` },
@@ -270,6 +283,30 @@ describe('notes and canvases sync keeps on demand', () => {
 		expect(result.unchecked).toEqual(['Courses/Away.md'])
 		// A note that is only properties, and that sync has a record of, is whole: not counted, not asked.
 		expect(sync.asked).not.toContain('Notes/Properties only.md')
+	})
+
+	test('moves sync was told of are waited for: a placeholder moved is then found on its record, with its size', async () => {
+		const { v, sync } = keptOnDemandVault(
+			{ 'Courses/Moved.md': head, 'Courses/Away.md': head },
+			{ 'Courses/Moved.md': `${head}See [[Paper.pdf#page=3]].\n`, 'Courses/Away.md': `${head}See [[Paper.pdf#page=3]].\n` },
+			{ lagging: ['Courses/Moved.md', 'Courses/Away.md'], recorded: ['Courses/Moved.md', 'Courses/Away.md'], whole: { 'Notes/New.md': head }, unsynced: ['Notes/New.md'] }
+		)
+		// Both by sync's record (1000 bytes each); the new note, only properties, isn't counted: no move is left unrecorded.
+		expect(await findKeptOnDemand(v.app as never)).toEqual({ paths: ['Courses/Away.md', 'Courses/Moved.md'], bytes: 2000 })
+		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
+		expect(v.textOf('Courses/Moved.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
+		expect(sync.asked).not.toContain('Notes/New.md')
+	})
+
+	test('while a move stays unrecorded, a note only properties in a path sync doesn’t sync is never counted', async () => {
+		const { v, sync } = keptOnDemandVault(
+			{ 'Courses/Moved.md': head },
+			{ 'Courses/Moved.md': `${head}See [[Paper.pdf#page=3]].\n` },
+			{ lagging: ['Courses/Moved.md'], whole: { 'Private/Only properties.md': head }, unsynced: ['Private/Only properties.md'], excluded: ['Private/Only properties.md'] }
+		)
+		expect((await findKeptOnDemand(v.app as never)).paths).toEqual(['Courses/Moved.md'])
+		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
+		expect(sync.asked).toEqual(['Courses/Moved.md'])
 	})
 
 	test('with no move unrecorded, notes sync has no record of are whole: in a folder it doesn’t sync, or new while offline', async () => {
