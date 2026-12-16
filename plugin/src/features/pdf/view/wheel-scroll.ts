@@ -10,10 +10,10 @@
 	→ GOTCHA: Chromium reports a notch in pixels (`deltaMode` 0), as a touchpad's movement is, and how many
 	  depends on Windows' "lines to scroll" and the display's scale. What tells a notch apart on Windows (and
 	  Linux) is `wheelDelta`: 120 a notch, and a touchpad's or a high-resolution wheel's parts of one are
-	  rarely a whole multiple of it (checked in Obsidian on Windows).
+	  rarely a whole multiple of it.
 	→ NOTE: not on macOS, where Chromium is said to give a touchpad's `wheelDelta` as three times its pixels,
-	  so a movement of 40 px would read as a notch: there (`readsNotches` false) the pixels are taken as they
-	  are, as before this, unchecked on a Mac.
+	  so a movement of 40 px would read as a notch: there (`readsNotches` false, Obsidian's `Platform.isMacOS`,
+	  which iPhones and iPads report too) the pixels are taken as they are, as before this, unchecked on a Mac.
 	→ NOTE: with the system's "reduce motion" on, a notch moves at once.
 */
 

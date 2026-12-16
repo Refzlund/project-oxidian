@@ -136,6 +136,8 @@ function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'ce
 		}
 	} as unknown as DrawingSession
 	let memory = options.memory ?? null
+	/** How many times a glide of the wheel would have been stopped (`jumped`). */
+	let jumps = 0
 	const camera = new CameraNav({
 		opened: () => opened,
 		session,
@@ -144,7 +146,8 @@ function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'ce
 		set: (change) => (memory = { ...(memory ?? { cx: 0, cy: 0, zoom: 1 }), ...change }),
 		backgroundEl: () => null,
 		scrolling: options.scrolling ?? (() => 'center'),
-		opensAsReader: true
+		opensAsReader: true,
+		jumped: () => jumps++
 	})
 	/** The editor's report of its camera (`cameraMoved`), at a size later moves are reported with too. */
 	const report = (at: DrawingCamera, size: { width: number; height: number }) => {
@@ -153,7 +156,7 @@ function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'ce
 	}
 	/** Another PDF loaded in the pane: this device's view of it (null: never shown here). */
 	const remember = (next: PdfViewMemory | null) => (memory = next)
-	return { camera, moves, opened, slots, memory: () => memory, report, remember }
+	return { camera, moves, opened, slots, memory: () => memory, report, remember, jumps: () => jumps }
 }
 
 /** Where the pages' (the column's) left and right edges and top are on screen for a camera. */
@@ -302,5 +305,28 @@ describe('the view', () => {
 		const first = (size.width - 2 * fitPadding) / 612
 		expect(moves.at(-1)!.zoom).toBeCloseTo(first)
 		expect(camera.camera.zoom).toBeCloseTo(first)
+	})
+
+	test('a glide of the wheel goes on through its own steps, and stops for any other move: a scroll, a pan, a page, the editor’s own (a scrollbar)', async () => {
+		const { camera, report, jumps } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' } })
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		const before = jumps()
+		camera.glideBy(0, 40)
+		await settled()
+		camera.glideBy(0, 40)
+		await settled()
+		expect(jumps()).toBe(before)
+
+		// A touchpad, a middle-button pan or auto-scroll.
+		camera.scrollBy(0, 10)
+		expect(jumps()).toBe(before + 1)
+		await settled()
+		// A scrollbar's thumb, which moves the editor's camera itself: reported, never asked for here.
+		report({ x: 400, y: -2000, zoom: 1 }, size)
+		expect(jumps()).toBe(before + 2)
+		// A page.
+		camera.goTo(2, null)
+		expect(jumps()).toBe(before + 3)
 	})
 })

@@ -176,7 +176,10 @@ export interface PdfSettings {
 	layout: PdfLayout
 	/** How a PDF scrolls when none was chosen for it on this device (the display menu). */
 	scrolling: PdfScrolling
-	/** How far one notch of a mouse wheel scrolls a PDF, in screen pixels (a touchpad scrolls as far as it's moved). */
+	/**
+	 * How far one notch of a mouse wheel scrolls a PDF, in screen pixels, on Windows and Linux (a touchpad scrolls
+	 * as far as it's moved; on macOS, iPhone and iPad, so does the wheel: `pdf/view/wheel-scroll.ts`).
+	 */
 	wheelStep: number
 	/**
 	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer. Notebook Navigator (3.6.1) has no

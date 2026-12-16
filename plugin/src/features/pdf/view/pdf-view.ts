@@ -51,7 +51,8 @@ import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 import { addressTitle, shownAddress, webLinkChoices } from './web-link'
-import { WheelGlide, wheelMove, type WheelReading } from './wheel-scroll'
+import { pdfScrollSurface, pdfWheelScroll } from './reader-input'
+import { WheelGlide } from './wheel-scroll'
 
 /*
 	──────────────────────────────
@@ -78,7 +79,8 @@ import { WheelGlide, wheelMove, type WheelReading } from './wheel-scroll'
 	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
 	  camera is its own (never saved), its layout a column of its pages, and its look the view's for the PDF.
 	→ KEY: the middle button is the auto-scroll feature's (`auto-scroll/surfaces.ts`): a drag pans, over the text
-	  layer too (which a press reaches past the canvas, `text-hover.ts`), and a click or a hold auto-scrolls.
+	  layer too (which a press reaches past the canvas, `text-hover.ts`), and a click or a hold auto-scrolls. It
+	  and the wheel are `reader-input.ts`'s; `reader-input.test.ts` grades that they're connected here.
 	→ GOTCHA: whether there are scrollbars (`DrawingHost.scrollBounds`) is read once, as the editor mounts: the
 	  method is given in the constructor, never later.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
@@ -105,13 +107,6 @@ export interface PdfViewModes {
  *   which leaves them out and says so (`write/drawing-items.ts`), and a PDF embed in a note draws one as its box.
  */
 const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'image', 'icon', 'frame']
-
-/**
- * What a middle press over the editor leaves alone (`registerScrollSurface`): its bars, buttons, fields and
- * pop-ups, links in its texts, and what's being typed.
- */
-const ownMiddleClick =
-	'button, input, textarea, select, a, iframe, [contenteditable], [role="button"], [role="link"], [role="toolbar"], [draggable="true"], .clickable-icon, .menu, .internal-link, .external-link, .oxidian-drawing-corner, .oxidian-drawing-toolbar, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup'
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -163,6 +158,8 @@ export class PdfEditor extends Component {
 	#textHover: TextHover
 	/** Notches of the wheel, gliding (`wheel-scroll.ts`). */
 	#glide: WheelGlide
+	/** The wheel the editor hands over (`DrawingHost.scrollWheel`, `reader-input.ts`). */
+	#wheel: (e: WheelEvent) => boolean
 	/** The pages' text lines, read ahead for highlighter strokes to snap to (`line-snap.ts`). */
 	#lines = new LineBoxes()
 	#opened = new OpenedRef()
@@ -251,7 +248,7 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return opened()?.layer.highlightPaperAt(x, y) ?? null
 			},
-			scrollWheel: (e) => this.#scrollWheel(e),
+			scrollWheel: (e) => this.#wheel(e),
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
 			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),
 			created: (el) => this.#bridge.created(opened(), el),
@@ -321,8 +318,16 @@ export class PdfEditor extends Component {
 		this.#keys = new KeyCapture(this.#editor)
 		this.#glide = new WheelGlide(
 			() => this.#editor.ownerDocument.defaultView,
-			(dx, dy) => this.#nav.scrollBy(dx, dy)
+			(dx, dy) => this.#nav.glideBy(dx, dy)
 		)
+		this.#wheel = pdfWheelScroll({
+			step: () => this.plugin.settings.data.pdf.wheelStep,
+			view: () => this.#nav.size,
+			readsNotches: !Platform.isMacOS,
+			reducedMotion: () => !!this.#editor.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+			glide: this.#glide,
+			scrollBy: (dx, dy) => this.#nav.scrollBy(dx, dy)
+		})
 		this.#pointer = new PagePointer(this.#editor, (x, y) => this.#nav.worldAt(x, y))
 
 		this.#context = {
@@ -451,13 +456,7 @@ export class PdfEditor extends Component {
 			})
 		)
 		// The middle button: a drag pans (over the text too), a click or a hold auto-scrolls the pages.
-		this.register(
-			registerScrollSurface(this.#editor, {
-				takes: (e) => !e.altKey && !!this.#opened.current && !(e.target as Element | null)?.closest?.(ownMiddleClick),
-				axes: () => this.#nav.scrollAxes(),
-				scrollBy: (dx, dy) => this.#nav.scrollBy(dx, dy)
-			})
-		)
+		this.register(registerScrollSurface(this.#editor, pdfScrollSurface(this.#nav, () => !!this.#opened.current)))
 		this.register(() => this.#glide.stop())
 		this.#pointer.listen(this)
 		this.#keys.listen(this)
@@ -1125,18 +1124,6 @@ export class PdfEditor extends Component {
 	 */
 	#renderText(el: HTMLElement, text: string, id: string, edit?: (change: (text: string) => string | null) => void): () => void {
 		return renderDrawingText(this.app, this.plugin, this.service, el, text, id, this.#notePath(), this.#session.values, edit)
-	}
-
-	/**
-	 * The wheel the editor hands over (`DrawingHost.scrollWheel`): a notch glides the step set (`pdf.wheelStep`),
-	 * a touchpad's movement moves the view at once. Always the view's: true.
-	 */
-	#scrollWheel(e: WheelEvent): boolean {
-		const { dx, dy, notched } = wheelMove(e as WheelEvent & WheelReading, this.plugin.settings.data.pdf.wheelStep, this.#nav.size, !Platform.isMacOS)
-		const reducedMotion = this.#editor.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-		if (notched && !reducedMotion) this.#glide.add(dx, dy)
-		else this.#nav.scrollBy(dx, dy)
-		return true
 	}
 
 	/** The note the elements live in, which their links are read from: the open PDF's companion note. */
