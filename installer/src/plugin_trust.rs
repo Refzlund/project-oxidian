@@ -62,6 +62,10 @@
       byte, and that run writes no item: Chromium may have emptied the database since, so this run's copy
       would be of the emptied one, and its item would have Oxidian remove the only copy of the original.
       The older copy goes by Oxidian on the earlier run's item if that survived, or at 30 days.
+    → KEY: the same batch can carry this device's Oxidian pairing (`Item::Pairing`, src/pairing.rs): setup joins
+      the vault before Obsidian opens and stores the pairing at the moment it stores the trust answer, under
+      every rule above (one lock, one copy, one marker, the same read-back and undo). `preflight` checks early,
+      before anything is claimed, that this database is one setup can add to.
     → NOTE: newer Chromium can keep localStorage in SQLite instead (the file `LocalStorage`, with
       `LocalStorage-wal` beside it, under Obsidian's settings folder; off by default as of 2026); setup
       leaves that alone.
@@ -74,6 +78,8 @@ use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+use zeroize::Zeroize;
 
 use crate::failure::{Context, Failure, Result, fail};
 use crate::leveldb::{self, Op, WriteBatch};
@@ -148,6 +154,113 @@ const UNKNOWN: &str = "Obsidian's settings aren't in a shape setup knows, so it 
 /** The sentence for a database that changed between setup reading it and writing it. */
 const CHANGED: &str = "Obsidian's settings changed while setup read them, so it left them alone.";
 
+/** The sentence for an Obsidian that holds its settings, when setup came to turn on the vault's plugins. */
+const OPEN_FOR_TRUST: &str = "Obsidian is still open, so setup couldn't turn on the vault's plugins.";
+
+/** The sentence for an Obsidian that holds its settings, when setup came to store this computer's pairing. */
+const OPEN_FOR_PAIRING: &str = "Obsidian is still open, so setup couldn't save this computer's key in its settings.";
+
+/** One localStorage item setup writes; several go in one batch (`store`). */
+#[derive(Clone, Copy)]
+pub enum Item<'a> {
+    /** `enable-plugin-<appId>` = "true": the answer to Obsidian's trust question. */
+    Trust,
+    #[allow(dead_code)]
+    /** `<appId>-oxidian-sync-device` = the plugin's pairing, this JSON (src/pairing.rs `pairing_json`): a secret. */
+    Pairing(&'a str),
+}
+
+/** Why `store` or `preflight` wrote nothing, for a caller that acts differently on each. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /** Obsidian (or something) holds the database's LOCK: wait for it to close, then try again. */
+    ObsidianOpen,
+    /** The database changed between setup reading it and locking it: plan again. */
+    Changed,
+    /** Anything else: a shape setup doesn't know, a file it couldn't read or write, a write that didn't read back. */
+    Other,
+}
+
+/** A refusal: why, and the failure to show. Nothing was written (or what was written was taken back). */
+#[derive(Debug)]
+pub struct Stopped {
+    #[allow(dead_code)]
+    pub why: Why,
+    pub failure: Failure,
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Stopped {
+        Stopped { why: Why::Other, failure }
+    }
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.failure.fmt(f)
+    }
+}
+
+/** @description The refusal for a database that changed under setup. */
+fn changed() -> Stopped {
+    Stopped { why: Why::Changed, failure: fail(CHANGED) }
+}
+
+/** The entries of one batch and the sentence for an Obsidian that is open. */
+struct Batch {
+    /** (LevelDB key, Blink value), in the order written. Values may hold a private key: wiped on drop. */
+    entries: Vec<(Vec<u8>, Vec<u8>)>,
+    /** What to say when Obsidian holds the lock. */
+    open: &'static str,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        for (_, value) in &mut self.entries {
+            value.zeroize();
+        }
+    }
+}
+
+impl Batch {
+    /** @description The batch for `items` in the vault `vault_id`. */
+    fn of(vault_id: &str, items: &[Item]) -> Batch {
+        let mut entries = Vec::with_capacity(items.len());
+        let mut open = OPEN_FOR_TRUST;
+        for item in items {
+            match item {
+                Item::Trust => entries.push((storage_key(vault_id), TRUE.to_vec())),
+                Item::Pairing(json) => {
+                    open = OPEN_FOR_PAIRING;
+                    let value = crate::pairing::blink_value(json);
+                    entries.push((local_storage_key(&crate::pairing::item_name(vault_id)), value.to_vec()));
+                }
+            }
+        }
+        Batch { entries, open }
+    }
+
+    /** @description The batch's puts, as LevelDB ops (copies: the caller wipes them with `wipe_ops`). */
+    fn ops(&self) -> Vec<Op> {
+        self.entries.iter().map(|(key, value)| Op::Put(key.clone(), value.clone())).collect()
+    }
+}
+
+/** @description Wipes the values of ops built from a `Batch` (a pairing's private key among them). */
+fn wipe_ops(ops: &mut [Op]) {
+    for op in ops {
+        if let Op::Put(_, value) = op {
+            value.zeroize();
+        }
+    }
+}
+
+/** @description Wipes a planned append (its bytes carry the batch's values). */
+fn wipe_append(append: &mut leveldb::Append) {
+    append.bytes.zeroize();
+    wipe_ops(&mut append.batch.ops);
+}
+
 /**
  * @description Turns on community plugins for the vault `vault_id`, as answering "Trust" in Obsidian's
  *   prompt does, so Obsidian doesn't ask. Only for a person who said yes to it; Obsidian must be closed and
@@ -166,10 +279,45 @@ pub fn turn_on_plugins(appdata: &Path, vault_id: &str) -> Result<Trusted> {
 
 /** `turn_on_plugins`, with the steps tests break on purpose (see `Seams`). */
 fn turn_on_plugins_with(appdata: &Path, vault_id: &str, seams: &mut Seams) -> Result<Trusted> {
+    store_with(appdata, vault_id, &[Item::Trust], seams).map_err(|stopped| stopped.failure)
+}
+
+/**
+ * @description Writes `items` for the vault `vault_id` to Obsidian's localStorage as ONE write batch, with the
+ *   marker when a copy was made, exactly as `turn_on_plugins` writes its one item (every rule in the file's
+ *   header holds). Obsidian must be closed and not started until this returns.
+ * @param items - at least one; `Item::Pairing` at most once
+ * @returns as `turn_on_plugins`
+ * @throws `Stopped`: `Why::ObsidianOpen` when the LOCK is held (wait for Obsidian to close, then call again),
+ *   `Why::Changed` when the database changed under setup (call again), `Why::Other` for the rest. Nothing is
+ *   written in any of them.
+ */
+// → NOTE: main.rs's flow doesn't use it yet (the wiring is its own piece, see main.rs's module list).
+#[allow(dead_code)]
+pub fn store(appdata: &Path, vault_id: &str, items: &[Item]) -> std::result::Result<Trusted, Stopped> {
+    store_with(appdata, vault_id, items, &mut Seams::default())
+}
+
+/** `store`, with the steps tests break on purpose (see `Seams`). */
+fn store_with(appdata: &Path, vault_id: &str, items: &[Item], seams: &mut Seams) -> std::result::Result<Trusted, Stopped> {
     if vault_id.len() != 16 || !vault_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(fail("Setup didn't get the vault's id from Obsidian's vault list."));
+        return Err(fail("Setup didn't get the vault's id from Obsidian's vault list.").into());
+    }
+    if items.is_empty() || items.iter().filter(|item| matches!(item, Item::Pairing(_))).count() > 1 {
+        return Err(fail("Setup had nothing sensible to save in Obsidian's settings.").into());
     }
     let obsidian = appdata.join("obsidian");
+    refuse_other_stores(&obsidian)?;
+    let db = obsidian.join("Local Storage").join("leveldb");
+    let batch = Batch::of(vault_id, items);
+    if is_new(&db)? { create(&db, &batch, seams) } else { add(&db, &batch, seams) }
+}
+
+/**
+ * @description Refuses a localStorage setup leaves alone: newer Chromium's SQLite store, or a rebuild Chromium
+ *   didn't finish.
+ */
+fn refuse_other_stores(obsidian: &Path) -> Result<()> {
     if obsidian.join("LocalStorage").exists() {
         return Err(fail("This Obsidian keeps its settings in a newer form, which setup leaves alone."));
     }
@@ -177,10 +325,39 @@ fn turn_on_plugins_with(appdata: &Path, vault_id: &str, seams: &mut Seams) -> Re
     if obsidian.join("Local Storage").join("leveldb__tmp_for_rebuild").exists() {
         return Err(fail("Obsidian's settings were being rebuilt, so setup left them alone."));
     }
+    Ok(())
+}
 
+/**
+ * @description Checks, early and writing nothing, that `store` could add to Obsidian's localStorage: so setup
+ *   never claims an invite whose pairing it then can't store. With Obsidian closed, the full check: the LOCK
+ *   taken briefly, every live log read, and the append planned (not made). With Obsidian running (it holds the
+ *   LOCK, and its logs move), only CURRENT and the MANIFEST it names are read.
+ * @param obsidian_running - whether an Obsidian is running for this user now
+ * @throws `Stopped` as `store` would, for what it can see now
+ */
+// → NOTE: main.rs's flow doesn't use it yet (the wiring is its own piece, see main.rs's module list).
+#[allow(dead_code)]
+pub fn preflight(appdata: &Path, obsidian_running: bool) -> std::result::Result<(), Stopped> {
+    let obsidian = appdata.join("obsidian");
+    refuse_other_stores(&obsidian)?;
     let db = obsidian.join("Local Storage").join("leveldb");
-    let key = storage_key(vault_id);
-    if is_new(&db)? { create(&db, &key, seams) } else { add(&db, &key, seams) }
+    if is_new(&db)? {
+        return Ok(());
+    }
+    if obsidian_running {
+        let current = fs::read(db.join("CURRENT")).context("Couldn't read Obsidian's settings.")?;
+        let manifest = fs::read(db.join(leveldb::manifest_name(leveldb::current_manifest(&current).context(UNKNOWN)?))).context("Couldn't read Obsidian's settings.")?;
+        leveldb::read_manifest(&manifest).context(UNKNOWN)?;
+        return Ok(());
+    }
+    let lock = lock(&db, OPEN_FOR_PAIRING)?;
+    let on_disk = OnDisk::read(&db)?;
+    drop(lock);
+    // A pairing-sized stand-in: what matters is that a batch can be planned at all.
+    let ops = vec![Op::Put(local_storage_key("oxidian-setup-preflight"), vec![1; 1024]), Op::Put(local_storage_key(MARKER), b"\x010".to_vec())];
+    leveldb::plan_append(&on_disk.manifest, &on_disk.log_slices(), ops).context(UNKNOWN)?;
+    Ok(())
 }
 
 /** Writes bytes to an open file and flushes them (see `Seams::write`). */
@@ -237,12 +414,12 @@ fn is_new(db: &Path) -> Result<bool> {
  * @returns the locked file; dropping it releases the lock
  * @throws when Obsidian (or anything else) holds it
  */
-fn lock(db: &Path) -> Result<File> {
+fn lock(db: &Path, open: &'static str) -> std::result::Result<File, Stopped> {
     let file = File::options().read(true).write(true).create(true).truncate(false).open(db.join("LOCK")).context("Couldn't open Obsidian's settings.")?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(fail("Obsidian is still open, so setup couldn't turn on the vault's plugins.")),
-        Err(std::fs::TryLockError::Error(e)) => Err(e).context("Couldn't lock Obsidian's settings."),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Stopped { why: Why::ObsidianOpen, failure: fail(open) }),
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context("Couldn't lock Obsidian's settings.").map_err(Stopped::from),
     }
 }
 
@@ -287,16 +464,25 @@ impl OnDisk {
     }
 
     /**
-     * @description Checks the database on disk now gives `key` the value "true" (once LevelDB has replayed
-     *   its logs).
+     * @description Checks the database on disk now gives every entry of `batch` its value (once LevelDB has
+     *   replayed its logs).
      * @throws when it doesn't, or can't be read
      */
-    fn check_true(db: &Path, key: &[u8]) -> Result<()> {
+    fn check_values(db: &Path, batch: &Batch) -> Result<()> {
         let on_disk = OnDisk::read(db)?;
-        match leveldb::logged_value(&on_disk.manifest, &on_disk.log_slices(), key).context(UNKNOWN)? {
-            Some(value) if value == TRUE => Ok(()),
-            _ => Err(fail("Setup's change to Obsidian's settings didn't read back as written.")),
+        for (key, value) in &batch.entries {
+            match leveldb::logged_value(&on_disk.manifest, &on_disk.log_slices(), key).context(UNKNOWN)? {
+                Some(mut logged) => {
+                    let same = logged == *value;
+                    logged.zeroize();
+                    if !same {
+                        return Err(fail("Setup's change to Obsidian's settings didn't read back as written."));
+                    }
+                }
+                None => return Err(fail("Setup's change to Obsidian's settings didn't read back as written.")),
+            }
         }
+        Ok(())
     }
 }
 
@@ -307,29 +493,39 @@ impl OnDisk {
  *   and the copy still hold), the append to the newest live log, and the read-back; a read-back that
  *   doesn't match cuts the log back to its old length, which is the database exactly as it was.
  */
-fn add(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
+fn add(db: &Path, batch: &Batch, seams: &mut Seams) -> std::result::Result<Trusted, Stopped> {
     // Taken and let go at once: an open Obsidian stops setup before it copies anything.
-    drop(lock(db)?);
+    drop(lock(db, batch.open)?);
     let planned_on = OnDisk::read(db)?;
     // An earlier run's copy, still there, is kept as it is (see the file's header).
     let earlier = db.with_file_name(BACKUP);
     let keep_earlier = earlier.exists();
-    let mut ops = vec![Op::Put(key.to_vec(), TRUE.to_vec())];
+    let mut ops = batch.ops();
     // With a copy made now: in the same batch, the item that tells Oxidian the batch survived.
     if !keep_earlier {
         ops.push(Op::Put(local_storage_key(MARKER), marker_value(SystemTime::now())));
     }
     // Planned before the copy: a database setup won't add to is never copied.
-    let append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), ops).context(UNKNOWN)?;
+    let mut append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), ops).context(UNKNOWN)?;
+    let written = add_planned(db, batch.open, &planned_on, &append, keep_earlier.then_some(earlier), seams);
+    wipe_append(&mut append);
+    written
+}
+
+/** `add`, from the plan on: the copy, then under the lock the check, the append and the read-back. */
+fn add_planned(db: &Path, open: &'static str, planned_on: &OnDisk, append: &leveldb::Append, earlier: Option<PathBuf>, seams: &mut Seams) -> std::result::Result<Trusted, Stopped> {
     let before = &planned_on.logs.iter().find(|(number, _)| *number == append.log_number).expect("planned for a log that was read").1;
-    let backup = if keep_earlier { earlier } else { back_up(db)? };
+    let backup = match earlier {
+        Some(earlier) => earlier,
+        None => back_up(db)?,
+    };
 
     (seams.before_lock)(db);
     let started = Instant::now();
-    let lock = lock(db)?;
+    let lock = lock(db, open)?;
     // The same bytes as before the copy: nothing changed since, so the plan holds and the copy is of this.
-    if OnDisk::read(db)? != planned_on {
-        return Err(fail(CHANGED));
+    if OnDisk::read(db)? != *planned_on {
+        return Err(changed());
     }
     (seams.after_read)(db);
 
@@ -337,17 +533,21 @@ fn add(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
     let mut log = File::options().write(true).open(&path).context("Couldn't open Obsidian's settings.")?;
     // Nothing else writes the log while the lock is held. Something did anyway: its bytes aren't setup's to cut.
     if log.seek(SeekFrom::End(0)).context("Couldn't read Obsidian's settings.")? != before.len() as u64 {
-        return Err(fail(CHANGED));
+        return Err(changed());
     }
     let checked = (seams.write)(&mut log, &append.bytes).context("Couldn't write Obsidian's settings.").and_then(|()| {
         let after = fs::read(&path).context("Couldn't read Obsidian's settings back.")?;
-        leveldb::check_appended(before, &after, &append).context("Setup's change to Obsidian's settings didn't read back as written.")
+        let mut after = after;
+        let checked = leveldb::check_appended(before, &after, append).context("Setup's change to Obsidian's settings didn't read back as written.");
+        after.zeroize();
+        checked
     });
     if let Err(failure) = checked {
         return Err(match log.set_len(before.len() as u64).and_then(|()| log.sync_all()) {
             Ok(()) => failure,
             Err(undo) => both(format!("Setup couldn't undo its change to Obsidian's settings. A copy from before it is in {}.", backup.display()), &failure, undo),
-        });
+        }
+        .into());
     }
     let locked_for = started.elapsed();
     drop(lock);
@@ -432,40 +632,44 @@ pub fn remove_old_backup(appdata: &Path, now: SystemTime) -> Result<bool> {
  *   files LevelDB makes (db/db_impl.cc `NewDB`, then the first log): the log, the MANIFEST, then CURRENT,
  *   whose arrival is what makes it a database. Reads it back; if that fails, removes the files it made.
  */
-fn create(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
+fn create(db: &Path, items: &Batch, seams: &mut Seams) -> std::result::Result<Trusted, Stopped> {
     fs::create_dir_all(db).context("Couldn't create Obsidian's settings folder.")?;
     (seams.before_lock)(db);
     let started = Instant::now();
-    let lock = lock(db)?;
+    let lock = lock(db, items.open)?;
     // Looked at again under the lock: a database that appeared meanwhile isn't new, and isn't touched.
     let mut entries = fs::read_dir(db).context("Couldn't read Obsidian's settings folder.")?;
     if entries.any(|entry| entry.map_or(true, |entry| entry.file_name() != "LOCK")) {
-        return Err(fail(CHANGED));
+        return Err(changed());
     }
 
     let version = Op::Put(b"VERSION".to_vec(), b"1".to_vec());
-    let batch = WriteBatch { sequence: 1, ops: vec![version, Op::Put(key.to_vec(), TRUE.to_vec())] };
+    let mut batch = WriteBatch { sequence: 1, ops: [vec![version], items.ops()].concat() };
+    let mut record = leveldb::log_record(0, &batch.encode());
+    wipe_ops(&mut batch.ops);
     let (log, manifest, staged) = (leveldb::log_name(FIRST_LOG), leveldb::manifest_name(1), "000001.dbtmp");
     let mut write_new = |name: &str, bytes: &[u8]| File::create(db.join(name)).and_then(|mut file| (seams.write)(&mut file, bytes));
-    let checked = write_new(&log, &leveldb::log_record(0, &batch.encode()))
+    let written = write_new(&log, &record);
+    record.zeroize();
+    let checked = written
         .and_then(|()| write_new(&manifest, &leveldb::new_manifest()))
         // As LevelDB's SetCurrentFile: written under a temporary name, then renamed.
         .and_then(|()| write_new(staged, format!("{manifest}\n").as_bytes()))
         .and_then(|()| fs::rename(db.join(staged), db.join("CURRENT")))
         .context("Couldn't write Obsidian's settings.")
-        .and_then(|()| OnDisk::check_true(db, key));
+        .and_then(|()| OnDisk::check_values(db, items));
 
     if let Err(failure) = checked {
         // Only files this run made: the folder held nothing else.
         for name in ["CURRENT", staged, &manifest, &log] {
             match fs::remove_file(db.join(name)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(both(format!("Setup couldn't remove the Obsidian settings it had started to make in {}.", db.display()), &failure, e));
+                    return Err(both(format!("Setup couldn't remove the Obsidian settings it had started to make in {}.", db.display()), &failure, e).into());
                 }
                 _ => {}
             }
         }
-        return Err(failure);
+        return Err(failure.into());
     }
     let locked_for = started.elapsed();
     drop(lock);
@@ -1124,6 +1328,171 @@ mod tests {
             assert!(after["000004.log"].starts_with(&before["000004.log"]) && after["000004.log"].len() > before["000004.log"].len(), "{name}");
             assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()), "{name}");
         }
+    }
+
+    /*
+        ──────────────────────────────
+            Several items in one batch
+        ──────────────────────────────
+    */
+
+    /** @description A pairing's JSON for VAULT, with a name Blink keeps as UTF-16. */
+    fn pairing() -> zeroize::Zeroizing<String> {
+        let device = crate::vault_api::DeviceInfo { server: "https://s.example".into(), vault: "family".into(), person_id: "p1".into(), device_id: "d1".into() };
+        crate::pairing::pairing_json(&device, &crate::device_keys::DeviceKeys::from_seed(&[9; 32]), "Łukasz-PC", &crate::pairing::JoinChoices::default())
+    }
+
+    /** @description The pairing's LevelDB key for a vault. */
+    fn pairing_key(vault: &str) -> Vec<u8> {
+        local_storage_key(&crate::pairing::item_name(vault))
+    }
+
+    #[test]
+    fn the_pairing_the_answer_and_the_marker_go_in_one_batch() {
+        // Kills: the pairing in a batch of its own; the marker left out when a pairing is in the batch; Latin-1
+        // chosen for a pairing that needs UTF-16; the trust key written when it wasn't asked for.
+        let appdata = made("onebatch");
+        let db = appdata.db();
+        let json = pairing();
+        assert!(matches!(store(&appdata.0, OTHER_VAULT, &[Item::Pairing(&json), Item::Trust]).unwrap(), Trusted::Added { .. }));
+        let log = fs::read(db.join("000003.log")).unwrap();
+        let last = WriteBatch::decode(leveldb::read_log(&log).unwrap().last().unwrap()).unwrap();
+        let keys: Vec<&[u8]> = last.ops.iter().map(|op| match op { Op::Put(key, _) => key.as_slice(), Op::Delete(key) => key.as_slice() }).collect();
+        assert_eq!(keys, [pairing_key(OTHER_VAULT).as_slice(), storage_key(OTHER_VAULT).as_slice(), local_storage_key(MARKER).as_slice()], "one batch: pairing, answer, marker");
+        let stored = logged(&db, &pairing_key(OTHER_VAULT)).unwrap();
+        assert_eq!(stored[0], 0, "UTF-16 for a \"Ł\"");
+        assert_eq!(crate::pairing::decode_blink_value(&stored).as_deref(), Some(json.as_str()));
+        assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()));
+
+        // The box unticked: the pairing (and the marker of a new copy) only.
+        let third = "aaaaaaaaaaaaaaaa";
+        fs::remove_dir_all(db.with_file_name(BACKUP)).unwrap();
+        store(&appdata.0, third, &[Item::Pairing(&json)]).unwrap();
+        let log = fs::read(db.join("000003.log")).unwrap();
+        let last = WriteBatch::decode(leveldb::read_log(&log).unwrap().last().unwrap()).unwrap();
+        assert_eq!(last.ops.len(), 2, "pairing and marker");
+        assert_eq!(trust_value(&db, third), None, "no answer to the trust question");
+        assert!(logged(&db, &pairing_key(third)).is_some());
+    }
+
+    #[test]
+    fn a_new_database_holds_the_pairing_and_reads_it_back() {
+        let appdata = AppData::new("newpairing");
+        let json = pairing();
+        assert!(matches!(store(&appdata.0, VAULT, &[Item::Pairing(&json), Item::Trust]).unwrap(), Trusted::Created { .. }));
+        let db = appdata.db();
+        let batch = WriteBatch::decode(&leveldb::read_log(&fs::read(db.join("000003.log")).unwrap()).unwrap()[0]).unwrap();
+        assert_eq!(batch.ops.len(), 3, "VERSION, the pairing, the answer; no marker for a database with nothing to copy");
+        assert_eq!(crate::pairing::decode_blink_value(&logged(&db, &pairing_key(VAULT)).unwrap()).as_deref(), Some(json.as_str()));
+        assert_eq!(trust_value(&db, VAULT), Some(TRUE.to_vec()));
+    }
+
+    #[test]
+    fn a_failed_pairing_write_leaves_the_log_exactly_as_it_was() {
+        // Kills: the undo or the read-back skipped for a batch carrying a pairing (a value spanning more bytes).
+        let appdata = made("pairingundo");
+        let db = appdata.db();
+        let before = files(&db);
+        let json = pairing();
+        let mut seams = Seams {
+            write: Box::new(|file, bytes| {
+                let mut wrong = bytes.to_vec();
+                wrong[bytes.len() / 2] ^= 1;
+                real_write(file, &wrong)
+            }),
+            ..Seams::default()
+        };
+        let stopped = store_with(&appdata.0, OTHER_VAULT, &[Item::Pairing(&json), Item::Trust], &mut seams).unwrap_err();
+        assert_eq!(stopped.why, Why::Other);
+        assert_eq!(files(&db), before);
+        assert_eq!(logged(&db, &pairing_key(OTHER_VAULT)), None);
+
+        // And a new database that doesn't read back is taken back to only a lock.
+        let fresh = AppData::new("pairingcreate");
+        let mut seams = Seams {
+            write: Box::new(|file, bytes| {
+                let mut wrong = bytes.to_vec();
+                if bytes.len() > 200 {
+                    wrong[100] ^= 1;
+                }
+                real_write(file, &wrong)
+            }),
+            ..Seams::default()
+        };
+        assert!(store_with(&fresh.0, VAULT, &[Item::Pairing(&json)], &mut seams).is_err());
+        assert_eq!(names(&fresh.db()), ["LOCK"]);
+    }
+
+    #[test]
+    fn a_refusal_says_why_so_the_caller_can_wait_or_plan_again() {
+        let appdata = made("why");
+        let db = appdata.db();
+        let json = pairing();
+        let obsidian = File::options().read(true).write(true).open(db.join("LOCK")).unwrap();
+        obsidian.try_lock().unwrap();
+        let open = store(&appdata.0, OTHER_VAULT, &[Item::Pairing(&json)]).unwrap_err();
+        assert_eq!(open.why, Why::ObsidianOpen);
+        assert!(open.to_string().contains("this computer's key"), "{open}");
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string().contains("turn on the vault's plugins"), "the trust answer's own words");
+        drop(obsidian);
+
+        let mut seams = Seams { before_lock: Box::new(|db| append_foreign(db, "000003.log", 50, "theirs")), ..Seams::default() };
+        assert_eq!(store_with(&appdata.0, OTHER_VAULT, &[Item::Pairing(&json)], &mut seams).unwrap_err().why, Why::Changed);
+        assert_eq!(logged(&db, &pairing_key(OTHER_VAULT)), None);
+        assert!(store(&appdata.0, OTHER_VAULT, &[Item::Pairing(&json)]).is_ok(), "planned again, it works");
+    }
+
+    #[test]
+    fn a_batch_of_nothing_or_two_pairings_is_refused() {
+        let appdata = made("items");
+        let before = files(&appdata.db());
+        let json = pairing();
+        for items in [&[][..], &[Item::Pairing(&json), Item::Pairing(&json)]] {
+            assert_eq!(store(&appdata.0, OTHER_VAULT, items).unwrap_err().why, Why::Other);
+        }
+        assert_eq!(files(&appdata.db()), before);
+        assert!(!appdata.db().with_file_name(BACKUP).exists());
+    }
+
+    #[test]
+    fn the_preflight_writes_nothing_and_sees_what_store_would_refuse() {
+        // Never started: nothing to read, and nothing is made.
+        let none = AppData::new("preflightnone");
+        assert!(preflight(&none.0, false).is_ok() && preflight(&none.0, true).is_ok());
+        assert!(!none.0.join("obsidian").exists());
+
+        let appdata = made("preflight");
+        let db = appdata.db();
+        let before = files(&db);
+        assert!(preflight(&appdata.0, false).is_ok());
+        assert!(preflight(&appdata.0, true).is_ok());
+        assert_eq!(files(&db), before, "nothing written");
+        assert!(!db.with_file_name(BACKUP).exists(), "nothing copied");
+
+        // Obsidian open: the full check refuses (it can't take the lock); the light one reads CURRENT and the MANIFEST.
+        let obsidian = File::options().read(true).write(true).open(db.join("LOCK")).unwrap();
+        obsidian.try_lock().unwrap();
+        assert_eq!(preflight(&appdata.0, false).unwrap_err().why, Why::ObsidianOpen);
+        assert!(preflight(&appdata.0, true).is_ok());
+        drop(obsidian);
+
+        // A damaged log: only the full check reads the logs.
+        let mut damaged = before["000003.log"].clone();
+        damaged[10] ^= 0x40;
+        fs::write(db.join("000003.log"), &damaged).unwrap();
+        assert_eq!(preflight(&appdata.0, false).unwrap_err().why, Why::Other);
+        assert!(preflight(&appdata.0, true).is_ok());
+        fs::write(db.join("000003.log"), &before["000003.log"]).unwrap();
+
+        // A CURRENT naming no MANIFEST, and the SQLite store: both refuse.
+        fs::write(db.join("CURRENT"), b"MANIFEST-000009\n").unwrap();
+        assert!(preflight(&appdata.0, true).is_err() && preflight(&appdata.0, false).is_err());
+        fs::write(db.join("CURRENT"), &before["CURRENT"]).unwrap();
+        fs::write(appdata.0.join("obsidian").join("LocalStorage"), b"SQLite format 3\0").unwrap();
+        assert!(preflight(&appdata.0, true).unwrap_err().to_string().contains("newer form"));
+        assert!(preflight(&appdata.0, false).is_err());
+        fs::remove_file(appdata.0.join("obsidian").join("LocalStorage")).unwrap();
+        assert_eq!(files(&db), before);
     }
 
     #[test]

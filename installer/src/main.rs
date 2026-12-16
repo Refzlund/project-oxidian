@@ -42,6 +42,8 @@ mod obsidian_release;
 mod obsidian_step;
 mod obsidian_version;
 mod paint;
+#[allow(dead_code)]
+mod pairing;
 mod places;
 mod plugin_trust;
 mod screens;
