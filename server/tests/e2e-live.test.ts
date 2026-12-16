@@ -87,6 +87,16 @@ describe('live notes', () => {
 		b.close();
 	});
 
+	test("a new cursor colour reaches the others' view of the cursor at once", async () => {
+		const a = (await laptop.engine.openNote('Live.md'))!;
+		const b = (await basia.engine.openNote('Live.md'))!;
+		await until(() => [...b.awareness.getStates().values()].some((s) => s.user?.name === 'Arthur'), 1500);
+		laptop.engine.setColor('#12ab34');
+		await until(() => [...b.awareness.getStates().values()].some((s) => s.user?.name === 'Arthur' && s.user?.color === '#12ab34'), 1500);
+		a.close();
+		b.close();
+	});
+
 	test('a read-only peer is told so', async () => {
 		laptop.fs.put('.obsidian/snippets/wide.css', 'body{}');
 		await world.settle();

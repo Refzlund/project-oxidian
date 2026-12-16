@@ -89,7 +89,7 @@ export class NoteDocs {
 		private readonly conn: Connection,
 		private readonly clock: Clock,
 		private readonly onRemoteChange: (fileId: string) => void,
-		private readonly presence: { name: string; color: string }
+		private presence: { name: string; color: string }
 	) {}
 
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
@@ -390,6 +390,17 @@ export class NoteDocs {
 		await this.setLayout(fileId, result);
 		if (typed !== before) setSegmentsText(docs.map((d) => textOf(d)), typed, 'rebase');
 		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+	}
+
+	/** The name and colour this device's cursors carry. */
+	get presenceNow(): { name: string; color: string } {
+		return this.presence;
+	}
+
+	/** The person's name or cursor colour changed: everyone with one of their notes open sees it at once. */
+	setPresence(presence: { name: string; color: string }): void {
+		this.presence = presence;
+		for (const live of this.live.values()) live.awareness.setLocalStateField('user', presence);
 	}
 
 	isLive(fileId: string): boolean {

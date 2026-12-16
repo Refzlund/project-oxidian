@@ -466,12 +466,13 @@ export class SyncEngine {
 
 	/**
 	 * The person's sync colour setting changed: the server gets it now when connected, otherwise at the next
-	 * connect. Cursors keep the colour sync started with.
+	 * connect, and the cursors in their open notes change colour at once.
 	 */
 	setColor(color: string): void {
 		if (color === this.color) return;
 		this.color = color;
 		this.sendColor();
+		if (/^#[0-9a-fA-F]{6}$/.test(color)) this.notes.setPresence({ ...this.notes.presenceNow, color });
 	}
 
 	/**
