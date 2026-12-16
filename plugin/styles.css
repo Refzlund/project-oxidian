@@ -5137,6 +5137,26 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	--scale-round-x: 1px;
 	--scale-round-y: 1px;
 	pointer-events: none;
+	/* Letters are as wide as a canvas measures them (`render/text-fit.ts`): no kerning or ligatures, which Obsidian
+	   turns on and which moved letters off their glyphs, and nothing else that changes a font's widths. */
+	font-kerning: none;
+	font-variant: normal;
+	font-variant-ligatures: none;
+	font-feature-settings: normal;
+	font-variation-settings: normal;
+	font-weight: normal;
+	font-style: normal;
+	font-stretch: normal;
+	letter-spacing: normal;
+	word-spacing: normal;
+	text-transform: none;
+	text-rendering: auto;
+}
+
+/* A run laid out on its glyphs holds a span per character (`render/text-fit.ts`): in the run's line, not placed
+   on its own as PDF.js's spans are. */
+.oxidian-pdf-text .oxidian-pdf-char {
+	position: static;
 }
 
 .oxidian-pdf-pages.is-selecting-text .oxidian-pdf-text {

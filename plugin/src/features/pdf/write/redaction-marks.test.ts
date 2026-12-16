@@ -88,6 +88,8 @@ describe('marks from matches', () => {
 		expect(mark).toMatchObject({ id: 'r1', type: 'redaction', page: 4, map: 3, text: '1234', label: 'Account' })
 		const [l, b, r, t] = mark.rects[0]
 		const [ml, mb, mr, mt] = match.rects[0]
+		// The whole type: a quarter of its 10 pt below the baseline (700) to its full height above.
+		expect([mb, mt]).toEqual([697.5, 710])
 		// 0.2 of the line height (12.5 pt) to each side, a tenth of that up and down.
 		expect([l, r].map((v) => +v.toFixed(2))).toEqual([+(ml - 2.5).toFixed(2), +(mr + 2.5).toFixed(2)])
 		expect([b, t].map((v) => +v.toFixed(2))).toEqual([+(mb - 0.25).toFixed(2), +(mt + 0.25).toFixed(2)])

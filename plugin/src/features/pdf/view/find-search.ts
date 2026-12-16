@@ -77,7 +77,9 @@ export class FindSearch {
 			// (Each page's text and its prepared forms are kept, so typing on searches them again cheaply.)
 			const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
 			if (search !== this.#searches || this.host.opened() !== opened) return
-			for (const match of findInPages(prepared, query)) this.#matches.push({ page, rects: matchRects(text, match.start, match.end) })
+			// (On its glyphs where the page's are known already: reading every page's drawing for find would cost too much.)
+			const placed = opened.texts.placedIfKnown(page, text)
+			for (const match of findInPages(prepared, query)) this.#matches.push({ page, rects: matchRects(placed, match.start, match.end) })
 			controls.matches = this.#matches.length
 			if (controls.current < 0 && this.#matches.length) this.#select(0)
 		}

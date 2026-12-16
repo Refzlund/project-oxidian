@@ -12,8 +12,11 @@ const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
 
+/** A font whose glyphs reach a quarter of its size below the baseline and its whole size above (`runBox`). */
+const styles = { f: { ascent: 1, descent: -0.25 } }
+
 /** Two lines of 12 pt text: their boxes run from 3 pt below the baseline to the type's top (15 pt tall). */
-const page = pageText({ items: [run('The importance of being', 72, 700), run(' earnest', 210, 700, true), run('is a test sentence.', 72, 680, true)], styles: {} })
+const page = pageText({ items: [run('The importance of being', 72, 700), run(' earnest', 210, 700, true), run('is a test sentence.', 72, 680, true)], styles })
 const ways = textLines(page)
 const lines = ways[0].lines
 
@@ -21,7 +24,7 @@ const lines = ways[0].lines
 const upRun = (str: string, x: number, y: number): TextItem => ({ str, dir: 'ltr', transform: [0, 12, -12, 0, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL: true })
 
 /** Three lines of sideways text (a landscape table, a scan turned upright), at user x 100, 120 and 140. */
-const sideways = pageText({ items: [upRun('The first line of a landscape page', 100, 280), upRun('and the second line, as long as it', 120, 280), upRun('and a third line to close the page', 140, 280)], styles: {} })
+const sideways = pageText({ items: [upRun('The first line of a landscape page', 100, 280), upRun('and the second line, as long as it', 120, 280), upRun('and a third line to close the page', 140, 280)], styles })
 
 /** A highlighter stroke through world points, made as the editor makes one (points relative to its box). */
 function stroke(points: [number, number][], extra: Partial<StrokeElement> = {}): StrokeElement {

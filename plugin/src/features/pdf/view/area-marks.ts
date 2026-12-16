@@ -108,7 +108,8 @@ export function coversTouched(annotations: readonly Annotation[], box: DisplayBo
  * @param look - the box colour and label the marks get in the redacted copy (`redactionLook`)
  */
 export function redactionsFromSelection(selection: PdfTextSelection, map: number, newId: () => string, look: RedactionLook = {}): RedactionAnnotation[] {
-	const matches = selection.parts.map((part) => ({ page: part.page, rects: part.quads, text: part.quote.exact }))
+	// (The lines reaching the whole type, not a mark's: a mark may leave an accent's top out, a redaction not.)
+	const matches = selection.parts.map((part) => ({ page: part.page, rects: part.cover ?? part.quads, text: part.quote.exact }))
 	return redactionsFromMatches(matches, { map, newId, ...look })
 }
 

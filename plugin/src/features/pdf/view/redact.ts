@@ -4,6 +4,7 @@ import type { RedactionAnnotation } from '../core/types'
 import { redactionLook, redactionsFromSelection, redactToolId } from './area-marks'
 import { addToCompanion, areaTool, pickTool } from './area-tool'
 import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
+import { withCover, type PdfTextSelection } from './text-selection'
 
 /*
 	──────────────────────────────
@@ -42,7 +43,13 @@ const redactSelection: PdfSelectionItem = {
 	order: 60,
 	when: (selection) => selection.parts.some((part) => part.quads.length > 0),
 	run: (selection, ctx) => {
-		addToCompanion(ctx, (companion) => redactionsFromSelection(selection, companion.header.pageMap, newId, redactionLook(ctx.plugin.settings.data.pdf)))
+		const mark = (covered: PdfTextSelection) => {
+			addToCompanion(ctx, (companion) => redactionsFromSelection(covered, companion.header.pageMap, newId, redactionLook(ctx.plugin.settings.data.pdf)))
+		}
+		// A highlight clicked has only its marks' lines: its whole type is read from its page first. Selected text
+		// has it already, and is marked at once.
+		if (selection.parts.every((part) => part.cover || !part.selection)) return mark(selection)
+		return withCover(selection, ctx.pdf?.texts ?? null).then(mark)
 	}
 }
 
