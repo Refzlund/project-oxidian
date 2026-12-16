@@ -144,9 +144,10 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
     many_tree.selected = 17;
     many_tree.scroll_to_selected(crate::screens::TREE_ROWS_MAX);
     let many = FoldersForm { tree: many_tree, ..folders.clone() };
-    let synced = |files_here: u64, invalid_names: usize, left_in_place: u64, clock_skew_ms: Option<i64>| crate::ui::Synced { files_total: Some(5678), files_here, invalid_names, left_in_place, clock_skew_ms };
+    let synced = |files_here: u64, invalid_names: usize, left_in_place: u64, clock_skew_ms: Option<i64>| crate::ui::Synced { files_total: Some(5678), files_here, invalid_names, left_in_place, notes_only: false, clock_skew_ms };
     let joined_all = Finished { plugins_on: true, synced: Some(synced(5678, 0, 0, None)), ..finished.clone() };
     let joined_partial = Finished { synced: Some(synced(5000, 12, 3, Some(-7 * 60_000))), ..finished.clone() };
+    let joined_notes_only = Finished { synced: Some(crate::ui::Synced { files_total: Some(1040), files_here: 1040, notes_only: true, ..synced(0, 0, 0, None) }), ..finished.clone() };
     let joined_unticked = Finished { synced: Some(synced(5678, 0, 0, None)), ..finished.clone() };
     let kept_old = Finished {
         old_obsidian: Some("Setup couldn't update this computer's Obsidian 1.7.6 to the newest, 1.15.1 (Couldn't download Obsidian: GitHub answered 503), so the vault opens in the one it has.".into()),
@@ -220,6 +221,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         ("done-joined-all", vec![Update::Show { ask: 18, screen: Screen::Done(joined_all) }], None),
         ("done-joined-partial", vec![Update::Show { ask: 19, screen: Screen::Done(joined_partial) }], None),
         ("done-joined-unticked", vec![Update::Show { ask: 20, screen: Screen::Done(joined_unticked) }], None),
+        ("done-joined-notes-only", vec![Update::Show { ask: 21, screen: Screen::Done(joined_notes_only) }], None),
     ]
 }
 

@@ -13,8 +13,11 @@
       error, only Oxidian joining later.
     → KEY: from the claim on the code may be used, so nothing falls back: a stop after it is RESUMABLE. The journal
       (journal.rs: the device key, the answers, how far it got) lets the same setup file finish the join later with
-      the same device, never a second one, and says so in its message. Only the server removing this device ends the
-      journal (`REVOKED`).
+      the same device, never a second one, and says so in its message (a Cancel after the claim too). The journal
+      ends only with the join done, with the code found used by a claim, with a resumed claim refused (the code
+      wasn't used: today's flow from the folder written), or with the server removing this device (`REVOKED`).
+    → KEY: Obsidian is closed whenever setup writes its settings or its vault list, a resumed join's last step too:
+      Obsidian rewrites the list from memory when it quits, dropping an entry written while it ran.
     → KEY: the order is the design's: the vault folder before the claim (its join file holds the answers, for the
       fallback), the claim, the download (Obsidian may be open: the vault isn't listed yet), Obsidian closed, then ONE
       batch in Obsidian's settings (pairing, trust answer when ticked, the copy's marker), then the vault list under
@@ -74,6 +77,22 @@ pub const REVOKED: &str = "This computer was removed from the vault meanwhile, s
 
 /** The resumable ending every stop after the claim shares. */
 const RUN_AGAIN: &str = "Run this setup file again to finish; nothing downloads twice.";
+
+/** @description Cancel after the claim: this computer may be in the vault already, so the stop says how to finish. */
+fn cancelled_after_claim(vault: &str) -> String {
+    format!("Setup stopped before it finished joining \u{ab}{vault}\u{bb}, which may already count this computer as one of its devices. {RUN_AGAIN}")
+}
+
+/**
+ * @description A stop after the claim, as the person reads it: Cancel becomes `cancelled_after_claim` (a silent
+ *   Cancel would leave a used code and an unlisted vault with no word of how to finish); anything else is as it was.
+ */
+fn after_claim<T>(result: Result<T>, vault: &str) -> Result<T> {
+    result.map_err(|failure| match failure {
+        Failure::Cancelled => fail(cancelled_after_claim(vault)),
+        failure => failure,
+    })
+}
 
 /** @description No answer to the claim: it may have landed, so the same key tries again next run. */
 fn no_answer(vault: &str, why: &dyn std::fmt::Display) -> String {
@@ -419,7 +438,7 @@ pub fn join(ui: &dyn Ui, effects: &dyn Effects, places: &Places, held: Held, sta
         Claimed::NoAnswer(e) => return Err(fail(no_answer(start.vault_label, &e))),
     }
     ui.step(Step::Join, StepState::Done);
-    finish_join(ui, effects, held, journal, start.vault_label, &start.build)
+    after_claim(finish_join(ui, effects, held, journal, start.vault_label, &start.build), start.vault_label)
 }
 
 /**
@@ -431,7 +450,7 @@ pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journ
     let vault_label = crate::join_server::label(&journal.vault_name, "Vault");
     let build = std::fs::read(journal.folder.join(OWN_MANIFEST)).ok().and_then(|bytes| vault_plugin(Some(&bytes)).ok()).unwrap_or_default();
     eprintln!("[oxidian-setup] resuming a join from {:?}", journal.state);
-    ui.progress().close_cancel()?;
+    after_claim(ui.progress().close_cancel(), &vault_label)?;
     if journal.state == State::Claiming {
         ui.step(Step::Join, StepState::Running);
         ui.progress().update("Adding this computer to the vault", None);
@@ -460,7 +479,7 @@ pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journ
     if journal.state != State::Stored {
         ui.step(Step::Join, StepState::Done);
     }
-    finish_join(ui, effects, held, journal, &vault_label, &build)
+    after_claim(finish_join(ui, effects, held, journal, &vault_label, &build), &vault_label)
 }
 
 /** @description The claim for the journal's join, with its key and names. */
@@ -527,7 +546,7 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
         ui.step(Step::List, StepState::Running);
         progress.update("Saving this computer's key in Obsidian's settings", None);
         let trusted = store(ui, effects, &journal).map_err(|stopped| match stopped.failure {
-            // Cancel on the close question: a stop like any other after the claim, resumable.
+            // Cancel on the close question: `after_claim` words it.
             Failure::Cancelled => Failure::Cancelled,
             failure => fail(not_stored(vault_label, &failure)),
         })?;
@@ -536,6 +555,9 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
         eprintln!("[oxidian-setup] stored the pairing: {trusted:?}");
         Some((synced, trusted))
     } else {
+        // Stored by an earlier run: Obsidian, perhaps started since, must close before its list is written.
+        progress.open_cancel();
+        crate::obsidian_step::wait_for_obsidian_to_close(ui, || effects.obsidian_running(), || effects.close_obsidian(), false)?;
         progress.close_cancel()?;
         ui.step(Step::List, StepState::Running);
         None
@@ -557,7 +579,7 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
     let (synced, plugins) = match synced {
         Some((synced, trusted)) => (synced, trust.then(|| format!("{trusted:?}"))),
         // Stored by an earlier run, with the trust answer when ticked: what came down then isn't counted again.
-        None => (Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms: None }, trust.then(|| "stored by an earlier run".to_string())),
+        None => (Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None }, trust.then(|| "stored by an earlier run".to_string())),
     };
     Ok(Joined::Done { vault, app_id, plugins, synced })
 }
@@ -571,7 +593,7 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
     let progress = ui.progress();
     let device = journal.device.as_ref().expect("claimed");
     let keys = journal.device_keys()?;
-    std::fs::create_dir_all(&journal.folder).context(format!("Couldn't create the folder {}.", journal.folder.display()))?;
+    std::fs::create_dir_all(&journal.folder).context(format!("Couldn't create the folder {}. {RUN_AGAIN}", journal.folder.display()))?;
     ui.step(Step::Files, StepState::Running);
     progress.update("Getting the vault's list of files", None);
     progress.open_cancel();
@@ -592,19 +614,26 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
             if report.ended == Ended::Refused && report.refusal.as_ref().is_some_and(|r| r.code.as_deref() == Some("revoked")) {
                 return Ok(None);
             }
-            Synced { files_total: Some(report.files_total), files_here: report.files_done, invalid_names: report.invalid_names, left_in_place: report.left_in_place, clock_skew_ms }
+            Synced {
+                files_total: Some(report.files_total),
+                files_here: report.files_done,
+                invalid_names: report.invalid_names,
+                left_in_place: report.left_in_place,
+                notes_only: report.notes_only,
+                clock_skew_ms,
+            }
         }
         Fetched::NoList { error, clock_skew_ms } => {
             eprintln!("[oxidian-setup] files: none ({error})");
             if error.is_code("revoked") {
                 return Ok(None);
             }
-            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms }
+            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms }
         }
         Fetched::Failed(why) => {
             // REPORT: what came down without a line is the plugin's to settle; it fetches the rest.
             eprintln!("[oxidian-setup] files: stopped ({why})");
-            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, clock_skew_ms: None }
+            Synced { files_total: None, files_here: 0, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None }
         }
     };
     ui.step(Step::Files, StepState::Done);

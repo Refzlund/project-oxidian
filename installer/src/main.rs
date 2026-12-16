@@ -150,6 +150,12 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     let held = match joining::earlier(places, &target) {
         Earlier::Busy => return Err(fail(joining::BUSY)),
         Earlier::Resume(held, journal) => return resume(ui, places, reopen, held, *journal),
+        // OXIDIAN_SETUP_PRESYNC=0: no version check, no journal; a join an earlier run started is still finished.
+        Earlier::Fresh(held) if !places.presync => {
+            eprintln!("[oxidian-setup] joining as before: OXIDIAN_SETUP_PRESYNC=0");
+            joining::forget(held);
+            None
+        }
         Earlier::Fresh(held) => Some(held),
         Earlier::Unavailable => None,
     };

@@ -445,7 +445,6 @@ pub fn step_label(step: Step, state: StepState) -> &'static str {
         (Step::Obsidian, StepState::Updating | StepState::Updated) => "Updating Obsidian",
         (Step::Obsidian, _) => "Getting Obsidian",
         (Step::Join, _) => "Joining the vault",
-        (Step::Files, StepState::Skipped) => "The vault's files are here already",
         (Step::Files, _) => "Downloading the vault's files",
         (Step::List, _) => "Adding it to Obsidian",
     }
@@ -715,7 +714,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             if finished.synced.is_some() {
                 y += b.px(8.0);
             }
-            for text in [finished.clock_text(), finished.unlisted_text(), finished.obsidian_text()].into_iter().flatten() {
+            for text in [finished.space_text(), finished.clock_text(), finished.unlisted_text(), finished.obsidian_text()].into_iter().flatten() {
                 y = b.panel(y, Surface::Danger, Some(Stripe::Danger), |b, x, y, width| {
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
@@ -947,7 +946,7 @@ mod tests {
             plugins_on: false,
             trust_failed: None,
             answers_lost: None,
-            synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5678, invalid_names: 0, left_in_place: 0, clock_skew_ms: None }),
+            synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5678, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None }),
         }
     }
 
@@ -986,7 +985,7 @@ mod tests {
             // Setup joins the vault itself: six steps, the files downloading (Skip), and the tallest such finish.
             Screen::Working { vault: "Family".into(), steps: joined_steps(StepState::Running), cancelling: true },
             Screen::Done(Finished {
-                synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, left_in_place: 3, clock_skew_ms: Some(-7 * 60_000) }),
+                synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, left_in_place: 3, notes_only: true, clock_skew_ms: Some(-7 * 60_000) }),
                 ..tallest_joined()
             }),
         ]
@@ -1362,7 +1361,7 @@ mod tests {
     /// warning panel: sync waits on it), and words the trust choice for an Oxidian that is already paired.
     #[test]
     fn a_joined_finish_counts_the_files_and_warns_of_names_and_the_clock() {
-        let finished = Finished { synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, left_in_place: 0, clock_skew_ms: Some(-7 * 60_000) }), old_obsidian: None, ..tallest_joined() };
+        let finished = Finished { synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, left_in_place: 0, notes_only: false, clock_skew_ms: Some(-7 * 60_000) }), old_obsidian: None, ..tallest_joined() };
         let view = layout(&Screen::Done(finished.clone()), 1.0, &Fixed(1.0));
         let label = |text: &str| view.labels.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("{text:?} not shown"));
         assert_eq!(label("5,000 of 5,678 files are here; Oxidian downloads the rest when Obsidian opens.").ink, Ink::Text);

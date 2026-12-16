@@ -149,6 +149,8 @@ pub struct Synced {
     pub invalid_names: usize,
     /** Files setup found in the vault already and left as they were (Oxidian syncs them). */
     pub left_in_place: u64,
+    /** The disk had no room for the attachments: setup downloaded the notes only (`files_*` count notes). */
+    pub notes_only: bool,
     /**
      * How far this computer's clock is from the server's, in milliseconds (positive: the computer is behind), when
      * it is far enough off that sync is about to fail (`vault_api::CLOCK_SKEW_WARN_MS`).
@@ -159,7 +161,7 @@ pub struct Synced {
 /** The caption over the server's address, the one line the server can't word. */
 pub const SERVER_CAPTION: &str = "The vault's server";
 /** What Set up will do, under the first question. */
-pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose, joins the vault and downloads its files, then opens it in Obsidian.";
+pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose with as many of its files as it can download, and opens it in Obsidian, ready to sync.";
 
 /** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
@@ -196,10 +198,6 @@ pub fn size(bytes: u64) -> String {
     format!("{value} {unit}")
 }
 
-/** @description "1 file" or "12 files", with `count`'s commas. */
-fn files(n: u64) -> String {
-    if n == 1 { "1 file".to_string() } else { format!("{} files", count(n)) }
-}
 
 /** The first screen's box, and the note under it (both from the person who knows plugin_trust.rs). */
 pub const TRUST_BOX: &str = "Turn on this vault's plugins, so Obsidian doesn't ask whether to trust them";
@@ -239,14 +237,14 @@ impl Finished {
     pub fn plain(&self) -> String {
         let trust = if self.plugins_on { self.plugins_on_text().to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {}", self.trust_why()) };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        let notes = [self.files_text(), self.invalid_names_text(), self.left_in_place_text(), self.clock_text(), self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
+        let notes = [self.files_text(), self.invalid_names_text(), self.left_in_place_text(), self.space_text(), self.clock_text(), self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
         let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(notes.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
         parts.join("\n\n")
     }
 
     /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
     pub fn warns(&self) -> bool {
-        let clock = self.synced.as_ref().is_some_and(|synced| synced.clock_skew_ms.is_some());
+        let clock = self.synced.as_ref().is_some_and(|synced| synced.clock_skew_ms.is_some() || synced.notes_only);
         self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some() || self.answers_lost.is_some() || clock
     }
 
@@ -268,11 +266,14 @@ impl Finished {
     pub fn files_text(&self) -> Option<String> {
         let synced = self.synced.as_ref()?;
         let Some(total) = synced.files_total else { return Some("Oxidian downloads whatever of the vault's files isn't here yet when Obsidian opens.".to_string()) };
+        // Notes only (no room): the counts are the notes', so they are named so; `space_text` says the rest.
+        let (one, many) = if synced.notes_only { ("note", "notes") } else { ("file", "files") };
+        let things = |n: u64| if n == 1 { format!("1 {one}") } else { format!("{} {many}", count(n)) };
         match (total, synced.files_here.min(total)) {
             (0, _) => None,
-            (1, 1) => Some("The vault's 1 file is here.".to_string()),
-            (total, here) if here == total => Some(format!("All {} are here.", files(total))),
-            (total, here) => Some(format!("{} of {} are here; Oxidian downloads the rest when Obsidian opens.", count(here), files(total))),
+            (1, 1) => Some(format!("The vault's 1 {one} is here.")),
+            (total, here) if here == total => Some(format!("All {} are here.", things(total))),
+            (total, here) => Some(format!("{} of {} are here; Oxidian downloads the rest when Obsidian opens.", count(here), things(total))),
         }
     }
 
@@ -290,6 +291,13 @@ impl Finished {
         let n = self.synced.as_ref()?.left_in_place;
         let (files, left, them) = if n == 1 { ("1 file was".to_string(), "it was", "it") } else { (format!("{} files were", count(n)), "they were", "them") };
         (n > 0).then(|| format!("{files} already here and left as {left}; Oxidian syncs {them} when Obsidian opens."))
+    }
+
+    /** @description That the disk had no room for the vault's attachments; None when it had. */
+    pub fn space_text(&self) -> Option<String> {
+        self.synced.as_ref().filter(|synced| synced.notes_only).map(|_| {
+            "This computer's disk hasn't room for the vault's pictures and other attachments, so setup downloaded only its notes. Make room on the disk: Oxidian downloads the rest when Obsidian opens.".to_string()
+        })
     }
 
     /** @description That this computer's clock is off and sync needs it right; None when it is near enough. */
@@ -746,7 +754,7 @@ mod tests {
     /// and the trust words for an Oxidian already paired. Today's finish says none of it.
     #[test]
     fn a_joined_finish_says_what_came_down_and_what_is_left() {
-        let synced = |total: Option<u64>, here: u64| Some(Synced { files_total: total, files_here: here, invalid_names: 0, left_in_place: 0, clock_skew_ms: None });
+        let synced = |total: Option<u64>, here: u64| Some(Synced { files_total: total, files_here: here, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None });
         let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None };
         assert_eq!((finished.files_text(), finished.invalid_names_text(), finished.clock_text()), (None, None, None), "today's flow: Oxidian joins");
         assert!(finished.plain().ends_with(TRUST_WHY));
@@ -765,16 +773,23 @@ mod tests {
         finished.synced = synced(None, 0);
         assert!(finished.files_text().unwrap().contains("when Obsidian opens"));
 
-        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 12, left_in_place: 2, clock_skew_ms: Some(7 * 60_000 + 20_000) });
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 12, left_in_place: 2, notes_only: false, clock_skew_ms: Some(7 * 60_000 + 20_000) });
         assert_eq!(finished.left_in_place_text().as_deref(), Some("2 files were already here and left as they were; Oxidian syncs them when Obsidian opens."));
         assert_eq!(finished.invalid_names_text().as_deref(), Some("12 files have names Windows can't use."));
         let clock = finished.clock_text().unwrap();
         assert!(clock.starts_with("This computer's clock is 7 minutes behind the vault's server"), "{clock}");
         assert!(finished.warns() && finished.plain().contains(&clock));
-        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, left_in_place: 1, clock_skew_ms: Some(-60_000) });
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, left_in_place: 1, notes_only: false, clock_skew_ms: Some(-60_000) });
         assert_eq!(finished.left_in_place_text().as_deref(), Some("1 file was already here and left as it was; Oxidian syncs it when Obsidian opens."));
         assert_eq!(finished.invalid_names_text().as_deref(), Some("1 file has a name Windows can't use."));
         assert!(finished.clock_text().unwrap().starts_with("This computer's clock is 1 minute ahead of the vault's server"));
+
+        // No room for the attachments: the counts are notes, and a warning says what to do.
+        finished.synced = Some(Synced { files_total: Some(1040), files_here: 1040, invalid_names: 0, left_in_place: 0, notes_only: true, clock_skew_ms: None });
+        assert_eq!(finished.files_text().as_deref(), Some("All 1,040 notes are here."));
+        assert!(finished.space_text().unwrap().contains("downloaded only its notes") && finished.warns());
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None });
+        assert_eq!(finished.space_text(), None);
 
         finished.plugins_on = true;
         assert!(finished.plain().ends_with(PLUGINS_ON_JOINED));

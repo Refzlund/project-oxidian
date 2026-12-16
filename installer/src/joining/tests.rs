@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -143,7 +143,8 @@ struct Fake {
     files: Mutex<Option<Files>>,
     stores: Mutex<VecDeque<std::result::Result<(), Why>>>,
     register_fails: bool,
-    running: AtomicBool,
+    /** How many of the next "is Obsidian running?" checks say yes (`u32::MAX`: always). */
+    running: AtomicU32,
     /** What the vault folder held when the files step ran: the pending marker and the join file. */
     at_files: Mutex<Option<(bool, bool)>>,
     /** The public keys the claims carried. */
@@ -164,7 +165,7 @@ impl Default for Fake {
             files: Mutex::new(Some(Files::Ran(report(Ended::Finished, 12, 12, None)))),
             stores: Mutex::default(),
             register_fails: false,
-            running: AtomicBool::new(false),
+            running: AtomicU32::new(0),
             at_files: Mutex::default(),
             keys: Mutex::default(),
             progress: Mutex::default(),
@@ -228,7 +229,11 @@ impl Effects for Fake {
     }
 
     fn obsidian_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        let left = self.running.load(Ordering::SeqCst);
+        if left != u32::MAX && left > 0 {
+            self.running.store(left - 1, Ordering::SeqCst);
+        }
+        left > 0
     }
 
     fn close_obsidian(&self) {
@@ -246,7 +251,13 @@ impl Effects for Fake {
         self.call(format!("store {app_id} {}", names.join("+")));
         match self.stores.lock().unwrap().pop_front().unwrap_or(Ok(())) {
             Ok(()) => Ok(Trusted::Created { locked_for: Duration::ZERO }),
-            Err(why) => Err(Stopped { why, failure: fail("Obsidian is still open, so setup couldn't save this computer's key in its settings.") }),
+            Err(why) => {
+                if why == Why::ObsidianOpen {
+                    // Obsidian holds its settings: it runs, until the person closes it (one look later).
+                    self.running.store(1, Ordering::SeqCst);
+                }
+                Err(Stopped { why, failure: fail("Obsidian is still open, so setup couldn't save this computer's key in its settings.") })
+            }
         }
     }
 
@@ -260,21 +271,29 @@ impl Effects for Fake {
 struct Seen {
     progress: &'static Progress,
     plans: Mutex<Vec<Vec<Step>>>,
-    steps: Mutex<Vec<(Step, StepState)>>,
+    /** Each step reported, with the plan current then (its index in `plans`). */
+    steps: Mutex<Vec<(usize, Step, StepState)>>,
     close: CloseAnswer,
+    /** How often the close question was put. */
+    asked_to_close: AtomicU32,
 }
 
 impl Seen {
     fn new() -> Seen {
         // Leaked: the fake's Cancel needs the same Progress for the test's whole life.
-        Seen { progress: Box::leak(Box::default()), plans: Mutex::default(), steps: Mutex::default(), close: CloseAnswer::Cancel }
+        Seen::closing(CloseAnswer::Cancel)
+    }
+
+    /** @description A Ui that answers the close question with `close`. */
+    fn closing(close: CloseAnswer) -> Seen {
+        Seen { progress: Box::leak(Box::default()), plans: Mutex::default(), steps: Mutex::default(), close, asked_to_close: AtomicU32::new(0) }
     }
 
     /** @description Every step reported was one of the plan current then. */
     fn steps_follow_the_plans(&self) {
         let plans = self.plans.lock().unwrap();
-        for (step, state) in self.steps.lock().unwrap().iter() {
-            assert!(plans.iter().any(|plan| plan.contains(step)), "{step:?} {state:?} reported but never planned: {plans:?}");
+        for (at, step, state) in self.steps.lock().unwrap().iter() {
+            assert!(plans[*at].contains(step), "{step:?} {state:?} reported under the plan {:?}", plans[*at]);
         }
     }
 
@@ -283,7 +302,7 @@ impl Seen {
     }
 
     fn state_of(&self, step: Step) -> Option<StepState> {
-        self.steps.lock().unwrap().iter().rev().find(|(s, _)| *s == step).map(|(_, state)| *state)
+        self.steps.lock().unwrap().iter().rev().find(|(_, s, _)| *s == step).map(|(_, _, state)| *state)
     }
 }
 
@@ -302,12 +321,14 @@ impl Ui for Seen {
         self.plans.lock().unwrap().push(steps.to_vec());
     }
     fn step(&self, step: Step, state: StepState) {
-        self.steps.lock().unwrap().push((step, state));
+        let at = self.plans.lock().unwrap().len().checked_sub(1).expect("a step before any plan");
+        self.steps.lock().unwrap().push((at, step, state));
     }
     fn progress(&self) -> &Progress {
         self.progress
     }
     fn obsidian_is_open(&self, _updating: bool, _wait: Duration) -> CloseAnswer {
+        self.asked_to_close.fetch_add(1, Ordering::SeqCst);
         self.close
     }
     fn obsidian_did_not_close(&self) {}
@@ -380,7 +401,7 @@ fn a_join_runs_to_the_end_and_leaves_nothing_of_itself() {
         let items = if trust { "pairing+trust" } else { "pairing" };
         assert_eq!(fake.calls(), ["preflight", "claim", "files 0.2.1", &format!("store {app_id} {items}"), &format!("register {app_id} Family")]);
         assert_eq!(plugins.is_some(), trust, "the trust answer went in the pairing's batch only when ticked");
-        assert_eq!(synced, Synced { files_total: Some(12), files_here: 12, invalid_names: 2, left_in_place: 1, clock_skew_ms: None });
+        assert_eq!(synced, Synced { files_total: Some(12), files_here: 12, invalid_names: 2, left_in_place: 1, notes_only: false, clock_skew_ms: None });
         assert_eq!(*fake.at_files.lock().unwrap(), Some((true, false)), "while the files come down: the pending marker, no join file (it holds the used code)");
         assert!(!vault.join(PENDING_FILE).exists() && !vault.join(JOIN_FILE).exists());
         assert_eq!(world.journal_files(), 0, "no journal, no lock file");
@@ -528,6 +549,47 @@ fn a_device_removed_meanwhile_stops_the_join_and_forgets_it() {
     }
 }
 
+/// A 401 partway (signed out, not removed) or a 403 that isn't `revoked` ends the download, never the join: only
+/// `revoked` forgets the journal.
+#[test]
+fn a_refusal_that_isnt_revoked_ends_only_the_download() {
+    for (name, files) in [
+        ("unauthorized-partway", Files::Ran(report(Ended::Refused, 4, 12, Some(Refusal { status: 401, code: Some("unauthorized".into()) })))),
+        ("forbidden-list", Files::NoList(ApiError::Status { status: 403, code: Some("forbidden".into()), retry_after: None })),
+    ] {
+        let world = World::new(name);
+        let (fake, ui) = (Fake { files: Mutex::new(Some(files)), ..Fake::default() }, Seen::new());
+        assert!(matches!(fresh(&world, &fake, &ui, false), Ok(Joined::Done { .. })), "{name}");
+        assert_eq!(world.journal_files(), 0, "{name}");
+    }
+}
+
+/// Resume flow R, stored: Obsidian may have started since the earlier run; it closes before its vault list is
+/// written (it rewrites the list from memory when it quits). Cancel there stops resumably, the list untouched.
+#[test]
+fn a_resumed_join_lists_the_vault_only_once_obsidian_is_closed() {
+    let world = World::new("stored-running");
+    assert!(fresh(&world, &Fake { register_fails: true, ..Fake::default() }, &Seen::new(), false).is_err());
+    let (next, ui) = (Fake { running: AtomicU32::new(u32::MAX), ..Fake::default() }, Seen::new());
+    let (held, journal) = world.hold();
+    ui.plan("Family", &[Step::Obsidian, Step::List]);
+    ui.progress.open_cancel();
+    let stop = message(resume(&ui, &next, held, journal.unwrap()));
+    assert!(stop.contains("Run this setup file again"), "{stop}");
+    assert!(next.calls().is_empty(), "nothing listed while Obsidian runs: {:?}", next.calls());
+    assert_eq!(world.journal().expect("kept").state, State::Stored);
+}
+
+/// No room for the attachments: the download brings the notes only, and the finish is told so (it warns).
+#[test]
+fn a_notes_only_download_reaches_the_finish() {
+    let world = World::new("notes-only");
+    let files = Files::Ran(Report { notes_only: true, ..report(Ended::Finished, 7, 7, None) });
+    let (fake, ui) = (Fake { files: Mutex::new(Some(files)), ..Fake::default() }, Seen::new());
+    let Ok(Joined::Done { synced, .. }) = fresh(&world, &fake, &ui, false) else { panic!("joined") };
+    assert!(synced.notes_only);
+}
+
 /// Step 13: any other way the download ends (signed out, no list, a 401 partway) leaves the rest to the plugin and
 /// the join goes on: partial is fine.
 #[test]
@@ -540,14 +602,16 @@ fn a_download_that_gets_nothing_still_joins() {
     assert_eq!(world.journal_files(), 0);
 }
 
-/// Step 14: Cancel while Obsidian must close stops RESUMABLY: the journal stays `claimed`, nothing is stored; the
-/// next run downloads nothing twice (the stand-in's list is the presync's own business) and finishes.
+/// Step 14: Cancel while Obsidian must close stops RESUMABLY, and says so (a silent Cancel would leave a used code
+/// and no word of how to finish): the journal stays `claimed`, nothing is stored; the next run claims nothing and
+/// finishes.
 #[test]
 fn cancel_while_obsidian_must_close_stops_resumably() {
     let world = World::new("close-cancel");
-    let fake = Fake { running: AtomicBool::new(true), ..Fake::default() };
+    let fake = Fake { running: AtomicU32::new(u32::MAX), ..Fake::default() };
     let ui = Seen::new();
-    assert!(matches!(fresh(&world, &fake, &ui, false), Err(Failure::Cancelled)));
+    let stop = message(fresh(&world, &fake, &ui, false));
+    assert_eq!(stop, "Setup stopped before it finished joining \u{ab}Family\u{bb}, which may already count this computer as one of its devices. Run this setup file again to finish; nothing downloads twice.");
     assert!(!fake.calls().iter().any(|c| c.starts_with("store") || c.starts_with("register")));
     assert_eq!(world.journal().expect("kept").state, State::Claimed);
     assert!(world.folder().join(PENDING_FILE).exists(), "the plugin, started meanwhile, says to run setup again");
@@ -565,9 +629,10 @@ fn cancel_while_obsidian_must_close_stops_resumably() {
 fn a_batch_that_cant_go_in_is_tried_again_then_stops_resumably_with_the_designs_words() {
     let world = World::new("store-retry");
     let fake = Fake { stores: Mutex::new(VecDeque::from([Err(Why::ObsidianOpen), Err(Why::Changed)])), ..Fake::default() };
-    let ui = Seen::new();
+    let ui = Seen::closing(CloseAnswer::Waited);
     let Joined::Done { app_id, .. } = fresh(&world, &fake, &ui, false).unwrap() else { panic!("stored on the third try") };
     assert_eq!(fake.calls().iter().filter(|c| c.starts_with(&format!("store {app_id}"))).count(), 3);
+    assert_eq!(ui.asked_to_close.load(Ordering::SeqCst), 1, "held by Obsidian: setup waited for it to close before trying again");
 
     let world = World::new("store-fails");
     let fake = Fake { stores: Mutex::new(VecDeque::from([Err(Why::Changed), Err(Why::Changed), Err(Why::Changed)])), ..Fake::default() };
@@ -613,7 +678,7 @@ fn a_vault_list_that_refuses_stops_resumably_and_the_next_run_only_lists() {
 #[test]
 fn a_resumed_join_whose_folder_is_gone_makes_it_again() {
     let world = World::new("folder-gone");
-    let (fake, ui) = (Fake { running: AtomicBool::new(true), ..Fake::default() }, Seen::new());
+    let (fake, ui) = (Fake { running: AtomicU32::new(u32::MAX), ..Fake::default() }, Seen::new());
     assert!(fresh(&world, &fake, &ui, false).is_err());
     std::fs::remove_dir_all(world.folder()).unwrap();
     let (next, ui) = (Fake::default(), Seen::new());
@@ -632,6 +697,7 @@ fn a_resumed_claim_refused_turns_back_to_the_written_folder() {
     let (next, ui) = (Fake { claims: Mutex::new(VecDeque::from([refused])), ..Fake::default() }, Seen::new());
     let Joined::AsBefore { written: Some((vault, _)) } = again(&world, &next, &ui).unwrap() else { panic!("turned back") };
     assert_eq!(vault, world.folder());
+    assert_eq!(ui.last_plan(), [Step::Obsidian, Step::List], "Join and Files dropped");
     assert_eq!(world.journal_files(), 0);
     ui.steps_follow_the_plans();
 }
