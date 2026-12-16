@@ -34,6 +34,10 @@
 	  error's code (`ERROR.TYPE`, `IFNA`: rule 23), or where a sign or arithmetic operator meets text, which
 	  is a number when Sheets reads one from it (`"50%" * 2`) and otherwise joins with `+` (rule 2). An
 	  unknown function's message is compared without its wording, the one evaluator's now.
+	→ KEY: one scanner change explains only itself too: since 2026-12-16 a plain assignment line's `$` pairs only
+	  within its line, so what the old copy read as maths across a line break from or to one (`$a = 1⏎$b = 2`) is
+	  found as that assignment and whatever its other line holds (`pairedWithAssignmentLine`), and an equation
+	  reading a name declared so solves for what is left. A statement that changed there is still a difference.
 	→ NOTE: those value explanations hold for a whole tree that holds such a node anywhere (an error reader, an
 	  operator on text, a comparison of non-numbers), so a regression elsewhere in the same tree would pass
 	  here; `one-language.test.ts` grades each of those rules on its own examples, and narrowing them to the
@@ -54,7 +58,9 @@ import { valueKey } from '../../math/value-key'
 import { isCellError } from '../../sheets/model'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
+import { readBlocks } from '../blocks'
 import type { BraceTarget } from '../brace'
+import { inlineSpans } from '../inline'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
 import { findQuery, mistakeRefusal, refusedValue } from '../query'
@@ -867,6 +873,69 @@ function grownOver(old: Item, items: Iterable<Item>): boolean {
 	return [...items].some((item) => item.start < old.start && end(item) >= end(old) && itemText(item).some(holdsNewText))
 }
 
+/**
+ * What the scanner's own change of 2026-12-16 explains between two runs of one note: a plain assignment line's
+ * `$` pairs only within its line now, as Live Preview reads it (Arthur: any `$a = 2` line declares;
+ * `blocks.test.ts` "two assignment lines in a row"). So what the old copy read as maths across a line break from
+ * or to such a line's `$` (`pairedWithAssignmentLine`) is now that assignment and whatever its other line holds,
+ * and an equation after a name declared there has one unknown fewer.
+ * → NOTE: kept to itself (one call in `noteDifferences`, two questions) so other allowances merge around it.
+ */
+function assignmentLinesApart(note: string, before: NoteRun, after: NoteRun) {
+	const stretches = pairedWithAssignmentLine(note, after)
+	const inStretch = (item: Item | undefined) => !!item && stretches.some(([from, to]) => item.start >= from && item.start < to)
+	const oldStarts = new Set(before.scan.assignments.map((a) => a.start))
+	// Each name such a line now declares, and the first place it does.
+	const declared = new Map<string, number>()
+	for (const a of after.scan.assignments) {
+		if (inStretch(a) && !oldStarts.has(a.start) && !declared.has(a.name)) declared.set(a.name, a.start)
+	}
+	return {
+		/** Whether a statement, calculation or reference found or gone at one place is one of that maths' (never one that changed). */
+		foundOrGone: (was: Item | undefined, is: Item | undefined) => (!was || !is) && (inStretch(was) || inStretch(is)),
+		/** Whether an equation reads a name such a line declares above it, so what it solves for changed. */
+		solvesWithDeclared: (equation: Item) =>
+			itemText(equation).some((text) =>
+				[...text.matchAll(/\\?\$([\p{L}_][\p{L}\p{N}_]*)/gu)].some((m) => (declared.get(m[1]) ?? Infinity) < equation.start)
+			)
+	}
+}
+
+/**
+ * The stretches of a note the old copy read as maths across a line break, from or to the `$` of a line the new
+ * scan reads as a plain assignment (`$a = 2⏎$a^2+2=$`; see `assignmentLinesApart`). Read as the old copy reads
+ * them: each paragraph's lines joined (`readBlocks`), its `$` paired by `inlineSpans`.
+ * → NOTE: maps joined positions back to the note as `scan.ts` `CoverBuilder.add` does, written apart on purpose
+ *   (an oracle shares no code with what it grades); the two must agree.
+ * @returns each stretch as [from, to) in the note
+ */
+function pairedWithAssignmentLine(note: string, after: NoteRun): [number, number][] {
+	const dollars = new Set(after.scan.assignments.filter((a) => a.source === 'plain' && note[a.start] === '$').map((a) => a.start))
+	if (!dollars.size) return []
+	const stretches: [number, number][] = []
+	for (const segments of readBlocks(note).paragraphs) {
+		const joined = segments.map((s) => note.slice(s.from, s.to)).join('\n')
+		// Each joined position back to the note: segment k starts at starts[k] in `joined`.
+		const starts: number[] = []
+		let offset = 0
+		for (const s of segments) {
+			starts.push(offset)
+			offset += s.to - s.from + 1
+		}
+		const toNote = (i: number) => {
+			let k = starts.length - 1
+			while (starts[k] > i) k--
+			return segments[k].from + (i - starts[k])
+		}
+		for (const { from, to } of inlineSpans(joined)) {
+			if (joined[from] !== '$' || !joined.slice(from, to).includes('\n')) continue
+			const [start, end] = [toNote(from), toNote(to - 1)]
+			if (dollars.has(start) || dollars.has(end)) stretches.push([start, end + 1])
+		}
+	}
+	return stretches
+}
+
 /** The text a statement or calculation is written as, for the new-notation check. */
 function itemText(item: Item): string[] {
 	return [item.expression, item.left, item.right, item.raw].filter((text): text is string => text !== undefined)
@@ -879,6 +948,7 @@ function itemText(item: Item): string[] {
  */
 function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 	const problems: string[] = []
+	const apart = assignmentLinesApart(note, before, after)
 	const kinds = ['assignments', 'equations', 'queries', 'references'] as const
 	for (const kind of kinds) {
 		// The new scan marks a bold equation that follows another (`followsEquation`), so a run of them can be one
@@ -894,6 +964,8 @@ function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 			const is = now.get(place)
 			if (Bun.deepEquals(was, is, true)) continue
 			if (is && itemText(is).some(holdsNewText)) continue
+			// Found or gone where the old copy read maths across lines from or to a plain assignment line's `$`.
+			if (apart.foundOrGone(was, is)) continue
 			// An assignment's value the one language refuses as a remainder (`**$r = 10 % 3**`, rule 3).
 			if (kind !== 'queries' && is && itemText(is).some(refusesRemainder)) continue
 			// A maths region asking for its answer (`$\frac12$ =`) is a new kind of calculation ([[Calculate LaTeX
@@ -940,7 +1012,7 @@ function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 		const fromSystem = after.evaluation.assignments.some((a) => a.equation && a.start === item.start && a.fromSystem)
 		// Leaving bound names out can only let an equation be solved that wasn't, never the reverse.
 		const gainedByBoundNames = !was && Boolean(is) && leavesOutBoundNames(item)
-		if (solvedOnOneSide && !fromSystem && !gainedByBoundNames) {
+		if (solvedOnOneSide && !fromSystem && !gainedByBoundNames && !apart.solvesWithDeclared(item)) {
 			problems.push(`${key}: ${was ? resultKey(was) : 'unsolved'} became ${is ? resultKey(is) : 'unsolved'}`)
 			continue
 		}
@@ -1164,6 +1236,21 @@ describe('the old note parser against the new one', () => {
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 2**\nThen $a + 2 ='))).toHaveLength(2)
 		// A changed assignment is caught (its text and its value); the answer reading it is put down to it.
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 3**\nThen $a + 1 ='))).toHaveLength(2)
+		// Plain assignment lines the old copy read as one formula across lines declare now, and the maths on the
+		// next line asks (2026-12-16): explained, with the answers reading them. A changed calculation after them,
+		// or a changed assignment in them, is still caught.
+		for (const pair of ['$a = 1\n$b = 2\nThen $a + $b =', '$a = 2\n$a^2+2=$']) {
+			expect(oldRun(pair).scan.assignments).toEqual([])
+			expect(newRun(pair).scan.assignments).toHaveLength(pair.startsWith('$a = 1') ? 2 : 1)
+			expect(noteDifferences(oldRun(pair), newRun(pair), pair)).toEqual([])
+		}
+		const pair = '$a = 1\n$b = 2\nThen $a + 1 ='
+		expect(noteDifferences(oldRun(pair), newRun(pair.replace('+ 1', '+ 2')), pair)).toHaveLength(1)
+		expect(noteDifferences(newRun(pair), newRun(pair.replace('$b = 2', '$b = 3')), pair)).toHaveLength(2)
+		// Only an equation below such a declaration solves for something else because of it.
+		const around = '**$a + $c = 10**\n\n$a = 1\n$b = 2\n\n**$a + $d = 5**'
+		const apart = assignmentLinesApart(around, oldRun(around), newRun(around))
+		expect(newRun(around).scan.equations.map((e) => apart.solvesWithDeclared(e))).toEqual([false, true])
 		// A calculation that now starts earlier, over an imaginary number, is explained (Math Q10)…
 		const grown = '**$z = 2**\n(2 + 3i) * $z ='
 		expect(oldRun(grown).scan.queries[0]?.expression).toBe('$z')

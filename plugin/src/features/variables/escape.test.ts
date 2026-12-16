@@ -134,7 +134,9 @@ describe('the example paragraph, as the scanner reads it once typed', () => {
 	test('with the third line’s first $ escaped, both assignments count', () => {
 		const typed = '$a = 1\n\\$b = 2\nSUM(\\$a, $b) ='
 		expect(scan(typed).assignments.map((a) => a.name)).toEqual(['a', 'b'])
-		expect(scan('$a = 1\n\\$b = 2\nSUM($a, $b) =').assignments).toEqual([])
+		// Unescaped, Reading view draws the first line's `$` to `($` as one formula. Both assignments count all the
+		// same, as Live Preview shows them: a plain assignment line's `$` pairs only within its line (blocks.test.ts).
+		expect(scan('$a = 1\n\\$b = 2\nSUM($a, $b) =').assignments.map((a) => a.name)).toEqual(['a', 'b'])
 	})
 
 	test('not after a closing bold marker, in plain text, or when already escaped', () => {
