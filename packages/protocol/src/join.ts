@@ -232,8 +232,8 @@ export function vaultFolderName(name: string): string {
 	The Windows setup program can join a vault and download its files before Obsidian first opens. It leaves two
 	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start.
 
-	→ KEY: the setup program (Rust, `installer/`) writes both; its tests use `SETUP_SEED_GOLDEN` in `join.test.ts`.
-	  Change both together.
+	→ KEY: the setup program (Rust, `installer/`) writes both. Its seed writer's golden,
+	  installer/tests/fixtures/setup-seed.jsonl, is parsed by `join.test.ts` here; change both together.
 */
 
 /**

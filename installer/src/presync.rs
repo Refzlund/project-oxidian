@@ -1656,8 +1656,8 @@ mod tests {
     }
 
     /**
-     * The seed's exact lines (tests/fixtures/setup-seed.jsonl): the plugin's importer (sync-client setup-seed.ts)
-     * parses this same file in its own test. Kills: a field renamed, reordered or dropped, and `SeedKind`'s words
+     * The seed's exact lines (tests/fixtures/setup-seed.jsonl): the plugin's parser (`parseSetupSeed`,
+     * packages/protocol/src/join.ts) reads this same file in join.test.ts. Kills: a field renamed, reordered or dropped, and `SeedKind`'s words
      * changed (the lines below are built with the same type the download writes).
      */
     #[test]

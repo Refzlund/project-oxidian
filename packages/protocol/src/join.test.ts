@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	appJoinLink,
 	installerFileName,
@@ -163,8 +165,10 @@ const HASH_A = 'a'.repeat(64);
 const HASH_B = '0123456789abcdef'.repeat(4);
 
 /**
- * → KEY: the setup program (Rust, `installer/`) writes `SETUP_SEED_FILE`; its seed writer's test must produce
- *   `text` byte for byte from `parsed` (keys in this order, no spaces, each line ended by `\n`). Change both together.
+ * The list's form, as this parser reads it: keys in this order, no spaces, each line ended by `\n`.
+ * → KEY: the setup program (Rust, `installer/`) writes `SETUP_SEED_FILE`; its writer's own golden is
+ *   installer/tests/fixtures/setup-seed.jsonl (presync.rs `the_seed_lines_are_the_golden`), which the test below
+ *   parses. Change the two together.
  */
 export const SETUP_SEED_GOLDEN: { text: string; parsed: SetupSeed } = {
 	text:
@@ -184,6 +188,20 @@ describe('the setup program\'s file list', () => {
 	const head = SETUP_SEED_GOLDEN.text.split('\n')[0];
 	const line = (fields: Record<string, unknown>) =>
 		JSON.stringify({ fileId: 'f1', path: 'a.md', kind: 'note', version: 1, hash: HASH_A, size: 1, mtime: 5, ...fields });
+
+	test("the setup program's own list (installer/tests/fixtures/setup-seed.jsonl, its writer's golden) reads exactly", () => {
+		const text = readFileSync(join(import.meta.dir, '../../../installer/tests/fixtures/setup-seed.jsonl'), 'utf8');
+		const seed = parseSetupSeed(text);
+		expect(seed).toEqual({
+			header: { v: 1, server: 'https://sync.example.com', vault: 'family', deviceId: 'd_9x', made: 1765584000000 },
+			lines: [
+				{ fileId: 'f1', path: 'Pics/Łódź café.png', kind: 'blob', version: 3, hash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', size: 0, mtime: 1700000000123 },
+				{ fileId: 'f2', path: 'Notes/"quoted".md', kind: 'note', version: 9, hash: 'ea3948106c12d96eaf84d4bb8be214b194c3442acb99a3005251960b0ec2ba63', size: 6, mtime: 1700000000124 }
+			]
+		});
+		// Byte for byte the form JSON.stringify gives: nothing the Rust writer adds that this side would drop.
+		expect([seed!.header, ...seed!.lines].map((o) => JSON.stringify(o) + '\n').join('')).toBe(text);
+	});
 
 	test('the golden list reads back exactly, and its writer\'s form is JSON.stringify per line', () => {
 		expect(parseSetupSeed(SETUP_SEED_GOLDEN.text)).toEqual(SETUP_SEED_GOLDEN.parsed);
