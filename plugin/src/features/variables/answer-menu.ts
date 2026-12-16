@@ -28,6 +28,7 @@ import type { EditorView } from '@codemirror/view'
 import { Component, FuzzySuggestModal, MarkdownRenderer, MarkdownView, Menu, Modal, Notice, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { titleWithShortcut } from '../drawings/menu-shortcut'
+import type { FractionSize } from '../math/notation-symbols'
 import { workingCallout } from '../math/steps/print'
 import type { Working } from '../math/steps/working'
 import { answerActions, type AnswerAction, type AnswerFacts, type AnswerPlace } from './answer-actions'
@@ -39,8 +40,11 @@ import type { VariablesService } from './service'
 export interface AnswerSite extends AnswerFacts {
 	/** Applies changes to the place's text as one undo step; refused when the calculation changed meanwhile. */
 	apply(changes: TextChange[]): void
-	/** Writes the answer as Tab (or Alt-click, `asLatex`) does there; without it, the entry's change is applied. */
-	insert?(asLatex: boolean): void
+	/**
+	 * Writes the answer as Tab (or Alt-click, `asLatex`) does there, its fractions at `fraction` (the settings' size
+	 * when absent); without it, the entry's change is applied.
+	 */
+	insert?(asLatex: boolean, fraction?: FractionSize): void
 	/** Whether Tab writes the answer there (Live Preview), so the entry names the key. */
 	tabInserts: boolean
 	/** The note the answer is in, which its steps are drawn for. */
@@ -211,6 +215,7 @@ export function openAnswerMenu(el: HTMLElement, answer: Answer, siteOf: () => An
 const entryIcons: Record<AnswerAction['id'], string> = {
 	insert: 'lucide-corner-down-left',
 	'insert-latex': 'lucide-sigma',
+	'insert-latex-other': 'lucide-sigma',
 	exact: 'lucide-divide',
 	'all-solutions': 'lucide-list',
 	convert: 'lucide-ruler',
@@ -224,6 +229,7 @@ const entryIcons: Record<AnswerAction['id'], string> = {
 const entrySections: Record<AnswerAction['id'], string> = {
 	insert: 'insert',
 	'insert-latex': 'insert',
+	'insert-latex-other': 'insert',
 	exact: 'shape',
 	'all-solutions': 'shape',
 	convert: 'shape',
@@ -272,6 +278,10 @@ function runAction(current: MenuHost, site: AnswerSite, action: AnswerAction) {
 		case 'insert':
 		case 'insert-latex':
 			if (site.insert) site.insert(action.id === 'insert-latex')
+			else site.apply([action.change])
+			return
+		case 'insert-latex-other':
+			if (site.insert) site.insert(true, action.fraction)
 			else site.apply([action.change])
 			return
 		case 'exact':
@@ -374,7 +384,7 @@ export function editorSite(
 		inCode: boolean
 		writesLatex: boolean
 		sourcePath: string
-		insert: (answer: Answer, asLatex: boolean) => void
+		insert: (answer: Answer, asLatex: boolean, fraction?: FractionSize) => void
 	}
 ): AnswerSite | null {
 	const now = options.evaluation?.answers.find(({ query, result }) => query.answerAt === answer.query.answerAt && 'value' in result)
@@ -389,8 +399,8 @@ export function editorSite(
 		...evaluationFacts(options.evaluation),
 		tabInserts: true,
 		sourcePath: options.sourcePath,
-		insert: (asLatex) => {
-			if (unchanged()) options.insert(now, asLatex)
+		insert: (asLatex, fraction) => {
+			if (unchanged()) options.insert(now, asLatex, fraction)
 			else refuseStale()
 		},
 		apply: (changes) => {

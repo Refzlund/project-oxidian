@@ -19,6 +19,7 @@ import type { Result } from './expression'
 import type { BraceTarget } from './brace'
 import { withSizeOption, type ReferenceSize } from './reference'
 import type { JobRef } from '../math/jobs'
+import type { FractionSize } from '../math/notation-symbols'
 import {
 	answerClass,
 	answerHover,
@@ -206,7 +207,7 @@ export class AnswerWidget extends WidgetType {
 				inCode: !!answer.query.inCode || isInsideSkippedNode(view.state, answer.query.answerAt),
 				writesLatex,
 				sourcePath: notePath(view.state),
-				insert: (current, asLatex) => insertAnswer(view, current, asLatex)
+				insert: (current, asLatex, fraction) => insertAnswer(view, current, asLatex, fraction)
 			})
 		)
 		return el
@@ -266,12 +267,13 @@ class PendingAnswerWidget extends WidgetType {
  * Writes an answer into the note after its `=`: as note text, with `\$` where the note would read a `$` as
  * maths, or as LaTeX, `$\frac{1}{2}$`, which in code it never is (`answerInsertChange`). The answer menu's
  * "Insert the answer" writes it this way too (`answer-menu.ts`).
+ * @param fraction - the size its fractions are written at as LaTeX; the settings' when absent
  */
-export function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
+export function insertAnswer(view: EditorView, answer: Answer, asLatex = false, fraction?: FractionSize) {
 	const { answerAt } = answer.query
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
 	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
-	const change = answerInsertChange(answer, { text: view.state.doc.toString(), query: answer.query, inCode }, asLatex)
+	const change = answerInsertChange(answer, { text: view.state.doc.toString(), query: answer.query, inCode }, asLatex, fraction)
 	if (change === null) return
 	view.dispatch({
 		changes: change,
@@ -574,7 +576,7 @@ function answerSiteIn(view: EditorView, answer: Answer) {
 		inCode: !!answer.query.inCode || inCode,
 		writesLatex: !inCode && latexToWrite(answer) !== null,
 		sourcePath: notePath(view.state),
-		insert: (current, asLatex) => insertAnswer(view, current, asLatex)
+		insert: (current, asLatex, fraction) => insertAnswer(view, current, asLatex, fraction)
 	})
 }
 

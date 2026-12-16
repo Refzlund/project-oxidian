@@ -70,7 +70,14 @@ describe('a number', () => {
 
 	test('an exact fraction: insert, as LaTeX, show as a decimal', async () => {
 		const menu = await menuOf('EXACTLY(1/3 + 1/6) =')
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a decimal', 'Copy the value', "Don't calculate"])
+		expect(menu.labels).toEqual([
+			'Insert the answer',
+			'Insert the answer as LaTeX',
+			'Insert the answer as LaTeX, small fraction',
+			'Show as a decimal',
+			'Copy the value',
+			"Don't calculate"
+		])
 		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
 		expect(menu.after('exact')).toBe('1/3 + 1/6 =')
 	})
@@ -243,6 +250,64 @@ describe('a display block (`$$` on lines of its own)', () => {
 		const menu = await menuOf('$$1 + 2$$ =')
 		expect(menu.after('insert')).toBe('$$1 + 2$$ = 3')
 		expect(menu.after('insert-latex')).toBe('$$1 + 2$$ = $3$')
+	})
+})
+
+describe('"Insert the answer as LaTeX" at the other fraction size', () => {
+	const small = 'Insert the answer as LaTeX, small fraction'
+	const fullSize = 'Insert the answer as LaTeX, full-size fraction'
+
+	/** The menu of a note's last answer while the settings write answers' fractions at `size`. */
+	async function menuAtSize(note: string, size: 'dfrac' | 'frac') {
+		try {
+			setAnswerFractions(size)
+			return await menuOf(note)
+		} finally {
+			setAnswerFractions('dfrac')
+		}
+	}
+
+	test('full size by the settings (the default): the entry after "as LaTeX" writes it small, \\frac', async () => {
+		const menu = await menuAtSize('EXACTLY(1/3 + 1/6) =', 'dfrac')
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', small, 'Show as a decimal', 'Copy the value', "Don't calculate"])
+		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
+		expect(menu.after('insert-latex-other')).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+	})
+
+	test('small by the settings: the entry writes it full size, \\dfrac', async () => {
+		const menu = await menuAtSize('EXACTLY(1/3 + 1/6) =', 'frac')
+		expect(menu.labels).toContain(fullSize)
+		expect(menu.labels).not.toContain(small)
+		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+		expect(menu.after('insert-latex-other')).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
+	})
+
+	test('a formula asking with its own =: its = moved out, as "as LaTeX" does', async () => {
+		const menu = await menuAtSize('$\\operatorname{EXACTLY}(\\frac13 + \\frac16)=$', 'dfrac')
+		expect(menu.after('insert-latex-other')).toBe('$\\operatorname{EXACTLY}(\\frac13 + \\frac16)$ = $\\frac{1}{2}$')
+	})
+
+	test('only for an answer with a fraction: not a whole number, a decimal or text, at either size', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			for (const note of ['2 + 2 =', '1/3 + 1/6 =', 'EXACTLY(2 ^ 100) =', 'UPPER("a") =']) {
+				const menu = await menuAtSize(note, size)
+				// (The premise: each still offers "as LaTeX", so only the size entry is missing.)
+				expect(menu.action('insert-latex')).toBeDefined()
+				expect(menu.action('insert-latex-other')).toBeUndefined()
+			}
+		}
+	})
+
+	test('not where the answer is written as LaTeX either way (inside a $$ block), nor where it never is (code)', async () => {
+		const block = await menuAtSize('$$\n\\operatorname{EXACTLY}(\\frac13 + \\frac16) =\n$$', 'dfrac')
+		expect(block.action('insert-latex-other')).toBeUndefined()
+		// A $$ block's own answer follows the settings' size, as "as LaTeX" does elsewhere.
+		const smallBlock = await menuAtSize('$$\n\\operatorname{EXACTLY}(\\frac13 + \\frac16) =\n$$', 'frac')
+		expect(smallBlock.after('insert')).toBe('$$\n\\operatorname{EXACTLY}(\\frac13 + \\frac16) = \\frac{1}{2}\n$$')
+		// A place that takes no LaTeX, as Live Preview says of code (`writesLatex`).
+		const code = await menuOf('EXACTLY(1/3 + 1/6) =', { writesLatex: false })
+		expect(code.action('insert-latex')).toBeUndefined()
+		expect(code.action('insert-latex-other')).toBeUndefined()
 	})
 })
 

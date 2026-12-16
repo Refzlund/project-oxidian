@@ -66,6 +66,13 @@ mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePrevie
 const { evaluateNote } = await import('./evaluate')
 const { variablesLivePreview } = await import('./live-preview')
 const { setAnswerMenuHost } = await import('./answer-menu')
+const { setAnswerFractions } = await import('./typeset')
+
+/** Each setting for answers' fractions, the entry that writes the other size, and what it writes for ½. */
+const otherSizes = [
+	{ size: 'dfrac', title: 'Insert the answer as LaTeX, small fraction', written: '$\\frac{1}{2}$' },
+	{ size: 'frac', title: 'Insert the answer as LaTeX, full-size fraction', written: '$\\dfrac{1}{2}$' }
+] as const
 
 const settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' as const }
 const plugin = { settings: { data: { variables: settings, math: settings, wysiwyg: { enabled: false } } }, register: () => {} }
@@ -143,6 +150,22 @@ describe('the answer menu in Live Preview', () => {
 		answerIn(view).dispatchEvent(mouse('contextmenu', { button: 2 }))
 		menus[0][0].run()
 		expect(view.state.doc.toString()).toBe('1/3 + 1/6 = 0.5')
+	})
+
+	test('its other fraction size writes the answer as LaTeX at the size the settings don’t choose, as Alt-click does', () => {
+		for (const { size, title, written } of otherSizes) {
+			try {
+				setAnswerFractions(size)
+				const view = note('EXACTLY(1/3 + 1/6) =')
+				answerIn(view).dispatchEvent(mouse('contextmenu', { button: 2 }))
+				menus.at(-1)!.find((entry) => entry.title === title)!.run()
+				expect(view.state.doc.toString()).toBe(`EXACTLY(1/3 + 1/6) = ${written}`)
+				// Alt-click's own writing (`insertAnswer`): the cursor after the answer.
+				expect(view.state.selection.main.head).toBe(view.state.doc.length)
+			} finally {
+				setAnswerFractions('dfrac')
+			}
+		}
 	})
 
 	test('an edit is refused when the calculation changed after the menu opened', () => {
@@ -274,6 +297,21 @@ describe('the answer menu in Reading view', () => {
 		menus[0].find((entry) => entry.title.startsWith('Show as a fraction'))!.run()
 		await settle()
 		expect(file.text).toBe('Intro\n\nHalf: EXACTLY(1/3 + 1/6) =')
+	})
+
+	test('the other fraction size is written into the note’s file too', async () => {
+		for (const { size, title, written } of otherSizes) {
+			try {
+				setAnswerFractions(size)
+				const { file, span } = await reading('Half: EXACTLY(1/3 + 1/6) =')
+				span.dispatchEvent(mouse('contextmenu', { button: 2 }))
+				menus.at(-1)!.find((entry) => entry.title === title)!.run()
+				await settle()
+				expect(file.text).toBe(`Half: EXACTLY(1/3 + 1/6) = ${written}`)
+			} finally {
+				setAnswerFractions('dfrac')
+			}
+		}
 	})
 
 	test('after the note changed above a section Reading view kept, the answer only reads: its places are stale', async () => {
