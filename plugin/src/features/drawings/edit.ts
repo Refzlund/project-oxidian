@@ -1,4 +1,5 @@
-import { boundsOf, contains, routeArrow, type Rect } from './geometry'
+import { absolutePoints, boundsOf, contains, routeArrow, type LineOf, type Rect } from './geometry'
+import { routeLine } from './routing'
 import { hiddenIdeas, mindOf, withIdeas } from './mindmap'
 import { isComment, isPath, newId, type CommentElement, type DrawingElement, type PathElement } from './model'
 
@@ -94,16 +95,56 @@ export type AttachTargets = (id: string) => DrawingElement | undefined
  * @param targets - things beside the elements arrows stay attached to (a PDF's highlights)
  */
 export function reroute(elements: readonly DrawingElement[], targets?: AttachTargets): DrawingElement[] {
-	const own = byId(elements)
-	const find: AttachTargets = targets ? (id) => own(id) ?? targets(id) : own
-	return elements.map((el) => {
+	const finder = (list: readonly DrawingElement[]): AttachTargets => {
+		const own = byId(list)
+		return targets ? (id) => own(id) ?? targets(id) : own
+	}
+	const find = finder(elements)
+	let out = elements.map((el) => {
 		if (!isPath(el) || (!el.start && !el.end)) return el
 		let next: PathElement = el
 		if (el.start && !find(el.start.id)) next = { ...next, start: undefined }
 		if (el.end && !find(el.end.id)) next = { ...next, end: undefined }
 		next = clean(next)
-		return routeArrow(next, find)
+		return routeArrow(next, notHungOn(next, find), linesIn(elements, find))
 	})
+	// Lines on lines follow the lines they're on once those have moved: a chain a few deep (a loop of lines
+	// on each other stops there rather than going round for ever).
+	for (let round = 0; round < 4; round++) {
+		const now = finder(out)
+		// (A line on a line that is itself on the first keeps where it is: two lines hung on each other would
+		// otherwise pull each other in round by round.)
+		const onLines = (el: PathElement, end: { id: string } | undefined) => {
+			const target = end ? notHungOn(el, now)(end.id) : undefined
+			return !!target && isPath(target)
+		}
+		let moved = false
+		const lineOf = linesIn(out, now)
+		out = out.map((el) => {
+			if (!isPath(el) || !(onLines(el, el.start) || onLines(el, el.end))) return el
+			const next = routeArrow(el, notHungOn(el, now), lineOf)
+			if (next.points.some((p, i) => p[0] !== el.points[i]?.[0] || p[1] !== el.points[i]?.[1]) || next.x !== el.x || next.y !== el.y) moved = true
+			return next
+		})
+		if (!moved) break
+	}
+	return out
+}
+
+/**
+ * `find`, without the lines that are themselves on `line`: two lines hung on each other (only a merge of
+ * two devices' edits makes that) would pull each other in at every edit, so those ends stay where they are.
+ */
+function notHungOn(line: PathElement, find: AttachTargets): AttachTargets {
+	return (id) => {
+		const target = find(id)
+		return target && isPath(target) && (target.start?.id === line.id || target.end?.id === line.id) ? undefined : target
+	}
+}
+
+/** Lines' points as drawn among `all` (their routes: elbows, curves, around shapes), for ends attached to them. */
+function linesIn(all: readonly DrawingElement[], find: AttachTargets): LineOf {
+	return (line) => ((line.route ?? 'straight') === 'straight' && !line.avoid ? absolutePoints(line) : routeLine(line, all, find).points)
 }
 
 function clean<T extends DrawingElement>(el: T): T {
@@ -227,8 +268,9 @@ function copyShapes(source: readonly DrawingElement[], dx: number, dy: number, r
 			const mind = mindOf(el)
 			if (mind?.parent && ids.has(mind.parent)) next.mind = { ...mind, parent: ids.get(mind.parent)! }
 			if (isPath(el)) {
-				next.start = el.start && ids.has(el.start.id) ? { id: ids.get(el.start.id)! } : undefined
-				next.end = el.end && ids.has(el.end.id) ? { id: ids.get(el.end.id)! } : undefined
+				// (Where on the shape or line it was attached goes along with it.)
+				next.start = el.start && ids.has(el.start.id) ? { ...el.start, id: ids.get(el.start.id)! } : undefined
+				next.end = el.end && ids.has(el.end.id) ? { ...el.end, id: ids.get(el.end.id)! } : undefined
 			}
 			return clean(next as DrawingElement)
 		})

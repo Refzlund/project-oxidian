@@ -1,4 +1,5 @@
-import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
+import { nearestAlong, pointAlong } from './line-label'
+import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type Attachment, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -210,14 +211,191 @@ export function withTargetsBelow(elements: readonly DrawingElement[], targets: r
 	return targets?.length ? [...targets.map(targetShape), ...elements] : elements
 }
 
-/** The topmost shape an arrow end at `p` attaches to. */
+/**
+ * The topmost shape, or other line, an arrow end at `p` attaches to.
+ * → NOTE: a line counts only away from its own ends (twice `tolerance`): there it usually meets a shape,
+ *   and a second arrow brought to that shape should meet the shape, not the first arrow's tip. A line
+ *   attached to `skip` doesn't count either (the two would hang on each other).
+ */
 export function attachableAt(elements: readonly DrawingElement[], p: Point, skip: string, tolerance = 8): DrawingElement | null {
 	for (let i = elements.length - 1; i >= 0; i--) {
 		const el = elements[i]
-		if (el.id === skip || !isAttachable(el)) continue
+		if (el.id === skip) continue
+		if (isPath(el)) {
+			if (el.start?.id === skip || el.end?.id === skip || !hits(el, p, tolerance)) continue
+			const line = drawnLine(el)
+			const length = lengthOf(line)
+			const along = nearestAlong(line, local(el, p)) * length
+			if (along >= tolerance * 2 && along <= length - tolerance * 2) return el
+			continue
+		}
+		if (!isAttachable(el)) continue
 		if (insideShape(el, p) || nearOutline(el, p, tolerance)) return el
 	}
 	return null
+}
+
+/** A line's points as drawn, unturned: where an end on it sits (`attachedEnd`). */
+export type LineOf = (line: PathElement) => readonly Point[]
+
+/** A line's points as drawn (its route when the editor has one), unturned. */
+function drawnLine(el: DrawingElement): Point[] {
+	return routedLines.get(el) ?? absolutePoints(el)
+}
+
+/** A polyline's length. */
+function lengthOf(line: readonly Point[]): number {
+	let total = 0
+	for (let i = 1; i < line.length; i++) total += Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y)
+	return total
+}
+
+/** An attachment's `at` when it's a pair of numbers within the box (a file may hold anything). */
+export function fixedAt(attachment: Attachment): [number, number] | null {
+	const at = attachment.at
+	if (!Array.isArray(at) || at.length !== 2) return null
+	const [x, y] = at
+	return Number.isFinite(x) && Number.isFinite(y) ? [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))] : null
+}
+
+/** An attachment's `along`, within 0–1; the middle when missing or not a number. */
+function alongOf(attachment: Attachment): number {
+	const along = attachment.along
+	return typeof along === 'number' && Number.isFinite(along) ? Math.min(1, Math.max(0, along)) : 0.5
+}
+
+/**
+ * Where an end attached to `target` sits: on a line, its point `along` it; on a shape, its fixed place on
+ * the outline (`at`), or else where a line from its centre towards `toward` leaves the outline.
+ */
+export function attachedEnd(target: DrawingElement, attachment: Attachment, toward: Point, lineOf: LineOf = drawnLine): Point {
+	if (isPath(target)) return rotate(pointAlong(lineOf(target), alongOf(attachment)), center(target), target.angle ?? 0)
+	const at = fixedAt(attachment)
+	if (!at) return attachPoint(target, toward)
+	return outsideOutline(target, at, 4)
+}
+
+/**
+ * Which way is straight out of a shape at its place `at` (fractions of its box), unturned: a box's side (a
+ * corner's diagonal), or square to an ellipse's or a diamond's outline there.
+ */
+export function outwardAt(el: DrawingElement, at: [number, number]): Point {
+	const rx = el.w / 2 || 1
+	const ry = el.h / 2 || 1
+	const dx = at[0] * el.w - rx
+	const dy = at[1] * el.h - ry
+	let n: Point
+	if (el.type === 'ellipse') n = { x: dx / (rx * rx), y: dy / (ry * ry) }
+	else if (el.type === 'diamond') n = { x: Math.sign(dx) / rx, y: Math.sign(dy) / ry }
+	else {
+		const sideX = at[0] <= 1e-6 ? -1 : at[0] >= 1 - 1e-6 ? 1 : 0
+		const sideY = at[1] <= 1e-6 ? -1 : at[1] >= 1 - 1e-6 ? 1 : 0
+		n = sideX || sideY ? { x: sideX, y: sideY } : { x: dx / rx, y: dy / ry }
+	}
+	const length = Math.hypot(n.x, n.y) || 1
+	return { x: n.x / length, y: n.y / length }
+}
+
+/**
+ * The place `at` on a shape's outline (fractions of its box; one off the outline is taken where a line from
+ * the centre through it meets the outline), `gap` out from it square to the outline, turned with the shape.
+ */
+function outsideOutline(el: DrawingElement, at: [number, number], gap: number): Point {
+	const c = center(el)
+	const angle = el.angle ?? 0
+	const on = local(el, attachPoint(el, rotate({ x: el.x + at[0] * el.w, y: el.y + at[1] * el.h }, c, angle), 0))
+	const rx = el.w / 2 || 1
+	const ry = el.h / 2 || 1
+	const dx = on.x - c.x
+	const dy = on.y - c.y
+	let n: Point
+	if (el.type === 'ellipse') n = { x: dx / (rx * rx), y: dy / (ry * ry) }
+	else if (el.type === 'diamond') n = { x: Math.sign(dx) / rx, y: Math.sign(dy) / ry }
+	else {
+		// A box: square out of the side it's on (out of a corner, diagonally).
+		const sideX = Math.abs(Math.abs(dx) - rx) < 1e-6 ? Math.sign(dx) : 0
+		const sideY = Math.abs(Math.abs(dy) - ry) < 1e-6 ? Math.sign(dy) : 0
+		n = sideX || sideY ? { x: sideX, y: sideY } : { x: dx, y: dy }
+	}
+	const length = Math.hypot(n.x, n.y) || 1
+	return rotate({ x: on.x + (n.x / length) * gap, y: on.y + (n.y / length) * gap }, c, angle)
+}
+
+/** Whether an end attached so stays where it is on its target (a fixed place, or a line), rather than facing the other end. */
+export const isFixedEnd = (target: DrawingElement, attachment: Attachment) => isPath(target) || !!fixedAt(attachment)
+
+/**
+ * How an end over `target` at `p` attaches. On a line: the nearest point along it. On a shape: near its
+ * outline, the nearest point of the outline, kept there; deeper inside, no fixed place (the end faces the
+ * other end, as before). Within `snap` of the middle of a side (or a line), a corner of a diamond or the
+ * four extremes of an ellipse, it snaps there.
+ * @param snap - how near counts as at a middle, in drawing units
+ */
+export function attachmentAt(target: DrawingElement, p: Point, snap: number): Attachment {
+	if (isPath(target)) {
+		const line = drawnLine(target)
+		const length = lengthOf(line)
+		let along = nearestAlong(line, local(target, p))
+		if (Math.abs(along - 0.5) * length <= snap + 1e-9) along = 0.5
+		return { id: target.id, along: round4(along) }
+	}
+	const q = local(target, p)
+	const { x, y, w, h } = target
+	if (w <= 0 || h <= 0) return { id: target.id }
+	const outline = outlinePoint(target, q, snap)
+	// Further inside than a snap's reach from the outline: the end isn't fixed anywhere (it faces the other
+	// end as the shapes move, as before), so a thin shape (a one-line text) is met from where the arrow comes.
+	const depth = Math.hypot(outline.x - q.x, outline.y - q.y)
+	if (insideShape(target, p) && depth > snap * 1.5) return { id: target.id }
+	return { id: target.id, at: [round4((outline.x - x) / w), round4((outline.y - y) / h)] }
+}
+
+const round4 = (v: number) => Math.round(v * 10000) / 10000
+
+/** The point of a shape's outline nearest `q` (unturned), snapped to a side's middle (or a corner) within `snap`. */
+function outlinePoint(el: DrawingElement, q: Point, snap: number): Point {
+	const { x, y, w, h } = el
+	const c = center(el)
+	if (el.type === 'ellipse') {
+		const rx = w / 2
+		const ry = h / 2
+		let angle = Math.atan2((q.y - c.y) / ry, (q.x - c.x) / rx)
+		const quarter = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2)
+		if (Math.abs(angle - quarter) * ((rx + ry) / 2) <= snap + 1e-9) angle = quarter
+		return { x: c.x + rx * Math.cos(angle), y: c.y + ry * Math.sin(angle) }
+	}
+	const corners =
+		el.type === 'diamond'
+			? [
+					{ x: c.x, y },
+					{ x: x + w, y: c.y },
+					{ x: c.x, y: y + h },
+					{ x, y: c.y }
+				]
+			: [
+					{ x, y },
+					{ x: x + w, y },
+					{ x: x + w, y: y + h },
+					{ x, y: y + h }
+				]
+	let best: Point = corners[0]
+	let bestDistance = Infinity
+	for (let i = 0; i < 4; i++) {
+		const a = corners[i]
+		const b = corners[(i + 1) % 4]
+		const length = Math.hypot(b.x - a.x, b.y - a.y) || 1
+		let t = Math.min(1, Math.max(0, ((q.x - a.x) * (b.x - a.x) + (q.y - a.y) * (b.y - a.y)) / (length * length)))
+		// Snaps to the side's middle; a diamond's corners too (they're the middles of its box's sides).
+		// (A hair over, for the rounding of where the pointer is.)
+		for (const to of el.type === 'diamond' ? [0, 0.5, 1] : [0.5]) if (Math.abs(t - to) * length <= snap + 1e-9) t = to
+		const point = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+		const d = Math.hypot(point.x - q.x, point.y - q.y)
+		if (d < bestDistance) {
+			bestDistance = d
+			best = point
+		}
+	}
+	return best
 }
 
 /** Where a line from the shape's centre towards `toward` leaves its outline, `gap` further out. */
@@ -271,7 +449,7 @@ export function turned<T extends DrawingElement>(el: T, around: Point, delta: nu
 }
 
 /** Moves an attached arrow's ends to the outlines of the shapes they're attached to. */
-export function routeArrow(el: PathElement, byId: (id: string) => DrawingElement | undefined): PathElement {
+export function routeArrow(el: PathElement, byId: (id: string) => DrawingElement | undefined, lineOf?: LineOf): PathElement {
 	const points = absolutePoints(el)
 	if (points.length < 2) return el
 	const start = el.start ? byId(el.start.id) : undefined
@@ -279,13 +457,16 @@ export function routeArrow(el: PathElement, byId: (id: string) => DrawingElement
 	if (!start && !end) return el
 	const first = points[0]
 	const last = points[points.length - 1]
+	// (An end fixed in place is where the other end faces; a free one faces the other shape's centre.)
+	const fixedStart = start && isFixedEnd(start, el.start!) ? attachedEnd(start, el.start!, last, lineOf) : null
+	const fixedEnd = end && isFixedEnd(end, el.end!) ? attachedEnd(end, el.end!, first, lineOf) : null
 	if (start) {
-		const toward = points.length > 2 ? points[1] : end ? center(end) : last
-		points[0] = attachPoint(start, toward)
+		const toward = points.length > 2 ? points[1] : (fixedEnd ?? (end ? center(end) : last))
+		points[0] = fixedStart ?? attachedEnd(start, el.start!, toward)
 	}
 	if (end) {
-		const toward = points.length > 2 ? points[points.length - 2] : start ? center(start) : first
-		points[points.length - 1] = attachPoint(end, toward)
+		const toward = points.length > 2 ? points[points.length - 2] : (fixedStart ?? (start ? center(start) : first))
+		points[points.length - 1] = fixedEnd ?? attachedEnd(end, el.end!, toward)
 	}
 	return withPoints(el, points)
 }
