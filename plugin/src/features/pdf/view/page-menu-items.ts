@@ -2,7 +2,6 @@ import { Notice } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { linkText } from '../core/link'
 import type { PdfTarget } from '../core/types'
-import { embedKindOf } from '../embed/plan'
 import { embedTarget } from '../region/copy-text'
 import { pdfLink } from './link-format'
 import { pagesName, pagesTarget } from './pages-target'
@@ -19,13 +18,13 @@ export function registerPageMenuItems(plugin: OxidianPlugin): void {
 	const { app } = plugin
 	/**
 	 * The selected pages' link in the vault's link format; the PDF found from the link path the sidebar knows.
-	 * @param withAnnotations - for an embed, say whether its annotations show (`region/copy-text.ts`
-	 *   `embedTarget`); left out, the `embedLayers` setting decides
+	 * @param withAnnotations - for an embed, pin whether its annotations show (`region/copy-text.ts`
+	 *   `embedTarget`); left out (a plain link), nothing is said
 	 */
 	const linkFor = (linkpath: string, pages: readonly number[], embed: boolean, withAnnotations?: boolean) => {
 		const file = app.metadataCache.getFirstLinkpathDest(linkpath, '')
 		const pagesAt: PdfTarget = pagesTarget(pages)
-		const target = withAnnotations === undefined ? pagesAt : embedTarget(pagesAt, withAnnotations, plugin.settings.data.pdf.embedLayers[embedKindOf(pagesAt)])
+		const target = withAnnotations === undefined ? pagesAt : embedTarget(pagesAt, withAnnotations)
 		return file ? pdfLink(app, file, target, undefined, embed) : linkText(linkpath, target, undefined, { embed })
 	}
 	const copy = (text: string, what: string): Promise<void> =>
@@ -51,7 +50,7 @@ export function registerPageMenuItems(plugin: OxidianPlugin): void {
 			label: (pages) => (pages.length > 1 ? `Copy embed of ${pagesName(pages)} (scrolls)` : `Copy embed of ${pagesName(pages)}`),
 			icon: 'lucide-copy',
 			section: 'copy',
-			run: (pages, source) => copy(linkFor(source.linkpath, pages, true), 'Embed copied')
+			run: (pages, source) => copy(linkFor(source.linkpath, pages, true, true), 'Embed copied')
 		})
 	)
 	plugin.register(

@@ -12,7 +12,6 @@ import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { labelFor, type QuoteSource } from '../view/quote-text'
 import { regionOf } from '../view/selection-items'
 import { watch } from '../view/watch.svelte'
-import { embedKindOf } from '../embed/plan'
 import { embedChoice, embedTarget, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
 import { pictureAt, placedAt, regionFromDrag, type PageRegion, type PlacedPage } from './geometry'
 import { saveRegionImage } from './save-image'
@@ -25,8 +24,9 @@ import { saveRegionImage } from './save-image'
 	(design → The controls, Keys; Rectangles, pages and page ranges; Quotes → Images), added through the view's
 	extension API:
 	- **Drag** a rectangle on a page: it stays outlined as "the region just drawn" while the tool is in use
-	  (Escape lets go of it), and its menu opens: *Copy embed link* (`![[Paper.pdf#page=3&rect=72,300,410,460]]`,
-	  its annotations shown), *Copy embed link without annotations* (`&annotations=none`) and *Save as image*.
+	  (Escape lets go of it), and its menu opens: *Copy embed link* (`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=highlights,ink,…]]`,
+	  every layer named, so it shows them whatever the reader's embed setting), *Copy embed link without
+	  annotations* (`&annotations=none`) and *Save as image*.
 	- **Right-click** (or long-press) the region for that menu again; elsewhere on a page, for the page's two
 	  embed links. Other tools keep the editor's own menu.
 	- **Hover** a picture on the page: it is outlined. **Click** it: its exact box becomes the region, and the
@@ -84,15 +84,48 @@ export interface RegionAction {
 	run(): void
 }
 
-/** Shows a menu of actions at a point on the screen (client coordinates). */
-export type ShowRegionMenu = (actions: readonly RegionAction[], at: { x: number; y: number }) => void
+/**
+ * Shows a menu of actions at a point on the screen (client coordinates).
+ * @param doc - the document the view is in: a pop-out window's own, so the menu opens where the view is
+ */
+export type ShowRegionMenu = (actions: readonly RegionAction[], at: { x: number; y: number }, doc: Document) => void
 
 /** The menu as Obsidian shows it. */
-const obsidianMenu: ShowRegionMenu = (actions, at) => {
+const obsidianMenu: ShowRegionMenu = (actions, at, doc) => {
 	const menu = new Menu()
 	for (const action of actions) menu.addItem((item) => item.setTitle(action.title).setIcon(action.icon).onClick(() => action.run()))
-	menu.showAtPosition(at)
+	// (Without the document Obsidian picks `activeDocument`: from a pop-out, the menu could open, unseen, in the main window.)
+	menu.showAtPosition(at, doc)
 }
+
+/** How long a touch or pen tap's menu waits for the tap's click before opening anyway (ms): a moved touch sends none. */
+const tapClickWait = 400
+
+/** The window calls `afterGesture` needs. */
+type GestureWindow = Pick<Window, 'addEventListener' | 'removeEventListener' | 'setTimeout' | 'clearTimeout'>
+
+/**
+ * Runs `open` once the gesture that ended with `e` (a pointerup) is over. A mouse's click is dispatched in the
+ * same task as its pointerup, before a menu opened now listens for clicks; a touch or pen tap's click comes
+ * later, as an event of its own, and Obsidian's menu (listening for a click outside it by then) would close at
+ * once. So for those it opens as that click is dispatched (the menu starts listening only after it), or after
+ * `wait` when none comes.
+ * @param win - the window the gesture was in; null opens at once
+ * @param wait - how long to wait for the tap's click (ms)
+ */
+export function afterGesture(e: Partial<Pick<PointerEvent, 'pointerType'>>, win: GestureWindow | null, open: () => void, wait = tapClickWait): void {
+	if (!win || !e.pointerType || e.pointerType === 'mouse') return void open()
+	const done = () => {
+		win.removeEventListener('click', done, true)
+		win.clearTimeout(timer)
+		open()
+	}
+	const timer = win.setTimeout(done, wait)
+	win.addEventListener('click', done, true)
+}
+
+/** How long a click waits for a page's pictures before it gives up on that read (ms); the next click reads again. */
+const pictureReadWait = 4000
 
 /** The *Embed region* tool and *Copy embed* in one PDF view. */
 export class RegionTool {
@@ -104,14 +137,23 @@ export class RegionTool {
 	#hovered: PageRegion | null = null
 	/** Each page's picture boxes, once read (a promise while being read). */
 	#pictures = new Map<number, UserRect[] | Promise<UserRect[]>>()
+	/** Pages whose last read of pictures failed: hovering doesn't read them again (a click does), nor reports twice. */
+	#failed = new Set<number>()
+	/**
+	 * Counts presses (and what else makes a pending click stale: Escape, another tool, a right-click, another
+	 * PDF), so a click still waiting for its page's pictures, or a menu waiting for a tap's click, gives up.
+	 */
+	#press = 0
 
 	/**
 	 * The tool of one view: it draws, outlines and copies over that view's pages (`ctx`).
 	 * @param showMenu - how its menu is shown: Obsidian's menu, or a stand-in in tests
+	 * @param readWait - how long a click waits for a page's pictures (ms)
 	 */
 	constructor(
 		private ctx: PdfViewContext,
-		private showMenu: ShowRegionMenu = obsidianMenu
+		private showMenu: ShowRegionMenu = obsidianMenu,
+		private readWait = pictureReadWait
 	) {}
 
 	/**
@@ -126,6 +168,7 @@ export class RegionTool {
 		// (Free in `keys.ts` and the editor's tools: `keys.test.ts` checks it. S, as in *snip*.)
 		key: 's',
 		down: (p) => {
+			this.#press++
 			this.#from = p
 			this.#hovered = null
 			this.#dropTextSelection()
@@ -151,6 +194,7 @@ export class RegionTool {
 	/** Forgets the region and the pictures read (another PDF is shown), and takes the outline away. */
 	reset(): void {
 		this.#pictures.clear()
+		this.#failed.clear()
 		this.leave()
 	}
 
@@ -159,6 +203,7 @@ export class RegionTool {
 	 * @returns whether there was one, so Escape went no further (the editor would pick *Select*, or leave an embed)
 	 */
 	clear(): boolean {
+		this.#press++
 		if (!this.#region) return false
 		this.#region = null
 		this.#show()
@@ -167,6 +212,7 @@ export class RegionTool {
 
 	/** Another tool was picked: the region just drawn is let go. */
 	leave(): void {
+		this.#press++
 		const had = this.#region || this.#hovered || this.#from
 		this.#region = this.#hovered = this.#from = null
 		if (had) this.ctx.pdf?.layer.setMarquee(null)
@@ -208,12 +254,11 @@ export class RegionTool {
 
 	/**
 	 * An embed of a place in the open PDF, in the vault's link format.
-	 * @param withAnnotations - say whether its annotations show (`copy-text.ts` `embedTarget`); left out, the
+	 * @param withAnnotations - pin whether its annotations show (`copy-text.ts` `embedTarget`); left out, the
 	 *   link leaves that to the `embedLayers` setting, as *Copy embed* (Ctrl/Cmd+Shift+C) does
 	 */
 	#embed(file: TFile, target: PdfTarget, withAnnotations?: boolean): string {
-		const setting = this.ctx.plugin.settings.data.pdf.embedLayers[embedKindOf(target)]
-		const place = withAnnotations === undefined ? target : embedTarget(target, withAnnotations, setting)
+		const place = withAnnotations === undefined ? target : embedTarget(target, withAnnotations)
 		return pdfLink(this.ctx.app, file, place, undefined, true)
 	}
 
@@ -239,31 +284,47 @@ export class RegionTool {
 			new Notice('Drag over a page to embed a part of it.')
 			return
 		}
-		this.#regionMenu(region, e, false)
+		this.#menuAfter(e, this.#regionActions(this.ctx.file, region, false))
 	}
 
 	/** A click: on a picture, its box becomes the region and its menu opens; elsewhere, the region is let go. */
 	async #clicked(world: DisplayPoint, e: PointerEvent): Promise<void> {
+		const press = this.#press
 		const picture = await this.#pictureAt(world, true)
+		// (Pressed again, Escape or another tool since: the newer region stays, and no menu opens over it.)
+		if (press !== this.#press) return
 		this.#region = picture
 		this.#show()
-		if (picture) this.#regionMenu(picture, e, true)
+		if (picture && this.ctx.file) this.#menuAfter(e, this.#regionActions(this.ctx.file, picture, true))
 	}
 
 	/**
 	 * The region's menu: its two embed links, then *Save as image*.
 	 * @param picture - the region is a picture's box (the save item says *Save image*)
 	 */
-	#regionMenu(region: PageRegion, at: Pick<MouseEvent, 'clientX' | 'clientY'>, picture: boolean): void {
-		const file = this.ctx.file
-		if (!file) return
+	#regionActions(file: TFile, region: PageRegion, picture: boolean): RegionAction[] {
 		const what = `${picture ? 'Picture' : 'Region'} of page ${labelOf(this.ctx.pdf?.labels, region.page)}`
 		const save: RegionAction = {
 			title: picture ? 'Save image (as a PNG attachment)' : 'Save as image (a PNG attachment)',
 			icon: 'lucide-image-down',
 			run: () => void this.#saveImage(file, region)
 		}
-		this.showMenu([...this.#linkActions(file, region, what), save], { x: at.clientX, y: at.clientY })
+		return [...this.#linkActions(file, region, what), save]
+	}
+
+	/** Shows a menu where a pointer let go, in the view's own window: at once, or after a tap's click (`afterGesture`). */
+	#menuAfter(e: Pick<PointerEvent, 'clientX' | 'clientY'> & Partial<Pick<PointerEvent, 'pointerType'>>, actions: readonly RegionAction[]): void {
+		const press = this.#press
+		const doc = this.ctx.el.ownerDocument
+		afterGesture(e, doc.defaultView, () => {
+			// (A press, Escape or another tool while it waited: not opened over what came since.)
+			if (press === this.#press) this.#menuAt(e, actions)
+		})
+	}
+
+	/** Shows a menu at a pointer's place, in the view's own document. */
+	#menuAt(e: Pick<MouseEvent, 'clientX' | 'clientY'>, actions: readonly RegionAction[]): void {
+		this.showMenu(actions, { x: e.clientX, y: e.clientY }, this.ctx.el.ownerDocument)
 	}
 
 	/**
@@ -275,15 +336,17 @@ export class RegionTool {
 		const pdf = this.ctx.pdf
 		const file = this.ctx.file
 		if (this.ctx.session.activeTool !== this.tool.id || !pdf || !file) return false
+		// (A click still waiting for its page's pictures doesn't open its menu over this one.)
+		this.#press++
 		const region = this.#region
 		const box = region && this.ctx.worldBox(region.page, region.rect)
 		if (region && box && world.x >= box.x && world.x <= box.x + box.w && world.y >= box.y && world.y <= box.y + box.h) {
-			this.#regionMenu(region, e, false)
+			this.#menuAt(e, this.#regionActions(file, region, false))
 			return true
 		}
 		const on = placedAt(placedPages(pdf), world)
 		if (!on) return false
-		this.showMenu(this.#linkActions(file, { page: on.page }, `Page ${labelOf(pdf.labels, on.page)}`), { x: e.clientX, y: e.clientY })
+		this.#menuAt(e, this.#linkActions(file, { page: on.page }, `Page ${labelOf(pdf.labels, on.page)}`))
 		return true
 	}
 
@@ -319,25 +382,45 @@ export class RegionTool {
 			const rect = pictureAt(pictures, point, on.visible)
 			return rect && { page: on.page, rect }
 		}
-		const known = this.#pictures.get(on.page) ?? this.#read(pdf, on.page)
+		// (Hovering doesn't read again a page whose read failed, or it would on every move; a click does.)
+		const known = this.#pictures.get(on.page) ?? (wait || !this.#failed.has(on.page) ? this.#read(pdf, on.page) : [])
 		if (Array.isArray(known)) return wait ? Promise.resolve(find(known)) : find(known)
 		return wait ? known.then(find) : null
 	}
 
-	/** Reads a page's pictures once; a page that can't be read has none (reported once). */
+	/**
+	 * Reads a page's pictures, kept once read. A read that fails, or takes longer than `readWait`, gives none for
+	 * now and is forgotten, so the next click reads again: a page proxy cleaned up while being read, say, must
+	 * not leave every later click on that page waiting, or finding nothing, until the PDF is opened again.
+	 */
 	#read(pdf: OpenedPdf, page: number): Promise<UserRect[]> {
-		const reading = pdf.layer.pictures(page).then(
-			(pictures) => pictures,
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), this.readWait)))
+		// (Only while still this read's entry: a PDF shown since, or a read started since, is left alone.)
+		const forget = () => {
+			if (this.#pictures.get(page) === reading) this.#pictures.delete(page)
+		}
+		const reading: Promise<UserRect[]> = Promise.race([pdf.layer.pictures(page), late]).then(
+			(pictures) => {
+				clearTimeout(timer)
+				if (pictures === 'late') {
+					console.warn(`[Oxidian] PDFs: the pictures on page ${page} took over ${this.readWait} ms to read; reading them again next time`)
+					forget()
+					return []
+				}
+				this.#failed.delete(page)
+				if (this.#pictures.get(page) === reading) this.#pictures.set(page, pictures)
+				return pictures
+			},
 			(error: unknown) => {
-				console.error(`[Oxidian] PDFs: the pictures on page ${page} could not be read`, error)
+				clearTimeout(timer)
+				if (!this.#failed.has(page)) console.error(`[Oxidian] PDFs: the pictures on page ${page} could not be read`, error)
+				this.#failed.add(page)
+				forget()
 				return []
 			}
 		)
 		this.#pictures.set(page, reading)
-		void reading.then((pictures) => {
-			// (Only when still this PDF's: a PDF shown since starts afresh.)
-			if (this.#pictures.get(page) === reading) this.#pictures.set(page, pictures)
-		})
 		return reading
 	}
 

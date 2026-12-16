@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { join } from 'node:path'
-import { History, type HostStep } from '../../drawings/edit'
+import { deleteWithHostMarks, History, type HostStep } from '../../drawings/edit'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion, UserRect } from '../core/types'
@@ -10,8 +10,9 @@ import { layerOfMark } from './view-layers'
 /*
 	Cleared areas selected with Select (Arthur, 2026-12-16: a marquee "select[s] everything BUT the cleared
 	area"; allow "the user to select the 'Cleared area' with the selection"). The real `Highlighter` and its
-	rune state over a stand-in store; the editor's side is its `History`, fed as `Drawing.svelte`'s
-	`deleteSelectedAndMarks` feeds it: the elements' state first, then the areas' step, joined.
+	rune state over a stand-in store; the editor's side is its `History`, fed through the same
+	`deleteWithHostMarks` `Drawing.svelte`'s Delete calls: the elements' state first, then the areas' step,
+	joined only when elements were deleted too.
 */
 
 let runes: CompiledRunes
@@ -44,6 +45,8 @@ function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
 	const history = new History<string>()
 	const recorded: HostStep[] = []
 	const outlined: unknown[] = []
+	/** What the editor was told to select (`DrawingSession.select`). */
+	const editorSelected: string[][] = []
 	const doc = { getSelection: () => ({ removeAllRanges() {} }) }
 	const host = {
 		app: { loadLocalStorage: () => null, saveLocalStorage() {} },
@@ -51,6 +54,7 @@ function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
 		session: {
 			activeTool: 'select',
 			camera: { x: 0, y: 0, zoom: options.zoom ?? 1 },
+			select: (ids: string[]) => void editorSelected.push(ids),
 			recordStep: (step: HostStep) => {
 				recorded.push(step)
 				history.pushStep(step)
@@ -64,7 +68,7 @@ function setUp(options: { hideCovers?: boolean; zoom?: number } = {}) {
 	} as unknown as HighlighterHost
 	const highlighter = new Highlighter(host)
 	const ids = () => store.companion.annotations.map((a) => a.id)
-	return { highlighter, history, recorded, store, ids }
+	return { highlighter, history, recorded, store, ids, editorSelected }
 }
 
 describe('Select’s marquee takes cleared areas', () => {
@@ -98,15 +102,34 @@ describe('Select’s marquee takes cleared areas', () => {
 	})
 })
 
+/** The highlighter's marks as the PDF view hands them to the editor (`DrawingHost.marks`). */
+const marksOf = (highlighter: HighlighterClass) => ({ selected: () => highlighter.areas.ids.length > 0, deleteSelected: () => highlighter.deleteAreas() })
+
+describe('Escape with cleared areas selected', () => {
+	const escape = { key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false } as KeyboardEvent
+
+	test('lets them go, and the editor’s selection, and stops there: it never also leaves an embed edited in place', () => {
+		const { highlighter, editorSelected } = setUp()
+		highlighter.marqueed({ x: 0, y: 0, w: 200, h: 200 }, false)
+		// Taken: the editor (which would take an Escape with nothing of its own selected as *Done*) never hears it.
+		expect(highlighter.key(escape, true)).toBe(true)
+		expect(highlighter.areas.ids).toEqual([])
+		expect(editorSelected).toEqual([[]])
+		// The next Escape is the editor's.
+		expect(highlighter.key(escape, true)).toBe(false)
+	})
+})
+
 describe('deleting what Select took', () => {
 	test('with the elements selected: ONE undo brings both back, one redo deletes both again', () => {
 		const { highlighter, history, recorded, ids } = setUp()
 		highlighter.marqueed({ x: 0, y: 0, w: 200, h: 200 }, false)
 		// The editor deletes its elements (a state step), then the areas, their step joined to it.
-		history.push('ink before')
-		const step = highlighter.deleteAreas()
-		expect(step).not.toBeNull()
-		history.pushStep(step!, true)
+		const deleteInk = () => {
+			history.push('ink before')
+			return true
+		}
+		expect(deleteWithHostMarks(history, deleteInk, marksOf(highlighter))).toBe(true)
 		// (The step is handed back, never recorded on its own as well: that would be a second undo.)
 		expect(recorded).toEqual([])
 		expect(ids()).toEqual(['r1', 'i1'])
@@ -116,6 +139,33 @@ describe('deleting what Select took', () => {
 		expect(ids()).toEqual(['c1', 'c2', 'r1', 'i1'])
 		expect(history.redo('ink before')).toBe('ink after')
 		expect(ids()).toEqual(['r1', 'i1'])
+	})
+
+	test('the areas alone: ONE undo brings them back, and not an unrelated edit made before', () => {
+		const { highlighter, history, ids } = setUp()
+		// An earlier, unrelated edit of the user's.
+		history.push('before the earlier edit')
+		highlighter.marqueed({ x: 0, y: 0, w: 200, h: 200 }, false)
+		// Nothing of the editor's is selected: it deletes nothing, and records nothing.
+		expect(deleteWithHostMarks(history, () => false, marksOf(highlighter))).toBe(true)
+		expect(ids()).toEqual(['r1', 'i1'])
+
+		// One Ctrl+Z: the areas come back, the elements stay as they are (the same state handed back).
+		expect(history.undo('after the earlier edit')).toBe('after the earlier edit')
+		expect(ids()).toEqual(['c1', 'c2', 'r1', 'i1'])
+		// The earlier edit is the next undo's, on its own.
+		expect(history.undo('after the earlier edit')).toBe('before the earlier edit')
+		expect(ids()).toEqual(['c1', 'c2', 'r1', 'i1'])
+	})
+
+	test('read-only (no marks handed over) or none selected: nothing of the host’s is deleted', () => {
+		const { highlighter, history, ids } = setUp()
+		highlighter.marqueed({ x: 0, y: 0, w: 200, h: 200 }, false)
+		expect(deleteWithHostMarks(history, () => false, undefined)).toBe(false)
+		expect(ids()).toEqual(['c1', 'c2', 'r1', 'i1'])
+		highlighter.close()
+		expect(deleteWithHostMarks(history, () => false, marksOf(highlighter))).toBe(false)
+		expect(history.canUndo).toBe(false)
 	})
 
 	test('none selected: nothing deleted, no step', () => {

@@ -48,7 +48,8 @@
 		ungroup,
 		update as updateElements,
 		type AttachTargets,
-		type HostStep
+		type HostStep,
+		deleteWithHostMarks
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
@@ -2957,13 +2958,13 @@
 	 * (`DrawingHost.marks`), as one undo step. (Not a cut's: the host's marks aren't copied, so they stay.)
 	 */
 	function deleteSelectedAndMarks() {
-		const ownToo = selected.size > 0
-		deleteSelected()
-		if (readOnly || !host.marks?.selected()) return
-		const step = host.marks.deleteSelected()
-		if (!step) return
+		const deleteOwn = () => {
+			const had = selected.size > 0
+			deleteSelected()
+			return had
+		}
+		if (!deleteWithHostMarks(history, deleteOwn, readOnly ? undefined : host.marks)) return
 		chartEditRemembered = false
-		history.pushStep(step, ownToo)
 		historyVersion++
 	}
 

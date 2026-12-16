@@ -140,7 +140,7 @@ export class Highlighter {
 		})
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
-		owner.register(keys.add((e, down) => this.#key(e, down)))
+		owner.register(keys.add((e, down) => this.key(e, down)))
 		owner.register(pointer.add({ hover: (_e, world) => !!this.#markUnder(world), click: (e, world) => this.#clicked(e, world) }))
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
@@ -502,13 +502,17 @@ export class Highlighter {
 	/**
 	 * The pop-up's keys (`popup-input.ts`): 1–6 pick a colour, Delete removes a selected highlight, Escape closes,
 	 * Ctrl/Cmd+Shift+C copies an embed of the selection's region. Areas selected without the pop-up (a marquee's)
-	 * are deleted by the editor's Delete, with its own selection (`DrawingHost.marks`); Escape lets them go and
-	 * goes on to the editor, which lets go of its own.
+	 * are deleted by the editor's Delete, with its own selection (`DrawingHost.marks`); Escape lets them go,
+	 * and the editor's own selection with them, and stops there.
+	 * @returns whether the key was taken (it goes no further, to the editor)
 	 */
-	#key(e: KeyboardEvent, down: boolean): boolean {
+	key(e: KeyboardEvent, down: boolean): boolean {
 		if (down && e.key === 'Escape' && !this.popup.selection && !this.popup.area && this.areas.ids.length) {
 			this.close()
-			return false
+			// (Taken, so the editor's own selection is let go here. Passed on, an editor with nothing of its own
+			// selected takes the same Escape as *Done*, and an embed edited in place would close with the areas.)
+			this.host.session.select?.([])
+			return true
 		}
 		if (!down || (!this.popup.selection && !this.popup.area)) return false
 		const action = popupKey(e, { colours: !!this.popup.selection, deletes: !!this.popup.selection?.highlight || !!this.popup.area })

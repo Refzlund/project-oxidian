@@ -80,22 +80,18 @@ test('Save image copies the picture’s embed, then the source line a quote ends
 /** Every layer, as the `embedLayers` setting writes them by default. */
 const allLayers = 'highlights,ink,shapes,text,comments,bookmarks,covers'
 
-test('with or without annotations, an embed link says only what differs from the setting, and reads back as it says', () => {
+test('with or without annotations, an embed link pins it itself, whatever the reader’s embed setting', () => {
 	const region = { page: 3, rect: [72, 300, 410, 460] as [number, number, number, number] }
-	const link = (withAnnotations: boolean, setting: string) => pdfLink(vault(), paper, embedTarget(region, withAnnotations, setting), undefined, true)
+	const link = (withAnnotations: boolean) => pdfLink(vault(), paper, embedTarget(region, withAnnotations), undefined, true)
 
-	// The setting's default shows every layer: the link with annotations is the bare one.
-	expect(link(true, allLayers)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460]]')
-	expect(link(false, allLayers)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460&annotations=none]]')
-	// A setting showing fewer (or none) by default: the link with annotations names them all, the one without says nothing.
-	expect(link(true, 'highlights')).toBe(`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=${allLayers}]]`)
-	expect(link(true, 'none')).toBe(`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=${allLayers}]]`)
-	expect(link(false, 'none')).toBe('![[Paper.pdf#page=3&rect=72,300,410,460]]')
+	// Every layer named (as the embed's own menu names them when the setting hides some), or none.
+	expect(link(true)).toBe(`![[Paper.pdf#page=3&rect=72,300,410,460&annotations=${allLayers}]]`)
+	expect(link(false)).toBe('![[Paper.pdf#page=3&rect=72,300,410,460&annotations=none]]')
 	// A layer list already on the target is replaced, not added to.
-	expect(embedTarget({ ...region, annotations: ['ink'] }, false, allLayers)).toEqual({ ...region, annotations: [] })
-	expect(embedTarget({ ...region, annotations: ['ink'] }, true, allLayers)).toEqual(region)
+	expect(embedTarget({ ...region, annotations: ['ink'] }, false)).toEqual({ ...region, annotations: [] })
+	expect(embedTarget({ ...region, annotations: ['ink'] }, true)).toEqual({ ...region, annotations: allLayers.split(',') as never })
 	// Markdown links carry the same subpath.
-	expect(pdfLink(vault(true), paper, embedTarget(region, false, allLayers), undefined, true)).toBe('![Paper](Paper.pdf#page=3&rect=72,300,410,460&annotations=none)')
+	expect(pdfLink(vault(true), paper, embedTarget(region, false), undefined, true)).toBe('![Paper](Paper.pdf#page=3&rect=72,300,410,460&annotations=none)')
 })
 
 test('the links read back as embeds of the same place, showing all layers or none', () => {

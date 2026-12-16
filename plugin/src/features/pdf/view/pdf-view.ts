@@ -49,7 +49,7 @@ import { pagesBox, scrollRange } from './page-scroll'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
-import { placeNavColumn } from './controls-place'
+import { controlsPlace } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
@@ -1109,10 +1109,8 @@ export class PdfEditor extends Component {
 	#placeControls(): void {
 		const embed = this.options.embed
 		const centre = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-center') ?? this.#editor.createDiv({ cls: 'oxidian-pdf-top' })
-		const nav = embed ? null : placeNavColumn(this.#editor)
-		const controls = embed
-			? null
-			: mount(PdfControlsView, nav ? { target: nav.column, anchor: nav.zoom ?? undefined, props: { controls: this.#controls } } : { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
+		const place = controlsPlace(this.#editor, centre, !!embed)
+		const controls = place ? mount(PdfControlsView, { ...place, props: { controls: this.#controls } }) : null
 		// The editor's label counts one world unit per pixel; a PDF's 100% is actual size (the editor's is hidden by CSS).
 		const ownLabel = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-zoom .oxidian-drawing-zoom-level')
 		const zoom = ownLabel?.parentElement ? mount(PdfZoomLabelView, { target: ownLabel.parentElement, anchor: ownLabel, props: { controls: this.#controls } }) : null

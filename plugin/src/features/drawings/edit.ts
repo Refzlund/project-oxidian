@@ -468,6 +468,33 @@ export class History<T> {
 	}
 }
 
+/** The host's marks as Delete reaches them (`DrawingHost.marks`, in `session.svelte.ts`). */
+export interface DeletableMarks {
+	/** Whether some of the host's marks are selected now. */
+	selected(): boolean
+	/** Deletes the host's selected marks; returns the step that takes that back, or null when nothing was deleted. */
+	deleteSelected(): HostStep | null
+}
+
+/**
+ * Delete (Backspace, the menu's *Delete*) of the editor's selection and the host's marks selected with it: the
+ * editor's own first, then the host's, whose step joins the editor's deletion as ONE undo step only when the
+ * editor deleted something too. With the host's marks alone selected, joining it would take back, with the same
+ * Ctrl+Z, whatever change was recorded before: an unrelated edit of the user's, undone unseen.
+ * @param history - where the host's step is recorded
+ * @param deleteOwn - deletes the editor's own selection (recording its state step); returns whether it had one
+ * @param marks - the host's marks; undefined when it has none, or they can't be changed now (read-only)
+ * @returns whether the host's step was recorded (the history changed)
+ */
+export function deleteWithHostMarks(history: Pick<History<unknown>, 'pushStep'>, deleteOwn: () => boolean, marks: DeletableMarks | undefined): boolean {
+	const ownToo = deleteOwn()
+	if (!marks?.selected()) return false
+	const step = marks.deleteSelected()
+	if (!step) return false
+	history.pushStep(step, ownToo)
+	return true
+}
+
 /** What the editor holds besides its undo history that moving what's under the elements moves too. */
 export interface HeldElements {
 	/** The elements shown. */

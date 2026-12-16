@@ -27,3 +27,23 @@ export function placeNavColumn(editor: HTMLElement): { column: HTMLElement; zoom
 	if (zoom) column.append(zoom)
 	return { column, zoom }
 }
+
+/** Where a component mounts, as Svelte's `mount` takes it: in `target`, before `anchor` (at its end when none). */
+export interface MountPlace {
+	target: HTMLElement
+	anchor?: Node
+}
+
+/**
+ * Where the view's page field (`PdfControls.svelte`) mounts: in the nav column, before the zoom moved into it
+ * (`placeNavColumn`, which this calls: the column is made and the zoom moved); in the top centre, first, when
+ * the editor has no top-left corner; nowhere in an embed edited in place, which has none.
+ * @param centre - the editor's top centre (or the view's stand-in for it)
+ * @param embed - the editor is an embed's, edited in place
+ */
+export function controlsPlace(editor: HTMLElement, centre: HTMLElement, embed: boolean): MountPlace | null {
+	if (embed) return null
+	const nav = placeNavColumn(editor)
+	if (nav) return { target: nav.column, anchor: nav.zoom ?? undefined }
+	return { target: centre, anchor: centre.firstChild ?? undefined }
+}
