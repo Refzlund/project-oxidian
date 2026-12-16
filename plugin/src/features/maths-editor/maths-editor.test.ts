@@ -280,6 +280,8 @@ describe('MathLive in this runtime', () => {
 			return field.getValue('latex')
 		}
 		expect(edited('x^2 + \\frac12')).toBe('x^2+\\frac121')
+		// A full-size fraction stays one (typing `/` makes them by default).
+		expect(edited('\\dfrac12 + \\dfrac{x}{y+1}')).toBe('\\dfrac12+\\dfrac{x}{y+1}1')
 		expect(edited('x^2 % note')).toBe('x^21')
 		expect(edited('\\newcommand{\\R}{\\mathbb{R}} \\R')).toBe('\\newcommand{\\mathbb{R}}\\R1')
 		expect(edited('\\color{red}{x}')).toBe('{x}1')
@@ -320,6 +322,8 @@ describe('MathLive in this runtime', () => {
 			'\\int_{}^{}{}\\,\\mathrm{d}{}',
 			'x \\leq y',
 			'\\frac{}{x}',
+			'\\dfrac{1}{2}',
+			'1\\dfrac{}{}',
 			'\\{\\{Budget\\$total\\}\\}',
 			'\\mathit{budget}\\cdot 2',
 			'5\\,\\mathrm{kg}',
@@ -372,6 +376,10 @@ describe('MathLive in this runtime', () => {
 		expect(runtime.mathlive.convertLatexToMarkup(sum, { defaultMode: 'inline-math' })).toBe(markup(`\\displaystyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, false).innerHTML).toBe(markup(`\\textstyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
+		// So a `\frac` in a sentence is drawn small, and a `\dfrac` there full size, as display maths draws a `\frac`.
+		const inLine = (latex: string) => runtime.renderStatic(doc, latex, false).innerHTML
+		expect(inLine('\\dfrac{1}{2}')).not.toBe(inLine('\\frac{1}{2}'))
+		expect(inLine('\\dfrac{1}{2}')).toBe(markup('\\textstyle \\displaystyle\\frac{1}{2}'))
 	})
 
 	test('a name’s box is drawn as the field draws it, and the scratch field reads it as a field does', () => {

@@ -10,12 +10,13 @@
 
 	→ NOTE: layout ("presentation") MathML only. Content MathML (`<apply>`, `<ci>`) has no layout to
 	  read and comes out as its text. A fraction without a line (`linethickness="0"`, a binomial's inside)
-	  comes out as a fraction.
+	  comes out as a fraction. One in a display style of its own (`<mstyle displaystyle="true">`, MathJax's
+	  `\dfrac`) comes out full size, `\dfrac`.
 	→ GOTCHA: an HTML parser keeps a namespace prefix in the element's name (`mml:mi`, from Word), so
 	  names are compared without it.
 */
 
-import { combiningOperators, divideSign, minusSign, symbolWords, timesSigns, type PaperSymbol } from '../math/notation-symbols'
+import { combiningOperators, divideSign, minusSign, symbolWords, timesSigns, type FractionSize, type PaperSymbol } from '../math/notation-symbols'
 
 /** The table's symbols that stand alone (not templates with boxes), by their character. */
 const tableSymbols = new Map(
@@ -253,6 +254,16 @@ function rowLatex(element: Element): string {
 	return joinLatex(children.map(write))
 }
 
+/**
+ * @description An `mfrac` as a fraction of the size given: `\frac`, or `\dfrac` where a display style makes it full size.
+ * @param fraction - the `mfrac` element
+ * @param size - its command
+ */
+function fractionLatex(fraction: Element, size: FractionSize): string {
+	const [over, under] = childrenOf(fraction)
+	return `\\${size}{${over ? write(over) : ''}}{${under ? write(under) : ''}}`
+}
+
 /** One MathML element as LaTeX (see the file note for what each becomes). */
 function write(element: Element): string {
 	const children = childrenOf(element)
@@ -282,7 +293,11 @@ function write(element: Element): string {
 		case 'semantics':
 			return first ? write(first) : ''
 		case 'mfrac':
-			return `\\frac{${first ? write(first) : ''}}{${second ? write(second) : ''}}`
+			return fractionLatex(element, 'frac')
+		case 'mstyle':
+			// A full-size fraction: MathJax writes `\dfrac` so, and it stays one (any other style is the note's).
+			if (children.length === 1 && nameOf(first) === 'mfrac' && element.getAttribute('displaystyle') === 'true') return fractionLatex(first, 'dfrac')
+			return rowLatex(element)
 		case 'msqrt':
 			return `\\sqrt{${joinLatex(children.map(write))}}`
 		case 'mroot':

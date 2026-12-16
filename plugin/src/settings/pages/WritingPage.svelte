@@ -4,6 +4,7 @@
 	import MathsConversionsSetting from './MathsConversionsSetting.svelte'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import { typesetChoices } from '../../features/variables/typeset-modes'
+	import type { FractionSize } from '../../features/math/notation-symbols'
 	import type { HideableFormatting, MathSettings, TextStylesSettings, VariablesSettings, WysiwygSettings } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
@@ -15,6 +16,12 @@
 	let { settings }: Props = $props()
 
 	const math = $derived(settings.data.math)
+
+	/** How an answer's fractions may be written, as the dropdown lists them. */
+	const answerFractionChoices: readonly { value: FractionSize; label: string }[] = [
+		{ value: 'dfrac', label: 'Full size (\\dfrac)' },
+		{ value: 'frac', label: 'Line size (\\frac)' }
+	]
 
 	function setMath<K extends keyof MathSettings>(key: K, value: MathSettings[K]) {
 		settings.data.math[key] = value
@@ -153,6 +160,13 @@
 		description="Draw answers as maths, so fractions stack, powers rise and matrices show as grids. When it reads better: only answers like those. Tab or a click still writes the answer as text; Alt-click writes it as maths."
 	>
 		<Dropdown label="Typeset answers" options={typesetChoices} value={math.typesetAnswers} onchange={(v) => setMath('typesetAnswers', v)} />
+	</SettingItem>
+
+	<SettingItem
+		name="Answers as fractions"
+		description="How a fraction in an answer is written when it is inserted as LaTeX (Alt-click, or the answer menu), and drawn when it is typeset. Full size, \dfrac, is as big in a line of text as in a maths block; line size, \frac, is drawn smaller in a line. In a power a fraction is line size either way."
+	>
+		<Dropdown label="Answers as fractions" options={answerFractionChoices} value={math.answerFractions} onchange={(v) => setMath('answerFractions', v)} />
 	</SettingItem>
 
 	<SettingItem

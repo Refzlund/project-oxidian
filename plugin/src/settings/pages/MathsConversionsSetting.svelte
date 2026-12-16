@@ -3,9 +3,10 @@
 	import type { TypedTimesSign } from '../../features/math/notation-symbols'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import Toggle from '../../ui/Toggle.svelte'
 	import type { SettingsStore } from '../settings-store.svelte'
 
-	/** The maths editor's typing conversions, each of which can be turned off, and what `*` becomes (Maths editor in notes → Typing maths). */
+	/** The maths editor's typing conversions, each of which can be turned off, what `*` becomes, and the size of a typed fraction (Maths editor in notes → Typing maths). */
 	interface Props {
 		settings: SettingsStore
 	}
@@ -28,6 +29,11 @@
 
 	function setTimesSign(sign: TypedTimesSign) {
 		settings.data.math.timesSign = sign
+		settings.changed()
+	}
+
+	function setFullSizeFractions(on: boolean) {
+		settings.data.math.fullSizeFractions = on
 		settings.changed()
 	}
 </script>
@@ -54,6 +60,13 @@
 		<Dropdown label="Times sign" options={timesChoices} value={settings.data.math.timesSign} onchange={setTimesSign} />
 	</SettingItem>
 {/if}
+
+<SettingItem
+	name="Full-size fractions"
+	description="A fraction you make in a maths field, by typing / or with the palette's Fraction, is written \dfrac: as big in a line of text as in a maths block. Off: \frac, which a line of text draws smaller. In a power, a root's index or a spreadsheet cell it is \frac either way. On the phone's maths keyboard the Fraction key follows this but can't tell a power apart, and the ÷ key always writes \frac. Takes effect in the next field you open."
+>
+	<Toggle label="Full-size fractions" checked={settings.data.math.fullSizeFractions} onchange={setFullSizeFractions} />
+</SettingItem>
 
 <style>
 	.oxidian-conversion-choices {

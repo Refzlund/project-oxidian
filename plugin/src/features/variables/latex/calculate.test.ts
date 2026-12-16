@@ -8,6 +8,7 @@ import { findQuery } from '../query'
 import { answerNotice, answerText, answerToWrite } from '../render'
 import { scan } from '../scan'
 import { answerPlaceAfterMaths, calculateLatex } from './calculate'
+import { readLatex } from './read'
 import { answerInsertChange } from '../answer-actions'
 
 const context: NoteContext = { external: () => ({ error: 'No such' }), isThisNote: () => false }
@@ -189,6 +190,45 @@ describe('a trailing = inside the formula asks for the answer', () => {
 		// Its letters assigned, a real failure says why.
 		expect(notices('**$a = 0**\n$1/a=$')).toEqual([' ?'])
 		expect(notices('$1/0=$')).toEqual([' ?'])
+	})
+})
+
+describe('a full-size fraction, \\dfrac, as typing `/` makes it by default', () => {
+	/** Each note, with its `\frac` written `\dfrac` (the whole command only: `\tfrac` and `\frac` both stay). */
+	const full = (note: string) => note.replace(/\\frac(?![a-zA-Z])/g, '\\dfrac')
+
+	test('calculates exactly as \\frac does: plain, as MathLive writes it, mixed, EXACTLY, units and powers', () => {
+		const notes = [
+			'$\\frac12$ =',
+			'$\\frac{1}{2} + \\frac{1}{3}$ =',
+			'$\\frac{1}{2+x}$ =',
+			'$1\\frac12$ =',
+			'$1\\frac{1}{2}$ =',
+			'$-2\\frac{3}{4}$ =',
+			'$2\\frac{x}{3}$ =',
+			'$\\frac12=$',
+			'$\\operatorname{EXACTLY}\\left(\\frac{1}{2} + \\frac{1}{3}\\right)$ =',
+			'$\\operatorname{EXACTLY}(1\\frac12 + \\frac13)$ =',
+			'EXACTLY($\\frac12*\\frac13$) =',
+			'$100\\,\\frac{\\mathrm{km}}{\\mathrm{h}} \\to \\frac{\\mathrm{m}}{\\mathrm{s}}$ =',
+			'$x^{\\frac12}$ ='
+		].map((note) => `**$x = 4**\n${note}`)
+		for (const note of notes) {
+			const fullSize = full(note)
+			// (Each note really holds a \dfrac, and its answer is no error.)
+			expect([note, fullSize.includes('\\dfrac'), answers(fullSize).some(([, value]) => typeof value === 'string')]).toEqual([note, true, false])
+			expect([note, answers(fullSize).map(([, value]) => value)]).toEqual([note, answers(note).map(([, value]) => value)])
+		}
+		// A derivative written with it is the derivative (worked out by the maths engine, which no test here runs).
+		expect(readLatex(full('\\frac{d}{dx} x^3'))).toMatchObject({ node: { type: 'call', name: 'D', args: [{ op: '^' }, { name: 'x' }] } })
+	})
+
+	test('its values: a half, one and a half, and exact sixths', () => {
+		expect(answers('$\\dfrac12$ =')).toEqual([['\\dfrac12', 0.5]])
+		expect(answers('$1\\dfrac{1}{2}$ =')).toEqual([['1\\dfrac{1}{2}', 1.5]])
+		expect(answers('$1\\dfrac12$ =')).toEqual([['1\\dfrac12', 1.5]])
+		const [[, exact]] = answers('$\\operatorname{EXACTLY}(1\\dfrac12 + \\dfrac13)$ =')
+		expect(exact).toMatchObject({ kind: 'exact', num: 11n, den: 6n })
 	})
 })
 

@@ -138,6 +138,14 @@ export const timesSigns = {
 export const typedTimesSigns = ['dot', 'cross'] as const satisfies readonly (keyof typeof timesSigns)[]
 export type TypedTimesSign = (typeof typedTimesSigns)[number]
 
+/**
+ * The two sizes a fraction is written in, by their LaTeX commands (settings choose one for typed fractions and
+ * one for answers): `dfrac`, full size, as display maths draws any fraction; `frac`, the size of where it
+ * stands, smaller in a line of text (`$\frac12$`) and in a power. Calculations read both alike.
+ */
+export const fractionSizes = ['dfrac', 'frac'] as const
+export type FractionSize = (typeof fractionSizes)[number]
+
 /** The division sign, read as `/`. */
 export const divideSign: PaperSymbol = { symbol: '÷', latex: '\\div' }
 

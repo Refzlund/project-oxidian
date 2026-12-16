@@ -34,6 +34,7 @@ function note(marked: string): View {
 	const palette = mathsPalette({
 		runtime,
 		enabled: () => host.enabled,
+		fractionSize: () => 'dfrac',
 		onSettingsChange: () => () => {},
 		isLivePreview: () => true,
 		openPopover: () => () => {}
