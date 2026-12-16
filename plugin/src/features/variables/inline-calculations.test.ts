@@ -264,9 +264,13 @@ describe('inline maths in a paragraph holds no Markdown', () => {
 	})
 
 	test('maths never runs past the end of bold opened before it (as measured)', () => {
-		// Obsidian: `<strong>$a = 1</strong><br><code>$b = 2</code>`, but `<maths>a = 1**⏎`</maths>b = 2``.
+		// Obsidian: `<strong>$a = 1</strong><br><code>$b = 2</code>`, but `<maths>a = 1**⏎`</maths>b = 2`` (measured
+		// on `$a = 1**⏎…`; the `x ` before it here keeps the line from being a plain assignment, see below).
 		expect(run('**$a = 1**\n`$b = 2`').scan.assignments.map((a) => `${a.name}@${a.source}`)).toEqual(['a@bold', 'b@code'])
-		expect(run('$a = 1**\n`$b = 2`').scan.assignments).toEqual([])
+		expect(run('x $a = 1**\n`$b = 2`').scan.assignments).toEqual([])
+		// A plain assignment line's own `$` pairs only within its line, as Live Preview reads it (blocks.test.ts,
+		// "two assignment lines in a row"), so there the line declares and the code after it does too.
+		expect(run('$a = 1**\n`$b = 2`').scan.assignments.map((a) => `${a.name}@${a.source}`)).toEqual(['a@plain', 'b@code'])
 	})
 })
 

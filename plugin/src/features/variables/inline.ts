@@ -20,8 +20,12 @@ import { OpenEmphasis } from './emphasis'
  * Maths never runs past the end of bold or italics opened before its `$`: `**$a = 1**⏎`$b = 2`` is bold and
  * code, where `$a = 1**⏎`$b = 2`` is maths up to the code's `$`. What pairs into bold or italics is
  * emphasis.ts's model, measured in Reading view (see emphasis-measurements.md).
+ * @param withinLine - the `$` signs read as Live Preview reads every `$`, within their own line: maths one
+ *   opens never closes on a later line, and one never closes maths opened on an earlier line. The scanner
+ *   passes the `$` starting a plain assignment line (`$a = 2`), which declares even where Reading view would
+ *   pair it with the next line's `$`. Absent, every `$` pairs as Reading view pairs it.
  */
-export function inlineSpans(text: string): Span[] {
+export function inlineSpans(text: string, withinLine?: (dollar: number) => boolean): Span[] {
 	const spans: Span[] = []
 	const runs = new BacktickRuns(text)
 	const emphasis = new OpenEmphasis(text)
@@ -39,7 +43,7 @@ export function inlineSpans(text: string): Span[] {
 		} else if (c === '$' && text[i + 1] === '$') {
 			i += 2
 		} else if (c === '$') {
-			const close = mathsClose(text, i, emphasis)
+			const close = mathsClose(text, i, emphasis, withinLine)
 			if (close !== -1) spans.push({ from: i, to: close + 1 })
 			i = close === -1 ? i + 1 : close + 1
 		} else if (c === '*' || c === '_') {
@@ -91,12 +95,17 @@ export function lineCodeSpans(text: string): { from: number; to: number; content
 /**
  * Where the `$` closing maths opened by the `$` at `open` is, or -1 when that `$` opens none.
  * @param emphasis - the bold and italics open before `open`: maths can't run past where one of them closes
+ * @param withinLine - the `$` signs whose maths stays on their line (see `inlineSpans`)
  */
-function mathsClose(text: string, open: number, emphasis?: OpenEmphasis): number {
+function mathsClose(text: string, open: number, emphasis?: OpenEmphasis, withinLine?: (dollar: number) => boolean): number {
 	if (!text[open + 1] || /\s/.test(text[open + 1])) return -1
+	let crossedLine = false
 	for (let i = open + 1; i < text.length; i++) {
 		if (emphasis?.closesOpen(i)) return -1
+		if (text[i] === '\n') crossedLine = true
 		if (i === open + 1 || text[i] !== '$' || text[i - 1] === '\\') continue
+		// Only the next `$` can close, so one that may not pair across the line break leaves the maths unclosed.
+		if (crossedLine && withinLine && (withinLine(open) || withinLine(i))) return -1
 		return /[^\S\n]/.test(text[i - 1]) || /\d/.test(text[i + 1] ?? '') ? -1 : i
 	}
 	return -1

@@ -2,7 +2,7 @@
 
 What Obsidian 1.15.1 formats, measured in the isolated test Obsidian on 2026-12-11. Reading view was measured with its own renderer (`MarkdownRenderer.render`, the result read from the DOM). Live Preview was measured with each case on its own line of a note, the cursor elsewhere, and the `cm-strong`, `cm-em`, `cm-strikethrough` and `cm-highlight` marks read from the editor.
 
-`emphasis.ts` and `inline.ts` follow **Reading view**. It is what the page shows, and the scan follows it everywhere else too (see `blocks.ts`). Live Preview disagrees on several of these cases, noted in the third column.
+`emphasis.ts` and `inline.ts` follow **Reading view**. It is what the page shows, and the scan follows it everywhere else too (see `blocks.ts`), except for the three deliberate deviations described below the table. Live Preview disagrees on several of these cases, noted in the third column.
 
 The cases sit in a code block so that the plugin, running in this vault, reads none of them as assignments.
 
@@ -90,4 +90,25 @@ A quote that never closes on its line is a plain character, so `$x = "**1** + 2`
 
 Outside names and strings, the measured model holds. `$t = a__b__c` and `$x = **A1** & "x"` are still formatted text, and assign nothing.
 
-Tests for every case are in `emphasis.test.ts`. Inline maths (`inline.ts`) is unaffected: a `$` there opens maths, and Reading view's maths is what counts.
+Tests for every case are in `emphasis.test.ts`. Inline maths (`inline.ts`) is unaffected by these two: a `$` there opens maths, and Reading view's maths is what counts, but for the third deviation below.
+
+## A third deliberate deviation: a plain assignment line's `$` pairs only within its line
+
+This one is Arthur's ruling of 2026-12-16: any statement written as a plain assignment line declares, as a bold one does. It is the same principle as the two above.
+
+Reading view pairs a `$` with the next one across the lines of a paragraph. Live Preview, where notes are written, reads maths within a line. So in the lines below, Reading view draws one formula from the first `$` to the second, and neither line is an assignment there. Live Preview shows an assignment and then maths, or two assignments.
+
+```example
+$a = 2
+$a^2+2=$
+
+$a = 1
+$b = 2
+
+Rent was $500 last year
+$rent = 650
+```
+
+So the `$` that starts a plain assignment line (after list, quote, task and heading markers) opens maths only if it closes on that line, and closes no maths opened on an earlier line (`inline.ts` `withinLine`, `scan.ts` `inlineMathsAndCode`). Each line above that is written as an assignment declares, and the maths on the next line asks for its answer.
+
+Where Reading view draws things still follows Reading view: whether a `{{…}}` is shown, and which drawn formula an answer goes beside (`Scan.drawnMaths`). Reading view still draws the formula across the lines, and no answer goes beside it, while the paragraph's other maths keep theirs. Typed with auto-escape on, a `$` starting the paragraph's next line is written `\$` (`escape.ts`), so Reading view draws no formula across the lines there. Tests: `blocks.test.ts` "two assignment lines in a row", `plain-assignments.test.ts`, `embed-answers.test.ts` and `reading-view-maths.test.ts`.

@@ -162,6 +162,23 @@ describe('answers in an embed or hover preview', () => {
 		])
 	})
 
+	test('maths Reading view draws across a plain assignment line counts as drawn, so later maths keep their answers', async () => {
+		// Reading view draws `500 last year⏎` as one formula with the next line's `$`, where the scanner reads
+		// `$rent = 650` as an assignment (as Live Preview shows it): the drawn formula is still paired with a region.
+		const note = 'Rent was $500 last year\n$rent = 650\n\n$\\frac12$ =\n$\\frac13$ =\n\n$\\frac14$ ='
+		const sections = [`<p>Rent was ${maths('500 last year')}rent = 650</p>`, `<p>${maths('½')} =<br>${maths('⅓')} =</p>`, `<p>${maths('¼')} =</p>`]
+		expect(await renderEmbed(note, sections)).toEqual([
+			sections[0],
+			`<p>${maths('½')} =${answer('0.5')}<br>${maths('⅓')} =${answer('0.333333333333')}</p>`,
+			`<p>${maths('¼')} =${answer('0.25')}</p>`
+		])
+		// Arthur's note: the maths after `$a = 2` asks in Live Preview, but Reading view draws no formula of its own
+		// for it, so it gets no answer here, and the maths after it still gets its own.
+		const own = '$a = 2\n$a^2+2=$\n\n$\\frac12$ ='
+		const drawn = [`<p>${maths('a = 2')}a^2+2=$</p>`, `<p>${maths('½')} =</p>`]
+		expect(await renderEmbed(own, drawn)).toEqual([drawn[0], `<p>${maths('½')} =${answer('0.5')}</p>`])
+	})
+
 	test('with answers in Reading view off, an embed shows none either', async () => {
 		const off = { ...on, readingView: false }
 		expect(await renderEmbed('2 + 2 =', ['<p>2 + 2 =</p>'], { math: off })).toEqual(['<p>2 + 2 =</p>'])
