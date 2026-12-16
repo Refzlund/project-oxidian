@@ -133,7 +133,7 @@
 		<Dropdown label="Scrolling" value={pdf.scrolling} options={scrollingOptions} onchange={(v) => setPdf('scrolling', v)} />
 	</SettingItem>
 
-	<SettingItem name="Wheel step" description="How far one notch of the mouse wheel scrolls a PDF, gliding there. A touchpad scrolls as far as you move.">
+	<SettingItem name="Wheel step" description="How far one notch of a mouse wheel scrolls a PDF, gliding there, on Windows and Linux. A touchpad scrolls as far as you move, and on a Mac, iPhone or iPad the wheel scrolls as the system sends it.">
 		<Slider label="Wheel step" min={wheelSteps.min} max={wheelSteps.max} step={wheelSteps.step} value={pdf.wheelStep} format={(v) => `${v} px`} onchange={(v) => setPdf('wheelStep', v)} />
 	</SettingItem>
 

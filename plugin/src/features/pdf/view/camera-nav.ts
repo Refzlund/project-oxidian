@@ -70,7 +70,10 @@ export interface CameraNavHost {
 	scrolling?(): PdfScrolling
 	/** A PDF this device hasn't shown opens as a reader opens it (`readerStart`); absent (an embed): at its fit. */
 	opensAsReader?: boolean
-	/** The camera is moved some other way than by scrolling (a page, a link, a fit, a zoom): a glide of the wheel stops. */
+	/**
+	 * The camera is moved by anything but the wheel's glide (`glideBy`): a scroll, a pan, auto-scroll, a page,
+	 * a link, a fit, a zoom, or the editor itself (its scrollbars, a pinch). A glide in progress stops.
+	 */
 	jumped?(): void
 }
 
@@ -149,6 +152,8 @@ export class CameraNav {
 		const resized = size.width !== this.size.width || size.height !== this.size.height
 		// (Moved from the first view: it's no longer worked out again as the pages' sizes are read.)
 		if (this.#firstView && !sameCamera(camera, this.#firstView)) this.#firstView = null
+		// A camera nobody here asked for: the editor moved it itself (its scrollbars, a pinch, a zoom).
+		if (!this.#asked || !sameCamera(camera, this.#asked)) this.host.jumped?.()
 		this.#asked = null
 		this.camera = { ...camera }
 		this.size = { ...size }
@@ -185,7 +190,7 @@ export class CameraNav {
 		this.setCamera({ zoom, x: this.size.width / 2 - (slot.x + slot.w / 2) * zoom, y: fitPadding - y * zoom })
 	}
 
-	/** Moves the camera (not by scrolling: a glide of the wheel stops, `jumped`). */
+	/** Moves the camera (a glide of the wheel stops, `jumped`). */
 	setCamera(camera: DrawingCamera): void {
 		this.host.jumped?.()
 		this.#move(camera)
@@ -226,8 +231,17 @@ export class CameraNav {
 		this.setCamera(camera)
 	}
 
-	/** Moves the view by screen pixels, as scrolling would (positive: what's further right or down shows). */
+	/**
+	 * Moves the view by screen pixels, as scrolling would (positive: what's further right or down shows): a
+	 * touchpad, a middle-button pan, auto-scroll. A glide of the wheel stops (`jumped`).
+	 */
 	scrollBy(dx: number, dy: number): void {
+		this.host.jumped?.()
+		this.glideBy(dx, dy)
+	}
+
+	/** A step of the wheel's own glide (`WheelGlide`): moves as `scrollBy` does, without stopping the glide. */
+	glideBy(dx: number, dy: number): void {
 		const { x, y, zoom } = this.#now()
 		this.#move({ zoom, x: x - dx, y: y - dy })
 	}

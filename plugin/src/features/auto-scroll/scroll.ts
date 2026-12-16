@@ -45,10 +45,10 @@ export function scrollTargetFrom(start: Element | null): ScrollTarget | null {
 }
 
 /**
- * Things a middle click acts on itself (links, tabs, files in lists, buttons, fields), or that pan with
- * the middle button (drawings, canvases). A middle press on them is left alone, as browsers do on links.
+ * Things a middle click acts on itself (links, tabs, files in lists, buttons, fields). A middle press on them is
+ * left alone, as browsers do on links; surfaces leave them alone too (`surfaces.ts`, a PDF's view).
  */
-const ownMiddleClick = [
+const actsOnMiddleClick = [
 	'a',
 	'button',
 	'input',
@@ -78,14 +78,20 @@ const ownMiddleClick = [
 	'.workspace-tab-header',
 	'.suggestion-item',
 	'.oxidian-picture',
-	'.menu',
-	'.canvas-wrapper',
-	'.excalidraw',
-	'.oxidian-drawing-canvas'
+	'.menu'
 ].join(',')
 
+/** Things that pan with the middle button themselves (drawings, canvases): a middle press on them is left alone. */
+const pansWithMiddleButton = ['.canvas-wrapper', '.excalidraw', '.oxidian-drawing-canvas'].join(',')
+
+/** Whether a middle click acts on `target` itself (a link, a tab, a button, a field: `actsOnMiddleClick`). */
+export function actsOnMiddleClickItself(target: Element): boolean {
+	return target.closest(actsOnMiddleClick) !== null
+}
+
+/** Whether a middle press on `target` is left alone: a middle click acts on it, or it pans with the middle button. */
 export function handlesMiddleClickItself(target: Element): boolean {
-	return target.closest(ownMiddleClick) !== null
+	return actsOnMiddleClickItself(target) || target.closest(pansWithMiddleButton) !== null
 }
 
 /** The cursor for a pointer `dx`, `dy` px from the origin, scrolling along the given axes. */
