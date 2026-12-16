@@ -4,6 +4,7 @@ import { registerNoteKind } from '../../../shared/view-switch'
 import { companionPathFor, isCompanionPath, pdfPathForCompanion } from '../core/companion'
 import { mainPart, partPath } from '../core/companion-parts'
 import { companionFiles } from './companion-files'
+import { registerNavigatorPairs } from './navigator'
 
 /*
 	──────────────────────────────
@@ -17,8 +18,8 @@ import { companionFiles } from './companion-files'
 	  new PDF path, and that move's own event finds the PDF already where the note says, so it stops there.
 	  A note split by pages (`core/companion-parts.ts`) moves and is deleted with all its parts.
 	→ GOTCHA: hidden by CSS on the explorer's `data-path`, an internal detail a theme or an Obsidian update can
-	  change. Notebook Navigator has no way to hide a file from another plugin (3.6.1): its own setting "Hide
-	  notes with properties" set to `oxidian-pdf` hides them there.
+	  change. In Notebook Navigator they are hidden through its own "Hide files" list, and the PDF is marked
+	  (`navigator.ts`).
 */
 
 /** Companion notes the person asked to read as Markdown, by path: shown so while a Markdown pane shows them. */
@@ -61,6 +62,7 @@ export function registerCompanionNotes(plugin: OxidianPlugin, viewType: string, 
 	hide()
 	plugin.register(plugin.settings.onChange(hide))
 	plugin.register(() => document.body.removeClass(hiddenClass))
+	registerNavigatorPairs(plugin, enabled)
 
 	// A companion note opened in a Markdown pane opens its PDF instead (the view shows the PDF it names).
 	registerNoteKind(plugin, {

@@ -15,7 +15,7 @@
 
 <SettingItem
 	name="Notebook Navigator"
-	description={'Notes get the first {{…|}} image as their thumbnail, and preview text shows {{…}} values instead of the raw references. This hooks into Notebook Navigator\'s internals, so a Notebook Navigator update may stop it working.'}
+	description={'Notes get the first {{…|}} image as their thumbnail, and preview text shows {{…}} values instead of the raw references. A PDF and its annotation notes show as one row, the PDF marked with a highlighter. This hooks into Notebook Navigator\'s internals, so a Notebook Navigator update may stop it working.'}
 >
 	<Toggle
 		label="Notebook Navigator"
