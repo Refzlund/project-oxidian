@@ -509,8 +509,23 @@ export function escapeDecorations(view: EditorView): { hidden: Range<Decoration>
 	return { hidden, atomic }
 }
 
-function isVisible(view: EditorView, from: number, to: number) {
-	return view.visibleRanges.some((r) => to >= r.from && from <= r.to)
+/**
+ * @description Whether a place, or a stretch, of the note is drawn: in the viewport, reaching one of its visible
+ * ranges or one of its edges. What lies wholly inside what the visible ranges leave out (a long replacement, a long
+ * line's undrawn part) isn't.
+ * → GOTCHA: a visible range alone doesn't tell. CodeMirror's leave out any replacement of 20 characters or more
+ *   (a formula drawn as maths), and none is empty, so the place right after a formula that long ending the viewport
+ *   lies in none: `$\dfrac12\cdot\dfrac34=$` ending the note showed no answer, while a space after it (a range of
+ *   its own) or a shorter formula (left in its range) did, and a `$$` block that was the whole note neither.
+ * @param view - the editor
+ * @param from - where the place or stretch starts
+ * @param to - where it ends: `from` for a place
+ * (Exported for tests.)
+ */
+export function isVisible(view: EditorView, from: number, to: number): boolean {
+	const { viewport, visibleRanges } = view
+	if (to < viewport.from || from > viewport.to) return false
+	return from <= viewport.from || to >= viewport.to || visibleRanges.some((range) => to >= range.from && from <= range.to)
 }
 
 function referenceDecorations(

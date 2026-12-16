@@ -181,6 +181,49 @@ describe('a formula’s answer, with the formula edited in a field', () => {
 	})
 })
 
+describe('a formula of 20 characters or more asking with its own `=` at the end of the note', () => {
+	/**
+	 * The owner's formula (2026-12-16), which showed no answer at the end of his note while a trailing space made it
+	 * answer: CodeMirror's visible ranges leave out a replacement this long, so none reaches the place after it.
+	 */
+	const formula = '$\\dfrac12\\cdot\\dfrac34=$'
+
+	/** Whether one of CodeMirror's visible ranges reaches a place. Each case asserts its premise that none does. */
+	const inVisibleRange = (view: View, at: number) => view.visibleRanges.some(({ from, to }) => from <= at && at <= to)
+
+	test('the field closed, the formula on the note’s last line', async () => {
+		const view = note(`|Text\n\n${formula}`)
+		await settle()
+		expect(inVisibleRange(view, view.state.doc.length)).toBe(false)
+		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+
+	test('the formula the whole note', async () => {
+		const view = note(`|${formula}`)
+		await settle()
+		expect(view.visibleRanges).toEqual([])
+		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+
+	test('the field open, the `=` typed as its last character', async () => {
+		const view = note('Text\n\n$\\dfrac12\\cdot\\dfrac34$|')
+		keyInNote(view, 'ArrowLeft')
+		await typeInField(fieldsOf(view)[0], '=')
+		expect(view.state.doc.toString()).toEndWith('=$')
+		expect(fieldsOf(view).length).toBe(1)
+		await settle()
+		expect(inVisibleRange(view, view.state.doc.length)).toBe(false)
+		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+
+	test('mid-note, where the line break after it is in a visible range, it answered already', async () => {
+		const view = note(`|Text\n\n${formula}\n\nAfter`)
+		await settle()
+		expect(inVisibleRange(view, view.state.doc.toString().indexOf('\n\nAfter'))).toBe(true)
+		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+})
+
 describe('what is typed calculates (the editor writes what the reader reads)', () => {
 	/**
 	 * Types into a new formula's field, in a note `$…$ =`, each step a run of keys or a key by name
@@ -361,6 +404,12 @@ describe('a display block’s answer (`$$⏎…=⏎$$`): inside the block, after
 		expect(placed(view)).toMatchObject({ answer: ' 5', inside: true, inLine: false })
 	})
 
+	test('a block of 20 characters or more that is the whole note, which no visible range of CodeMirror’s reaches', async () => {
+		const view = note('|$$\n\\dfrac12\\cdot\\dfrac34 =\n$$')
+		await settle()
+		expect(view.visibleRanges).toEqual([])
+		expect(placed(view)).toMatchObject({ answer: ' 0.375', inside: true, inLine: false })
+	})
 	test('a block in a quote, drawn in its line after the quote’s marks', async () => {
 		const view = note('|Intro\n\n> $$\n> 4 + 5 =\n> $$\n\nafter')
 		await settle()
