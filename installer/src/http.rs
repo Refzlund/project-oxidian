@@ -27,8 +27,6 @@ pub fn agent() -> Agent {
  *   follows a redirect, so a request carrying a session token or a join code never reaches another address.
  *   A 3xx answer comes back as it is.
  */
-// → NOTE: main.rs's flow doesn't call it yet (the wiring is its own piece, see main.rs's module list).
-#[allow(dead_code)]
 pub fn api_agent() -> Agent {
     configured(0)
 }

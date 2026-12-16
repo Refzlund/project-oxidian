@@ -101,6 +101,7 @@ pub fn blink_value(text: &str) -> Zeroizing<Vec<u8>> {
  * @description The text of a value Blink stored (`blink_value`'s inverse).
  * @returns None for a value with no format byte, an unknown one, an odd UTF-16 length or a lone surrogate
  */
+#[cfg(test)]
 pub fn decode_blink_value(value: &[u8]) -> Option<String> {
     match value.split_first()? {
         (1, latin1) => Some(latin1.iter().map(|&b| b as char).collect()),

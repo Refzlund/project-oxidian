@@ -165,7 +165,6 @@ const OPEN_FOR_PAIRING: &str = "Obsidian is still open, so setup couldn't save t
 pub enum Item<'a> {
     /** `enable-plugin-<appId>` = "true": the answer to Obsidian's trust question. */
     Trust,
-    #[allow(dead_code)]
     /** `<appId>-oxidian-sync-device` = the plugin's pairing, this JSON (src/pairing.rs `pairing_json`): a secret. */
     Pairing(&'a str),
 }
@@ -184,7 +183,6 @@ pub enum Why {
 /** A refusal: why, and the failure to show. Nothing was written (or what was written was taken back). */
 #[derive(Debug)]
 pub struct Stopped {
-    #[allow(dead_code)]
     pub why: Why,
     pub failure: Failure,
 }
@@ -296,8 +294,6 @@ fn turn_on_plugins_with(appdata: &Path, vault_id: &str, seams: &mut Seams) -> Re
  *   `Why::Changed` when the database changed under setup (call again), `Why::Other` for the rest. Nothing is
  *   written in any of them.
  */
-// → NOTE: main.rs's flow doesn't use it yet (the wiring is its own piece, see main.rs's module list).
-#[allow(dead_code)]
 pub fn store(appdata: &Path, vault_id: &str, items: &[Item]) -> std::result::Result<Trusted, Stopped> {
     store_with(appdata, vault_id, items, &mut Seams::default())
 }
@@ -340,8 +336,6 @@ fn refuse_other_stores(obsidian: &Path) -> Result<()> {
  * @param obsidian_running - whether an Obsidian is running for this user now
  * @throws `Stopped` as `store` would, for what it can see now
  */
-// → NOTE: main.rs's flow doesn't use it yet (the wiring is its own piece, see main.rs's module list).
-#[allow(dead_code)]
 pub fn preflight(appdata: &Path, obsidian_running: bool) -> std::result::Result<(), Stopped> {
     let obsidian = appdata.join("obsidian");
     refuse_other_stores(&obsidian)?;

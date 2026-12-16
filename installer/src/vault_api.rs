@@ -36,6 +36,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const CHUNK_MAX: u64 = 16 * 1024 * 1024;
 
 /** How far the server lets a signed time be from its clock (`LIMITS.clockSkewMs`; a test reads it). */
+#[cfg(test)]
 pub const CLOCK_SKEW_MAX_MS: i64 = 5 * 60_000;
 
 /** A clock further off than this is worth telling the person about: near enough the server's limit to fail soon. */
@@ -487,6 +488,7 @@ impl std::fmt::Debug for VaultApi {
 
 impl VaultApi {
     /** @param build - the version Oxidian's manifest in the ready vault names */
+    #[cfg(test)]
     pub fn new(device: DeviceInfo, keys: DeviceKeys, build: String) -> VaultApi {
         VaultApi::with_clock(device, keys, build, Box::new(system_clock_ms))
     }
@@ -496,26 +498,12 @@ impl VaultApi {
         VaultApi { agent: crate::http::api_agent(), device, keys, build, clock, state: Mutex::new(SessionState { token: None, offset_ms: 0, skew_ms: None }) }
     }
 
-    /** @description The pairing this client signs in as. */
-    pub fn device(&self) -> &DeviceInfo {
-        &self.device
-    }
-
     /**
      * @description How far this computer's clock was from the server's at the last sign-in (positive: the server is
      *   ahead), when that was more than `CLOCK_SKEW_WARN_MS`: sync then needs the clock set right.
      */
     pub fn clock_skew_ms(&self) -> Option<i64> {
         self.state.lock().expect("never poisoned: nothing panics holding it").skew_ms.filter(|skew| skew.abs() > CLOCK_SKEW_WARN_MS)
-    }
-
-    /**
-     * @description Signs in now if there is no session or it is due for renewal.
-     * @throws `ApiError` 403 `revoked` when this device was removed from the vault; 401 when the server refuses the
-     *   signature even at its own time
-     */
-    pub fn sign_in(&self) -> Result<(), ApiError> {
-        self.token().map(drop)
     }
 
     /** @description The current session token, signing in first when needed. */
@@ -948,6 +936,7 @@ mod tests {
     fn health_reads_the_version_and_needs_nothing_else() {
         let server = TestServer::start(|request| {
             assert_eq!(request.path, "/api/health");
+            assert_eq!(request.method, "GET");
             Reply::json(200, serde_json::json!({ "ok": true, "protocol": 1, "version": "0.1.33", "autoUpdate": false }))
         });
         assert_eq!(health(&format!("{}/", server.origin)).unwrap(), Health { version: "0.1.33".into(), protocol: 1 });
@@ -978,6 +967,7 @@ mod tests {
     fn a_claim_sends_the_key_and_answers_the_ids() {
         let server = TestServer::start(|request| {
             assert_eq!(request.path, "/api/vaults/family/claim");
+            assert_eq!(request.method, "POST");
             assert_eq!(request.header("x-oxidian-protocol"), Some("1"));
             let body = request.json();
             assert_eq!(body, serde_json::json!({ "code": CODE, "deviceName": "Łukasz-PC", "publicKey": "PUB=" }), "no personName for a device code");
@@ -1136,6 +1126,7 @@ mod tests {
                 return Reply::json(200, serde_json::json!({ "token": "t", "expires": system_clock_ms() + 600_000 }));
             }
             assert_eq!(request.path, "/api/vaults/family/notes/texts");
+            assert_eq!(request.method, "POST");
             assert_eq!(request.json(), serde_json::json!({ "ids": ["n1", "n2", "n3"] }));
             // A BOM, a CR and a lone surrogate's replacement: bytes, not JSON text.
             let utf8 = STANDARD.encode("\u{feff}a\r\n\u{fffd}".as_bytes());

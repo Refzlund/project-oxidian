@@ -7,8 +7,11 @@
     folder? turn on its plugins?), asks a newcomer's few questions when the server offers them (their name,
     this computer's name, what it keeps of each folder: join_choices.rs), fetches the ready vault, installs
     Obsidian if missing or updates it if older than the newest (obsidian_step.rs), adds the vault to
-    Obsidian's vault list, turns its plugins on when the person ticked that, and opens it. The Oxidian plugin
-    inside the vault then joins by itself on its first start (it reads `.oxidian/join.json`, answers included).
+    Obsidian's vault list, turns its plugins on when the person ticked that, and opens it.
+    When the server and the vault's own Oxidian are new enough and the person answered the questions, setup joins
+    the vault itself before Obsidian opens: it claims the invite, downloads the files this computer keeps and stores
+    Oxidian's pairing (joining.rs; design setup-sync.md). Otherwise the Oxidian plugin inside the vault joins by
+    itself on its first start (it reads `.oxidian/join.json`, answers included), as before.
     See Docs/Easy setup (design).md → "The desktop installer".
 
     The flow below is the engine: it speaks to the person only through `ui::Ui`, so it runs the same behind
@@ -18,17 +21,14 @@
     end to end against a local server: `bun test ./installer/tests/local-join.test.ts` from the repository
     root. Screenshots of every screen: see shots.rs (the `screenshots` feature).
 
-    → KEY: the join code is only LOOKED at here (`/info`, `/folders`, `/vault.zip`); nothing in this program uses it up.
+    → KEY: the join code is only LOOKED at here (`/info`, `/folders`, `/vault.zip`); only joining.rs's claim uses it
+      up, and from then on every stop is resumable by running the same file again (its journal, journal.rs).
     → KEY: every question comes before the long work (download, install, update), so the person answers once
       and setup then runs to the finish by itself.
     → KEY: test switches (no window, no launches, a sandbox instead of the real AppData): see places.rs.
 */
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// → NOTE: device_keys, journal, pairing, presync and vault_api join the vault and download its files before
-//   Obsidian opens (design: setup-sync.md, §12 pieces 3-6). The flow below doesn't call them yet; wiring them in is
-//   its own piece, and until then their unused parts are allowed.
-#[allow(dead_code)]
 mod device_keys;
 mod failure;
 mod folder_tree;
@@ -37,7 +37,7 @@ mod join;
 mod join_choices;
 mod join_server;
 mod join_source;
-#[allow(dead_code)]
+mod joining;
 mod journal;
 mod leveldb;
 mod obsidian_app;
@@ -45,17 +45,14 @@ mod obsidian_release;
 mod obsidian_step;
 mod obsidian_version;
 mod paint;
-#[allow(dead_code)]
 mod pairing;
 mod places;
 mod plugin_trust;
-#[allow(dead_code)]
 mod presync;
 mod screens;
 #[cfg(feature = "screenshots")]
 mod shots;
 mod ui;
-#[allow(dead_code)]
 mod vault_api;
 mod vault_files;
 mod vault_list;
@@ -67,6 +64,7 @@ use std::path::{Path, PathBuf};
 use failure::{Context, Failure, Result, fail};
 use join::JoinTarget;
 use join_choices::{Choices, Questions};
+use joining::{Earlier, Joined, RealEffects};
 use join_server::{CodeState, FolderOffer, JoinInfo};
 use obsidian_step::Obsidian;
 use places::Places;
@@ -118,6 +116,10 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
         // REPORT: only a copy of Obsidian's settings older than 30 days stays; Oxidian or the next run removes it.
         eprintln!("[oxidian-setup] {e}");
     }
+    if let Err(e) = journal::remove_old(&journal::folder(&places.local_appdata), std::time::SystemTime::now()) {
+        // REPORT: a journal nobody finished stays a while longer; the next run tries again.
+        eprintln!("[oxidian-setup] {e}");
+    }
     let reopen = vault_list::Reopen::default();
     let result = join(ui, places, &reopen);
     if result.is_err() {
@@ -143,6 +145,14 @@ fn reopen_closed_vaults(places: &Places, reopen: &vault_list::Reopen) {
 fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()> {
     let exe = std::env::current_exe().context("Setup can't find its own file.")?;
     let target = join_source::find_join_target(ui, &exe)?;
+    // A join this link started earlier is finished first, asking nothing again: its code may be used by now, so
+    // the link check below would refuse it (design setup-sync.md, resume flow R).
+    let held = match joining::earlier(places, &target) {
+        Earlier::Busy => return Err(fail(joining::BUSY)),
+        Earlier::Resume(held, journal) => return resume(ui, places, reopen, held, *journal),
+        Earlier::Fresh(held) => Some(held),
+        Earlier::Unavailable => None,
+    };
     let agent = http::agent();
 
     ui.checking(&target.server);
@@ -155,7 +165,10 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     if offer == FolderOffer::Unusable {
         return Err(fail(USED_LINK));
     }
-    let questions = questions_for(&info, offer, &win::computer_name().unwrap_or_default());
+    // The server's version decides whether setup may join the vault itself; it needs no code.
+    let health = held.is_some().then(|| vault_api::health(&target.server).inspect_err(|e| eprintln!("[oxidian-setup] the server's version: {e}")).ok()).flatten();
+    let computer = win::computer_name().unwrap_or_default();
+    let questions = questions_for(&info, offer, &computer);
     let name = join::vault_folder_name(&info.vault_name);
     let (chosen, parent, trust) = choose_vault_folder(ui, places, &info, &target, &name, questions.is_some())?;
     let choices = match &questions {
@@ -163,6 +176,17 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
         None => None,
     };
 
+    let vault_label = info.vault_label();
+    let claim = joining::claim_names(choices.as_ref(), &computer);
+    let mut presync = held.and_then(|held| match joining::eligible(places.presync, health.as_ref(), &info.kind, claim.as_ref()) {
+        Ok(()) => Some(held),
+        Err(why) => {
+            eprintln!("[oxidian-setup] joining as before: {why}");
+            joining::forget(held);
+            None
+        }
+    });
+    ui.plan(&vault_label, if presync.is_some() { &Step::ALL } else { &Step::PLAIN });
     let progress = ui.progress();
     progress.open_cancel();
     ui.step(Step::Link, StepState::Done);
@@ -172,19 +196,64 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     let ready_vault = join_server::ready_vault(&agent, &target, &info.by_label(), progress)?;
     ui.step(Step::Vault, StepState::Done);
     progress.stop_if_cancelled()?;
+    // The vault's own Oxidian must import setup's list of files.
+    let build = match presync.take().map(|held| (joining::vault_plugin(vault_files::read_entry(&ready_vault, joining::OWN_MANIFEST).as_deref()), held)) {
+        Some((Ok(build), held)) => Some((build, held)),
+        Some((Err(why), held)) => {
+            eprintln!("[oxidian-setup] joining as before: {why}");
+            joining::forget(held);
+            ui.plan(&vault_label, &Step::PLAIN);
+            None
+        }
+        None => None,
+    };
 
     // The vaults Close Obsidian closes (on either close question) reopen as before (vault_list.rs).
     let obsidian = obsidian_step::ensure(ui, places, &agent, reopen)?;
     progress.stop_if_cancelled()?;
+
+    let mut written = None;
+    if let (Some((build, held)), Some(claim), Some(choices)) = (build, claim, choices.as_ref()) {
+        let start = joining::Start { target: &target, vault_name: &info.vault_name, vault_label: &vault_label, ready_vault: &ready_vault, chosen: &chosen, parent: &parent, name: &name, trust, choices, claim, build };
+        match joining::join(ui, &RealEffects { places, reopen }, places, held, &start)? {
+            Joined::Done { vault, app_id, plugins, synced } => return finish_joined(ui, places, reopen, &obsidian, &vault_label, (vault, app_id, plugins, synced)),
+            Joined::AsBefore { written: earlier } => written = earlier,
+        }
+    }
+    let vault = match written {
+        Some((vault, answers_lost)) => Vault::Written { vault, answers_lost },
+        None => Vault::ToWrite { ready_vault: &ready_vault, chosen, parent: &parent, name: &name, choices: choices.as_ref() },
+    };
+    as_before(ui, places, reopen, &obsidian, &vault_label, trust, vault)
+}
+
+/** The vault's folder for today's flow: still to write, or written already (a join that turned back). */
+enum Vault<'a> {
+    ToWrite { ready_vault: &'a [u8], chosen: PathBuf, parent: &'a Path, name: &'a str, choices: Option<&'a Choices> },
+    Written { vault: PathBuf, answers_lost: Option<String> },
+}
+
+/**
+ * @description The end of today's flow, where Oxidian joins on its first start: Obsidian closed, the vault written
+ *   (unless it is already), listed, and the finish.
+ */
+fn as_before(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen, obsidian: &Obsidian, vault_label: &str, trust: bool, vault: Vault) -> Result<()> {
+    let progress = ui.progress();
     obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || obsidian_step::close_obsidian(places, reopen), false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
     progress.close_cancel()?;
     ui.step(Step::List, StepState::Running);
-    // Minutes may have passed since the offer: take the next free name if the chosen folder filled up.
-    let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
-    progress.update(&format!("Writing the vault into {}", vault.display()), None);
-    let answers_lost = write_vault(&ready_vault, &vault, choices.as_ref())?;
+    let (vault, answers_lost) = match vault {
+        Vault::ToWrite { ready_vault, chosen, parent, name, choices } => {
+            // Minutes may have passed since the offer: take the next free name if the chosen folder filled up.
+            let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(parent, name) };
+            progress.update(&format!("Writing the vault into {}", vault.display()), None);
+            let answers_lost = write_vault(ready_vault, &vault, choices)?;
+            (vault, answers_lost)
+        }
+        Vault::Written { vault, answers_lost } => (vault, answers_lost),
+    };
     // → NOTE: no test grades this hand-over (unattended end-to-end runs never press Close Obsidian); the
     //   button's own test calls `register` with `Reopen::ids` itself (obsidian_step.rs).
     let listed = vault_list::register(&places.obsidian_json(), &vault, &reopen.ids());
@@ -194,11 +263,39 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     ui.step(Step::List, StepState::Done);
 
     let hand_over = Real { places, obsidian: &obsidian.exe, vault: &vault };
-    let ending = Ending { listed, trust, reopening: !reopen.ids().is_empty(), answers_lost };
-    finish(ui, &hand_over, &obsidian, &vault, &info, ending)
+    let ending = Ending { listed, plugins: Plugins::AtFinish { trust }, reopening: !reopen.ids().is_empty(), answers_lost, synced: None };
+    finish(ui, &hand_over, obsidian, &vault, vault_label, ending)
 }
 
-/** Why setup stops for a code the server calls used (on `/info` or `/folders`). */
+/** @description The finish after setup joined the vault itself: the pairing and trust answer are stored already. */
+fn finish_joined(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen, obsidian: &Obsidian, vault_label: &str, joined: (PathBuf, String, Option<String>, ui::Synced)) -> Result<()> {
+    let (vault, app_id, plugins, synced) = joined;
+    let hand_over = Real { places, obsidian: &obsidian.exe, vault: &vault };
+    let ending = Ending { listed: Ok(app_id), plugins: Plugins::WithPairing(plugins), reopening: !reopen.ids().is_empty(), answers_lost: None, synced: Some(synced) };
+    finish(ui, &hand_over, obsidian, &vault, vault_label, ending)
+}
+
+/**
+ * @description Resume flow R: a join this setup file started earlier, finished with its key and answers. Obsidian
+ *   is checked again first (the join may have stopped long ago); the steps shown are only those left.
+ */
+fn resume(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen, held: journal::Held, journal: journal::Journal) -> Result<()> {
+    let vault_label = join_server::label(&journal.vault_name, "Vault");
+    let trust = journal.trust;
+    let steps: &[Step] = if journal.state == journal::State::Stored { &[Step::Obsidian, Step::List] } else { &[Step::Obsidian, Step::Join, Step::Files, Step::List] };
+    ui.plan(&vault_label, steps);
+    let progress = ui.progress();
+    progress.open_cancel();
+    let obsidian = obsidian_step::ensure(ui, places, &http::agent(), reopen)?;
+    progress.stop_if_cancelled()?;
+    match joining::resume(ui, &RealEffects { places, reopen }, held, journal)? {
+        Joined::Done { vault, app_id, plugins, synced } => finish_joined(ui, places, reopen, &obsidian, &vault_label, (vault, app_id, plugins, synced)),
+        Joined::AsBefore { written: Some((vault, answers_lost)) } => as_before(ui, places, reopen, &obsidian, &vault_label, trust, Vault::Written { vault, answers_lost }),
+        Joined::AsBefore { written: None } => unreachable!("a resumed join's folder is written"),
+    }
+}
+
+/** Why setup stops for a code the server calls used (on `/info` or `/folders`, or a claim). */
 const USED_LINK: &str = "This link has been used or has expired. Join links work once.\n\nAsk the person who sent it to make a new one.";
 
 /// The newcomer's questions for this code and the server's `/folders` answer, or None to ask nothing.
@@ -240,17 +337,18 @@ fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf, trust: bool, mor
 /**
  * @description What the finish screen shows.
  * @param listed - how adding the vault to Obsidian's list went
- * @param plugins - how turning on the vault's plugins went; None when it wasn't tried
+ * @param plugins - how turning on the vault's plugins went (or why it failed); None when it wasn't tried
  */
-fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>, obsidian: &Obsidian, plugins: Option<&Result<plugin_trust::Trusted>>) -> Finished {
+fn finished(vault_label: &str, vault: &Path, listed: &Result<String>, obsidian: &Obsidian, plugins: Option<&std::result::Result<String, String>>) -> Finished {
     Finished {
         answers_lost: None,
-        vault: info.vault_label(),
+        synced: None,
+        vault: vault_label.to_string(),
         folder: vault.to_path_buf(),
         unlisted: listed.as_ref().err().map(ToString::to_string),
         old_obsidian: obsidian.old.clone(),
         plugins_on: matches!(plugins, Some(Ok(_))),
-        trust_failed: plugins.and_then(|result| result.as_ref().err()).map(ToString::to_string),
+        trust_failed: plugins.and_then(|result| result.as_ref().err()).cloned(),
     }
 }
 
@@ -340,40 +438,51 @@ impl HandOver for Real<'_> {
 struct Ending {
     /** The vault's id in Obsidian's list, or why it isn't there (then the plugins can't be turned on). */
     listed: Result<String>,
-    /** The person ticked "turn on this vault's plugins". */
-    trust: bool,
+    /** Whether and how the vault's plugins are turned on. */
+    plugins: Plugins,
     /** Close Obsidian closed vaults that the list now marks open again (`launch_link`). */
     reopening: bool,
     /** Why the person's answers couldn't be added to the join file, when they couldn't. */
     answers_lost: Option<String>,
+    /** What setup downloaded when it joined the vault itself; None when Oxidian joins. */
+    synced: Option<ui::Synced>,
+}
+
+/** How the vault's plugins come to be on. */
+enum Plugins {
+    /** Today's flow: turned on at the finish when the person ticked the box (`trust`). */
+    AtFinish { trust: bool },
+    /** Setup joined: turned on in the pairing's own batch (how, for the log); None when the box was unticked. */
+    WithPairing(Option<String>),
 }
 
 /**
- * @description The end of setup. Turns on the vault's plugins when the person ticked that (Obsidian is closed
- *   now, and starts only at the end, after the finish screen), tells the person what happens next (or what to
- *   choose in Obsidian's trust question when the plugins aren't on), then opens the vault when they ask for
- *   it (or only Obsidian, when the vault list couldn't be written).
+ * @description The end of setup. Turns on the vault's plugins when the person ticked that, unless they went on with
+ *   the pairing already (Obsidian is closed now, and starts only at the end, after the finish screen), tells the
+ *   person what happens next (or what to choose in Obsidian's trust question when the plugins aren't on), then
+ *   opens the vault when they ask for it (or only Obsidian, when the vault list couldn't be written).
  * @param ending - how the work before went (see `Ending`)
  */
-fn finish(ui: &dyn Ui, hand_over: &dyn HandOver, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, ending: Ending) -> Result<()> {
-    let Ending { listed, trust, reopening, answers_lost } = ending;
+fn finish(ui: &dyn Ui, hand_over: &dyn HandOver, obsidian: &Obsidian, vault: &Path, vault_label: &str, ending: Ending) -> Result<()> {
+    let Ending { listed, plugins, reopening, answers_lost, synced } = ending;
     // → GOTCHA: strictly before Obsidian starts: an Obsidian starting while this holds its settings' lock can
     //   destroy them (plugin_trust.rs).
-    let plugins = match (&listed, trust) {
-        (Ok(id), true) => Some(hand_over.turn_on_plugins(id)),
+    let plugins: Option<std::result::Result<String, String>> = match (&listed, plugins) {
+        (Ok(id), Plugins::AtFinish { trust: true }) => Some(hand_over.turn_on_plugins(id).map(|trusted| format!("{trusted:?}")).map_err(|e| e.to_string())),
+        (Ok(_), Plugins::WithPairing(how)) => how.map(Ok),
         _ => None,
     };
     if let Some(Err(e)) = &plugins {
         // REPORT: Obsidian then asks, as it did before setup could answer for the person; the finish screen says so.
         eprintln!("[oxidian-setup] couldn't turn on the vault's plugins: {e}");
     }
-    let open = ui.done(&Finished { answers_lost, ..finished(info, vault, &listed, obsidian, plugins.as_ref()) });
+    let open = ui.done(&Finished { answers_lost, synced, ..finished(vault_label, vault, &listed, obsidian, plugins.as_ref()) });
     let launch = launch_link(listed.is_ok(), reopening, vault);
 
     let id = listed.as_ref().map_or("no", String::as_str);
     let plugins = match &plugins {
         None => "not asked".to_string(),
-        Some(Ok(trusted)) => format!("on ({trusted:?})"),
+        Some(Ok(trusted)) => format!("on ({trusted})"),
         Some(Err(_)) => "failed".to_string(),
     };
     eprintln!("[oxidian-setup] done: vault={} listed={id} plugins={plugins} obsidian={}", vault.display(), obsidian.exe.display());
@@ -406,6 +515,8 @@ mod tests {
             dry_run: true,
             unattended: true,
             releases: String::new(),
+            presync: true,
+            hooks: crate::places::TestHooks::default(),
         };
         let list = places.obsidian_json();
         std::fs::create_dir_all(list.parent().unwrap()).unwrap();
@@ -466,11 +577,11 @@ mod tests {
         assert!(shown.who.starts_with("Eve The vault's server: https://safe.example.com made this link to add this computer for Mallory to"), "{}", shown.who);
 
         let current = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
-        let done = finished(&hostile, Path::new(r"C:\Docs\Family"), &Err(fail("access denied")), &current, None);
+        let done = finished(&hostile.vault_label(), Path::new(r"C:\Docs\Family"), &Err(fail("access denied")), &current, None);
         assert!(!done.vault.chars().any(unsafe_char) && !done.ready().chars().any(unsafe_char), "{:?}", done.vault);
         assert_eq!(done.vault, shown.vault);
         assert_eq!(done.unlisted.as_deref(), Some("access denied"));
-        assert_eq!(finished(&hostile, Path::new("C:\\x"), &Ok("0123".into()), &current, None).unlisted, None);
+        assert_eq!(finished(&hostile.vault_label(), Path::new("C:\\x"), &Ok("0123".into()), &current, None).unlisted, None);
         assert_eq!(done.old_obsidian, None);
     }
 
@@ -508,6 +619,9 @@ mod tests {
         fn questions(&self, questions: &Questions) -> Result<Option<join_choices::Answers>> {
             self.inner.questions(questions)
         }
+        fn plan(&self, vault: &str, steps: &[Step]) {
+            self.inner.plan(vault, steps);
+        }
         fn step(&self, step: Step, state: StepState) {
             self.inner.step(step, state);
         }
@@ -531,8 +645,8 @@ mod tests {
     fn end(recorder: &Recorder, listed: Result<String>, trust: bool) -> (Vec<String>, Finished) {
         let obsidian = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
         let vault = Path::new(r"C:\Docs\Family");
-        let ending = Ending { listed, trust, reopening: false, answers_lost: None };
-        finish(recorder, recorder, &obsidian, vault, &info("person", "Arthur", "Family", None), ending).unwrap();
+        let ending = Ending { listed, plugins: Plugins::AtFinish { trust }, reopening: false, answers_lost: None, synced: None };
+        finish(recorder, recorder, &obsidian, vault, "Family", ending).unwrap();
         (recorder.calls.lock().unwrap().clone(), recorder.shown.lock().unwrap().clone().expect("the finish screen showed"))
     }
 
@@ -566,8 +680,8 @@ mod tests {
     fn with_vaults_to_reopen_obsidian_starts_without_a_link() {
         let recorder = Recorder::default();
         let obsidian = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
-        let ending = Ending { listed: Ok("0123456789abcdef".into()), trust: true, reopening: true, answers_lost: None };
-        finish(&recorder, &recorder, &obsidian, Path::new(r"C:\Docs\Family"), &info("person", "Arthur", "Family", None), ending).unwrap();
+        let ending = Ending { listed: Ok("0123456789abcdef".into()), plugins: Plugins::AtFinish { trust: true }, reopening: true, answers_lost: None, synced: None };
+        finish(&recorder, &recorder, &obsidian, Path::new(r"C:\Docs\Family"), "Family", ending).unwrap();
         assert_eq!(*recorder.calls.lock().unwrap(), ["turn on 0123456789abcdef", "finish screen", "start plain"]);
     }
 
@@ -631,6 +745,8 @@ mod tests {
             dry_run: true,
             unattended: true,
             releases: String::new(),
+            presync: true,
+            hooks: crate::places::TestHooks::default(),
         };
         let half_made = places.appdata.join("obsidian").join("Local Storage").join("leveldb-before-oxidian-setup.new");
         std::fs::create_dir_all(&half_made).unwrap();

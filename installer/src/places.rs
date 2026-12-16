@@ -13,6 +13,13 @@
       default; a link the program would ask for comes from `OXIDIAN_SETUP_LINK`.
       `OXIDIAN_SETUP_RELEASES=<url>` (read ONLY with OXIDIAN_SETUP_SANDBOX) replaces Obsidian's release list
       on GitHub with a test's own, so tests never ask api.github.com.
+    → KEY: `OXIDIAN_SETUP_PRESYNC=0` makes setup leave joining to Oxidian, as before it could join itself (design
+      setup-sync.md §4, step 8): for tests of that flow, and as a way out for a person it fails for.
+    → KEY: test hooks for joining before Obsidian opens, read ONLY with OXIDIAN_SETUP_SANDBOX (`TestHooks`):
+      `OXIDIAN_SETUP_TEST_QUICK=1` waits no time between tries; `OXIDIAN_SETUP_TEST_EXIT_AFTER_FILES=<n>` ends the
+      process (exit code 3) once n files have come down, as a crash would; `OXIDIAN_SETUP_TEST_SKIP_AFTER_FILES=<n>`
+      presses Skip then, as the person would; `OXIDIAN_SETUP_TEST_CLOCK_MS=<ms>` sets
+      the clock setup signs in with that far off (negative: behind).
 */
 
 use std::path::PathBuf;
@@ -41,6 +48,36 @@ pub struct Places {
     pub unattended: bool,
     /** Obsidian's release list: GitHub's, or in a test sandbox the test's own (`OXIDIAN_SETUP_RELEASES`). */
     pub releases: String,
+    /** Setup may join the vault and download its files itself (unless `OXIDIAN_SETUP_PRESYNC=0`). */
+    pub presync: bool,
+    /** What a test sandbox asks of the join (always the default outside one). */
+    pub hooks: TestHooks,
+}
+
+/** Test hooks for joining before Obsidian opens: read only in a test sandbox (see the file's header). */
+#[derive(Debug, Clone, Default)]
+pub struct TestHooks {
+    /** Wait no time between tries (claims, downloads): `OXIDIAN_SETUP_TEST_QUICK=1`. */
+    pub quick: bool,
+    /** End the process (exit code 3), as a crash would, once this many files have come down. */
+    pub exit_after_files: Option<u64>,
+    /** Press Skip, as the person would, once this many files have come down. */
+    pub skip_after_files: Option<u64>,
+    /** Sign in with the clock this far off, in milliseconds (negative: behind). */
+    pub clock_offset_ms: i64,
+}
+
+impl TestHooks {
+    /** @description The hooks a sandboxed run's environment asks for. */
+    fn from_env() -> TestHooks {
+        let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<i64>().ok());
+        TestHooks {
+            quick: flag("OXIDIAN_SETUP_TEST_QUICK"),
+            exit_after_files: number("OXIDIAN_SETUP_TEST_EXIT_AFTER_FILES").and_then(|n| u64::try_from(n).ok()),
+            skip_after_files: number("OXIDIAN_SETUP_TEST_SKIP_AFTER_FILES").and_then(|n| u64::try_from(n).ok()),
+            clock_offset_ms: number("OXIDIAN_SETUP_TEST_CLOCK_MS").unwrap_or(0),
+        }
+    }
 }
 
 fn flag(name: &str) -> bool {
@@ -61,6 +98,7 @@ impl Places {
     pub fn from_env() -> Result<Places> {
         let dry_run = flag("OXIDIAN_SETUP_DRY_RUN");
         let unattended = unattended();
+        let presync = std::env::var_os("OXIDIAN_SETUP_PRESYNC").is_none_or(|v| v != "0");
 
         if let Some(root) = env_dir("OXIDIAN_SETUP_SANDBOX") {
             return Ok(Places {
@@ -73,6 +111,8 @@ impl Places {
                 dry_run,
                 unattended,
                 releases: std::env::var("OXIDIAN_SETUP_RELEASES").ok().filter(|url| !url.is_empty()).unwrap_or_else(|| RELEASES.to_string()),
+                presync,
+                hooks: TestHooks::from_env(),
             });
         }
 
@@ -83,7 +123,7 @@ impl Places {
         let documents = crate::win::documents_folder()
             .or_else(|| env_dir("USERPROFILE").map(|home| home.join("Documents")))
             .ok_or_else(|| fail("Windows didn't say where your Documents folder is."))?;
-        Ok(Places { appdata, local_appdata, program_files, documents, temp: std::env::temp_dir(), sandboxed: false, dry_run, unattended, releases: RELEASES.to_string() })
+        Ok(Places { appdata, local_appdata, program_files, documents, temp: std::env::temp_dir(), sandboxed: false, dry_run, unattended, releases: RELEASES.to_string(), presync, hooks: TestHooks::default() })
     }
 
     /** Obsidian's vault list. */

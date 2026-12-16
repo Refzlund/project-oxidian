@@ -75,31 +75,78 @@ impl Reopen {
  * @throws when the existing text isn't the JSON object shape above
  */
 pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new_id: impl FnMut() -> String, reopen: &[String]) -> Result<(String, String)> {
-    let mut root = match existing.map(str::trim).filter(|t| !t.is_empty()) {
-        None => Map::new(),
-        Some(text) => match serde_json::from_str::<Value>(text).context("Obsidian's vault list isn't readable.")? {
-            Value::Object(map) => map,
-            _ => return Err(fail("Obsidian's vault list isn't in the shape setup knows.")),
-        },
+    let mut root = parsed(existing)?;
+    let vaults = vaults_of(&mut root)?;
+    let stale = drop_same_folder(vaults, vault_path);
+    let id = loop {
+        let id = new_id();
+        if well_formed(&id) && !vaults.contains_key(&id) && !stale.contains(&id) {
+            break id;
+        }
     };
-    let vaults = match root.entry("vaults").or_insert_with(|| Value::Object(Map::new())) {
-        Value::Object(vaults) => vaults,
-        _ => return Err(fail("Obsidian's vault list isn't in the shape setup knows.")),
-    };
+    add_open(vaults, &id, vault_path, now_ms, reopen);
+    Ok((serde_json::to_string(&Value::Object(root)).expect("a JSON value always serialises"), id))
+}
 
+/**
+ * @description `with_vault` under an id chosen earlier (setup chose it before claiming, and stored this device's
+ *   pairing in Obsidian's settings under it: `<id>-oxidian-sync-device`), so the vault must be listed under exactly
+ *   that id. An entry for the same folder under another id goes, as in `with_vault`; the same id already listed
+ *   for this folder (a run that stopped after writing the list) is written again.
+ * @throws when the text isn't the shape above, `id` isn't 16 lowercase hex digits, or `id` is listed for
+ *   another folder (Obsidian or another setup took it meanwhile: the pairing would land on that vault)
+ */
+pub fn with_vault_as(existing: Option<&str>, vault_path: &str, now_ms: u64, id: &str, reopen: &[String]) -> Result<String> {
+    if !well_formed(id) {
+        return Err(fail("Setup's id for the vault isn't one Obsidian uses."));
+    }
+    let mut root = parsed(existing)?;
+    let vaults = vaults_of(&mut root)?;
+    let listed_elsewhere = vaults.get(id).is_some_and(|entry| !entry.get("path").and_then(Value::as_str).is_some_and(|p| same_folder(p, vault_path)));
+    if listed_elsewhere {
+        return Err(fail("Obsidian's vault list already has another vault under the id setup chose for this one."));
+    }
+    drop_same_folder(vaults, vault_path);
+    add_open(vaults, id, vault_path, now_ms, reopen);
+    Ok(serde_json::to_string(&Value::Object(root)).expect("a JSON value always serialises"))
+}
+
+/** @description Whether `id` is shaped as Obsidian's vault ids: 16 lowercase hex digits. */
+fn well_formed(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/** @description The list's top object; an empty or missing file is an empty list. @throws for another shape */
+fn parsed(existing: Option<&str>) -> Result<Map<String, Value>> {
+    match existing.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(Map::new()),
+        Some(text) => match serde_json::from_str::<Value>(text).context("Obsidian's vault list isn't readable.")? {
+            Value::Object(map) => Ok(map),
+            _ => Err(fail("Obsidian's vault list isn't in the shape setup knows.")),
+        },
+    }
+}
+
+/** @description The list's `vaults` object, made when missing. @throws when it isn't an object */
+fn vaults_of(root: &mut Map<String, Value>) -> Result<&mut Map<String, Value>> {
+    match root.entry("vaults").or_insert_with(|| Value::Object(Map::new())) {
+        Value::Object(vaults) => Ok(vaults),
+        _ => Err(fail("Obsidian's vault list isn't in the shape setup knows.")),
+    }
+}
+
+/** @description Removes every entry for `vault_path` (see `with_vault`), keeping the others in order. @returns their ids */
+fn drop_same_folder(vaults: &mut Map<String, Value>, vault_path: &str) -> Vec<String> {
     let same_path = |entry: &Value| entry.get("path").and_then(Value::as_str).is_some_and(|p| same_folder(p, vault_path));
     let stale: Vec<String> = vaults.iter().filter(|(_, entry)| same_path(entry)).map(|(id, _)| id.clone()).collect();
     // `retain` keeps the other entries in Obsidian's order.
     vaults.retain(|_, entry| !same_path(entry));
-    let id = loop {
-        let id = new_id();
-        let well_formed = id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if well_formed && !vaults.contains_key(&id) && !stale.contains(&id) {
-            break id;
-        }
-    };
+    stale
+}
 
-    let entry = vaults.entry(id.clone()).or_insert_with(|| json!({}));
+/** @description Lists `vault_path` under `id`, open, and marks `reopen` open again. */
+fn add_open(vaults: &mut Map<String, Value>, id: &str, vault_path: &str, now_ms: u64, reopen: &[String]) {
+    let entry = vaults.entry(id.to_string()).or_insert_with(|| json!({}));
     if !entry.is_object() {
         *entry = json!({});
     }
@@ -108,8 +155,6 @@ pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new
     fields.insert("ts".into(), json!(now_ms));
     fields.insert("open".into(), json!(true));
     mark_open_in(vaults, reopen);
-
-    Ok((serde_json::to_string(&Value::Object(root)).expect("a JSON value always serialises"), id))
 }
 
 /// Marks each of `ids` open in `vaults`, skipping ids no longer listed; nothing else changes.
@@ -165,22 +210,64 @@ fn same_folder(a: &str, b: &str) -> bool {
  * @returns the vault's id in the list
  */
 pub fn register(list_file: &Path, vault: &Path, reopen: &[String]) -> Result<String> {
-    let existing = match std::fs::read_to_string(list_file) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).context("Couldn't read Obsidian's vault list."),
-    };
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let existing = read(list_file)?;
     let new_id = || crate::win::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
-    let (text, id) = with_vault(existing.as_deref(), &vault.to_string_lossy(), now_ms, new_id, reopen)?;
+    let (text, id) = with_vault(existing.as_deref(), &vault.to_string_lossy(), now_ms(), new_id, reopen)?;
+    replace(list_file, &text)?;
+    Ok(id)
+}
 
+/**
+ * @description `register` under the id setup chose before claiming (`with_vault_as`): the pairing it stored in
+ *   Obsidian's settings is found only under that id.
+ * @throws as `with_vault_as`, or when the file can't be read or written
+ */
+pub fn register_as(list_file: &Path, vault: &Path, id: &str, reopen: &[String]) -> Result<()> {
+    let existing = read(list_file)?;
+    let text = with_vault_as(existing.as_deref(), &vault.to_string_lossy(), now_ms(), id, reopen)?;
+    replace(list_file, &text)
+}
+
+/**
+ * @description An id for a new vault, free in the list at `list_file` now, which the list can take later
+ *   (`register_as`): the list reads as `with_vault` expects. Setup checks this before claiming an invite, so a list
+ *   it can't add to never strands a pairing it stored.
+ * @throws when the list can't be read, or isn't the shape `with_vault` knows
+ */
+pub fn free_id(list_file: &Path) -> Result<String> {
+    let existing = read(list_file)?;
+    let mut root = parsed(existing.as_deref())?;
+    let vaults = vaults_of(&mut root)?;
+    loop {
+        let id: String = crate::win::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
+        if !vaults.contains_key(&id) {
+            return Ok(id);
+        }
+    }
+}
+
+/** @description The list's text, None when there is no file. */
+fn read(list_file: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(list_file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("Couldn't read Obsidian's vault list."),
+    }
+}
+
+/** @description Now, as Obsidian's `ts`: milliseconds since 1970. */
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/** @description Writes `text` beside the list, flushed, and moves it over the list (making its folder if missing). */
+fn replace(list_file: &Path, text: &str) -> Result<()> {
     let folder = list_file.parent().ok_or_else(|| fail("Obsidian's vault list has no folder."))?;
     std::fs::create_dir_all(folder).context("Couldn't create Obsidian's settings folder.")?;
     let staged = folder.join("obsidian.json.oxidian-setup");
     write_durably(&staged, text.as_bytes()).context("Couldn't write Obsidian's vault list.")?;
     // std's rename replaces the target in one step on Windows (MoveFileEx with MOVEFILE_REPLACE_EXISTING).
-    std::fs::rename(&staged, list_file).context("Couldn't write Obsidian's vault list.")?;
-    Ok(id)
+    std::fs::rename(&staged, list_file).context("Couldn't write Obsidian's vault list.")
 }
 
 /// Writes `bytes` and flushes them to the disk, so a power cut after the rename can't leave an empty list.
@@ -294,6 +381,41 @@ mod tests {
             assert!(with_vault(Some(text), r"C:\New", 1, ids(&["0123456789abcdef"]), &[]).is_err(), "{text}");
         }
         assert!(with_vault(Some("  \n"), r"C:\New", 1, ids(&["0123456789abcdef"]), &[]).is_ok(), "an empty file is a new list");
+    }
+
+    /// The id setup chose before claiming is the one the vault is listed under: a stale entry for the folder goes,
+    /// the same id for the same folder is written again (a run that resumes), another folder's id is refused.
+    #[test]
+    fn a_vault_registered_as_a_chosen_id_gets_exactly_that_id_or_a_refusal() {
+        let before = r#"{"vaults":{"1111111111111111":{"path":"D:\\Work","ts":2,"open":true},"0123456789abcdef":{"path":"c:/users/a/family/","ts":1}},"frame":"hidden"}"#;
+        let text = with_vault_as(Some(before), r"C:\Users\a\Family", 5, "fedcba9876543210", &["1111111111111111".into()]).unwrap();
+        assert_eq!(text, r#"{"vaults":{"1111111111111111":{"path":"D:\\Work","ts":2,"open":true},"fedcba9876543210":{"path":"C:\\Users\\a\\Family","ts":5,"open":true}},"frame":"hidden"}"#);
+        let again = with_vault_as(Some(&text), r"C:\Users\a\Family", 6, "fedcba9876543210", &[]).unwrap();
+        let again: Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["vaults"].as_object().unwrap().len(), 2, "written again, not twice");
+        assert_eq!(again["vaults"]["fedcba9876543210"]["ts"], 6);
+        let taken = with_vault_as(Some(before), r"C:\Users\a\Other", 5, "1111111111111111", &[]).unwrap_err();
+        assert!(taken.to_string().contains("another vault under the id"), "{taken}");
+        assert!(with_vault_as(Some(before), r"C:\New", 5, "XYZ", &[]).is_err(), "not an id");
+        assert!(with_vault_as(Some("[]"), r"C:\New", 5, "fedcba9876543210", &[]).is_err(), "a list setup doesn't know");
+    }
+
+    #[test]
+    fn a_free_id_is_free_and_an_unknown_list_is_refused_before_anything_is_claimed() {
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-free-id-{}", std::process::id()));
+        let list = dir.join("obsidian.json");
+        let id = free_id(&list).expect("no list yet: any id");
+        assert!(well_formed(&id));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&list, r#"{"vaults":[]}"#).unwrap();
+        assert!(free_id(&list).is_err());
+        std::fs::write(&list, r#"{"vaults":{"0123456789abcdef":{"path":"C:\\A"}}}"#).unwrap();
+        let id = free_id(&list).unwrap();
+        register_as(&list, Path::new(r"C:\B"), &id, &[]).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+        assert_eq!(after["vaults"][&id]["path"], r"C:\B");
+        assert_eq!(after["vaults"]["0123456789abcdef"]["path"], r"C:\A");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

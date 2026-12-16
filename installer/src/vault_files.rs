@@ -124,6 +124,28 @@ pub fn unpack(zip_bytes: &[u8], vault: &Path) -> Result<usize> {
     Ok(plan.len())
 }
 
+/**
+ * @description One file of the ready vault, read without unpacking it (setup reads the vault's own Oxidian
+ *   version from it before deciding how to join).
+ * @param inside - its path inside the vault, `/`-separated (`.obsidian/plugins/project-oxidian/manifest.json`)
+ * @returns its bytes; None when the zip has no such file, or isn't one setup can read
+ */
+pub fn read_entry(zip_bytes: &[u8], inside: &str) -> Option<Vec<u8>> {
+    let wanted: PathBuf = inside.split('/').collect();
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).ok()?;
+    for index in 0..archive.len().min(MAX_ENTRIES) {
+        let name = archive.by_index_raw(index).ok()?.name().ok()?.to_string();
+        if entry_path(&name).is_none_or(|(_, rest)| rest != wanted) {
+            continue;
+        }
+        let mut entry = archive.by_index(index).ok()?;
+        let mut bytes = Vec::new();
+        entry.by_ref().take(MAX_TOTAL_BYTES).read_to_end(&mut bytes).ok()?;
+        return Some(bytes);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +167,14 @@ mod tests {
             writer.write_all(bytes).unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn one_file_is_read_from_the_ready_vault_without_unpacking_it() {
+        let zip = stored_zip(&[("Family/.oxidian/join.json", b"{}"), ("Family/.obsidian/plugins/project-oxidian/manifest.json", br#"{"version":"0.2.1"}"#)]);
+        assert_eq!(read_entry(&zip, ".obsidian/plugins/project-oxidian/manifest.json").as_deref(), Some(&br#"{"version":"0.2.1"}"#[..]));
+        assert_eq!(read_entry(&zip, ".obsidian/plugins/project-oxidian/main.js"), None);
+        assert_eq!(read_entry(b"not a zip", ".oxidian/join.json"), None);
     }
 
     #[test]

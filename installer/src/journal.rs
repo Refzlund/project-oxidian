@@ -276,6 +276,7 @@ fn lock_path(journal: &Path) -> PathBuf {
 
 impl Held {
     /** @description The journal file's path. */
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }

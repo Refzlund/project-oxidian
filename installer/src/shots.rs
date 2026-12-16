@@ -132,7 +132,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         more: true,
     };
     let ticked = Offer { trust: true, ..offer.clone() };
-    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None };
+    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None };
     let plugins_on = Finished { plugins_on: true, ..finished.clone() };
     let trust_failed = Finished { trust_failed: Some("Obsidian's settings aren't in a shape setup knows, so it left them alone.".into()), ..finished.clone() };
     let names = NamesForm { vault: "Family Home".into(), ask_person: true, person: "Basia".into(), device: "BASIA-LAPTOP".into(), missing: false, more: true };
