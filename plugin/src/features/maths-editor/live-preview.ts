@@ -22,9 +22,14 @@
 	  decorations over one range only one is drawn: the higher-precedence one, or at equal precedence the
 	  one registered first, which is Obsidian's (measured with CodeMirror 6.43 on happy-dom; Obsidian 1.15.1
 	  adds its Live Preview decorations at default precedence, before the plugins' extensions). So Oxidian's
-	  is `Prec.highest`. Obsidian's widget is then never drawn, so MathJax doesn't run for it either. A
-	  larger replacement wins over a smaller one inside it whatever their precedence, so a table's or
+	  is `Prec.highest`. Obsidian's replacement is then never drawn, so MathJax doesn't run for it either.
+	  But while the selection touches a `$$` formula (the caret at an edge), Obsidian draws its maths AFTER
+	  the formula instead, as a preview, which no replacement ending there hides: `obsidian-preview.ts` hides
+	  it. A larger replacement wins over a smaller one inside it whatever their precedence, so a table's or
 	  callout's widget would hide Oxidian's maths even where `blockRanges` missed it.
+	→ KEY: a block has an empty line below it while the cursor is right after it (always when it ends the
+	  note, as Obsidian's own has): the caret shows there, and what is typed or entered there goes on a new
+	  line after the block (`line-below-block.ts`).
 	→ GOTCHA: the keys are `Prec.highest` too: the formatting feature's Backspace and ← (`Prec.high`,
 	  registered earlier) would otherwise see them first.
 */
@@ -35,6 +40,8 @@ import { closeFloatingField, followFloatingField, hostOfFormula, MathsWidget, op
 import { blockField, blocksOf, drawnRange, formulaField, formulasOf } from './formula-state'
 import { noteLatex } from './contexts'
 import { formulaAt, type BlockRange, type Formula } from './formulas'
+import { enterBelowBlock, lineBeforeComposition, lineBelowOf, tableCellEditsNoNote, typingBelowBlock } from './line-below-block'
+import { hideObsidianPreviews } from './obsidian-preview'
 
 /** What the maths editor needs from its host. */
 export interface MathsEditorConfig extends MathsWidgetContext {
@@ -100,26 +107,59 @@ export function mathsDecorations(state: EditorState, config: MathsEditorConfig):
 		const floating = blockOf(blocksOf(state), formula)?.kind === 'callout'
 		const covered = selectionCovers(state, formula)
 		const widget = new MathsWidget(latexOf(state, formula), formula.display, block, covered, state.readOnly, config, floating)
-		ranges.push(Decoration.replace({ widget, block }).range(from, to))
+		// A block's line below it, for the cursor right after it (`line-below-block.ts`).
+		const lineBelow = block ? lineBelowOf(state, to) : {}
+		ranges.push(Decoration.replace({ widget, block, ...lineBelow }).range(from, to))
 	}
 	return Decoration.set(ranges, true)
 }
 
-/** The decorations, re-made when the text, the selection, the formulas, read-only or the mode change. */
-function decorationField(config: MathsEditorConfig) {
-	return StateField.define<DecorationSet>({
-		create: (state) => mathsDecorations(state, config),
-		update(decorations, tr) {
-			const changed =
-				tr.docChanged ||
-				tr.selection ||
-				formulasOf(tr.state) !== formulasOf(tr.startState) ||
-				tr.state.readOnly !== tr.startState.readOnly ||
-				config.isLivePreview(tr.state) !== config.isLivePreview(tr.startState)
-			return changed ? mathsDecorations(tr.state, config) : decorations
-		},
-		provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))]
-	})
+/** The decorations for a state: none without the maths editor's configuration. */
+function decorationsOf(state: EditorState): DecorationSet {
+	const config = state.facet(mathsEditorConfig)
+	return config ? mathsDecorations(state, config) : Decoration.none
+}
+
+/**
+ * The formulas Oxidian draws (`mathsDecorations`), re-made when the text, the selection, the formulas,
+ * read-only, the mode or the configuration (`editsNote`) change. They are the editor's atomic ranges too.
+ */
+export const drawnFormulas = StateField.define<DecorationSet>({
+	create: decorationsOf,
+	update(decorations, tr) {
+		const config = tr.state.facet(mathsEditorConfig)
+		const changed =
+			tr.docChanged ||
+			tr.selection ||
+			tr.reconfigured ||
+			formulasOf(tr.state) !== formulasOf(tr.startState) ||
+			tr.state.readOnly !== tr.startState.readOnly ||
+			(!!config && config.isLivePreview(tr.state) !== config.isLivePreview(tr.startState))
+		return changed ? decorationsOf(tr.state) : decorations
+	},
+	provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))]
+})
+
+/**
+ * @description The formula the cursor is at an edge of, on the side a key goes: at its delimiter, or, for a
+ * block, at its drawing's edge past the spaces around its `$$` on their lines (where the cursor stands on
+ * the line below a block whose `$$` has spaces after it).
+ * @param state - the editor state
+ * @param head - the cursor
+ * @param edge - which side of the cursor the formula must be: `after` (→, Delete) or `before` (←, Backspace)
+ * @returns the formula, or null
+ */
+function formulaBeside(state: EditorState, head: number, edge: 'after' | 'before'): Formula | null {
+	const formulas = formulasOf(state)
+	const touching = formulaAt(formulas, head)
+	if (touching && head === (edge === 'after' ? touching.from : touching.to)) return touching
+	const line = state.doc.lineAt(head)
+	if (head !== (edge === 'after' ? line.from : line.to)) return null
+	const past = edge === 'after' ? line.to - line.text.trimStart().length : line.from + line.text.trimEnd().length
+	const formula = formulaAt(formulas, past)
+	if (!formula) return null
+	const drawn = drawnRange(state.doc, formula)
+	return drawn.block && head === (edge === 'after' ? drawn.from : drawn.to) ? formula : null
 }
 
 /**
@@ -131,10 +171,8 @@ function decorationField(config: MathsEditorConfig) {
 export function enterFormula(view: EditorView, edge: 'after' | 'before'): boolean {
 	const { selection } = view.state
 	if (selection.ranges.length !== 1 || !selection.main.empty) return false
-	const head = selection.main.head
-	const formula = formulaAt(formulasOf(view.state), head)
-	if (!formula || head !== (edge === 'after' ? formula.from : formula.to)) return false
-	const host = hostOfFormula(view, formula)
+	const formula = formulaBeside(view.state, selection.main.head, edge)
+	const host = formula && hostOfFormula(view, formula)
 	return !!host && openField(host, edge === 'after' ? 'start' : 'end')
 }
 
@@ -150,11 +188,16 @@ const floatingFields = ViewPlugin.define((view) => ({
  * @returns the extension to register
  */
 export function mathsEditorExtension(config: MathsEditorConfig): Extension {
+	const drawn = drawnFormulas
 	return [
 		mathsEditorConfig.of(config),
 		formulaField,
 		blockField,
-		Prec.highest(decorationField(config)),
+		Prec.highest(drawn),
+		hideObsidianPreviews(drawn),
+		typingBelowBlock(drawn),
+		lineBeforeComposition(drawn),
+		tableCellEditsNoNote,
 		floatingFields,
 		Prec.highest(
 			keymap.of([
@@ -162,7 +205,8 @@ export function mathsEditorExtension(config: MathsEditorConfig): Extension {
 				{ key: 'ArrowLeft', run: (view) => enterFormula(view, 'before') },
 				// Deleting next to a formula enters it rather than deleting it whole (it is one atomic range).
 				{ key: 'Delete', run: (view) => enterFormula(view, 'after') },
-				{ key: 'Backspace', run: (view) => enterFormula(view, 'before') }
+				{ key: 'Backspace', run: (view) => enterFormula(view, 'before') },
+				{ key: 'Enter', run: (view) => enterBelowBlock(view, drawn) }
 			])
 		)
 	]
