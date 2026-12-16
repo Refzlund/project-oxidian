@@ -82,3 +82,42 @@ test('a local change made while the note is mid-swap is sent once it is whole, n
 	expect(n.note.segments()[0].toString()).toBe('a\nb\n');
 	live.close();
 });
+
+test('released, the note is let go without its document written over the file; nothing more goes either way', async () => {
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, 'a\n');
+	const calls: string[] = [];
+	const note = {
+		fileId: 'f',
+		doc,
+		segments: () => [doc.getText('content')],
+		keys: () => ['f'],
+		onLayout() {},
+		awareness: null as never,
+		level: 'edit' as const,
+		onClosed() {},
+		close: () => calls.push('close'),
+		release: (base?: string) => calls.push(`release ${base ?? '(agreed)'}`)
+	};
+	const view = recordingView('a\n');
+	const live = new LiveText(note as unknown as LiveNote, view);
+	const handed = view.got.length;
+	live.release();
+	expect(calls).toEqual(['release (agreed)']);
+	// Let go: someone else's change doesn't reach the view, and a change of the view's isn't sent.
+	doc.getText('content').insert(0, 'theirs ');
+	view.text_ = 'a\nmine\n';
+	live.changed();
+	live.sync();
+	await Bun.sleep(0);
+	expect(view.got.length).toBe(handed);
+	expect(doc.getText('content').toString()).toBe('theirs a\n');
+	// Once only, whichever way it's let go again.
+	live.release('x');
+	live.close();
+	expect(calls).toEqual(['release (agreed)']);
+	// A base, when given, is what the file is merged against.
+	const again = new LiveText(note as unknown as LiveNote, recordingView('theirs a\n'));
+	again.release('saved\n');
+	expect(calls).toEqual(['release (agreed)', 'release saved\n']);
+});

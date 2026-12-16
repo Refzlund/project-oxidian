@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 import { MarkdownView } from 'obsidian'
+import { EditorState } from '@codemirror/state'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
@@ -197,7 +198,7 @@ describe('the first start of a pairing the setup program made', () => {
 		const { sync, env } = await started()
 		await sync.stop()
 		env.disk.set('N.md', 'one\n')
-		const cm = { state: { doc: { toString: () => 'one\n' } } }
+		const cm = { state: EditorState.create({ doc: 'one\n' }) }
 		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'N.md' }, editor: { cm }, getMode: () => 'source' })
 		;(env.app.workspace as unknown as { getLeavesOfType: () => unknown[] }).getLeavesOfType = () => [{ view }]
 		const opened: string[] = []
@@ -231,6 +232,17 @@ describe('the first start of a pairing the setup program made', () => {
 		waiting = false
 		emit(false)
 		emit(true)
+		expect(refreshed).toBe(2)
+		await sync.stop()
+	})
+
+	test("a note's read-only level changing brings a refresh, so an editor not bound follows it at once", async () => {
+		const { sync } = await started()
+		let refreshed = 0
+		sync.bindings.refresh = async () => void refreshed++
+		sync.engine!.events.emit('read-only', { path: 'N.md', readOnly: true })
+		expect(refreshed).toBe(1)
+		sync.engine!.events.emit('read-only', { path: 'N.md', readOnly: false })
 		expect(refreshed).toBe(2)
 		await sync.stop()
 	})

@@ -35,6 +35,11 @@ export interface LiveNote {
 	onLayout(fn: () => void): void;
 	awareness: Awareness;
 	level: 'read' | 'edit';
+	/**
+	 * Whether the server has answered this opening (since the last reconnect): until then `level` is a default
+	 * ('edit'), not the server's word.
+	 */
+	readonly answered?: boolean;
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
 	/**
@@ -90,6 +95,8 @@ export class NoteDocs {
 	private edited = new Map<string, number>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
+	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
+	leveled: (fileId: string, level: 'read' | 'edit') => void = () => {};
 	/** Whether the server takes one edit over several segments as one message (0.1.17+). */
 	batches = false;
 	/** Counts note bytes sent and received. */
@@ -580,6 +587,9 @@ export class NoteDocs {
 			get level() {
 				return entry.level;
 			},
+			get answered() {
+				return entry.opened;
+			},
 			onClosed: (fn) => listen(entry.closed, fn),
 			onLevel: (fn) => listen(entry.levelChanged, fn),
 			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
@@ -645,6 +655,7 @@ export class NoteDocs {
 			live.level = msg.level;
 			live.opened = true;
 			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
+			this.leveled(msg.file, msg.level);
 			live.settle();
 			this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();

@@ -483,8 +483,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#diskText = text
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
 		if (live.readOnly) {
-			// A reader's change (the properties sidebar) can't be sent, and the note is written back from the live
-			// document when it closes: said now, rather than lost without a word then.
+			// A reader's change (the properties sidebar) can't be sent (the server refuses a reader's edits): said
+			// now, rather than lost without a word later.
 			new Notice(`Oxidian: you can only read ${file.basename}, so this change to it isn't kept.`)
 			return
 		}
