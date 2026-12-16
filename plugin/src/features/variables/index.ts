@@ -9,6 +9,7 @@ import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
 import { registerStepsCommand } from './steps-command'
 import { registerAnswerMenu } from './answer-menu'
+import { registerCalculateInEditorMenu } from './formula-menu'
 import { registerExamplesNote } from './examples-note'
 import { registerInsertFunction } from './insert-function'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
@@ -19,7 +20,7 @@ import { registerSaveAgain } from './save-again'
 import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
-import { typesettingLoader } from './typeset'
+import { setAnswerFractions, typesettingLoader } from './typeset'
 import { registerHiddenRows } from '../image-properties/hidden-style-rows'
 import { onRatesChanged } from '../math/units/currency'
 
@@ -47,6 +48,8 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	registerStepsCommand(plugin, service)
 	// What maths can do, where it's needed: on an answer, by searching what functions do, and in a note of examples.
 	registerAnswerMenu(plugin, service)
+	// And the way back from its "Don't calculate", for a calculation with no formula to right-click.
+	registerCalculateInEditorMenu(plugin)
 	registerInsertFunction(plugin)
 	registerExamplesNote(plugin)
 	plugin.addCommand({
@@ -103,6 +106,8 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const typesetWhenAsked = typesettingLoader(loadMathJax, () => service.refresh.all())
 	const typesettingWanted = () => plugin.settings.data.math.enabled && plugin.settings.data.math.typesetAnswers !== 'never'
 	typesetWhenAsked(typesettingWanted())
+	// Before the listener below, so a change of the setting redraws answers at the new size.
+	followAnswerFractions(plugin.settings)
 	plugin.settings.onChange(() => {
 		changed()
 		rerenderReadingViews(plugin)
@@ -113,6 +118,18 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.register(onRatesChanged(() => service.refresh.all()))
 
 	return service
+}
+
+/**
+ * @description Writes and draws answers' fractions (`setAnswerFractions`) at the size the settings choose ("Answers
+ * as fractions"), now and whenever the settings change. Side effects: the size answers are written at, and a
+ * listener on the settings (called in the order listeners were added: add it before one that redraws answers).
+ * @param settings - the plugin's settings
+ */
+export function followAnswerFractions(settings: Pick<OxidianPlugin['settings'], 'data' | 'onChange'>) {
+	const follow = () => setAnswerFractions(settings.data.math.answerFractions)
+	follow()
+	settings.onChange(follow)
 }
 
 /**

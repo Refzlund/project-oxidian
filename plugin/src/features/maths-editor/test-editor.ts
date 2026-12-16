@@ -259,10 +259,13 @@ export function focusLeavesFieldsForNote(view: View) {
 export const keyInNote = (view: View, key: string) =>
 	runScopeHandlers(view, new window.KeyboardEvent('keydown', { key }) as unknown as KeyboardEvent, 'editor')
 
-/** Types `text` at the note's cursor as CodeMirror does: its input handlers first, then plain insertion. */
+/**
+ * Types `text` at the note's cursor as CodeMirror does: its input handlers first, then plain insertion, as
+ * the user's typing (`input.type`, CodeMirror's user event for it).
+ */
 export function typeInNote(view: View, text: string) {
 	const { from, to } = view.state.selection.main
-	const insert = () => view.state.update({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } })
+	const insert = () => view.state.update({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' })
 	for (const handler of view.state.facet(EditorView.inputHandler)) if (handler(view, from, to, text, insert)) return
 	view.dispatch(insert())
 }

@@ -16,7 +16,7 @@ export const mathsExamples = `# Maths examples
 What Oxidian's maths can do, in one note. Open it in Live Preview. Each line that ends in \`=\` shows its answer in orange after it.
 
 - **Tab** right after the \`=\`, or a click on the answer, writes the answer into the note.
-- **Right-click** an answer (or press and hold it on a phone) for what else it can do: show it as a fraction, find every solution, convert its unit, show its steps.
+- **Right-click** an answer (or press and hold it on a phone) for what else it can do: show it as a fraction, find every solution, convert its unit, show its steps, or not calculate it at all. To bring a line you chose not to calculate back, right-click its formula, or the line, and choose **Calculate**.
 - **Insert function…**, a command, finds a function by what it does: search "fraction" or "solve".
 - **Ctrl+Space** at the start of a line lists every function. Typing a function's name and \`(\`, such as \`EXACTLY(\`, shows its arguments.
 - A faint **?** after an \`=\` means the maths couldn't be worked out. Hover it to read why and how to write it instead (section 16).
@@ -478,7 +478,7 @@ $\\mathrm{round}(2.5)$ =
 
 Every formula in this note is drawn as maths. Click one to edit it as maths, never as LaTeX. To write a new one, type \`$$\` in a line, or run **Insert maths**. Then try typing these inside the new formula:
 
-- \`1/x\` gives a fraction with the cursor in the denominator.
+- \`1/x\` gives a fraction with the cursor in the denominator, full size even in a line of text (the setting **Full-size fractions** makes it smaller).
 - \`x^2\` gives a power; → leaves it.
 - \`>=\` gives ≥, \`+-\` gives ±, \`->\` gives →, \`*\` gives · (in an empty power, \`z^*\`, it stays), and \`alpha\` and a space give α.
 - \`sqrt\` and a space give √ with a box. \`int\` and a space give ∫ with boxes for the bounds and the dx: fill in 0, 1, x^2 and x, leave the formula, and type \` =\`. The answer is 1/3.

@@ -75,6 +75,22 @@ describe('withDefaults', () => {
 		expect(withDefaults({ math: { timesSign: 3 } }).math.timesSign).toBe('dot')
 	})
 
+	test('a typed fraction is full size unless turned off; anything but a boolean is the default', () => {
+		expect(defaultSettings.math.fullSizeFractions).toBe(true)
+		expect(withDefaults({}).math.fullSizeFractions).toBe(true)
+		expect(withDefaults({ math: { fullSizeFractions: false } }).math.fullSizeFractions).toBe(false)
+		expect(withDefaults({ math: { fullSizeFractions: 'no' } }).math.fullSizeFractions).toBe(true)
+		expect(withDefaults({ math: { fullSizeFractions: 0 } }).math.fullSizeFractions).toBe(true)
+	})
+
+	test('an answer’s fraction is \\dfrac unless \\frac is chosen; anything else is the default', () => {
+		expect(defaultSettings.math.answerFractions).toBe('dfrac')
+		expect(withDefaults({}).math.answerFractions).toBe('dfrac')
+		expect(withDefaults({ math: { answerFractions: 'frac' } }).math.answerFractions).toBe('frac')
+		expect(withDefaults({ math: { answerFractions: 'tfrac' } }).math.answerFractions).toBe('dfrac')
+		expect(withDefaults({ math: { answerFractions: true } }).math.answerFractions).toBe('dfrac')
+	})
+
 	test('keeps unknown top-level sections for future features', () => {
 		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
 	})

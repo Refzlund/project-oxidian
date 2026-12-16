@@ -9,7 +9,8 @@ import { settle, useTestDom, window } from './test-dom'
 useTestDom()
 const { keyboardLayouts, mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, systemKeyboardClass } = await import('./phone-keyboard')
 const { keyboardShownClass } = await import('./palette/palette-css')
-const { functionRow, paletteGroups, previewOf } = await import('./palette/palette-items')
+const { functionRow, paletteGroups, pickedLatex, previewOf } = await import('./palette/palette-items')
+const { keepFractionsLineSize } = await import('./conversions')
 const { body, editor, fieldsOf, focusLeaves, keyInNote, runtime, sinkOf, typeInNote } = await import('./test-editor')
 type Field = import('./test-editor').Field
 type Keycap = import('mathlive').VirtualKeyboardKeycap
@@ -44,10 +45,10 @@ afterEach(() => {
 	for (const element of added.splice(0)) element.remove()
 })
 
-/** A stand-in keyboard, set up on the test page. */
-function keyboardOnPage() {
+/** A stand-in keyboard, set up on the test page; typed fractions are the size `fraction` gives (full size by default). */
+function keyboardOnPage(fraction: () => 'dfrac' | 'frac' = () => 'dfrac') {
 	const keyboard = new StandInKeyboard()
-	const phone = setUpPhoneKeyboard(keyboard as never, window.document as unknown as Document)
+	const phone = setUpPhoneKeyboard(keyboard as never, window.document as unknown as Document, fraction)
 	setUp.push(phone)
 	return { keyboard, phone }
 }
@@ -80,7 +81,7 @@ const focusIn = (field: Field) => field.dispatchEvent(new window.FocusEvent('foc
 const focusOut = (field: Field) => field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }) as unknown as Event)
 
 describe('the layouts', () => {
-	const layouts = keyboardLayouts()
+	const layouts = keyboardLayouts('dfrac')
 	const ours = layouts.filter((layout) => typeof layout !== 'string') as RowsLayout[]
 
 	test('numbers first, then the palette’s groups, then letters and Greek', () => {
@@ -101,7 +102,7 @@ describe('the layouts', () => {
 		for (const layout of ours) {
 			const keys = layout.rows.slice(0, -1).flat() as Partial<Keycap>[]
 			const group = paletteGroups.find((candidate) => candidate.name === layout.label)!
-			expect(keys.map((key) => key.insert)).toEqual(group.items.map((item) => item.latex))
+			expect(keys.map((key) => key.insert)).toEqual(group.items.map((item) => pickedLatex(item, 'dfrac')))
 			for (const [index, item] of group.items.entries()) {
 				const key = keys[index]
 				// A function by its name as text, on a key twice as wide; anything else its tile's maths.
@@ -123,6 +124,15 @@ describe('the layouts', () => {
 		}
 	})
 
+	test('the Fraction key writes the size given, as the palette’s Fraction does; nothing else changes', () => {
+		const insertsOf = (size: 'dfrac' | 'frac') =>
+			(keyboardLayouts(size).filter((layout) => typeof layout !== 'string') as RowsLayout[]).flatMap((layout) => layout.rows.flat()).map((key) => (key as Partial<Keycap>).insert)
+		const [full, line] = [insertsOf('dfrac'), insertsOf('frac')]
+		expect(full).toContain('\\dfrac{#?}{#?}')
+		expect(line).toContain('\\frac{#?}{#?}')
+		expect(full.filter((insert, at) => insert !== line[at])).toEqual(['\\dfrac{#?}{#?}'])
+	})
+
 	test('the ids are distinct', () => {
 		expect(new Set(ours.map((layout) => layout.id)).size).toBe(ours.length)
 	})
@@ -131,9 +141,27 @@ describe('the layouts', () => {
 describe('setting the keyboard up', () => {
 	test('gives it the layouts, and dispose gives it MathLive’s own back', () => {
 		const { keyboard, phone } = keyboardOnPage()
-		expect(keyboard.layouts).toEqual(keyboardLayouts())
+		expect(keyboard.layouts).toEqual(keyboardLayouts('dfrac'))
 		phone.dispose()
 		expect(keyboard.layouts).toEqual(['default'])
+	})
+
+	test('a field that takes the focus gets the Fraction key at its size: the setting’s, a spreadsheet cell’s `\\frac`', async () => {
+		let chosen: 'dfrac' | 'frac' = 'dfrac'
+		const { keyboard, phone } = keyboardOnPage(() => chosen)
+		const note = await phoneField(phone.configure)
+		const cell = await phoneField((field) => {
+			keepFractionsLineSize(field)
+			phone.configure(field)
+		})
+		focusIn(cell)
+		expect(keyboard.layouts).toEqual(keyboardLayouts('frac'))
+		focusIn(note)
+		expect(keyboard.layouts).toEqual(keyboardLayouts('dfrac'))
+		// The setting, as it is when a field takes the focus.
+		chosen = 'frac'
+		focusIn(note)
+		expect(keyboard.layouts).toEqual(keyboardLayouts('frac'))
 	})
 
 	test('the body has the class while the keyboard shows', () => {

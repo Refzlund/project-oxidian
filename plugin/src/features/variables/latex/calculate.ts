@@ -116,6 +116,9 @@ const typesetTextError = 'Typeset maths ending in =, not a calculation'
 /** A relation or escape just before an `=` (`x \le =`), which makes it no asking `=`. */
 const relationEnd = /(?:[=<>!:\\≤≥≠≈]|\\(?:le|leq|leqslant|ge|geq|geqslant|lt|gt|ne|neq|approx|equiv|sim|simeq|cong|propto|coloneqq))$/
 
+/** A character of a quote's or callout's markers at a line's start (`> `, `> > `). */
+const quoteMark = /[> \t]/
+
 /** Whether an error is the one for typeset maths ending in `=` (`calculateQuery`), which nothing shows. */
 export const isTypesetText = (error: string): boolean => error === typesetTextError
 
@@ -149,9 +152,22 @@ export function equalsInMaths(text: string, region: MathsRegion): EqualsInMaths 
 	if (!after) return null
 
 	// The `=` is the last character before the closing delimiter, spaces aside: found in the note itself, as the
-	// region's LaTeX leaves out a quote's markers.
+	// region's LaTeX leaves out a quote's markers. So does this search: a closing `$$` on a line of its own in a
+	// quote or callout (`> $$`) has the line's markers before it.
 	let at = region.to - (region.display ? 2 : 1) - 1
-	while (at > region.from && /\s/.test(text[at])) at--
+	while (at > region.from) {
+		if (/\s/.test(text[at])) {
+			at--
+			continue
+		}
+		if (text[at] !== '>') break
+		// Back over the markers only, never to the line's start: a scan to it for each formula would make a long
+		// line of formulas take time growing with its length squared.
+		let markers = at
+		while (markers > region.from && quoteMark.test(text[markers - 1])) markers--
+		if (text[markers - 1] !== '\n') break
+		at = markers - 1
+	}
 	if (text[at] !== '=') return null
 	let from = at
 	while (from > region.from && /[ \t]/.test(text[from - 1])) from--

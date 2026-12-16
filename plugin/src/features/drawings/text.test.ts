@@ -71,7 +71,7 @@ async function drawn(text: string, mode: 'needed' | 'never'): Promise<string> {
 
 describe('drawing text boxes', () => {
 	test('a fraction answer is typeset, as the setting says', async () => {
-		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'needed')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{2}</span></span>')
+		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'needed')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\dfrac{1}{2}</span></span>')
 		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'never')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> 1/2</span>')
 	})
 

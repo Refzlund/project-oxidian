@@ -12,13 +12,16 @@ useTestDom()
 const { Decoration, EditorView, keymap, runScopeHandlers, ViewPlugin, WidgetType } = await import('@codemirror/view')
 const { EditorSelection, EditorState, Prec, StateField, Transaction } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
+type DecorationSet = import('@codemirror/view').DecorationSet
+type Widget = import('@codemirror/view').WidgetType
+type State = import('@codemirror/state').EditorState
 const { historyKeymap, undo, redo } = await import('@codemirror/commands')
 const Y = await import('yjs')
 const { Awareness } = await import('y-protocols/awareness')
 const { yCollab, ySyncAnnotation, yUndoManagerKeymap } = await import('y-codemirror.next')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
-const { formulasOf } = await import('./formula-state')
+const { drawnRange, formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
 const { insertLatex, insertMaths, insertMathsChange } = await import('./insert-maths')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
@@ -51,6 +54,67 @@ const obsidianLivePreview = (precedence: (e: Extension) => Extension) =>
 			{ decorations: (plugin) => plugin.decorations }
 		)
 	)
+
+/** A stand-in for Obsidian's MathJax widget of one formula, which knows its LaTeX. */
+class MathJaxStandIn extends WidgetType {
+	constructor(readonly latex: string) {
+		super()
+	}
+	// Equal for the same formula, so CodeMirror keeps its element when only the decoration around it is new.
+	eq(other: Widget) {
+		return other instanceof MathJaxStandIn && other.latex === this.latex
+	}
+	toDOM() {
+		const el = window.document.createElement('div') as unknown as HTMLElement
+		el.className = 'math math-block cm-embed-block'
+		el.dataset.latex = this.latex
+		return el
+	}
+}
+
+/**
+ * Obsidian 1.15.1's maths in Live Preview, read in its app.js (the Live Preview field that draws maths): each
+ * formula replaced by its widget, a block as one when it has its lines to itself, not inclusive at its end
+ * when it ends the note; but a `$$` formula the selection touches, an edge included, keeps its text, and its
+ * widget is drawn AFTER it, as a preview (`Decoration.widget({ block, side: 1 })`). A `$` formula touched
+ * only shows its text. (Obsidian touches only while the editor has the focus; the stand-in always does.)
+ * Registered before the maths editor, at default precedence, as Obsidian's.
+ */
+const obsidianMathJax = StateField.define<DecorationSet>({
+	create: (state) => mathJaxDecorations(state),
+	update: (_decorations, tr) => mathJaxDecorations(tr.state),
+	provide: (field) => EditorView.decorations.from(field)
+})
+
+/** The stand-in's decorations for a state (see `obsidianMathJax`). */
+function mathJaxDecorations(state: State): DecorationSet {
+	const ranges = []
+	for (const formula of formulasOf(state)) {
+		const touched = state.selection.ranges.some((range) => range.from <= formula.to && range.to >= formula.from)
+		const { block } = drawnRange(state.doc, formula)
+		const widget = new MathJaxStandIn(state.sliceDoc(formula.from, formula.to))
+		if (!touched) {
+			const endsNote = block && formula.to === state.doc.length
+			ranges.push(Decoration.replace({ widget, block, ...(endsNote ? { inclusiveEnd: false } : {}) }).range(formula.from, formula.to))
+		} else if (formula.display) ranges.push(Decoration.widget({ widget, block, side: 1 }).range(formula.to))
+	}
+	return Decoration.set(ranges, true)
+}
+
+/** The formulas Obsidian's stand-in shows (not hidden), by their text. */
+const shownMathJax = (view: View) =>
+	[...view.contentDOM.querySelectorAll<HTMLElement>('.math')].filter((el) => el.style.display !== 'none').map((el) => el.dataset.latex)
+
+/** Puts the cursor at the note's end, as a click below its last line does: a transaction of its own. */
+function clickAtEnd(view: View) {
+	view.dispatch({ selection: { anchor: view.state.doc.length }, userEvent: 'select.pointer' })
+}
+
+/** The line CodeMirror draws starting at a place, if any (a `.cm-line`, not a widget). */
+const lineAt = (view: View, pos: number) => [...view.contentDOM.querySelectorAll<HTMLElement>(':scope > .cm-line')].find((line) => view.posAtDOM(line) === pos) ?? null
+
+/** The line CodeMirror draws at the cursor, if any. */
+const lineAtCursor = (view: View) => lineAt(view, view.state.selection.main.head)
 
 /** What has the page's focus: a field (its keyboard sink, in its shadow root), the note, or something else. */
 function focusIn(view: View): 'field' | 'note' | 'elsewhere' {
@@ -216,6 +280,8 @@ describe('MathLive in this runtime', () => {
 			return field.getValue('latex')
 		}
 		expect(edited('x^2 + \\frac12')).toBe('x^2+\\frac121')
+		// A full-size fraction stays one (typing `/` makes them by default).
+		expect(edited('\\dfrac12 + \\dfrac{x}{y+1}')).toBe('\\dfrac12+\\dfrac{x}{y+1}1')
 		expect(edited('x^2 % note')).toBe('x^21')
 		expect(edited('\\newcommand{\\R}{\\mathbb{R}} \\R')).toBe('\\newcommand{\\mathbb{R}}\\R1')
 		expect(edited('\\color{red}{x}')).toBe('{x}1')
@@ -256,6 +322,8 @@ describe('MathLive in this runtime', () => {
 			'\\int_{}^{}{}\\,\\mathrm{d}{}',
 			'x \\leq y',
 			'\\frac{}{x}',
+			'\\dfrac{1}{2}',
+			'1\\dfrac{}{}',
 			'\\{\\{Budget\\$total\\}\\}',
 			'\\mathit{budget}\\cdot 2',
 			'5\\,\\mathrm{kg}',
@@ -308,6 +376,10 @@ describe('MathLive in this runtime', () => {
 		expect(runtime.mathlive.convertLatexToMarkup(sum, { defaultMode: 'inline-math' })).toBe(markup(`\\displaystyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, false).innerHTML).toBe(markup(`\\textstyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
+		// So a `\frac` in a sentence is drawn small, and a `\dfrac` there full size, as display maths draws a `\frac`.
+		const inLine = (latex: string) => runtime.renderStatic(doc, latex, false).innerHTML
+		expect(inLine('\\dfrac{1}{2}')).not.toBe(inLine('\\frac{1}{2}'))
+		expect(inLine('\\dfrac{1}{2}')).toBe(markup('\\textstyle \\displaystyle\\frac{1}{2}'))
 	})
 
 	test('a name’s box is drawn as the field draws it, and the scratch field reads it as a field does', () => {
@@ -471,6 +543,243 @@ describe('formulas in Live Preview', () => {
 		await typeInField(field, '+1')
 		expect(view.state.doc.toString()).toBe('Before\n  $$\nE=mc^2+1\n$$ \nAfter')
 		view.destroy()
+	})
+})
+
+describe('the cursor beside a block (Obsidian’s preview, the line below)', () => {
+	test('a click below a block that ends the note: one drawing of it, the cursor on a line below it, and what is typed goes on a new line after the block', () => {
+		const note = 'Area $1 \\cdot 2 =$\n\n$$\n1 + 1\n$$'
+		const view = editor(`Area |$1 \\cdot 2 =$\n\n$$\n1 + 1\n$$`, { before: [obsidianMathJax] })
+		// Below a block that ends the note, a line always, as Obsidian draws its own: where the click lands.
+		expect(lineAt(view, note.length)).not.toBeNull()
+		clickAtEnd(view)
+		// Obsidian previews the block the cursor touches; Oxidian's maths covers its text, so it would be a copy.
+		expect(shownMathJax(view)).toEqual([])
+		expect(hostsOf(view).length).toBe(2)
+		expect(lineAtCursor(view)).not.toBeNull()
+		typeInNote(view, 'x')
+		typeInNote(view, 'y')
+		expect(shown(view)).toBe(`${note}\nxy|`)
+		// The block is still one, on its own lines.
+		expect(hostsOf(view)[1].tagName).toBe('DIV')
+		undo(view)
+		expect(shown(view)).toBe(`${note}|`)
+		// Text put in with the cursor left before it (a plugin's pair, its closing half): the cursor goes onto the
+		// new line too, not back to the block's end.
+		view.dispatch({ changes: { from: note.length, insert: ')' }, selection: { anchor: note.length }, userEvent: 'input.type' })
+		expect(shown(view)).toBe(`${note}\n|)`)
+		view.destroy()
+	})
+
+	test('Obsidian’s preview is hidden wherever the cursor touches a formula Oxidian draws: either edge of a block, beside a `$$` formula in a line', () => {
+		for (const marked of ['Before\n$$\n1 + 1\n$$|\nAfter', 'Before\n|$$\n1 + 1\n$$\nAfter', 'Before\n$$1 + 1$$|\nAfter', 'Text $$1+1$$| more', 'Text |$$1+1$$ more']) {
+			const at = marked.indexOf('|')
+			const view = editor(marked.replace('|', ''), { before: [obsidianMathJax] })
+			view.dispatch({ selection: { anchor: at } })
+			expect([marked, shownMathJax(view), hostsOf(view).length]).toEqual([marked, [], 1])
+			view.destroy()
+		}
+	})
+
+	test('what Obsidian draws of a formula left to it stays, its preview too, also right after one of Oxidian’s', () => {
+		const left = editor('Before\n$$\n\\color{red}{1}\n$$', { before: [obsidianMathJax] })
+		clickAtEnd(left)
+		expect(shownMathJax(left)).toEqual(['$$\n\\color{red}{1}\n$$'])
+		expect(hostsOf(left).length).toBe(0)
+		left.destroy()
+		// Beside a preview that is hidden (the cursor right after Oxidian's block), Obsidian's own drawing of a
+		// formula left to it, elsewhere in the note, stays.
+		const both = editor('Before\n$$\n1 + 1\n$$\nText $$\\color{red}{x}$$ end', { before: [obsidianMathJax] })
+		both.dispatch({ selection: { anchor: both.state.doc.toString().indexOf('\nText') } })
+		// The premises: Oxidian draws a formula, and Obsidian draws, besides the preview, one of its own.
+		expect(hostsOf(both).length).toBe(1)
+		expect(both.contentDOM.querySelectorAll('.math').length).toBe(2)
+		expect(shownMathJax(both)).toEqual(['$$\\color{red}{x}$$'])
+		both.destroy()
+		// Its replacement starts where Oxidian's formula ends: kept, though Obsidian previews the first one there too.
+		const adjacent = editor('$$a$$$$\\color{red}{b}$$', { before: [obsidianMathJax] })
+		adjacent.dispatch({ selection: { anchor: 0 } })
+		expect(shownMathJax(adjacent)).toContain('$$\\color{red}{b}$$')
+		adjacent.destroy()
+	})
+
+	test('maths inside another widget at a formula’s end (an answer’s) is no preview, and stays', () => {
+		/** A stand-in for a Variables answer drawn after its formula, with maths of Obsidian's class inside it. */
+		class AnswerStandIn extends WidgetType {
+			toDOM() {
+				const answer = window.document.createElement('span') as unknown as HTMLElement
+				answer.className = 'oxidian-answer'
+				const maths = window.document.createElement('span') as unknown as HTMLElement
+				maths.className = 'math'
+				maths.dataset.latex = 'answer'
+				answer.appendChild(maths)
+				return answer
+			}
+		}
+		const line = 'Area $$1+1=$$ here'
+		const end = line.indexOf(' here')
+		const answer = EditorView.decorations.of(Decoration.set([Decoration.widget({ widget: new AnswerStandIn(), side: 2 }).range(end)]))
+		const view = editor(line, { before: [obsidianMathJax, answer] })
+		view.dispatch({ selection: { anchor: end } })
+		expect(shownMathJax(view)).toEqual(['answer'])
+		view.destroy()
+	})
+
+	test('a preview inside a mark (a search match over the formula’s end) is hidden too', () => {
+		const line = 'Area $$1+1$$ here'
+		const searchMatch = EditorView.decorations.of(Decoration.set([Decoration.mark({ class: 'cm-searchMatch' }).range(0, line.length)]))
+		const view = editor(line, { before: [obsidianMathJax, searchMatch] })
+		view.dispatch({ selection: { anchor: line.indexOf(' here') } })
+		// The premise: the preview sits in the mark's span, not in the line itself.
+		expect(view.contentDOM.querySelector('.cm-searchMatch .math')).not.toBeNull()
+		expect(shownMathJax(view)).toEqual([])
+		view.destroy()
+	})
+
+	test('a preview hidden shows again once it is one of a formula Oxidian no longer draws (the cursor inside it)', () => {
+		const view = editor('Before\n$$\n1 + 1\n$$\nAfter', { before: [obsidianMathJax] })
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('\nAfter') } })
+		expect(shownMathJax(view)).toEqual([])
+		// Inside it (search, Vim): Oxidian's maths steps aside for its text, and Obsidian's preview is the drawing.
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('+') } })
+		expect(hostsOf(view).length).toBe(0)
+		expect(shownMathJax(view)).toEqual(['$$\n1 + 1\n$$'])
+		view.destroy()
+	})
+
+	test('the cursor right after a block in the middle of a note has a line below it; typing there goes on a new line between the block and the text', async () => {
+		const view = editor('Before\n$$\n1 + 1\n$$\n|After', { before: [obsidianMathJax] })
+		const lines = () => view.contentDOM.querySelectorAll(':scope > .cm-line').length
+		// Away from the block, no line of its own: the text after it follows it at once.
+		expect(lines()).toBe(2)
+		// ← from the line below: right after the block, which CodeMirror draws with a line below it for the cursor.
+		view.dispatch({ selection: { anchor: view.state.selection.main.head - 1 } })
+		expect(lines()).toBe(3)
+		expect(lineAtCursor(view)).not.toBeNull()
+		expect(shownMathJax(view)).toEqual([])
+		typeInNote(view, 'x')
+		expect(shown(view)).toBe('Before\n$$\n1 + 1\n$$\nx|\nAfter')
+		view.destroy()
+	})
+
+	test('Enter below a block makes the line it is on and a new one; a composition starting there gets its line first', () => {
+		const view = editor('Before\n$$\n1 + 1\n$$', { before: [obsidianMathJax] })
+		clickAtEnd(view)
+		expect(keyInNote(view, 'Enter')).toBe(true)
+		expect(shown(view)).toBe('Before\n$$\n1 + 1\n$$\n\n|')
+		view.destroy()
+
+		const composing = editor('Before\n$$\n1 + 1\n$$', { before: [obsidianMathJax] })
+		clickAtEnd(composing)
+		composing.contentDOM.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }) as unknown as Event)
+		expect(shown(composing)).toBe('Before\n$$\n1 + 1\n$$\n|')
+		composing.destroy()
+
+		// A composition's own steps are never moved (the browser loses track of them): here one right after the
+		// block, as if it had begun without its line.
+		const step = editor('Before\n$$\n1 + 1\n$$', { before: [obsidianMathJax] })
+		clickAtEnd(step)
+		step.dispatch({ changes: { from: step.state.doc.length, insert: 'é' }, userEvent: 'input.type.compose' })
+		expect(step.state.doc.toString()).toBe('Before\n$$\n1 + 1\n$$é')
+		step.destroy()
+	})
+
+	test('typing, Enter and compositions are unchanged elsewhere: after text, after a formula in a line, after a block left to Obsidian, inside a field’s formula', () => {
+		for (const [marked, typed] of [
+			['Plain text|', 'Plain textx|'],
+			['Area $x$|', 'Area $x$x|'],
+			['Text $$1+1$$| more', 'Text $$1+1$$x| more'],
+			['Before\n$$\n\\color{red}{1}\n$$|', 'Before\n$$\n\\color{red}{1}\n$$x|']
+		]) {
+			const view = editor(marked, { before: [obsidianMathJax] })
+			// Enter there is Obsidian's (none in the test editor), and a composition starts on the line as it is.
+			expect([marked, keyInNote(view, 'Enter')]).toEqual([marked, false])
+			view.contentDOM.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }) as unknown as Event)
+			expect([marked, shown(view)]).toEqual([marked, marked])
+			typeInNote(view, 'x')
+			expect([marked, shown(view)]).toEqual([marked, typed])
+			view.destroy()
+		}
+		// Below a block, a change that isn't the user's input (sync's, another plugin's) is written as it is, and so
+		// is input that changes the note elsewhere.
+		const synced = editor('Before\n$$\n1 + 1\n$$|', { before: [obsidianMathJax] })
+		synced.dispatch({ changes: { from: synced.state.doc.length, insert: 'z' } })
+		expect(synced.state.doc.toString()).toBe('Before\n$$\n1 + 1\n$$z')
+		synced.destroy()
+		const elsewhere = editor('Before\n$$\n1 + 1\n$$|', { before: [obsidianMathJax] })
+		elsewhere.dispatch({ changes: { from: 0, insert: 'Q' }, userEvent: 'input.type' })
+		expect(elsewhere.state.doc.toString()).toBe('QBefore\n$$\n1 + 1\n$$')
+		elsewhere.destroy()
+		// A read-only note: Enter below a block writes nothing.
+		const readOnly = editor('Before\n$$\n1 + 1\n$$|', { before: [obsidianMathJax], readOnly: true })
+		expect(keyInNote(readOnly, 'Enter')).toBe(false)
+		expect(readOnly.state.doc.toString()).toBe('Before\n$$\n1 + 1\n$$')
+		readOnly.destroy()
+	})
+
+	test('“Insert maths” and a palette pick on the line below a block start their formula on that line, its field open', async () => {
+		const block = 'Before\n$$\n1 + 1\n$$'
+		for (const [after, pick, written] of [
+			['', undefined, '\n$$\n\n$$'],
+			['', '\\frac{#?}{#?}', '\n$\\frac{}{}$'],
+			['\nAfter', undefined, '\n$$\n\n$$'],
+			['\nAfter', '\\frac{#?}{#?}', '\n$\\frac{}{}$']
+		] as const) {
+			const view = editor(`${block}${after}`, { before: [obsidianMathJax] })
+			view.dispatch({ selection: { anchor: block.length }, userEvent: 'select.pointer' })
+			const inserted = pick === undefined ? insertMaths(view) : insertLatex(view, pick)
+			await settle()
+			const label = `${JSON.stringify(after)} ${pick ?? 'Insert maths'}`
+			expect([label, inserted, view.state.doc.toString()]).toEqual([label, true, `${block}${written}${after}`])
+			// The note's cursor at the new formula, on the new line, and its field with the focus.
+			expect([label, view.state.selection.main.head, focusIn(view), fieldsOf(view).length]).toEqual([label, block.length + 1, 'field', 1])
+			view.destroy()
+		}
+	})
+
+	test('in a table cell’s editor (no note), a lone block has no line below it, and typing and Enter after it stay Obsidian’s', async () => {
+		const wrapper = window.document.createElement('div') as unknown as HTMLElement
+		wrapper.className = 'table-cell-wrapper'
+		body().appendChild(wrapper)
+		const view = editor('$$x^2$$', { before: [obsidianMathJax], parent: wrapper })
+		// (Known for one once CodeMirror has put it in its wrapper.)
+		await settle()
+		expect(lineAt(view, view.state.doc.length)).toBeNull()
+		expect(keyInNote(view, 'Enter')).toBe(false)
+		typeInNote(view, 'a')
+		expect(view.state.doc.toString()).toBe('$$x^2$$a')
+		view.destroy()
+		wrapper.remove()
+	})
+
+	test('below a block in a list item, the new line starts with the item’s indentation (typing and Enter)', () => {
+		const block = '- item\n  $$\n  1 + 1\n  $$'
+		for (const [key, written] of [
+			['x', '\n  x|'],
+			['Enter', '\n  \n  |']
+		]) {
+			const view = editor(`${block}\n- next`, { before: [obsidianMathJax] })
+			view.dispatch({ selection: { anchor: block.length } })
+			expect([key, lineAtCursor(view)]).not.toEqual([key, null])
+			if (key === 'Enter') keyInNote(view, key)
+			else typeInNote(view, key)
+			expect([key, shown(view)]).toEqual([key, `${block}${written}\n- next`])
+			view.destroy()
+		}
+	})
+
+	test('Backspace on the line below a block whose `$$` has spaces after it enters the block, as without them; Delete before one with spaces in front too', () => {
+		for (const [marked, key, at] of [
+			['Before\n$$\n1 + 1\n$$  |\nAfter', 'Backspace', 'end'],
+			['Before\n|  $$\n1 + 1\n$$\nAfter', 'Delete', 'start']
+		] as const) {
+			const view = editor(marked, { before: [obsidianMathJax] })
+			const text = view.state.doc.toString()
+			expect([key, keyInNote(view, key)]).toEqual([key, true])
+			const [field] = fieldsOf(view)
+			expect([key, view.state.doc.toString(), field?.position]).toEqual([key, text, at === 'end' ? field?.lastOffset : 0])
+			view.destroy()
+		}
 	})
 })
 

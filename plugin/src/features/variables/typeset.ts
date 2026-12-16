@@ -6,10 +6,12 @@
 	better than a line of text: fractions stacked, powers raised, matrices as grids ([[Answers as rendered
 	maths]]). The setting picks when: only for answers that need it (the default), always, or never.
 
-	  answerLatex(value)            a value's LaTeX, and whether it needs typesetting (pure)
+	  answerLatex(value, fraction)  a value's LaTeX, and whether it needs typesetting (pure)
 	  typesetLatex(answer, mode)    the LaTeX to draw for an answer, or null to show its text
 	  setAnswerContent(el, …)       fills an answer's element with its text or its drawn maths
-	  latexToWrite(answer)          the second way to write an answer: `$…$` (Tab and a click write note syntax)
+	  latexToWrite(answer, size?)   the second way to write an answer: `$…$` (Tab and a click write note syntax)
+	  setAnswerFractions(size)      the size an answer's fractions are written at, from the settings
+	  answerFractionSize()          that size, now
 
 	→ KEY: the LaTeX comes from `math/symbolic/print.ts`'s printer for expressions, and its `latexText` for
 	  any text, so a `\text{…}` holds what it shows (F4).
@@ -22,11 +24,17 @@
 	  own in Live Preview (a pop-out window's, there); Reading view and drawings make theirs with Obsidian's
 	  `createSpan`, in the main window's.
 	→ GOTCHA: drawn maths takes `currentColor`, so it is the answer colour without a style of its own.
+	→ KEY: an answer's fractions are `\dfrac` (full size) or `\frac`, as the settings choose
+	  (`setAnswerFractions`, Arthur 2026-12-16, `\dfrac` by default), both where it is written as LaTeX and
+	  where it is drawn: the drawing shows what "Insert the answer as LaTeX" would write. A power's are
+	  `\frac` either way (`math/symbolic/print.ts`). Held here, as the answer drawer is, so the many places
+	  that draw or write an answer need not each be handed the setting.
 */
 
 import { finishRenderMath, renderMath } from 'obsidian'
 import { latexSyntax, latexText } from '../math/symbolic/print'
 import type { TextStyle } from '../math/text-style'
+import type { FractionSize } from '../math/notation-symbols'
 import { isRich } from '../math/value'
 import { noteNumber, noteText } from '../math/value-text'
 import { isCellError } from '../sheets/model'
@@ -51,23 +59,24 @@ const latexStyle: TextStyle = {
 }
 
 /**
- * A value as LaTeX for rendered maths: `\frac{1}{3}`, `1.26765060023 \times 10^{30}`, a matrix in brackets,
+ * A value as LaTeX for rendered maths: `\dfrac{1}{3}`, `1.26765060023 \times 10^{30}`, a matrix in brackets,
  * an expression by `latexSyntax`. Null for a value with nothing to show (an empty answer).
- * @example answerLatex(exact(1n, 2n)) // { latex: '\\frac{1}{2}', needed: true }
- * @example answerLatex(5) // { latex: '5', needed: false }
+ * @param fraction - the size its fractions are written at: `dfrac` full size, `frac` the line's
+ * @example answerLatex(exact(1n, 2n), 'dfrac') // { latex: '\\dfrac{1}{2}', needed: true }
+ * @example answerLatex(5, 'dfrac') // { latex: '5', needed: false }
  */
-export function answerLatex(value: unknown): AnswerLatex | null {
+export function answerLatex(value: unknown, fraction: FractionSize): AnswerLatex | null {
 	if (value === null || value === undefined) return null
 	if (typeof value === 'number') return numberLatex(value)
 	if (typeof value === 'boolean' || typeof value === 'string' || isCellError(value)) return plainText(formatValue(value))
-	if (Array.isArray(value)) return listLatex(value)
+	if (Array.isArray(value)) return listLatex(value, fraction)
 	if (!isRich(value)) return plainText(formatValue(value))
 	switch (value.kind) {
 		case 'exact': {
 			if (value.den === 1n) return { latex: String(value.num), needed: false }
 			const sign = value.num < 0n ? '-' : ''
 			const num = value.num < 0n ? -value.num : value.num
-			return { latex: `${sign}\\frac{${num}}{${value.den}}`, needed: true }
+			return { latex: `${sign}\\${fraction}{${num}}{${value.den}}`, needed: true }
 		}
 		case 'complex':
 			// `5 - 1i` is LaTeX as it is.
@@ -77,12 +86,12 @@ export function answerLatex(value: unknown): AnswerLatex | null {
 		case 'date':
 			return plainText(noteText(value))
 		case 'expression':
-			return { latex: latexSyntax(value.node, latexStyle), needed: true }
+			return { latex: latexSyntax(value.node, latexStyle, fraction), needed: true }
 		case 'solutions':
-			return joined(value.items.map(answerLatex))
+			return joined(value.items.map((item) => answerLatex(item, fraction)))
 		case 'interval': {
-			const lo = answerLatex(value.lo)?.latex ?? ''
-			const hi = answerLatex(value.hi)?.latex ?? ''
+			const lo = answerLatex(value.lo, fraction)?.latex ?? ''
+			const hi = answerLatex(value.hi, fraction)?.latex ?? ''
 			return { latex: `\\left${value.loOpen ? '(' : '['}${lo}, ${hi}\\right${value.hiOpen ? ')' : ']'}`, needed: true }
 		}
 	}
@@ -118,11 +127,11 @@ function quantityLatex(text: string): AnswerLatex {
 }
 
 /** A list: a grid (rows of the same length, more than one each) as a matrix in brackets, else its items in a row. */
-function listLatex(value: unknown[]): AnswerLatex | null {
+function listLatex(value: unknown[], fraction: FractionSize): AnswerLatex | null {
 	const isGrid = value.length > 1 && value.every((row) => Array.isArray(row) && row.length > 1 && row.length === (value[0] as unknown[]).length)
-	if (!isGrid) return joined(value.flat().map(answerLatex))
+	if (!isGrid) return joined(value.flat().map((item) => answerLatex(item, fraction)))
 	// A blank cell (a range of a sheet) is an empty entry.
-	const rows = (value as unknown[][]).map((row) => row.map((cell) => answerLatex(cell)?.latex ?? '').join(' & '))
+	const rows = (value as unknown[][]).map((row) => row.map((cell) => answerLatex(cell, fraction)?.latex ?? '').join(' & '))
 	return { latex: `\\begin{bmatrix} ${rows.join(' \\\\ ')} \\end{bmatrix}`, needed: true }
 }
 
@@ -166,6 +175,21 @@ export function typesettingLoader(load: () => Promise<void>, redraw: () => void)
 	}
 }
 
+/** The size an answer's fractions are written at now (see the file note): the settings' default until they are read. */
+let answerFractions: FractionSize = 'dfrac'
+
+/**
+ * @description Sets the size an answer's fractions are written at from now on, as the settings choose it.
+ * Side effect: every answer drawn or written after it (answers already drawn keep theirs until redrawn).
+ * @param size - `dfrac` full size, or `frac`
+ */
+export function setAnswerFractions(size: FractionSize) {
+	answerFractions = size
+}
+
+/** The size an answer's fractions are written at now, as the settings chose it (`setAnswerFractions`). */
+export const answerFractionSize = (): FractionSize => answerFractions
+
 /**
  * The LaTeX to draw for an answer, or null when it shows as text: the mode says so, MathJax isn't loaded
  * yet, the answer is an error or already written, or it is in code (where nothing is maths).
@@ -174,7 +198,7 @@ export function typesettingLoader(load: () => Promise<void>, redraw: () => void)
 export function typesetLatex(answer: Answer, mode: TypesetMode | undefined): string | null {
 	if (!mathJaxLoaded() || (mode !== 'always' && mode !== 'needed')) return null
 	if (!('value' in answer.result) || answer.query.written || answer.query.inCode) return null
-	const latex = answerLatex(answer.result.value)
+	const latex = answerLatex(answer.result.value, answerFractions)
 	if (!latex || (mode === 'needed' && !latex.needed)) return null
 	return latex.latex
 }
@@ -233,11 +257,14 @@ export function setAnswerContent(el: HTMLElement, text: string, spacing: string,
 }
 
 /**
- * The second way to write an answer into the note: as LaTeX, `$\frac{1}{2}$`, after its spacing. Null for an
- * answer with no value, one already written, or one in code (where `$` is no maths): those write as usual.
+ * The second way to write an answer into the note: as LaTeX, `$\dfrac{1}{2}$` (its fractions at the size the
+ * settings choose), after its spacing. Null for an answer with no value, one already written, or one in code
+ * (where `$` is no maths): those write as usual.
+ * @param fraction - the size its fractions are written at; the settings' by default. The answer menu offers the
+ *   other size too ("Insert the answer as LaTeX, small fraction", `answer-actions.ts`).
  */
-export function latexToWrite(answer: Answer): string | null {
+export function latexToWrite(answer: Answer, fraction: FractionSize = answerFractions): string | null {
 	if (!('value' in answer.result) || answer.query.written || answer.query.inCode) return null
-	const latex = answerLatex(answer.result.value)
+	const latex = answerLatex(answer.result.value, fraction)
 	return latex ? `${answerSpacing(answer)}$${latex.latex}$` : null
 }

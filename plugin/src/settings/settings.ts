@@ -4,7 +4,7 @@ import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
-import { typedTimesSigns, type TypedTimesSign } from '../features/math/notation-symbols'
+import { fractionSizes, typedTimesSigns, type FractionSize, type TypedTimesSign } from '../features/math/notation-symbols'
 import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
 import { embedKinds, type EmbedLayerDefaults } from '../features/pdf/core/types'
 
@@ -45,6 +45,12 @@ export interface MathSettings {
 	conversionsOff: string[]
 	/** What `*` becomes as it is typed in a maths field (its conversion, id `*`, may be off): `·`, or `×`. Read when a field opens. */
 	timesSign: TypedTimesSign
+	/**
+	 * A fraction made in a maths field, by typing `/` or with the palette's Fraction, is full size (`\dfrac`), as
+	 * display maths draws it; off, `\frac`, which a line of text draws smaller. In a power it is `\frac` either
+	 * way. Read when a field opens, and at each palette pick.
+	 */
+	fullSizeFractions: boolean
 	/** The maths palette: a button above the formatting button, with templates and symbols. Opt-in. */
 	palette: boolean
 	/**
@@ -54,6 +60,11 @@ export interface MathSettings {
 	currencyRates: boolean
 	/** When an answer is drawn as typeset maths: only when that reads better, always, or never (`variables/typeset.ts`). */
 	typesetAnswers: TypesetMode
+	/**
+	 * How an answer that is a fraction is written as LaTeX (`variables/typeset.ts`): inserted as LaTeX, and drawn
+	 * as typeset maths in notes, Reading view and drawings. `dfrac` full size, `frac` the line's size.
+	 */
+	answerFractions: FractionSize
 	/** Where "Open maths examples" wrote its note (`variables/examples-note.ts`); '' before it first did. Not shown in settings. */
 	examplesNote: string
 }
@@ -339,11 +350,14 @@ export const defaultSettings: OxidianSettings = {
 		conversionsOff: [],
 		// Arthur, 2026-12-16: `*` becomes `\cdot`; × is the setting's other choice.
 		timesSign: 'dot',
+		// Arthur, 2026-12-16: a fraction typed out is full size, `\dfrac` ("default: ON"), and so is an answer's.
+		fullSizeFractions: true,
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
 		currencyRates: true,
 		typesetAnswers: 'needed',
+		answerFractions: 'dfrac',
 		examplesNote: ''
 	},
 	variables: {
@@ -474,7 +488,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		math: section(data.math, defaultSettings.math, {
 			conversionsOff: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string'),
 			typesetAnswers: oneOf(typesetModes),
-			timesSign: oneOf(typedTimesSigns)
+			timesSign: oneOf(typedTimesSigns),
+			answerFractions: oneOf(fractionSizes)
 		}),
 		locations: section(data.locations, defaultSettings.locations, {
 			openIn: (v) => (mapTargets as readonly unknown[]).includes(v),

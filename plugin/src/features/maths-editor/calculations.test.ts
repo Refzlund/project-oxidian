@@ -253,7 +253,7 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('D'), above)
 		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
 		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('INTEGRAL'), above)
-		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
+		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\dfrac{x^{3}}{3}' })
 	}, 20_000)
 
 	// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
@@ -315,9 +315,87 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	})
 
 	test('an integral and a derivative filled in from their templates', async () => {
-		expect(await typed(['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x'])).toEqual({ note: '$\\int_0^1x^2\\,\\mathrm{d}x$ =', answer: '\\frac{1}{3}' })
+		expect(await typed(['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x'])).toEqual({ note: '$\\int_0^1x^2\\,\\mathrm{d}x$ =', answer: '\\dfrac{1}{3}' })
 		const derivative = await typed(['x', 'Tab', 'x^3'], '\\frac{\\mathrm{d}}{\\mathrm{d}{#?}}{#?}')
 		expect(derivative.note).toBe('$\\frac{\\mathrm{d}}{\\mathrm{d}x}x^3$ =')
 		expect(derivative.answer).toBe('3 \\cdot x^{2}')
 	}, 20_000)
+})
+
+describe('a display block’s answer (`$$⏎…=⏎$$`): inside the block, after its maths', () => {
+	const block = 'Sum\n\n$$\n1 + 2 \\cdot 3 =\n$$\n\nafter'
+	/** Where the block's drawing ends: the end of its closing `$$` line, where ← from the line below puts the cursor. */
+	const blockEnd = block.indexOf('$$\n\nafter') + 2
+
+	/** The display formula's element. */
+	const displayHost = (view: View) => hostsOf(view).find((element) => element.classList.contains('is-display'))!
+
+	/**
+	 * The answer's text, whether it sits in the display formula's element after its maths, and whether any answer is in
+	 * a line of the text. (No element in what is compared: a failure's diff would walk the whole page.)
+	 */
+	function placed(view: View) {
+		const answer = answerIn(view)
+		const inLine = [...view.contentDOM.querySelectorAll('.cm-line .oxidian-answer')].length > 0
+		return { answer: answer?.textContent ?? null, inside: !!answer && displayHost(view)?.lastElementChild === answer, inLine }
+	}
+
+	test('wherever the cursor is: away from it, on the line below it, and right after it as ← from there leaves it', async () => {
+		const view = note(`${block}|`)
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 7', inside: true, inLine: false })
+		expect(displayHost(view).parentElement === view.contentDOM).toBe(true)
+		// The line below the block, then ← from it: CodeMirror draws a line below the block for the cursor, and the
+		// answer once showed there, at its start, and nowhere else.
+		view.dispatch({ selection: { anchor: blockEnd + 1 } })
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 7', inside: true, inLine: false })
+		view.dispatch({ selection: { anchor: blockEnd } })
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 7', inside: true, inLine: false })
+	})
+
+	test('a block ending the note, which always has a line below it', async () => {
+		const view = note('|Text\n\n$$\n2 + 3 =\n$$')
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 5', inside: true, inLine: false })
+	})
+
+	test('a block in a quote, drawn in its line after the quote’s marks', async () => {
+		const view = note('|Intro\n\n> $$\n> 4 + 5 =\n> $$\n\nafter')
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 9', inside: true })
+	})
+
+	test('it follows the note: a change above it, and one in it', async () => {
+		const view = note(`**$a = 2**\n\n$$\na + 1 =\n$$|`)
+		await settle()
+		expect(placed(view).answer).toBe(' 3')
+		view.dispatch({ changes: { from: 7, to: 8, insert: '5' } })
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 6', inside: true })
+		view.dispatch({ changes: { from: view.state.doc.toString().indexOf('a + 1'), insert: '2' } })
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 11', inside: true })
+	})
+
+	test('a click on it writes it inside the block, the cursor after the block, and opens no field', async () => {
+		const view = note(`${block}|`)
+		await settle()
+		answerIn(view)!.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }) as unknown as Event)
+		expect(view.state.doc.toString()).toBe('Sum\n\n$$\n1 + 2 \\cdot 3 = 7\n$$\n\nafter')
+		expect(view.state.selection.main.head).toBe(blockEnd + 2)
+		expect(fieldsOf(view)).toEqual([])
+	})
+
+	test('its field open, the answer stays after it, and answers what is typed', async () => {
+		const view = note(`${block}|`)
+		await settle()
+		displayHost(view).firstElementChild!.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true, clientX: 1, clientY: 1 }) as unknown as Event)
+		expect(fieldsOf(view).length).toBe(1)
+		expect(placed(view)).toMatchObject({ answer: ' 7', inside: true })
+		fieldsOf(view)[0].position = 0
+		await typeInField(fieldsOf(view)[0], '1+')
+		expect(placed(view)).toMatchObject({ answer: ' 8', inside: true })
+	})
 })

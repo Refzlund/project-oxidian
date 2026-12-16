@@ -98,6 +98,15 @@ describe('answers in an embed or hover preview', () => {
 		expect(await renderEmbed(note, ['<p>dummy</p>', '<p>7 * 6 =</p>'], lonely)).toEqual(['<p>dummy</p>', `<p>7 * 6 =${answer('42')}</p>`])
 	})
 
+	test('a display block asking with its own =: its answer inside it, after its maths, on its line', async () => {
+		const note = 'Intro\n\n$$\n1 + 2 \\cdot 3 =\n$$'
+		const block = '<div class="el-div"><div class="math math-block is-loaded">1+2·3=</div></div>'
+		expect(await renderEmbed(note, ['<p>Intro</p>', block])).toEqual([
+			'<p>Intro</p>',
+			`<div class="el-div"><div class="math math-block is-loaded">1+2·3=${answer('7')}</div></div>`
+		])
+	})
+
 	test('maths and a formula get their answers too', async () => {
 		const note = '$\\frac12$ =\n\n=SUM(1, 2)'
 		expect(await renderEmbed(note, [`<p>${maths('½')} =</p>`, '<p>=SUM(1, 2)</p>'])).toEqual([

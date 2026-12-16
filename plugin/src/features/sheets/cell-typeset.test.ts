@@ -163,6 +163,16 @@ describe('the grid draws a typeset cell by the Markdown path, and nothing else c
 		expect(grid.session.shown(0, 0)).toBe('1/3')
 	})
 
+	test('typed `\\dfrac` is drawn as written and is its number; a value’s own fraction stays `\\frac`, a line high, whatever size answers take', () => {
+		const full = { A1: '=EXACTLY(1/3)', B1: '$\\dfrac12$', C1: '=B1*2', D1: '$1\\dfrac{1}{2}$' }
+		const grid = gridOn(full, markdownHost())
+		expect(drawn(grid, 0, 1)).toEqual({ text: '$\\dfrac12$', typeset: null, markdown: true })
+		const book = workbookWith(full)
+		expect([valueOf(book, 'B1'), valueOf(book, 'C1'), valueOf(book, 'D1')]).toEqual([0.5, 1, 1.5])
+		// (Answers in notes are `\dfrac` by default.)
+		expect(drawn(grid, 0, 0).typeset).toBe('$\\frac{1}{3}$')
+	})
+
 	test('the setting changing redraws: Never draws the text again', () => {
 		const grid = gridOn(cells, markdownHost())
 		expect(drawn(grid, 0, 0).typeset).toBe('$\\frac{1}{3}$')

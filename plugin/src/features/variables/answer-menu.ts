@@ -5,7 +5,8 @@
 	What maths can do, offered at the moment it's needed: on an answer that came out in the wrong shape.
 	Right-click an answer (or the ⋯ that shows while the mouse is over it, or press and hold it on a touch
 	screen) for a menu of what applies to it (`answer-actions.ts`): insert it, show it as a fraction or a
-	decimal, every solution of its equation, convert its unit, its steps, copy it.
+	decimal, every solution of its equation, convert its unit, its steps, copy it, not calculate it. A
+	right-click on a formula opens its answer's menu too, or "Calculate" where it isn't (`formula-menu.ts`).
 
 	Every place that draws an answer binds its element here (`bindAnswerMenu`), with how its text is edited:
 	Live Preview through its editor, Reading view through the note's file, a drawing's text through the
@@ -24,9 +25,10 @@
 */
 
 import type { EditorView } from '@codemirror/view'
-import { Component, FuzzySuggestModal, MarkdownRenderer, MarkdownView, Menu, Modal, Notice, type App } from 'obsidian'
+import { Component, FuzzySuggestModal, MarkdownRenderer, MarkdownView, Menu, Modal, Notice, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { titleWithShortcut } from '../drawings/menu-shortcut'
+import type { FractionSize } from '../math/notation-symbols'
 import { workingCallout } from '../math/steps/print'
 import type { Working } from '../math/steps/working'
 import { answerActions, type AnswerAction, type AnswerFacts, type AnswerPlace } from './answer-actions'
@@ -38,8 +40,11 @@ import type { VariablesService } from './service'
 export interface AnswerSite extends AnswerFacts {
 	/** Applies changes to the place's text as one undo step; refused when the calculation changed meanwhile. */
 	apply(changes: TextChange[]): void
-	/** Writes the answer as Tab (or Alt-click, `asLatex`) does there; without it, the entry's change is applied. */
-	insert?(asLatex: boolean): void
+	/**
+	 * Writes the answer as Tab (or Alt-click, `asLatex`) does there, its fractions at `fraction` (the settings' size
+	 * when absent); without it, the entry's change is applied.
+	 */
+	insert?(asLatex: boolean, fraction?: FractionSize): void
 	/** Whether Tab writes the answer there (Live Preview), so the entry names the key. */
 	tabInserts: boolean
 	/** The note the answer is in, which its steps are drawn for. */
@@ -96,6 +101,9 @@ export function registerAnswerMenu(plugin: OxidianPlugin, service: VariablesServ
 		allDots.clear()
 	})
 }
+
+/** Whether a menu would open now: the plugin is loaded and the Inline maths setting is on. */
+export const answerMenuOn = (): boolean => !!host?.enabled()
 
 /**
  * @description Sets the host by hand, for tests; null clears it.
@@ -187,6 +195,8 @@ export function openAnswerMenu(el: HTMLElement, answer: Answer, siteOf: () => An
 	const site = siteOf()
 	const actions = site ? answerActions(site.answer ?? answer, site) : []
 	if (!site || actions.length === 0) return false
+	// (The ⋯ is for opening the menu: once it is open, it would stay over an answer its entry may take away.)
+	hideAnswerDots(el.ownerDocument)
 	const menu = new Menu()
 	for (const action of actions) {
 		menu.addItem((item) =>
@@ -205,24 +215,28 @@ export function openAnswerMenu(el: HTMLElement, answer: Answer, siteOf: () => An
 const entryIcons: Record<AnswerAction['id'], string> = {
 	insert: 'lucide-corner-down-left',
 	'insert-latex': 'lucide-sigma',
+	'insert-latex-other': 'lucide-sigma',
 	exact: 'lucide-divide',
 	'all-solutions': 'lucide-list',
 	convert: 'lucide-ruler',
 	'show-steps': 'lucide-list-ordered',
 	'write-steps': 'lucide-list-plus',
-	copy: 'lucide-copy'
+	copy: 'lucide-copy',
+	'dont-calculate': 'lucide-calculator'
 }
 
-/** Which group of the menu each entry is in: writing it, reshaping it, its working, copying it. */
+/** Which group of the menu each entry is in: writing it, reshaping it, its working, copying it, not calculating it. */
 const entrySections: Record<AnswerAction['id'], string> = {
 	insert: 'insert',
 	'insert-latex': 'insert',
+	'insert-latex-other': 'insert',
 	exact: 'shape',
 	'all-solutions': 'shape',
 	convert: 'shape',
 	'show-steps': 'steps',
 	'write-steps': 'steps',
-	copy: 'copy'
+	copy: 'copy',
+	'dont-calculate': 'calculate'
 }
 
 /** The command an entry does the work of, whose hotkey it names (`exact-toggle.ts`, `steps-command.ts`, `index.ts`). */
@@ -266,10 +280,18 @@ function runAction(current: MenuHost, site: AnswerSite, action: AnswerAction) {
 			if (site.insert) site.insert(action.id === 'insert-latex')
 			else site.apply([action.change])
 			return
+		case 'insert-latex-other':
+			if (site.insert) site.insert(true, action.fraction)
+			else site.apply([action.change])
+			return
 		case 'exact':
 		case 'all-solutions':
 		case 'write-steps':
 			site.apply([action.change])
+			return
+		case 'dont-calculate':
+			site.apply([action.change])
+			new Notice(notCalculatedNotice(site))
 			return
 		case 'convert': {
 			const query = site.place?.query
@@ -291,6 +313,19 @@ function runAction(current: MenuHost, site: AnswerSite, action: AnswerAction) {
 	}
 }
 
+/**
+ * @description What "Don't calculate" says once it has written its mark: that the answer is gone, and where to
+ * bring it back (`formula-menu.ts`). A formula has its own right-click; plain text has the editor's menu, which
+ * only Live Preview shows.
+ * @param site - where the answer was
+ */
+export function notCalculatedNotice(site: AnswerSite): string {
+	const query = site.place?.query
+	if (query?.latex || query?.maths) return 'Not calculated. Right-click the formula and choose Calculate to bring its answer back.'
+	if (site.tabInserts) return 'Not calculated. Right-click the line and choose Calculate to bring its answer back.'
+	return 'Not calculated. To bring its answer back, edit the note, right-click the line and choose Calculate.'
+}
+
 /*
 	──────────────────────────────
 	        Where answers are
@@ -308,7 +343,7 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
  * Says that an edit was refused because the text changed since its places were worked out (another pane,
  * sync): every edit is placed by offsets in the text as it was, so any change could move what they point at.
  */
-const refuseStale = () => new Notice('The note changed meanwhile, so nothing was written. Open the menu again.')
+export const refuseStale = () => new Notice('The note changed meanwhile, so nothing was written. Open the menu again.')
 
 /** The site of an answer that can only be read (copied, its steps shown): nothing to write into. */
 const readOnlySite = (sourcePath: string): AnswerSite => ({
@@ -349,7 +384,7 @@ export function editorSite(
 		inCode: boolean
 		writesLatex: boolean
 		sourcePath: string
-		insert: (answer: Answer, asLatex: boolean) => void
+		insert: (answer: Answer, asLatex: boolean, fraction?: FractionSize) => void
 	}
 ): AnswerSite | null {
 	const now = options.evaluation?.answers.find(({ query, result }) => query.answerAt === answer.query.answerAt && 'value' in result)
@@ -364,8 +399,8 @@ export function editorSite(
 		...evaluationFacts(options.evaluation),
 		tabInserts: true,
 		sourcePath: options.sourcePath,
-		insert: (asLatex) => {
-			if (unchanged()) options.insert(now, asLatex)
+		insert: (asLatex, fraction) => {
+			if (unchanged()) options.insert(now, asLatex, fraction)
 			else refuseStale()
 		},
 		apply: (changes) => {
@@ -386,15 +421,11 @@ export function editorSite(
 export function readingSite(el: HTMLElement, answer: Answer): AnswerSite | null {
 	const current = host
 	if (!current) return null
-	const view = current.app.workspace
-		.getLeavesOfType('markdown')
-		.map((leaf) => leaf.view)
-		.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(el))
-	const file = view?.file ?? null
-	if (!view || !file) return readOnlySite('')
 	const text = drawnFrom.get(answer)
-	const embedded = el.closest('.internal-embed, .markdown-embed')
-	if (text === undefined || (embedded && view.containerEl.contains(embedded)) || view.getViewData() !== text) return readOnlySite(file.path)
+	const note = readingNote(current, el)
+	if (!note) return readOnlySite('')
+	const writer = text === undefined ? null : readingWriter(el, text)
+	if (text === undefined || !writer) return readOnlySite(note.file.path)
 
 	const place: AnswerPlace = { text, query: answer.query, inCode: !!answer.query.inCode }
 	const { service } = current
@@ -402,9 +433,39 @@ export function readingSite(el: HTMLElement, answer: Answer): AnswerSite | null 
 		place,
 		writesBlocks: true,
 		writesLatex: !place.inCode,
-		...evaluationFacts(service.evaluate(service.scan(text, file.path), file.path)),
+		...evaluationFacts(service.evaluate(service.scan(text, writer.path), writer.path)),
 		tabInserts: false,
-		sourcePath: file.path,
+		sourcePath: writer.path,
+		apply: writer.apply
+	}
+}
+
+/** The note Reading view shows an element in, with its file; null where it is in none (a hover preview). */
+function readingNote(current: MenuHost, el: HTMLElement): { view: MarkdownView; file: TFile } | null {
+	const view = current.app.workspace
+		.getLeavesOfType('markdown')
+		.map((leaf) => leaf.view)
+		.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(el))
+	const file = view?.file ?? null
+	return view && file ? { view, file } : null
+}
+
+/**
+ * @description How a change is written into the note Reading view shows an element in: into its file, which Reading
+ * view then draws again, refused when the file changed meanwhile (`refuseStale`). Null where nothing may be written:
+ * the note changed since the element was drawn from `text`, the element is in an embedded note (its own note, not
+ * the one shown), in no note's view (a hover preview), or the menu isn't on.
+ * @param text - the note's text as the element was drawn from it
+ */
+export function readingWriter(el: HTMLElement, text: string): { path: string; apply(changes: TextChange[]): void } | null {
+	const current = host
+	const note = current && readingNote(current, el)
+	if (!current || !note) return null
+	const { view, file } = note
+	const embedded = el.closest('.internal-embed, .markdown-embed')
+	if ((embedded && view.containerEl.contains(embedded)) || view.getViewData() !== text) return null
+	return {
+		path: file.path,
 		apply: (changes) => {
 			current.app.vault
 				.process(file, (now) => {
@@ -548,6 +609,16 @@ function hideDotsSoon(el: HTMLElement) {
 	if (!dots || dots.answer !== el) return
 	window.clearTimeout(dots.hideTimer)
 	dots.hideTimer = window.setTimeout(() => hideDots(dots), dotsLinger)
+}
+
+/**
+ * @description Hides a window's ⋯, if it shows: once a menu is open, as an entry may take its answer away (Don't
+ * calculate), and the mouse then never leaves the answer to hide it.
+ * @param doc - the window's document
+ */
+export function hideAnswerDots(doc: Document) {
+	const dots = dotsOf.get(doc)
+	if (dots) hideDots(dots)
 }
 
 /** Hides a window's ⋯ now. */
