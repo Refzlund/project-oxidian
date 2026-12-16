@@ -29,6 +29,13 @@ export interface OnDemandFiles {
 	fileIdOf?(path: string): string | null
 	/** Every path sync has a placeholder on record at (its record follows a move once its queue records it). */
 	placeholders?(): string[]
+	/** Whether sync syncs a path: false for excluded paths, per-device files, git folders and sync's own files. */
+	willSync?(path: string): boolean
+	/**
+	 * Settles once sync's queue has run every move it was told of so far: a placeholder's record is then at its
+	 * new path, but for one renamed to another kind of file, which needs the server.
+	 */
+	movesRecorded?(): Promise<void>
 	/** The file was used here: its quiet period, after which sync turns it back into a placeholder, starts again. */
 	markUsed(path: string): Promise<void>
 	/** Whether sync is connected to its server now. */
@@ -80,6 +87,20 @@ export function placeholderMoveUnrecorded(exists: (path: string) => boolean): bo
 		.some((path) => !exists(path))
 }
 
+/** Whether sync syncs a path (`willSync`): false without sync; true with one that can't say. */
+export function syncsPath(path: string): boolean {
+	const files = onDemand()
+	return !!files && (files.willSync?.(path) ?? true)
+}
+
+/**
+ * Waits until sync's queue has recorded the moves it was told of so far (`movesRecorded`), so its record of what is
+ * a placeholder follows them; at once without sync.
+ */
+export async function movesRecorded(): Promise<void> {
+	await onDemand()?.movesRecorded?.()
+}
+
 /**
  * Makes a file whole on this device: a placeholder is downloaded; anything else is whole already.
  * @returns false when it is a placeholder that couldn't be downloaded (offline)
@@ -99,21 +120,16 @@ export function downloadQueued(path: string): Promise<boolean> {
 	return onDemand()?.downloadNow(path) ?? Promise.resolve(true)
 }
 
-/** The marks still to tell sync, one after another (see `markUsed`). */
-let marking: Promise<void> = Promise.resolve()
-
 /**
  * Tells sync a file is in use here (an open PDF's notes, a tool's read), so the quiet period after which it
  * turns the file back into a placeholder starts again. Nothing without sync. Not waited for: a failure is
- * logged, and costs only that the file may be cleared sooner (it is downloaded again when needed).
- *
- * Marks go to sync one after another, each once the one before is done: sync's mark rewrites one whole map of
- * when each file was used, read as a copy, so two marks at once keep only one of them.
+ * logged, and costs only that the file may be cleared sooner (it is downloaded again when needed). Sync keeps
+ * every mark, made at once with others or while its clean-up runs, so they're told as they come.
  */
 export function markUsed(path: string): void {
 	const files = onDemand()
 	if (!files) return
-	marking = marking.then(() => files.markUsed(path)).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
+	files.markUsed(path).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
 }
 
 /**

@@ -58,7 +58,7 @@ const RULES_SETTLE_MS = 60_000
 const PLAN_LIMIT = 1000
 
 /** An event with the note it's in, and whether its reminders come from a calendar's reminder rule. */
-type NoteEvent = CalEvent & { path: string; fromRule?: boolean }
+export type NoteEvent = CalEvent & { path: string; fromRule?: boolean }
 
 /** One reminder the engine planned for a `NoteEvent`. */
 type Planned = ReturnType<typeof planReminders<NoteEvent>>[number]
@@ -69,6 +69,10 @@ export interface ReminderService {
 	upcoming(days: number): UpcomingReminder[]
 	/** Whether calendar views can be run for their reminder rules in this Obsidian. */
 	rulesRun(): boolean
+	/** The vault's event notes as reminders read them (Calendar Folders, the vault's property lists); for the Schedule sidebar. */
+	notes(): NoteEvent[]
+	/** Calls `fn` after the notes are read again (a change, or the 10-minute replan); returns an unsubscribe. */
+	onNotesChange(fn: () => void): () => void
 }
 
 let service: ReminderService | null = null
@@ -92,6 +96,18 @@ export class Reminders {
 	#replanSoon: number | null = null
 	/** Before the first full scan, every event is "new"; only later changes are silenced. */
 	#scanned = false
+	#listeners = new Set<() => void>()
+
+	/** See `ReminderService.notes`. */
+	notes(): NoteEvent[] {
+		return [...this.#events.values()]
+	}
+
+	/** See `ReminderService.onNotesChange`. */
+	onNotesChange(fn: () => void): () => void {
+		this.#listeners.add(fn)
+		return () => this.#listeners.delete(fn)
+	}
 
 	/**
 	 * @param ruleEntries - the entries calendar views' reminder rules give reminders to (`ruleReminders`);
@@ -271,6 +287,13 @@ export class Reminders {
 	/** Plans the coming reminders and rings what's due. */
 	#replan() {
 		if (!this.#scanned) return
+		this.#planAndRing()
+		// After planning, so a listener that fails can never stop reminders ringing.
+		for (const fn of this.#listeners) fn()
+	}
+
+	/** Plans the coming reminders and rings what's due (`#replan`'s work). */
+	#planAndRing() {
 		if (remindMode(this.plugin.app, this.plugin.settings.data.calendar.remindOnThisDevice) === 'never') {
 			this.#plan = []
 			this.#schedule()

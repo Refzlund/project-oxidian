@@ -32,6 +32,7 @@ import type OxidianPlugin from './main'
 import { sweepPropertyEditors, unmountPropertyEditors } from './shared/property-editors'
 import { OxidianSettingTab } from './settings/setting-tab'
 import { SettingsStore } from './settings/settings-store.svelte'
+import { startSync } from './start-sync'
 
 const pictureSizeVar = '--oxidian-picture-size'
 
@@ -71,7 +72,7 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerPdfComments(plugin)
 	registerPdf(plugin, variables)
 	registerAutoScroll(plugin)
-	plugin.sync = registerSync(plugin)
+	startSync(plugin, registerSync)
 	plugin.comments = registerComments(plugin)
 	registerNoteComments(plugin)
 	plugin.updates = registerUpdates(plugin)

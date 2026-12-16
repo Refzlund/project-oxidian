@@ -8,6 +8,7 @@
 */
 
 import { addDays, addMinutes, daysBetween, isZone, parseWhen, type Day } from './dates';
+import { isDoneValue, parseDeadline } from './deadline';
 import { parseChange, parsePause, type Change, type Pause } from './exceptions';
 import { parseReminder, type Reminder } from './reminders';
 import { parseRule, type Rule } from './repeat';
@@ -26,7 +27,9 @@ export const PROP = {
 	location: 'Location',
 	color: 'Color',
 	zone: 'Time Zone',
-	ink: 'Ink'
+	ink: 'Ink',
+	deadline: 'Deadline',
+	done: 'Done'
 } as const;
 
 /** One thing in a note's calendar properties that couldn't be read, kept for the editor to underline. */
@@ -63,6 +66,10 @@ export interface CalEvent {
 	/** True for handwriting notes, which never remind and are drawn inside their day. */
 	ink: boolean;
 	location: string | null;
+	/** `Deadline`: the lead-up in minutes before the start that the entry is present as a deadline; null when it isn't one. */
+	deadline: number | null;
+	/** True when `Done` says the entry is done (see `isDoneValue`). */
+	done: boolean;
 	/** Everything that couldn't be read. */
 	problems: Problem[];
 }
@@ -147,6 +154,11 @@ export function readEvent(properties: Record<string, unknown>, noteName: string)
 		else problems.push({ prop: PROP.zone, text: zoneText });
 	}
 
+	const deadlineRaw = prop(properties, PROP.deadline);
+	const hasDeadline = deadlineRaw !== undefined && deadlineRaw !== null && deadlineRaw !== '';
+	const deadline = hasDeadline ? parseDeadline(deadlineRaw) : null;
+	if (hasDeadline && deadline === null) problems.push({ prop: PROP.deadline, text: String(deadlineRaw) });
+
 	const titleValue = prop(properties, PROP.title);
 	const title = typeof titleValue === 'string' ? titleValue : noteName;
 	const inkValue = prop(properties, PROP.ink);
@@ -165,6 +177,8 @@ export function readEvent(properties: Record<string, unknown>, noteName: string)
 		zone,
 		ink: inkValue === true || inkValue === 'true',
 		location: text(prop(properties, PROP.location)),
+		deadline,
+		done: isDoneValue(prop(properties, PROP.done)),
 		problems
 	};
 }

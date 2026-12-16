@@ -28,6 +28,7 @@ import { registerCalendarMigration } from './migrate'
 import { Reminders, setReminderService } from './reminders'
 import { RuleReminders } from './views/rule-reminders'
 import { registerCalendarViews } from './views'
+import { registerScheduleSidebar } from './views/schedule-sidebar'
 
 /**
  * @description Loads the calendar feature.
@@ -43,6 +44,7 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	plugin.register(() => setCalendarHost(null))
 
 	registerCalendarViews(plugin)
+	registerScheduleSidebar(plugin)
 	// The calendar's properties are Obsidian's own types; the card is how they read and edit as an event.
 	app.workspace.onLayoutReady(() => retireCalendarPropertyTypes(app))
 	registerEventCards(plugin, host)
@@ -52,7 +54,12 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	reminders = new Reminders(plugin, settings, () => ruleReminders.entries())
 	reminders.start()
 	app.workspace.onLayoutReady(() => plugin.addChild(ruleReminders))
-	setReminderService({ upcoming: (days) => reminders?.upcoming(days) ?? [], rulesRun: () => ruleReminders.available })
+	setReminderService({
+		upcoming: (days) => reminders?.upcoming(days) ?? [],
+		rulesRun: () => ruleReminders.available,
+		notes: () => reminders?.notes() ?? [],
+		onNotesChange: (fn) => reminders?.onNotesChange(fn) ?? (() => {})
+	})
 	plugin.register(() => setReminderService(null))
 	registerCalendarMigration(plugin)
 	registerCommands(plugin, host)

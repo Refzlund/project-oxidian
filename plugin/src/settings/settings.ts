@@ -299,6 +299,10 @@ export type RemindMode = (typeof remindModes)[number]
 export const clockModes = ['auto', '24h', '12h'] as const
 export type ClockMode = (typeof clockModes)[number]
 
+/** How the Schedule sidebar draws its Deadlines section: bars (the top three) or rings (all in one row). */
+export const deadlineStyles = ['bars', 'rings'] as const
+export type DeadlineStyle = (typeof deadlineStyles)[number]
+
 /**
  * The calendar's plugin settings (this device only). The vault-wide ones live in `Calendar/Calendars.md`, a note, so the
  * phone app reads the same ones (see features/calendar).
@@ -309,6 +313,8 @@ export interface CalendarPluginSettings {
 	/** How long Snooze waits, in minutes. */
 	snoozeMinutes: number
 	clock: ClockMode
+	/** The Schedule sidebar's Deadlines section; Obsidian's own, apart from the phone widget's. */
+	deadlineStyle: DeadlineStyle
 }
 
 export interface OxidianSettings {
@@ -469,7 +475,7 @@ export const defaultSettings: OxidianSettings = {
 		notebookNavigator: true
 	},
 	// Both the phone and the computer ring by default (Arthur: the app notifies "as well").
-	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' }
+	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars' }
 }
 
 /**
@@ -532,7 +538,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		calendar: section(data.calendar, defaultSettings.calendar, {
 			remindOnThisDevice: oneOf(remindModes),
 			snoozeMinutes: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 240,
-			clock: oneOf(clockModes)
+			clock: oneOf(clockModes),
+			deadlineStyle: oneOf(deadlineStyles)
 		}),
 		updates: section(data.updates, defaultSettings.updates, {
 			// The public release repository is never the user's own server; an earlier search could have saved it.

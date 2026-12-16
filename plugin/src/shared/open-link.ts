@@ -1,4 +1,4 @@
-import type { App } from 'obsidian'
+import type { App, PaneType } from 'obsidian'
 
 /*
 	──────────────────────────────
@@ -23,9 +23,12 @@ export function linkKind(href: string): LinkKind {
 
 /**
  * Follows a link clicked at `sourcePath`: a tag opens the search for it, an address opens outside
- * Obsidian, a note (or `Note#Heading`) opens here, or in a new tab when `newTab`.
+ * Obsidian, a note (or `Note#Heading`) opens here, or where `newTab` says.
+ * @param newTab - `false` here; `true` or `'tab'` a new tab; `'split'` or `'window'` those. Give it what
+ *   `Keymap.isModEvent` makes of the click, so Obsidian's own rules (Ctrl/Cmd, Ctrl/Cmd+Alt,
+ *   Ctrl/Cmd+Alt+Shift, a middle click) hold here as in a note.
  */
-export function openLink(app: App, href: string, sourcePath: string, newTab: boolean): void {
+export function openLink(app: App, href: string, sourcePath: string, newTab: PaneType | boolean): void {
 	switch (linkKind(href)) {
 		case 'tag': {
 			const search = (app as unknown as { internalPlugins?: { getPluginById(id: string): { instance?: { openGlobalSearch?(query: string): void } } | null } }).internalPlugins

@@ -888,8 +888,8 @@ describe('a companion in parts loses nothing', () => {
 	/**
 	 * Sync's on demand over the fake vault: the paths in `held` are placeholders until downloaded, which puts
 	 * back their whole text (online) or fails (offline, until `goOnline`). `marked` lists the paths sync holds as
-	 * used: as sync's own mark, each rewrites one whole map read as a copy a few ms before (IndexedDB), so marks
-	 * made at once keep only one of them; `marksDone(n)` resolves once `n` marks have finished. `connect` sets
+	 * used: as sync's own mark, each lands a few ms later (IndexedDB), and none is lost to another made at once;
+	 * `marksDone(n)` resolves once `n` marks have finished. `connect` sets
  * whether sync is connected to its server (at first: `connectedAtFirst`) and says
 	 * so, as its `status` event does, and `listening` counts who hears it. Undone after each test (`afterEach`
 	 * below).
@@ -916,9 +916,8 @@ describe('a companion in parts loses nothing', () => {
 				return true
 			},
 			markUsed: async (path: string) => {
-				const read = { ...marks }
 				await new Promise((resolve) => setTimeout(resolve, 3))
-				marks = { ...read, [path]: 1 }
+				marks = { ...marks, [path]: 1 }
 				finished++
 				for (const waiter of waiting) if (finished >= waiter.count) waiter.resolve()
 			},
@@ -1456,7 +1455,7 @@ describe('a companion in parts loses nothing', () => {
 	})
 
 	describe('notes that can’t be downloaded now', () => {
-		test('opening a PDF tells sync each of its notes is in use, one mark after another', async () => {
+		test('opening a PDF tells sync each of its notes is in use', async () => {
 			const { vault, pdf } = await inParts()
 			const sync = syncOnDemand(vault, {})
 			const from = source(null)
@@ -1464,9 +1463,8 @@ describe('a companion in parts loses nothing', () => {
 			await store.ready
 			const notes = vault.paths().filter((path) => path !== 'Paper.pdf')
 			expect(notes).toHaveLength(3)
-			// Once all three have finished, never by the clock: the marks go through one chain shared by every test
-			// (earlier tests' may still be ahead of these), and timers fire late while the thread is busy. Measured
-			// after `ready`, they took 9–30 ms; a fixed 40 ms wait failed 1 run in 5 of the PDF and sheet suites.
+			// Once all three have finished, never by the clock: timers fire late while the thread is busy. Measured
+			// after `ready`, marks took 9–30 ms; a fixed 40 ms wait failed 1 run in 5 of the PDF and sheet suites.
 			await sync.marksDone(3)
 			expect(sync.marked()).toEqual(notes)
 			await store.close(from)

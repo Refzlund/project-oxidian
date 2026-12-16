@@ -13,6 +13,8 @@ import type { SheetHost, SheetSession as Session } from './session.svelte'
 mock.module('./editor-assist.svelte', () => ({ EditorAssist: class { links = []; braces = []; entries = []; suggestions = []; autoComplete() {} } }))
 /** Whether each commit asked Flash Fill's preview for Shift's (upwards) answer. */
 const acceptedWith: boolean[] = []
+/** The format painter (a rune module this file doesn't grade) paints nothing when a press is released. */
+mock.module('./format-painter.svelte', () => ({ FormatPainter: class {}, painterOf: () => ({ paint() {} }) }))
 mock.module('./fill-ui.svelte', () => ({ fillUiFor: () => ({ accepted: (shift: boolean) => void acceptedWith.push(shift) }) }))
 
 let runes: CompiledRunes
@@ -155,5 +157,121 @@ describe('changes made to the text being typed, and keys in it', () => {
 		expect(session.selection.active).toEqual({ row: 2, col: 1 })
 		expect(reveals).toEqual([{ row: 2, col: 1 }])
 		expect(acceptedWith).toEqual([false])
+	})
+})
+
+describe('a click on a link drawn in a cell', () => {
+	// (A release stops the drag's scrolling by animation frame; bun has no frames.)
+	beforeAll(() => {
+		globalThis.cancelAnimationFrame ??= () => {}
+	})
+
+	/**
+	 * A link element pointing at `href` (a note's `data-href`), in a document whose `elementFromPoint`
+	 * answers `under()`, and the scroller element the captured `click` really reaches.
+	 */
+	function page(under: () => unknown) {
+		const ownerDocument = { elementFromPoint: () => under() }
+		const link = (href: string, tag = false) => {
+			const element: Record<string, unknown> = {
+				ownerDocument,
+				textContent: href,
+				classList: { contains: (name: string) => tag && name === 'tag' },
+				getAttribute: (name: string) => (name === 'data-href' ? href : null),
+				closest: (selector: string) => (selector === 'a' ? element : null)
+			}
+			return element
+		}
+		const scroller = { ownerDocument, closest: () => null }
+		return { link, scroller }
+	}
+
+	/** The session, its input, and every `openLink(href, newTab)` the host was asked for. */
+	function openWithLinks() {
+		const opened = open({ B2: '[[Other File]]' })
+		const calls: unknown[][] = []
+		;(opened.session.host as { openLink: unknown }).openLink = (...args: unknown[]) => calls.push(args)
+		return { ...opened, calls }
+	}
+
+	/** A mouse press at B2 (180, 60) on `target`, its release, and the `click` Chrome sends to `clickTarget`. */
+	function clickAt(input: Input, target: unknown, clickTarget: unknown, keys: Partial<MouseEvent> = {}) {
+		const at = { clientX: 180, clientY: 60, button: 0, pointerType: 'mouse', pointerId: 1, ...keys }
+		input.onPointerDown({ ...at, target, preventDefault() {} } as unknown as PointerEvent)
+		input.onPointerUp({ ...at, target: clickTarget } as unknown as PointerEvent)
+		input.onClick({ ...at, target: clickTarget, preventDefault() {} } as unknown as MouseEvent)
+	}
+
+	/** Runs `body` with Obsidian's `Keymap.isModEvent` answering as `answer` does. */
+	async function withModEvent(answer: (e: MouseEvent) => unknown, body: () => void) {
+		const { Keymap } = (await import('obsidian')) as unknown as { Keymap: { isModEvent: unknown } }
+		const before = Keymap.isModEvent
+		Keymap.isModEvent = answer
+		try {
+			body()
+		} finally {
+			Keymap.isModEvent = before
+		}
+	}
+
+	test('opens it, though the press captured the pointer and the click went to the scroller (mutant: only `e.target` looked at)', () => {
+		const { input, calls } = openWithLinks()
+		let under: unknown = null
+		const { link, scroller } = page(() => under)
+		const other = link('Other File')
+		under = other
+		clickAt(input, other, scroller)
+		expect(calls).toEqual([['Other File', false]])
+	})
+
+	test('opens it where Obsidian says for the keys held: a new tab, a split (mutant: Ctrl/Cmd read as a yes or no)', async () => {
+		const { input, calls } = openWithLinks()
+		let under: unknown = null
+		const { link, scroller } = page(() => under)
+		under = link('Other File')
+		await withModEvent(
+			(e) => (e.ctrlKey ? (e.altKey ? 'split' : 'tab') : false),
+			() => {
+				clickAt(input, under, scroller, { ctrlKey: true })
+				clickAt(input, under, scroller, { ctrlKey: true, altKey: true })
+			}
+		)
+		expect(calls).toEqual([
+			['Other File', 'tab'],
+			['Other File', 'split']
+		])
+	})
+
+	test('opens nothing when the press began on another link, or on no link at all (mutant: the link under the pointer always opened)', () => {
+		const { input, calls } = openWithLinks()
+		let under: unknown = null
+		const { link, scroller } = page(() => under)
+		under = link('Other File')
+		clickAt(input, link('Third File'), scroller)
+		clickAt(input, scroller, scroller)
+		expect(calls).toEqual([])
+	})
+
+	test('a tag searches for it, never in a new tab', () => {
+		const { input, calls } = openWithLinks()
+		let under: unknown = null
+		const { link, scroller } = page(() => under)
+		under = link('#todo', true)
+		clickAt(input, under, scroller, { ctrlKey: true })
+		expect(calls).toEqual([['#todo', false]])
+	})
+
+	test('a middle click opens it where Obsidian says (a new tab); another button opens nothing', async () => {
+		const { input, calls } = openWithLinks()
+		const { link } = page(() => null)
+		const other = link('Other File')
+		await withModEvent(
+			(e) => (e.button === 1 ? 'tab' : false),
+			() => {
+				input.onAuxClick({ button: 1, target: other, preventDefault() {} } as unknown as MouseEvent)
+				input.onAuxClick({ button: 2, target: other, preventDefault() {} } as unknown as MouseEvent)
+			}
+		)
+		expect(calls).toEqual([['Other File', 'tab']])
 	})
 })

@@ -6,6 +6,7 @@
 	gestures. Draws and wires only: `floating-charts.svelte.ts` holds the state and the actions.
 -->
 <script lang="ts">
+	import { Keymap, type PaneType } from 'obsidian'
 	import Chart from '../charts/Chart.svelte'
 	import Plot from '../plots/Plot.svelte'
 	import { chartDefinitionOf, isSheetPdfPart, isSheetPlot } from './model'
@@ -37,7 +38,7 @@
 	const name = $derived(chart.name?.trim() || chart.definition.title?.trim() || (pdfLink ? 'PDF part' : 'Chart'))
 
 	/** Edits a chart or plot; a PDF part opens its PDF there instead. */
-	function editOrOpen(newTab = false) {
+	function editOrOpen(newTab: PaneType | boolean = false) {
 		const target = pdfLink ? pdfPartTarget(pdfLink) : null
 		if (pdfLink) {
 			if (target) charts.session.host.openLink(target, newTab)
@@ -84,7 +85,7 @@
 		if (readonly) return
 		e.stopPropagation()
 		if ((e.target as Element | null)?.closest('.oxidian-chart-surface.can-zoom, .oxidian-chart-legend-item, .oxidian-chart-reset')) return
-		editOrOpen(e.ctrlKey || e.metaKey)
+		editOrOpen(Keymap.isModEvent(e))
 	}
 
 	function onContextMenu(e: MouseEvent) {

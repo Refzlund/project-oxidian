@@ -33,6 +33,7 @@ import { includeText, OPTION, readOptions, sameOptions, type CalendarKind, type 
 import { FLAG_FONT } from './flag-font'
 import { withPattern } from './pattern'
 import { addToolbarButtons } from './toolbar-buttons'
+import { openScheduleSidebar } from './schedule-sidebar'
 import { readReminderRules, remindersFor, type ReminderRule } from './reminder-rules'
 import { readRules, styleFor, valuesOf, type StyleRule } from './style-rules'
 
@@ -160,7 +161,8 @@ export class CalendarBasesView extends BasesView {
 			saveReminderRules: (rules) => this.saveReminderRules(rules),
 			hour12: () => this.#model.options.hour12,
 			// Only `.base` files are run for their rules (base-catalog.ts); a code block's view has no base file.
-			rulesRing: () => !!this.#baseFileOf()
+			rulesRing: () => !!this.#baseFileOf(),
+			openSchedule: this.#model.kind === 'schedule' ? undefined : () => void openScheduleSidebar(this.app)
 		})
 	}
 

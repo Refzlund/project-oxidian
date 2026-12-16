@@ -6,8 +6,10 @@ import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 	   Merging two companion notes
 	──────────────────────────────
 	Three-way merge of two edited copies of a companion block against the version both started from, element by
-	element and field by field, as `mergeDrawings` (`@oxidian/drawing/merge`) merges drawings, so sync never
-	merges JSON letter by letter.
+	element and field by field, as `mergeDrawings` (`@oxidian/drawing/merge`) merges drawings, so two edits of
+	one block's JSON aren't merged line by line. The open PDF merges its note this way (`store/outside.ts`), and
+	so does sync, for a note no editor holds (`note-merge.ts`). Two devices' changes to one note's document
+	still meet in Yjs first, merged letter by letter (`note-merge.ts`'s GOTCHA).
 
 	→ KEY: before comparing anything, base, ours and theirs are all brought forward to the merged page
 	  numbering through the recorded remaps. Only then are fields compared, with `page`, `map` and `unplaced`

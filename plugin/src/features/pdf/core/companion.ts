@@ -37,7 +37,8 @@ export const companionLanguage = 'oxidian-pdf'
 export const companionProperty = 'oxidian-pdf'
 export const companionTextStart = '<!-- oxidian-pdf-text -->'
 export const companionTextEnd = '<!-- /oxidian-pdf-text -->'
-const textSectionPattern = /<!-- oxidian-pdf-text -->[\s\S]*?<!-- \/oxidian-pdf-text -->/
+/** The generated text section, its markers included; not global, so a replace takes the first one only. */
+export const textSectionPattern = /<!-- oxidian-pdf-text -->[\s\S]*?<!-- \/oxidian-pdf-text -->/
 
 /** A fenced block found in a note. */
 export interface FencedBlock {
