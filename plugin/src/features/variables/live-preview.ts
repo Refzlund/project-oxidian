@@ -418,6 +418,9 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				if (refreshed) this.#note = null
 				// Obsidian can attach the note to the editor after its first draw, without a change of its own.
 				const noteChanged = !!this.#note && this.#note.path !== notePath(update.state)
+				// What hides an answer (`isVisible`): a fold, a callout drawn as one block. A fold shorter than 20 characters
+				// moves no visible range, so it brings no viewport change.
+				const hidersChanged = update.startState.facet(EditorView.decorations) !== update.state.facet(EditorView.decorations)
 				if (
 					update.docChanged ||
 					update.viewportChanged ||
@@ -428,7 +431,8 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 					modeChanged ||
 					parsed ||
 					refreshed ||
-					noteChanged
+					noteChanged ||
+					hidersChanged
 				) {
 					this.decorations = this.build(update.view)
 					this.#placeSoon(update.view)
@@ -514,8 +518,9 @@ export function escapeDecorations(view: EditorView): { hidden: Range<Decoration>
  * the editor's state (a fold, Obsidian's callout, a formula's drawing). A replacement hides what lies strictly inside
  * it, and what ends where it ends when the replacement began on a line before the one the place or stretch starts on:
  * a fold or a callout swallows the lines it covers, and a widget at its end stood after the fold's marker or below the
- * callout. A formula's own drawing begins on the line its calculation starts on (an indented block's at that line's
- * start), so the answer right after it is drawn.
+ * callout. A block hides a place at its end whatever line it began on: a one-line callout's answer stood below it too.
+ * A formula's own drawing begins on the line its calculation starts on (an indented block's at that line's start), so
+ * the answer right after an inline one is drawn; a display block's answer goes into its drawing, asked as a stretch.
  * → GOTCHA: not CodeMirror's `visibleRanges`, which leave out a replacement from the editor's state of 20 characters
  *   or more, are never empty, and leave out two such replacements side by side as one stretch. The place right after a
  *   formula that long was in none when the formula ended the note (`$\dfrac12\cdot\dfrac34=$` there showed no answer),
@@ -538,7 +543,8 @@ export function isVisible(view: Pick<EditorView, 'state' | 'viewport'>, from: nu
 		source.between(from, to, (start, end, decoration) => {
 			// (A mark hides nothing; a widget, which takes no room, can't start before a place and reach it.)
 			if (!decoration.point || start >= from) return
-			if (to < end || (to === end && state.doc.lineAt(start).number < line)) {
+			const swallowsItsLine = state.doc.lineAt(start).number < line || (from === to && decoration.spec.block === true)
+			if (to < end || (to === end && swallowsItsLine)) {
 				hidden = true
 				return false
 			}

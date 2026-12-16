@@ -14,7 +14,7 @@ useTestDom()
 await import('../../testing/obsidian-dom')
 const { StateField } = await import('@codemirror/state')
 const { Decoration, EditorView, WidgetType } = await import('@codemirror/view')
-const { codeFolding, foldEffect, foldedRanges } = await import('@codemirror/language')
+const { codeFolding, foldEffect, foldedRanges, unfoldEffect } = await import('@codemirror/language')
 // Live Preview is on in these editors: Obsidian's field says so (the stand-in module's is a placeholder).
 const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
 const obsidian = await import('obsidian')
@@ -291,6 +291,35 @@ describe('an answer whose line a fold or a callout hides', () => {
 		await settle()
 		expect(view.viewport.to).toBe(view.state.doc.length)
 		expect(answerIn(view)).toBeNull()
+	})
+
+	test('a calculation on a one-line callout ending the note: answered as text, but not once the callout is a widget', async () => {
+		const text = '|Text\n\n> [!note] 2 + 3 ='
+		expect(answerIn(note(text))?.textContent).toBe(' 5')
+		const view = note(text, [callout])
+		await settle()
+		expect(answerIn(view)).toBeNull()
+	})
+
+	test('a section shorter than 20 characters, folded then unfolded with the cursor never moving: its answer goes and comes back', async () => {
+		const view = note('|# A\nx 1 + 2 =\n# B\n3 + 4 =', [codeFolding()])
+		const answers = () => [...view.contentDOM.querySelectorAll('.oxidian-answer')].map((answer) => answer.textContent)
+		await settle()
+		expect(answers()).toEqual([' 3', ' 7'])
+
+		const section = { from: view.state.doc.line(1).to, to: view.state.doc.line(2).to }
+		// Too short for CodeMirror's visible ranges to leave it out: folding it changes no viewport.
+		expect(section.to - section.from).toBeLessThan(20)
+		view.dispatch({ effects: foldEffect.of(section) })
+		await settle()
+		expect(answers()).toEqual([' 7'])
+
+		// Drawn again with the fold (the cursor moved, and back), then unfolded alone.
+		view.dispatch({ selection: { anchor: view.state.doc.length } })
+		view.dispatch({ selection: { anchor: 0 } })
+		view.dispatch({ effects: unfoldEffect.of(section) })
+		await settle()
+		expect(answers()).toEqual([' 3', ' 7'])
 	})
 })
 

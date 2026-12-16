@@ -52,9 +52,13 @@ describe('what of the note is drawn (`isVisible`): in the viewport, and hidden b
 	 * The note `aaaa⏎bbbb⏎cccc⏎dddd` (lines at 0–4, 5–9, 10–14, 15–19), with replacements from its state and marks,
 	 * seen through a viewport of 0–19 unless given.
 	 */
-	function drawnIn(replacements: [number, number][], options: { marks?: [number, number][]; viewport?: { from: number; to: number } } = {}) {
+	function drawnIn(
+		replacements: [number, number][],
+		options: { blocks?: [number, number][]; marks?: [number, number][]; viewport?: { from: number; to: number } } = {}
+	) {
 		const ranges = [
 			...replacements.map(([from, to]) => Decoration.replace({ widget: new Drawing() }).range(from, to)),
+			...(options.blocks ?? []).map(([from, to]) => Decoration.replace({ widget: new Drawing(), block: true }).range(from, to)),
 			...(options.marks ?? []).map(([from, to]) => Decoration.mark({ class: 'mark' }).range(from, to))
 		]
 		const decorations = StateField.define({
@@ -89,6 +93,11 @@ describe('what of the note is drawn (`isVisible`): in the viewport, and hidden b
 
 	test('a stretch ending where a drawing ends, begun after it on the drawing’s own first line, is: an indented block and its answer', () => {
 		expect(drawnIn([[10, 19]])(12, 19)).toBe(true)
+	})
+
+	test('a block hides the place at its end even on its own line, but not the stretch it draws: a one-line callout, a display block', () => {
+		const drawn = drawnIn([], { blocks: [[5, 9]] })
+		expect([drawn(9), drawn(5, 9), drawn(5)]).toEqual([false, true, true])
 	})
 
 	test('a mark hides nothing', () => {
