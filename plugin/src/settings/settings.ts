@@ -175,8 +175,8 @@ export interface PdfSettings {
 	/** The layout a PDF opens in when this device has none saved for it. */
 	layout: PdfLayout
 	/**
-	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer. Notebook Navigator (3.6.1) has no
-	 * way for another plugin to hide a file; its own "Hide notes with properties" set to `oxidian-pdf` does it.
+	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer, and in Notebook Navigator while
+	 * its integration is on (`features/pdf/store/navigator.ts`).
 	 */
 	hideCompanions: boolean
 	/** Bookmarks are also added to Obsidian's core Bookmarks. */

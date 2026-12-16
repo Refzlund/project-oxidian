@@ -122,7 +122,7 @@
 
 	<SettingItem
 		name="Hide annotation notes"
-		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer. Notebook Navigator has no way for Oxidian to hide them: in Notebook Navigator's settings, set \"Hide notes with properties\" to oxidian-pdf."}
+		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer, and in Notebook Navigator while Oxidian's Notebook Navigator integration is on (Other plugins). Moving or renaming a PDF moves its notes with it."}
 	>
 		<Toggle label="Hide annotation notes" checked={pdf.hideCompanions} onchange={(v) => setPdf('hideCompanions', v)} />
 	</SettingItem>
