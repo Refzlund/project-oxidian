@@ -51,6 +51,10 @@
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { takeRemote } from './remote-rebase'
+	import { drawingPlace, placePublisher, watchPeers, type PlacePublisher } from './presence'
+	import DrawingPeers from './DrawingPeers.svelte'
+	import type { Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -376,34 +380,88 @@
 	let svg: SVGSVGElement | undefined = $state()
 	let size = $state({ w: 800, h: 600 })
 
-	// The note changed outside the editor (sync, Markdown, another note in this pane): show what's saved now.
-	// Undo history and any gesture in progress belong to the old drawing, so they're dropped: undoing
-	// would otherwise bring back what was there before and save it over the new drawing.
+	// The note changed outside the editor: another note in this pane, or this one changed elsewhere (another
+	// person or device, live; Markdown; another pane).
 	let shownFile = untrack(() => session.file)
 	$effect(() => {
 		const next = session.drawing
 		const file = session.file
 		if (next === lastSaved && file === shownFile) return
 		untrack(() => {
-			const otherNote = file !== shownFile
-			shownFile = file
-			if (gesture) cancelGesture()
-			history.clear()
-			historyVersion++
-			chartEditRemembered = false
-			lastSaved = next
-			elements = next.elements
-			if (otherNote) {
-				selected = new Set()
-				editing = null
-				renaming = null
-				requestAnimationFrame(restoreView)
-			} else {
-				selected = new Set([...selected].filter((id) => next.elements.some((el) => el.id === id)))
-				if (editing && !next.elements.some((el) => el.id === editing)) editing = null
-			}
+			if (file === shownFile) takeElsewhere(next)
+			else showOtherNote(next, file)
 		})
 	})
+
+	/**
+	 * Another note in this pane: shown afresh. Undo history and any gesture in progress belong to the old
+	 * drawing, so they're dropped: undoing would otherwise put the old drawing back and save it over this one.
+	 */
+	function showOtherNote(next: ParsedDrawing, file: string | null) {
+		shownFile = file
+		if (gesture) cancelGesture()
+		history.clear()
+		historyVersion++
+		chartEditRemembered = false
+		lastSaved = next
+		elements = next.elements
+		selected = new Set()
+		editing = null
+		renaming = null
+		requestAnimationFrame(restoreView)
+	}
+
+	/**
+	 * This note changed elsewhere (bound live: many times a second while someone else draws). The change is
+	 * played onto everything held (`remote-rebase.ts`): a gesture in progress carries on and is saved on top of
+	 * it when it ends, what it changes staying as this person has it; a text being typed in stays open (and its
+	 * shape, should the other side delete it); undo keeps its steps, taking back only this person's changes.
+	 * The selection keeps what's still there.
+	 */
+	function takeElsewhere(next: ParsedDrawing) {
+		// (Nothing in hand: what arrived is shown as it is, its own order and all.)
+		const idle = !gesture && !editing && elements === lastSaved.elements
+		const before = gesture && 'before' in gesture ? gesture.before : null
+		const held = takeRemote({ elements, gestureBefore: before, editBefore }, history, lastSaved.elements, next.elements, { pinned: heldByGesture(), editing })
+		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
+		editBefore = held.editBefore
+		elements = idle ? next.elements : held.elements
+		lastSaved = next
+		historyVersion++
+		// (The chart panel's open undo step ends, so one undo doesn't also take back what came in between.)
+		chartEditRemembered = false
+		const ids = new Set(elements.map((el) => el.id))
+		if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
+		if (editing && !ids.has(editing)) editing = null
+	}
+
+	/**
+	 * The elements the gesture in progress is changing: they stay as this person has them while changes arrive
+	 * from elsewhere (`takeRemote`'s `pinned`). The eraser's are those it has erased or cut so far.
+	 */
+	function heldByGesture(): Set<string> {
+		const g = gesture
+		if (!g) return new Set()
+		switch (g.kind) {
+			case 'move':
+			case 'resize':
+			case 'rotate':
+				return new Set(g.ids)
+			case 'create':
+			case 'path':
+			case 'point':
+			case 'label':
+				return new Set([g.id])
+			case 'crop':
+				return new Set([g.base.id])
+			case 'erase': {
+				const now = new Map(elements.map((el) => [el.id, el]))
+				return new Set(g.before.filter((el) => now.get(el.id) !== el).map((el) => el.id))
+			}
+			default:
+				return new Set()
+		}
+	}
 
 	function save() {
 		const drawing: ParsedDrawing = { ...lastSaved, elements }
@@ -786,6 +844,33 @@
 	})
 	$effect(() => {
 		if (mode === 'edit') session.activeTool = tool
+	})
+
+	// ── Others in the drawing (`presence.ts`), while the note is bound live ─────────────────────────
+
+	/** Where this person's pointer is over the canvas (world), followed only while bound live; null off it. */
+	let pointerAt: Point | null = $state.raw(null)
+	/** Everyone else in the note, and where they are. */
+	let peers: Peer[] = $state.raw([])
+	/** Sends this person's place, while bound live. */
+	let publisher: PlacePublisher | null = $state.raw(null)
+	$effect(() => {
+		const live = session.live
+		if (mode !== 'edit' || !live) return
+		const own = placePublisher(live.awareness)
+		publisher = own
+		const stop = watchPeers(live.awareness, (next) => (peers = next))
+		return () => {
+			stop()
+			own.leave()
+			if (publisher === own) publisher = null
+			peers = []
+			pointerAt = null
+		}
+	})
+	// This person's pointer and selection, as they change.
+	$effect(() => {
+		publisher?.publish(drawingPlace(pointerAt, selected))
 	})
 
 	// ── The host's background (`DrawingHost.background`): a PDF's pages, under the elements ──────────
@@ -1275,6 +1360,8 @@
 
 	function onPointerMove(e: PointerEvent) {
 		if (mode !== 'edit') return
+		// (Only while others can see it: otherwise every move would be a change for nothing.)
+		if (publisher) pointerAt = toWorld(e.clientX, e.clientY)
 		trackEraser(e)
 		if (tool === 'icon' && placingIcon && e.pointerType !== 'touch') iconHover = snapPoint(toWorld(e.clientX, e.clientY), e)
 		const pointer = pointers.get(e.pointerId)
@@ -5684,6 +5771,7 @@
 			onpointerleave={() => {
 				iconHover = null
 				eraserAt = null
+				pointerAt = null
 			}}
 			onwheel={onWheel}
 			ondblclick={onDoubleClick}
@@ -5854,6 +5942,10 @@
 				</g>
 			{/each}
 		</svg>
+		{#if publisher}
+			<!-- The others in the note: their pointers and what they've selected, through this person's camera. -->
+			<DrawingPeers {peers} {camera} elements={shownById} />
+		{/if}
 		{#if overlay}
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
 			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
