@@ -47,7 +47,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
-import { cellShift, followedSelection, type LostAxis, type SheetShift } from './line-shift'
+import { cellShift, followedSelection, type SheetShift } from './line-shift'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -361,8 +361,8 @@ export class SheetSession {
 			this.selection = selectionAtA1()
 		} else {
 			const followed = followedSelection(this.selection, shiftOn(shown))
-			// (Typing, a selection that couldn't follow as a whole can't take Ctrl+Enter: `commitToSelection`.)
-			if (editing && followed.lost) this.#selectionLost ??= followed.lost
+			// (Typing, a selection that had to collapse can't take Ctrl+Enter: `commitToSelection`.)
+			if (editing && followed.collapsed) this.#selectionLost = true
 			this.selection = keepSelection(followed.selection, this.gridInfo())
 		}
 		if (!editing) return
@@ -374,8 +374,8 @@ export class SheetSession {
 
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on its own cell for
-	 * certain (`line-shift.ts`: it stays when nothing moved, or follows a line found once before and after), or
-	 * the edit ends. Never written onto a cell that may be another record's.
+	 * certain (`line-shift.ts`, rule v3: it stays, or follows a line found once before and once after), or the
+	 * edit ends. Never written onto a cell that may be another record's.
 	 * @param editing - the edit going on
 	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)
 	 * @returns the edit to go on with, or null to end it (what was typed, if anything, then shows in a notice)
@@ -384,7 +384,7 @@ export class SheetSession {
 	#editFollowing(editing: EditState, shift: SheetShift): EditState | null {
 		const followed = shift.cell({ row: editing.row, col: editing.col })
 		if (!('at' in followed)) {
-			this.#notSaved(editing, `${followed.lost === 'rows' ? 'Rows' : 'Columns'} moved elsewhere while you were typing in ${formatCell(editing)}`)
+			this.#notSaved(editing, `The sheet changed around the cell you were typing in (${formatCell(editing)})`)
 			return null
 		}
 		const { at } = followed
@@ -394,15 +394,15 @@ export class SheetSession {
 	}
 
 	/**
-	 * Typing, rows or columns moved elsewhere and the selection couldn't follow as a whole (`followedSelection`):
-	 * which axis did, so Ctrl+Enter refuses rather than fill cells of other records. Reset by `startEdit`.
+	 * Typing, a change arrived that the multi-cell selection couldn't STAY through (`followedSelection`), so
+	 * Ctrl+Enter refuses rather than fill cells of other records. Reset by `startEdit`.
 	 */
-	#selectionLost: LostAxis | null = null
+	#selectionLost = false
 
 	/** An edit ended without being written: what was typed (if anything), shown, so it can be typed again. */
 	#notSaved(editing: EditState, what: string) {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
-		if (typed) this.host.notify(`${what}, so it wasn't saved: ${editing.text}`)
+		if (typed) this.host.notify(`${what}, so your text wasn't saved: ${editing.text}`)
 	}
 
 	/**
@@ -718,7 +718,7 @@ export class SheetSession {
 		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
 		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
-		this.#selectionLost = null
+		this.#selectionLost = false
 		this.editing = {
 			sheetId: this.sheetId,
 			row,
@@ -845,8 +845,7 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
-		const lost = this.#selectionLost
-		if (lost) return this.#notSaved(editing, `${lost === 'rows' ? 'Rows' : 'Columns'} moved elsewhere while you were typing into the selected cells`)
+		if (this.#selectionLost) return this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined
