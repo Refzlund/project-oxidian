@@ -27,7 +27,8 @@ const tests = {
 	view: { cwd: 'plugin', file: 'src/features/sheets/view.test.ts' },
 	own: { cwd: 'plugin', file: 'src/features/sheets/own-changes.test.ts' },
 	transform: { cwd: 'plugin', file: 'src/features/sheets/line-transform.test.ts' },
-	server: { cwd: 'plugin', file: 'src/features/sheets/live-ops-server.test.ts' }
+	server: { cwd: 'plugin', file: 'src/features/sheets/live-ops-server.test.ts' },
+	format: { cwd: 'plugin', file: 'src/features/sheets/format.test.ts' }
 } as const
 
 /** One guard broken: in `file` (from the repository), `find` (found exactly once) becomes `replace`. */
@@ -49,6 +50,7 @@ const own = 'plugin/src/features/sheets/own-changes.ts'
 const rebase = 'plugin/src/features/sheets/op-rebase.ts'
 const view = 'plugin/src/features/sheets/view.ts'
 const sheetOps = 'plugin/src/features/sheets/sheet-ops.ts'
+const format = 'plugin/src/features/sheets/format.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -137,6 +139,12 @@ const mutants: Mutant[] = [
 
 	// ── sheet-ops ──
 	{ name: 'sheet-ops: any tagged spreadsheet counts as its change', file: sheetOps, find: 'return note && note.from === previous ? note.op : null', replace: 'return note ? note.op : null', test: 'own' },
+
+	// ── the text written live ──
+	{ name: "view: the text's line order not kept when written live", file: view, find: 'this.data = this.#live ? inLineOrderOf(this.data, written) : written', replace: 'this.data = written', test: 'view' },
+	{ name: 'format: lines kept in the order written, not the text\'s', file: format, find: `${T}lines.sort((a, b) => a.rank - b.rank || a.i - b.i)\n`, replace: '', test: 'format' },
+	{ name: 'view: an own line passed over not written out', file: view, find: 'if (passedOver.length && passedOver.every((line) => this.#own.ownsLine(line))) {', replace: 'if (false) {', test: 'view' },
+	{ name: "view: written out though another's line is passed over", file: view, find: 'if (passedOver.length && passedOver.every((line) => this.#own.ownsLine(line))) {', replace: 'if (passedOver.length) {', test: 'view' },
 
 	// ── the view's holding ──
 	{ name: 'view: never holds what arrives after a race won', file: view, find: 'if (won && !this.#held) this.#held =', replace: 'if (false) this.#held =', test: 'view' },

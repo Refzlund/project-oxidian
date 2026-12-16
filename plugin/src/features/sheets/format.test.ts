@@ -3,9 +3,11 @@ import type { CellRange } from './address'
 import {
 	findSheetBlocks,
 	hasSheetFlag,
+	inLineOrderOf,
 	locateSheetBlock,
 	newSheetNote,
 	parseSheet,
+	passedOverLines,
 	readSheetNote,
 	replaceSheetBlock,
 	serializeSheet,
@@ -405,5 +407,28 @@ describe('cell comments in the block', () => {
 		const read = parseSheet(text)
 		expect(read.cells.find((c) => c.cell === 'C1')?.comments).toEqual([{ thread: 'only', future: 1 }])
 		expect(serializeSheet(read)).toBe(text)
+	})
+})
+
+describe('a block written live', () => {
+	/** A note whose block holds `lines` (cell lines as `serializeSheet` writes them), after the header. */
+	const note = (...lines: string[]) => `---\noxidian-sheet: true\n---\n\`\`\`oxidian-sheet\n{"type":"oxidian-sheet","version":1}\n${lines.join('\n')}\n\`\`\`\n`
+	const cell = (address: string, input: string) => `{"sheet":"s1","cell":"${address}","input":"${input}"}`
+
+	test("keeps the text's order of its lines, a changed one in its place, and puts a new one after the line before it", () => {
+		const previous = note(cell('A1', 'x'), cell('K1', 'typed elsewhere'), cell('B1', 'y'))
+		const next = note(cell('A1', 'x'), cell('B1', 'z'), cell('C1', 'new'), cell('K1', 'typed elsewhere'))
+		expect(inLineOrderOf(previous, next)).toBe(note(cell('A1', 'x'), cell('K1', 'typed elsewhere'), cell('B1', 'z'), cell('C1', 'new')))
+	})
+
+	test('drops a line the sheet no longer has, and keeps the header first and what follows the block', () => {
+		const previous = note(cell('A1', 'x'), cell('B1', 'y'))
+		expect(inLineOrderOf(previous, `${note(cell('B1', 'y'))}after\n`)).toBe(`${note(cell('B1', 'y'))}after\n`)
+	})
+
+	test('names the lines the parser passes over: those after an earlier line for the same cell', () => {
+		const source = [cell('A1', 'first'), cell('B1', 'y'), cell('A1', 'second')].join('\n')
+		expect(passedOverLines(source)).toEqual([cell('A1', 'second')])
+		expect(passedOverLines([cell('A1', 'x'), cell('B1', 'y')].join('\n'))).toEqual([])
 	})
 })

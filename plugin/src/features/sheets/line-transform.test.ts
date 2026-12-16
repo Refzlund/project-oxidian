@@ -48,6 +48,20 @@ function duplicatesRemoved(first: number, length: number, pick: (n: number) => n
 	return order
 }
 
+/**
+ * Rows `first` to `first + length - 1` in a random order (Fisher–Yates).
+ * → GOTCHA: never `sort` with a random comparator. How often the engine calls it depends on its state (what ran
+ *   before in the process), so the seeded stream drifted and the 3000 pairs changed with the tests run first.
+ */
+function shuffled(first: number, length: number, pick: (n: number) => number): number[] {
+	const rows = Array.from({ length }, (_, i) => first + i)
+	for (let i = length - 1; i > 0; i--) {
+		const j = pick(i + 1)
+		;[rows[i], rows[j]] = [rows[j], rows[i]]
+	}
+	return rows
+}
+
 /** A random structural change to the grid's sheet; a third of its sorts are "Remove duplicates" (rows that go are -1). */
 function randomOp(pick: (n: number) => number): LineOp {
 	const axis = pick(2) ? 'row' : 'col'
@@ -68,7 +82,7 @@ function randomOp(pick: (n: number) => number): LineOp {
 	const first = pick(8)
 	const length = 2 + pick(3)
 	// → NOTE: without the -1 entries, `shifted` keeping a deleted row deleted (`row < 0 ? row : row + by`) was never tried.
-	const order = pick(3) ? Array.from({ length }, (_, i) => first + i).sort(() => pick(3) - 1) : duplicatesRemoved(first, length, pick)
+	const order = pick(3) ? shuffled(first, length, pick) : duplicatesRemoved(first, length, pick)
 	const c0 = pick(4)
 	return { kind: 'rows', sheet: 's1', first, cols: [c0, c0 + pick(3)], order }
 }
@@ -109,29 +123,44 @@ function insertsAndDeletes(op: LineOp): { inserts: number[]; deletes: [number, n
 }
 
 /** The two ways `a` and `b`, though composing exactly, can leave a range reference reading differently (`raceOver`). */
-type Race = 'insert into a deletion' | 'move out the rest'
+type Race = 'insert at an edge the other moved' | 'move out the rest'
+
+/** The range H2's sum reads once `ops` are done to the grid (null: `#REF!`). */
+function sumRangeAfter(ops: readonly LineOp[]): CellRange | null {
+	const input = done(grid(), ops).cells.find((c) => c.input?.startsWith('=SUM('))?.input
+	const text = input?.match(/^=SUM\(([A-Z]+\d+(?::[A-Z]+\d+)?)\)$/)?.[1]
+	return (text && parseRange(text)) || null
+}
 
 /**
  * The way `a` and `b` race over `range` (lines both were made from) so that its formula reads differently in the two
  * orders, or null. Both orders put every cell in the same place; only a range's text differs, by the engine's range
  * rules. (Only the loser ever works out that result, and every device then reads its text, so it never splits two
- * devices.)
+ * devices.) `aAfterB` and `bAfterA` are the pair's transforms.
  *
- * - 'insert into a deletion': one inserts lines inside the range (after its first line, so it grows) at a line the
- *   other deletes. Done first, the insertion grows the range and the deletion then shrinks it; done second, it lands
- *   where the deletion closed the range up, at its edge or in a `#REF!`, and doesn't grow it.
+ * - 'insert at an edge the other moved': one inserts lines inside the range (after its first line, so it grows),
+ *   and done after the other, its lines land on or past an edge of the range the other left: where a deletion
+ *   closed the range up (at its edge, or in a `#REF!`), or past the end a move shrank it to. Done first, the
+ *   insertion grows the range; done second, it doesn't.
  * - 'move out the rest': one moves some, not all, of the range's lines and the other deletes every line it leaves.
  *   Moved first, the range shrinks to the lines left (a move takes the lines it takes out of a range) and the
  *   deletion then leaves `#REF!`; deleted first, the range is wholly the moved lines, and follows them.
- *   → GOTCHA: this one is NOT the reason `line-transform.ts` and this file gave before; this test found it.
  *   `=SUM(A1:B1)`, column A deleted while column B moves after C: `#REF!` one way, `B1:B1` the other.
+ * → NOTE: the range the other leaves is read from the engine (`sumRangeAfter`): the class names where the rules
+ *   disagree, it doesn't re-derive them.
  */
-function raceOver(a: LineOp, b: LineOp, range: CellRange): Race | null {
+function raceOver(a: LineOp, b: LineOp, range: CellRange, aAfterB: readonly LineOp[], bAfterA: readonly LineOp[]): Race | null {
 	if (a.kind === 'rows' || b.kind === 'rows' || a.axis !== b.axis) return null
-	const [lo, hi] = a.axis === 'row' ? [range.start.row, range.end.row] : [range.start.col, range.end.col]
+	const span = (r: CellRange): [number, number] => (a.axis === 'row' ? [r.start.row, r.end.row] : [r.start.col, r.end.col])
+	const [lo, hi] = span(range)
+	const inside = ([from, to]: [number, number], at: number) => from < at && at <= to
+	const landsOnEdge = (ins: LineOp, after: readonly LineOp[], other: LineOp) => {
+		if (!insertsAndDeletes(ins).inserts.some((at) => inside([lo, hi], at))) return false
+		const left = sumRangeAfter([other])
+		return !left || !after.some((op) => insertsAndDeletes(op).inserts.some((at) => inside(span(left), at)))
+	}
+	if (landsOnEdge(a, aAfterB, b) || landsOnEdge(b, bAfterA, a)) return 'insert at an edge the other moved'
 	const deletes = (op: LineOp, line: number) => insertsAndDeletes(op).deletes.some(([d0, d1]) => d0 <= line && line < d1)
-	const insertsWhereDeletes = (into: LineOp, from: LineOp) => insertsAndDeletes(into).inserts.some((at) => lo < at && at <= hi && deletes(from, at))
-	if (insertsWhereDeletes(a, b) || insertsWhereDeletes(b, a)) return 'insert into a deletion'
 	const movesOutWhatDeletesLeaves = (mover: LineOp, deleter: LineOp) => {
 		if (mover.kind !== 'move') return false
 		const lines = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i)
@@ -160,7 +189,7 @@ describe('two structural changes at the same moment, both done', () => {
 	test('for 3000 random pairs, either order gives the same cells wherever there is an exact way (and there mostly is)', () => {
 		const pick = random(4242)
 		let exact = 0
-		const raced: Record<Race, number> = { 'insert into a deletion': 0, 'move out the rest': 0 }
+		const raced: Record<Race, number> = { 'insert at an edge the other moved': 0, 'move out the rest': 0 }
 		for (let i = 0; i < 3000; i++) {
 			const a = randomOp(pick)
 			const b = randomOp(pick)
@@ -177,18 +206,13 @@ describe('two structural changes at the same moment, both done', () => {
 			if (!differ.length) continue
 			// Formulas reading differently: only the one holding a range (H2's `SUM`), and only in a named race over it.
 			expect([a, b, differ.map((cell) => [one[cell], other[cell]].every((input) => input?.startsWith('=SUM(')))]).toEqual([a, b, differ.map(() => true)])
-			const race = gridRanges.map((range) => raceOver(a, b, range)).find((found) => found !== null) ?? null
+			const race = gridRanges.map((range) => raceOver(a, b, range, aAfterB, bAfterA)).find((found) => found !== null) ?? null
 			expect([a, b, race]).not.toEqual([a, b, null])
 			raced[race!]++
 		}
 		expect(exact).toBeGreaterThan(2000)
-		// → KEY: bounded, so a race widening is seen rather than absorbed. (Each mismatch is in a named race, above.)
-		// → GOTCHA: not pinned exactly. In one process after `fillRange` with a fill mode (cell-comments.test.ts's
-		//   "filling formats only, and without formats"), the counts drop from 6 and 3 to 4 and 0. Something on that path
-		//   leaves state behind that changes how a range is rewritten, so the rewriting isn't a pure function of the
-		//   sheet and the change. Not found yet.
-		expect(raced['insert into a deletion']).toBeLessThanOrEqual(6)
-		expect(raced['move out the rest']).toBeLessThanOrEqual(3)
+		// → KEY: pinned, so a race widening (or a fix narrowing one) is seen rather than absorbed.
+		expect(raced).toEqual({ 'insert at an edge the other moved': 13, 'move out the rest': 3 })
 	})
 
 	test('inserted rows both at one place: the winner’s come first', () => {

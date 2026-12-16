@@ -366,6 +366,50 @@ export function lineKey(line: string): string | null {
 	return kind && isRecord(value) ? recordKey(kind, value) : null
 }
 
+/**
+ * `next` (a note's text) with its sheet block's lines in the order `previous`'s block has them: a line for a record
+ * already there stays where it was, and a new one goes right after the line before it in `next`.
+ * → KEY: for a text written live. The line diff (`setSegmentsText`) takes a line that changed places as a deletion
+ *   and an insertion, and the inserted copy is a new line in the document: another device's later change of the
+ *   old one (moving its own edit to where its record went) never reaches it, and the value shows twice. Written in
+ *   the text's own order, a line changes only when its record does.
+ */
+export function inLineOrderOf(previous: string, next: string): string {
+	const before = findSheetBlocks(previous)[0]
+	const block = findSheetBlocks(next)[0]
+	if (!before || !block) return next
+	const was = new Map<string, number>()
+	before.source.split('\n').forEach((line, i) => {
+		const key = lineKey(line)
+		if (key && !was.has(key)) was.set(key, i)
+	})
+	const ending = block.source.endsWith('\n') ? '\n' : ''
+	let rank = -1
+	const lines = block.source.slice(0, block.source.length - ending.length).split('\n').map((line, i) => {
+		const key = lineKey(line)
+		// (The header, and a record not there before, keep their place after the line written before them.)
+		rank = (key !== null ? was.get(key) : undefined) ?? rank + 1e-6
+		return { line, rank, i }
+	})
+	lines.sort((a, b) => a.rank - b.rank || a.i - b.i)
+	const source = lines.map(({ line }) => line).join('\n') + ending
+	return next.slice(0, block.contentFrom) + source + next.slice(block.contentFrom + block.source.length)
+}
+
+/**
+ * The lines of a block the parser passes over: each one after an earlier line for the same record (two people
+ * wrote it at the same moment, and the first is the one read).
+ */
+export function passedOverLines(source: string): string[] {
+	const keys = new Set<string>()
+	const passed: string[] = []
+	for (const line of source.split('\n')) {
+		const key = lineKey(line)
+		if (key && !firstOf(keys, key)) passed.push(line.trim())
+	}
+	return passed
+}
+
 /** A cell's line in the block, exactly as `serializeSheet` writes it, or null when it isn't written (nothing beyond its address). */
 export function cellLine(cell: CellData): string | null {
 	const written = withoutEmptyComments(cell)

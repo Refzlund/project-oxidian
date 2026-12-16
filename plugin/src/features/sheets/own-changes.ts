@@ -215,6 +215,12 @@ export class OwnChanges {
 		return !this.#waiting.size
 	}
 
+	/** Whether `line` is the line in the text of one of this device's own edits (the last of a cell's sent). */
+	ownsLine(line: string): boolean {
+		for (const cell of this.#cells.values()) if (lastSent(cell.edits)?.line === line) return true
+		return false
+	}
+
 	/** No answer came in time (a loser that went away): what arrived is shown as it is, and none is awaited. */
 	stopWaiting(): void {
 		this.#waiting.clear()

@@ -31,6 +31,9 @@
 	  keep whichever line of each came first, and the next send would delete the rest (rows vanished on both
 	  sides). Meanwhile this device shows what it had and sends nothing (`liveHeld`); what it types then waits,
 	  and is moved with the answer's changes like any other own edit not yet sent.
+	→ KEY: bound live, the text is written in the order it has its lines (`inLineOrderOf`), so a send rewrites
+	  only the lines whose records changed. And when two people wrote one cell at the same moment and this device's
+	  line is the one the parser passes over, it writes the sheet out once, which takes that line out.
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -43,7 +46,7 @@ import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
-import { findSheetBlocks, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
+import { findSheetBlocks, inLineOrderOf, passedOverLines, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
@@ -518,7 +521,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	#writeData() {
 		if (!this.#dirty) return
 		const spreadsheet = this.#session.spreadsheet
-		this.data = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+		const written = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+		// (Bound live, in the order the text has its lines: see `inLineOrderOf`.)
+		this.data = this.#live ? inLineOrderOf(this.data, written) : written
 		// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
 		this.#dirty = false
 	}
@@ -620,6 +625,15 @@ export class SheetView extends TextFileView implements LiveHost {
 			next = placed.spreadsheet
 			for (const message of placed.notices) new Notice(`Oxidian: ${message}`)
 			// What this device shows now differs from the note's text: it goes out as this device's change.
+			this.#dirty = true
+			this.#pending = true
+			this.requestSave()
+		}
+		// Two people wrote one cell at the same moment and this device's line came second, so the other's is the one
+		// read: its own goes, written out. (Only when every line passed over is its own: another device's may still
+		// be one that device is about to move to where its record went, and must stay till then.)
+		const passedOver = passedOverLines(readSheetNote(text).block?.source ?? '')
+		if (passedOver.length && passedOver.every((line) => this.#own.ownsLine(line))) {
 			this.#dirty = true
 			this.#pending = true
 			this.requestSave()
