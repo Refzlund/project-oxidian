@@ -18,7 +18,8 @@ interface Bound {
  *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a
  *   queued write. Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't
  *   taken for an edit (undoing a later change, or clashing with an edit taken in since).
- * → KEY: a renamed note keeps its view bound (`fileRenamed`): it never left the note.
+ * → KEY: a renamed note keeps its view bound and syncing (`fileRenamed`): it never left the note. The view is told
+ *   (`liveRenamed`), as one Obsidian is closing gets no `onRename` of its own.
  * → KEY: a view letting its note go while it waits for something it must take in first (a spreadsheet holding its
  *   sends for a change another device asked for) stays bound until it did (`liveSettling`): Obsidian waits for it
  *   too, before its last save. Only sync stopping, or the note closed under it, lets go at once.
@@ -180,9 +181,11 @@ export class ViewBindings {
 	 * rather than being taken for views that moved to another note.
 	 */
 	fileRenamed(from: string, to: string): void {
-		for (const bound of this.bound.values()) {
-			if (bound.path === from) bound.path = to
-			else if (bound.path.startsWith(from + '/')) bound.path = to + bound.path.slice(from.length)
+		for (const [host, bound] of this.bound) {
+			const moved = bound.path === from ? to : bound.path.startsWith(from + '/') ? to + bound.path.slice(from.length) : null
+			if (moved === null) continue
+			bound.path = moved
+			host.liveRenamed?.(moved)
 		}
 	}
 

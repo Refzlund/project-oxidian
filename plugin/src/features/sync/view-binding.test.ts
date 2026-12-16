@@ -60,6 +60,8 @@ class TextHost implements LiveHost {
 	settling: Promise<void> | null = null
 	/** What the view does as it is let go (a spreadsheet sending what it held back). */
 	liveLeaving?: () => void
+	/** What the view does when told its note was renamed. */
+	liveRenamed?: (path: string) => void
 	constructor(
 		public path: string | null,
 		public text: string
@@ -402,4 +404,30 @@ test('a renamed note keeps its edits flowing both ways: what is typed after the 
 	expect(host.text).toBe('za\nb\n')
 	await bindings.refresh()
 	expect(note.closed).toBe(false)
+})
+
+test('a view closing while it waits is told of a rename (Obsidian sends it no onRename), so what arrives and what it sends still flow', async () => {
+	const { host, settle } = settlingHost('Budget.md', 'a\n')
+	// (As a sheet view: it names its file only while what it shows is that file, which a rename it isn't told of breaks.)
+	let shown = 'Budget.md'
+	host.liveFile = () => (host.path === shown ? host.path : null)
+	host.liveRenamed = (path) => {
+		shown = path
+	}
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	hosts.length = 0
+	await bindings.refresh()
+	host.path = 'Costs.md'
+	bindings.fileRenamed('Budget.md', 'Costs.md')
+	const note = notes.get('Budget.md')!
+	note.text.insert(0, 'z')
+	expect(host.text).toBe('za\n')
+	host.text = 'za\ncarried\n'
+	host.settling = null
+	settle()
+	await Bun.sleep(0)
+	expect(note.text.toString()).toBe('za\ncarried\n')
+	expect(note.closed).toBe(true)
 })

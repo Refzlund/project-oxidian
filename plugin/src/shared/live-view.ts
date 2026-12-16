@@ -76,6 +76,11 @@ export interface LiveHost {
 	 * nothing is waited for. Optional.
 	 */
 	liveSettling?(): Promise<void> | null
+	/**
+	 * The note it is bound to was renamed to `path` (`ViewBindings.fileRenamed`). A view Obsidian is closing gets no
+	 * `onRename` (it unloads before it closes), so one still letting its note go learns it only here. Optional.
+	 */
+	liveRenamed?(path: string): void
 }
 
 /** Whether a view can be bound live. */

@@ -240,6 +240,8 @@ function fakeApp(notes: Record<string, string>) {
 	const disk = new Map(Object.entries(notes).map(([name, text]) => [`${name}.md`, text]))
 	const files = new Map([...disk.keys()].map((path) => [path, { path, basename: path.replace(/\.md$/, ''), extension: 'md' } as unknown as TFile]))
 	const workspaceHandlers: Handlers = new Map()
+	/** Obsidian's per-vault storage (`loadLocalStorage`). */
+	const local = new Map<string, unknown>()
 	let holding = false
 	const held: (() => void)[] = []
 	let views: { onModify(file: TFile): void }[] = []
@@ -268,8 +270,9 @@ function fakeApp(notes: Record<string, string>) {
 		metadataCache: { on: on(new Map()) },
 		workspace: { on: on(workspaceHandlers), trigger: (name: string) => workspaceHandlers.get(name)?.forEach((callback) => callback()) },
 		scope: {},
-		loadLocalStorage: () => true,
-		saveLocalStorage: () => {}
+		// (The values-table notice is taken as shown already: it would come up in many tests.)
+		loadLocalStorage: (key: string) => (local.has(key) ? local.get(key) : key === 'oxidian-sheet-values-notice' ? true : null),
+		saveLocalStorage: (key: string, value: unknown) => void local.set(key, value)
 	}
 	return {
 		app,
@@ -295,8 +298,10 @@ function fakeApp(notes: Record<string, string>) {
 type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
 
 /** A spreadsheet view in the stand-in vault, with the note `name` open. */
-async function openView(notes: Record<string, string>, name: string) {
+async function openView(notes: Record<string, string>, name: string, prepare?: (app: ReturnType<typeof fakeApp>['app']) => void) {
 	const vault = fakeApp(notes)
+	// (What the device had before this opening: its storage, say.)
+	prepare?.(vault.app)
 	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
 	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
 	await view.onOpen()
@@ -593,7 +598,7 @@ describe('the comments of the note shown (mutant: the host attached under the pa
 const { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } = await import('y-protocols/awareness')
 const Y = await import('yjs')
 const { LiveText } = await import('@oxidian/sync-client')
-const { holdWait } = await import('./barrier')
+const { awayAfter, holdWait, intentWait } = await import('./barrier')
 
 describe('two people in one spreadsheet, live', () => {
 	/** How one person's device binds: `carries: false` is an older version, which carries no structural changes beside the text. */
@@ -612,8 +617,22 @@ describe('two people in one spreadsheet, live', () => {
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
 		// (As `ViewBindings` binds it; an older version's binding has no `ops`, so nothing goes beside the text or comes from it.)
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld() } : {}
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Budget.md', ...ops })
-		return { ...opened, doc, ytext, live }
+		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
+		const binding = { path: 'Budget.md' }
+		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === binding.path, ...ops })
+		return { ...opened, doc, ytext, live, binding }
+	}
+
+	/**
+	 * `who`'s note is renamed to `to` as Obsidian and `ViewBindings.fileRenamed` rename it: the file moves, the bound
+	 * path follows, and the view is told (`liveRenamed`). Its own `onRename` is left out: a closing view gets none.
+	 */
+	function renamed(who: { vault: { file(name: string): TFile }; view: { liveRenamed(path: string): void }; binding: { path: string } }, to: string) {
+		const file = who.vault.file('Budget') as unknown as { path: string; basename: string }
+		file.path = `${to}.md`
+		file.basename = to
+		who.binding.path = `${to}.md`
+		who.view.liveRenamed(`${to}.md`)
 	}
 
 	/** One person's view and binding, as `closePane` and `unload` let them go. */
@@ -2110,8 +2129,6 @@ describe('two people in one spreadsheet, live', () => {
 			const closed = closePane(both.b)
 			await settle()
 			expect(both.b.view.liveSettling()).not.toBeNull()
-			// (On disk already: Obsidian quitting now would leave that.)
-			expect(both.b.vault.disk('Budget')).toContain('typed while holding')
 			both.deliver('a', true)
 			await closed
 			both.deliver('b', true)
@@ -2198,7 +2215,7 @@ describe('two people in one spreadsheet, live', () => {
 		})
 
 		test(
-			"closed while holding, a third one's change answered meanwhile doesn't start the wait again: let go once holdWait ran out from the close",
+			"closed while holding, a third one's change asked meanwhile is not answered, so nothing starts the wait again: let go once its hold gave up",
 			async () => {
 				const { insertLines } = await import('./structure')
 				const group = await steppedGroup(records(true), [2, 5, 9], true)
@@ -2272,6 +2289,71 @@ describe('two people in one spreadsheet, live', () => {
 			expect(await letGoSoon(closed)).toBe('let go')
 			both.b.view.liveAttach(null)
 		}, 10_000)
+
+		test('renamed while its pane closes, waiting (sync applying a rename from elsewhere): it still takes in the change, and lets go', async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			both.b.session.type('C2', 'typed while holding')
+			await settle()
+			const closed = closePane(both.b)
+			await settle()
+			renamed(both.b, 'Costs')
+			both.deliver('a', true)
+			expect(await letGoSoon(closed)).toBe('let go')
+			both.deliver('b', true)
+			await settle()
+			gone(both.b, both.awareness[1])
+			await settle()
+			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'typed while holding' })
+			both.a.view.liveAttach(null)
+		})
+
+		test("saved while holding (Obsidian quitting saves the view and unbinds nothing): the cells typed are remembered, and a later run's opening names them", async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.b.session.type('C2', 'typed while holding')
+			await both.b.view.save()
+			const held = both.b.vault.app.loadLocalStorage('oxidian-sheet-held:Budget.md') as { run: string; cells: string[] }
+			expect(held.cells).toEqual(['C2'])
+			// (Not told in the run that made it: another pane of this note may be holding still.)
+			const told = notices.length
+			await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage('oxidian-sheet-held:Budget.md', held))
+			expect(notices.slice(told)).toEqual([])
+			// The next run opens it.
+			await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage('oxidian-sheet-held:Budget.md', { run: 'an earlier run', cells: held.cells }))
+			expect(notices.slice(told)).toEqual(["Oxidian: Budget was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in C2 was saved where those cells were before the change, which may have moved their records: check them."])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test("sync stopping while holding what arrived for a race's answer: it shows it as merged, and what it typed goes with the last send", async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7])
+			// (Change ids drawn in order: his is the lower, and wins.)
+			await idsInOrder('first wins', async () => {
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
+				both.b.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			})
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			expect(both.a.view.liveHeld()).toBe(true)
+			both.a.session.type('C2', 'typed while held')
+			await settle()
+			unload(both.a)
+			both.a.view.liveAttach(null)
+			expect(both.a.ytext.toString()).toContain('typed while held')
+			both.b.view.liveAttach(null)
+		})
 
 		test('sync stopping while a closed pane waits lets it go at once, and the close goes on', async () => {
 			const { insertLines } = await import('./structure')
@@ -2380,6 +2462,27 @@ describe('two people in one spreadsheet, live', () => {
 			expect(notices.slice(told)).toEqual(["Oxidian: Budget is open somewhere its rows and columns can't be agreed (as text, or in an earlier version of Oxidian), so they can't be changed while it is."])
 		})
 
+		test("one that doesn't answer in time but was heard from lately is there, only slow: the change is refused, said, and her typing kept", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [10, 5], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// Her answer is slow to reach him; she types meanwhile.
+			const slow = both.queued.b.splice(0)
+			both.b.session.type('C5', 'typed while slow')
+			await Bun.sleep(intentWait + 100)
+			expect(cells(both.a).A3).toBe('name3')
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made: someone with Budget open didn't answer in time. Try again."])
+			both.queued.b.unshift(...slow)
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(byRecord(both.a).name5).toEqual({ B: 'v5', C: 'typed while slow' })
+			for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
+		})
+
 		test("one that doesn't answer in time is taken as away: the change is made without it, and isn't waited for next time", async () => {
 			const { insertLines } = await import('./structure')
 			const { intentWait } = await import('./barrier')
@@ -2392,6 +2495,8 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			both.queued.b.splice(0)
 			expect(cells(both.a).A3).toBe('name3')
+			// (Nothing from her for a while: her awareness, renewed every 15 s while connected, went quiet.)
+			for (const [client, meta] of both.awareness[0].meta) if (client !== both.awareness[0].clientID) meta.lastUpdated = Date.now() - awayAfter - 1000
 			await Bun.sleep(intentWait + 100)
 			// Made without her: she stops holding when it reaches her.
 			expect(cells(both.a).A4).toBe('name3')

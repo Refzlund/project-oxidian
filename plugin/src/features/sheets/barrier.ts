@@ -21,9 +21,10 @@
 	→ KEY: a device that answered a change asks for none of its own until that one arrived (`answered`): its own
 	  waits until then. Else three could each wait on the next (A for C's answer, C for B's change, B for A's),
 	  as the stepped probe found: every wait is now for a lower client id, or for a change already answered.
-	→ GOTCHA: a device that isn't present (offline) isn't waited for, nor one that didn't answer in time (`silence`,
-	  until it answers or asks again): the change is made without it, and what it typed meanwhile meets the change
-	  later, through the race machinery as before (`own-changes.ts`).
+	→ GOTCHA: a device that isn't present (offline) isn't waited for, nor one that didn't answer in time and from which
+	  nothing came for `awayAfter` (`silence`, until it answers or asks again): the change is made without it, and what
+	  it typed meanwhile meets the change later, through the race machinery as before (`own-changes.ts`). One heard
+	  from sooner is there but slow: the change is refused, with a notice, rather than made racing what it sends.
 	→ KEY: a device whose pane closes, or switches to another note, while holding stays bound until the change came
 	  (or was withdrawn, or `holdWait` ran out), takes it in, then lets go (the view's `#agreedBeforeLeaving`).
 	→ GOTCHA: one that lets go at once while holding (sync stopping: the plugin unloading; the note closed under it)
@@ -41,6 +42,11 @@ export const sheetLiveField = 'sheetLive'
 export const intentWait = 2500
 /** How long a device holds its sends for a change it answered, before taking its author as gone. */
 export const holdWait = 6000
+/**
+ * How long nothing must have come from one that didn't answer in time (its awareness, which y-protocols renews
+ * every 15 s while it is connected) before it is taken as away; heard from sooner, it is there but slow.
+ */
+export const awayAfter = 20_000
 
 /** What a device bound live to a spreadsheet advertises in the note's awareness. */
 export interface SheetLiveState {
@@ -123,6 +129,8 @@ export class Barrier {
 	#answering = new Map<string, number>()
 	/** Others' intents this device answers once its own change is made (its own goes first). */
 	#deferred: BarrierEntry[] = []
+	/** Letting the note go (`leave`). */
+	#leaving = false
 	/** Others that didn't answer an intent of this device's in time (`silence`): not waited for until they answer or ask. */
 	#silent = new Set<number>()
 
@@ -132,6 +140,11 @@ export class Barrier {
 	/** This device's own change waiting for answers, or null. */
 	get mine(): { id: string; sheet: string; ready: boolean } | null {
 		return this.#mine
+	}
+
+	/** Those this device's intent still waits for. */
+	get unanswered(): number[] {
+		return [...(this.#mine?.waiting ?? [])]
 	}
 
 	/** Whether entries wait to go out with the next send. */
@@ -193,8 +206,9 @@ export class Barrier {
 
 	/** Another device's intent: answered now, or once this device's own change went first (the lower id, or answered first). */
 	#intent(entry: Extract<BarrierEntry, { kind: 'intent' }>): void {
-		// (One that answered ours first holds for it: its own comes after ours, whatever the ids.)
-		if (this.#mine && (this.client < entry.client || !this.#mine.waiting.has(entry.client))) {
+		// (One that answered ours first holds for it: its own comes after ours, whatever the ids. One letting go answers
+		// none: its asker takes it as away once `intentWait` ran out.)
+		if (this.#leaving || (this.#mine && (this.client < entry.client || !this.#mine.waiting.has(entry.client)))) {
 			this.#deferred.push(entry)
 			return
 		}
@@ -253,7 +267,13 @@ export class Barrier {
 	}
 
 	/** Bound afresh, or let go: nothing is pending. */
+	/** This device is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out. */
+	leave(): void {
+		this.#leaving = true
+	}
+
 	reset(): void {
+		this.#leaving = false
 		this.#mine = null
 		this.#outbox = []
 		this.#holding.clear()
