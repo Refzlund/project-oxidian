@@ -13,7 +13,7 @@ const { EditorView } = await import('@codemirror/view')
 const { redo, undo } = await import('@codemirror/commands')
 const { cellMathsExtension, cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
 const { cellBraceKey } = await import('./cell-braces')
-const { fieldsOf, focusLeaves, hostsOf, pressInField, runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+const { fieldsOf, focusLeaves, hostsOf, pressInField, runtime, keyInField, sinkOf, typeInField } = await import('../maths-editor/test-editor')
 const { latexSuggest, latexSuggestClass } = await import('../maths-editor/latex-dropdown')
 const { functionsStartingWith } = await import('./engine/functions/registry')
 const { spokenLatex } = await import('../maths-editor/name-speech')
@@ -587,29 +587,63 @@ describe('maths among the text', () => {
 		expect([view.state.doc.toString(), heard.at(-1)]).toEqual(['$x+2$', 'commit enter'])
 	})
 
-	test('an edit ending from a field leaves the focus in the text: the field, going as the editor shows the next cell, gives none back (mutant: the field kept the focus)', async () => {
-		for (const ends of ['Enter', 'Escape', 'Tab', 'the maths keyboard’s ⏎']) {
-			const { editor, view, heard } = withMaths('$x$')
-			expect(editor.openFormula(null)).toBe(true)
-			const [field] = fieldsOf(view)
-			if (ends === 'the maths keyboard’s ⏎') field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
-			else await keyInField(field, ends)
-			// (Premise: the edit ended.)
-			expect([ends, heard.some((said) => said === 'cancel' || said.startsWith('commit'))]).toEqual([ends, true])
-			const after = heard.length
-			// (As the formula bar shows the next cell once the edit is over: its history forgotten, the formula and its field gone.)
-			editor.show('area', 0, 0, false)
-			await settle()
-			expect([ends, view.state.doc.toString(), heard.slice(after)]).toEqual([ends, 'area', []])
-		}
+	test('leaving a field for the text (as an edit ends) writes what it holds and closes it; going as the editor shows the next cell, it gives no focus back (mutant: the field kept the focus)', async () => {
+		const { editor, view, heard } = withMaths('$x$')
+		expect(editor.openFormula(null)).toBe(true)
+		await typeInField(fieldsOf(view)[0], '+1')
+		editor.leaveField()
+		await settle()
+		expect([view.state.doc.toString(), fieldsOf(view).length, doc.activeElement === view.contentDOM]).toEqual(['$x+1$', 0, true])
+		const after = heard.length
+		// (As the formula bar shows the next cell once the edit is over: its history forgotten, the formula gone.)
+		editor.show('area', 0, 0, false)
+		await settle()
+		expect([view.state.doc.toString(), heard.slice(after)]).toEqual(['area', []])
 	})
 
-	test('an empty formula committed from its field leaves nothing: `$$`, Enter (mutant: `${}$` kept)', async () => {
-		const { view, heard } = withMaths('Total ')
+	test('a new formula left empty (`$$`, then the edit ends) leaves nothing (mutant: `${}$` kept)', async () => {
+		const { editor, view } = withMaths('Total ')
 		type(view, '$')
 		type(view, '$')
-		await keyInField(fieldsOf(view)[0], 'Enter')
-		expect([view.state.doc.toString(), heard.at(-1)]).toEqual(['Total ', 'commit enter'])
+		// (Premise: its field is open, with the focus.)
+		expect(fieldsOf(view)[0]?.hasFocus()).toBe(true)
+		editor.leaveField()
+		expect(view.state.doc.toString()).toBe('Total ')
+	})
+
+	test('with no field of its own focused, leaving moves no focus', () => {
+		const { editor } = withMaths('$x$ cm')
+		const outside = doc.createElement('input')
+		body().appendChild(outside)
+		placed.push(outside)
+		outside.focus()
+		editor.leaveField()
+		expect(doc.activeElement === outside).toBe(true)
+	})
+
+	test('a key an input method is composing with is the method’s: Enter in a field then commits nothing (mutant: composing ignored)', async () => {
+		const { editor, view, heard } = withMaths('$x$')
+		editor.openFormula(null)
+		heard.length = 0
+		const [field] = fieldsOf(view)
+		// (MathLive leaves the keys alone from the method's `compositionstart` on.)
+		sinkOf(field).dispatchEvent(new window.CompositionEvent('compositionstart') as unknown as Event)
+		await keyInField(field, 'Enter', { isComposing: true })
+		expect(heard.filter((said) => said.startsWith('commit'))).toEqual([])
+	})
+
+	test('the maths it draws follows the maths editor: none, then the maths editor’s, then none again', () => {
+		const { editor, view } = editorWith('$x$ cm')
+		expect(hostsOf(view).length).toBe(0)
+		editor.setMaths(cellMathsExtension({ runtime, mathsKeyboard: () => false }))
+		expect(hostsOf(view).length).toBe(1)
+		// (Kept as the text is shown afresh: the formula bar following the active cell.)
+		editor.show('$y$', 0, 0, false)
+		type(view, '!')
+		editor.show('$z$', 0, 0, false)
+		expect(hostsOf(view).length).toBe(1)
+		editor.setMaths([])
+		expect(hostsOf(view).length).toBe(0)
 	})
 
 	test('a field holding only boxes, or a display formula, stays as written', async () => {

@@ -3564,6 +3564,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 
 .oxidian-sheet .oxidian-sheet-input-box.is-bar .cm-scroller {
 	font-size: var(--font-ui-small);
+	/* A formula wider than the bar, which can't wrap, scrolls sideways within it. */
+	overflow-x: auto;
+	overflow-y: hidden;
 }
 
 .oxidian-sheet .oxidian-sheet-input-box.is-bar .cm-content {

@@ -8,7 +8,7 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte'
-	import { startedMathsEditor } from '../maths-editor/started-editor'
+	import { startedMathsEditor, type StartedMathsEditor } from '../maths-editor/started-editor'
 	import { cellMathsExtension, cellTextEditor, type CellTextEditor } from './cell-text-editor'
 	import { editorHost } from './editor-host'
 	import type { GridInput } from './grid-input'
@@ -28,6 +28,10 @@
 	} = $props()
 
 	let editor: CellTextEditor | undefined = $state.raw()
+	/** The document the editor is in, once it is on the page. */
+	let doc: Document | undefined = $state.raw()
+	/** The maths editor the editor's maths is now (`cellMathsExtension`): it is made with it. */
+	let applied: StartedMathsEditor | null = null
 	const editing = $derived(session.editing)
 	const mine = $derived(editing?.place === place)
 	const text = $derived.by(() => {
@@ -44,25 +48,46 @@
 	 * @returns what takes it off again
 	 */
 	function mountEditor(box: HTMLElement) {
-		const maths = cellMathsEditor(startedMathsEditor(), box.ownerDocument)
+		applied = cellMathsEditor(startedMathsEditor(), box.ownerDocument)
 		const made = untrack(() =>
 			cellTextEditor(box, {
 				text,
 				label,
 				readOnly: session.readOnly,
 				host: editorHost(input, place),
-				maths: cellMathsExtension(maths)
+				maths: cellMathsExtension(applied)
 			})
 		)
 		const forget = untrack(() => input.useEditor(place, made))
-		const stopPalette = cellPalette(maths, made.view)
+		const stopLeaving = untrack(() => session.beforeEditEnds(() => made.leaveField()))
+		doc = box.ownerDocument
 		editor = made
 		return () => {
-			stopPalette()
+			stopLeaving()
 			forget()
 			made.destroy()
 		}
 	}
+
+	// The maths editor where this place can make fields: read again as the active cell or the edit changes, since it
+	// is turned on and off in the settings and may start after the sheet opened (the formula bar stays on the page).
+	const maths = $derived.by(() => {
+		void session.selection
+		void session.editing
+		return cellMathsEditor(startedMathsEditor(), doc)
+	})
+
+	// Its maths, and the maths palette's button on the sheet while a field here has the focus (`math-cell.ts`).
+	$effect(() => {
+		const shown = editor
+		const now = maths
+		if (!shown) return
+		return untrack(() => {
+			if (now !== applied) shown.setMaths(cellMathsExtension(now))
+			applied = now
+			return cellPalette(now, shown.view)
+		})
+	})
 
 	// The session's text and caret into the editor (a picked cell, a chosen function, the other place's typing).
 	// Its own place's are undo steps there; the other place's, and the active cell's, start it afresh.

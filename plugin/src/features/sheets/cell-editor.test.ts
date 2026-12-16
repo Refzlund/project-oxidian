@@ -361,6 +361,84 @@ test('a fraction typed in a formula’s field, in the cell and in the formula ba
 	}
 })
 
+describe('an edit ended from outside its field (a press on the grid, Ctrl+Enter, the phone’s Done, Escape in the grid)', () => {
+	/** The ways an edit ends that never pass through its field's own keys, as the session hears them. */
+	const ends: [string, (session: Session) => void][] = [
+		['a press on another cell', (session) => {
+			session.commitEdit(null)
+			session.select(parseRange('C2')!.start)
+		}],
+		['Ctrl+Enter', (session) => session.commitToSelection((spreadsheet) => spreadsheet)],
+		['Escape in the grid', (session) => session.cancelEdit()]
+	]
+
+	test('with a field of the formula bar focused, no new edit starts there as the field goes (mutant: the field kept the focus)', async () => {
+		for (const [how, end] of ends) {
+			const sheet = sheetWith('$x$')
+			press(sheet.barFormula())
+			await settleUntil(sheet.session, () => focused(sheet.barField()))
+			await typeInField(sheet.barField()!, '+1')
+			end(sheet.session)
+			svelte.flush()
+			await settle()
+			svelte.flush()
+			expect([how, sheet.session.editing]).toEqual([how, null])
+			sheet.close()
+		}
+	})
+
+	test('what the field holds is kept, and a new formula left empty leaves nothing in the cell, in the cell’s editor and in the bar (mutant: `${}$` kept)', async () => {
+		for (const place of ['cell', 'bar'] as const) {
+			const sheet = sheetWith('x')
+			sheet.session.select(parseRange('E5')!.start)
+			sheet.session.startEdit({ text: 'Total $', place })
+			svelte.flush()
+			const view = (place === 'cell' ? sheet.cellText() : sheet.barText())!.view
+			typeIn(view, '$')
+			const field = () => (place === 'cell' ? sheet.cellField() : sheet.barField())
+			await settleUntil(sheet.session, () => focused(field()))
+			// (As a press on another cell commits it: the focus stays put, `GridInput.onMouseDown`.)
+			sheet.session.commitEdit(null)
+			svelte.flush()
+			await settle()
+			expect([place, sheet.session.inputText(4, 4)]).toEqual([place, 'Total '])
+			sheet.session.select(parseRange('B2')!.start)
+			sheet.session.startEdit({ text: '$', place })
+			svelte.flush()
+			typeIn((place === 'cell' ? sheet.cellText() : sheet.barText())!.view, '$')
+			await settleUntil(sheet.session, () => focused(field()))
+			await typeInField(field()!, 'y')
+			sheet.session.commitEdit(null)
+			svelte.flush()
+			expect([place, sheet.session.inputText(1, 1)]).toEqual([place, '$y$'])
+			sheet.close()
+		}
+	})
+})
+
+describe('the maths editor, started or stopped while the sheet is open', () => {
+	test('started after the sheet opened, the formula bar draws maths once another cell is chosen; stopped, it draws none (mutant: read once)', async () => {
+		setStartedMathsEditor(null)
+		try {
+			const sheet = sheetWith('$x$')
+			expect(!!sheet.barFormula()).toBe(false)
+			setStartedMathsEditor({ runtime, mathsKeyboard: () => false })
+			sheet.session.select(parseRange('C2')!.start)
+			sheet.session.select(parseRange('B2')!.start)
+			svelte.flush()
+			expect(!!sheet.barFormula()?.querySelector('.ML__latex')).toBe(true)
+			setStartedMathsEditor(null)
+			sheet.session.select(parseRange('C2')!.start)
+			sheet.session.select(parseRange('B2')!.start)
+			svelte.flush()
+			expect([!!sheet.barFormula(), sheet.barText()?.value]).toEqual([false, '$x$'])
+			sheet.close()
+		} finally {
+			setStartedMathsEditor({ runtime, mathsKeyboard: () => false })
+		}
+	})
+})
+
 describe('`$$` in a cell typed over', () => {
 	test('starts an empty formula with its field open; what is typed fills it, and Enter commits it', async () => {
 		const sheet = sheetWith('x')
@@ -472,6 +550,7 @@ describe('the formula bar', () => {
 		await typeInField(sheet.barField()!, '+1')
 		await keyInField(sheet.barField()!, 'Enter')
 		svelte.flush()
+		await settle()
 		expect(sheet.session.editing).toBeNull()
 		expect(sheet.session.inputText(1, 1)).toBe('$x+1$')
 		// (Down, as Enter goes in the grid; and into view.)

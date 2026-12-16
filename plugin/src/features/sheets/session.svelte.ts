@@ -267,6 +267,8 @@ export class SheetSession {
 	hasFocus: () => boolean = () => false
 	/** F2 on a focused sheet tab: starts renaming it; false when no tab has the focus (set by the component). */
 	renameFocusedTab: () => boolean = () => false
+	/** What runs first whenever an edit is committed or dropped (`beforeEditEnds`). */
+	#beforeEditEnds = new Set<() => void>()
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
@@ -855,6 +857,7 @@ export class SheetSession {
 	 * @param also - a further change made in the same undo step (an accepted Flash Fill preview)
 	 */
 	commitEdit(then: CommitKey | Direction | null = 'enter', also?: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
@@ -888,6 +891,7 @@ export class SheetSession {
 
 	/** Ctrl/Cmd+Enter while typing: what was typed goes into every selected cell, formulas shifted to each. */
 	commitToSelection(fill: (spreadsheet: Spreadsheet, sheetId: string, ranges: CellRange[], input: string, origin: CellPosition, edited: boolean) => Spreadsheet) {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
@@ -903,10 +907,29 @@ export class SheetSession {
 
 	/** Escape: drops what was typed. */
 	cancelEdit() {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
 		this.sheetId = editing.sheetId
+	}
+
+	/**
+	 * @description Runs `listener` first whenever an edit is committed or dropped, however it ends (a key, a press on
+	 * the grid, Ctrl+Enter, the phone's Done, another tab), before the edit's text is read: a cell's editor leaves a
+	 * maths field with the focus for its text there (`CellTextEditor.leaveField`).
+	 * @param listener - what runs; it may change the edit's text
+	 * @returns what stops it
+	 */
+	beforeEditEnds(listener: () => void): () => void {
+		this.#beforeEditEnds.add(listener)
+		return () => void this.#beforeEditEnds.delete(listener)
+	}
+
+	/** An edit is about to end: what was asked to run first runs (`beforeEditEnds`). */
+	#editEnding() {
+		if (!this.editing) return
+		for (const listener of this.#beforeEditEnds) listener()
 	}
 
 	/*

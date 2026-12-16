@@ -14,8 +14,8 @@
 	→ KEY: a field takes a cell's formula only where the maths editor makes fields: while it is on, and in the window
 	  MathLive was loaded in (`cellMathsEditor`). Elsewhere (a pop-out window) the editor shows the text alone.
 	→ KEY: the maths palette (opt-in) takes a pick into the field with the focus in the cell's editor or the bar:
-	  the note's button where the sheet is in a note's editor, which finds that field itself (`standaloneField`),
-	  or the sheet's own, above its style button, anywhere else (`cellPalette`).
+	  the note's button where the sheet is in a note's editor, which finds that field among the note's own
+	  (`fieldTarget`), or the sheet's own, above its style button, anywhere else (`cellPalette`).
 */
 
 import type { EditorView } from '@codemirror/view'

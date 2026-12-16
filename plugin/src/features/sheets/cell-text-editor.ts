@@ -17,8 +17,9 @@
 	→ KEY: keys inside a maths field never reach that handler (CodeMirror drops events inside a widget that
 	  ignores them, as the maths widget does). The sheet takes the few a cell needs on their way down to the
 	  field (`listenToFields`): Enter commits, Escape drops the edit, Tab out of the last box commits and moves
-	  on, Up and Down stay in the formula, and the maths keyboard's ⏎ commits; each leaves the field for the text
-	  first, which writes it into the text. ← and → past an end, and the maths keyboard's arrows, are the maths
+	  on, Up and Down stay in the formula, and the maths keyboard's ⏎ commits. However an edit ends, a field with
+	  the focus is left for the text first, which writes it there (`leaveField`, run by the session as any edit
+	  ends: `SheetSession.beforeEditEnds`). ← and → past an end, and the maths keyboard's arrows, are the maths
 	  editor's: the caret goes beside the formula, which stays drawn. A press on a formula opens its field there.
 	→ KEY: undo while typing is this editor's history, for text and maths alike (a field's undo keys run the
 	  editor's own: `field-widget.ts`, `runNoteHistory`). Changes the session makes (a picked cell, a chosen
@@ -47,7 +48,7 @@ import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/
 import type { MathfieldElement } from 'mathlive'
 import { Platform } from 'obsidian'
 import { keepFractionsLineSize } from '../maths-editor/conversions'
-import { hostOfFormula, openField } from '../maths-editor/field-widget'
+import { fieldTarget, hostOfFormula, openField } from '../maths-editor/field-widget'
 import { formulaSource, formulasOf, type FormulaSource } from '../maths-editor/formula-state'
 import { startInlineFormula } from '../maths-editor/insert-maths'
 import { editsNote } from '../maths-editor/line-below-block'
@@ -107,6 +108,17 @@ export interface CellTextEditor {
 	setLabel(label: string): void
 	/** Gives the editor's text the focus. */
 	focus(): void
+	/**
+	 * Leaves a maths field of the editor that has the focus, for the editor's text, as an edit ends: the field
+	 * closes as it loses the focus, writing what it holds into the text and taking away an inline formula left
+	 * empty (`field-widget.ts`), so `$$` typed and then a commit leave no `${}$` in the cell. Nothing without one.
+	 * → GOTCHA: a formula's widget going while its field has the focus gives the focus back to its editor (the
+	 *   maths editor's rule for undo in a note: `MathsWidget.destroy`). Not left first, the field went as the edit
+	 *   ended (the formula bar showing the next cell), and the focus it gave back started a new edit there.
+	 */
+	leaveField(): void
+	/** What the editor draws as maths now (`cellMathsExtension`): the maths editor starts and stops while it is open. */
+	setMaths(maths: Extension): void
 	/**
 	 * Opens the field of the formula that is the editor's whole text and gives it the focus, the caret where
 	 * `press` landed (only across: the press was on the grid's drawing, which may sit higher or lower than the
@@ -202,6 +214,8 @@ export function cellMathsExtension(editor: StartedMathsEditor | null): Extension
 export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): CellTextEditor {
 	const { host } = options
 	const readOnly = new Compartment()
+	const drawsMaths = new Compartment()
+	let mathsNow = options.maths ?? []
 	const labelled = new Compartment()
 	let readOnlyNow = options.readOnly
 	let labelNow = options.label
@@ -212,7 +226,6 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 		// (It gets the text typed, whatever keys made it: AltGr's `{` on a Danish keyboard, a phone's. Not while an
 		// input method composes: its text isn't typed yet.)
 		EditorView.inputHandler.of((view, _from, _to, text) => (text === '{' || text === '}') && !view.composing && braceKey(view, host, text)),
-		options.maths ?? [],
 		history(),
 		keymap.of([...historyKeymap, ...standardKeymap]),
 		EditorView.lineWrapping,
@@ -228,7 +241,11 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 	]
 	// (Read-only and labelled as now: a state made afresh by `show` keeps both.)
 	const stateOf = (text: string, selection: EditorSelection) =>
-		EditorState.create({ doc: text, selection, extensions: [extensions, readOnly.of(readOnlyState(readOnlyNow)), labelled.of(contentAttributes(labelNow))] })
+		EditorState.create({
+			doc: text,
+			selection,
+			extensions: [extensions, drawsMaths.of(mathsNow), readOnly.of(readOnlyState(readOnlyNow)), labelled.of(contentAttributes(labelNow))]
+		})
 	const first = withLineFeeds(options.text)
 	const view = new EditorView({ state: stateOf(first, EditorSelection.single(first.length)), parent })
 	const stopFields = listenToFields(view, host)
@@ -264,6 +281,14 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 			view.dispatch({ effects: labelled.reconfigure(contentAttributes(label)) })
 		},
 		focus: () => view.focus(),
+		leaveField() {
+			if (fieldTarget(view)) view.focus()
+		},
+		setMaths(maths) {
+			if (maths === mathsNow) return
+			mathsNow = maths
+			view.dispatch({ effects: drawsMaths.reconfigure(maths) })
+		},
 		openFormula(press) {
 			const whole = formulasOf(view.state).find((formula) => formula.from === 0 && formula.to === view.state.doc.length)
 			const host = whole && hostOfFormula(view, whole)
@@ -390,18 +415,6 @@ function listenToFields(view: EditorView, host: CellTextHost): () => void {
 	const dom = view.dom
 	/** The key MathLive is acting on; null for what the maths keyboard on screen does, which sends none. */
 	let key: KeyboardEvent | null = null
-	/**
-	 * The edit ends from a field (a commit, Escape): the focus goes to the editor's text first, and the field closes
-	 * as it loses it, writing what it holds into the text and taking away an inline formula left empty
-	 * (`field-widget.ts`), so `$$` typed and Enter leave no `${}$` in the cell.
-	 * → GOTCHA: left with the focus, the field went as the edit ended (the formula bar showing the next cell), and a
-	 *   formula's widget going with the focus gives it back to its editor (the maths editor's rule for undo in a
-	 *   note: `MathsWidget.destroy`): a new edit started there.
-	 */
-	const endFrom = (end: () => void) => {
-		view.focus()
-		end()
-	}
 	const onkey = (event: KeyboardEvent) => {
 		const field = fieldOf(event)
 		if (!field || event.isComposing) return
@@ -414,7 +427,8 @@ function listenToFields(view: EditorView, host: CellTextHost): () => void {
 		if (action === null) return
 		event.preventDefault()
 		event.stopPropagation()
-		endFrom(() => (action === 'cancel' ? host.cancel() : host.commit(action.commit)))
+		if (action === 'cancel') host.cancel()
+		else host.commit(action.commit)
 	}
 	const onmoveout = (event: Event) => {
 		const field = fieldOf(event)
@@ -423,13 +437,13 @@ function listenToFields(view: EditorView, host: CellTextHost): () => void {
 		if (leaving === 'text') return host.leftField()
 		event.preventDefault()
 		event.stopPropagation()
-		if (leaving !== 'stay') endFrom(() => host.commit(leaving))
+		if (leaving !== 'stay') host.commit(leaving)
 	}
 	// The maths keyboard's ⏎ runs MathLive's `commit`, told as `change`. (MathLive also sends one when the field
 	// loses the focus with its value changed: that is the blur's to decide.)
 	const onchange = (event: Event) => {
 		const field = fieldOf(event)
-		if (field?.hasFocus()) endFrom(() => host.commit('enter'))
+		if (field?.hasFocus()) host.commit('enter')
 	}
 	dom.addEventListener('keydown', onkey, true)
 	dom.addEventListener('move-out', onmoveout, true)
