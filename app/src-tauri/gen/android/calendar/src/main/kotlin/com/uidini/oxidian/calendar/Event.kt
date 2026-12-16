@@ -28,6 +28,8 @@ object PROP {
     const val COLOR = "Color"
     const val ZONE = "Time Zone"
     const val INK = "Ink"
+    const val DEADLINE = "Deadline"
+    const val DONE = "Done"
 }
 
 /**
@@ -72,7 +74,11 @@ data class CalEvent(
     val ink: Boolean,
     /** `Location`, as written. */
     val location: String?,
-    /** Everything that couldn't be read, in property order: End, Repeat, Repeat Until, pauses, changes, reminders, Time Zone. */
+    /** `Deadline`: the lead-up in minutes before the start that the entry is present as a deadline; null when it isn't one. */
+    val deadline: Int?,
+    /** True when `Done` says the entry is done (see [isDoneValue]). */
+    val done: Boolean,
+    /** Everything that couldn't be read, in property order: End, Repeat, Repeat Until, pauses, changes, reminders, Time Zone, Deadline. */
     val problems: List<Problem>
 )
 
@@ -140,6 +146,11 @@ fun readEvent(props: Map<String, Any?>, noteName: String): CalEvent? {
         if (zone == null) problems.add(Problem(PROP.ZONE, zoneText))
     }
 
+    val deadlineRaw = Props.get(props, PROP.DEADLINE)
+    val hasDeadline = !blank(deadlineRaw)
+    val deadline = if (hasDeadline) parseDeadline(deadlineRaw) else null
+    if (hasDeadline && deadline == null) problems.add(Problem(PROP.DEADLINE, jsString(deadlineRaw)))
+
     val titleValue = Props.get(props, PROP.TITLE)
     val inkValue = Props.get(props, PROP.INK)
     return CalEvent(
@@ -157,6 +168,8 @@ fun readEvent(props: Map<String, Any?>, noteName: String): CalEvent? {
         zone = zone,
         ink = inkValue == true || inkValue == "true",
         location = text(Props.get(props, PROP.LOCATION)),
+        deadline = deadline,
+        done = isDoneValue(Props.get(props, PROP.DONE)),
         problems = problems
     )
 }

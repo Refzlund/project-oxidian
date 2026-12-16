@@ -63,4 +63,25 @@ class CalendarModelTest {
         val model = CalendarModel.from(null, listOf(item("aliased", JSONObject().put("Start Date", "2026-12-07T09:00"))))
         assertNull(model.events.firstOrNull())
     }
+
+    /** The widgets' deadlines: read through the lists (a `Status` stands in for `Done`), overdue first, then by due day. */
+    @Test
+    fun deadlinesAreReadThroughTheListsAndOverdueComesFirst() {
+        val lists = JSONObject().put("Property Names", JSONArray(listOf("Deadline: Lead-up, Deadline", "Done: Status, Done")))
+        val model = CalendarModel.from(
+            lists,
+            listOf(
+                item("soon", JSONObject().put("Start", "2026-12-20").put("Deadline", 14)),
+                item("aliased", JSONObject().put("Start", "2026-12-17").put("Lead-up", "3 days")),
+                item("overdue", JSONObject().put("Start", "2026-12-14").put("Deadline", 7)),
+                item("done", JSONObject().put("Start", "2026-12-18").put("Deadline", 7).put("Status", "Done")),
+                item("plain", JSONObject().put("Start", "2026-12-17")),
+            ),
+        )
+        val zone = ZoneId.of("Europe/Copenhagen")
+        val now = LocalDate.of(2026, 12, 16).atTime(12, 0).atZone(zone).toInstant()
+        val listed = model.deadlines(now, zone)
+        assertEquals(listOf("overdue", "aliased", "soon"), listed.map { it.item.fileId })
+        assertEquals(listOf("2d late", "Tomorrow", "4d"), listed.map { it.state.countdown })
+    }
 }

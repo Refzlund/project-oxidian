@@ -2,7 +2,9 @@ package com.uidini.oxidian.companion.core
 
 import com.uidini.oxidian.calendar.CalEvent
 import com.uidini.oxidian.calendar.CalendarSettings
+import com.uidini.oxidian.calendar.ListedDeadline
 import com.uidini.oxidian.calendar.Occurrence
+import com.uidini.oxidian.calendar.presentDeadlines
 import com.uidini.oxidian.calendar.Props
 import com.uidini.oxidian.calendar.colorOf
 import com.uidini.oxidian.calendar.colorValue
@@ -14,6 +16,7 @@ import com.uidini.oxidian.calendar.readEventIn
 import com.uidini.oxidian.companion.ink.InkDay
 import com.uidini.oxidian.companion.ink.parseInkDay
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -70,6 +73,15 @@ class CalendarModel(
         val order = compareBy<Shown>({ !it.occurrence.allDay }, { it.occurrence.start }, { it.occurrence.startMinutes ?: 0 }, { it.entry.event.title.lowercase() })
         return out.mapValues { (_, list) -> list.sortedWith(order) }
     }
+
+    /**
+     * @description The deadlines present at `now` (entries with a `Deadline`, see Deadline.kt), overdue first,
+     * then by when they're due.
+     * @param now - the moment
+     * @param zone - the phone's zone; days left are counted in it
+     */
+    fun deadlines(now: Instant, zone: ZoneId): List<ListedDeadline<CalendarEntry>> =
+        presentDeadlines(events.map { it to it.event }, now, zone)
 
     companion object {
         /**

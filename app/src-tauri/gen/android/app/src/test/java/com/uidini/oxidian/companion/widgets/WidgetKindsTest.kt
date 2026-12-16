@@ -17,6 +17,7 @@ class WidgetKindsTest {
             "day" to (DayWidgetReceiver::class.java to DayWidget::class.java),
             "list" to (AgendaWidgetReceiver::class.java to AgendaWidget::class.java),
             "note" to (NoteWidgetReceiver::class.java to NoteWidget::class.java),
+            "strip" to (StripWidgetReceiver::class.java to StripWidget::class.java),
         )
         assertEquals(expected.keys.toList(), WidgetKinds.all.map { it.name })
         for (kind in WidgetKinds.all) {

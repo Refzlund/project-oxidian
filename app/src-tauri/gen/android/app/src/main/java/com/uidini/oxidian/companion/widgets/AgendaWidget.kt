@@ -2,6 +2,7 @@ package com.uidini.oxidian.companion.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.LocalContext
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -18,7 +20,9 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.LazyListScope
 import androidx.glance.appwidget.lazy.items
+import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.background
@@ -32,9 +36,6 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
 import com.uidini.oxidian.calendar.isoWeek
 import com.uidini.oxidian.companion.R
 import com.uidini.oxidian.companion.core.CalendarModel
@@ -43,6 +44,7 @@ import com.uidini.oxidian.companion.core.Launches
 import com.uidini.oxidian.companion.core.Shown
 import com.uidini.oxidian.companion.reminders.clockText
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -53,6 +55,14 @@ import java.time.ZoneId
 	Samsung's agenda widget: the coming days that have events ("Today, Wed, Dec 9" / "19:22 My event" with
 	the calendar's colour), and +. Its view option adds week headings ("Week 51 of 2026") on each week's
 	first day. It scrolls; tapping an event opens it.
+
+	Above the days, the Deadlines section (W1): a "DEADLINES" label, then the top deadlines as bars with the
+	rest folded into "+N more", or one row of rings; each deadline also shows once on its due day in the list,
+	flagged ⚑ with its countdown. Which ones, and how, is decided in DeadlineLayout.kt; the pieces are drawn by
+	DeadlineKit.kt. A tap on a bar or ring selects that deadline (kept per widget, drawn on a block in its own
+	colour); a tap on the selected one opens its entry. A due-day row is an event row, and opens at once.
+	→ NOTE: the due-day countdown follows the section's `within`, not its `show`: turning the section off
+	  leaves the countdowns on the due days.
 */
 
 /**
@@ -153,19 +163,25 @@ private fun AgendaContent(preview: Boolean) {
     state[VERSION]
     val weeks = state[WEEKS] ?: false
     val days = WidgetOptions.days(state).toLong()
+    val opacity = WidgetOptions.opacity(state, WidgetOptions.defaultOpacity("list"))
+    val shadow = textShadow(opacity)
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val prefs = Core.prefs()
     val clock24 = is24(context, prefs)
     val paired = preview || Core.pairing() != null
+    // → GOTCHA: a generated picker preview reports a tiny LocalSize (see MonthWidget); its bars are sized for 4×3.
+    val width = (if (preview) AGENDA_PREVIEW_WIDTH else LocalSize.current.width) - 24.dp
 
-    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(opacity)).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
+            WidgetText(
                 text = dayHeading(today, today),
+                color = WidgetColors.text,
+                size = 16.sp,
                 modifier = GlanceModifier.defaultWeight().clickable(openApp(context, Launches.day(today.toString()))),
-                style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                maxLines = 1,
+                bold = true,
+                shadow = shadow,
             )
             IconButton(R.drawable.ic_weeks, if (weeks) "Hide week headings" else "Show week headings", actionRunCallback<ToggleWeeks>())
             IconButton(R.drawable.ic_add, "New event", openApp(context, Launches.new(today.toString())))
@@ -175,62 +191,113 @@ private fun AgendaContent(preview: Boolean) {
             return@Column
         }
         val model = if (preview) sampleModel(today) else CalendarModel.load()
+        val options = DeadlineOptions.of(state)
+        val deadlines = pickDeadlines(model.deadlines(Instant.now(), zone), options)
+        val section = deadlineSection(deadlines, options, ringCapacity(width.value, LIST_RING_TILE, LIST_RING_GAP))
         val byDay = model.byDay(today, today.plusDays(days - 1), zone)
         // Today's heading is the widget's own header, so the list starts with today's events.
-        val rows = agendaRows(byDay, today, days, weeks, prefs.weekStart).let { all ->
+        val rows = agendaRows(byDay, today, days, weeks, prefs.weekStart, AGENDA_MAX_ROWS - sectionRowCount(section)).let { all ->
             if ((all.firstOrNull() as? AgendaRow.Day)?.day == today) all.drop(1) else all
         }
-        if (rows.isEmpty()) {
+        val empty = if (days == 1L) "Nothing more today" else "Nothing in the next $days days"
+        if (rows.isEmpty() && section == null) {
             Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (days == 1L) "Nothing more today" else "Nothing in the next $days days", style = TextStyle(color = WidgetColors.of(WidgetColors.muted), fontSize = 13.sp))
+                WidgetText(empty, WidgetColors.muted, 13.sp, shadow = shadow)
             }
             return@Column
         }
+        val due = dueRowDeadlines(rows, today, deadlines)
         LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-            items(rows) { row ->
+            if (section != null) deadlineSectionItems(section, width, shadow, state[SELECTED_DEADLINE])
+            if (rows.isEmpty()) item { WidgetText(empty, WidgetColors.muted, 13.sp, GlanceModifier.padding(vertical = 8.dp), shadow = shadow) }
+            itemsIndexed(rows) { index, row ->
                 when (row) {
-                    is AgendaRow.Day -> DayHeadingRow(context, row.day, today)
-                    is AgendaRow.Week -> MarkRow("Week ${row.week} of ${row.year}", WidgetColors.muted, null)
-                    is AgendaRow.Event -> EventRow(context, row.shown, clock24, today)
+                    is AgendaRow.Day -> DayHeadingRow(context, row.day, today, shadow)
+                    is AgendaRow.Week -> MarkRow("Week ${row.week} of ${row.year}", WidgetColors.muted, null, shadow)
+                    is AgendaRow.Event -> EventRow(context, row.shown, clock24, today, shadow, due[index])
                 }
             }
         }
     }
 }
 
+/** The width a generated picker preview is drawn for: a 4-cell-wide widget. */
+private val AGENDA_PREVIEW_WIDTH = 320.dp
+
+/**
+ * @description The Deadlines section's rows, above the days: the "DEADLINES" label, then a bar per deadline or one
+ * row of rings, the "+N more" line for the rest, and a divider.
+ * @param width - the list's width
+ * @param selected - the widget's selected deadline's fileId, or null: a tap selects, a tap on the selected one opens
+ */
+private fun LazyListScope.deadlineSectionItems(section: DeadlineSection, width: Dp, shadow: Boolean, selected: String?) {
+    item {
+        WidgetText("DEADLINES", WidgetColors.muted, 11.sp, GlanceModifier.padding(top = 4.dp, bottom = 2.dp), bold = true, shadow = shadow)
+    }
+    if (section.rings) {
+        item {
+            Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                section.shown.forEach { d ->
+                    Box(modifier = GlanceModifier.defaultWeight(), contentAlignment = Alignment.TopCenter) {
+                        DeadlineRingTile(d, LIST_RING_TILE.dp, RING_MAX.dp, shadow, selected)
+                    }
+                }
+            }
+        }
+    } else {
+        items(section.shown) { d -> DeadlineBarRow(d, width, shadow, selected) }
+    }
+    moreLine(section.folded)?.let { line ->
+        item { WidgetText(line, WidgetColors.muted, 13.sp, GlanceModifier.fillMaxWidth().padding(vertical = 4.dp), shadow = shadow) }
+    }
+    item { Box(modifier = GlanceModifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp)) { Box(modifier = GlanceModifier.fillMaxWidth().height(1.dp).background(SECTION_DIVIDER)) {} } }
+}
+
+/** The line under the Deadlines section: a little brighter than the days' dividers, as it ends a section. */
+private val SECTION_DIVIDER = androidx.compose.ui.graphics.Color(0x55FFFFFF)
+
 /** @description A day's heading, with a divider above it. */
 @Composable
-private fun DayHeadingRow(context: Context, day: LocalDate, today: LocalDate) {
+private fun DayHeadingRow(context: Context, day: LocalDate, today: LocalDate, shadow: Boolean) {
     Column(modifier = GlanceModifier.fillMaxWidth().clickable(openApp(context, Launches.day(day.toString())))) {
         Box(modifier = GlanceModifier.fillMaxWidth().height(1.dp).background(WidgetColors.divider)) {}
-        Text(
-            text = dayHeading(day, today),
-            modifier = GlanceModifier.padding(top = 8.dp, bottom = 2.dp),
-            style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 15.sp, fontWeight = FontWeight.Bold),
-        )
+        WidgetText(dayHeading(day, today), WidgetColors.text, 15.sp, GlanceModifier.padding(top = 8.dp, bottom = 2.dp), bold = true, shadow = shadow)
     }
 }
 
-/** @description A line with a colour bar in front (an event, or a week heading). */
+/**
+ * @description A line with a colour bar in front (an event, or a week heading).
+ * @param deadline - for a deadline on its due day: its countdown at the right, and the title flagged ⚑
+ */
 @Composable
-private fun MarkRow(text: String, color: androidx.compose.ui.graphics.Color, time: String?, onClick: androidx.glance.action.Action? = null) {
+private fun MarkRow(text: String, color: androidx.compose.ui.graphics.Color, time: String?, shadow: Boolean, onClick: androidx.glance.action.Action? = null, deadline: DeadlineShown? = null) {
     val modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp)
     Row(modifier = if (onClick != null) modifier.clickable(onClick) else modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = GlanceModifier.width(3.dp).height(18.dp).background(color).cornerRadius(2.dp)) {}
         Spacer(GlanceModifier.width(8.dp))
         if (time != null) {
-            Text(time, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 14.sp, fontWeight = FontWeight.Bold))
+            WidgetText(time, WidgetColors.text, 14.sp, bold = true, shadow = shadow)
             Spacer(GlanceModifier.width(6.dp))
         }
-        Text(text, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 14.sp), maxLines = 1)
+        if (deadline == null) {
+            WidgetText(text, WidgetColors.text, 14.sp, shadow = shadow)
+            return@Row
+        }
+        // Bold from a week out, as the design's due rows: a far one reads like any event.
+        WidgetText("\u2691 $text", WidgetColors.text, 14.sp, GlanceModifier.defaultWeight(), bold = deadline.daysLeft <= 7, shadow = shadow)
+        Spacer(GlanceModifier.width(6.dp))
+        Countdown(deadline, 14.sp, shadow)
     }
 }
 
-/** @description An event: its start time (none for all-day) and title, in its calendar's colour. */
+/**
+ * @description An event: its start time (none for all-day) and title, in its calendar's colour.
+ * @param deadline - when this is a deadline on its due day, the deadline (its countdown shows)
+ */
 @Composable
-private fun EventRow(context: Context, s: Shown, clock24: Boolean, today: LocalDate) {
+private fun EventRow(context: Context, s: Shown, clock24: Boolean, today: LocalDate, shadow: Boolean, deadline: DeadlineShown?) {
     val o = s.occurrence
     val color = calendarColor(s.entry.color)
     val time = if (o.allDay || o.start.isBefore(today)) null else clockText(o.startMinutes ?: 0, clock24)
-    MarkRow(s.entry.event.title, color, time, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)))
+    MarkRow(s.entry.event.title, color, time, shadow, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)), deadline)
 }

@@ -45,7 +45,9 @@ enum class Field(
     LOCATION("location", PROP.LOCATION),
     COLOR("color", PROP.COLOR),
     ZONE("zone", PROP.ZONE),
-    INK("ink", PROP.INK);
+    INK("ink", PROP.INK),
+    DEADLINE("deadline", PROP.DEADLINE),
+    DONE("done", PROP.DONE);
 
     companion object {
         /** @return the field with this engine name (`start`), or null */

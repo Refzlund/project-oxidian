@@ -33,7 +33,7 @@ class SubSpecsTest {
         val props = spec.getJSONArray("props").let { a -> List(a.length()) { a.getString(it) } }
         assertEquals(EVENT_PROPS, props)
         assertEquals(
-            listOf("Start", "End", "Title", "Repeat", "Repeat Until", "Repeat Pauses", "Repeat Changes", "Repeat Of", "Reminders", "Location", "Location Coordinates", "Color", "Time Zone", "Ink"),
+            listOf("Start", "End", "Title", "Repeat", "Repeat Until", "Repeat Pauses", "Repeat Changes", "Repeat Of", "Reminders", "Location", "Location Coordinates", "Color", "Time Zone", "Ink", "Deadline", "Done"),
             props,
         )
         // Only the standard Location: no locationProps, so the spec is what an older server already knew.

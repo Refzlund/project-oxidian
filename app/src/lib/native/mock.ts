@@ -36,8 +36,9 @@ import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote,
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
 import { isJoinLink } from '../join-link'
-import type { Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetOptions } from './contract'
+import type { Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetKind, WidgetOptions } from './contract'
 import { mockId, seedCalendars, seedEvents, seedNotes } from './mock-seed'
+import { DEADLINE_DEFAULTS } from '../settings/widget-options'
 
 const STORE = 'oxidian-companion-mock-v1'
 
@@ -110,12 +111,25 @@ function load(): MockState {
 
 let state = load()
 
-/** The mock's placed widgets' options, by widget id (all list widgets). */
+/**
+ * The made-up widgets on the mock's home screen, so each kind's settings can be seen: a list widget, a deadline
+ * strip and a month widget. Any other id reads as a list widget.
+ */
+const MOCK_PLACED: { widgetId: number; kind: WidgetKind }[] = [
+	{ widgetId: 1, kind: 'list' },
+	{ widgetId: 2, kind: 'strip' },
+	{ widgetId: 3, kind: 'month' }
+]
+
+/** The mock's placed widgets' options once changed, by widget id; they last until the page reloads. */
 const mockWidgets = new Map<number, WidgetOptions>()
 
-/** A mock widget's options, the defaults until changed. */
+/** A mock widget's options, the native defaults until changed (the strip starts see-through, the others at 85). */
 function mockWidget(widgetId: number): WidgetOptions {
-	return { ...(mockWidgets.get(widgetId) ?? { kind: 'list', opacity: 85, days: 60, note: null }) }
+	const saved = mockWidgets.get(widgetId)
+	if (saved) return { ...saved, deadlines: { ...saved.deadlines } }
+	const kind = MOCK_PLACED.find((w) => w.widgetId === widgetId)?.kind ?? 'list'
+	return { kind, opacity: kind === 'strip' ? 0 : 85, days: 60, note: null, deadlines: { ...DEADLINE_DEFAULTS } }
 }
 const save = () => {
 	state.updated = Date.now()
@@ -445,20 +459,20 @@ const handlers: Handlers = {
 	},
 	// A desktop browser has no home screen.
 	addWidget: () => ({ asked: false }),
-	// Every mock widget is a list widget; its options last until the page reloads.
 	widgetOptions: ({ widgetId }) => mockWidget(widgetId),
-	// A desktop browser has no home screen: one made-up list widget, so the screens can be seen.
-	placedWidgets: () => ({ widgets: [{ widgetId: 1, kind: 'list' }] }),
+	// A desktop browser has no home screen: made-up widgets, so the screens can be seen.
+	placedWidgets: () => ({ widgets: MOCK_PLACED.map((w) => ({ ...w })) }),
 	setNoteWidgetSource: ({ widgetId, folder, format }) => {
 		const current = mockWidget(widgetId)
 		mockWidgets.set(widgetId, { ...current, note: format === null ? null : { kind: 'daily', folder, format, path: `${folder}/${format}.md` } })
 		return snapshot()
 	},
-	setWidgetOptions: ({ widgetId, opacity, days }) => {
+	// Like the phone, an option left out keeps its value, deadlines field by field (no clamping here).
+	setWidgetOptions: ({ widgetId, opacity, days, deadlines }) => {
 		const current = mockWidget(widgetId)
-		const next = { ...current, opacity: opacity ?? current.opacity, days: days ?? current.days }
+		const next = { ...current, opacity: opacity ?? current.opacity, days: days ?? current.days, deadlines: { ...current.deadlines, ...deadlines } }
 		mockWidgets.set(widgetId, next)
-		return { ...next }
+		return mockWidget(widgetId)
 	},
 	openUrl: ({ url }) => {
 		window.open(url, '_blank', 'noopener')

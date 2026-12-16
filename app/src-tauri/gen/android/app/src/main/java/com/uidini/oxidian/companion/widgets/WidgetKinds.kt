@@ -22,7 +22,7 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 
 /**
  * One kind of widget.
- * @property name - the contract's name: `month`, `day`, `list` or `note`
+ * @property name - the contract's name: `month`, `day`, `list`, `note` or `strip`
  * @property receiver - the receiver in the manifest, by which Android lists the placed widgets of this kind
  * @property make - a new Glance widget that draws this kind
  */
@@ -40,6 +40,7 @@ object WidgetKinds {
         WidgetKind("day", DayWidgetReceiver::class.java, ::DayWidget),
         WidgetKind("list", AgendaWidgetReceiver::class.java, ::AgendaWidget),
         WidgetKind("note", NoteWidgetReceiver::class.java, ::NoteWidget),
+        WidgetKind("strip", StripWidgetReceiver::class.java, ::StripWidget),
     )
 
     /** @description The kind with a contract name, or null for an unknown one. */

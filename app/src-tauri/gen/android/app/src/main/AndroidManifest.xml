@@ -115,6 +115,10 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_note" />
         </receiver>
+        <receiver android:name=".widgets.StripWidgetReceiver" android:exported="true" android:label="@string/widget_strip">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_strip" />
+        </receiver>
 
         <service android:name=".push.PushService" android:exported="false">
             <intent-filter>

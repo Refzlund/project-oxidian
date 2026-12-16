@@ -1,6 +1,6 @@
 /*
-    The shared example table, run against this port. Mirrors the `events`,
-    `reminders`, `rules` and `reminderTexts` parts of packages/calendar/src/examples.test.ts.
+    The shared example table, run against this port. Mirrors the `events`, `reminders`,
+    `rules`, `reminderTexts`, `deadlines` and `deadlineTexts` parts of packages/calendar/src/examples.test.ts.
     (quickAdd and names belong to the TypeScript engine alone.)
 */
 package com.uidini.oxidian.calendar
@@ -116,6 +116,55 @@ class ReminderTextExamplesTest(private val example: Example) {
     }
 }
 
+@RunWith(Parameterized::class)
+class DeadlineExamplesTest(private val example: Example) {
+    companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "{0}")
+        fun data(): List<Array<Any>> = ExampleTable.section("deadlines", "name")
+    }
+
+    @Test
+    fun standsAsWritten() {
+        val ex = example.json
+        val zone = ZoneId.of(ex.getString("zone"))
+        val event = assertNotNull(readEvent(ExampleTable.propsOf(ex.getString("frontmatter")), "Example"))
+        val problems = ex.optJSONArray("problems")?.strings() ?: emptyList()
+        assertEquals(problems, event.problems.map { it.prop }, "problems")
+
+        val nowWhen = assertNotNull(parseWhen(ex.getString("now")))
+        val state = deadlineState(event, toInstant(nowWhen.day, nowWhen.minutes ?: 0, zone), zone)
+        if (ex.isNull("expect")) {
+            assertNull(state)
+            return
+        }
+        assertNotNull(state)
+        val expect = ex.getJSONObject("expect")
+        // As examples.test.ts compares them: the due day, stage, days left, countdown, and progress to 2 decimals.
+        assertEquals(expect.getString("due"), state.occurrence.start.toString(), "due")
+        assertEquals(expect.getString("stage"), state.stage.key, "stage")
+        assertEquals(expect.getInt("daysLeft"), state.daysLeft, "daysLeft")
+        assertEquals(expect.getString("countdown"), state.countdown, "countdown")
+        assertEquals(expect.getDouble("progress"), Math.round(state.progress * 100) / 100.0, "progress")
+    }
+}
+
+@RunWith(Parameterized::class)
+class DeadlineTextExamplesTest(private val example: Example) {
+    companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "{0}")
+        fun data(): List<Array<Any>> = ExampleTable.section("deadlineTexts", "text")
+    }
+
+    @Test
+    fun readsAsMinutes() {
+        val ex = example.json
+        val expected = if (ex.isNull("minutes")) null else ex.getInt("minutes")
+        assertEquals(expected, parseDeadline(ex.getString("text")))
+    }
+}
+
 class TableTest {
     /** Pinned so a deleted example, or a table that silently loads empty, is noticed: raise these, never lower them. */
     @Test
@@ -124,6 +173,8 @@ class TableTest {
         assertTrue(ExampleTable.count("reminders") >= 14, "reminders")
         assertTrue(ExampleTable.count("rules") >= 28, "rules")
         assertTrue(ExampleTable.count("reminderTexts") >= 17, "reminderTexts")
+        assertTrue(ExampleTable.count("deadlines") >= 27, "deadlines")
+        assertTrue(ExampleTable.count("deadlineTexts") >= 10, "deadlineTexts")
     }
 
     /** Proves the testNewYork run really ran in New York, so its pass means something. */

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A widget's one-line text with a soft shadow (DeadlineKit.kt `WidgetText`): Glance's own Text has none. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/deadline_text"
+    style="@style/DeadlineShadow"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:ellipsize="end"
+    android:maxLines="1"
+    android:singleLine="true" />
