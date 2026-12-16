@@ -267,6 +267,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	/** Why the note can't take comments now, or null. */
 	#commentsRefusal(): string | null {
 		if (!this.file) return 'This spreadsheet is no longer open.'
+		// The server takes no change from a reader, comments included: one written here would vanish.
+		if (this.#live?.readOnly) return 'You can only read this spreadsheet, so you can’t comment on it.'
 		// Writing the sheet drops everything after an unclosed block (`writeSheetNote`), the comments too.
 		if (findSheetBlocks(this.data)[0]?.closed === false) return "The sheet's block in this note has no closing ``` line, so comments can't be saved. Close it first (Open as Markdown)."
 		// A comments section written inside a code block left open would be read by nobody.

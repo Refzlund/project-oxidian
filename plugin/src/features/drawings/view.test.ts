@@ -542,3 +542,13 @@ test('a drawing renamed while open still names its note to sync, so it stays bou
 	await view.onRename(file as unknown as TFile)
 	expect(view.liveFile()).toBe('Sketch 2.md')
 })
+
+test("someone who may only read a live drawing can't write comments into it (they would vanish)", async () => {
+	const { view } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+	const { Awareness } = await import('y-protocols/awareness')
+	const Y = await import('yjs')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	expect(view.cannotWriteComments()).toContain('only read')
+	view.liveAttach(null)
+	expect(view.cannotWriteComments()).toBeNull()
+})

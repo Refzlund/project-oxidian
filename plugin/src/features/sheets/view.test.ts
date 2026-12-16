@@ -649,3 +649,10 @@ describe('two people in one spreadsheet, live', () => {
 		expect(cells(b).A1).toBe('1')
 	})
 })
+
+test("someone who may only read a live spreadsheet can't write comments into it (they would vanish)", async () => {
+	const { view, vault } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	await expect(view.writeComments({ section: () => [{ from: 0, to: 0, insert: 'x' }] } as never)).rejects.toThrow('only read')
+	expect(vault.disk('Budget')).toBe(noteText({ A1: '1' }))
+})

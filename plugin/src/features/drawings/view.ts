@@ -224,6 +224,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
 	cannotWriteComments(): string | null {
 		if (!this.file) return 'This drawing is no longer open'
+		// The server takes no change from a reader, comments included: one written here would vanish.
+		if (this.#live?.readOnly) return 'You can only read this drawing, so you can’t comment on it'
 		// `writeDrawingNote` drops everything after an unclosed block, the comments section with it.
 		if (findDrawingBlocks(this.data)[0]?.closed === false) return unclosedBlockReason('drawing')
 		// (Any other unclosed fence: a section written after it would be part of the code, read by nobody.)
