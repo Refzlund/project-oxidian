@@ -403,7 +403,7 @@ impl Ui for Unattended {
 
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
         let answers = unattended_answers(questions, |name| std::env::var(name).ok())?;
-        let names: Vec<String> = questions.folders.iter().map(|f| f.name.clone()).collect();
+        let names: Vec<String> = questions.folders.iter().map(|f| f.path.clone()).collect();
         self.log("questions", &format!("person name asked: {}, folders: {names:?} → {answers:?}", questions.ask_person));
         Ok(answers)
     }
@@ -444,8 +444,8 @@ impl Ui for Unattended {
 
 /**
  * @description Unattended answers from the environment, for tests: `OXIDIAN_SETUP_PERSON_NAME`,
- *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder name → "keep" | "demand" |
- *   "skip"; a folder not named is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
+ *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder path → "keep" | "demand" |
+ *   "skip"; a folder not named follows its parent, a top-level one is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
  *   nothing is asked, so join.json stays as the server wrote it.
  * @param var - reads one variable
  * @throws when OXIDIAN_SETUP_FOLDERS or OXIDIAN_SETUP_QUIET_DAYS can't be read (a broken test, said loudly)
@@ -459,16 +459,18 @@ fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String
         Some(json) => serde_json::from_str(&json).map_err(|e| fail(format!("OXIDIAN_SETUP_FOLDERS isn't a JSON object of folder → mode: {e}")))?,
         None => Default::default(),
     };
-    let mut modes = Vec::new();
-    for folder in &questions.folders {
-        let word = chosen.get(&folder.name).map_or("keep", String::as_str);
-        modes.push(Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
+    // Chosen as the window would, parents first (the tree's order), so a choice that only repeats what its
+    // folder follows anyway is dropped, as it is there.
+    let mut tree = crate::folder_tree::FolderTree::new(&questions.folders);
+    for index in 0..tree.len() {
+        let Some(word) = chosen.get(&tree.node(index).path) else { continue };
+        tree.choose(index, Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
     }
     let quiet_days = match var("OXIDIAN_SETUP_QUIET_DAYS") {
         Some(days) => days.parse().map_err(|_| fail(format!("OXIDIAN_SETUP_QUIET_DAYS: {days:?} isn't a number of days")))?,
         None => QUIET_DAYS_DEFAULT,
     };
-    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), modes, quiet_days }))
+    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), folders: tree.choices(), quiet_days }))
 }
 
 /**
@@ -583,8 +585,8 @@ mod tests {
     }
 
     fn asked(person: bool) -> Questions {
-        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
-        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes")] }
+        let folder = |path: &str| crate::join_choices::Folder { path: path.into(), files: 1, bytes: 0, more: false };
+        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes"), folder("Notes/2024")] }
     }
 
     #[test]
@@ -594,12 +596,14 @@ mod tests {
 
         let env = |name: &str| match name {
             "OXIDIAN_SETUP_PERSON_NAME" => Some("Basia".to_string()),
-            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Archive":"skip"}"#.to_string()),
+            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Notes/2024":"skip","Archive":"skip","Notes":"keep"}"#.to_string()),
             "OXIDIAN_SETUP_QUIET_DAYS" => Some("14".to_string()),
             _ => None,
         };
         let answers = unattended_answers(&asked(true), env).unwrap().unwrap();
-        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), modes: vec![Mode::Skip, Mode::Keep], quiet_days: 14 });
+        let chose = |path: &str, mode| crate::join_choices::FolderChoice { path: path.into(), mode };
+        let folders = vec![chose("Archive", Mode::Skip), chose("Notes/2024", Mode::Skip)];
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), folders, quiet_days: 14 }, "Notes: keep is the default, so it isn't written");
 
         let bad = |name: &str| (name == "OXIDIAN_SETUP_FOLDERS").then(|| r#"{"Archive":"later"}"#.to_string());
         assert!(unattended_answers(&asked(false), bad).is_err(), "a mistyped mode fails the test run loudly");

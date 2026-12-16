@@ -58,7 +58,7 @@ windows-sys = { version = "0.61", features = [
 [features]
 # `cargo build --release --features screenshots`: adds `--screenshots <dir>` (every screen as a PNG, light
 # and dark, 100% and 150%) and OXIDIAN_SETUP_SHOTS (a real run that captures each screen it reaches).
-screenshots = ["dep:png", "windows-sys/Win32_Storage_Xps"]
+screenshots = ["dep:png", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_System_StationsAndDesktops"]
 
 [profile.release]
 opt-level = "z"

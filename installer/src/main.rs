@@ -26,6 +26,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod failure;
+mod folder_tree;
 mod http;
 mod join;
 mod join_choices;
@@ -560,7 +561,7 @@ mod tests {
     #[test]
     fn the_questions_follow_the_servers_answer_and_the_codes_kind() {
         let person = info("person", "Arthur", "Family", None);
-        let folders = vec![join_choices::Folder { name: "Notes".into(), files: 2, bytes: 0 }];
+        let folders = vec![join_choices::Folder { path: "Notes".into(), files: 2, bytes: 0, more: false }];
         let asked = questions_for(&person, FolderOffer::Folders(folders.clone()), "BASIA-PC").expect("200: asked");
         assert!(asked.ask_person && asked.folders == folders && asked.device_name == "BASIA-PC");
         assert_eq!(questions_for(&person, FolderOffer::Nothing, "PC"), None, "plugin-too-old, 404, offline: nothing asked");

@@ -133,8 +133,11 @@ async function runSetup(box: ReturnType<typeof sandbox>, name: string, env: Reco
 	return { exitCode, stderr };
 }
 
-/** What the stand-in answers on `/folders`, by code (a code not listed goes to the real server: 404). */
-const folderAnswers = new Map<string, () => Response>();
+/**
+ * What the stand-in answers on `/folders`, by code (a code not listed goes to the real server: 404). Each answer is
+ * given the request's address, so a case can answer the nested list only when setup asked for it (`?nested=1`).
+ */
+const folderAnswers = new Map<string, (url: URL) => Response>();
 const standIn = Bun.serve({
 	hostname: '127.0.0.1',
 	port: 0,
@@ -142,7 +145,7 @@ const standIn = Bun.serve({
 		const url = new URL(request.url);
 		const folders = /^\/join\/[^/]+\/([^/]+)\/folders$/.exec(url.pathname);
 		const answer = folders && folderAnswers.get(folders[1]);
-		if (answer) return answer();
+		if (answer) return answer(url);
 		return fetch(`${world.server.url}${url.pathname}${url.search}`, { method: request.method, headers: request.headers });
 	}
 });
@@ -320,9 +323,9 @@ describe('the setup program, against a local server', () => {
 				vaultName: 'Answered',
 				personName: 'Basia',
 				deviceName: 'BASIA-LAPTOP',
+				// Only the person's own choices: Notes, untouched, is kept by default.
 				folders: [
 					{ path: 'Archive', mode: 'skip' },
-					{ path: 'Notes', mode: 'keep' },
 					{ path: 'Photos', mode: 'demand' }
 				],
 				quietDays: 14
@@ -335,6 +338,31 @@ describe('the setup program, against a local server', () => {
 			expect(run.stderr).not.toContain('Trust author and enable plugins');
 			// Setup still only looked at the code.
 			expect(await peek(code)).toBe(200);
+		}, 60_000);
+
+		test("200 with the nested list: a subfolder's choice under its parent's is written after it, and a choice that repeats its parent's is not", async () => {
+			const code = await invite('Nested');
+			const nested = {
+				folders: [
+					{ path: 'Notes', name: 'Notes', files: 5, bytes: 0 },
+					{ path: 'Notes/2024', name: '2024', files: 3, bytes: 0 },
+					{ path: 'Notes/2024/Jan', name: 'Jan', files: 1, bytes: 0 },
+					{ path: 'Notes/Old', name: 'Old', files: 2, bytes: 0, more: true }
+				]
+			};
+			// An older server ignores `nested` and answers the flat list: answered only when setup asked for the nested one.
+			folderAnswers.set(code, (url) => (url.searchParams.get('nested') === '1' ? Response.json(nested) : Response.json(folders)));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const chosen = { 'Notes/2024/Jan': 'keep', Notes: 'skip', 'Notes/Old': 'skip', 'Notes/2024': 'demand' };
+			const run = await runSetup(box, installerFileName(standInTarget(code)), { ...answers, OXIDIAN_SETUP_FOLDERS: JSON.stringify(chosen) });
+			expect(run.exitCode).toBe(0);
+			expect((await joinFile(box, 'Nested')).folders).toEqual([
+				{ path: 'Notes', mode: 'skip' },
+				{ path: 'Notes/2024', mode: 'demand' },
+				{ path: 'Notes/2024/Jan', mode: 'keep' }
+			]);
+			expect((await joinFile(box, 'Nested')).quietDays).toBe(14);
 		}, 60_000);
 
 		test('200 with no answers given (and the box unticked): nothing is asked, and the join file and settings stay as they were', async () => {

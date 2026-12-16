@@ -63,10 +63,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
+mod tree_control;
+
 use crate::failure::{Failure, Result};
+use crate::folder_tree::FolderTree;
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
-use crate::join_choices::{Answers, Mode, QUIET_DAYS_DEFAULT, Questions};
-use crate::screens::{self, Action, Decision, Field, Fit, FolderRow, FoldersForm, Font, Ink, Input, InputKind, Label, Measure, NamesForm, Piece, Screen, Shape, Stripe, Surface, Value, View};
+use crate::join_choices::{Answers, QUIET_DAYS_DEFAULT, Questions};
+use crate::screens::{self, Action, Decision, Field, Fit, FoldersForm, Font, Ink, Input, InputKind, Label, Measure, NamesForm, Piece, Screen, Shape, Stripe, Surface, Value, View};
 use crate::ui::{Choice, CloseAnswer, Finished, Offer, Progress, Step, StepState, Ui};
 use crate::win::wide;
 
@@ -205,19 +208,19 @@ impl Ui for Shell {
     }
 
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
-        let more = !questions.folders.is_empty();
+        let tree = FolderTree::new(&questions.folders);
+        let more = !tree.is_empty();
         let names = NamesForm { vault: questions.vault.clone(), ask_person: questions.ask_person, person: String::new(), device: questions.device_name.clone(), missing: false, more };
         let Some(Reply { action: Action::Continue | Action::SetUp, screen: Some(Screen::Names(names)), .. }) = self.ask(Screen::Names(names)) else {
             return Err(Failure::Cancelled);
         };
-        let mut answers = Answers { person_name: questions.ask_person.then(|| names.person.clone()), device_name: Some(names.device), modes: Vec::new(), quiet_days: QUIET_DAYS_DEFAULT };
+        let mut answers = Answers { person_name: questions.ask_person.then(|| names.person.clone()), device_name: Some(names.device), folders: Vec::new(), quiet_days: QUIET_DAYS_DEFAULT };
         if more {
-            let rows = questions.folders.iter().map(|f| FolderRow { name: f.name.clone(), files: f.files, bytes: f.bytes, mode: Mode::Keep }).collect();
-            let form = FoldersForm { vault: questions.vault.clone(), rows, quiet_days: QUIET_DAYS_DEFAULT, page: 0 };
+            let form = FoldersForm { vault: questions.vault.clone(), tree, quiet_days: QUIET_DAYS_DEFAULT };
             let Some(Reply { action: Action::SetUp, screen: Some(Screen::Folders(form)), .. }) = self.ask(Screen::Folders(form)) else {
                 return Err(Failure::Cancelled);
             };
-            answers.modes = form.rows.iter().map(|row| row.mode).collect();
+            answers.folders = form.tree.choices();
             answers.quiet_days = form.quiet_days;
         }
         Ok(Some(answers))
@@ -306,12 +309,14 @@ pub fn pump() {
     }
 }
 
-/// One message of the loop: Enter and Esc go to the screen (`press_key`), unless an open list takes them;
-/// Tab and the other dialog keys to Windows' dialog handling; the rest to its window.
+/// One message of the loop: Enter and Esc go to the screen (`press_key`), unless an open list takes them (or,
+/// for Enter, the folder tree, where it opens the mode menu); Tab and the other dialog keys to Windows' dialog
+/// handling; the rest to its window.
 fn handle(main: HWND, message: &MSG) {
     if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) && !list_is_open(message.hwnd) {
         let key = message.wParam as u16;
-        if key == VK_RETURN || key == VK_ESCAPE {
+        let tree_enter = key == VK_RETURN && matches!(input_of(message.hwnd), Some((_, InputClass::Tree)));
+        if (key == VK_RETURN || key == VK_ESCAPE) && !tree_enter {
             // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
             // one screen must not also answer the next.
             if message.lParam & (1 << 30) == 0 {
@@ -369,6 +374,8 @@ enum InputClass {
     Choice,
     /** A checkbox (a real one, so screen readers hear one; painted through custom draw). */
     Check,
+    /** The folder tree (tree_control.rs), which changes the screen itself and so is never read back. */
+    Tree,
 }
 
 impl Control {
@@ -646,6 +653,7 @@ fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: O
             ..std::mem::zeroed()
         };
         RegisterClassExW(&wc);
+        tree_control::register();
         // Created where the mouse is, so it opens on the monitor the person is looking at.
         let mut cursor = POINT { x: 0, y: 0 };
         GetCursorPos(&mut cursor);
@@ -924,15 +932,20 @@ fn create_input(parent: HWND, input: &Input, id: usize) -> Control {
             unsafe { SendMessageW(child, BM_SETCHECK, if *checked { BST_CHECKED as usize } else { 0 }, 0) };
             (child, InputClass::Check, label.clone())
         }
+        InputKind::Tree { .. } => {
+            let child = create_child(parent, tree_control::CLASS, "", WS_TABSTOP | WS_VSCROLL, input.rect, id);
+            tree_control::created(child);
+            (child, InputClass::Tree, String::new())
+        }
     };
     Control::Input { hwnd: child, field: input.field, class, surface: input.surface, label }
 }
 
-/// What an input holds now.
-fn read_input(hwnd: HWND, class: InputClass) -> Value {
+/// What an input holds now; None for the folder tree, which changes the screen itself.
+fn read_input(hwnd: HWND, class: InputClass) -> Option<Value> {
     // SAFETY: plain reads of our own controls; the buffer is as long as the text plus its NUL.
     unsafe {
-        match class {
+        Some(match class {
             InputClass::Text => {
                 let mut buffer = vec![0u16; GetWindowTextLengthW(hwnd).max(0) as usize + 1];
                 let read = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32).max(0) as usize;
@@ -940,7 +953,8 @@ fn read_input(hwnd: HWND, class: InputClass) -> Value {
             }
             InputClass::Choice => Value::Chosen(SendMessageW(hwnd, CB_GETCURSEL, 0, 0).max(0) as usize),
             InputClass::Check => Value::Checked(SendMessageW(hwnd, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED),
-        }
+            InputClass::Tree => return None,
+        })
     }
 }
 
@@ -960,7 +974,7 @@ fn sync_inputs() {
         return;
     };
     // Read with no borrow held (see the header's GOTCHA), then put in.
-    let values: Vec<(Field, Value)> = inputs.into_iter().map(|(hwnd, field, class)| (field, read_input(hwnd, class))).collect();
+    let values: Vec<(Field, Value)> = inputs.into_iter().filter_map(|(hwnd, field, class)| Some((field, read_input(hwnd, class)?))).collect();
     with(|state| {
         if let Some(screen) = &mut state.screen {
             for (field, value) in values {
@@ -991,21 +1005,24 @@ fn input_changed(hwnd: HWND, control: HWND, field: Field, class: InputClass, cod
             }
         }
         (InputClass::Check, 0) => sync_inputs(),
-        (InputClass::Text, EN_SETFOCUS | EN_KILLFOCUS) => {
-            let frame = with(|state| {
-                state.view.shapes.iter().find_map(|shape| match shape {
-                    Shape::Field { rect, field: f } if *f == field => Some(*rect),
-                    _ => None,
-                })
-            })
-            .flatten();
-            if let Some(rect) = frame {
-                let rect = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-                // SAFETY: our own window.
-                unsafe { InvalidateRect(hwnd, &rect, 0) };
-            }
-        }
+        (InputClass::Text, EN_SETFOCUS | EN_KILLFOCUS) => invalidate_frame(hwnd, field),
         _ => {}
+    }
+}
+
+/// Repaints the frame `field` sits in (its edge shows whether it has the focus).
+fn invalidate_frame(hwnd: HWND, field: Field) {
+    let frame = with(|state| {
+        state.view.shapes.iter().find_map(|shape| match shape {
+            Shape::Field { rect, field: f } if *f == field => Some(*rect),
+            _ => None,
+        })
+    })
+    .flatten();
+    if let Some(rect) = frame {
+        let rect = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(hwnd, &rect, 0) };
     }
 }
 
@@ -1223,13 +1240,6 @@ fn act(hwnd: HWND, action: Action) {
                 Screen::Names(form) => {
                     form.missing = true;
                     Outcome::Rebuild(Focus::Field(Field::PersonName))
-                }
-                _ => Outcome::Nothing,
-            },
-            Decision::Turn(later) => match screen {
-                Screen::Folders(form) => {
-                    form.page = if later { (form.page + 1).min(form.pages() - 1) } else { form.page.saturating_sub(1) };
-                    Outcome::Rebuild(Focus::Field(Field::Folder(form.page * screens::FOLDERS_PER_PAGE)))
                 }
                 _ => Outcome::Nothing,
             },
@@ -1849,9 +1859,42 @@ pub fn showing() -> Option<(String, Option<HWND>)> {
     .flatten()
 }
 
+/**
+ * @description Opens the folder tree's mode menu for its selected folder, as Enter would, and calls `shot` with the
+ *   menu's window once it has settled; the menu then closes. Returns when it has.
+ */
+#[cfg(feature = "screenshots")]
+pub fn with_menu_open(shot: impl FnOnce(HWND) + 'static) {
+    let tree = with(|state| {
+        state.controls.iter().find_map(|control| match control {
+            Control::Input { hwnd, class: InputClass::Tree, .. } => Some(*hwnd),
+            _ => None,
+        })
+    })
+    .flatten();
+    let Some(tree) = tree else { return };
+    tree_control::MENU_SHOT.with(|pending| *pending.borrow_mut() = Some(Box::new(shot)));
+    // SAFETY: our own control, sent Enter as the keyboard would; it returns once the menu has closed.
+    unsafe { SendMessageW(tree, WM_KEYDOWN, VK_RETURN as WPARAM, 0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::join_choices::{Folder, FolderChoice, Mode};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_RIGHT, VK_SPACE};
+
+    /// The folder question for `paths`, on demand where `demand` says.
+    fn folders_form(paths: &[&str], demand: &[&str]) -> FoldersForm {
+        let folders: Vec<Folder> = paths.iter().map(|path| Folder { path: path.to_string(), files: 1, bytes: 0, more: false }).collect();
+        let mut tree = FolderTree::new(&folders);
+        for index in 0..tree.len() {
+            if demand.contains(&tree.node(index).path.as_str()) {
+                tree.choose(index, Mode::Demand);
+            }
+        }
+        FoldersForm { vault: "V".into(), tree, quiet_days: 7 }
+    }
 
     /// The controls rebuild_controls makes for `screen` in a window that is never shown (so it takes neither
     /// the screen nor the foreground), and which of them would get the focus.
@@ -1887,8 +1930,7 @@ mod tests {
         let names = NamesForm { vault: "V".into(), ask_person: true, person: String::new(), device: "PC".into(), missing: false, more: true };
         assert_eq!(focus_on(Screen::Names(names.clone())).as_deref(), Some("PersonName"));
         assert_eq!(focus_on(Screen::Names(NamesForm { ask_person: false, ..names })).as_deref(), Some("DeviceName"));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
-        assert_eq!(focus_on(Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 })).as_deref(), Some("Folder(0)"));
+        assert_eq!(focus_on(Screen::Folders(folders_form(&["Notes"], &[]))).as_deref(), Some("Folders"), "the folder question in its tree");
     }
 
     /// What the window reads back from its controls is what the screen was laid out with: a tick, a name and a
@@ -1897,26 +1939,26 @@ mod tests {
     fn the_inputs_read_back_what_they_were_given() {
         let (replies, _) = channel();
         let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Skip }, FolderRow { name: "Library".into(), files: 1, bytes: 0, mode: Mode::Demand }];
+        let folders = FoldersForm { quiet_days: 30, ..folders_form(&["Notes", "Library"], &["Library"]) };
         let names = NamesForm { vault: "V".into(), ask_person: true, person: "Basia \u{1F600}".into(), device: "PC".into(), missing: false, more: true };
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: true, more: true };
-        for screen in [Screen::Names(names), Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 30, page: 0 }), Screen::Welcome(offer)] {
+        for screen in [Screen::Names(names), Screen::Folders(folders), Screen::Welcome(offer)] {
             let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
             let (controls, _) = create_controls(hwnd, &view, Focus::Initial);
             // A screen emptied of every answer, then filled from the controls alone.
             let mut read = screen.clone();
             match &mut read {
                 Screen::Names(form) => (form.person, form.device) = (String::new(), String::new()),
-                Screen::Folders(form) => {
-                    form.quiet_days = 7;
-                    form.rows.iter_mut().for_each(|row| row.mode = Mode::Keep);
-                }
+                // The tree isn't read back: it changes the screen itself (tree_control.rs).
+                Screen::Folders(form) => form.quiet_days = 7,
                 Screen::Welcome(offer) => offer.trust = false,
                 _ => {}
             }
             for control in &controls {
-                if let Control::Input { hwnd, field, class, .. } = control {
-                    screens::set_value(&mut read, *field, read_input(*hwnd, *class));
+                if let Control::Input { hwnd, field, class, .. } = control
+                    && let Some(value) = read_input(*hwnd, *class)
+                {
+                    screens::set_value(&mut read, *field, value);
                 }
             }
             assert_eq!(read, screen);
@@ -1984,14 +2026,15 @@ mod tests {
     /// reads every input back as it answers).
     #[test]
     fn what_the_person_ticks_types_and_chooses_reaches_the_flow() {
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         on_hidden_desktop();
         let (replies_tx, replies_rx) = channel();
         let (inbox, progress) = (Inbox::default(), Arc::new(Progress::default()));
         let hwnd = open(replies_tx, inbox.clone(), progress.clone(), Some((false, 96)));
         let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
-        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
-        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Library"), folder("Notes")] };
+        let folder = |path: &str| Folder { path: path.into(), files: 1, bytes: 0, more: false };
+        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: ["Archive", "Library", "Notes", "Notes/2024"].map(folder).to_vec() };
 
         let (choice, answers) = std::thread::scope(|scope| {
             let flow = scope.spawn(|| {
@@ -2013,11 +2056,24 @@ mod tests {
                 click(Action::Continue);
 
                 pump_until(hwnd, showing("Folders"));
-                // No notification: as if the list changed and its message never came.
-                unsafe {
-                    SendMessageW(input(Field::Folder(0)), CB_SETCURSEL, 2, 0);
-                    SendMessageW(input(Field::Folder(1)), CB_SETCURSEL, 1, 0);
+                // The keyboard: to Notes, open it, into 2024, and its menu: from Keep (highlighted) down twice to
+                // "Don't keep on this device".
+                let tree = input(Field::Folders);
+                for key in [VK_END, VK_RIGHT, VK_RIGHT] {
+                    press(hwnd, tree, key);
                 }
+                menu_keys(&[VK_DOWN, VK_DOWN, VK_RETURN]);
+                press(hwnd, tree, VK_RETURN);
+                assert_eq!(window_text(tree), "2024 in Notes: Don't keep on this device.", "a screen reader hears the choice");
+
+                // The mouse: Library's mode icon, then "On demand on this device" (the second item).
+                menu_keys(&[VK_DOWN, VK_DOWN, VK_RETURN]);
+                click_mode(tree, 1);
+                // On demand shows the quiet period: the screen is laid out again, the tree made anew with the focus.
+                pump_until(hwnd, || with(|state| state.controls.iter().any(|c| matches!(c, Control::Input { field: Field::QuietDays, .. })))== Some(true));
+                let tree = input(Field::Folders);
+                assert_eq!(unsafe { GetFocus() }, tree, "the focus stays in the tree");
+                assert_eq!(window_text(tree), "Library: On demand on this device.");
                 click(Action::SetUp);
             });
             if let Err(failed) = person {
@@ -2033,7 +2089,63 @@ mod tests {
 
         assert_eq!(choice, Choice::SetUp { trust: true });
         let answers = answers.expect("answered").expect("asked");
-        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("Desk".into()), modes: vec![Mode::Skip, Mode::Demand, Mode::Keep], quiet_days: QUIET_DAYS_DEFAULT });
+        let folders = vec![FolderChoice { path: "Library".into(), mode: Mode::Demand }, FolderChoice { path: "Notes/2024".into(), mode: Mode::Skip }];
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("Desk".into()), folders, quiet_days: QUIET_DAYS_DEFAULT }, "only what was chosen, parents first");
+    }
+
+    /// Presses `key` on `control`, as the message loop would get it.
+    fn press(main: HWND, control: HWND, key: u16) {
+        unsafe { SetFocus(control) };
+        handle(main, &MSG { hwnd: control, message: WM_KEYDOWN, wParam: key as usize, lParam: 1, time: 0, pt: POINT { x: 0, y: 0 } });
+    }
+
+    /// Held by every test that opens a mode menu: Windows tracks one menu at a time, so a second one opened on
+    /// another test's thread closes the first and leaves its keys unread.
+    static MENUS: Mutex<()> = Mutex::new(());
+
+    /// The keys the next mode menu gets once it is open.
+    fn menu_keys(keys: &[u16]) {
+        tree_control::MENU_KEYS.with(|script| *script.borrow_mut() = keys.to_vec());
+    }
+
+    /// Clicks the mode icon of the row in `slot` (0: the top one on show).
+    fn click_mode(tree: HWND, slot: usize) {
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let icon = screens::tree_row(1.0, client.right, slot, 0).mode;
+        let at = ((icon.top + icon.height() / 2) << 16) | (icon.left + icon.width() / 2);
+        unsafe { SendMessageW(tree, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN, 0, at as LPARAM) };
+    }
+
+    fn window_text(hwnd: HWND) -> String {
+        let mut buffer = [0u16; 256];
+        let read = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buffer[..read])
+    }
+
+    /// Enter on the tree opens its menu and never presses Set up; Esc in the menu only closes the menu.
+    #[test]
+    fn enter_on_the_tree_opens_its_menu_and_esc_there_only_closes_it() {
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        on_hidden_desktop();
+        let (replies_tx, replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes", "Notes/2024"], &[])) });
+        let tree = input(Field::Folders);
+        for key in [VK_RETURN, VK_SPACE] {
+            menu_keys(&[VK_ESCAPE]);
+            press(hwnd, tree, key);
+            assert!(tree_control::MENU_KEYS.with(|script| script.borrow().is_empty()), "key {key:#x}: the menu opened (and took its keys)");
+            assert!(replies_rx.try_recv().is_err(), "key {key:#x}: the screen was answered");
+            assert!(with(|state| state.screen.is_some() && state.exit.is_none()) == Some(true), "setup goes on");
+        }
+        let Some(Screen::Folders(form)) = with(|state| state.screen.clone()).flatten() else { panic!("the folder question") };
+        assert!(form.tree.choices().is_empty(), "Esc chose nothing");
+        // Elsewhere Enter still answers: from the Set up button.
+        let set_up = with(|state| state.button(Action::SetUp)).flatten().expect("Set up");
+        press(hwnd, set_up, VK_RETURN);
+        assert_eq!(replies_rx.try_recv().map(|reply| reply.action).ok(), Some(Action::SetUp));
+        unsafe { DestroyWindow(hwnd) };
     }
 
     /// Enter and Esc in a list that is open choose in the list and close it, as in any Windows dialog; they never
@@ -2044,9 +2156,8 @@ mod tests {
         on_hidden_desktop();
         let (replies_tx, replies_rx) = channel();
         let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
-        apply(Update::Show { ask: 1, screen: Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 }) });
-        let list = input(Field::Folder(0));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes"], &["Notes"])) });
+        let list = input(Field::QuietDays);
         for key in [VK_RETURN, VK_ESCAPE] {
             unsafe {
                 SetFocus(list);

@@ -125,16 +125,23 @@ struct FoldersBody {
     error: Option<String>,
 }
 
+/** One folder of the answer: `path` from a server that knows `?nested=1` (any depth), else only `name` (top level). */
 #[derive(Deserialize)]
 struct FolderEntry {
+    path: Option<String>,
     name: String,
     files: u64,
     bytes: u64,
+    /** Its subfolders were cut by the server's cap. */
+    #[serde(default)]
+    more: bool,
 }
 
 /**
- * @description What a `/folders` answer means. Folders whose name the vault's Oxidian would refuse as a top-level
- *   choice (empty, holding a `/` or `\`, hidden, `.`/`..`) are left out; at most `FOLDERS_MAX` are kept.
+ * @description What a `/folders` answer means. Folders whose path the vault's Oxidian would refuse as a choice
+ *   (an empty, hidden, `.`/`..` or `\`-holding part: `folder_tree::usable_path`) are left out; at most
+ *   `FOLDERS_MAX` are kept, the first ones, which keeps every kept folder's parents (the server lists a parent
+ *   before its subfolders).
  * @param status - the HTTP status
  * @param body - the answer's body (JSON, or anything for a server that doesn't know the step)
  */
@@ -146,9 +153,14 @@ pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
             Some(entries) => FolderOffer::Folders(
                 entries
                     .into_iter()
-                    .filter(|f| !f.name.is_empty() && !f.name.starts_with('.') && !f.name.contains(['/', '\\']))
+                    // An older server's entry is a top-level folder, so its name must be a single path part.
+                    .filter_map(|f| match f.path {
+                        Some(path) => Some(Folder { path, files: f.files, bytes: f.bytes, more: f.more }),
+                        None if !f.name.contains('/') => Some(Folder { path: f.name, files: f.files, bytes: f.bytes, more: false }),
+                        None => None,
+                    })
+                    .filter(|f| crate::folder_tree::usable_path(&f.path))
                     .take(crate::join_choices::FOLDERS_MAX)
-                    .map(|f| Folder { name: f.name, files: f.files, bytes: f.bytes })
                     .collect(),
             ),
             None => FolderOffer::Nothing,
@@ -160,13 +172,13 @@ pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
 }
 
 /**
- * @description `GET <server>/join/<vault>/<code>/folders`: whether to ask the newcomer's questions, and about
- *   which folders. Never fails: a server that can't be reached (or reads it wrong) means asking nothing, as an
+ * @description `GET <server>/join/<vault>/<code>/folders?nested=1`: whether to ask the newcomer's questions, and
+ *   about which folders (every depth; an older server ignores `nested` and lists the top-level ones). Never fails: a server that can't be reached (or reads it wrong) means asking nothing, as an
  *   older server does; the download that follows reports a real problem.
  */
 pub fn folders(agent: &Agent, target: &JoinTarget) -> FolderOffer {
     let what = format!("the vault's server ({})", target.server);
-    match http::get_text(agent, &format!("{}/folders", target.page_url()), &what) {
+    match http::get_text(agent, &format!("{}/folders?nested=1", target.page_url()), &what) {
         Ok((status, body)) => folder_offer(status, &body),
         Err(e) => {
             // RECOVER: the questions are a convenience; without them the plugin asks the name itself.
@@ -228,7 +240,14 @@ mod tests {
         let ok = r#"{"folders":[{"name":"Archive","files":12,"bytes":3400000},{"name":"Notes","files":2,"bytes":0}]}"#;
         assert_eq!(
             folder_offer(200, ok),
-            FolderOffer::Folders(vec![Folder { name: "Archive".into(), files: 12, bytes: 3_400_000 }, Folder { name: "Notes".into(), files: 2, bytes: 0 }])
+            FolderOffer::Folders(vec![Folder { path: "Archive".into(), files: 12, bytes: 3_400_000, more: false }, Folder { path: "Notes".into(), files: 2, bytes: 0, more: false }]),
+            "an older server: top-level names, each its own path"
+        );
+        let nested = r#"{"folders":[{"path":"Notes","name":"Notes","files":3,"bytes":0},{"path":"Notes/2024","name":"2024","files":2,"bytes":10,"more":true}]}"#;
+        assert_eq!(
+            folder_offer(200, nested),
+            FolderOffer::Folders(vec![Folder { path: "Notes".into(), files: 3, bytes: 0, more: false }, Folder { path: "Notes/2024".into(), files: 2, bytes: 10, more: true }]),
+            "`more`: its subfolders were cut by the cap"
         );
         assert_eq!(folder_offer(200, r#"{"folders":[]}"#), FolderOffer::Folders(vec![]), "an empty vault: names only");
         assert_eq!(folder_offer(409, r#"{"error":"invite-used"}"#), FolderOffer::Unusable);
@@ -246,7 +265,12 @@ mod tests {
         let names = ["", ".obsidian", "a/b", "a\\b", "..", "Fine"];
         let body = serde_json::json!({ "folders": names.iter().map(|n| serde_json::json!({ "name": n, "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
         let FolderOffer::Folders(kept) = folder_offer(200, &body) else { panic!("200 offers folders") };
-        assert_eq!(kept.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Fine"]);
+        assert_eq!(kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Fine"], "an older server's name with a '/' is no path of two parts");
+
+        let paths = ["Fine/.trash", "Fine//x", "/Fine", "Fine/", "Fine/a\\b", "Fine/..", "Fine/Ok"];
+        let body = serde_json::json!({ "folders": paths.iter().map(|p| serde_json::json!({ "path": p, "name": "x", "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
+        let FolderOffer::Folders(kept) = folder_offer(200, &body) else { panic!("200 offers folders") };
+        assert_eq!(kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Fine/Ok"]);
 
         let many = serde_json::json!({ "folders": (0..600).map(|i| serde_json::json!({ "name": format!("F{i:03}"), "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
         let FolderOffer::Folders(kept) = folder_offer(200, &many) else { panic!("200 offers folders") };
