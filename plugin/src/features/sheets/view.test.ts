@@ -2207,6 +2207,8 @@ describe('two people in one spreadsheet, live', () => {
 			both.deliver('b', true)
 			await settle()
 			const first = both.b.view.onClose()
+			// (The second once the first's save is done, and it waits: both must wait for the same.)
+			await settle()
 			const second = closePane(both.b)
 			await settle()
 			both.deliver('a', true)
