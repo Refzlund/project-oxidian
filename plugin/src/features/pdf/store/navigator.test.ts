@@ -68,15 +68,15 @@ test('the globs are added once, after what the person has, and taken out without
 	expect(withoutCompanionPatterns(['Templates', ...companionNamePatterns, '*.tmp'])).toEqual(['Templates', '*.tmp'])
 })
 
-test('what Notebook Navigator saves leaves the globs out of the profiles they were put into, and changes nothing live', () => {
-	const ours: NavigatorProfile = { hiddenFileNames: ['Templates', ...companionNamePatterns] }
-	const theirs: NavigatorProfile = { hiddenFileNames: ['*.pdf.annotations.md'] }
-	const record = { vaultProfile: 'default', vaultProfiles: [ours, theirs] }
-	const saved = persistableWithout(record, (profile) => profile === ours) as typeof record
-	expect(saved.vaultProfiles.map((profile) => profile.hiddenFileNames)).toEqual([['Templates'], ['*.pdf.annotations.md']])
-	expect(saved.vaultProfile).toBe('default')
+test('what Notebook Navigator saves leaves out the globs each profile is to lose, and changes nothing live', () => {
+	const ours: NavigatorProfile = { id: 'a', hiddenFileNames: ['Templates', ...companionNamePatterns] }
+	const theirs: NavigatorProfile = { id: 'b', hiddenFileNames: [...companionNamePatterns] }
+	const record = { vaultProfile: 'a', vaultProfiles: [ours, theirs] }
+	const saved = persistableWithout(record, (profile) => (profile.id === 'a' ? companionNamePatterns : [companionNamePatterns[1]])) as typeof record
+	expect(saved.vaultProfiles.map((profile) => profile.hiddenFileNames)).toEqual([['Templates'], [companionNamePatterns[0]]])
+	expect(saved.vaultProfile).toBe('a')
 	expect(ours.hiddenFileNames).toEqual(['Templates', ...companionNamePatterns])
-	expect(persistableWithout(record, () => false)).toBe(record)
+	expect(persistableWithout(record, () => [])).toBe(record)
 })
 
 test('annotated PDFs are those a note or a part names, when the PDF is there', () => {
@@ -102,7 +102,10 @@ test('the mark is one rule over the annotated PDFs’ rows, a quote in a name es
 	expect(css.match(/\{/g)).toHaveLength(1)
 })
 
-/** A Notebook Navigator plugin object as 3.6.1's, keeping what it saved and its settings listeners. */
+/**
+ * A Notebook Navigator plugin object as 3.6.1's, keeping what it saved and its settings listeners. Its profiles'
+ * ids are `p0`, `p1`, ….
+ */
 function fakeNavigator(profiles: string[][]) {
 	const saved: unknown[] = []
 	const listeners = new Map<string, () => void>()
@@ -114,7 +117,7 @@ function fakeNavigator(profiles: string[][]) {
 		}
 	}
 	const nn = {
-		settings: { vaultProfile: 'default', vaultProfiles: profiles.map((hiddenFileNames) => ({ hiddenFileNames })) as NavigatorProfile[] },
+		settings: { vaultProfile: 'p0', vaultProfiles: profiles.map((hiddenFileNames, i) => ({ id: `p${i}`, hiddenFileNames })) as NavigatorProfile[] },
 		settingsController: new Controller(),
 		onSettingsUpdate() {
 			updates++
@@ -123,7 +126,18 @@ function fakeNavigator(profiles: string[][]) {
 		registerSettingsUpdateListener: (id: string, listener: () => void) => listeners.set(id, listener),
 		unregisterSettingsUpdateListener: (id: string) => listeners.delete(id),
 		/** What `saveSettings` writes to its data.json. */
-		save: () => saved.push(JSON.parse(JSON.stringify(nn.settingsController.getPersistableSettings())))
+		save: () => saved.push(JSON.parse(JSON.stringify(nn.settingsController.getPersistableSettings()))),
+		/** "Edit profiles" (rename, reorder): every profile replaced by a copy carrying its live list. */
+		editProfiles: () => {
+			nn.settings.vaultProfiles = [...nn.settings.vaultProfiles].reverse().map((p) => ({ ...p, hiddenFileNames: [...p.hiddenFileNames] }))
+		},
+		/** "Add profile": a new id, its lists copied from the active profile's live ones; then saved, then listeners. */
+		addProfile: (id: string) => {
+			const active = nn.settings.vaultProfiles.find((p) => p.id === nn.settings.vaultProfile)!
+			nn.settings.vaultProfiles.push({ id, hiddenFileNames: [...active.hiddenFileNames] })
+			nn.save()
+			nn.onSettingsUpdate()
+		}
 	}
 	return { nn, saved, listeners, updates: () => updates }
 }
@@ -143,7 +157,7 @@ test('joined, every profile hides the notes, Notebook Navigator re-reads once, a
 	flush()
 	expect(updates()).toBe(1)
 	nn.save()
-	expect(saved).toEqual([{ vaultProfile: 'default', vaultProfiles: [{ hiddenFileNames: ['Templates'] }, { hiddenFileNames: [] }] }])
+	expect(saved).toEqual([{ vaultProfile: 'p0', vaultProfiles: [{ id: 'p0', hiddenFileNames: ['Templates'] }, { id: 'p1', hiddenFileNames: [] }] }])
 	// Connecting again changes nothing and asks for no re-read.
 	expect(hider.connect()).toBe('joined')
 	flush()
@@ -155,7 +169,7 @@ test('settings Notebook Navigator reloads (sync, a reset) get the globs again; l
 	const { hider, flush } = hiderOver(() => nn)
 	hider.connect()
 	flush()
-	nn.settings = { vaultProfile: 'default', vaultProfiles: [{ hiddenFileNames: ['Templates'] }] }
+	nn.settings = { vaultProfile: 'p0', vaultProfiles: [{ id: 'p0', hiddenFileNames: ['Templates'] }] }
 	nn.onSettingsUpdate()
 	expect(nn.settings.vaultProfiles[0].hiddenFileNames).toEqual(['Templates', ...companionNamePatterns])
 	hider.leave()
@@ -163,7 +177,7 @@ test('settings Notebook Navigator reloads (sync, a reset) get the globs again; l
 	expect(Object.prototype.hasOwnProperty.call(nn.settingsController, 'getPersistableSettings')).toBe(false)
 	expect(listeners.size).toBe(0)
 	nn.save()
-	expect(saved).toEqual([{ vaultProfile: 'default', vaultProfiles: [{ hiddenFileNames: ['Templates'] }] }])
+	expect(saved).toEqual([{ vaultProfile: 'p0', vaultProfiles: [{ id: 'p0', hiddenFileNames: ['Templates'] }] }])
 })
 
 test('globs the person had before are theirs: kept live, saved, and left in when leaving', () => {
@@ -173,7 +187,7 @@ test('globs the person had before are theirs: kept live, saved, and left in when
 	nn.save()
 	hider.leave()
 	expect(nn.settings.vaultProfiles[0].hiddenFileNames).toEqual([...companionNamePatterns])
-	expect(saved).toEqual([{ vaultProfile: 'default', vaultProfiles: [{ hiddenFileNames: [...companionNamePatterns] }] }])
+	expect(saved).toEqual([{ vaultProfile: 'p0', vaultProfiles: [{ id: 'p0', hiddenFileNames: [...companionNamePatterns] }] }])
 })
 
 test('turned off, or Notebook Navigator gone or reloaded, the hider leaves; a new one is joined afresh', () => {
@@ -205,4 +219,66 @@ test('a Notebook Navigator of another shape, or not loaded yet, is left alone', 
 	const { hider } = hiderOver(() => changed)
 	expect(hider.connect()).toBe('different')
 	expect(nn.settings.vaultProfiles[0].hiddenFileNames).toEqual([])
+})
+
+/** Every glob of ours anywhere in what was saved. */
+const ourGlobsIn = (saved: unknown[]) => JSON.stringify(saved).match(/\*\.pdf\.annotations[^"]*/g) ?? []
+
+test('profiles Notebook Navigator replaces with copies (rename, reorder, add) are saved without the globs, and cleaned on leaving', () => {
+	const { nn, saved } = fakeNavigator([['Templates'], []])
+	const { hider, flush } = hiderOver(() => nn)
+	hider.connect()
+	flush()
+	nn.editProfiles()
+	nn.save()
+	// Added while the active profile's live list holds the globs: saved before Oxidian's listener ran.
+	nn.addProfile('p2')
+	nn.editProfiles()
+	nn.save()
+	expect(saved).toHaveLength(3)
+	expect(ourGlobsIn(saved)).toEqual([])
+	expect(nn.settings.vaultProfiles.every((p) => companionNamePatterns.every((g) => p.hiddenFileNames.includes(g)))).toBe(true)
+	hider.leave()
+	expect(nn.settings.vaultProfiles.map((p) => [p.id, p.hiddenFileNames])).toEqual([
+		['p2', ['Templates']],
+		['p0', ['Templates']],
+		['p1', []]
+	])
+	nn.save()
+	expect(ourGlobsIn(saved)).toEqual([])
+})
+
+test('a Notebook Navigator that deep-copies what it saves still saves no globs', () => {
+	const { nn, saved } = fakeNavigator([['Templates']])
+	nn.settingsController.getPersistableSettings = () => structuredClone(nn.settings)
+	const { hider } = hiderOver(() => nn)
+	hider.connect()
+	nn.save()
+	expect(ourGlobsIn(saved)).toEqual([])
+	hider.leave()
+	expect(nn.settings.vaultProfiles[0].hiddenFileNames).toEqual(['Templates'])
+})
+
+test('the person’s own globs survive copies: a profile copied from one that had them keeps them; once left, the wrapper saves as is', () => {
+	const { nn, saved } = fakeNavigator([[...companionNamePatterns, 'Templates'], []])
+	const { hider } = hiderOver(() => nn)
+	hider.connect()
+	nn.editProfiles()
+	nn.addProfile('p2')
+	nn.save()
+	const last = saved.at(-1) as { vaultProfiles: { id: string; hiddenFileNames: string[] }[] }
+	expect(Object.fromEntries(last.vaultProfiles.map((p) => [p.id, p.hiddenFileNames]))).toEqual({
+		p0: [...companionNamePatterns, 'Templates'],
+		p1: [],
+		p2: [...companionNamePatterns, 'Templates']
+	})
+	// Someone wrapped the save after Oxidian: its wrapper stays, but strips nothing any more.
+	const ours = nn.settingsController.getPersistableSettings
+	nn.settingsController.getPersistableSettings = function (this: typeof nn.settingsController) {
+		return ours.call(this)
+	}
+	hider.leave()
+	nn.settings.vaultProfiles.find((p) => p.id === 'p1')!.hiddenFileNames = [...companionNamePatterns]
+	nn.save()
+	expect((saved.at(-1) as typeof last).vaultProfiles.find((p) => p.id === 'p1')!.hiddenFileNames).toEqual([...companionNamePatterns])
 })

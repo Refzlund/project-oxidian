@@ -18,11 +18,16 @@ import { pdfPathForCompanion } from '../core/companion'
 	  `getPersistableSettings` is wrapped to leave them out of what it saves: its `data.json` never holds them, and
 	  turning this off (or Oxidian unloading) takes them out again. "Show hidden items" shows the notes, as for
 	  any file it hides.
+	→ KEY: a profile is known by its `id`, never by its object: Notebook Navigator replaces profiles with copies
+	  that carry the live list (renaming or reordering them in "Edit profiles"; "Add profile" copies the active
+	  one's list), and it may save before its settings listeners run. So at every save, and when leaving, each
+	  profile loses the globs that aren't its own. Its own are the ones it had when first seen: when joining, or,
+	  for a profile made meanwhile, the ones some profile had as its own (the one it was copied from may be any).
 	→ GOTCHA: names, not the `oxidian-pdf` property: the copies the store leaves to compare
 	  (`… (conflict <time>).md`) carry the property too and must stay visible. A part's name ends in its last
 	  page, always a multiple of 50 (`partOfPage`), so `*0.md` takes every part and no copy (they end in `).md`).
-	→ GOTCHA: while on, the globs also show in Notebook Navigator's "Hide files" setting. A list the person saves
-	  there keeps or drops them as they choose, but they are never saved for a profile they were put into.
+	→ GOTCHA: while on, the globs also show in Notebook Navigator's "Hide files" setting. Typed there by the person
+	  meanwhile, they still aren't saved (they read as Oxidian's); typed before, they are the person's and stay.
 	→ GOTCHA: by name, a note whose PDF was deleted (the person kept it when asked) is hidden too, as in the file
 	  explorer; it carries no mark, having no PDF row.
 	→ The mark keys on `data-path` (the row's `.nn-file`), which Notebook Navigator keeps across re-renders; the
@@ -35,6 +40,8 @@ export const companionNamePatterns: readonly string[] = ['*.pdf.annotations.md',
 
 /** One Notebook Navigator profile (the part used here). */
 export interface NavigatorProfile {
+	/** Which profile it is: kept by the copies Notebook Navigator makes of it. */
+	id?: unknown
 	/** Its "Hide files" list: names, or `*` globs over names and paths. */
 	hiddenFileNames: string[]
 }
@@ -67,27 +74,40 @@ export function withCompanionPatterns(list: readonly string[]): string[] | null 
 	return missing.length ? [...list, ...missing] : null
 }
 
-/** A "Hide files" list without the companion globs. */
-export function withoutCompanionPatterns(list: readonly string[]): string[] {
-	const ours = new Set(companionNamePatterns.map(normal))
-	return list.filter((entry) => !ours.has(normal(entry)))
+/**
+ * A "Hide files" list without some of the companion globs, or the list itself when it holds none of them.
+ * @param patterns - the globs to take out (default: both)
+ */
+export function withoutCompanionPatterns(list: readonly string[], patterns: readonly string[] = companionNamePatterns): readonly string[] {
+	const out = new Set(patterns.map(normal))
+	const kept = list.filter((entry) => !out.has(normal(entry)))
+	return kept.length === list.length ? list : kept
+}
+
+/** The companion globs a list holds (in the globs' own spelling). */
+export const companionPatternsIn = (list: readonly string[]): string[] => {
+	const has = new Set(list.map(normal))
+	return companionNamePatterns.filter((pattern) => has.has(normal(pattern)))
 }
 
 /**
- * Notebook Navigator's settings as it would save them, with the companion globs left out of the profiles they were
- * put into (the profiles themselves are copied, never changed).
- * @param record - what `getPersistableSettings` returned: a shallow copy, its `vaultProfiles` the live ones
- * @param putInto - whether a (live) profile had the globs put into it here
+ * Notebook Navigator's settings as it would save them, each profile without the companion globs that aren't its own
+ * (profiles that change are copied, never changed).
+ * @param record - what `getPersistableSettings` returned
+ * @param notOwn - the globs a profile is to lose
  */
-export function persistableWithout(record: Record<string, unknown>, putInto: (profile: NavigatorProfile) => boolean): Record<string, unknown> {
+export function persistableWithout(record: Record<string, unknown>, notOwn: (profile: NavigatorProfile) => readonly string[]): Record<string, unknown> {
 	const profiles = record.vaultProfiles
-	if (!Array.isArray(profiles) || !profiles.some((profile) => putInto(profile))) return record
-	return {
-		...record,
-		vaultProfiles: profiles.map((profile: NavigatorProfile) =>
-			putInto(profile) && Array.isArray(profile.hiddenFileNames) ? { ...profile, hiddenFileNames: withoutCompanionPatterns(profile.hiddenFileNames) } : profile
-		)
-	}
+	if (!Array.isArray(profiles)) return record
+	let changed = false
+	const saved = profiles.map((profile: NavigatorProfile) => {
+		if (!Array.isArray(profile?.hiddenFileNames)) return profile
+		const list = withoutCompanionPatterns(profile.hiddenFileNames, notOwn(profile))
+		if (list === profile.hiddenFileNames) return profile
+		changed = true
+		return { ...profile, hiddenFileNames: [...list] }
+	})
+	return changed ? { ...record, vaultProfiles: saved } : record
 }
 
 /**
@@ -155,18 +175,41 @@ export interface NavigatorHider {
  *   its own settings listeners)
  */
 export function createNavigatorHider(navigator: () => unknown, wanted: () => boolean, later: (run: () => void) => void): NavigatorHider {
-	/**
-	 * The Notebook Navigator joined, its profiles that got the globs, its save as wrapped and as it was, and whether
-	 * that was the controller's own property (else its class's).
-	 */
-	let joined: {
+	/** What joining one Notebook Navigator holds; `left` once it was left (a wrapper still in place then saves as is). */
+	interface Joined {
 		nn: NavigatorPlugin
-		putInto: WeakSet<NavigatorProfile>
+		/** The companion globs each profile (by `id`) had as its own, the person's: never taken out of it. */
+		own: Map<string, readonly string[]>
+		/** Whether profiles seen now are seen on joining (what they hold is their own). */
+		joining: boolean
+		left: boolean
+		/** Its save as wrapped, as it was, and whether that was the controller's own property (else its class's). */
 		wrapped: () => Record<string, unknown>
 		original: () => Record<string, unknown>
 		hadOwn: boolean
-	} | null = null
+	}
+	let joined: Joined | null = null
 	let telling = false
+
+	/**
+	 * The globs a profile is to lose: those not its own. Its own are fixed when its `id` is first seen (see the file's
+	 * notes); a profile without an `id` has none.
+	 */
+	const notOwn = (state: Joined, profile: NavigatorProfile): readonly string[] => {
+		const id = typeof profile?.id === 'string' ? profile.id : null
+		let own: readonly string[] = []
+		if (id !== null) {
+			const known = state.own.get(id)
+			if (known) own = known
+			else {
+				const held = Array.isArray(profile.hiddenFileNames) ? companionPatternsIn(profile.hiddenFileNames) : []
+				const anyOwn = new Set([...state.own.values()].flat())
+				own = state.joining ? held : held.filter((pattern) => anyOwn.has(pattern))
+				state.own.set(id, own)
+			}
+		}
+		return companionNamePatterns.filter((pattern) => !own.includes(pattern))
+	}
 
 	/** Has Notebook Navigator's views read its settings again, once, after the current turn. */
 	const tell = (nn: NavigatorPlugin) => {
@@ -183,10 +226,12 @@ export function createNavigatorHider(navigator: () => unknown, wanted: () => boo
 		if (!joined) return
 		let changed = false
 		for (const profile of joined.nn.settings.vaultProfiles) {
-			const list = Array.isArray(profile?.hiddenFileNames) ? withCompanionPatterns(profile.hiddenFileNames) : null
+			if (!Array.isArray(profile?.hiddenFileNames)) continue
+			// (Seen before the globs go in, so what it holds now is what it is judged by.)
+			notOwn(joined, profile)
+			const list = withCompanionPatterns(profile.hiddenFileNames)
 			if (!list) continue
 			profile.hiddenFileNames = list
-			joined.putInto.add(profile)
 			changed = true
 		}
 		if (changed) tell(joined.nn)
@@ -194,21 +239,26 @@ export function createNavigatorHider(navigator: () => unknown, wanted: () => boo
 
 	const leave = () => {
 		if (!joined) return
-		const { nn, putInto, wrapped, original, hadOwn } = joined
+		const state = joined
 		joined = null
+		const { nn, wrapped, original, hadOwn } = state
 		const controller = nn.settingsController as unknown as Record<string, unknown>
-		// Wrapped again by someone since: left as it is (the wrapper only ever strips globs, taken out below anyway).
+		// Wrapped again by someone since: left in place, saving as is from now on (`left`).
 		if (controller.getPersistableSettings === wrapped) {
 			if (hadOwn) controller.getPersistableSettings = original
 			else delete controller.getPersistableSettings
 		}
 		nn.unregisterSettingsUpdateListener(listenerId)
 		let changed = false
+		// Every profile there is now, copies made meanwhile included.
 		for (const profile of nn.settings?.vaultProfiles ?? []) {
-			if (!putInto.has(profile) || !Array.isArray(profile.hiddenFileNames)) continue
-			profile.hiddenFileNames = withoutCompanionPatterns(profile.hiddenFileNames)
+			if (!Array.isArray(profile?.hiddenFileNames)) continue
+			const list = withoutCompanionPatterns(profile.hiddenFileNames, notOwn(state, profile))
+			if (list === profile.hiddenFileNames) continue
+			profile.hiddenFileNames = [...list]
 			changed = true
 		}
+		state.left = true
 		// (A Notebook Navigator unloaded meanwhile ignores this: its `onSettingsUpdate` stops while unloading.)
 		if (changed) nn.onSettingsUpdate()
 	}
@@ -221,13 +271,18 @@ export function createNavigatorHider(navigator: () => unknown, wanted: () => boo
 			const controller = shape.settingsController
 			const hadOwn = Object.prototype.hasOwnProperty.call(controller, 'getPersistableSettings')
 			const original = controller.getPersistableSettings
-			const putInto = new WeakSet<NavigatorProfile>()
-			const wrapped = function (this: unknown) {
-				return persistableWithout(original.call(this), (profile) => putInto.has(profile))
+			const state: Joined = { nn: shape, own: new Map(), joining: true, left: false, wrapped: () => ({}), original, hadOwn }
+			// Every profile it saves, by `id`: it may save copies, or before its settings listeners run.
+			state.wrapped = function (this: unknown) {
+				const record = original.call(this)
+				return state.left ? record : persistableWithout(record, (profile) => notOwn(state, profile))
 			}
-			controller.getPersistableSettings = wrapped
-			joined = { nn: shape, putInto, wrapped, original, hadOwn }
+			controller.getPersistableSettings = state.wrapped
+			joined = state
 			shape.registerSettingsUpdateListener(listenerId, putIn)
+			putIn()
+			state.joining = false
+			return 'joined' as const
 		}
 		putIn()
 		return 'joined' as const
