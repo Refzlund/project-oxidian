@@ -34,6 +34,11 @@ export type SheetOp = LineOp & {
 	 * history. Races are settled without it, from Yjs causality and the ids.
 	 */
 	before: string
+	/**
+	 * Done again by a device whose change lost a race, after the winner's (`own-changes.ts`): on what it had then,
+	 * which may hold the winner's edits made at the same moment as the change it lost with.
+	 */
+	redo?: true
 }
 
 /** The spreadsheets structural changes made, with what each was made from and how. */
@@ -68,4 +73,23 @@ export function isSheetOp(value: unknown): value is SheetOp {
 	if (op.kind !== 'rows' || !isIndex(op.first, 'row') || !Array.isArray(op.cols) || !Array.isArray(op.order)) return false
 	const [from, to] = op.cols as unknown[]
 	return op.cols.length === 2 && isIndex(from, 'col') && isIndex(to, 'col') && from <= to && op.order.every((row) => row === -1 || isIndex(row, 'row'))
+}
+
+/**
+ * A device's answer to a race its structural change lost (`own-changes.ts`), carried beside the text like a change:
+ * its changes taken out of the text and done again where they could be. The winner holds what arrived until it
+ * comes, so the two never both rewrite the raced lines.
+ */
+export type RaceAnswer = {
+	kind: 'answer'
+	/** Random, as a change's: entries are told apart by it. */
+	id: string
+	/** The winner's change it gave way to. */
+	to: string
+}
+
+/** Whether a value another device sent is its answer to a race (`RaceAnswer`). */
+export function isRaceAnswer(value: unknown): value is RaceAnswer {
+	const answer = value as Partial<Record<string, unknown>> | null
+	return typeof answer === 'object' && answer !== null && answer.kind === 'answer' && typeof answer.id === 'string' && typeof answer.to === 'string'
 }

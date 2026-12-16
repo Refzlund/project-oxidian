@@ -59,6 +59,11 @@ export interface LiveHost {
 	 * without it merges texts alone.
 	 */
 	liveOps?(): Record<string, unknown>[]
+	/**
+	 * Whether the view is holding what arrived without showing it, waiting for another device's answer
+	 * (`LiveTextView.held`): nothing is sent meanwhile. Optional: a view without it never holds.
+	 */
+	liveHeld?(): boolean
 }
 
 /** Whether a view can be bound live. */

@@ -93,7 +93,8 @@ describe('two structural changes to one sheet at the same moment', () => {
 		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, inserted, deleted))!
 		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(insertLines(deleted, 's1', 'row', 2, 1)))
 		expect(fix.notices).toEqual([])
-		expect(own.take()).toMatchObject([{ kind: 'lines', axis: 'row', at: 2, count: 1 }])
+		// Done again as a new change, then the answer that lets the winner show what arrived (it holds it until then).
+		expect(own.take()).toMatchObject([{ kind: 'lines', axis: 'row', at: 2, count: 1 }, { kind: 'answer', to: '0' }])
 	})
 
 	test("with no exact way (a sort racing a deletion inside it), the loser's is undone, the winner's lines put back where none is left", () => {
@@ -107,7 +108,7 @@ describe('two structural changes to one sheet at the same moment', () => {
 		// (Row 6 was rewritten by ours alone and the sort leaves it in place: the start's name6 goes back.)
 		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(sorted))
 		expect(fix.notices).toEqual(['Someone changed the rows of Sheet 1 at the same moment, so your change to its rows was undone.'])
-		expect(own.take()).toEqual([])
+		expect(own.take()).toMatchObject([{ kind: 'answer', to: '0' }])
 	})
 
 	test("undone, a cell the winner moved whose line read the same before and after is put back (only ours had rewritten it)", () => {
@@ -165,6 +166,58 @@ describe('two structural changes to one sheet at the same moment', () => {
 		const placed = own.place(fix, fix.theirs)
 		expect(byAddress(placed.spreadsheet)).toEqual(byAddress(sorted))
 		expect(placed.notices).toContain("A3 was on a row or column your undone change added, so your text wasn't saved: new record")
+	})
+
+	test('a further change to the sheet in the batch that settled a race is not worked out, only told of (the documented limit)', () => {
+		const start = names()
+		const inserted = insertLines(start, 's1', 'row', 2, 1)
+		const own = sentChange(start, inserted)
+		const deleted = deleteLines(start, 's1', 'row', 3, 1)
+		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 3, count: -1, id: '0', before: sheetHash(start) }
+		const third: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1, id: '1', before: sheetHash(start) }
+		const fix = own.arrived(
+			[
+				{ op: theirs, unseen: 1, gap: false, author: 'arthur' },
+				{ op: third, unseen: 1, gap: false, author: 'carol' }
+			],
+			mergedNote(start, inserted, deleted)
+		)!
+		expect(fix.notices).toEqual(['Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
+		// (Carol's isn't decided as a race: only Arthur's answer is owed.)
+		expect(own.take()).toMatchObject([{ kind: 'lines' }, { kind: 'answer', to: '0' }])
+	})
+
+	describe("the loser's answer arriving, with an own edit it hadn't received", () => {
+		const start = spreadsheetWith({ A1: 'name1', A2: 'name2', D2: 'd2' })
+		const answer = { kind: 'answer', id: 'x', to: 'w' }
+		/** Arthur's D2, sent: the tracker, and the text with his line (after `before`, the block's lines). */
+		function sentD2() {
+			const own = new OwnChanges()
+			own.reset(start)
+			const edited = setInput(start, 's1', { row: 1, col: 3 }, 'by Arthur')
+			own.changed(edited)
+			own.sent()
+			return { own, edited, line: cellLine(edited.cells.find((c) => c.cell === 'D2')!)! }
+		}
+
+		test("one hidden by the line the loser's undo put back before it is written again, over that line", () => {
+			const { own, line } = sentD2()
+			// (The block's D2 line, d2 as the loser's undo put it back, comes first: the parser reads that one.)
+			const fix = own.arrived([{ op: answer, unseen: 1, gap: false, author: 'basia' }], noteOf(start, line))!
+			const placed = own.place(fix, fix.theirs)
+			expect(byAddress(placed.spreadsheet)).toMatchObject({ D2: 'by Arthur' })
+			expect(placed.notices).toEqual([])
+		})
+
+		test('one not hidden is left alone (guard: taken out, it would end as "changed elsewhere")', () => {
+			const { own, edited } = sentD2()
+			expect(own.arrived([{ op: answer, unseen: 1, gap: false, author: 'basia' }], noteOf(edited))).toBeNull()
+		})
+
+		test('one the loser had received is left alone, hidden or not (guard: only what it raced)', () => {
+			const { own, line } = sentD2()
+			expect(own.arrived([{ op: answer, unseen: 0, gap: false, author: 'basia' }], noteOf(start, line))).toBeNull()
+		})
 	})
 })
 

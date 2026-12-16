@@ -104,12 +104,14 @@ export class ViewBindings {
 		host.liveAttach(link())
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
+		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
 		live = new LiveText(note, {
 			text: () => host.liveText(),
 			incoming: (text, arrived) => host.liveIncoming(text, arrived),
 			sent: (text) => host.liveSent(text),
 			valid: () => host.liveFile() === path,
-			...ops
+			...ops,
+			...held
 		})
 		this.bound.set(host, { path, live })
 		// (The note's own list: still called after this view moved on, while another pane keeps the note open.)

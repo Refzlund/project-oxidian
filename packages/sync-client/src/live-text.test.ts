@@ -175,6 +175,34 @@ test("a change is handed over with how many of this device's latest sends its au
 	expect(handed(viewA).at(-1)).toEqual({ op: { id: 'b2' }, unseen: 0, gap: false });
 });
 
+test('a view holding what arrived sends nothing, and a change it makes meanwhile is taken as made from what it last showed', () => {
+	const a = new Y.Doc();
+	a.getText('content').insert(0, 'x\n');
+	const b = new Y.Doc();
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	const viewA = carryingView('x\n');
+	const viewB = carryingView('x\n');
+	let holding = false;
+	const liveA = new LiveText(noteOf(a), viewA);
+	const liveB = new LiveText(noteOf(b), Object.assign(viewB, { held: () => holding }));
+	viewA.text_ = 'x\nfirst\n';
+	liveA.sync();
+	holding = true;
+	deliver(a, b);
+	const updates: Uint8Array[] = [];
+	b.on('update', (update: Uint8Array) => updates.push(update));
+	viewB.made.push({ id: 'b1' });
+	viewB.text_ = `${viewB.text_}b\n`;
+	liveB.sync();
+	expect(updates).toEqual([]);
+	holding = false;
+	liveB.sync();
+	expect(updates).toHaveLength(1);
+	deliver(b, a);
+	// (Arthur's first send had arrived, but what Basia showed when she made it didn't have it.)
+	expect(handed(viewA)).toEqual([{ op: { id: 'b1' }, unseen: 1, gap: false }]);
+});
+
 test('a send that only removed text counts as not received until something sent after it was', () => {
 	const { a, b, viewA, viewB, liveA, liveB } = twoDevices('x\ngone\n');
 	viewA.text_ = 'x\n';

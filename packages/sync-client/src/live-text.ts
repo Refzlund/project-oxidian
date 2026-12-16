@@ -23,6 +23,9 @@
 	→ KEY: every send that put anything in the document is counted, a structural change alone included (a row
 	  inserted below the last record leaves the text as it was). Counted only with the next text send, it would
 	  be taken as part of it, and so would the edits that send carried.
+	→ KEY: a view may HOLD what arrives (`held`), showing what it had until another device answers. It sends
+	  nothing meanwhile, and a structural change it makes carries the state it last showed as `seen`: that is what
+	  the change was made from, whatever texts arrived since.
 	→ GOTCHA: carried only for a note in ONE segment. A later segment's document has its own client id and
 	  clocks, which `seen` doesn't cover, so a note in several segments carries none and its view merges texts
 	  alone, as before. A server rebuild from text (a split, a new epoch) starts documents without the array:
@@ -80,6 +83,12 @@ export interface LiveTextView {
 	 * without it never touches the array, and is never handed changes.
 	 */
 	ops?(): LiveOp[];
+	/**
+	 * Whether the view is holding what arrived without showing it (a spreadsheet waiting for the answer to a race
+	 * its change won). Meanwhile nothing is sent, and changes it makes are taken as made from what it last showed,
+	 * not from the texts handed to it since. Texts still arrive; when it stops holding it says so (`changed`).
+	 */
+	held?(): boolean;
 }
 
 /** One entry of the array. */
@@ -215,10 +224,16 @@ export class LiveText {
 		const arrived = this.arrivals();
 		// The view's base is the document's text either way: what the document holds now is what it has seen (and
 		// after a layout change, the first state it is known to have).
-		this.noteActive(this.baseState, (this.baseState = this.stateNow()));
-		if (now === this.base && !arrived.length) return false;
-		this.base = now;
-		return this.view.incoming(now, arrived.length ? arrived : undefined);
+		const shown = this.baseState;
+		this.noteActive(shown, (this.baseState = this.stateNow()));
+		let more = false;
+		if (now !== this.base || arrived.length) {
+			this.base = now;
+			more = this.view.incoming(now, arrived.length ? arrived : undefined);
+		}
+		// Holding (see `LiveTextView.held`), the view still shows what it had: its changes are made from that.
+		if (this.view.held?.()) this.baseState = shown;
+		return more;
 	}
 
 	close(): void {
@@ -236,6 +251,8 @@ export class LiveText {
 	private push(): void {
 		if (this.note.ready?.() === false) return;
 		this.collect();
+		// (Its changes wait, the structural ones too, until it shows what arrived.)
+		if (this.view.held?.()) return;
 		const text = this.view.text();
 		if (this.readOnly) this.outbox = [];
 		if (this.readOnly || (text === this.base && !this.outbox.length)) return;

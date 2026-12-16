@@ -33,9 +33,16 @@ export interface CellMove {
 	value: CellData | null
 	/** What the change's author has there, unless someone else wrote to it since. */
 	expected: CellData | null
-	/** Followed its record through this device's own structural changes taken out of the text and done again: where it
-	 * was made means nothing in what is shown then, so nothing is put back there. */
-	restructured?: boolean
+	/**
+	 * This device's earlier edits of the record that the change's author hadn't received either, as `value` is: one of
+	 * them found there is this device's own, not someone else's (its undo restores what it had: `own-changes.ts`).
+	 */
+	mine?: (CellData | null)[]
+	/**
+	 * Written even where it already is: its line was taken out with this device's undone change, or the line the
+	 * loser's undo put back now hides it or replaced it (`own-changes.ts`).
+	 */
+	again?: boolean
 	/** Ended (`to` null) because it was in a row or column this device's undone change added: it has nowhere to go back to. */
 	undone?: boolean
 }
@@ -93,14 +100,14 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
  */
 export function placeMoves(next: Spreadsheet, theirs: Spreadsheet, moves: readonly CellMove[]): { spreadsheet: Spreadsheet; moved: CellMove[]; lost: CellMove[] } {
 	let out = next
-	for (const move of moves) if (!move.restructured) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
+	for (const move of moves) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
 	const moved: CellMove[] = []
 	const lost: CellMove[] = []
 	for (const move of moves) {
 		const now = move.to === null ? undefined : cellAt(out, move.sheet, move.to)
 		if (move.to === null) lost.push(move)
 		else if (sameCell(now, move.value)) moved.push(move)
-		else if (!sameCell(now, move.expected)) lost.push(move)
+		else if (!sameCell(now, move.expected) && !move.mine?.some((mine) => sameCell(now, mine))) lost.push(move)
 		else {
 			out = withCell(out, move.sheet, move.to, move.value)
 			moved.push(move)

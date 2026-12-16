@@ -1,0 +1,191 @@
+/*
+	──────────────────────────────
+	  Mutants of the live-ops guards
+	──────────────────────────────
+	Each guard of a spreadsheet's structural changes carried beside the text (sync-client's `LiveText`; here
+	`own-changes.ts`, `op-rebase.ts`, `line-transform.ts`, `sheet-ops.ts` and the view's holding) broken one at a
+	time, with the tests that should catch it run: every one must make them FAIL. Run from plugin/:
+
+	    bun src/features/sheets/live-ops.mutants.ts                  every mutant
+	    bun src/features/sheets/live-ops.mutants.ts --only <words>   those whose name holds <words>
+	    bun src/features/sheets/live-ops.mutants.ts --check          only that each still finds its line, once
+
+	→ GOTCHA: it rewrites source files while it runs, restoring each from the copy read before (never from git)
+	  and checking the restore. Don't run tests or edit these files meanwhile.
+	→ NOTE: a mutant marked `equivalent` can't be caught by any test, for the reason it gives: it is listed so the
+	  count is whole, and reported as expected when it survives.
+*/
+
+import { join } from 'node:path'
+
+/** Where the repository is: this file is in plugin/src/features/sheets. */
+const root = join(import.meta.dir, '../../../..')
+
+/** Test runs a mutant can be graded by: the folder it runs in, and the test file. */
+const tests = {
+	liveText: { cwd: 'packages/sync-client', file: 'src/live-text.test.ts' },
+	view: { cwd: 'plugin', file: 'src/features/sheets/view.test.ts' },
+	own: { cwd: 'plugin', file: 'src/features/sheets/own-changes.test.ts' },
+	transform: { cwd: 'plugin', file: 'src/features/sheets/line-transform.test.ts' },
+	server: { cwd: 'plugin', file: 'src/features/sheets/live-ops-server.test.ts' }
+} as const
+
+/** One guard broken: in `file` (from the repository), `find` (found exactly once) becomes `replace`. */
+interface Mutant {
+	name: string
+	file: string
+	find: string
+	replace: string
+	test: keyof typeof tests
+	/** Why no test can catch it, when none can. */
+	equivalent?: string
+}
+
+/** Tabs, as the files are indented. */
+const [T, T2, T3, T4] = ['\t', '\t\t', '\t\t\t', '\t\t\t\t']
+const liveText = 'packages/sync-client/src/live-text.ts'
+const transform = 'plugin/src/features/sheets/line-transform.ts'
+const own = 'plugin/src/features/sheets/own-changes.ts'
+const rebase = 'plugin/src/features/sheets/op-rebase.ts'
+const view = 'plugin/src/features/sheets/view.ts'
+const sheetOps = 'plugin/src/features/sheets/sheet-ops.ts'
+
+const mutants: Mutant[] = [
+	// ── LiveText ──
+	{ name: 'LiveText: changes pushed in a transaction of their own', file: liveText, find: `${T3}setSegmentsText(segments, text, this.origin, true);\n${T3}this.send();\n${T2}}, this.origin);`, replace: `${T3}setSegmentsText(segments, text, this.origin, true);\n${T2}}, this.origin);\n${T2}first.transact(() => this.send(), this.origin);`, test: 'liveText' },
+	{ name: 'LiveText: every send counted as unseen', file: liveText, find: 'if (end > start ? had >= end : had > start) break;', replace: 'if (false) break;', test: 'liveText' },
+	{ name: 'LiveText: every send counted as unseen (view)', file: liveText, find: 'if (end > start ? had >= end : had > start) break;', replace: 'if (false) break;', test: 'view' },
+	{ name: 'LiveText: a deletion-only send taken as received', file: liveText, find: 'end > start ? had >= end : had > start', replace: 'had >= end', test: 'liveText' },
+	{ name: 'LiveText: no gap ever', file: liveText, find: 'const gap = entry.seq !== (this.lastSeq.get(entry.author) ?? 0) + 1;', replace: 'const gap = false;', test: 'liveText' },
+	{ name: 'LiveText: several segments carry changes too', file: liveText, find: 'return segments.length === 1 ? segments[0].doc!.getArray(LIVE_OPS_KEY) : null;', replace: 'return segments[0].doc!.getArray(LIVE_OPS_KEY);', test: 'liveText' },
+	{ name: 'LiveText: entries there at binding handed over', file: liveText, find: 'if (array) for (const entry of array.toArray()) if (isEntry(entry)) this.remember(entry);', replace: 'void array;', test: 'liveText' },
+	{ name: 'LiveText: own entries never pruned', file: liveText, find: 'const drop = new Set(own.slice(0, Math.max(0, own.length - KEPT_OWN)));', replace: 'const drop = new Set<number>();', test: 'liveText' },
+	{ name: 'LiveText: array never capped', file: liveText, find: 'all.length - drop.size > KEPT_ALL', replace: 'false', test: 'liveText' },
+	{ name: 'LiveText: a view without ops writes the array', file: liveText, find: 'if (!this.view.ops || this.note.ready?.() === false) return null;', replace: 'if (this.note.ready?.() === false) return null;', test: 'liveText' },
+	{ name: 'LiveText: state not known after a layout change with the same text', file: liveText, find: `${T2}this.noteActive(shown, (this.baseState = this.stateNow()));\n${T2}let more = false;\n${T2}if (now !== this.base || arrived.length) {`, replace: `${T2}let more = false;\n${T2}if (now !== this.base || arrived.length) {\n${T3}this.noteActive(shown, (this.baseState = this.stateNow()));`, test: 'liveText' },
+	{ name: 'LiveText: a change alone (text unchanged) not a send', file: liveText, find: 'if (!textChanged && end === start) return;', replace: 'if (!textChanged) return;', test: 'liveText' },
+	{ name: 'LiveText: a change alone (text unchanged) not a send (view)', file: liveText, find: 'if (!textChanged && end === start) return;', replace: 'if (!textChanged) return;', test: 'view' },
+	{ name: 'LiveText: state vector never cut', file: liveText, find: 'if (clients.size <= SEEN_CLIENTS) return { seen: state };', replace: 'return { seen: state };', test: 'liveText' },
+	{ name: 'LiveText: a cut state vector read as whole', file: liveText, find: `${T2}if (entry.partial && this.sends.some((send) => !state.has(send.client))) return 'unknown';\n`, replace: '', test: 'liveText' },
+	{ name: 'LiveText: entries never written (through the server)', file: liveText, find: `${T2}array.push(entries);`, replace: `${T2}void entries;`, test: 'server' },
+	{ name: 'LiveText: a holding view still sends', file: liveText, find: `${T2}if (this.view.held?.()) return;\n`, replace: '', test: 'liveText' },
+	{ name: 'LiveText: a holding view still sends (view)', file: liveText, find: `${T2}if (this.view.held?.()) return;\n`, replace: '', test: 'view' },
+	{ name: "LiveText: a holding view's change carries what arrived since", file: liveText, find: `${T2}if (this.view.held?.()) this.baseState = shown;\n`, replace: '', test: 'liveText' },
+
+	// ── line-transform ──
+	{ name: 'transform: tie goes to the loser', file: transform, find: 'const aFirst = a.at < b.at || (a.at === b.at && aWins)', replace: 'const aFirst = a.at < b.at || (a.at === b.at && !aWins)', test: 'transform' },
+	{ name: 'transform: tie goes to the loser (view)', file: transform, find: 'const aFirst = a.at < b.at || (a.at === b.at && aWins)', replace: 'const aFirst = a.at < b.at || (a.at === b.at && !aWins)', test: 'view' },
+	{ name: 'transform: an insertion inside a deletion not split round', file: transform, find: `${T}if (ins.at > at && ins.at < at + count) {`, replace: `${T}if (false) {`, test: 'transform' },
+	{ name: 'transform: a move or sort not shifted by lines before it', file: transform, find: `${T}if (aHi <= bLo) return [[a], [shifted(b, shiftBefore(a))]]`, replace: `${T}if (aHi <= bLo) return [[a], [b]]`, test: 'transform' },
+	{ name: "transform: a sort's columns not shifted by inserted ones", file: transform, find: 'cols: [c0 < col.at ? c0 : c0 + col.count, c1 < col.at ? c1 : c1 + col.count]', replace: 'cols: [c0, c1]', test: 'transform' },
+	{ name: 'transform: overlapping deletions both counted', file: transform, find: 'return n - overlap > 0 ? [{ ...a, at: throughDelete(p, q, m), count: -(n - overlap) }] : []', replace: 'return [{ ...a, at: throughDelete(p, q, m), count: -n }]', test: 'transform' },
+	{ name: "transform: a deleted sort row's -1 shifted too", file: transform, find: 'order: op.order.map((row) => (row < 0 ? row : row + by))', replace: 'order: op.order.map((row) => row + by)', test: 'transform' },
+	{ name: 'transform: an insertion taken to touch a line', file: transform, find: 'op.count > 0 ? op.at : op.at - op.count', replace: 'op.count > 0 ? op.at + 1 : op.at - op.count', test: 'transform' },
+	{ name: 'transform: a change ending where a move starts taken as inside it', file: transform, find: `${T}if (aHi <= bLo) return`, replace: `${T}if (aHi < bLo) return`, test: 'transform' },
+	{ name: 'transform: a change ending where a move starts taken as inside it (other order)', file: transform, find: `${T}if (bHi <= aLo) return`, replace: `${T}if (bHi < aLo) return`, test: 'transform' },
+	{ name: 'transform: sorts whose rows meet taken as overlapping', file: transform, find: 'const apart = aHi <= bLo ||', replace: 'const apart = aHi < bLo ||', test: 'transform' },
+	{ name: 'transform: sorts whose rows meet taken as overlapping (other order)', file: transform, find: '|| bHi <= aLo || a.cols', replace: '|| bHi < aLo || a.cols', test: 'transform' },
+	{ name: 'transform: sorts whose columns meet taken as overlapping', file: transform, find: 'a.cols[1] < b.cols[0]', replace: 'a.cols[1] <= b.cols[0]', test: 'transform' },
+	{ name: 'transform: sorts whose columns meet taken as overlapping (other order)', file: transform, find: 'b.cols[1] < a.cols[0]', replace: 'b.cols[1] <= a.cols[0]', test: 'transform' },
+	{ name: "transform: a column move ending at a sort's columns taken as through them", file: transform, find: 'return hi <= c0 || lo > c1 ? [rows] : null', replace: 'return hi < c0 || lo > c1 ? [rows] : null', test: 'transform' },
+	{ name: "transform: a column move starting at a sort's last column taken as past it", file: transform, find: 'return hi <= c0 || lo > c1 ? [rows] : null', replace: 'return hi <= c0 || lo >= c1 ? [rows] : null', test: 'transform' },
+
+	// ── OwnChanges ──
+	{ name: 'OwnChanges: every own edit raced', file: own, find: 'return send === null || send > this.#sends - unseen', replace: 'return true', test: 'view' },
+	{ name: 'OwnChanges: gap ignored', file: own, find: `${T3}if (gap) {`, replace: `${T3}if (false) {`, test: 'own' },
+	{ name: 'OwnChanges: ours always loses', file: own, find: 'this.#races.get(race) ?? run[0].op.id < op.id', replace: 'false', test: 'view' },
+	{ name: 'OwnChanges: ours always wins', file: own, find: 'this.#races.get(race) ?? run[0].op.id < op.id', replace: 'true', test: 'view' },
+	{ name: 'OwnChanges: each arrival decides its race afresh', file: own, find: 'this.#races.get(race) ?? run[0].op.id < op.id', replace: 'run[0].op.id < op.id', test: 'view' },
+	{ name: "OwnChanges: the winner's batch not taken together", file: own, find: 'for (let next = arrivals[i + 1]; next && ', replace: 'for (let next = arrivals[i + 1]; false && next && ', test: 'view' },
+	{ name: 'OwnChanges: the loser not done again (always undone)', file: own, find: `${T2}const both = transformRuns(ours, winners, false)`, replace: `${T2}const both = null as ReturnType<typeof transformRuns>`, test: 'view' },
+	{ name: 'OwnChanges: own edits forgotten at own structural changes', file: own, find: `${T2}this.#carryOwn(op, previous)`, replace: `${T2}this.#forgetSheet(op.sheet)`, test: 'view' },
+	{ name: 'OwnChanges: own structural change not carried', file: own, find: `${T2}const carried: SheetOp = { ...op, id: newId(), before: sheetHash(previous) }\n${T2}this.#outbox.push(carried)\n`, replace: `${T2}const carried: SheetOp = { ...op, id: newId(), before: sheetHash(previous) }\n`, test: 'view' },
+	{ name: 'OwnChanges: an edit in an undone added line not marked', file: own, find: 'returned.to === null ? { ...returned, undone: true } :', replace: 'returned.to === null ? returned :', test: 'own' },
+	{ name: 'OwnChanges: a format-only edit ended silently', file: own, find: " : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null", replace: ' : null', test: 'own' },
+	{ name: "OwnChanges: undo restores the start's lines, not the winner's", file: own, find: 'const made = linesByRecord(winners.reduce<Spreadsheet>((s, op) => replayOp(s, op), start))', replace: 'const made = linesByRecord(start)', test: 'own' },
+	{ name: 'OwnChanges: undo restores nothing', file: own, find: `${T2}if (line) restore.set(key, line)\n`, replace: '', test: 'own' },
+	{ name: 'OwnChanges: a deleted record forgets its value', file: own, find: `${T}if (to === null) return { ...move, to }\n`, replace: '', test: 'view' },
+	{ name: 'OwnChanges: only changes on one sheet race', file: own, find: 'return this.#ops.filter((own) => this.#raced(own.send, unseen))', replace: 'return this.#ops.filter((own) => own.op.sheet === op.sheet && this.#raced(own.send, unseen))', test: 'view' },
+	{ name: "OwnChanges: own edits on other sheets don't follow a change", file: own, find: `${T4}this.#follow(key, cell, op, raced, read, moves)`, replace: `${T4}if (cell.sheet === op.sheet) this.#follow(key, cell, op, raced, read, moves)`, test: 'view' },
+	{ name: "OwnChanges: own edits on other sheets aren't carried through own changes", file: own, find: `${T2}for (const [key, cell] of this.#cells) {\n${T3}this.#cells.delete(key)`, replace: `${T2}for (const [key, cell] of this.#cells) {\n${T3}if (cell.sheet !== op.sheet) continue\n${T3}this.#cells.delete(key)`, test: 'view' },
+	{ name: 'OwnChanges: the loser sends no answer', file: own, find: `${T2}if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })\n`, replace: '', test: 'view' },
+	{ name: 'OwnChanges: answered without an answer', file: own, find: 'return !this.#waiting.size', replace: 'return true', test: 'view' },
+	{ name: 'OwnChanges: a race won not told (never holds)', file: own, find: `${T3}won = true\n`, replace: '', test: 'view' },
+	{ name: 'OwnChanges: an own edit a restored line hides not written again', file: own, find: `${T4}this.#reassert(Math.max(unseen, this.#won.get(author) ?? 0), read, moves)\n`, replace: '', test: 'own' },
+	{ name: 'OwnChanges: an own edit written again though not hidden', file: own, find: 'if (!sameCell(shown, cell.edits.at(-1)!.value)) moves.set(key,', replace: 'moves.set(key,', test: 'own' },
+	{ name: 'OwnChanges: an own edit the loser had written again', file: own, find: 'this.#reassert(Math.max(unseen, this.#won.get(author) ?? 0), read, moves)', replace: 'this.#reassert(Infinity, read, moves)', test: 'own' },
+	{ name: 'OwnChanges: an own edit not sent yet left as merged in', file: own, find: 'if (first === -1 || moves.has(key)) continue', replace: 'if (first === -1 || moves.has(key) || cell.edits.at(-1)!.send === null) continue', test: 'view' },
+	{ name: 'OwnChanges: an own edit written again only for what the answer raced', file: own, find: 'this.#reassert(Math.max(unseen, this.#won.get(author) ?? 0), read, moves)', replace: 'this.#reassert(unseen, read, moves)', test: 'view' },
+	{ name: 'OwnChanges: a hidden own edit, unmoved, not written', file: own, find: 'moves.set(key, { ...this.#moveOf(cell, first), again: true })', replace: 'moves.set(key, this.#moveOf(cell, first))', test: 'own' },
+	{ name: "OwnChanges: the loser's unmoved edits not written again", file: own, find: '(move, op) => followed(move, op, read), { ...this.#moveOf(cell, first), again: true })', replace: '(move, op) => followed(move, op, read), this.#moveOf(cell, first))', test: 'view' },
+	{ name: "OwnChanges: a move doesn't know its earlier own values", file: own, find: ', ...(raced.length ? { mine: raced } : {}) }', replace: ' }', test: 'view' },
+	{ name: "OwnChanges: a move's earlier own values not followed", file: own, find: ', ...(move.mine ? { mine: move.mine.map(moved) } : {})', replace: '', test: 'view' },
+	{ name: 'OwnChanges: a change done again not marked', file: own, find: 'before: sheetHash(state), redo: true }', replace: 'before: sheetHash(state) }', test: 'view' },
+	{ name: 'OwnChanges: a change done again followed only for what it raced itself', file: own, find: 'const raced = Math.max(unseen, lost ?? 0)', replace: 'const raced = unseen', test: 'view' },
+	{ name: 'OwnChanges: an own edit a change done again deleted not told of', file: own, find: '(move.to === null && redone.has(cellKeyOf(move.sheet, move.from)))', replace: 'false', test: 'view' },
+	{ name: "OwnChanges: the loser's edits follow the winner's change as first made", file: own, find: 'const on = both ? both[1] : winners', replace: 'const on = winners', test: 'view' },
+	{ name: 'OwnChanges: a second race in the settling batch worked out', file: own, find: 'if (yielded?.sheets.has(op.sheet)) {', replace: 'if (false) {', test: 'own' },
+
+	// ── op-rebase ──
+	{ name: 'op-rebase: own line left in the text', file: rebase, find: `${T2}if (found) found.gone = true\n`, replace: '', test: 'view' },
+	{ name: 'op-rebase: moved though its line is gone', file: rebase, find: 'const kept = moves.filter((move) => !move.line || take(cellRecordKey(move.sheet, move.from), move.line))', replace: 'const kept = moves.filter((move) => (move.line && take(cellRecordKey(move.sheet, move.from), move.line), true))', test: 'own' },
+	{ name: 'op-rebase: written over what someone else put there', file: rebase, find: `${T2}else if (!sameCell(now, move.expected) && !move.mine?.some((mine) => sameCell(now, mine))) lost.push(move)\n`, replace: '', test: 'view' },
+	{ name: "op-rebase: an own earlier value taken for someone else's", file: rebase, find: ' && !move.mine?.some((mine) => sameCell(now, mine))', replace: '', test: 'view' },
+	{ name: 'op-rebase: an undone change not restored where nothing is left', file: rebase, find: `${T2}if (!restored || byKey.get(key)?.some((entry) => !entry.gone)) continue`, replace: `${T2}continue`, test: 'own' },
+	{ name: 'op-rebase: put back even where a line is left', file: rebase, find: 'if (!restored || byKey.get(key)?.some((entry) => !entry.gone)) continue', replace: 'if (!restored) continue', test: 'own', equivalent: "parsing keeps a record's first line and a restored one goes last, so a line left wins anyway" },
+	{ name: "op-rebase: a move's starting place not reset", file: rebase, find: `${T}for (const move of moves) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))\n`, replace: '', test: 'view' },
+
+	// ── sheet-ops ──
+	{ name: 'sheet-ops: any tagged spreadsheet counts as its change', file: sheetOps, find: 'return note && note.from === previous ? note.op : null', replace: 'return note ? note.op : null', test: 'own' },
+
+	// ── the view's holding ──
+	{ name: 'view: never holds what arrives after a race won', file: view, find: 'if (won && !this.#held) this.#held =', replace: 'if (false) this.#held =', test: 'view' },
+	{ name: "view: held, shown before the loser's answer", file: view, find: 'return this.#own.answered(arrived ?? []) ? this.#release(held) : false', replace: 'return this.#release(held)', test: 'view' },
+	{ name: 'view: not written out once the answer is in', file: view, find: `${T2}if (this.data !== held.text) this.#pending = true\n`, replace: '', test: 'view' }
+]
+
+/** What one mutant did to its tests. */
+type Outcome = 'killed' | 'SURVIVED' | 'expected (equivalent)' | 'BROKE the build' | 'NOT FOUND' | 'found'
+
+/** Runs one test file in its folder: its output, both streams. */
+async function run(test: keyof typeof tests): Promise<string> {
+	const { cwd, file } = tests[test]
+	const done = await Bun.$`bun test ${file}`.cwd(join(root, cwd)).nothrow().quiet()
+	return done.stdout.toString() + done.stderr.toString()
+}
+
+/** Applies one mutant, runs its tests, and restores the file from the copy read before. */
+async function grade(mutant: Mutant): Promise<{ outcome: Outcome; failed: string }> {
+	const path = join(root, mutant.file)
+	const original = await Bun.file(path).text()
+	// (In the file's own line endings: a checkout may have turned them into CRLF.)
+	const eol = original.includes('\r\n') ? '\r\n' : '\n'
+	const [find, replace] = [mutant.find, mutant.replace].map((text) => text.replaceAll('\n', eol))
+	if (original.split(find).length !== 2) return { outcome: 'NOT FOUND', failed: '' }
+	if (args.includes('--check')) return { outcome: 'found', failed: '' }
+	// (A function as the replacement: a string one would read `$&` and the like in the code as patterns.)
+	await Bun.write(path, original.replace(find, () => replace))
+	try {
+		const out = await run(mutant.test)
+		const failed = out.match(/^\(fail\).*$/gm)?.slice(0, 1).join('') ?? ''
+		// (Tests that didn't run at all failed to load: the mutant broke the build, which proves nothing.)
+		if (!/^\s*\d+ pass/m.test(out)) return { outcome: 'BROKE the build', failed: out.slice(0, 200) }
+		if (/^\s*[1-9]\d* fail/m.test(out)) return { outcome: 'killed', failed }
+		return { outcome: mutant.equivalent ? 'expected (equivalent)' : 'SURVIVED', failed: mutant.equivalent ?? '' }
+	} finally {
+		await Bun.write(path, original)
+		if ((await Bun.file(path).text()) !== original) throw new Error(`restore failed: ${path}`)
+	}
+}
+
+const args = Bun.argv.slice(2)
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
+const chosen = mutants.filter((m) => !only || m.name.toLowerCase().includes(only.toLowerCase()))
+const counts = new Map<Outcome, number>()
+for (const mutant of chosen) {
+	const { outcome, failed } = await grade(mutant)
+	counts.set(outcome, (counts.get(outcome) ?? 0) + 1)
+	console.log(`${outcome.padEnd(22)}${mutant.name}${failed ? `  ·  ${failed.slice(0, 160)}` : ''}`)
+}
+console.log(`\n${chosen.length} mutants: ${[...counts].map(([outcome, n]) => `${n} ${outcome}`).join(', ')}`)
+process.exitCode = (counts.get('SURVIVED') ?? 0) + (counts.get('NOT FOUND') ?? 0) + (counts.get('BROKE the build') ?? 0) ? 1 : 0

@@ -25,6 +25,12 @@
 	→ KEY: bound live, structural changes made here go out beside the text (`liveOps`), and those another
 	  device made at the same moment as this device's own edits move the edits to their records when they
 	  arrive (`#takeIn` → `own-changes.ts`), before the merged text is shown.
+	→ KEY: when this device's structural change WINS a race with another device's, what arrives is held, not
+	  shown, until the loser's answer comes (`#held`): the loser takes its change out of the text and does it
+	  again after ours, and the text until then holds both rewrites of the same lines. Shown, the parser would
+	  keep whichever line of each came first, and the next send would delete the rest (rows vanished on both
+	  sides). Meanwhile this device shows what it had and sends nothing (`liveHeld`); what it types then waits,
+	  and is moved with the answer's changes like any other own edit not yet sent.
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -44,7 +50,7 @@ import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet } from './mount'
 import { OwnChanges } from './own-changes'
-import type { SheetOp } from './sheet-ops'
+import type { RaceAnswer, SheetOp } from './sheet-ops'
 import { writeSheetWithValues } from './note-values'
 import { followSheetRename } from './rename-links'
 import { anchorCell } from './sheet-charts'
@@ -72,6 +78,19 @@ export interface SheetViewModes {
 /** Shown once per device: the values table is written from the sheet. */
 const valuesNoticeKey = 'oxidian-sheet-values-notice'
 
+/** How long a race's winner waits for the loser's answer before showing what arrived as it is (a loser that went away). */
+const maxAnswerWait = 3000
+
+/** What arrived live while waiting for a race's answer (see `SheetView`'s section note). */
+interface Held {
+	/** The latest text. */
+	text: string
+	/** Every change that came with any text since the wait began, oldest first. */
+	arrived: LiveArrival[]
+	/** Ends the wait without an answer (`maxAnswerWait`). */
+	timer: ReturnType<typeof setTimeout>
+}
+
 /** A spreadsheet note, shown as its sheet. */
 export class SheetView extends TextFileView implements LiveHost {
 	#session: SheetSession
@@ -98,6 +117,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#detachComments: (() => void) | null = null
 	/** This device's recent edits and structural changes while bound live, for other devices' changes to move (`own-changes.ts`). */
 	readonly #own = new OwnChanges()
+	/** What arrived live since this device's structural change won a race, held until the loser's answer comes. */
+	#held: Held | null = null
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -413,6 +434,47 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean {
 		this.#writeData()
+		const won = !!arrived && this.#own.wins(arrived, text)
+		if (won && !this.#held) this.#held = { text, arrived: [], timer: setTimeout(() => this.#stopHolding(), maxAnswerWait) }
+		const held = this.#held
+		if (!held) return this.#incoming(text, arrived)
+		held.text = text
+		held.arrived.push(...(arrived ?? []))
+		return this.#own.answered(arrived ?? []) ? this.#release(held) : false
+	}
+
+	liveHeld(): boolean {
+		return this.#held !== null
+	}
+
+	/**
+	 * Takes in everything held (see the section note) at once, and writes the sheet out.
+	 * @returns whether this device then has changes the live document lacks
+	 */
+	#release(held: Held): boolean {
+		clearTimeout(held.timer)
+		this.#held = null
+		this.#incoming(held.text, held.arrived)
+		// Written out once: the race may have left lines the sheet doesn't hold (one the loser's undo put back
+		// beside one of ours, which the parser passed over), and the next send takes them out.
+		this.#dirty = true
+		this.#writeData()
+		if (this.data !== held.text) this.#pending = true
+		return this.#pending
+	}
+
+	/** No answer came (the loser went away): what arrived is shown as it is, as without the changes beside it. */
+	#stopHolding() {
+		const held = this.#held
+		if (!held) return
+		console.warn(`[Oxidian] ${this.file?.path}: no answer came from another device to a change of rows or columns at the same moment; showing the note as merged`)
+		this.#own.stopWaiting()
+		this.#writeData()
+		if (this.#release(held)) this.#live?.changed()
+	}
+
+	/** Another device's text taken in (see `liveIncoming`): whether this device still has changes it lacks. */
+	#incoming(text: string, arrived?: readonly LiveArrival[]): boolean {
 		if (text === this.data) {
 			this.#onDisk = text
 			this.#pending = false
@@ -433,11 +495,14 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#own.sent()
 	}
 
-	liveOps(): SheetOp[] {
+	liveOps(): (SheetOp | RaceAnswer)[] {
 		return this.#own.take()
 	}
 
 	liveAttach(link: LiveLink | null): void {
+		if (this.#held) clearTimeout(this.#held.timer)
+		// (Bound afresh, or let go: what was held is in the live document, which a binding hands over whole.)
+		this.#held = null
 		this.#live = link
 		this.#session.live = link
 		// (Bound afresh, or let go: nothing made before races what comes now.)
