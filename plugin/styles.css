@@ -5363,11 +5363,64 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
 }
 
-/* A cleared area or a redaction mark clicked (its pop-up deletes it). */
+/* A cleared area or a redaction mark clicked (its pop-up deletes it), or cleared areas selected with Select. */
 .oxidian-pdf-cover.is-selected,
 .oxidian-pdf-redaction.is-selected {
 	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
 	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* A cleared area whose marker beside the pages is hovered. */
+.oxidian-pdf-cover.is-hovered:not(.is-selected) {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) dashed var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* Cleared areas' markers beside the pages (`view/cleared-markers.ts`): a layer over the editor's canvas,
+   taking no presses itself; each marker is a small round button in the comment pins' manner. */
+.oxidian-pdf-cleared-markers {
+	position: absolute;
+	z-index: 3;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+button.oxidian-pdf-cleared-marker,
+button.oxidian-pdf-cleared-marker:hover {
+	position: absolute;
+	box-sizing: border-box;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 9px;
+	border: 2px solid var(--background-primary);
+	background: var(--background-modifier-border-hover);
+	color: var(--text-muted);
+	/* (A small shadow: a wide one smudges the page beside it.) */
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+	cursor: pointer;
+	pointer-events: auto;
+	transition: transform 120ms ease;
+}
+
+button.oxidian-pdf-cleared-marker:hover,
+button.oxidian-pdf-cleared-marker.is-active {
+	transform: scale(1.12);
+	box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+	color: var(--text-normal);
+}
+
+button.oxidian-pdf-cleared-marker.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.oxidian-pdf-cleared-marker svg {
+	width: 11px;
+	height: 11px;
 }
 
 /* Marked for redaction: a hatched red outline, the content under it still readable (only the redacted copy removes it). */

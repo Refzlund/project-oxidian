@@ -1829,6 +1829,8 @@
 				void routes
 				const inside = shown.filter((el) => touchedBy(box, el)).flatMap((el) => [...selectionFor(elements, el)])
 				selected = new Set([...(g.add ? selected : []), ...inside])
+				// (And the host's own marks it touches: a PDF's cleared areas.)
+				host.marks?.marqueed(box, g.add)
 				return
 			}
 			case 'icon': {
@@ -2949,6 +2951,21 @@
 		selected = next && elements.some((el) => el.id === next) ? new Set([next]) : new Set()
 	}
 
+	/**
+	 * Delete, Backspace and the menu's *Delete*: the selection, and the host's marks selected with it
+	 * (`DrawingHost.marks`), as one undo step. (Not a cut's: the host's marks aren't copied, so they stay.)
+	 */
+	function deleteSelectedAndMarks() {
+		const ownToo = selected.size > 0
+		deleteSelected()
+		if (readOnly || !host.marks?.selected()) return
+		const step = host.marks.deleteSelected()
+		if (!step) return
+		chartEditRemembered = false
+		history.pushStep(step, ownToo)
+		historyVersion++
+	}
+
 	/** What copying, cutting or duplicating the selection takes: it, and the ideas branching from its ideas. */
 	function selectionWithIdeas(): DrawingElement[] {
 		// (Never a comment pin: those on copied shapes come along through `copiesWithPins`.)
@@ -3405,8 +3422,8 @@
 			// Inside an entered chart these keys mean nothing to the drawing: leave the chart rather than delete it.
 			if (enteredChart) leaveChart()
 			// (With nothing selected, a hovered comment pin: pins are never selected.)
-			else if (!selected.size && host.comments?.deleteHovered()) return void e.stopPropagation()
-			else deleteSelected()
+			else if (!selected.size && !host.marks?.selected() && host.comments?.deleteHovered()) return void e.stopPropagation()
+			else deleteSelectedAndMarks()
 		} else if (e.key === 'Escape') {
 			// First a tool pop-up, the selection, then the style row (as Escape closes the formatting bar), then
 			// editing in place.
@@ -3535,7 +3552,7 @@
 		}
 		menu.addItem((i) => i.setTitle('Paste').setIcon('lucide-clipboard-paste').onClick(async () => pasteText(await clipboard.readText(), world)))
 		menu.addItem((i) => i.setTitle('Duplicate').setIcon('lucide-copy-plus').setDisabled(!has).onClick(duplicateSelected))
-		menu.addItem((i) => i.setTitle('Delete').setIcon('lucide-trash-2').setDisabled(!has).onClick(deleteSelected))
+		menu.addItem((i) => i.setTitle('Delete').setIcon('lucide-trash-2').setDisabled(!has && !host.marks?.selected()).onClick(deleteSelectedAndMarks))
 		if (single?.type === 'frame') {
 			const frameEl = single
 			menu.addSeparator()

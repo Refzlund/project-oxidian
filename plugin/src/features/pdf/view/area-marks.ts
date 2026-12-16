@@ -1,4 +1,4 @@
-import { rectToUser, type DisplayPoint, type Matrix } from '../core/coords'
+import { rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { PdfSettings } from '../../../settings/settings'
 import type { Annotation, CoverAnnotation, RedactionAnnotation, UserPoint, UserRect } from '../core/types'
@@ -84,6 +84,20 @@ export function coverAt(annotations: readonly Annotation[], page: number, point:
 		if (a.type === 'cover' && a.page === page && !a.unplaced && inRect(point, (a as CoverAnnotation).rect)) return a as CoverAnnotation
 	}
 	return null
+}
+
+/**
+ * The cleared areas a marquee (a world box, dragged with Select) touches: anything it touches, not only what is
+ * wholly in it, as the editor's marquee selects its elements (`drawings/marquee.ts`).
+ * @param worldBox - an area's box in the world (`PdfViewContext.worldBox`); null when its page isn't placed
+ * @returns in the companion's order; unplaced ones are left out
+ */
+export function coversTouched(annotations: readonly Annotation[], box: DisplayBox, worldBox: (page: number, rect: UserRect) => DisplayBox | null): CoverAnnotation[] {
+	return annotations.filter((a): a is CoverAnnotation => {
+		if (a.type !== 'cover' || a.unplaced) return false
+		const area = worldBox(a.page, (a as CoverAnnotation).rect)
+		return !!area && area.x <= box.x + box.w && box.x <= area.x + area.w && area.y <= box.y + box.h && box.y <= area.y + area.h
+	})
 }
 
 /**

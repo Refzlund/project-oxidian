@@ -36,6 +36,7 @@ import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
 import { pdfEditorOptions } from './editor-options'
+import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
@@ -272,7 +273,13 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return this.#bridge.attachTargets(opened())
 			},
-			hides: (el) => this.#hidden.hides(el)
+			hides: (el) => this.#hidden.hides(el),
+			// Cleared areas, selected beside the elements (`highlighter.ts`).
+			marks: {
+				marqueed: (box, add) => this.#highlighter.marqueed(box, add),
+				selected: () => this.#highlighter.areas.ids.length > 0,
+				deleteSelected: () => this.#highlighter.deleteAreas()
+			}
 		}
 		// (The editor shows *Done*, and takes Escape with nothing selected for it.)
 		if (embed) host.done = () => embed.done()
@@ -418,6 +425,27 @@ export class PdfEditor extends Component {
 		})
 	}
 
+	/** The cleared areas' markers beside the pages (`cleared-markers.ts`), on the comments' side. */
+	#clearedMarkers(): ClearedMarkers {
+		return new ClearedMarkers({
+			el: this.#editor,
+			opened: () => {
+				const now = this.#opened.current
+				return now && { annotations: now.store.companion.annotations, slots: now.arrangement.slots }
+			},
+			camera: () => this.#session.camera,
+			pagesPlaced: () => this.#controls.paper,
+			worldBox: (page, rect) => this.#worldBox(page, rect),
+			hides: (mark) => this.#hidden.hides(mark),
+			side: () => this.plugin.settings.data.comments.side,
+			areas: this.#highlighter.areas,
+			hover: (id) => this.#opened.current?.layer.setHovered(id),
+			select: (id) => this.#highlighter.selectArea(id),
+			// (The view moves the opposite way to what comes into it.)
+			pan: (dx, dy) => this.#nav.scrollBy(-dx, -dy)
+		})
+	}
+
 	/** The editor's elements but those hidden (`#hidden`): a hidden shape over a highlight or text doesn't take its click. */
 	#shownElements(): DrawingElement[] {
 		return this.#bridge.canvasElements().filter((el) => !this.#hidden.hides(el))
@@ -476,6 +504,8 @@ export class PdfEditor extends Component {
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
 		this.#textHover.listen(this)
+		// Each cleared area's marker beside the pages (the view only: an embed has no gutter).
+		if (!embed) this.#clearedMarkers().listen(this)
 		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
 		this.registerDomEvent(this.#editor, 'pointerdown', (e) => this.#readLinesAt(e), { capture: true })
 		this.registerDomEvent(window, 'blur', () => this.#opened.current?.layer.setUncovered(this.#controls.uncovered))
