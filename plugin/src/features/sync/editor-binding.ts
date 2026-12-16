@@ -3,8 +3,7 @@ import { keymap, type EditorView } from '@codemirror/view'
 import { MarkdownView, Notice, type App } from 'obsidian'
 import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
-import { merge3 } from '@oxidian/content'
-import { changeBetween, joinTexts, setSegmentsText } from '@oxidian/notes'
+import { changeBetween, joinTexts } from '@oxidian/notes'
 import type { LiveNote, SyncEngine } from '@oxidian/sync-client'
 import { segmentsExtension, segmentSyncAnnotation } from './segment-sync'
 import { SEGMENT_CURSOR, segmentCursors } from './segment-cursors'
@@ -59,39 +58,25 @@ interface Binding {
 	undo: Y.UndoManager | null
 }
 
-/** A text with every line break as `\n` (CodeMirror shows a file's `\r\n` as `\n`). */
-const lf = (text: string) => text.replace(/\r\n?/g, '\n')
-
-/**
- * @description What an editor shows once it binds to its note: the synced text, with whatever the editor holds
- *   beyond the text the note was opened from merged in (typing Obsidian hasn't saved yet, or typed while it opened).
- *   Line breaks are compared as `\n`, deliberately: the editor shows a file's `\r\n` as `\n`, and that alone is
- *   no typing (taking it as such would rewrite every line break of the note, on every device).
- * @param read - the note's text as the engine took it in from the disk (`LiveNote.read`)
- * @param typed - the editor's text now
- * @param synced - the note's document's text
- * @returns `text`: what the document should hold; `typing`: it holds typing the document must take (merged with
- *   `synced`, in `synced`'s line breaks when those are all `\r\n`); `clash`: the typing couldn't be merged, and
- *   `text` is `synced` (the caller keeps the typing elsewhere)
- */
-export function boundText(read: string, typed: string, synced: string): { text: string; typing: boolean; clash: boolean } {
-	if (lf(typed) === lf(read)) return { text: synced, typing: false, clash: false }
-	const merged = merge3(lf(read), lf(typed), lf(synced))
-	if (!('text' in merged)) return { text: synced, typing: false, clash: true }
-	const crlf = synced.includes('\r\n') && !/(^|[^\r])\n/.test(synced)
-	const text = crlf ? merged.text.replace(/\n/g, '\r\n') : merged.text
-	return lf(text) === lf(synced) ? { text: synced, typing: false, clash: false } : { text, typing: true, clash: false }
-}
-
 /**
  * Binds every open Markdown editor to its note's Yjs document, with other people's cursors. One compartment per
  * editor state holds the binding, so switching notes in a tab rebinds just that editor.
+ *
+ * → KEY: binding never writes the editor's text into the document. An editor binds only while it shows exactly
+ *   the note's file; the document then wins, through one minimal change outside the editor's
+ *   history. An editor with typing Obsidian hasn't saved yet (or still showing another note) waits: its save goes
+ *   through the file, where the engine merges it against the agreed text as it does any save, and the next save or
+ *   refresh binds it. (Merging the editor's typing at bind time lost text in four different ways.)
+ * → KEY: a note whose text holds a `\r` is never bound: the editor shows its line breaks as `\n`, so live edits
+ *   would land at shifted places. It syncs through its saves alone, and opening it never rewrites its breaks.
  */
 export class EditorBindings {
 	readonly compartment = new Compartment()
 	private readonly bound = new Map<EditorView, Binding>()
 	private readonly pending = new Set<EditorView>()
 	private readonly retries = new Map<string, number>()
+	/** Notes whose editor holds typing not saved yet: bound at their next save (`fileSaved`). */
+	private readonly unsaved = new Set<string>()
 
 	constructor(
 		private readonly app: App,
@@ -120,19 +105,37 @@ export class EditorBindings {
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm)
 	}
 
+	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
+	fileSaved(path: string): void {
+		if (this.unsaved.delete(path)) void this.refresh()
+	}
+
 	/** Notes whose binding waits (opening found them not synced yet): the next connection tries them again. */
 	get waiting(): boolean {
 		return this.retries.size > 0
 	}
 
 	/**
-	 * @description Binds `cm` to the note at `path`, as long as `view` still shows that note: after each wait it looks
-	 *   again, and a tab switched to another note meanwhile is let go (and bound to that one by the refresh after).
+	 * @description Binds `cm` to the note at `path` when it shows exactly the note's file (see the class banner), as
+	 *   long as `view` still shows that note: after each wait it looks again, and a tab switched to another note
+	 *   meanwhile is let go (and bound to that one by the refresh after).
 	 */
 	private async bind(engine: SyncEngine, view: MarkdownView, cm: EditorView, path: string): Promise<void> {
 		this.pending.add(cm)
 		let moved = false
 		try {
+			// RECOVER: a file that can't be read now isn't bound now; the next refresh tries again.
+			const disk = await this.app.vault.adapter.read(path).catch(() => null)
+			if (view.file?.path !== path) {
+				moved = true
+				return
+			}
+			if (disk === null || disk.includes('\r')) return
+			// Typing not saved yet, or still another note's text (the tab is loading this one): its save binds it.
+			if (cm.state.doc.toString() !== disk) {
+				this.unsaved.add(path)
+				return
+			}
 			const live = await engine.openNote(path)
 			if (view.file?.path !== path) {
 				// Switched to another note while this one opened: its editor holds that note's text, never this one's.
@@ -148,18 +151,11 @@ export class EditorBindings {
 				if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
 				return
 			}
-			const typed = cm.state.doc.toString()
-			const shown = boundText(live.read, typed, joinTexts(live.segments()))
-			if (shown.typing) setSegmentsText(live.segments(), shown.text, 'editor')
-			if (shown.clash) {
-				// The typing is kept beside the note; the editor shows the synced text once bound.
-				const copy = await engine.keepConflictCopy(path, typed).catch(() => null)
-				new Notice(copy ? `Couldn't merge what you typed in ${path} while it opened; it's kept in ${copy}.` : `Couldn't merge what you typed in ${path} while it opened, nor keep it aside.`, 0)
-				if (view.file?.path !== path) {
-					moved = true
-					live.close()
-					return
-				}
+			// Typed while it opened: that typing reaches the document through its save, never through the binding.
+			if (cm.state.doc.toString() !== disk) {
+				live.close()
+				this.unsaved.add(path)
+				return
 			}
 			const binding: Binding = { path, live, undo: null }
 			this.configure(cm, binding)

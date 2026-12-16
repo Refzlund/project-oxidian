@@ -519,16 +519,38 @@ describe('the pull count, for notes whose segments changed', () => {
 	}, 60_000);
 });
 
-describe('keeping text beside a note', () => {
-	test('keepConflictCopy keeps the text as a conflict copy that syncs, and says where', async () => {
-		const arthur = await inviter();
-		const copy = await arthur.engine.keepConflictCopy('Notes/a.md', 'typed in an editor\n');
-		expect(copy).toStartWith('Notes/a (conflict');
-		await world.settle();
-		const phone = await world.join(await arthur.engine.api.invite('device'), 'Arthur', 'Phone');
+describe('a note opened in a second pane', () => {
+	test("is never read in from its file again: a save older than the document, and a server change, lose nothing", async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/two.md', 'one\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
 		await online(phone);
 		await world.settle();
-		expect(phone.fs.text(copy)).toBe('typed in an editor\n');
-		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
+
+		// The first pane types "A"; Obsidian saves it (the engine hasn't read the save yet); then the pane replaces it
+		// with "B", in the document only.
+		const first = (await phone.engine.openNote('Notes/two.md'))!;
+		setSegmentsText(first.segments(), 'one\nA\n', 'editor');
+		phone.fs.put('Notes/two.md', 'one\nA\n');
+		setSegmentsText(first.segments(), 'one\nB\n', 'editor');
+		// Meanwhile the laptop adds a line, which reaches the open note.
+		laptop.fs.put('Notes/two.md', 'zero\none\n');
+		await laptop.engine.syncNow();
+		await until(() => first.segments().map((t) => t.toString()).join('') === 'zero\none\nB\n', 10_000);
+
+		// A second pane opens the note: it gets the document as it is, the older save isn't merged in.
+		const second = (await phone.engine.openNote('Notes/two.md'))!;
+		expect(second.segments().map((t) => t.toString()).join('')).toBe('zero\none\nB\n');
+		// Obsidian saves what its panes show, the document's text.
+		phone.fs.put('Notes/two.md', 'zero\none\nB\n');
+		phone.engine.fileChanged('Notes/two.md');
+		second.close();
+		first.close();
+		await world.settle();
+		expect(conflicts(phone)).toEqual([]);
+		expect(laptop.fs.text('Notes/two.md')).toBe('zero\none\nB\n');
+		expect(phone.fs.text('Notes/two.md')).toBe('zero\none\nB\n');
 	}, 60_000);
 });

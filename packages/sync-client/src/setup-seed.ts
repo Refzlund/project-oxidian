@@ -48,7 +48,13 @@ export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<num
 		// A record already here (taken from a shared store) is never replaced.
 		const known = ctx.tree.get(line.path) ?? ctx.tree.byFile(line.fileId);
 		if (known || !willSync(ctx, line.path)) continue;
-		if (await recordIfProven(ctx, line)) recorded++;
+		try {
+			if (await recordIfProven(ctx, line)) recorded++;
+		} catch (e) {
+			// RECOVER: a line the disk can't even be asked about (a path the vault refuses) proves nothing; reported,
+			// and the rest of the list goes on, so one bad line can't stop every start.
+			ctx.events.emit('error', { message: `Setup's file list: ${e instanceof Error ? e.message : String(e)}`, path: line.path });
+		}
 	}
 	await ctx.store.set(SETUP_SEED_DONE, true);
 	try {
