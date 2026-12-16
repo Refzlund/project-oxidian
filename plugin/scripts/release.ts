@@ -6,7 +6,8 @@
  *   bun scripts/release.ts --init   first time only: creates the public repo with an empty first commit, on a single
  *                                   branch `next` (the default branch)
  *
- * The version is manifest.json's. A version already released is refused: bump it first.
+ * The version is manifest.json's (copied from package.json by scripts/versions.ts). A version already released is
+ * refused: add a changeset for @oxidian/plugin (`bun changeset`) and let the Version workflow raise it.
  */
 import { $ } from 'bun';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -21,7 +22,7 @@ const version: string = manifest.version;
 const url = `https://github.com/${PLUGIN_REPO}.git`;
 
 const released = (await $`gh release view ${version} --repo ${PLUGIN_REPO} --json tagName`.nothrow().quiet()).exitCode === 0;
-if (released) throw new Error(`Plugin ${version} is already released: bump the version in plugin/manifest.json first.`);
+if (released) throw new Error(`Plugin ${version} is already released: add a changeset for @oxidian/plugin ("bun changeset") first.`);
 
 await $`bun run build`.cwd(root);
 const main = await Bun.file(join(root, 'dist/main.js')).text();

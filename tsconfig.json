@@ -13,6 +13,6 @@
 		"skipLibCheck": true,
 		"allowImportingTsExtensions": true
 	},
-	"include": ["packages/*/src/**/*", "server/src/**/*", "server/tests/**/*", "relay/src/relay.ts", "relay/src/fcm.ts", "relay/tests/**/*"],
+	"include": ["scripts/**/*", "packages/*/src/**/*", "server/src/**/*", "server/tests/**/*", "relay/src/relay.ts", "relay/src/fcm.ts", "relay/tests/**/*"],
 	"exclude": ["server/src/worker/**/*"]
 }

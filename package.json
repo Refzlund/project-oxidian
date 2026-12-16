@@ -6,15 +6,20 @@
 		"packages/*",
 		"server",
 		"relay",
-		"app"
+		"app",
+		"installer"
 	],
 	"scripts": {
 		"build": "bun run --cwd plugin build",
 		"dev": "bun run --cwd plugin dev",
 		"check": "bun run --cwd plugin check && bunx tsc -p tsconfig.json",
-		"test": "bun test --cwd packages && bun run --cwd server test && bun run --cwd relay test && bun run --cwd plugin test"
+		"test": "bun test ./scripts && bun test --cwd packages && bun run --cwd server test && bun run --cwd relay test && bun run --cwd plugin test",
+		"changeset": "changeset",
+		"version": "changeset version && bun scripts/versions.ts && bun install --lockfile-only --ignore-scripts",
+		"versions:check": "bun scripts/versions.ts --check"
 	},
 	"devDependencies": {
+		"@changesets/cli": "^3.2.0",
 		"@types/bun": "^1.4.5",
 		"typescript": "6.0.3"
 	},

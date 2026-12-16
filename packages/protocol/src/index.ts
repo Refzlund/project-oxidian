@@ -31,7 +31,7 @@ export const PONG = 'pong';
 
 /**
  * The newest server release this code knows. The server reports its own in /api/health; when it's older than the
- * plugin's, the plugin offers "Server update available". Bump it with each server release.
+ * plugin's, the plugin offers "Server update available". Copied from server/package.json by scripts/versions.ts: raise it with a changeset, never by hand.
  */
 export const SERVER_VERSION = '0.1.33';
 
