@@ -10,9 +10,10 @@ import { defaultSettings } from '../settings'
 /**
  * Saved in the PDF settings but not settings: what the plugin remembers it did, which the page must not offer.
  * `snippetsSharing` records which snippets folder was marked private on which server (`snippets/sharing.ts`);
- * `pdfjsNoticed`, which newer PDF.js was already named in a notice (`render/pdfjs.ts`).
+ * `pdfjsNoticed`, which newer PDF.js was already named in a notice (`render/pdfjs.ts`); `originalByDefault`,
+ * that the page looks were read once after Original became the default (`settings.ts` `withOriginalPages`).
  */
-const bookkeeping = new Set(['snippetsSharing', 'pdfjsNoticed'])
+const bookkeeping = new Set(['snippetsSharing', 'pdfjsNoticed', 'originalByDefault'])
 
 describe('the PDFs settings page', () => {
 	test('sets every PDF setting', async () => {

@@ -46,7 +46,7 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
+import { chosenLook, loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 
@@ -268,6 +268,7 @@ export class PdfEditor extends Component {
 			coversChanged: (has) => (this.#controls.hasCovers = has),
 			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
 			deviceRoom: () => this.#memory?.roomToWrite,
+			deviceLook: () => this.#memory?.mode,
 			refused: (why) => {
 				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
 				else this.#refused()
@@ -601,7 +602,10 @@ export class PdfEditor extends Component {
 		}
 		if (this.#opened.current !== opened) return
 		const unfollowStore = store.subscribe((_companion, origin) => {
-			if (origin !== opened && this.#opened.current === opened) this.#bridge.storeChanged(opened)
+			if (origin !== opened && this.#opened.current === opened) {
+				this.#bridge.storeChanged(opened)
+				this.#followLook(opened)
+			}
 		})
 		const unwatchStatus = watch(() => store.status, (status) => this.#statusChanged(status))
 		// (The notice above the pages follows the store: why the annotations are read-only, and *Try again*.)
@@ -627,6 +631,8 @@ export class PdfEditor extends Component {
 		this.#readOwn(opened)
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
 		layer.setTextSelection(selectsText(this.#session.activeTool))
+		// (The layer was made before the note was read: the PDF's own look is known only now.)
+		this.#followLook(opened)
 		this.#layout()
 		// Shown to the editor only now that the pages are placed: it restores the view (`CameraNav.savedView`) when
 		// the file changes, and a new file starts its own undo history.
@@ -798,8 +804,40 @@ export class PdfEditor extends Component {
 
 	/* ── Layout and look ─────────────────────────────────────────────────── */
 
+	/** The pages' look: the PDF's own (`#ownMode`), else the settings' for the theme. */
 	#mode(): PdfThemeMode {
-		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#memory?.mode)
+		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#ownMode())
+	}
+
+	/** The PDF's own look: its companion note's, else this device's; undefined when it follows the setting. */
+	#ownMode(): PdfThemeMode | undefined {
+		return chosenLook(this.#opened.current?.store.companion.header, this.#memory)
+	}
+
+	/** Shows the pages in the PDF's look again when it changed: the note was read, or another device chose one. */
+	#followLook(opened: OpenedPdf): void {
+		if (this.#opened.current === opened && opened.layer.mode !== this.#mode()) this.#applyLook()
+	}
+
+	/**
+	 * The page look chosen in the display menu: kept in the companion note once there is one, else on this device.
+	 * @param mode - null follows the setting again: the note's look and this device's are both dropped
+	 */
+	#setMode(mode: PdfThemeMode | null): void {
+		const opened = this.#opened.current
+		if (mode === null) {
+			if (opened?.store.exists && opened.store.companion.header.look !== undefined) {
+				const dropped = opened.store.change((c) => {
+					const { look: _dropped, ...header } = c.header
+					return { ...c, header }
+				}, opened)
+				if (!dropped) return
+			}
+			if (this.#memory?.mode !== undefined) this.#set({ mode: undefined })
+		} else if (opened?.store.exists) {
+			if (!opened.store.change((c) => ({ ...c, header: { ...c.header, look: mode } }), opened)) return
+		} else this.#set({ mode })
+		this.#applyLook()
 	}
 
 	/** The layout: an embed's pages in a column, as its picture shows them. */
@@ -1031,11 +1069,9 @@ export class PdfEditor extends Component {
 				this.#set({ fit })
 				this.#nav.applyFit()
 			},
-			mode: () => this.#mode(),
-			setMode: (mode) => {
-				this.#set({ mode })
-				this.#applyLook()
-			},
+			ownMode: () => this.#ownMode(),
+			settingMode: () => pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), undefined),
+			setMode: (mode) => this.#setMode(mode),
 			room: () => this.#roomToWrite(),
 			setRoom: (room) => this.#setRoom(room),
 			turn: (by) => {

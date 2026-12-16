@@ -101,11 +101,14 @@
 		description={"PDFs open in Oxidian's view, with the drawing tools over the pages. Highlights, ink, comments and bookmarks are saved in a note beside the PDF (Paper.pdf.annotations.md), so the PDF itself never changes. ![[Paper.pdf#page=3]] shows a page in a note, and a PDF's menu still opens it in Obsidian's own viewer."}
 	/>
 
-	<SettingItem name="Pages in dark themes" description="How pages look when a PDF has no look of its own. Theme colours turn the paper dark and the text light.">
+	<SettingItem
+		name="Pages in dark themes"
+		description="How pages look when a PDF has no look of its own (a PDF's display menu sets one, kept in its companion note). Original shows them as any PDF reader does; everything around the pages follows the theme either way. Theme colours turn the paper dark and the text light."
+	>
 		<Dropdown label="Pages in dark themes" value={pdf.darkMode} options={modeOptions} onchange={(v) => setPdf('darkMode', v)} />
 	</SettingItem>
 
-	<SettingItem name="Pages in light themes" description="How pages look in light themes. Theme colours only swap white paper for the theme's background.">
+	<SettingItem name="Pages in light themes" description="How pages look in light themes when a PDF has no look of its own. Theme colours only swap white paper for the theme's background.">
 		<Dropdown label="Pages in light themes" value={pdf.lightMode} options={modeOptions} onchange={(v) => setPdf('lightMode', v)} />
 	</SettingItem>
 

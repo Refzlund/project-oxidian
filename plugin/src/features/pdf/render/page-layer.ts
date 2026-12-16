@@ -10,6 +10,7 @@ import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
+import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -26,8 +27,9 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	→ KEY: world units are PDF points (pdf-core's convention); the camera maps them to the screen as
 	  screen = world · zoom + (x, y). One world div carries that transform, so panning never touches a page.
 	→ KEY: pages are rendered in their original colours. The mode (Theme, Sepia) is one SVG filter on the
-	  canvases (`paper.ts`), and pictures are drawn again, unfiltered, over their areas: switching modes or
-	  themes never renders again.
+	  canvases (`paper.ts`): switching modes or themes never renders a page again. In Theme mode with photos
+	  kept, pictures are also drawn again, unfiltered, over their areas (`picture-outline.ts`): made only then,
+	  for the canvases already drawn too when Theme mode comes.
 	→ GOTCHA: a render waits until the camera has been still for a moment; meanwhile the last drawing is
 	  stretched. Rendering on every frame of a pinch would queue hundreds of renders.
 	→ KEY: the companion note's highlights and cleared areas are drawn here, in each page's display space
@@ -70,7 +72,7 @@ export interface PageLink {
 interface ShownPage {
 	el: HTMLDivElement
 	/** Drawn canvases by `scale:tile`, each with its picture overlay when it has one. */
-	canvases: Map<string, { canvas: HTMLCanvasElement; pictures: HTMLCanvasElement | null; scale: number }>
+	canvases: Map<string, { canvas: HTMLCanvasElement; pictures: HTMLCanvasElement | null; scale: number; tile: Tile | null }>
 	text: { el: HTMLDivElement; task: TextLayerTask } | null
 	/** The companion note's highlights and cleared areas, over the canvases. */
 	annotations: HTMLDivElement
@@ -135,6 +137,8 @@ export class PageLayer implements DrawingBackground {
 	#texts = new Map<number, Promise<TextContent>>()
 	#links = new Map<number, PdfLink[]>()
 	#facts = new Map<number, Promise<PageFacts>>()
+	/** Each shown page's picture mask (`picture-outline.ts`), by `index:rotation`; dropped when the page goes. */
+	#masks = new Map<string, Promise<PictureMask | null>>()
 	#marks: PageMark[] = []
 	#running: { job: Job; task: RenderTask } | null = null
 	/** A canvas is being drawn (from asking for the page to placing the canvas). */
@@ -261,10 +265,18 @@ export class PageLayer implements DrawingBackground {
 		return geometry ? displayMatrix(geometry, this.#rotations[page - 1] ?? 0) : null
 	}
 
+	/** The look the pages are shown in now. */
+	get mode(): PdfThemeMode {
+		return this.options.mode
+	}
+
 	/** The mode or theme changed: only the filter and the paper colour change, nothing is rendered again. */
 	setLook(mode: PdfThemeMode, theme: ThemeColours): void {
+		const redrew = redrawsPictures(this.options.mode, this.options.keepPictures)
 		this.options = { ...this.options, mode, theme }
 		this.#applyLook()
+		if (!redrew && redrawsPictures(mode, this.options.keepPictures))
+			this.#addPictureOverlays().catch((error: unknown) => console.error('[Oxidian] PDFs: pictures could not be kept in colour', error))
 	}
 
 	/** The paper under a world point, for ink and highlights that follow it; null beside the pages. */
@@ -500,6 +512,7 @@ export class PageLayer implements DrawingBackground {
 		if (!shown) return
 		this.#shown.delete(index)
 		for (const { canvas, pictures } of shown.canvases.values()) release(canvas, pictures)
+		for (const key of this.#masks.keys()) if (key.startsWith(`${index}:`)) this.#masks.delete(key)
 		shown.text?.task.cancel()
 		shown.el.remove()
 	}
@@ -587,7 +600,7 @@ export class PageLayer implements DrawingBackground {
 		}
 		shown.el.insertBefore(canvas, shown.annotations)
 		if (pictures) shown.el.insertBefore(pictures, shown.annotations)
-		shown.canvases.set(job.key, { canvas, pictures, scale: job.scale })
+		shown.canvases.set(job.key, { canvas, pictures, scale: job.scale, tile: job.tile })
 
 		// This scale now covers what's in view: older drawings at other scales go.
 		const stillMissing = this.#jobs().some((j) => j.index === job.index && j.scale === job.scale)
@@ -601,14 +614,29 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * The page's pictures drawn again over it, shown only in Theme mode (CSS) so they keep their colours; null
-	 * when there are none, or the page is a scan (then the whole page takes the theme). Made in every mode, so
-	 * switching to Theme mode needs no new drawing.
+	 * The page's pictures drawn again over it so they keep their colours, cut to the page's picture mask (the
+	 * paper in their boxes goes, `picture-outline.ts`); null when there are none, the page is a scan (then the
+	 * whole page takes the theme), or the pages aren't in Theme mode with photos kept (`redrawsPictures`): made
+	 * only where it shows, and made for the canvases already drawn when Theme mode comes (`#addPictureOverlays`).
 	 */
-	async #pictureOverlay(page: PdfPage, job: Job, viewport: PageViewport, canvas: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
-		if (!this.options.keepPictures) return null
+	async #pictureOverlay(page: PdfPage, job: Pick<Job, 'index' | 'scale' | 'tile'>, viewport: PageViewport, canvas: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
+		if (!redrawsPictures(this.options.mode, this.options.keepPictures)) return null
 		const facts = await this.#factsOf(job.index, page)
 		if (facts.scanned || !facts.pictures.length) return null
+		const rotation = this.#rotationOf(page, job.index)
+		const key = `${job.index}:${rotation}`
+		let masking = this.#masks.get(key)
+		if (!masking) {
+			// (Recovered: without a mask the pictures are redrawn with their boxes whole, as before the mask.)
+			masking = drawPictureMask(page, facts.pictures, rotation, canvas.ownerDocument).catch((error: unknown) => {
+				console.error(`[Oxidian] PDFs: the outline of page ${job.index + 1}'s pictures could not be found`, error)
+				return null
+			})
+			this.#masks.set(key, masking)
+		}
+		const mask = await masking
+		// (Its canvas was given back meanwhile: the page left, or was drawn again.)
+		if (!canvas.width) return null
 		const overlay = canvas.ownerDocument.createElement('canvas')
 		overlay.width = canvas.width
 		overlay.height = canvas.height
@@ -616,16 +644,34 @@ export class PageLayer implements DrawingBackground {
 		if (!context) return null
 		const dx = job.tile ? -job.tile.x : 0
 		const dy = job.tile ? -job.tile.y : 0
-		context.beginPath()
-		for (const rect of facts.pictures) {
-			const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect)
-			context.rect(Math.min(x1, x2) + dx, Math.min(y1, y2) + dy, Math.abs(x2 - x1), Math.abs(y2 - y1))
-		}
-		context.clip()
-		context.drawImage(canvas, 0, 0)
+		const boxes = facts.pictures.map((rect) => {
+			const box = viewportBox(viewport, rect)
+			return { ...box, x: box.x + dx, y: box.y + dy }
+		})
+		drawPicturesOver(context, canvas, boxes, mask, job.scale, dx, dy)
 		overlay.className = 'oxidian-pdf-pictures'
 		place(overlay, job)
 		return overlay
+	}
+
+	/** Theme mode came: the canvases drawn without their pictures redrawn over them get them now. */
+	async #addPictureOverlays(): Promise<void> {
+		for (const [index, shown] of this.#shown) {
+			const page = await this.#page(index)
+			for (const drawn of shown.canvases.values()) {
+				if (drawn.pictures || this.#shown.get(index) !== shown) continue
+				const viewport = page.getViewport({ scale: drawn.scale, rotation: this.#rotationOf(page, index) })
+				const pictures = await this.#pictureOverlay(page, { index, scale: drawn.scale, tile: drawn.tile }, viewport, drawn.canvas)
+				// (Gone meanwhile, or drawn again: a drawing replaced since has its own.)
+				if (!pictures) continue
+				if (this.#shown.get(index) !== shown || drawn.pictures || !drawn.canvas.isConnected) {
+					release(pictures, null)
+					continue
+				}
+				drawn.pictures = pictures
+				drawn.canvas.after(pictures)
+			}
+		}
 	}
 
 	/** Where a page's pictures are, and whether it's a scan (then the whole page takes the theme). */
@@ -754,7 +800,7 @@ function at(el: HTMLDivElement, box: DisplayBox): HTMLDivElement {
 }
 
 /** Puts a canvas at its place on its page: the whole page, or its tile (world units). */
-function place(canvas: HTMLCanvasElement, job: Job): void {
+function place(canvas: HTMLCanvasElement, job: Pick<Job, 'tile' | 'scale'>): void {
 	if (!job.tile) {
 		Object.assign(canvas.style, { left: '0', top: '0', width: '100%', height: '100%' })
 		return
