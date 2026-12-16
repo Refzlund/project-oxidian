@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import { importMathLive, settle, useTestDom, window } from './test-dom'
 
 /*
@@ -9,7 +9,7 @@ import { importMathLive, settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { Decoration, EditorView, keymap, ViewPlugin, WidgetType } = await import('@codemirror/view')
+const { Decoration, EditorView, keymap, runScopeHandlers, ViewPlugin, WidgetType } = await import('@codemirror/view')
 const { EditorSelection, EditorState, Prec, StateField, Transaction } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
 const { historyKeymap, undo, redo } = await import('@codemirror/commands')
@@ -1247,17 +1247,28 @@ describe('starting a formula', () => {
 		view.destroy()
 	})
 
-	test('in a synced note (Yjs’s undo, which joins what is done within 500 ms), one undo straight after gives back the pair too', async () => {
+	/**
+	 * A note `- `, synced as sync binds a note in one segment (`editor-binding.ts`, `configure`): its text a
+	 * Y.Text, its undo Yjs's (which joins what is done within 500 ms), with Easy Typing's stand-in.
+	 */
+	function syncedNote() {
 		const ytext = new Y.Doc().getText()
 		ytext.insert(0, '- ')
 		const undoManager = new Y.UndoManager(ytext)
-		// As sync binds a note in one segment (`editor-binding.ts`, `configure`).
 		const sync = [
 			yCollab(ytext, new Awareness(ytext.doc!), { undoManager }),
 			Prec.highest(keymap.of(yUndoManagerKeymap)),
 			EditorState.transactionExtender.of((tr) => (tr.annotation(ySyncAnnotation) ? { annotations: Transaction.addToHistory.of(false) } : null))
 		]
 		const view = editor('- |', { before: [...sync, easyTyping], startUndoStep: () => undoManager.stopCapturing() })
+		return { view, ytext }
+	}
+
+	/** The undo key pressed in the note (its own keymaps, as the field's Ctrl+Z runs them). */
+	const undoKeyInNote = (view: View) => runScopeHandlers(view, new window.KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true }) as unknown as KeyboardEvent, 'editor')
+
+	test('in a synced note (Yjs’s undo, which joins what is done within 500 ms), one undo straight after gives back the pair too', async () => {
+		const { view, ytext } = syncedNote()
 		await typeDollars(view)
 		expect(view.state.doc.toString()).toBe('- ${}$')
 		await keyInField(fieldsOf(view)[0], 'z', { ctrlKey: true })
@@ -1364,12 +1375,81 @@ describe('starting a formula', () => {
 	})
 
 	test('where the note’s undo key takes nothing back (bound to something else), the empty formula itself becomes the block', async () => {
-		const elsewhere = Prec.highest(keymap.of([{ key: 'Mod-z', run: () => true }]))
+		let pressed = 0
+		const elsewhere = Prec.highest(
+			keymap.of([
+				{
+					key: 'Mod-z',
+					run: () => {
+						pressed++
+						return true
+					}
+				}
+			])
+		)
 		const view = editor('- |', { before: [elsewhere, easyTyping] })
 		await typeDollars(view)
 		await typeWhereFocused(view, '$')
 		await settle()
+		// The start was undone through the note's own undo key, once (here bound to something else).
+		expect([pressed, view.state.doc.toString(), focusIn(view)]).toEqual([1, '- $$\n  \n  $$', 'field'])
+		view.destroy()
+	})
+
+	test('in a synced note, the block is undone through Yjs’s undo: once gives back `$|$`, twice what was there before the `$$`', async () => {
+		const { view, ytext } = syncedNote()
+		await typeDollars(view)
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect([view.state.doc.toString(), ytext.toString()]).toEqual(['- $$\n  \n  $$', '- $$\n  \n  $$'])
+		await keyInField(fieldsOf(view)[0], 'z', { ctrlKey: true })
+		await settle()
+		expect([shown(view), ytext.toString()]).toEqual(['- $|$', '- $$'])
+		undoKeyInNote(view)
+		await settle()
+		expect([view.state.doc.toString(), ytext.toString()]).toEqual(['- ', '- '])
+		view.destroy()
+	})
+
+	test('a start that was no pair’s, or a note changed since the start, has its empty formula replaced: no other step is undone', async () => {
+		// "Insert maths" over a selection of spaces on an empty line: a new formula alone on its line, no pair's.
+		let view = editor('   ')
+		view.dispatch({ selection: EditorSelection.range(0, 3) })
+		expect(insertMaths(view)).toBe(true)
+		expect(view.state.doc.toString()).toBe('   ${}$')
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect([view.state.doc.toString(), focusIn(view)]).toEqual(['   $$\n   \n   $$', 'field'])
+		view.destroy()
+		// `x` put in and taken out again without a key (the maths keyboard's buttons), each its own undo step.
+		view = editor('- |', { before: [easyTyping] })
+		await typeDollars(view)
+		const [field] = fieldsOf(view)
+		try {
+			field.insert('x')
+			await settle()
+			expect(view.state.doc.toString()).toBe('- $x$')
+			// (Past the history's 500 ms, so the removal is a step of its own.)
+			setSystemTime(new Date(Date.now() + 1000))
+			field.executeCommand('deleteBackward')
+			await settle()
+			expect(view.state.doc.toString()).toBe('- ${}$')
+		} finally {
+			setSystemTime()
+		}
+		await typeWhereFocused(view, '$')
+		await settle()
 		expect([view.state.doc.toString(), focusIn(view)]).toEqual(['- $$\n  \n  $$', 'field'])
+		view.destroy()
+	})
+
+	test('a note made read-only after the field opened gets no block', async () => {
+		const view = editor('- |', { before: [easyTyping] })
+		await typeDollars(view)
+		view.dispatch({ effects: readOnlySwitch.reconfigure(EditorState.readOnly.of(true)) })
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect(view.state.doc.toString()).toBe('- ${}$')
 		view.destroy()
 	})
 

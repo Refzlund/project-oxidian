@@ -10,8 +10,8 @@
 	→ KEY: with such a plugin, a third `$` at a line's start made the pair a display block (Easy Typing's
 	  `$$`, a line, `$$`); the pair now opens a field, which would take that `$`. So `$` typed first into a
 	  new, empty inline field alone on its line makes the display block instead (`dollarMakesBlock`, the
-	  owner's choice), with or without the plugin. Elsewhere (in a sentence) a block would split the line,
-	  so there the `$` is the field's, as before.
+	  owner's choice), whichever plugin wrote the pair. Elsewhere (in a sentence) a block would split the
+	  line, so there the `$` is the field's, as before.
 	→ KEY: starting a formula is an undo step of its own, in the editor's history and in sync's
 	  (`dispatchStart`), so undo straight after gives back the note as it was before it: the `$` typed, or
 	  the pair as the other plugin wrote it.
@@ -31,7 +31,7 @@
 	  nothing was drawn (the owner's). `emptyPairOpensField` gives such a pair the field `$$` would have.
 */
 
-import { EditorSelection, Transaction, type EditorState, type Extension, type TransactionSpec } from '@codemirror/state'
+import { EditorSelection, Transaction, type EditorState, type Extension, type Text, type TransactionSpec } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { blockMarks } from './contexts'
@@ -181,7 +181,7 @@ export function emptyPairOpensField(): Extension {
 			const change = emptyPairChange(view.state)
 			if (!change) return
 			dispatchStart(view, { changes: change, selection: EditorSelection.cursor(change.from) })
-			openStarted(view, () => focusFormulaAt(view, change.from, 'start'))
+			openStarted(view, () => focusFormulaAt(view, change.from, 'start'), true)
 		})
 	})
 }
@@ -190,17 +190,30 @@ export function emptyPairOpensField(): Extension {
  * @description Opens the field of a formula just started (`dispatchStart`), at once or in the next frame once
  * it is drawn; there, `$` as the first key may make the formula a display block (`dollarMakesBlock`).
  * Side effects: the focus, and a listener on the field for its first key.
- * @param view - the editor
+ * @param view - the editor, the start just written
  * @param open - puts the focus in the new formula's field; whether a field took it
+ * @param pair - the start was an empty pair's (`emptyPairOpensField`), which an undo gives back
  */
-function openStarted(view: EditorView, open: () => boolean) {
+function openStarted(view: EditorView, open: () => boolean, pair = false) {
+	const started: Started = { doc: view.state.doc, pair }
 	const opened = () => {
 		if (!open()) return false
 		const field = fieldTarget(view)?.host.querySelector<MathfieldElement>('math-field')
-		if (field) dollarMakesBlock(view, field)
+		if (field) dollarMakesBlock(view, field, started)
 		return true
 	}
 	if (!opened()) requestAnimationFrame(opened)
+}
+
+/** A formula's start, as `dollarMakesBlock` decides whether undoing it gives back what was there before. */
+interface Started {
+	/**
+	 * The note just after the start. Still the note's, the start is the top step of its undo history; after any
+	 * change it may not be (a `Text` is new with every change, another device's too, which can't be told apart).
+	 */
+	doc: Text
+	/** The start was an empty pair's, so undoing it gives `$|$` back. */
+	pair: boolean
 }
 
 /** A new inline formula, empty, as the note holds it. */
@@ -229,21 +242,24 @@ function blockFor(state: EditorState, from: number): string | null {
 /**
  * @description `$` typed first into the empty field of an inline formula just started, alone on its line
  * (`blockFor`), makes it a display block, as Easy Typing's third `$` makes one of the `$|$` its `$$` wrote
- * (the owner's choice): the formula's start is undone, so one undo after the block gives that back, and the
- * block is written in its place as a start of its own, its field open. A first key other than `$`, and a `$`
+ * (the owner's choice). The block is written in the formula's place as a start of its own, its field open.
+ * When the formula was a pair's and the note hasn't changed since (`Started`), the start is undone first
+ * through the note's own undo, so one undo after the block gives `$|$` back; otherwise the empty formula is
+ * replaced as it is (an undo then might take back some other step). A first key other than `$`, and a `$`
  * anywhere else, are the field's as before.
  * Side effects: a listener on the field for its first key; on `$`, the note, and the block's field takes the focus.
  * @param view - the editor
  * @param field - the new formula's field, just opened
+ * @param started - the formula's start
  */
-function dollarMakesBlock(view: EditorView, field: MathfieldElement) {
+function dollarMakesBlock(view: EditorView, field: MathfieldElement, started: Started) {
 	const firstKey = (event: KeyboardEvent) => {
 		// Shift on its way to `$`: the `$` is the first key.
 		if (isModifierKey(event.key)) return
 		field.removeEventListener('keydown', firstKey, true)
 		const config = view.state.facet(mathsEditorConfig)
 		const from = fieldPlace(field)?.position
-		if (event.key !== '$' || event.isComposing || isShortcut(event) || !config || from === undefined) return
+		if (event.key !== '$' || event.isComposing || isShortcut(event) || !config || from === undefined || view.state.readOnly) return
 		// Whether the formula is still empty is read from the note (`blockFor`): what reaches the field without a
 		// key (the maths keyboard's buttons) is written into the note at once.
 		const block = blockFor(view.state, from)
@@ -251,10 +267,12 @@ function dollarMakesBlock(view: EditorView, field: MathfieldElement) {
 		// (Before MathLive's own listener, inside the field, and before the field's other steps.)
 		event.preventDefault()
 		event.stopImmediatePropagation()
-		undoInNote(view, config.mac)
+		if (started.pair && view.state.doc === started.doc) undoInNote(view, config.mac)
 		// After the undo's own: the field it took away gives the note the focus in a microtask (`MathsWidget.destroy`).
 		queueMicrotask(() => {
-			// The start undone, its `$|$` is back; an undo that took nothing leaves the empty formula, replaced whole.
+			// Undone, the start's `$|$` is back. Not undone, or undone by an undo key that took nothing (bound to
+			// something else), the empty formula is there, replaced whole. Neither (an undo key bound to some other
+			// edit): nothing here can tell what it did, so nothing more is written, and the `$` makes nothing.
 			const there = view.state.sliceDoc(from, from + emptyFormula.length)
 			const replaced = there === emptyFormula ? emptyFormula.length : there.startsWith('$$') ? 2 : 0
 			if (replaced === 0) return
