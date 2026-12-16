@@ -198,12 +198,14 @@ describe("the setup program's unfinished join", () => {
 
 describe("the first start of the setup program's pairing", () => {
 	test('welcomes only a joined pairing on its first start that this plugin did not make itself', () => {
-		expect(welcomesSetupPairing(true, true, false)).toBe(true)
+		expect(welcomesSetupPairing(true, true, false, false)).toBe(true)
 		// The plugin's own join already welcomed (or asked); a later start, or the vault's first device, says nothing.
-		expect(welcomesSetupPairing(true, true, true)).toBe(false)
-		expect(welcomesSetupPairing(false, true, false)).toBe(false)
-		expect(welcomesSetupPairing(true, false, false)).toBe(false)
-		expect(welcomesSetupPairing(true, undefined, false)).toBe(false)
+		expect(welcomesSetupPairing(true, true, true, false)).toBe(false)
+		expect(welcomesSetupPairing(false, true, false, false)).toBe(false)
+		expect(welcomesSetupPairing(true, false, false, false)).toBe(false)
+		expect(welcomesSetupPairing(true, undefined, false, false)).toBe(false)
+		// A pairing moved off a store it shared with another device (its own new store) isn't new to the person.
+		expect(welcomesSetupPairing(true, true, false, true)).toBe(false)
 	})
 
 	test('the welcome names the person when known, and the device', () => {

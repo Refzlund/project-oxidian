@@ -12,7 +12,8 @@
 	→ KEY: only into an EMPTY store (position 0, never imported before) of the very pairing the list names, and
 	  only lines the disk still proves. Anything else is ignored: the replay then does what it does without setup.
 	→ KEY: a file id or a path (in any letter case) named by more than one line is ignored altogether: which line is
-	  right can't be told without the server, and a wrong record costs a conflict copy where none costs nothing.
+	  right can't be told without the server. A wrong record makes a conflict copy; no record leaves the path to the
+	  replay, as without setup.
 	→ KEY: it runs before the join choices are applied, so a file the engine's own rule says this device skips is
 	  removed by that rule (never copied), whatever the setup program decided.
 	→ GOTCHA: a seeded note has a record and its agreed text, but no Yjs state: `NoteDocs.hasState` is false until
@@ -53,8 +54,8 @@ export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<num
 	try {
 		await ctx.fs.remove(SETUP_SEED_FILE, false);
 	} catch (e) {
-		// REPORT: the records are in and the store is marked, so the list is never read again; a file left behind
-		// (locked by another program, say) costs nothing but its place in `.oxidian/`, which never syncs.
+		// REPORT: the records are in and the store is marked, so this store never imports the list again; the file
+		// left behind (locked by another program, say) stays in `.oxidian/`, which never syncs.
 		ctx.events.emit('error', { message: `Couldn't delete the setup program's file list: ${e instanceof Error ? e.message : String(e)}`, path: SETUP_SEED_FILE });
 	}
 	return recorded;

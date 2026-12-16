@@ -3,7 +3,8 @@ import { classifyPath, deviceFilesOf, syncs } from '@oxidian/paths';
 import { fromBase64, LIMITS, SETUP_SEED_FILE, type SetupSeedHeader, type SetupSeedLine } from '@oxidian/protocol';
 import { Api, claimInvite, generateKeys, keysFrom, MemoryFs, modeFor, type DeviceModeSetting, type SyncProgress } from '@oxidian/sync-client';
 import { sha256 } from '@oxidian/content';
-import { online, randomBytes, snapshot, World, type TestDevice } from './harness';
+import { setSegmentsText } from '@oxidian/notes';
+import { offline, online, randomBytes, snapshot, until, World, type TestDevice } from './harness';
 
 /*
 	The Windows setup program joins a vault and downloads its files before Obsidian first opens, and hands the
@@ -418,3 +419,31 @@ describe('a vault the setup program downloaded', () => {
 	}, 60_000);
 });
 
+describe('the pull count, for notes whose segments changed', () => {
+	test('a note the server split while this device was away counts as come down: its text changed here', async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/grows.md', 'short at first\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+		expect(phone.fs.text('Notes/grows.md')).toBe('short at first\n');
+
+		// Away while the laptop pastes past the split size in its editor: the laptop splits the note.
+		await offline(phone);
+		const live = (await laptop.engine.openNote('Notes/grows.md'))!;
+		setSegmentsText(live.segments(), LONG, 'editor');
+		const fileId = (laptop.store.data.get('tree:Notes/grows.md') as { fileId: string }).fileId;
+		await until(async () => (await laptop.engine.api.noteLayout(fileId)).keys.length > 1, 20_000);
+		live.close();
+		await world.settle();
+
+		const seen = await pulls(phone, async () => {
+			await online(phone);
+			await world.settle();
+		});
+		expect(phone.fs.text('Notes/grows.md')).toBe(LONG);
+		expect(seen.map(({ total, done }) => ({ total, done }))).toEqual([{ total: 1, done: 1 }]);
+	}, 60_000);
+});

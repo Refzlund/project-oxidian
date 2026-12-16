@@ -8,11 +8,13 @@ export interface SyncProgress {
 	 */
 	scan: { done: number; total: number; bytesDone: number; bytesTotal: number } | null;
 	/**
-	 * The files coming down from the server now, counted per file as each is written here: by count and by the
+	 * The files coming down from the server now, counted per file as each arrives here (written, or for a note, its
+	 * text changed here: a note set up or kept through a start over may need no write at all): by count and by the
 	 * files' sizes (what they are, not what travelled: chunks already here don't travel). Null when nothing is.
 	 * - A read of the server's changes counts the files it will write here: new ones, and blobs whose content
-	 *   differs. A note this device already has counts only once its change has really come down (`total` grows
-	 *   with it): the log can't tell another device's edit from this device's own upload. Not counted: files this
+	 *   differs. A note this device already has counts only once its sync has changed it here (`total` grows
+	 *   with it): the log can't tell another device's edit from this device's own upload or a move, and the
+	 *   server's answer carries the note's every deletion whatever is here, so only a real change counts. Not counted: files this
 	 *   device doesn't keep, deletions, moves, files only followed by a placeholder, and this device's own uploads.
 	 *   A file arriving as a placeholder (on demand) counts as one file of 0 bytes: it's written, but nothing of its
 	 *   content is fetched. Notes count 0 bytes too (the server's list doesn't carry their size), so the bytes are
@@ -97,6 +99,11 @@ export class Progress {
 	current: string | null = null;
 	readonly uploaded = { files: 0, bytes: 0 };
 	readonly downloaded = { files: 0, bytes: 0 };
+	/**
+	 * Notes whose sync changed them here, by file id, for a read of the log to count as come down (see
+	 * `SyncEngine.readLog`): by id, so a note opened meanwhile, outside the read, isn't taken for one of its own.
+	 */
+	readonly notesChanged = new Set<string>();
 	lastSynced: number | null = null;
 	lastError: SyncProgress['lastError'] = null;
 	paused = false;
