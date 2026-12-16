@@ -1,11 +1,12 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { doc } from '../../../testing/obsidian-dom'
 import { History } from '../../drawings/edit'
 import { displayMatrix, rectToDisplay } from '../core/coords'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion, PageGeometry, UserRect } from '../core/types'
 import { movedArea } from './area-marks'
 import { changeMarks } from './mark-history'
-import { boxToUser, draggedBox } from './rect-handles'
+import { boxToUser, draggedBox, RectHandles } from './rect-handles'
 
 /** A letter page at the world's origin (612 × 792 points). */
 const page = { x: 0, y: 0, w: 612, h: 792 }
@@ -79,5 +80,71 @@ describe('an area moved in the note', () => {
 		expect(history.undo('now')).toBe('now')
 		expect(store.companion.annotations).toEqual([before])
 		expect(history.undo('now')).toBeNull()
+	})
+})
+
+describe('an area’s inside moved, as the view drives it', () => {
+	/*
+		→ GOTCHA: runes aren't compiled in a plain test (`watch.svelte.ts` reads `$effect` as a global), so `watch`
+		  gets a stand-in that runs once, as an effect does when made.
+	*/
+	beforeAll(() => {
+		Object.assign(globalThis, { $effect: Object.assign((fn: () => void) => fn(), { root: (fn: () => void) => (fn(), () => {}) }) })
+	})
+	afterAll(() => {
+		delete (globalThis as { $effect?: unknown }).$effect
+	})
+
+	/** A view showing one letter page at the world's origin (zoom 1: a client point is a world point), an area on it. */
+	function view() {
+		const el = doc.createElement('div')
+		el.createDiv({ cls: 'oxidian-drawing-background' })
+		const canvas = el.createDiv({ cls: 'oxidian-drawing-canvas' })
+		doc.body.appendChild(el)
+		const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
+		const target = { id: 'c1', page: 1, rect: [100, 500, 200, 600] as UserRect }
+		const moved: UserRect[] = []
+		const handles = new RectHandles({
+			el,
+			target: () => target,
+			camera: () => ({ x: 0, y: 0, zoom: 1 }) as never,
+			pagesPlaced: () => 0,
+			page: () => ({ slot: { x: 0, y: 0, w: 612, h: 792 }, matrix: displayMatrix(letter) }),
+			worldAt: (clientX, clientY) => ({ x: clientX, y: clientY }),
+			pan: () => {},
+			preview: () => {},
+			moved: (_, rect) => void moved.push(rect)
+		})
+		const stop = handles.listen()
+		/** Clicks that reached the editor's canvas. */
+		const clicks: number[] = []
+		canvas.addEventListener('click', () => void clicks.push(1))
+		return { el, canvas, handles, moved, clicks, close: () => (stop(), el.remove()) }
+	}
+
+	const win = () => doc.defaultView!
+	const pointer = (type: string, clientX: number, clientY: number) => new (win().PointerEvent)(type, { pointerId: 1, pointerType: 'mouse', button: 0, bubbles: true, cancelable: true, clientX, clientY })
+
+	test('the area moves with the press, and the click that ends the move never reaches the canvas; the next one does', () => {
+		const { canvas, handles, moved, clicks, close } = view()
+		// In the area: user (150, 550) is world (150, 242) on a letter page.
+		expect(handles.pressInside(pointer('pointerdown', 150, 242))).toBe(true)
+		win().dispatchEvent(pointer('pointermove', 170, 262))
+		win().dispatchEvent(pointer('pointerup', 170, 262))
+		expect(moved).toEqual([[120, 480, 220, 580]])
+		canvas.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }))
+		expect(clicks).toHaveLength(0)
+		canvas.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }))
+		expect(clicks).toHaveLength(1)
+		close()
+	})
+
+	test('a press inside that doesn’t move is a click: it moves nothing, and its click reaches the canvas', () => {
+		const { canvas, handles, moved, clicks, close } = view()
+		handles.pressInside(pointer('pointerdown', 150, 242))
+		win().dispatchEvent(pointer('pointerup', 151, 243))
+		canvas.dispatchEvent(new (win().MouseEvent)('click', { bubbles: true, cancelable: true }))
+		expect([moved, clicks]).toEqual([[], [1]])
+		close()
 	})
 })
