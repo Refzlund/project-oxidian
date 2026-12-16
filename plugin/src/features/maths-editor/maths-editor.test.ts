@@ -13,11 +13,14 @@ const { Decoration, EditorView, keymap, ViewPlugin, WidgetType } = await import(
 const { EditorSelection, EditorState, Prec, StateField, Transaction } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
 const { historyKeymap, undo, redo } = await import('@codemirror/commands')
+const Y = await import('yjs')
+const { Awareness } = await import('y-protocols/awareness')
+const { yCollab, ySyncAnnotation, yUndoManagerKeymap } = await import('y-codemirror.next')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
 const { formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { insertMaths, insertMathsChange } = await import('./insert-maths')
+const { insertLatex, insertMaths, insertMathsChange } = await import('./insert-maths')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 const harness = await import('./test-editor')
 const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
@@ -1182,6 +1185,13 @@ describe('starting a formula', () => {
 		update.view.dispatch({ changes: { from: at - 2, to: at, insert: '$$' }, selection: { anchor: at - 1 }, userEvent: 'EasyTyping.change' })
 	})
 
+	/** A plugin that pairs `$` as it is typed: `$|$`, in the key's own transaction (not after `$`). */
+	const autoPair = EditorView.inputHandler.of((view, from, to, text) => {
+		if (text !== '$' || from !== to || view.state.sliceDoc(from - 1, from) === '$') return false
+		view.dispatch({ changes: { from, insert: '$$' }, selection: { anchor: from + 1 }, userEvent: 'input.type' })
+		return true
+	})
+
 	/** Types `$$` into a note as keys, each a task of its own, and lets what the last one queued run. */
 	async function typeDollars(view: View) {
 		for (const key of '$$') {
@@ -1220,13 +1230,43 @@ describe('starting a formula', () => {
 		view.destroy()
 	})
 
+	test('a redo that writes a pair back with the cursor in it gives back what the user had: it stays `$|$`', async () => {
+		const view = editor('Area |')
+		// A pair written, and the cursor moved on before anything opened it (CodeMirror's redo puts the cursor
+		// back where the change left it only after such a move: its `selectionsAfter`).
+		view.dispatch({ changes: { from: 5, insert: '$$' }, selection: { anchor: 6 }, userEvent: 'EasyTyping.change' })
+		view.dispatch({ selection: { anchor: 7 }, userEvent: 'select' })
+		await settle()
+		undo(view)
+		expect(shown(view)).toBe('Area |')
+		redo(view)
+		// (Premise: the redo wrote the pair around the cursor.)
+		expect(shown(view)).toBe('Area $|$')
+		await settle()
+		expect([shown(view), fieldsOf(view).length]).toEqual(['Area $|$', 0])
+		view.destroy()
+	})
+
+	test('in a synced note (Yjs’s undo, which joins what is done within 500 ms), one undo straight after gives back the pair too', async () => {
+		const ytext = new Y.Doc().getText()
+		ytext.insert(0, '- ')
+		const undoManager = new Y.UndoManager(ytext)
+		// As sync binds a note in one segment (`editor-binding.ts`, `configure`).
+		const sync = [
+			yCollab(ytext, new Awareness(ytext.doc!), { undoManager }),
+			Prec.highest(keymap.of(yUndoManagerKeymap)),
+			EditorState.transactionExtender.of((tr) => (tr.annotation(ySyncAnnotation) ? { annotations: Transaction.addToHistory.of(false) } : null))
+		]
+		const view = editor('- |', { before: [...sync, easyTyping], startUndoStep: () => undoManager.stopCapturing() })
+		await typeDollars(view)
+		expect(view.state.doc.toString()).toBe('- ${}$')
+		await keyInField(fieldsOf(view)[0], 'z', { ctrlKey: true })
+		await settle()
+		expect([view.state.doc.toString(), ytext.toString(), fieldsOf(view).length]).toEqual(['- $$', '- $$', 0])
+		view.destroy()
+	})
+
 	test('a pair another plugin writes in one transaction with the key (an auto-pair), and a `$` typed against a `$` already there', async () => {
-		/** Pairs `$` as it is typed: `$|$`, in the key's own transaction. */
-		const autoPair = EditorView.inputHandler.of((view, from, to, text) => {
-			if (text !== '$' || from !== to || view.state.sliceDoc(from - 1, from) === '$') return false
-			view.dispatch({ changes: { from, insert: '$$' }, selection: { anchor: from + 1 }, userEvent: 'input.type' })
-			return true
-		})
 		let view = editor('|', { before: [autoPair] })
 		typeInNote(view, '$')
 		await settle(0)
@@ -1252,13 +1292,134 @@ describe('starting a formula', () => {
 			// Another device's change, or the disk's (sync keeps them out of the undo history).
 			['Area |', {}, (view) => view.dispatch({ ...kept('$$', 5), annotations: Transaction.addToHistory.of(false) })],
 			// The cursor moved between two `$` already there.
-			['Area $$|', {}, (view) => view.dispatch({ selection: { anchor: 6 } })]
+			['Area $$|', {}, (view) => view.dispatch({ selection: { anchor: 6 } })],
+			// A pair at each of two cursors (one field can't take both).
+			[
+				'Area | and ',
+				{},
+				(view) =>
+					view.dispatch({
+						changes: [
+							{ from: 5, insert: '$$' },
+							{ from: 10, insert: '$$' }
+						],
+						selection: EditorSelection.create([EditorSelection.cursor(6), EditorSelection.cursor(13)], 0),
+						userEvent: 'EasyTyping.change'
+					})
+			],
+			// A selection, its head between the two `$`.
+			['Area |', {}, (view) => view.dispatch({ changes: { from: 5, insert: '$$' }, selection: EditorSelection.range(5, 6), userEvent: 'EasyTyping.change' })]
 		]
 		for (const [marked, options, write] of cases) {
 			const view = editor(marked, options)
 			write(view)
 			await settle(0)
 			expect([marked, view.state.doc.toString().includes('{}'), fieldsOf(view).length]).toEqual([marked, false, 0])
+			view.destroy()
+		}
+	})
+
+	// The owner's choice: Easy Typing's third `$` made a display block of its `$|$` at a line's start; the pair
+	// now opens a field, so `$` as the field's first key makes the block (`dollarMakesBlock`).
+	test('`$` typed first into the new empty field of a pair alone on its line makes a display block, its field open, inside the line’s list item or quote', async () => {
+		for (const [line, block] of [
+			['|', '$$\n\n$$'],
+			['- |', '- $$\n  \n  $$'],
+			['> |', '> $$\n> \n> $$']
+		]) {
+			const view = editor(line, { before: [easyTyping] })
+			await typeDollars(view)
+			await typeWhereFocused(view, '$')
+			await settle()
+			expect([line, view.state.doc.toString()]).toEqual([line, block])
+			const [field] = fieldsOf(view)
+			expect([line, field?.defaultMode, focusIn(view)]).toEqual([line, 'math', 'field'])
+			await typeWhereFocused(view, 'x')
+			expect(view.state.doc.toString()).toBe(block.replace(/\$\$\n([^\n]*)\n/, (_, start: string) => `$$\n${start}x\n`))
+			view.destroy()
+		}
+	})
+
+	test('one undo after the display block gives back the pair, `$|$`', async () => {
+		const view = editor('- |', { before: [easyTyping] })
+		await typeDollars(view)
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect(view.state.doc.toString()).toBe('- $$\n  \n  $$')
+		await keyInField(fieldsOf(view)[0], 'z', { ctrlKey: true })
+		await settle()
+		expect([shown(view), fieldsOf(view).length]).toEqual(['- $|$', 0])
+		view.destroy()
+	})
+
+	test('a `$` key with Ctrl (a shortcut), or while an input method composes, makes no block', async () => {
+		for (const modifiers of [{ ctrlKey: true }, { isComposing: true }]) {
+			const view = editor('- |', { before: [easyTyping] })
+			await typeDollars(view)
+			pressInField(fieldsOf(view)[0], '$', modifiers)
+			await settle()
+			expect([JSON.stringify(modifiers), view.state.doc.toString().includes('\n')]).toEqual([JSON.stringify(modifiers), false])
+			view.destroy()
+		}
+	})
+
+	test('where the note’s undo key takes nothing back (bound to something else), the empty formula itself becomes the block', async () => {
+		const elsewhere = Prec.highest(keymap.of([{ key: 'Mod-z', run: () => true }]))
+		const view = editor('- |', { before: [elsewhere, easyTyping] })
+		await typeDollars(view)
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect([view.state.doc.toString(), focusIn(view)]).toEqual(['- $$\n  \n  $$', 'field'])
+		view.destroy()
+	})
+
+	test('without Easy Typing (a plugin pairing `$` as it is typed), `$` in the new empty field makes the block too', async () => {
+		const view = editor('|', { before: [autoPair] })
+		typeInNote(view, '$')
+		await settle(0)
+		expect(focusIn(view)).toBe('field')
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect(view.state.doc.toString()).toBe('$$\n\n$$')
+		view.destroy()
+	})
+
+	test('`$` is the field’s as before in a sentence, before text on its line, after another first key, and in a formula already there', async () => {
+		/** What each case is, the note with its new formula's field open, and how that field was opened. */
+		const cases: [string, string, Extension, (view: View) => Promise<void>][] = [
+			// A block would split the line.
+			['in a sentence', 'Area |', autoPair, async (view) => typeInNote(view, '$')],
+			['in a sentence, by `$$`', 'Area |', easyTyping, typeDollars],
+			['before text', '|then', autoPair, async (view) => typeInNote(view, '$')],
+			// The `$` is no longer the first key.
+			[
+				'after a key taken back',
+				'- |',
+				easyTyping,
+				async (view) => {
+					await typeDollars(view)
+					await typeWhereFocused(view, 'x')
+					await keyInField(fieldsOf(view)[0], 'Backspace')
+				}
+			],
+			// No formula was just started: an empty one already in the note, entered with the arrow keys.
+			['a formula already there', '|${}$', [], async (view) => void keyInNote(view, 'ArrowRight')],
+			// A formula just started, alone on its line, but not empty: a palette pick (as long as `${}$`), a template.
+			['a pick just made', '|', [], async (view) => void insertLatex(view, 'xy')],
+			['a template just picked', '|', [], async (view) => void insertLatex(view, '\\frac{#?}{#?}')]
+		]
+		for (const [name, marked, plugin, open] of cases) {
+			const view = editor(marked, { before: [plugin] })
+			await open(view)
+			await settle(0)
+			const before = view.state.doc.toString()
+			// (Premise: a field is open on the new formula.)
+			expect([name, focusIn(view)]).toEqual([name, 'field'])
+			await typeWhereFocused(view, '$')
+			await settle()
+			const after = view.state.doc.toString()
+			// The field took the `$` (as maths, `\$`), and no block was made.
+			expect([name, after.includes('\\$'), after.includes('\n')]).toEqual([name, true, false])
 			view.destroy()
 		}
 	})

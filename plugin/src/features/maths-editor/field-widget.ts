@@ -601,6 +601,31 @@ function historyKey(event: KeyboardEvent, mac: boolean): 'undo' | 'redo' | null 
 }
 
 /**
+ * @description Runs the note's own undo or redo, as its key would in the note: the note's keys first (in a
+ * synced note, undo is the shared history's: sync's `editor-binding.ts`, `Prec.highest`), else CodeMirror's.
+ * Side effect: the note.
+ * @param view - the editor
+ * @param event - the undo or redo key (`historyKey` reads it so)
+ * @param history - which of the two it is
+ */
+function runNoteHistory(view: EditorView, event: KeyboardEvent, history: 'undo' | 'redo') {
+	if (runScopeHandlers(view, event, 'editor')) return
+	if (history === 'undo') undo(view)
+	else redo(view)
+}
+
+/**
+ * @description Undoes the note's last step, as its undo key would (`runNoteHistory`), for an edit that takes
+ * back the one before it. Side effect: the note.
+ * @param view - the editor
+ * @param mac - on macOS, Cmd is the undo key's modifier, not Ctrl
+ */
+export function undoInNote(view: EditorView, mac: boolean) {
+	const KeyboardEventOf = view.dom.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent
+	runNoteHistory(view, new KeyboardEventOf('keydown', { key: 'z', code: 'KeyZ', ctrlKey: !mac, metaKey: mac }), 'undo')
+}
+
+/**
  * @description The element's listeners, for its whole life (see the file note), each acting on the open
  * field if there is one. A press on static maths opens the field there. In a field: its undo keys run
  * the note's own undo keys (so a synced note's shared history is used); Backspace right after a
@@ -640,12 +665,7 @@ function listenToHost(host: HTMLElement) {
 				event.preventDefault()
 				event.stopPropagation()
 				commitField(editor, host, field)
-				// The note's own keys first: in a synced note, undo is the shared history's (sync's
-				// `editor-binding.ts`, `Prec.highest`), not CodeMirror's.
-				if (!runScopeHandlers(editor, event, 'editor')) {
-					if (history === 'undo') undo(editor)
-					else redo(editor)
-				}
+				runNoteHistory(editor, event, history)
 				return
 			}
 			if (undoConversion && !editor.state.readOnly) {

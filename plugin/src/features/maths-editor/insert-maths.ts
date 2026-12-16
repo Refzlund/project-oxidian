@@ -2,9 +2,19 @@
 	──────────────────────────────
 	   Starting a formula
 	──────────────────────────────
-	Three ways in, none of which changes what a single `$` does (it still starts a `$variable` or an
-	assignment): typing `$$` in a line, an empty pair `$|$` written around the cursor (another plugin's
-	`$$`), and the "Insert maths" command.
+	Three ways in: typing `$$` in a line, an empty pair `$|$` written around the cursor (another plugin's
+	`$$`), and the "Insert maths" command. Without a plugin that pairs `$` as it is typed, none changes what
+	a single `$` does (it still starts a `$variable` or an assignment); with one, a single `$` writes the
+	pair, and so opens a field.
+
+	→ KEY: with such a plugin, a third `$` at a line's start made the pair a display block (Easy Typing's
+	  `$$`, a line, `$$`); the pair now opens a field, which would take that `$`. So `$` typed first into a
+	  new, empty inline field alone on its line makes the display block instead (`dollarMakesBlock`, the
+	  owner's choice), with or without the plugin. Elsewhere (in a sentence) a block would split the line,
+	  so there the `$` is the field's, as before.
+	→ KEY: starting a formula is an undo step of its own, in the editor's history and in sync's
+	  (`dispatchStart`), so undo straight after gives back the note as it was before it: the `$` typed, or
+	  the pair as the other plugin wrote it.
 
 	→ KEY: a new inline formula is written `${}$` at once (an empty group, which every renderer reads
 	  as nothing) and its field opened; leaving it empty removes it (`field-widget.ts`). An empty `$$`
@@ -21,17 +31,36 @@
 	  nothing was drawn (the owner's). `emptyPairOpensField` gives such a pair the field `$$` would have.
 */
 
-import { EditorSelection, Transaction, type EditorState, type Extension } from '@codemirror/state'
+import { EditorSelection, Transaction, type EditorState, type Extension, type TransactionSpec } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { blockMarks } from './contexts'
-import { fieldTarget, hostOfFormula, openField, type FieldTarget } from './field-widget'
+import { fieldPlace, fieldTarget, hostOfFormula, isModifierKey, isShortcut, openField, undoInNote, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
 import { drawsFormula, mathsEditorConfig } from './live-preview'
 
-/** The user event of starting a formula: its own undo step. */
+/**
+ * The user event of starting a formula. The editor's history never joins it to the typing before it (only
+ * `input.type` and `delete` events join), so it starts an undo step there by itself; sync's does not
+ * (`dispatchStart`).
+ */
 export const startUserEvent = 'input.maths'
+
+/**
+ * @description Writes the start of a formula into the note as an undo step of its own. Sync's undo for a
+ * note bound in one segment (Yjs's) joins every change within 500 ms, the keys just typed among them, so
+ * its step is ended first (`MathsEditorConfig.startUndoStep`, as a comment's write ends it); the editor's
+ * own history keeps `startUserEvent` apart by itself. What is typed into the new field straight after may
+ * still join the formula's step, in either history: undone, the note is as it was before the formula.
+ * Side effect: the note.
+ * @param view - the editor
+ * @param spec - the transaction, its user event set here
+ */
+function dispatchStart(view: EditorView, spec: TransactionSpec) {
+	view.state.facet(mathsEditorConfig)?.startUndoStep?.(view)
+	view.dispatch({ ...spec, userEvent: startUserEvent })
+}
 
 /**
  * What may come before a display block's `$$` on its line: spaces, quote markers, a list item's marker
@@ -114,9 +143,12 @@ function emptyPairChange(state: EditorState): TextChange | null {
 
 /**
  * @description Whether an update wrote the characters on both sides of the cursor, as part of the note's own
- * editing: one change inserting over both, in a transaction the undo history keeps (not another device's, nor
- * the disk's, which sync keeps out of it), and not undo or redo (which give back a pair the user had). Not a
- * `$` typed before a `$` already there (the start of a formula), which writes one side only.
+ * editing: one change inserting over both, in a transaction the undo history keeps (sync keeps another
+ * device's changes out of it), and not undo or redo (which give back a pair the user had). Not a `$` typed
+ * before a `$` already there (the start of a formula), which writes one side only.
+ * → NOTE: a change with no selection of its own (the file changed on disk by another program, which nothing
+ *   keeps out of the history) never counts: CodeMirror maps the cursor to an edge of the text the change
+ *   wrote, never strictly inside it.
  * @param update - the editor's update
  */
 function wroteAroundCursor(update: ViewUpdate): boolean {
@@ -133,8 +165,9 @@ function wroteAroundCursor(update: ViewUpdate): boolean {
 
 /**
  * @description An empty pair `$|$` written around the cursor (by another plugin, after the keys: see the file
- * note) gets the field `$$` would have given: `emptyPairChange`, as its own undo step, so one undo gives the
- * pair back. Side effects: the note, and the new formula's field takes the focus.
+ * note) gets the field `$$` would have given: `emptyPairChange`, written as an undo step of its own in the
+ * editor's history and in sync's (`dispatchStart`), so undo straight after gives the pair back as the other
+ * plugin wrote it. Side effects: the note, and the new formula's field takes the focus.
  * @returns the extension to register (with the maths editor's own)
  */
 export function emptyPairOpensField(): Extension {
@@ -147,10 +180,90 @@ export function emptyPairOpensField(): Extension {
 		queueMicrotask(() => {
 			const change = emptyPairChange(view.state)
 			if (!change) return
-			view.dispatch({ changes: change, selection: EditorSelection.cursor(change.from), userEvent: startUserEvent })
-			if (!focusFormulaAt(view, change.from, 'start')) requestAnimationFrame(() => focusFormulaAt(view, change.from, 'start'))
+			dispatchStart(view, { changes: change, selection: EditorSelection.cursor(change.from) })
+			openStarted(view, () => focusFormulaAt(view, change.from, 'start'))
 		})
 	})
+}
+
+/**
+ * @description Opens the field of a formula just started (`dispatchStart`), at once or in the next frame once
+ * it is drawn; there, `$` as the first key may make the formula a display block (`dollarMakesBlock`).
+ * Side effects: the focus, and a listener on the field for its first key.
+ * @param view - the editor
+ * @param open - puts the focus in the new formula's field; whether a field took it
+ */
+function openStarted(view: EditorView, open: () => boolean) {
+	const opened = () => {
+		if (!open()) return false
+		const field = fieldTarget(view)?.host.querySelector<MathfieldElement>('math-field')
+		if (field) dollarMakesBlock(view, field)
+		return true
+	}
+	if (!opened()) requestAnimationFrame(opened)
+}
+
+/** A new inline formula, empty, as the note holds it. */
+const emptyFormula = `$${emptyInline}$`
+
+/**
+ * @description The display block an empty new inline formula alone on its line becomes (`dollarMakesBlock`):
+ * `$$`, a line, `$$`, its lines inside the line's quotes and list items as "Insert maths" writes a block.
+ * → NOTE: where the inline formula's field opened, the block's opens too (code, tables, Source mode and a
+ *   read-only note give neither), so it isn't asked again (`opensField`).
+ * @param state - the editor's state
+ * @param from - where the formula starts
+ * @returns the block's text, for the formula's place; null when the formula there isn't `${}$`, or isn't
+ *   alone on its line (nothing but quote and list marks before it, nothing after)
+ */
+function blockFor(state: EditorState, from: number): string | null {
+	const to = from + emptyFormula.length
+	if (state.sliceDoc(from, to) !== emptyFormula) return null
+	const line = state.doc.lineAt(from)
+	const before = state.sliceDoc(line.from, from)
+	if (!lineStart.test(before) || state.sliceDoc(to, line.to).trim() !== '') return null
+	const continuation = blockMarks(before).lineStart
+	return `$$\n${continuation}\n${continuation}$$`
+}
+
+/**
+ * @description `$` typed first into the empty field of an inline formula just started, alone on its line
+ * (`blockFor`), makes it a display block, as Easy Typing's third `$` makes one of the `$|$` its `$$` wrote
+ * (the owner's choice): the formula's start is undone, so one undo after the block gives that back, and the
+ * block is written in its place as a start of its own, its field open. A first key other than `$`, and a `$`
+ * anywhere else, are the field's as before.
+ * Side effects: a listener on the field for its first key; on `$`, the note, and the block's field takes the focus.
+ * @param view - the editor
+ * @param field - the new formula's field, just opened
+ */
+function dollarMakesBlock(view: EditorView, field: MathfieldElement) {
+	const firstKey = (event: KeyboardEvent) => {
+		// Shift on its way to `$`: the `$` is the first key.
+		if (isModifierKey(event.key)) return
+		field.removeEventListener('keydown', firstKey, true)
+		const config = view.state.facet(mathsEditorConfig)
+		const from = fieldPlace(field)?.position
+		if (event.key !== '$' || event.isComposing || isShortcut(event) || !config || from === undefined) return
+		// Whether the formula is still empty is read from the note (`blockFor`): what reaches the field without a
+		// key (the maths keyboard's buttons) is written into the note at once.
+		const block = blockFor(view.state, from)
+		if (!block) return
+		// (Before MathLive's own listener, inside the field, and before the field's other steps.)
+		event.preventDefault()
+		event.stopImmediatePropagation()
+		undoInNote(view, config.mac)
+		// After the undo's own: the field it took away gives the note the focus in a microtask (`MathsWidget.destroy`).
+		queueMicrotask(() => {
+			// The start undone, its `$|$` is back; an undo that took nothing leaves the empty formula, replaced whole.
+			const there = view.state.sliceDoc(from, from + emptyFormula.length)
+			const replaced = there === emptyFormula ? emptyFormula.length : there.startsWith('$$') ? 2 : 0
+			if (replaced === 0) return
+			dispatchStart(view, { changes: { from, to: from + replaced, insert: block }, selection: EditorSelection.cursor(from) })
+			// After the note's focus a field replaced now asks for (the empty formula itself, when the undo took nothing).
+			queueMicrotask(() => openStarted(view, () => focusFormulaAt(view, from, 'start')))
+		})
+	}
+	field.addEventListener('keydown', firstKey, true)
 }
 
 /**
@@ -162,8 +275,8 @@ export function dollarDollar(): Extension {
 		if (text !== '$' || from !== to) return false
 		const change = dollarDollarChange(view.state, from)
 		if (!change) return false
-		view.dispatch({ changes: change, selection: EditorSelection.cursor(change.from), userEvent: startUserEvent })
-		if (!focusFormulaAt(view, change.from, 'start')) requestAnimationFrame(() => focusFormulaAt(view, change.from, 'start'))
+		dispatchStart(view, { changes: change, selection: EditorSelection.cursor(change.from) })
+		openStarted(view, () => focusFormulaAt(view, change.from, 'start'))
 		return true
 	})
 }
@@ -243,13 +356,13 @@ function reopenedFloating(view: EditorView, target: FieldTarget | null): FieldTa
  * Side effects: the note, and the field takes the focus (at once, or in the next frame once drawn).
  */
 function applyInsertion(view: EditorView, { change, formulaFrom, caret }: MathsInsertion) {
-	view.dispatch({ changes: change, selection: EditorSelection.cursor(formulaFrom), userEvent: startUserEvent, scrollIntoView: true })
+	dispatchStart(view, { changes: change, selection: EditorSelection.cursor(formulaFrom), scrollIntoView: true })
 	const open = () => {
 		if (!focusFormulaAt(view, formulaFrom, caret === 'end' ? 'end' : 'start')) return false
 		if (caret === 'box') fieldTarget(view)?.host.querySelector<MathfieldElement>('math-field')?.executeCommand('moveToNextPlaceholder')
 		return true
 	}
-	if (!open()) requestAnimationFrame(open)
+	openStarted(view, open)
 }
 
 /**
