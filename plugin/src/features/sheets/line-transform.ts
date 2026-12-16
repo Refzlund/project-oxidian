@@ -149,6 +149,12 @@ export function transformRuns(as: readonly LineOp[], bs: readonly LineOp[], aWin
 	return head && rest ? [rest[0], [...head[1], ...rest[1]]] : null
 }
 
+/** Whether two changes do the same to the same lines (`transformRuns` may hand one back as it was, or as a copy). */
+export function sameLineOp(a: LineOp, b: LineOp): boolean {
+	const fields = ['kind', 'sheet', 'axis', 'at', 'count', 'to', 'first', 'cols', 'order']
+	return JSON.stringify(a, fields) === JSON.stringify(b, fields)
+}
+
 /** The change that puts back what `op` did to its lines' places: a line `op` created goes nowhere through it. */
 export function inverseOp(op: LineOp): LineOp {
 	if (op.kind === 'lines') return { ...op, count: -op.count }

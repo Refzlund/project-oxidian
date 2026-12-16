@@ -13,7 +13,11 @@
 	→ KEY: never written beside another record. An edit goes where its record went only when that cell holds what
 	  the author's change put there (nobody else wrote it since); otherwise, or when its record was deleted, it
 	  ends (`placeMoves` → `lost`) and the person is told, as for a draft (`line-shift.ts`).
-	→ KEY: an own line not found where it was put means someone rewrote it after seeing it: that edit isn't moved.
+	→ KEY: an own line not found where it was put, with another line there for its place, was written over by
+	  someone who had it beside the wrong record (the change's author got it late, and typed over it, or put its
+	  own value back there: `withOwnPassedOver` in format.ts). The edit still goes where its record went, and its
+	  old place keeps what was written there. With no line left there, someone cleared it: the edit ends, and the
+	  person is told (`CellMove.cleared`), rather than come back unasked.
 */
 
 import { cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
@@ -43,6 +47,18 @@ export interface CellMove {
 	 * loser's undo put back now hides it or replaced it (`own-changes.ts`).
 	 */
 	again?: boolean
+	/**
+	 * Where its line is in the text, when not at `from`: a later change whose author had the line moved it there with
+	 * every other line (`own-changes.ts`).
+	 */
+	lineAt?: string
+	/**
+	 * Copies of the line this edit left when it last moved, which a structural change whose author had that line but
+	 * not the move put where it took it (`own-changes.ts`): taken out with the edit's own line.
+	 */
+	copies?: { at: string; line: string }[]
+	/** Ended (`to` null) because someone cleared its line where it was, before it moved (see the section note). */
+	cleared?: boolean
 	/** Ended (`to` null) because it was in a row or column this device's undone change added: it has nowhere to go back to. */
 	undone?: boolean
 }
@@ -61,11 +77,12 @@ export interface Undo {
 /**
  * The note's spreadsheet with this device's own lines taken out of its text: those of `moves` (each by its exact
  * string, where it was put), then those `undo` names, putting the winner's line back where no line is left.
- * @returns the spreadsheet, and the moves whose line was found (or that had none to find)
+ * @returns the spreadsheet, and the moves whose line someone cleared (see the section note; those whose line was
+ *   written over still move)
  */
-export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: Undo | null): { spreadsheet: Spreadsheet; moves: CellMove[] } {
+export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: Undo | null): { spreadsheet: Spreadsheet; cleared: CellMove[] } {
 	const block = readSheetNote(text).block
-	if (!block) return { spreadsheet: readSheetNote(text).spreadsheet, moves: [] }
+	if (!block) return { spreadsheet: readSheetNote(text).spreadsheet, cleared: [] }
 	const lines = block.source.split('\n').map((line) => ({ line, key: lineKey(line), gone: false }))
 	const byKey = new Map<string, typeof lines>()
 	for (const entry of lines) if (entry.key) byKey.set(entry.key, [...(byKey.get(entry.key) ?? []), entry])
@@ -76,7 +93,12 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
 		return !!found
 	}
 
-	const kept = moves.filter((move) => !move.line || take(cellRecordKey(move.sheet, move.from), move.line))
+	const cleared: CellMove[] = []
+	for (const move of moves) {
+		const key = cellRecordKey(move.sheet, move.lineAt ?? move.from)
+		if (move.line && !take(key, move.line) && !byKey.get(key)?.some((entry) => !entry.gone)) cleared.push(move)
+		for (const copy of move.copies ?? []) take(cellRecordKey(move.sheet, copy.at), copy.line)
+	}
 	for (const [key, line] of undo?.mine ?? []) {
 		if (line) take(key, line)
 		const restored = undo!.restore.get(key)
@@ -88,7 +110,7 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
 		byKey.set(key, [entry])
 	}
 	const source = lines.flatMap((entry) => (entry.gone ? [] : [entry.line])).join('\n')
-	return { spreadsheet: parseSheet(source), moves: kept }
+	return { spreadsheet: parseSheet(source), cleared }
 }
 
 /**

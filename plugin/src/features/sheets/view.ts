@@ -25,12 +25,27 @@
 	→ KEY: bound live, structural changes made here go out beside the text (`liveOps`), and those another
 	  device made at the same moment as this device's own edits move the edits to their records when they
 	  arrive (`#takeIn` → `own-changes.ts`), before the merged text is shown.
+	→ KEY: with others present that take part, a structural change is AGREED first (`barrier.ts`, the session's
+	  `gate` → `#agree`): it is made only once each has sent all it had and holds what it types (`liveText`
+	  hands back `#agreed` meanwhile), so no edit of theirs races it. A second one asked meanwhile waits its turn
+	  (`#asked`); an undo or redo then is refused, said. Refused, said, while someone present may write and doesn't
+	  take part (the note open as text, or in an earlier version). One that doesn't answer in time is taken as away
+	  (`intentWait`), and the change made without it. With nobody present (or only those offline), it is made at
+	  once, and the race machinery below settles what meets it later. See `barrier.ts` for what it doesn't cover.
 	→ KEY: when this device's structural change WINS a race with another device's, what arrives is held, not
 	  shown, until the loser's answer comes (`#held`): the loser takes its change out of the text and does it
 	  again after ours, and the text until then holds both rewrites of the same lines. Shown, the parser would
 	  keep whichever line of each came first, and the next send would delete the rest (rows vanished on both
 	  sides). Meanwhile this device shows what it had and sends nothing (`liveHeld`); what it types then waits,
 	  and is moved with the answer's changes like any other own edit not yet sent.
+	→ KEY: bound live, the sheet is written by `writtenLive`. Its lines keep the order the text has them, so a send
+	  rewrites only the lines whose records changed. And when two people wrote one record at the same moment and the
+	  other's line is the one read, this device's own stays in the text: that other line may be an edit made before
+	  a structural change of ours reached it, about to move, and ours a value whose record is right there. If not,
+	  the device whose line is read takes ours out when it next writes. A structural change of ours meanwhile puts
+	  ours in the record's place, shown (see `withOwnPassedOver` in format.ts).
+	→ GOTCHA: only this device's own are kept so. A third device that writes anything in that moment takes ours out,
+	  and nothing tells anyone: it can't tell an edit about to move from a line that lost.
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -43,14 +58,17 @@ import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
-import { findSheetBlocks, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
+import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writtenLive } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet } from './mount'
 import { OwnChanges } from './own-changes'
-import type { RaceAnswer, SheetOp } from './sheet-ops'
+import { isLostLine, isSheetOp, lineOpBetween, madeBy, type LineOp, type LostLine, type RaceAnswer, type SheetOp } from './sheet-ops'
+import { sameLineOp, transformRuns } from './line-transform'
+import { movedCell, replayOp } from './op-replay'
+import { awayAfter, Barrier, holdWait, intentWait, peersOf, sheetLiveField, type BarrierEntry, type Peers, type SheetLiveState } from './barrier'
 import { writeSheetWithValues } from './note-values'
 import { followSheetRename } from './rename-links'
 import { anchorCell } from './sheet-charts'
@@ -77,6 +95,39 @@ export interface SheetViewModes {
 
 /** Shown once per device: the values table is written from the sheet. */
 const valuesNoticeKey = 'oxidian-sheet-values-notice'
+/** Where `#heldAtSave` keeps the notes saved while holding (this device's storage), by sync id: what `HeldSave` says. */
+const heldKey = 'oxidian-sheet-held'
+/** A note saved while holding for another device's change (`#heldAtSave`). */
+interface HeldSave {
+	/** The plugin's run that saved it: one of this run is never told of (another pane may be holding still). */
+	run: string
+	/** The note's name when saved. */
+	name: string
+	/** The cells typed while holding (`Sheet!A1`), saved where they were before the change. */
+	cells: string[]
+}
+/** This run of the plugin (see `HeldSave.run`). */
+const thisRun = Math.random().toString(36).slice(2)
+
+/** The notes this device saved while holding, by sync id (`#heldAtSave`). */
+function heldSaves(app: { loadLocalStorage(key: string): unknown }): Record<string, HeldSave> {
+	return (app.loadLocalStorage(heldKey) as Record<string, HeldSave> | null) ?? {}
+}
+
+/**
+ * At the plugin's start: each note an earlier run saved while holding for another device's change, as Obsidian
+ * closed (`SheetView.#heldAtSave`), named with the cells it may have put beside the wrong record, and forgotten.
+ */
+export function tellHeldSaves(app: { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void }): void {
+	const all = heldSaves(app)
+	const earlier = Object.entries(all).filter(([, held]) => held.run !== thisRun)
+	if (!earlier.length) return
+	for (const [fileId, held] of earlier) {
+		delete all[fileId]
+		new Notice(`Oxidian: ${held.name} was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in ${held.cells.join(', ')} was saved where those cells were before the change, which may have moved their records: check them.`, 0)
+	}
+	app.saveLocalStorage(heldKey, Object.keys(all).length ? all : null)
+}
 
 /** How long a race's winner waits for the loser's answer before showing what arrived as it is (a loser that went away). */
 const maxAnswerWait = 3000
@@ -89,6 +140,28 @@ interface Held {
 	arrived: LiveArrival[]
 	/** Ends the wait without an answer (`maxAnswerWait`). */
 	timer: ReturnType<typeof setTimeout>
+	/** This device's text as the wait began: what it typed since is told of if sync stops meanwhile (`liveLeaving`). */
+	base: string
+}
+
+/** The cells `theirs` had that a merge kept this device's version of (`SheetMergeResult.conflicts`): their lines, which lost. */
+function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] {
+	const lines = new Map(theirs.cells.map((cell) => [`cell ${cell.sheet}!${cell.cell}`, cellLine(cell)]))
+	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
+}
+
+/** This device's structural change, agreed with the others before it is made (`barrier.ts`). */
+interface Waiting {
+	/** The change as asked for. */
+	op: LineOp
+	/** Makes it as asked, from the spreadsheet as it is then: when no other change of rows or columns came meanwhile. */
+	retry: () => boolean
+	/** An undo or redo (`SheetSession.#travel`): only ever gone as it was, never made again through others' changes. */
+	travel: boolean
+	/** Others' changes of rows or columns that came meanwhile: it is made through them (`transformRuns`), or not at all, said. */
+	landed: LineOp[]
+	/** Gives it up (`intentWait`) once asked; null while it waits to be asked, this device having answered another's change that hasn't arrived yet (`Barrier.answered`). */
+	timer: ReturnType<typeof setTimeout> | null
 }
 
 /** A spreadsheet note, shown as its sheet. */
@@ -119,6 +192,33 @@ export class SheetView extends TextFileView implements LiveHost {
 	readonly #own = new OwnChanges()
 	/** What arrived live since this device's structural change won a race, held until the loser's answer comes. */
 	#held: Held | null = null
+	/** Structural changes agreed with the others first, while bound live (`barrier.ts`). */
+	#barrier: Barrier | null = null
+	/** This device's structural change waiting for every answer: made once they're in. */
+	#waiting: Waiting | null = null
+	/** Its changes asked for while one waited, in order: each asked for in turn, made through those before it. */
+	#asked: Waiting[] = []
+	/** Ends holding sends for a change answered whose author went away (`holdWait`). */
+	#holdTimer: ReturnType<typeof setTimeout> | null = null
+	/** The note's text as last agreed with the live document (sent, or taken in). */
+	#agreed = ''
+	/** Stops listening to the note's awareness. */
+	#unwatchPeers: (() => void) | null = null
+	/** Others' lines this device took out or wrote over, values that lost, to go out beside the text (`LostLine`). */
+	#lost: string[] = []
+	/** Lines others said lost, to tell the person of once what came with them is taken in (`#tellLost`). */
+	#lostIn: string[] = []
+	/**
+	 * This device's structural changes since `data` was last written: a line the next write drops as lost was named
+	 * as `data` has it, before them, and is moved through them before it goes out (`#writeData`).
+	 */
+	#opsSinceWrite: LineOp[] = []
+	/** Letting the note go, waiting for the change this view holds its sends for (`#agreedBeforeLeaving`). */
+	#settling: { settled: Promise<void>; settle: () => void } | null = null
+	/** The note (sync id) whose cells `#heldAtSave` recorded in this run, until the hold ends. */
+	#heldRecorded: string | null = null
+	/** What the binding waits for to let the note go: the wait, and what was being typed committed after it (`onUnloadFile`). */
+	#letGo: { done: Promise<void>; go: () => void } | null = null
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -158,6 +258,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			},
 			(next) => this.#changed(next)
 		)
+		this.#session.gate = (before, next, retry, travel) => this.#agree(before, next, retry, travel)
 		this.#applyOptions()
 		this.scope = new Scope(this.app.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
@@ -189,9 +290,70 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	async onUnloadFile(file: TFile) {
-		// What is being typed belongs in the save Obsidian makes now.
-		this.#session.commitEdit(null)
+		try {
+			await this.#agreedBeforeLeaving()
+			// What is being typed belongs in the save Obsidian makes now: begun before the wait, or during it (a pane
+			// switching to another note still shows this one while it waits, and can be typed in).
+			this.#session.commitEdit(null)
+		} finally {
+			// (The binding lets the note go now, sending that first: `liveSettling`. Failed, it lets go all the same.)
+			this.#letGo?.go()
+			this.#letGo = null
+		}
 		await super.onUnloadFile(file)
+	}
+
+	/**
+	 * The view is letting its note go (Obsidian's `loadFile`: the pane closes, or shows another note) while it holds
+	 * its sends: for a change another device asked for (`barrier.ts`), or for the answer to a race this device won
+	 * (`#held`). It stays bound until that came, or the change was withdrawn, or the hold gave up (`holdWait` from its
+	 * answer, `maxAnswerWait` for a race), and takes it in, carrying what was typed meanwhile to where its records
+	 * went. It answers no other change meanwhile (`Barrier.leave`), so nothing starts the wait again. What it then
+	 * has goes out with the binding's last send (`liveSettling`), before Obsidian's save can clear the view.
+	 * → GOTCHA: only Obsidian's own letting go waits. Sync stopping (the plugin unloading or updating) or the note
+	 *   closed under the view lets go at once (`ViewBindings.unbind`'s `now`): what was typed then goes with the last
+	 *   send, racing the change (`liveLeaving`). Obsidian quitting unbinds nothing: it saves open views, and a pane
+	 *   closed just before is saved only by the save before this wait. Either way the cells typed while holding are
+	 *   saved where they were before the change, and the plugin's next start names them (`#heldAtSave`).
+	 * → GOTCHA: two panes of one note on this device share its awareness: one letting go clears this device's part in
+	 *   the agreement, and the binding has the other advertise it again in the same task (`ViewBindings.unbind`), which
+	 *   goes out with the clear as one awareness frame (`live-notes.ts`). But a pane bound during another's wait doesn't
+	 *   know of the change being waited for: what it types then races that change, and may land beside another record
+	 *   without a word. Not handled.
+	 */
+	async #agreedBeforeLeaving(): Promise<void> {
+		// (Obsidian letting go again meanwhile waits for the same.)
+		if (!this.#settling && this.#holds()) {
+			let settle = () => {}
+			const settled = new Promise<void>((resolve) => (settle = resolve))
+			this.#settling = { settled, settle }
+			let go = () => {}
+			this.#letGo = { done: new Promise<void>((resolve) => (go = resolve)), go }
+			this.#barrier?.leave()
+			// (On disk before the wait: Obsidian quitting just after a pane closed saves it no more, as the pane's leaf is
+			// gone before the view closes. Saved where the cells are before the change: `#heldAtSave`.)
+			this.#session.commitEdit(null)
+			await this.save()
+		}
+		await this.#settling?.settled
+	}
+
+	/** Whether, bound, this view holds its sends (for a change it answered, or a race's answer): see `#agreedBeforeLeaving`. */
+	#holds(): boolean {
+		return !!this.#live && (!!this.#barrier?.answered || this.#held !== null)
+	}
+
+	liveSettling(): Promise<void> | null {
+		return this.#letGo?.done ?? null
+	}
+
+	/** Ends `#agreedBeforeLeaving`'s wait once this view holds its sends no more, or isn't bound any more. */
+	#settled() {
+		if (this.#holds()) return
+		this.#forgetHeldAtSave()
+		if (!this.#settling) return
+		this.#settling.settle()
+		this.#settling = null
 	}
 
 	async onClose() {
@@ -266,6 +428,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		}
 		await super.save(clear)
 		this.#diskText = written
+		this.#heldAtSave(written)
 		if (!this.#live) {
 			this.#onDisk = written
 			this.#pending = this.#dirty || this.data !== written
@@ -414,7 +577,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	/** A change made here: `next` is the spreadsheet it made. */
 	#changed(next: Spreadsheet) {
 		// (Kept only while bound live and writable: a change that isn't sent races nothing.)
-		if (this.#live && !this.#live.readOnly) this.#own.changed(next)
+		const op = this.#live && !this.#live.readOnly ? this.#own.changed(next) : null
+		if (op) this.#opsSinceWrite.push(op)
 		this.#dirty = true
 		this.#pending = true
 		this.requestSave()
@@ -427,20 +591,81 @@ export class SheetView extends TextFileView implements LiveHost {
 		return this.file && this.#session.file === this.file.path ? this.file.path : null
 	}
 
+	liveRenamed(path: string): void {
+		// (What `onRename` does for the file shown here: a pane closing, still letting its note go, gets no `onRename`.)
+		if (this.file?.path !== path) return
+		this.#session.file = path
+		this.#session.path = path
+	}
+
 	liveText(): string {
+		// (Holding its sends for a change it answered: the document keeps what it has until that change arrives.)
+		if (this.#barrier?.holding) return this.#agreed
 		this.#writeData()
 		return this.data
 	}
 
 	liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean {
+		this.#agreed = text
+		for (const one of arrived ?? []) if (isLostLine(one.op)) this.#lostIn.push(...one.op.lines)
+		const step = this.#barrier?.arrived((arrived ?? []).map((one) => one.op)) ?? null
+		for (const one of arrived ?? []) if (isSheetOp(one.op)) for (const waiting of this.#pendingChanges()) waiting.landed.push(one.op)
+		if (step?.released) this.#clearHoldTimer()
+		const more = this.#liveIncoming(text, arrived)
+		this.#tellLost()
+		// (Not while holding for another's change: that one goes first, and this one is made after it, through it.)
+		if (step?.released) this.#proceed()
+		else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()
+		this.#settled()
+		// (An answer, or a change made once agreed, goes out at once.)
+		return more || !!step?.released || !!step?.ready || !!this.#barrier?.outgoing
+	}
+
+	/** `liveIncoming`, but for the agreement (`barrier.ts`): what arrived, taken in or held (see the section note). */
+	#liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean {
 		this.#writeData()
+		this.#lostThrough(arrived, text)
 		const won = !!arrived && this.#own.wins(arrived, text)
-		if (won && !this.#held) this.#held = { text, arrived: [], timer: setTimeout(() => this.#stopHolding(), maxAnswerWait) }
+		if (won && !this.#held) this.#held = { text, arrived: [], timer: setTimeout(() => this.#stopHolding(), maxAnswerWait), base: this.data }
 		const held = this.#held
 		if (!held) return this.#incoming(text, arrived)
 		held.text = text
 		held.arrived.push(...(arrived ?? []))
 		return this.#own.answered(arrived ?? []) ? this.#release(held) : false
+	}
+
+	/**
+	 * Tells the person of each own value another device said lost (`#lostIn`) that is gone from what this device
+	 * shows, once it took in what arrived: an edit of ours an arriving change moved is written again where its
+	 * record went, and didn't lose.
+	 */
+	#tellLost() {
+		if (this.#held || !this.#lostIn.length) return
+		for (const line of this.#lostIn.splice(0)) {
+			const told = this.#own.lostOwn(line, this.data)
+			if (told) new Notice(`Oxidian: ${told}`)
+		}
+	}
+
+	/**
+	 * Lines named lost and not sent yet (held back while holding: `liveOps`), each where the structural changes that
+	 * arrived with `text` take its cell: their authors know their own text by the cell it is in now (`lostOwn`).
+	 */
+	#lostThrough(arrived: readonly LiveArrival[] | undefined, text: string) {
+		const ops = (arrived ?? []).map((one) => one.op).filter(isSheetOp)
+		if (this.#lost.length && ops.length) this.#lostThroughOps(ops, readSheetNote(text).spreadsheet)
+	}
+
+	/** `#lostThrough`, for changes done on `sheets` (another device's that arrived, or this device's own once agreed). */
+	#lostThroughOps(ops: readonly LineOp[], sheets: Spreadsheet) {
+		for (const op of ops) {
+			this.#lost = this.#lost.flatMap((line) => {
+				const cell = parseSheet(line).cells[0]
+				const moved = cell && sheets.sheets.some((s) => s.sheet === op.sheet) ? movedCell(sheets, cell, op) : cell
+				const written = moved ? cellLine(moved) : null
+				return written ? [written] : []
+			})
+		}
 	}
 
 	liveHeld(): boolean {
@@ -471,6 +696,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#own.stopWaiting()
 		this.#writeData()
 		if (this.#release(held)) this.#live?.changed()
+		this.#tellLost()
+		this.#settled()
 	}
 
 	/** Another device's text taken in (see `liveIncoming`): whether this device still has changes it lacks. */
@@ -490,21 +717,255 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	liveSent(text: string): void {
+		// (Holding its text back, only entries went: its changes are still to be sent.)
+		const carried = !this.#barrier?.holding
+		this.#agreed = text
 		this.#onDisk = text
-		this.#pending = this.#dirty
-		this.#own.sent()
+		this.#pending = this.#dirty || this.data !== text
+		this.#own.sent(carried)
+		const barrier = this.#barrier
+		if (!barrier) return
+		// (Each change answered gets its full wait: one answered while holding for another restarts it.)
+		if (!barrier.sent()) return
+		this.#clearHoldTimer()
+		this.#holdTimer = setTimeout(() => this.#endHolding(), holdWait)
 	}
 
-	liveOps(): (SheetOp | RaceAnswer)[] {
-		return this.#own.take()
+	liveOps(): (SheetOp | RaceAnswer | BarrierEntry | LostLine)[] {
+		// (A change made once agreed goes out with the `done` that ends the others' holding, in one transaction. A line
+		// named lost goes with the text that takes it out, never ahead of it: held back while the text is.)
+		const lost: LostLine[] = this.#lost.length && !this.#barrier?.holding ? [{ kind: 'lost', lines: this.#lost.splice(0) }] : []
+		return [...this.#own.take(), ...(this.#barrier?.take() ?? []), ...lost]
+	}
+
+	/** Whether a structural change waits for the others here, or this device holds its sends for one (`barrier.ts`). */
+	get liveAgreeing(): boolean {
+		return !!this.#barrier && (this.#pendingChanges().length > 0 || !!this.#barrier.mine || this.#barrier.answered)
+	}
+
+	/** This device's structural changes not made yet: the one being agreed, then those queued behind it. */
+	#pendingChanges(): Waiting[] {
+		return this.#waiting ? [this.#waiting, ...this.#asked] : [...this.#asked]
+	}
+
+	/**
+	 * The note is about to be let go: its own changes not made are given up, said. Holding for another's change still
+	 * (only when sync stops, or the note was closed under it: Obsidian's letting go waits, `#agreedBeforeLeaving`),
+	 * what was typed meanwhile goes with the last send, racing that change, rather than be written over by the
+	 * document as it closes.
+	 */
+	liveLeaving(): void {
+		// (Holding what arrived for a race's answer: shown as merged, and it goes with the last send too. Exact only while
+		// the loser hasn't this device's change yet: having it, the loser does its own again after it, and what this one
+		// typed meanwhile, at its places before that, may land beside another record. Sync stopping can't wait: said.)
+		if (this.#held) {
+			this.#writeData()
+			const cells = this.#typedSince(this.#held.base, this.data)
+			if (cells.length) new Notice(`Oxidian: sync stopped while ${this.file?.basename ?? 'a spreadsheet'} waited for another device's answer to a change of rows or columns made at the same moment. What you typed in ${cells.join(', ')} was sent where those cells were before that answer, which may move their records: check them.`, 0)
+		}
+		this.#stopHolding()
+		const barrier = this.#barrier
+		if (!barrier) return
+		const given = this.#pendingChanges().length
+		if (this.#waiting?.timer) clearTimeout(this.#waiting.timer)
+		this.#waiting = null
+		this.#asked = []
+		if (barrier.mine) barrier.end(false)
+		if (given) new Notice(`Oxidian: ${given > 1 ? `${given} changes` : 'your change'} of rows or columns ${given > 1 ? "weren't" : "wasn't"} made: the others with ${this.file?.basename ?? 'the spreadsheet'} open hadn't answered when this pane let it go.`)
+		if (!barrier.answered) return
+		barrier.stopHolding()
+		this.#clearHoldTimer()
+	}
+
+	/**
+	 * Whether a change may be made now (the session's gate): a structural one, while others that may write have the
+	 * note open, is agreed with them first (`barrier.ts`), or refused with a notice where it can't be.
+	 */
+	#agree(before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel = false): boolean {
+		const live = this.#live
+		const barrier = this.#barrier
+		const op = lineOpBetween(before, next)
+		if (!live || live.readOnly || !barrier || !op) return true
+		const peers = peersOf(live.awareness)
+		if (this.#refused(peers)) return false
+		if (!peers.capable.length && !barrier.answered && !this.#waiting) return true
+		if (barrier.mine || this.#waiting) {
+			// (An undo or redo goes only as the next step, which this one waiting may change: `SheetSession.#travel`.)
+			if (travel) new Notice('Oxidian: a change of rows or columns is still waiting for the others to answer, so this undo or redo wasn\'t made. Try again in a moment.')
+			else this.#asked.push({ op, retry, travel, landed: [], timer: null })
+			return false
+		}
+		this.#waiting = { op, retry, travel, landed: [], timer: null }
+		// (Having answered another's change, this one is asked for once that one arrived, and made through it.)
+		if (!barrier.answered) this.#ask()
+		return false
+	}
+
+	/** Whether a present device that may write doesn't take part (`peersOf`): a structural change is refused, said. */
+	#refused(peers: Peers): boolean {
+		if (!peers.unable.length) return false
+		new Notice(`Oxidian: ${this.file?.basename ?? 'this spreadsheet'} is open somewhere its rows and columns can't be agreed (as text, or in an earlier version of Oxidian), so they can't be changed while it is.`)
+		return true
+	}
+
+	/** Asks the others present for this device's waiting change (or makes it, nobody being there to ask). */
+	#ask() {
+		const waiting = this.#waiting
+		const live = this.#live
+		const barrier = this.#barrier
+		if (!waiting || waiting.timer || !live || !barrier || barrier.mine) return
+		const peers = peersOf(live.awareness)
+		if (this.#refused(peers)) {
+			this.#waiting = null
+			this.#next(null)
+		} else if (!peers.capable.length) this.#next(this.#make(waiting))
+		else {
+			barrier.ask(waiting.op.sheet, peers.capable, Math.random().toString(36).slice(2, 12))
+			waiting.timer = setTimeout(() => this.#timedOut(), intentWait)
+			// (Every one present had gone quiet: none to wait for.)
+			if (this.#barrier?.mine?.ready) this.#makeAgreed()
+		}
+		live.changed()
+	}
+
+	/** This device's change was made (`made`: what it did to the lines) or not: the next one queued goes on, through it. */
+	#next(made: LineOp | null) {
+		const next = this.#asked.shift()
+		if (!next) return
+		if (made) for (const waiting of [next, ...this.#asked]) waiting.landed.push(made)
+		this.#waiting = next
+		// (Having answered another's meanwhile, it is asked for once that one arrived.)
+		if (!this.#barrier?.answered) this.#ask()
+	}
+
+	/** This device stopped holding for others' changes: its own change, ready or waiting to be asked for, goes on. */
+	#proceed() {
+		if (this.#barrier?.mine?.ready) this.#makeAgreed()
+		else this.#ask()
+	}
+
+	/** Every answer to this device's structural change came: it is made now (`#make`), and the others stop holding. */
+	#makeAgreed() {
+		const waiting = this.#waiting
+		if (!waiting || !this.#barrier?.mine) return
+		const made = this.#make(waiting)
+		this.#barrier.end(!!made)
+		this.#live?.changed()
+		this.#next(made)
+	}
+
+	/**
+	 * Makes this device's waiting structural change: as asked, when no other change of rows or columns came
+	 * meanwhile; else as it is after those (`transformRuns`, the record the person meant, not the place), or, where
+	 * there is no exact way, not at all, said.
+	 * @returns what it did to the lines, or null when it wasn't made
+	 */
+	#make(waiting: Waiting): LineOp | null {
+		if (waiting.timer) clearTimeout(waiting.timer)
+		this.#waiting = null
+		const before = this.#session.spreadsheet
+		const through = waiting.landed.length ? transformRuns([waiting.op], waiting.landed, false) : null
+		const again = through?.[0].length === 1 ? through[0][0] : null
+		// (One the others' left where it was is made as asked, on the sheet as it is now: so it keeps all it does
+		// beyond the lines, such as the selection after it, or a sort's order read from the values there now.)
+		const asAsked = !waiting.landed.length || (!!again && sameLineOp(again, waiting.op))
+		const made = asAsked ? waiting.retry() : !waiting.travel && !!again && this.#session.apply((s) => madeBy(replayOp(s, again), s, again), {}, false)
+		// (An undo or redo gone as asked that couldn't be says why itself: `SheetSession.#travel`.)
+		if (!made && !(waiting.travel && asAsked)) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\'t made. Try again.')
+		const op = made ? lineOpBetween(before, this.#session.spreadsheet) : null
+		// (Lines named lost before it, held back while holding, were named as the text had them then.)
+		if (op && this.#lost.length) this.#lostThroughOps([op], before)
+		return op
+	}
+
+	/**
+	 * No answer came in time (`intentWait`) from some present: they are taken as away (`Barrier.silence`), as an
+	 * offline device is, and the change is made without them (what they typed meets it later: `own-changes.ts`).
+	 */
+	#timedOut() {
+		const barrier = this.#barrier
+		const waiting = this.#waiting
+		if (!waiting || !barrier?.mine) return
+		// (Heard from lately: there, only slow. Made without it, what it sent before it knew of the change would race it,
+		// through the fallback's known misses: refused instead, and said.)
+		const awareness = this.#live?.awareness
+		if (barrier.unanswered.some((client) => Date.now() - (awareness?.meta.get(client)?.lastUpdated ?? 0) < awayAfter)) {
+			this.#waiting = null
+			barrier.end(false)
+			new Notice(`Oxidian: your ${waiting.travel ? 'undo or redo' : 'change of rows or columns'} wasn't made: someone with ${this.file?.basename ?? 'the spreadsheet'} open didn't answer in time. Try again in about 20 seconds.`)
+			this.#live?.changed()
+			this.#next(null)
+			return
+		}
+		const quiet = barrier.silence()
+		console.warn(`[Oxidian] ${this.file?.path}: ${quiet.length} device(s) with it open didn't answer in time; a change of rows or columns is made without them`)
+		// (Holding for another's change, it is made once that one arrived: `#proceed`.)
+		if (!barrier.holding) this.#makeAgreed()
+	}
+
+	/** The change this device held its sends for never came (its author went away): it sends again, and goes on. */
+	#endHolding() {
+		this.#holdTimer = null
+		if (!this.#barrier?.answered) return
+		console.warn(`[Oxidian] ${this.file?.path}: a change of rows or columns another device asked for never came; sending again`)
+		this.#barrier.stopHolding()
+		this.#proceed()
+		this.#live?.changed()
+		this.#settled()
+	}
+
+	#clearHoldTimer() {
+		if (this.#holdTimer) clearTimeout(this.#holdTimer)
+		this.#holdTimer = null
+	}
+
+	/** Takes part in the agreement while bound live (or stops): advertised in the note's awareness, which is watched. */
+	#joinAgreement(link: LiveLink | null) {
+		this.#unwatchPeers?.()
+		this.#unwatchPeers = null
+		if (this.#waiting?.timer) clearTimeout(this.#waiting.timer)
+		this.#waiting = null
+		this.#asked = []
+		this.#clearHoldTimer()
+		this.#barrier = link ? new Barrier(link.awareness.clientID) : null
+		if (!link) return
+		this.#advertise(link)
+		// One that left isn't waited for (its edits meet the change later, as before): see `barrier.ts`.
+		const onChange = () => {
+			if (this.#barrier?.mine && this.#barrier.present(peersOf(link.awareness).capable) && !this.#barrier.holding) this.#makeAgreed()
+		}
+		link.awareness.on('change', onChange)
+		this.#unwatchPeers = () => {
+			link.awareness.off('change', onChange)
+			link.awareness.setLocalStateField(sheetLiveField, null)
+		}
+	}
+
+	/** Tells the others with the note open that this view takes part, and whether it may write (`peersOf`). */
+	#advertise(link: LiveLink) {
+		const state: SheetLiveState = { barrier: 1, writes: !link.readOnly }
+		link.awareness.setLocalStateField(sheetLiveField, state)
 	}
 
 	liveAttach(link: LiveLink | null): void {
+		// The same note's link again (its level came, or changed): what is under way goes on, and the others never see
+		// this view drop out (`sheetLive` written over, not cleared first).
+		if (link && this.#live && link.awareness === this.#live.awareness) {
+			this.#live = link
+			this.#session.live = link
+			this.#advertise(link)
+			return
+		}
+		this.#opsSinceWrite = []
+		this.#lost = []
+		this.#lostIn = []
 		if (this.#held) clearTimeout(this.#held.timer)
 		// (Bound afresh, or let go: what was held is in the live document, which a binding hands over whole.)
 		this.#held = null
 		this.#live = link
 		this.#session.live = link
+		this.#joinAgreement(link)
+		this.#settled()
 		// (Bound afresh, or let go: nothing made before races what comes now.)
 		this.#own.reset(this.#session.spreadsheet)
 		if (link) return
@@ -518,9 +979,34 @@ export class SheetView extends TextFileView implements LiveHost {
 	#writeData() {
 		if (!this.#dirty) return
 		const spreadsheet = this.#session.spreadsheet
-		this.data = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
-		// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+		const written = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+		if (!this.#live) {
+			this.data = written
+			// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+			this.#dirty = false
+			return
+		}
+		// (In the order the text has its lines, keeping own ones the parser passed over: see the section note.)
+		const live = writtenLive(this.data, written, (line) => this.#own.ownLineNow(line))
+		this.data = live.text
+		this.#own.wrote()
 		this.#dirty = false
+		// (Their authors are told: the entries go with the next send, this one's text being taken already.)
+		const ops = this.#opsSinceWrite.splice(0)
+		if (live.dropped.length) {
+			const held = this.#lost.splice(0)
+			this.#lost.push(...live.dropped)
+			this.#lostThroughOps(ops, spreadsheet)
+			this.#lost.unshift(...held)
+			this.#live?.changed()
+		}
+		if (!live.reread) return
+		// An own value took a record's place: shown, and the values section written again from it.
+		const read = readSheetNote(this.data).spreadsheet
+		this.#session.load(read, false)
+		this.#own.seen(this.#session.spreadsheet)
+		this.#dirty = true
+		this.#writeData()
 	}
 
 
@@ -610,6 +1096,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		} else {
 			const merged = mergeSheets(readSheetNote(this.#onDisk).spreadsheet, ours, theirs)
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} cell(s) or sheet(s) also changed elsewhere`)
+			// (Bound live, the other value's author is told: it goes out with the send that writes ours over it.)
+			if (this.#live) this.#lost.push(...lostCells(merged.conflicts, theirs))
 			next = merged.spreadsheet
 			this.data = text
 			this.#dirty = true
@@ -631,6 +1119,43 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#own.seen(session.spreadsheet)
 		if (this.#dirty) this.#writeData()
 		this.#comments?.textChanged()
+	}
+
+	/**
+	 * A save while holding for another device's change (`barrier.ts`) writes the cells typed meanwhile where they are
+	 * before that change, which may move their records. Obsidian quitting leaves just that on disk (it saves the view
+	 * and unbinds nothing), and sync merges it into the note on the next start, beside whatever record then took those
+	 * places. So the cells are remembered until a save made outside a hold, and the next run's opening of the note
+	 * names them (`#tellHeldAtSave`).
+	 */
+	#heldAtSave(written: string) {
+		const fileId = this.#live?.fileId
+		if (!fileId || !this.#holds()) return
+		const cells = this.#typedSince(this.#held?.base ?? this.#agreed, written)
+		if (!cells.length) return
+		this.app.saveLocalStorage(heldKey, { ...heldSaves(this.app), [fileId]: { run: thisRun, name: this.file?.basename ?? fileId, cells } })
+		this.#heldRecorded = fileId
+	}
+
+	/**
+	 * The cells `text` holds that `base` doesn't (`Sheet!A1`): what this device typed since `base`. Holding for
+	 * another's change, that is the text last agreed, which each arrival moves on as it is taken in; holding for a
+	 * race's answer, its own text as the hold began (what arrived meanwhile isn't taken in).
+	 */
+	#typedSince(base: string, text: string): string[] {
+		const sheets = readSheetNote(text).spreadsheet
+		const agreed = new Map(readSheetNote(base).spreadsheet.cells.map((cell) => [`${cell.sheet}!${cell.cell}`, cell.input]))
+		const name = (sheet: string) => sheets.sheets.find((one) => one.sheet === sheet)?.name ?? sheet
+		return sheets.cells.filter((cell) => agreed.get(`${cell.sheet}!${cell.cell}`) !== cell.input).map((cell) => `${name(cell.sheet)}!${cell.cell}`)
+	}
+
+	/** The hold ended here: what `#heldAtSave` recorded is forgotten (this device saves the note as agreed from now). */
+	#forgetHeldAtSave() {
+		if (!this.#heldRecorded) return
+		const all = heldSaves(this.app)
+		delete all[this.#heldRecorded]
+		this.app.saveLocalStorage(heldKey, Object.keys(all).length ? all : null)
+		this.#heldRecorded = null
 	}
 
 	/** The values table was edited by hand (the block wasn't): it will be written afresh, and the first time that happens, a notice says so. */

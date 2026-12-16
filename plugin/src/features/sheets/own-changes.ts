@@ -13,9 +13,21 @@
 	  them (`ArrivedOp.unseen`, Yjs causality), to where their record went (`op-rebase.ts`), and never touches anyone
 	  else's cells. The change's author does nothing: the edit's line arrives later, moved.
 	→ KEY: only edits the author hadn't received move. One it had was moved along with everything else, and moving
-	  it again could take out a twin line the change put at its old place.
+	  it again could take out a twin line the change put at its old place. But its LINE moved too: an edit already
+	  moving (begun by an earlier change in the batch, or done again by a race's loser) looks for its line where
+	  the change put it (`carriedAlong`), not where it was.
+	→ KEY: an edit moved to where its record went leaves its old line behind for whoever hadn't the move. A device
+	  that had that line, but not the move, and made a structural change, moved a copy of it (its own line now) with
+	  every other: the edit's author takes that copy out too (`Left`), or the value shows twice.
 	→ KEY: own edits follow this device's own structural changes as they are made (`#carryOwn`), so each is always
-	  known where the text has it now.
+	  known where the text has it now. Undo and redo over a structural change are one too (its inverse, or it again:
+	  `SheetSession.#travel` tells it so), carried and sent like any.
+	→ KEY: with the others present that take part, a structural change is agreed first (`barrier.ts`): every one
+	  of them sent all it had before it is made and holds what it types until it arrives, so no edit of theirs
+	  races it. Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one
+	  arriving (none of the others' edits is unseen). Everything below is the fallback: a device that was offline,
+	  didn't answer in time or let go at once while holding (`barrier.ts`'s GOTCHAs), one of an earlier version, or a change
+	  made with nobody present.
 	→ KEY: two structural changes at the same moment: BOTH apply. On any two sheets, not just one: a change rewrites
 	  the formulas on other sheets that read the lines it moved. Which one adjusts is decided the same way on both
 	  devices, once per race: the first own change the other's raced, against the first of the other author's that
@@ -39,17 +51,21 @@
 	    and left this device out (`gap`);
 	  - an edit older than the last `maxEdits`, or one of more than `maxChanged` cells changed at once;
 	  - a sort of more than `maxCarriedRows` rows;
-	  - UNDO of a structural change: its cells are kept as edits. Redo hands back the change itself, and is carried.
 	→ GOTCHA: also not worked out:
 	  - With three devices, an edit raced by two structural changes made at the same moment may follow the one done
 	    again later. A second race on a sheet in the batch that settled a first only says to check that sheet.
 	  - A winner whose loser never answers stops waiting after `maxAnswerWait` (the view), and shows the text merged
 	    as it is. That loser went away between its change going out and ours arriving.
+	  - A structural change made here while holding what arrived (a race won, its answer not in yet) is made on
+	    what this device showed, without the loser's change: at the others it can land a line off, and an edit can
+	    end beside the wrong record or twice.
+	  The stepped probe with nobody present (`LIVE_PROBE_BARRIER=0`, `view.test.ts`) finds these, most of them with
+	  three people; its fallback slice pins the ones it meets with two.
 	→ NOTE: a draft (a cell being typed in, not committed) still follows rule v5 (`line-shift.ts`) when a change
 	  arrives, with or without these.
 */
 
-import { cellLine, cellRecordKey, readSheetNote } from './format'
+import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
@@ -79,6 +95,24 @@ interface OwnEdit {
 	send: number | null
 	/** For keeping the latest `maxEdits`. */
 	order: number
+	/**
+	 * Its line as the text had it at this device's last write (`wrote`; unset: not written since it was made). It
+	 * differs from `line` once an own structural change carried it since (`#carryOwn`).
+	 */
+	written?: string | null
+	/** For an edit moved to where its record went (`place`): the line it left, see `Left`. */
+	left?: Left
+}
+
+/**
+ * The line an own edit left when it moved where its record went: where the text had it, as it was, and the send
+ * that carried it. A device that had it but not the move, making a structural change, moved a copy of it with every
+ * other line (`#follow` takes that copy out, `CellMove.copies`); without that, the value shows twice.
+ */
+interface Left {
+	at: string
+	line: string
+	send: number
 }
 
 /** One cell's own edits, oldest first. */
@@ -136,6 +170,12 @@ export class OwnChanges {
 	#known: Spreadsheet | null = null
 	/** Own cell edits, by `cellKeyOf`. */
 	#cells = new Map<string, OwnCell>()
+	/**
+	 * Text typed here lately, the newest last (`maxEdits` kept), each in the cell it is in now (followed through every
+	 * structural change, own or arriving): what `lostOwn` knows for this device's own. Apart from `#cells`, which
+	 * forgets an edit another device's structural change moved.
+	 */
+	#typed: { sheet: string; at: string; input: string }[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -159,6 +199,7 @@ export class OwnChanges {
 	reset(spreadsheet: Spreadsheet | null): void {
 		this.#known = spreadsheet
 		this.#cells.clear()
+		this.#typed = []
 		this.#ops = []
 		this.#outbox = []
 		this.#sends = 0
@@ -175,14 +216,16 @@ export class OwnChanges {
 	/**
 	 * A change made here, from what the view last had to `next`: a structural change goes out beside the text,
 	 * and the cells any other change edited are kept.
+	 * @returns the structural change it was, if one
 	 */
-	changed(next: Spreadsheet): void {
+	changed(next: Spreadsheet): LineOp | null {
 		const previous = this.#known
 		this.#known = next
-		if (!previous || previous === next) return
+		if (!previous || previous === next) return null
 		const op = lineOpBetween(previous, next)
 		if (op) this.#madeOp(previous, next, op)
 		else this.#madeEdits(previous, next)
+		return op
 	}
 
 	/** The structural changes made since last asked, and answers to races lost, to go out beside the text (`LiveTextView.ops`). */
@@ -215,16 +258,71 @@ export class OwnChanges {
 		return !this.#waiting.size
 	}
 
+	/**
+	 * Where this device's latest edit of a cell whose line the text had as `line` at the last write (`wrote`) is now:
+	 * its line, carried by any own structural change since, or null when `line` is no such edit's (someone else's, an
+	 * older edit of ours, or one too old to be kept).
+	 */
+	ownLineNow(line: string): string | null {
+		for (const cell of this.#cells.values()) {
+			const latest = cell.edits.at(-1)
+			if (latest?.written === line) return latest.line
+		}
+		return null
+	}
+
+	/**
+	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
+	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
+	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
+	 * person, once; else null. Of several such, the one in the cell the line names.
+	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
+	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
+	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
+	 */
+	lostOwn(line: string, text: string): string | null {
+		const lost = parseSheet(line).cells[0]
+		if (!lost?.input) return null
+		const cells = readSheetNote(text).spreadsheet.cells
+		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
+		// they arrive, which a race done again reorders.)
+		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
+		const holds = (typed: { sheet: string; at: string; input: string }) =>
+			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && cell.input === typed.input) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
+		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
+		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
+		if (!which) return null
+		this.#typed.splice(this.#typed.indexOf(which), 1)
+		return `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
+	}
+
+	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
+	#typedThrough(op: LineOp, sheets: Spreadsheet): void {
+		this.#typed = this.#typed.flatMap((typed) => {
+			if (typed.sheet !== op.sheet) return [typed]
+			const at = movedAddress(sheets, typed.sheet, typed.at, op)
+			return at ? [{ ...typed, at }] : []
+		})
+	}
+
+	/** The view wrote its text: every own edit's line is the text's now (see `ownLineNow`). */
+	wrote(): void {
+		for (const cell of this.#cells.values()) for (const edit of cell.edits) edit.written = edit.line
+	}
+
 	/** No answer came in time (a loser that went away): what arrived is shown as it is, and none is awaited. */
 	stopWaiting(): void {
 		this.#waiting.clear()
 	}
 
-	/** The view's text was sent: every change made since went with this send. */
-	sent(): void {
+	/**
+	 * A send went out (one the binding counts): every change made since went with it, unless `carried` is false (only
+	 * entries went, the view holding its text back: `barrier.ts`), and they are still to be sent.
+	 */
+	sent(carried = true): void {
 		this.#sends++
-		for (const cell of this.#cells.values()) for (const edit of cell.edits) edit.send ??= this.#sends
-		for (const own of this.#ops) own.send ??= this.#sends
+		if (carried) for (const cell of this.#cells.values()) for (const edit of cell.edits) edit.send ??= this.#sends
+		if (carried) for (const own of this.#ops) own.send ??= this.#sends
 		// (Sent long enough ago, no change can still race them: `keptSends`.)
 		const stale = this.#sends - keptSends
 		for (const [key, cell] of this.#cells) if (cell.edits.every((edit) => edit.send !== null && edit.send <= stale)) this.#cells.delete(key)
@@ -245,8 +343,6 @@ export class OwnChanges {
 		const moves = new Map<string, CellMove>()
 		const notices: string[] = []
 		let yielded: Yielded | null = null
-		/** Own edits followed through a race's loser's change done again: those it deleted are told of, line or not. */
-		const redone = new Set<string>()
 		for (let i = 0; i < arrivals.length; i++) {
 			const { op, unseen, gap, author } = arrivals[i]
 			if (isRaceAnswer(op)) {
@@ -256,6 +352,7 @@ export class OwnChanges {
 				continue
 			}
 			if (!isSheetOp(op) || !read.sheets.some((s) => s.sheet === op.sheet)) continue
+			this.#typedThrough(op, read)
 			const name = read.sheets.find((s) => s.sheet === op.sheet)!.name
 			// (On top of a race settled in this same batch, what a further change does can't be worked out here.)
 			if (yielded?.sheets.has(op.sheet)) {
@@ -288,24 +385,19 @@ export class OwnChanges {
 			const lost = op.redo ? this.#won.get(author) : undefined
 			const raced = Math.max(unseen, lost ?? 0)
 			// (Every sheet's: one change also rewrites the formulas on other sheets that read the lines it moved.)
-			for (const [key, cell] of this.#cells) {
-				this.#follow(key, cell, op, raced, read, moves)
-				if (lost !== undefined && moves.has(key)) redone.add(key)
-			}
+			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, unseen, read, moves)
 		}
 		const last = (move: CellMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
 		const wanted = [...moves.values()].filter((move) => move.again || move.to !== move.from || !sameCell(move.value, last(move)))
 		if (!wanted.length && !yielded && !notices.length) return null
-		const { spreadsheet, moves: kept } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
-		// Not found where they were put: rewritten by someone who had them, so they are no longer this device's to move.
-		// Unless deleted by a change done again: its author had them only by chance, and nobody chose to delete them.
-		const found = wanted.filter((move) => kept.includes(move) || (move.to === null && redone.has(cellKeyOf(move.sheet, move.from))))
-		for (const move of wanted) if (!found.includes(move)) this.#cells.delete(cellKeyOf(move.sheet, move.from))
-		if (!found.length && !yielded && !notices.length) return null
+		// (Each moves, its line found or written over; one whose line someone cleared ends, told of: `withoutOwnLines`.)
+		const { spreadsheet, cleared } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
 		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet) : spreadsheet
 		// (After own changes done again: the winner, holding what arrived until now, then takes all of it in at once.)
 		if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })
-		return { theirs, moves: found, notices }
+		// (Not one written again (`again`): after a race whose later changes weren't followed, its line may be anywhere.)
+		const ended = (move: CellMove) => cleared.includes(move) && !move.again
+		return { theirs, moves: wanted.map((move) => (ended(move) ? { ...move, to: null, cleared: true } : move)), notices }
 	}
 
 	/**
@@ -316,8 +408,9 @@ export class OwnChanges {
 	 */
 	place(fix: Fix, next: Spreadsheet): { spreadsheet: Spreadsheet; notices: string[] } {
 		const done = placeMoves(next, fix.theirs, fix.moves)
+		const left = new Map(done.moved.map((move) => [move, this.#leftBy(move)]))
 		for (const move of [...done.moved, ...done.lost]) this.#cells.delete(cellKeyOf(move.sheet, move.from))
-		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value)
+		for (const move of done.moved) this.#record(move.sheet, move.to!, move.expected, move.value, left.get(move))
 		const notices = [...fix.notices]
 		for (const move of done.lost) {
 			const typed = move.value?.input
@@ -325,6 +418,7 @@ export class OwnChanges {
 			const tail = typed ? `your text wasn't saved: ${typed}` : move.value && cellLine(move.value) ? `the formatting you set on ${move.from} wasn't kept` : null
 			if (!tail) continue
 			if (move.to !== null) notices.push(`${move.to} was changed elsewhere at the same moment, so ${tail}`)
+			else if (move.cleared) notices.push(`${move.from} was cleared elsewhere at the same moment, so ${tail}`)
 			else if (move.undone) notices.push(`${move.from} was on a row or column your undone change added, so ${tail}`)
 			else notices.push(`The row or column of ${move.from} was deleted elsewhere at the same moment, so ${tail}`)
 		}
@@ -359,21 +453,46 @@ export class OwnChanges {
 	/**
 	 * One cell's own edits, through one arriving change: followed to where it took their record when its author
 	 * hadn't received them, else (moved along with everything else) forgotten if it moved them.
+	 * @param raced - the sends of ours to follow it with: those its author hadn't received, or more (`#won`)
+	 * @param unseen - the sends of ours its author hadn't received: one it had, it moved with every other line
+	 *   (`carriedAlong`), whether or not the edit follows it
 	 */
-	#follow(key: string, cell: OwnCell, op: LineOp, unseen: number, read: Spreadsheet, moves: Map<string, CellMove>): void {
-		const first = cell.edits.findIndex((edit) => this.#raced(edit.send, unseen))
+	#follow(key: string, cell: OwnCell, op: LineOp, raced: number, unseen: number, read: Spreadsheet, moves: Map<string, CellMove>): void {
+		const first = cell.edits.findIndex((edit) => this.#raced(edit.send, raced))
 		const started = moves.get(key)
 		if (first === -1) {
-			// Its author had them; after an earlier change that hadn't, where their line went can't be told.
+			// Its author had them, and moved their line with every other. After an earlier change in this batch that
+			// hadn't (a move begun), the move goes on from where that put the line, as well as to where its record went.
+			if (started) {
+				moves.set(key, carriedAlong(started, op, read))
+				return
+			}
 			const last = cell.edits.at(-1)!.value
 			const moved = movedCell(read, last ?? { sheet: cell.sheet, cell: cell.at }, op)
-			if (started || moved?.cell !== cell.at || (last && !sameCell(moved, last))) {
+			if (moved?.cell !== cell.at || (last && !sameCell(moved, last))) {
 				this.#cells.delete(key)
 				moves.delete(key)
 			}
 			return
 		}
-		moves.set(key, followed(started ?? this.#moveOf(cell, first), op, read))
+		// (Done again on what its author had by then: the edit's line went with every other.)
+		const sent = lastSent(cell.edits)
+		const had = !!sent && !this.#raced(sent.send, unseen)
+		const move = (had ? carriedAlong : followed)(started ?? this.#moveOf(cell, first), op, read)
+		moves.set(key, { ...move, ...this.#copyOf(cell, op, unseen, read, move) })
+	}
+
+	/**
+	 * Where `op`'s author, who had the line an own edit left when it moved (`Left`) but not the move, put a copy of
+	 * it: to be taken out with the edit's own line.
+	 */
+	#copyOf(cell: OwnCell, op: LineOp, unseen: number, read: Spreadsheet, move: CellMove): Pick<CellMove, 'copies'> {
+		const left = cell.edits.at(-1)?.left
+		if (!left || this.#raced(left.send, unseen)) return {}
+		const at = movedAddress(read, cell.sheet, left.at, op)
+		const copied = at ? movedCell(read, { ...(JSON.parse(left.line) as CellData), sheet: cell.sheet, cell: left.at }, op) : null
+		const line = copied ? cellLine(copied) : null
+		return at && line ? { copies: [...(move.copies ?? []), { at, line }] } : {}
 	}
 
 	/** A cell's own edits from the `first` an arriving change raced, as a move starting where they are. */
@@ -486,6 +605,7 @@ export class OwnChanges {
 	 * on other sheets stay where they are, their formulas reading `op`'s sheet rewritten as the change rewrote them.
 	 */
 	#carryOwn(op: LineOp, sheets: Spreadsheet): void {
+		this.#typedThrough(op, sheets)
 		const carried = new Map<string, OwnCell>()
 		for (const [key, cell] of this.#cells) {
 			this.#cells.delete(key)
@@ -517,12 +637,22 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
+		for (const { sheet, at, value } of changes) if (value?.input) this.#typed.push({ sheet, at, input: value.input })
+		this.#typed.splice(0, this.#typed.length - maxEdits)
+	}
+
+	/** The line a move leaves, where it really moves and that line was sent (see `Left`). */
+	#leftBy(move: CellMove): Left | undefined {
+		const sent = lastSent(this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits ?? [])
+		const at = move.lineAt ?? move.from
+		if (!move.line || sent?.send == null || move.to === at) return undefined
+		return { at, line: move.line, send: sent.send }
 	}
 
 	/** Keeps one own edit (not sent yet), forgetting the oldest past `maxEdits`. */
-	#record(sheet: string, at: string, original: CellData | null, value: CellData | null): void {
+	#record(sheet: string, at: string, original: CellData | null, value: CellData | null, left?: Left): void {
 		const written = (cell: CellData | null) => (cell && cellLine(cell) ? cell : null)
-		const edit: OwnEdit = { value: written(value), line: value ? cellLine(value) : null, original: written(original), send: null, order: this.#order++ }
+		const edit: OwnEdit = { value: written(value), line: value ? cellLine(value) : null, original: written(original), send: null, order: this.#order++, ...(left ? { left } : {}) }
 		const key = cellKeyOf(sheet, at)
 		const cell = this.#cells.get(key) ?? { sheet, at, edits: [] }
 		cell.edits.push(edit)
@@ -567,6 +697,21 @@ function differing<T>(a: readonly T[], b: readonly T[]): [readonly T[], readonly
 
 /** The last of some edits that was sent: its line is the one in the text. */
 const lastSent = (edits: readonly OwnEdit[]): OwnEdit | undefined => [...edits].reverse().find((edit) => edit.send !== null)
+
+/**
+ * A move carried by `op`, whose author had its line: that line is where `op` moved it (`CellMove.lineAt`,
+ * formulas and all, as it moved every line), and its record where `op` took it (`followed`).
+ * → GOTCHA: where the line went is where its record went (a change done again on what its author had, own edit
+ *   included), what the author has there is this edit: nothing else is expected there once its line is out.
+ */
+function carriedAlong(move: CellMove, op: LineOp, read: Spreadsheet): CellMove {
+	const at = move.lineAt ?? move.from
+	const now = movedAddress(read, move.sheet, at, op)
+	const was = move.line ? (JSON.parse(move.line) as CellData) : null
+	const line = now && was ? cellLine(movedCell(read, { ...was, sheet: move.sheet, cell: at }, op) ?? was) : null
+	const carried = { ...followed(move, op, read), lineAt: now ?? at, line }
+	return now !== null && now === carried.to ? { ...carried, expected: null } : carried
+}
 
 /**
  * A move carried one change further: to where `op` took its record, its value and what's expected there rewritten

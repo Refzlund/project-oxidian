@@ -29,7 +29,9 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { arrivedCells, withArrivedCells } from './arrived-cells'
+import { arrivedCells, arrivedThrough, withArrivedCells } from './arrived-cells'
+import { inverseOp } from './line-transform'
+import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText, shownValue } from './display'
@@ -47,6 +49,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
+import { isNewerFormat } from './format'
 import { cellShift, followedSelection, type SheetShift } from './line-shift'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
@@ -136,6 +139,12 @@ interface Snapshot {
 	selection: Selection
 	/** How many changes from other devices had arrived (`SheetSession.#arrivals`): later ones are put into it when it is gone back to. */
 	arrivals: number
+	/**
+	 * The structural change between this step and the next one (`lineOpBetween`), when that was one: made from this
+	 * one (a step to undo), or leading to it (a step to redo). Undo and redo do it, or its inverse, as a structural
+	 * change of their own (`#travel`).
+	 */
+	op?: LineOp
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -202,6 +211,8 @@ export interface Copied {
 
 /** Shown at the top while the note may only be read (`SheetSession.notice`). */
 const readOnlyNotice: SyncNotice = { icon: 'lucide-eye', label: 'Read only', detail: 'Read only: you can look and copy, but not change this spreadsheet' }
+/** Shown at the top while the note is in a format newer than this version knows (`SheetSession.newerFormat`). */
+const newerFormatNotice: SyncNotice = { icon: 'lucide-eye', label: 'Read only', detail: 'Read only: a newer version of Oxidian saved this spreadsheet. Update Oxidian to change it.' }
 
 /** No rows. */
 const noRows: ReadonlySet<number> = new Set()
@@ -233,16 +244,22 @@ export class SheetSession {
 	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
 	live: LiveLink | null = $state.raw(null)
 	/**
-	 * This person may only read the note (its live link says so): every change is refused where they all pass
-	 * (`apply`, undo and redo), and no cell editor opens (`startEdit`), so nothing typed vanishes unsaved.
+	 * This person may only read the note (its live link says so, or it is in a newer format: `newerFormat`): every
+	 * change is refused where they all pass (`apply`, undo and redo), and no cell editor opens (`startEdit`), so
+	 * nothing typed vanishes unsaved.
 	 * Selecting, scrolling, copying and their place for others go on. Reactive.
 	 */
 	get readOnly(): boolean {
-		return !!this.live?.readOnly
+		return !!this.live?.readOnly || this.newerFormat
 	}
+	/**
+	 * The spreadsheet shown was saved in a format newer than this version knows (`isNewerFormat`, read on every
+	 * `load`): it may only be read here, as `readOnly` says, and the person is told once it is. Reactive.
+	 */
+	newerFormat = $state(false)
 	/** What shows at the top middle: sync's notice while it needs attention, else "Read only" while the note is. */
 	get notice(): SyncNotice | null {
-		return this.syncNotice ?? (this.readOnly ? readOnlyNotice : null)
+		return this.syncNotice ?? (this.newerFormat ? newerFormatNotice : this.readOnly ? readOnlyNotice : null)
 	}
 	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
 	copied: Copied | null = $state.raw(null)
@@ -353,6 +370,9 @@ export class SheetSession {
 	 * an older sheet over work that arrived from another device.
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
+		const newer = isNewerFormat(spreadsheet)
+		if (newer && !this.newerFormat) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
+		this.newerFormat = newer
 		if (fresh) {
 			this.#clearHistory()
 			this.editing = null
@@ -365,6 +385,16 @@ export class SheetSession {
 		const before = this.spreadsheet
 		this.#keepHistory(before, spreadsheet)
 		this.#setSpreadsheet(spreadsheet, false)
+		this.#followInto(before, spreadsheet)
+	}
+
+	/**
+	 * @description The tab, the selection and the cell being typed in, followed from `before` into `spreadsheet` (just
+	 * shown), as a change from elsewhere moves them (see `load`); also for a change of this person's own made later,
+	 * once the others agreed it (`gate`), when they may have selected or begun typing meanwhile.
+	 * @sideeffect may end the edit, telling the person what was typed and not saved
+	 */
+	#followInto(before: Spreadsheet, spreadsheet: Spreadsheet) {
 		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
 		const editing = this.editing
 		const shown = this.sheetId
@@ -467,40 +497,54 @@ export class SheetSession {
 	 *
 	 * @returns Whether anything changed.
 	 */
-	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}): boolean {
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}, gated = true): boolean {
 		// (Every command's change passes here: refusing it here refuses them all, menus and keys alike.)
 		if (this.readOnly) return false
 		const before = this.spreadsheet
 		const next = change(before)
-		// As in Sheets, the copied range's outline goes with any change but pasting it again.
-		if (!after.keepCopied && next !== before) this.copied = null
 		if (next === before) {
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 			return false
 		}
+		// Held back (a structural change agreed with the others first): made later, from what is there then.
+		if (gated && this.gate && !this.gate(before, next, () => this.apply(change, after, false))) return false
+		// (Made later, the place it left the person at is gone by: what they selected or began typing meanwhile follows.)
+		const later = !gated
+		// As in Sheets, the copied range's outline goes with any change but pasting it again.
+		if (!after.keepCopied) this.copied = null
 		// Anchors this edit takes away: their threads no longer follow them through undo (`comment-host.ts`).
 		const comments = this.host.comments
 		if (comments?.following) {
 			const { gone } = cellThreadsMoved(before, next)
 			if (gone.length) comments.anchorsTaken(gone)
 		}
-		this.history.push(this.#snapshot())
+		this.history.push({ ...this.#snapshot(), op: lineOpBetween(before, next) ?? undefined })
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
-		if (after.sheetId) this.sheetId = after.sheetId
-		if (after.selection) this.selection = after.selection
+		if (later) this.#followInto(before, next)
+		else {
+			if (after.sheetId) this.sheetId = after.sheetId
+			if (after.selection) this.selection = after.selection
+		}
 		if (!next.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(next)[0].sheet
 		this.onChange(next)
 		return true
 	}
 
+	/**
+	 * Asked before a change is made (`apply`, and undo or redo over a structural change: `#travel`): false holds it
+	 * back, and `retry` makes it later, unasked, from the spreadsheet as it is then (the view agrees structural
+	 * changes with the others first: `barrier.ts`). `travel`: an undo or redo, which can only be gone as it was.
+	 */
+	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
+
 	undo() {
-		this.#travel((current) => this.history.undo(current))
+		this.#travel(true)
 	}
 
 	redo() {
-		this.#travel((current) => this.history.redo(current))
+		this.#travel(false)
 	}
 
 	/** Outside values changed (other notes, variables, the clock): formulas reading them are calculated again. */
@@ -519,24 +563,62 @@ export class SheetSession {
 		if (changed.size || this.spreadsheet.charts.some(isSheetPlot)) this.version++
 	}
 
-	#travel(step: (current: Snapshot) => Snapshot | null) {
+	/**
+	 * Goes one step back (undo) or on (redo). A step over a structural change is that change's inverse (or the change
+	 * again), made as one: told to the view as such (`madeBy`), agreed with the others first like any (`gate`), and
+	 * cells changed elsewhere since follow their records through it.
+	 * @param held - the step asked for, when gone later, once agreed (the gate's `retry`): it goes only if it is still
+	 *   the next one, else nothing does, said (an edit made meanwhile is the next one to undo, and leaves nothing to redo)
+	 * @returns whether it went
+	 */
+	#travel(back: boolean, held?: Snapshot): boolean {
 		// (Undo writes the note as any change does.)
-		if (this.readOnly) return
-		this.editing = null
-		const stepped = step(this.#snapshot())
-		if (!stepped) return
-		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`).
+		if (this.readOnly) return false
+		const current = this.#snapshot()
+		const stepped = back ? this.history.undo(current) : this.history.redo(current)
+		if (held && stepped !== held) {
+			if (stepped) this.#putBack(back, stepped)
+			this.host.notify(`your ${back ? 'undo' : 'redo'} wasn't made: the spreadsheet changed here while the others with it open were answering. Try again.`)
+			return false
+		}
+		if (!stepped) return false
+		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead.)
+		if (!held) this.editing = null
+		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
+		current.op = stepped.op
+		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
+		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
+		// structural step, where their records go.
+		const arrived = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
 		const since = new Map<string, CellData | null>()
-		for (const [key, { cell, at }] of this.#arrived) if (at > stepped.arrivals) since.set(key, cell)
-		const target = { ...stepped, spreadsheet: withArrivedCells(stepped.spreadsheet, since, this.spreadsheet) }
+		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
+		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
+		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
+		// Held back (agreed with the others first): the step stays where it was, and is gone later if still next.
+		if (op && !held && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, stepped), true)) {
+			this.#putBack(back, stepped)
+			return false
+		}
+		if (op) this.#arrived = arrived
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
+		const before = this.spreadsheet
 		this.historyVersion++
 		this.#setSpreadsheet(target.spreadsheet, false)
-		this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
-		this.selection = target.selection
+		if (held) this.#followInto(before, target.spreadsheet)
+		else {
+			this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
+			this.selection = target.selection
+		}
 		this.onChange(target.spreadsheet)
 		if (moved && (moved.gone.length || moved.back.length)) this.host.comments?.travelled(moved.gone, moved.back)
+		return true
+	}
+
+	/** A step just taken off one stack put back as it was (`#travel`, which didn't go): the other stack's top undone. */
+	#putBack(back: boolean, stepped: Snapshot) {
+		if (back) this.history.redo(stepped)
+		else this.history.undo(stepped)
 	}
 
 	#snapshot(): Snapshot {

@@ -16,6 +16,8 @@
 
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
+import { movedCell } from './op-replay'
+import type { LineOp } from './sheet-ops'
 
 /** A cell's key across versions: `sheet!A1`. */
 export const cellKey = (cell: Pick<CellData, 'sheet' | 'cell'>) => `${cell.sheet}!${cell.cell}`
@@ -60,6 +62,25 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 	}
 	for (const [key, was] of old) if (contentOf(was) !== null) changed.set(key, null)
 	return changed
+}
+
+/**
+ * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
+ * now (an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on a line the
+ * change deletes is left out, as the change leaves it out.
+ * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
+ * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
+ * @param op - the change
+ */
+export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp): Map<string, T> {
+	const through = new Map<string, T>()
+	for (const [key, entry] of arrived) {
+		const sheet = key.slice(0, key.lastIndexOf('!'))
+		const address = key.slice(key.lastIndexOf('!') + 1)
+		const moved = movedCell(sheets, entry.cell ?? { sheet, cell: address }, op)
+		if (moved) through.set(cellKey(moved), { ...entry, cell: entry.cell ? moved : null })
+	}
+	return through
 }
 
 /**

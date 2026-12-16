@@ -25,6 +25,8 @@ export interface LiveLink {
 	 * changes (the server's answer came after binding), the view is given a new link (`liveAttach` again).
 	 */
 	readonly readOnly: boolean
+	/** The note's id in sync, which a rename doesn't change. Optional. */
+	readonly fileId?: string
 }
 
 /**
@@ -64,6 +66,23 @@ export interface LiveHost {
 	 * (`LiveTextView.held`): nothing is sent meanwhile. Optional: a view without it never holds.
 	 */
 	liveHeld?(): boolean
+	/**
+	 * The binding is about to let the note go (`ViewBindings.unbind`): anything the view holds back from its sends
+	 * goes with the last one, which follows at once. Optional.
+	 */
+	liveLeaving?(): void
+	/**
+	 * While the view, letting its note go, still waits for something it must take in first (a spreadsheet holding
+	 * its sends for a change another device asked for: `barrier.ts`), what settles once it did and committed what
+	 * was being typed: the binding lets the note go then, sending that, not before (`ViewBindings.unbind`). Null when
+	 * nothing is waited for. Optional.
+	 */
+	liveSettling?(): Promise<void> | null
+	/**
+	 * The note it is bound to was renamed to `path` (`ViewBindings.fileRenamed`). A view Obsidian is closing gets no
+	 * `onRename` (it unloads before it closes), so one still letting its note go learns it only here. Optional.
+	 */
+	liveRenamed?(path: string): void
 }
 
 /** Whether a view can be bound live. */

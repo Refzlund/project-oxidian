@@ -14,6 +14,7 @@ import { sortRange } from './sort'
 import { deleteLines, insertLines, moveLines } from './structure'
 import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
+import { lineOpBetween } from './sheet-ops'
 
 /*
 	The real `SheetSession`, compiled for bun: its runes only run once Svelte's compiler has turned them
@@ -23,6 +24,10 @@ import type { SheetSession as Session } from './session.svelte'
 
 	→ NOTE: other test files stand a fake in for `./session.svelte` (`mock.module`); this copy has its own
 	  path, so it is never the fake, whichever file runs first.
+	→ GOTCHA: a relative import is made absolute exactly as bun resolves it (`Bun.resolveSync`, spelled as it gives
+	  it), not by joining paths. Bun keeps a module per spelling: a joined path (here, or in another test file run
+	  before this one that compiles the session so: `cell-typeset.test.ts`) loaded a second copy of `sheet-ops.ts`,
+	  so a structural change the tests made (`structure.ts` tags it) read as none inside the session.
 */
 
 const here = import.meta.dir
@@ -36,8 +41,8 @@ async function compiled(name: string): Promise<string> {
 	return code.replace(/from\s*["']([^"']+)["']/g, (_, specifier: string) => {
 		const rune = runeModules.find((other) => specifier === `./${other}.svelte`)
 		if (rune) return `from './${rune}.svelte.js'`
-		const path = specifier.startsWith('.') ? join(here, specifier) : Bun.resolveSync(specifier, here)
-		return `from ${JSON.stringify(path.replace(/\\/g, '/'))}`
+		const path = Bun.resolveSync(specifier, here)
+		return `from ${JSON.stringify(path)}`
 	})
 }
 
@@ -360,6 +365,160 @@ describe('a note bound live read only (the real session)', () => {
 		session.commitEdit(null)
 		clearSelection(session)
 		expect([inputAt(session, 'A1'), saved(), session.notice]).toEqual([undefined, 2, null])
+	})
+})
+
+/*
+	Undo and redo over a structural change: done as a structural change of their own (its inverse, or it again),
+	told to the view as one and agreed with the others like any (the gate), and cells another device changed since
+	follow their records through it.
+*/
+describe('undo and redo of a structural change (the real session)', () => {
+	const records = () => spreadsheetWith({ A1: 'name1', B1: 'v1', A2: 'name2', B2: 'v2', A3: 'name3', B3: 'v3' })
+
+	test('undo is the change undone, and redo the change again, each told as a structural change', () => {
+		const session = sessionOn(records(), 'A1')
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		const inserted = session.spreadsheet
+		session.undo()
+		expect(lineOpBetween(inserted, session.spreadsheet)).toEqual({ kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: -1 })
+		expect(inputAt(session, 'A1')).toBe('name1')
+		const undone = session.spreadsheet
+		session.redo()
+		expect(lineOpBetween(undone, session.spreadsheet)).toEqual({ kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 })
+		expect(inputAt(session, 'A2')).toBe('name1')
+		// (An edit of cells alone is undone as before: no structural change.)
+		session.select(parseRange('C2')!.start)
+		session.startEdit({ text: 'x' })
+		session.commitEdit(null)
+		const typed = session.spreadsheet
+		session.undo()
+		expect(lineOpBetween(typed, session.spreadsheet)).toBeNull()
+	})
+
+	test('held back by the gate, the step stays where it was, and is gone once let through', () => {
+		const session = sessionOn(records(), 'A1')
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		const asked: { travel?: boolean }[] = []
+		let retry: (() => boolean) | null = null
+		session.gate = (_before, _next, again, travel) => {
+			asked.push({ travel })
+			retry = again
+			return false
+		}
+		const deleted = session.spreadsheet
+		session.undo()
+		expect([session.spreadsheet, session.history.canUndo, session.history.canRedo, asked]).toEqual([deleted, true, false, [{ travel: true }]])
+		expect(retry!()).toBe(true)
+		expect([inputAt(session, 'A2'), inputAt(session, 'B2'), session.history.canUndo, session.history.canRedo]).toEqual(['name2', 'v2', false, true])
+	})
+
+	/** A session whose structural changes wait at the gate (the others agreeing them); `let` makes the last one. */
+	function heldSession() {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'name1', A2: 'name2', A3: 'name3', A4: 'name4', A5: 'name5', A6: 'name6' }), true)
+		let retry: (() => boolean) | null = null
+		const hold = () =>
+			(session.gate = (before, next, again) => {
+				// (As the view: only a structural change waits.)
+				if (!lineOpBetween(before, next)) return true
+				retry = again
+				return false
+			})
+		return { session, told, hold, let: () => retry!() }
+	}
+
+	test('a change made once agreed takes the cell being typed in (begun meanwhile) and the selection with it', () => {
+		const { session, hold, let: made } = heldSession()
+		hold()
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		session.select(parseRange('B5')!.start)
+		session.startEdit({ text: 'for name5' })
+		expect(made()).toBe(true)
+		expect([session.editing?.row, session.selection.active]).toEqual([3, { row: 3, col: 1 }])
+		session.commitEdit(null)
+		expect([inputAt(session, 'A4'), inputAt(session, 'B4')]).toEqual(['name5', 'for name5'])
+	})
+
+	test('an undo held while an edit was made meanwhile is not made (that edit is the next one to undo), said', () => {
+		const { session, told, hold, let: made } = heldSession()
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		hold()
+		session.undo()
+		session.select(parseRange('C3')!.start)
+		session.startEdit({ text: 'meanwhile' })
+		session.commitEdit(null)
+		expect(made()).toBe(false)
+		expect([inputAt(session, 'A2'), inputAt(session, 'C3')]).toEqual(['name1', 'meanwhile'])
+		expect(told).toEqual(["your undo wasn't made: the spreadsheet changed here while the others with it open were answering. Try again."])
+		// Both steps are still there to undo, the edit first.
+		session.gate = null
+		session.undo()
+		expect([inputAt(session, 'A2'), inputAt(session, 'C3')]).toEqual(['name1', undefined])
+		session.undo()
+		expect(inputAt(session, 'A1')).toBe('name1')
+	})
+
+	test('a redo held while an edit was made meanwhile is not made (nothing is left to redo), said', () => {
+		const { session, told, hold, let: made } = heldSession()
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		session.undo()
+		hold()
+		session.redo()
+		session.select(parseRange('C3')!.start)
+		session.startEdit({ text: 'meanwhile' })
+		session.commitEdit(null)
+		expect(made()).toBe(false)
+		expect(inputAt(session, 'A1')).toBe('name1')
+		expect(told).toEqual(["your redo wasn't made: the spreadsheet changed here while the others with it open were answering. Try again."])
+	})
+
+	test("a cell changed elsewhere since follows its record through the undo, and back through the redo", () => {
+		const session = sessionOn(records(), 'A1')
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		// Another device changes name2's value, on row 3 now.
+		session.load(parseSheet(serializeSheet({ ...session.spreadsheet, cells: session.spreadsheet.cells.map((c) => (c.cell === 'B3' ? { ...c, input: 'theirs' } : c)) })), false)
+		session.undo()
+		expect([inputAt(session, 'A2'), inputAt(session, 'B2'), inputAt(session, 'B3')]).toEqual(['name2', 'theirs', 'v3'])
+		const undone = session.spreadsheet
+		session.redo()
+		expect([inputAt(session, 'A3'), inputAt(session, 'B3'), inputAt(session, 'B4')]).toEqual(['name2', 'theirs', 'v3'])
+		// (Redone onto a version read back from the note, which no change tagged: the step itself knows the change.)
+		expect(lineOpBetween(undone, session.spreadsheet)).toEqual({ kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 })
+	})
+})
+
+/*
+	A spreadsheet a newer version of Oxidian saved (its header's `version` above `sheetFormatVersion`): read only,
+	whoever shows it (the view and the inline sheet load it through the session), and the person is told once.
+*/
+describe('a spreadsheet in a newer format (the real session)', () => {
+	/** `cells`, saved by format version `version`, as a note read back holds it. */
+	const savedBy = (version: number, cells: Record<string, string>) => parseSheet(serializeSheet({ ...spreadsheetWith(cells), header: { type: 'oxidian-sheet', version } }))
+
+	test('it opens read only, said once, and nothing changes it; one this version knows opens as before', () => {
+		const told: string[] = []
+		let saved = 0
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0], () => saved++)
+		session.load(savedBy(2, { A1: '1' }), true)
+		session.load(savedBy(2, { A1: '2' }), false)
+		expect(told).toEqual(['a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.'])
+		expect([session.readOnly, session.notice?.label, session.notice?.detail]).toEqual([true, 'Read only', 'Read only: a newer version of Oxidian saved this spreadsheet. Update Oxidian to change it.'])
+		session.select(parseRange('A1')!.start)
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		clearSelection(session)
+		insertRows(session, 'above')
+		expect([inputAt(session, 'A1'), saved]).toEqual(['2', 0])
+		session.load(savedBy(1, { A1: '3' }), false)
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		expect([session.readOnly, session.notice, inputAt(session, 'A1'), saved]).toEqual([false, null, '5', 1])
+	})
+
+	test("today's notes say version 1, as they always did: nothing written changes", () => {
+		expect(serializeSheet(spreadsheetWith({ A1: '1' })).split('\n')[0]).toBe('{"type":"oxidian-sheet","version":1}')
 	})
 })
 

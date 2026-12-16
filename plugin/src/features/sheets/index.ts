@@ -8,7 +8,7 @@ import { hasSheetFlag, newSheetNote } from './format'
 import { registerImportExport } from './import-export'
 import { registerSheetsInNotes } from './in-notes'
 import { registerSheetCommands } from './palette'
-import { SheetView, sheetViewType } from './view'
+import { SheetView, sheetViewType, tellHeldSaves } from './view'
 import { registerSheetViewStore } from './view-store'
 import { statusBarHidingViews } from '../drawings/status-bar'
 
@@ -29,6 +29,8 @@ export function registerSheets(plugin: OxidianPlugin, variables: VariablesServic
 	let modes: ReturnType<typeof registerNoteKind> | null = null
 	const viewModes = { openAsMarkdown: (leaf: WorkspaceLeaf) => modes?.openAsMarkdown(leaf) }
 	plugin.registerView(sheetViewType, (leaf) => new SheetView(leaf, plugin, cells, viewModes))
+	// (Spreadsheets saved while holding as Obsidian closed, last time: named now, opened or not.)
+	tellHeldSaves(plugin.app)
 	modes = registerNoteKind(plugin, {
 		viewType: sheetViewType,
 		label: 'spreadsheet',

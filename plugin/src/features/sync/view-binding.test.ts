@@ -56,6 +56,12 @@ class TextHost implements LiveHost {
 	lastSavedData: string | null = null
 	link: LiveLink | null = null
 	attached: (LiveLink | null)[] = []
+	/** What the view still waits for, letting its note go (a spreadsheet holding its sends for another's change). */
+	settling: Promise<void> | null = null
+	/** What the view does as it is let go (a spreadsheet sending what it held back). */
+	liveLeaving?: () => void
+	/** What the view does when told its note was renamed. */
+	liveRenamed?: (path: string) => void
 	constructor(
 		public path: string | null,
 		public text: string
@@ -74,6 +80,9 @@ class TextHost implements LiveHost {
 	liveAttach(link: LiveLink | null) {
 		this.link = link
 		this.attached.push(link)
+	}
+	liveSettling() {
+		return this.settling
 	}
 	/** A local edit. */
 	type(text: string) {
@@ -315,4 +324,152 @@ test("closed by the server after the view moved on (no refresh yet): released ag
 	for (const fn of notes.get('One.md')!.closedFns) fn('deleted')
 	expect(notes.get('One.md')!.released).toBe(true)
 	expect(notes.get('One.md')!.base).toBeUndefined()
+})
+
+/** A host waiting for what it must take in before it lets go, and the call that ends the wait. */
+function settlingHost(path: string, text: string) {
+	const host = new TextHost(path, text)
+	let settle = () => {}
+	host.settling = new Promise<void>((resolve) => (settle = resolve))
+	return { host, settle }
+}
+
+test('a view closed while it waits for what it must take in first stays bound until it did, and its text then is sent', async () => {
+	const { host, settle } = settlingHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	hosts.length = 0
+	await bindings.refresh()
+	await bindings.refresh()
+	const note = notes.get('Budget.md')!
+	expect(note.closed).toBe(false)
+	expect(host.link).not.toBeNull()
+	// (It took in the change it waited for, its own edits carried through it.)
+	host.text = 'a\ncarried\n'
+	host.settling = null
+	settle()
+	await Bun.sleep(0)
+	expect(note.text.toString()).toBe('a\ncarried\n')
+	expect(note.closed).toBe(true)
+	expect(host.link).toBeNull()
+	expect(host.attached.filter((link) => link === null)).toHaveLength(1)
+})
+
+test('sync stopping lets such a view go at once, with what it has: nothing waits on a plugin unloading', async () => {
+	const { host } = settlingHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.text = 'a\ntyped\n'
+	bindings.unbindAll()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\ntyped\n')
+	expect(host.link).toBeNull()
+})
+
+test('the server closing the note under such a view lets it go at once', async () => {
+	const { host } = settlingHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
+	expect(host.link).toBeNull()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+})
+
+test('a view let go sends what it held back with its last send (`liveLeaving`), before the note closes', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.liveLeaving = () => {
+		host.text = 'a\nheld back\n'
+	}
+	hosts.length = 0
+	await bindings.refresh()
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nheld back\n')
+	expect(notes.get('Budget.md')!.closed).toBe(true)
+})
+
+test('a renamed note keeps its edits flowing both ways: what is typed after the rename is sent, and what arrives is taken in', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.path = 'Costs.md'
+	bindings.fileRenamed('Budget.md', 'Costs.md')
+	host.type('a\nb\n')
+	await Bun.sleep(0)
+	const note = notes.get('Budget.md')!
+	expect(note.text.toString()).toBe('a\nb\n')
+	note.text.insert(0, 'z')
+	expect(host.text).toBe('za\nb\n')
+	await bindings.refresh()
+	expect(note.closed).toBe(false)
+})
+
+test('a view closing while it waits is told of a rename (Obsidian sends it no onRename), so what arrives and what it sends still flow', async () => {
+	const { host, settle } = settlingHost('Budget.md', 'a\n')
+	// (As a sheet view: it names its file only while what it shows is that file, which a rename it isn't told of breaks.)
+	let shown = 'Budget.md'
+	host.liveFile = () => (host.path === shown ? host.path : null)
+	host.liveRenamed = (path) => {
+		shown = path
+	}
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	hosts.length = 0
+	await bindings.refresh()
+	host.path = 'Costs.md'
+	bindings.fileRenamed('Budget.md', 'Costs.md')
+	const note = notes.get('Budget.md')!
+	note.text.insert(0, 'z')
+	expect(host.text).toBe('za\n')
+	host.text = 'za\ncarried\n'
+	host.settling = null
+	settle()
+	await Bun.sleep(0)
+	expect(note.text.toString()).toBe('za\ncarried\n')
+	expect(note.closed).toBe(true)
+})
+
+test("a view is let go only after its note: the note's close sends the last edits before the device's awareness changes", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	const seen: boolean[] = []
+	const attach = host.liveAttach.bind(host)
+	host.liveAttach = (link) => {
+		if (!link) seen.push(notes.get('Budget.md')!.closed)
+		attach(link)
+	}
+	hosts.length = 0
+	await bindings.refresh()
+	expect(seen).toEqual([true])
+})
+
+/** A host that advertises its part in the note's awareness, as a spreadsheet view does (`sheetLive`), and clears it when let go. */
+class AdvertisingHost extends TextHost {
+	liveAttach(link: LiveLink | null) {
+		if (link) link.awareness.setLocalStateField('sheetLive', { barrier: 1, writes: true })
+		else this.link?.awareness.setLocalStateField('sheetLive', null)
+		super.liveAttach(link)
+	}
+}
+
+test('another pane of the same note here advertises its part again when one lets go: their shared awareness had it cleared', async () => {
+	const one = new AdvertisingHost('Budget.md', 'a\n')
+	const two = new AdvertisingHost('Budget.md', 'a\n')
+	const hosts = [one, two]
+	// (Each opening of the note here shares the device's awareness of it.)
+	const awareness = new Awareness(new Y.Doc())
+	const engine = { openNote: async () => Object.assign(liveNote('a\n'), { awareness }) }
+	const app = { workspace: { iterateAllLeaves: (fn: (leaf: { view: unknown }) => void) => hosts.forEach((view) => fn({ view })) } }
+	const bindings = new ViewBindings(app as never, () => engine as never)
+	await bindings.refresh()
+	hosts.splice(0, 1)
+	await bindings.refresh()
+	expect(one.link).toBeNull()
+	expect(two.link?.awareness).toBe(awareness)
+	expect(awareness.getLocalState()?.sheetLive).toEqual({ barrier: 1, writes: true })
 })
