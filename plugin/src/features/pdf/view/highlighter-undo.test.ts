@@ -20,9 +20,11 @@ let Highlighter: typeof HighlighterClass
 
 beforeAll(async () => {
 	// The pop-up's rune module compiled for bun, standing in for its source; its component isn't mounted here.
-	runes = await compileRunes(import.meta.dir, ['selection-popup'])
+	runes = await compileRunes(import.meta.dir, ['selection-popup', 'area-selection'])
 	const popup = await runes.load<Record<string, unknown>>('selection-popup')
+	const areas = await runes.load<Record<string, unknown>>('area-selection')
 	mock.module(join(import.meta.dir, 'selection-popup.svelte.ts'), () => popup)
+	mock.module(join(import.meta.dir, 'area-selection.svelte.ts'), () => areas)
 	mock.module(join(import.meta.dir, 'SelectionPopup.svelte'), () => ({ default: () => {} }))
 	;({ Highlighter } = await import('./highlighter'))
 })

@@ -347,9 +347,15 @@ export interface HostStep {
  */
 export type HostStepOutcome = 'done' | 'stale' | 'refused'
 
-/** A host's step as the history holds it: told apart from a state, whatever a state is. */
+/**
+ * A host's step as the history holds it: told apart from a state, whatever a state is. `joined`: it is one action
+ * with the change recorded just before it (`History.pushStep`).
+ */
 class HostEntry {
-	constructor(readonly step: HostStep) {}
+	constructor(
+		readonly step: HostStep,
+		readonly joined: boolean
+	) {}
 }
 
 /**
@@ -368,9 +374,14 @@ export class History<T> {
 		this.#keep(before)
 	}
 
-	/** Records a change the host made (see `HostStep`), after the changes before it: nothing is left to redo. */
-	pushStep(step: HostStep) {
-		this.#keep(new HostEntry(step))
+	/**
+	 * Records a change the host made (see `HostStep`), after the changes before it: nothing is left to redo.
+	 * @param joined - the change is part of the one recorded just before it (the editor deleting its selection
+	 *   and the host the marks of its own selected with it): one undo takes both back and one redo does both
+	 *   again. A joined step found stale is dropped and the change before it still goes back; one refused holds both.
+	 */
+	pushStep(step: HostStep, joined = false) {
+		this.#keep(new HostEntry(step, joined))
 	}
 
 	#keep(entry: T | HostEntry) {
@@ -388,14 +399,14 @@ export class History<T> {
 				return previous
 			}
 			const outcome = previous.step.undo()
-			if (outcome === 'done') {
-				this.#future.push(previous)
-				return current
-			}
 			if (outcome === 'refused') {
 				this.#past.push(previous)
 				return null
 			}
+			if (outcome === 'done') this.#future.push(previous)
+			// (Joined: the change before it is the same action and goes back with it, whatever became of this one.)
+			if (previous.joined) return this.undo(current) ?? current
+			if (outcome === 'done') return current
 			// (Stale: dropped, and the one before it is next.)
 		}
 	}
@@ -406,6 +417,7 @@ export class History<T> {
 			if (next === undefined) return null
 			if (!(next instanceof HostEntry)) {
 				this.#past.push(current)
+				this.#redoJoined()
 				return next
 			}
 			const outcome = next.step.redo()
@@ -418,6 +430,17 @@ export class History<T> {
 				return null
 			}
 		}
+	}
+
+	/** A state was done again: the host's step joined to it (`pushStep`), next in line, is done again with it. */
+	#redoJoined() {
+		const next = this.#future.at(-1)
+		if (!(next instanceof HostEntry) || !next.joined) return
+		this.#future.pop()
+		const outcome = next.step.redo()
+		if (outcome === 'done') this.#past.push(next)
+		// (Refused for now: it waits at the front of the redo, alone.)
+		else if (outcome === 'refused') this.#future.push(next)
 	}
 
 	/**

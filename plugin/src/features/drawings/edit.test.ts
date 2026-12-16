@@ -141,6 +141,55 @@ describe('editing', () => {
 		expect(h.undo('b')).toBe('a')
 	})
 
+	describe('a host’s step joined to the change before it (the elements and a PDF’s cleared areas deleted together)', () => {
+		/** A history: ink a → b → c, then a host's step joined to the last change; its calls logged. */
+		const joinedAfterInk = (outcome: () => 'done' | 'stale' | 'refused' = () => 'done') => {
+			const h = new History<string>()
+			const log: string[] = []
+			h.push('a')
+			h.push('b')
+			h.pushStep({ undo: () => (log.push('undo areas'), outcome()), redo: () => (log.push('redo areas'), outcome()) }, true)
+			return { h, log }
+		}
+
+		test('one undo takes both back, one redo does both again, and the change before stays its own step', () => {
+			const { h, log } = joinedAfterInk()
+			expect(h.undo('c')).toBe('b')
+			expect(log).toEqual(['undo areas'])
+			expect(h.redo('b')).toBe('c')
+			expect(log).toEqual(['undo areas', 'redo areas'])
+			expect(h.canRedo).toBe(false)
+			expect(h.undo('c')).toBe('b')
+			expect(h.undo('b')).toBe('a')
+			expect(log).toEqual(['undo areas', 'redo areas', 'undo areas'])
+		})
+
+		test('found stale, the step is dropped and the change it was joined to still goes back', () => {
+			const { h, log } = joinedAfterInk(() => 'stale')
+			expect(h.undo('c')).toBe('b')
+			expect(log).toEqual(['undo areas'])
+			// (Redo does the ink alone: the step is gone.)
+			expect(h.redo('b')).toBe('c')
+			expect(log).toEqual(['undo areas'])
+		})
+
+		test('refused for now, it holds both: nothing is undone, and the next undo tries both again', () => {
+			let refusing = true
+			const { h } = joinedAfterInk(() => (refusing ? 'refused' : 'done'))
+			expect(h.undo('c')).toBeNull()
+			refusing = false
+			expect(h.undo('c')).toBe('b')
+		})
+
+		test('not joined, a host’s step is a step of its own (as before)', () => {
+			const h = new History<string>()
+			h.push('a')
+			h.pushStep({ undo: () => 'done', redo: () => 'done' })
+			expect(h.undo('b')).toBe('b')
+			expect(h.undo('b')).toBe('a')
+		})
+	})
+
 	test('a host’s step clears what was left to redo, as a change does; moving the states leaves it alone', () => {
 		const h = new History<number[]>()
 		h.push([1])

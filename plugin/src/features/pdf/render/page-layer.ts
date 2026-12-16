@@ -125,8 +125,10 @@ export class PageLayer implements DrawingBackground {
 	#areas: { slots: Box[]; paper: HighlightPaper; areas: PaperArea[] } | null = null
 	#geometries: PageGeometry[] = []
 	#annotations: readonly Annotation[] = []
-	/** The highlight selected in the view (outlined), or null. */
-	#selected: string | null = null
+	/** The highlight, cleared areas or redaction marks selected in the view (outlined). */
+	#selected: ReadonlySet<string> = new Set()
+	/** The cleared area whose gutter marker is hovered (outlined), or null. */
+	#hovered: string | null = null
 	/** How many notes quote each annotation, by id (`setQuoted`). */
 	#quoted: ReadonlyMap<string, number> = new Map()
 	/** The cleared area shown uncovered while it's pressed and held, or null. */
@@ -186,10 +188,18 @@ export class PageLayer implements DrawingBackground {
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
-	/** Outlines a highlight, cleared area or redaction mark (selected in the view), or none. */
-	setSelected(id: string | null): void {
-		if (id === this.#selected) return
-		this.#selected = id
+	/** Outlines a highlight, cleared area or redaction mark (selected in the view), several cleared areas, or none. */
+	setSelected(ids: string | readonly string[] | null): void {
+		const next = new Set(ids === null ? [] : typeof ids === 'string' ? [ids] : ids)
+		if (next.size === this.#selected.size && [...next].every((id) => this.#selected.has(id))) return
+		this.#selected = next
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/** Outlines a cleared area whose gutter marker is hovered, or none. */
+	setHovered(id: string | null): void {
+		if (id === this.#hovered) return
+		this.#hovered = id
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
 
@@ -752,19 +762,19 @@ export class PageLayer implements DrawingBackground {
 		}
 		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
-				const cls = ['oxidian-pdf-cover', ...(mark.id === this.#selected ? ['is-selected'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
+				const cls = ['oxidian-pdf-cover', ...(this.#selected.has(mark.id) ? ['is-selected'] : []), ...(mark.id === this.#hovered ? ['is-hovered'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
 				at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
 				continue
 			}
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
-			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(mark.id === this.#selected ? ['is-selected'] : [])]
+			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(this.#selected.has(mark.id) ? ['is-selected'] : [])]
 			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
 			// (A highlight's box in its paper's highlight palette, `shared/highlight-colors.ts`; a line's in the ink's.)
 			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
 		}
 		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {
-			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(mark.id === this.#selected ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
+			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(this.#selected.has(mark.id) ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
 		}
 		const slot = this.#slots[index]
 		if (!slot || !this.#quoted.size) return
