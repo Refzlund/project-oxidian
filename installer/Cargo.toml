@@ -25,8 +25,9 @@ sha2 = "0.11"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize"] }
 # Keys, signatures and the notes route's text travel as base64 (src/device_keys.rs, src/vault_api.rs).
 base64 = "0.22"
-# Secrets held as strings (the JWK, the pairing JSON, the session token) are wiped when dropped.
-zeroize = "1"
+# Secrets held as strings (the JWK, the pairing JSON, the session token, the journal's code and seed) are wiped
+# when dropped; `serde` reads and writes them inside the journal (src/journal.rs).
+zeroize = { version = "1", features = ["serde"] }
 # The folder picker only; the setup window itself is plain Win32 (src/window.rs).
 rfd = { version = "0.18", default-features = false }
 # Names the setup window as the folder picker's owner (already in the tree through rfd).

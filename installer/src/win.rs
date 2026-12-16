@@ -5,7 +5,8 @@
     The few Win32 calls setup needs beyond std, each wrapped once so the rest of the program never
     touches a raw pointer: known folders, random bytes, the process list, the clipboard, the registry's
     uninstall entries and light/dark setting, a program's version, other programs' windows (to ask them to
-    close), opening a URL through the shell, and running a program as administrator. (The setup window's own calls live in window.rs.)
+    close), opening a URL through the shell, running a program as administrator, encrypting for this user
+    (DPAPI) and a disk's free space. (The setup window's own calls live in window.rs.)
 
     → GOTCHA: opening a URL goes through ShellExecuteW, never `cmd /c start`: cmd re-parses its command line,
       so a URL carrying `&` or `^` could run something else.
@@ -479,6 +480,67 @@ fn registry_string(parent: HKEY, sub: &[u16], value: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..len])).filter(|s| !s.is_empty())
 }
 
+/**
+ * @description Encrypts `data` for this Windows user (DPAPI `CryptProtectData`, user scope, never showing a
+ *   prompt): only this user, signed in on this computer, can decrypt it, and only with the same `entropy`.
+ * @param entropy - a constant naming what the data is, so another program's DPAPI blob can't be swapped in
+ */
+pub fn protect(data: &[u8], entropy: &[u8]) -> std::io::Result<Vec<u8>> {
+    dpapi(data, entropy, true).map(|out| out.to_vec())
+}
+
+/**
+ * @description Decrypts what `protect` made with the same `entropy`.
+ * @throws when it wasn't made by this user, or with other entropy, or is damaged
+ */
+pub fn unprotect(data: &[u8], entropy: &[u8]) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    dpapi(data, entropy, false)
+}
+
+/** @description `CryptProtectData` (`seal`) or `CryptUnprotectData`, its output copied out, wiped and freed. */
+fn dpapi(data: &[u8], entropy: &[u8], seal: bool) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let extra = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: both inputs point at live slices of the lengths given (DPAPI only reads them); on success Windows
+    // hands over `output`, which is copied, wiped and freed with LocalFree below.
+    let ok = unsafe {
+        if seal {
+            CryptProtectData(&input, null(), &extra, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        } else {
+            CryptUnprotectData(&input, null_mut(), &extra, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        }
+    } != 0;
+    if !ok {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: on success `output` is `cbData` bytes Windows allocated; read once, then wiped and freed.
+    unsafe {
+        let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let copy = zeroize::Zeroizing::new(bytes.to_vec());
+        zeroize::Zeroize::zeroize(bytes);
+        LocalFree(output.pbData as _);
+        Ok(copy)
+    }
+}
+
+/**
+ * @description The bytes free for this user on the disk holding `folder` (which must exist): what
+ *   `GetDiskFreeSpaceExW` says is available to the caller (quotas counted).
+ */
+pub fn free_space(folder: &std::path::Path) -> std::io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path = wide(folder);
+    let mut available = 0u64;
+    // SAFETY: a NUL-terminated path; the two totals not wanted are null.
+    if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +577,25 @@ mod tests {
         if obsidian.is_file() {
             assert_eq!(authenticode_signer(obsidian, None).as_deref(), Ok("Dynalist Inc"));
         }
+    }
+
+    #[test]
+    fn dpapi_round_trips_and_refuses_other_entropy() {
+        let secret = b"a journal holding a seed";
+        let sealed = protect(secret, b"oxidian-setup/journal/v1").unwrap();
+        assert!(!sealed.windows(secret.len()).any(|w| w == secret), "not in the clear");
+        assert_eq!(unprotect(&sealed, b"oxidian-setup/journal/v1").unwrap().as_slice(), secret);
+        assert!(unprotect(&sealed, b"oxidian-setup/journal/v2").is_err(), "other entropy");
+        let mut damaged = sealed.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        assert!(unprotect(&damaged, b"oxidian-setup/journal/v1").is_err(), "damaged");
+    }
+
+    #[test]
+    fn the_temp_folders_disk_has_some_space() {
+        let free = free_space(&std::env::temp_dir()).unwrap();
+        assert!(free > 0);
+        assert!(free_space(std::path::Path::new(r"Q:\no\such\folder")).is_err());
     }
 }

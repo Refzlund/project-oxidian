@@ -36,6 +36,8 @@ mod join;
 mod join_choices;
 mod join_server;
 mod join_source;
+#[allow(dead_code)]
+mod journal;
 mod leveldb;
 mod obsidian_app;
 mod obsidian_release;
