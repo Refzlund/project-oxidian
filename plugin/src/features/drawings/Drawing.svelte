@@ -204,6 +204,7 @@
 	import PlotPanel from './PlotPanel.svelte'
 	import CommentButton from '../comments/components/CommentButton.svelte'
 	import ToolsToggle from './ToolsToggle.svelte'
+	import { ToolsHover } from './tools-hover'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -285,6 +286,28 @@
 	let toolsOpen = $state(false)
 	/** The toolbar shows only the tool in use (`DrawingOptions.collapseTools`, while not opened). */
 	const toolsCollapsed = $derived(!!session.options.collapseTools && !toolsOpen)
+	/** The collapsed toolbar opens while a mouse points at it, and collapses a moment after it leaves (`tools-hover.ts`). */
+	const toolsHover = new ToolsHover(
+		{ isOpen: () => toolsOpen, open: () => (toolsOpen = true), collapse: () => (toolsOpen = false), held: () => !!toolMenu },
+		{ set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) }
+	)
+	// (Collapsed by any means, the tools are no longer hover's to close.)
+	$effect(() => {
+		if (!toolsOpen) untrack(() => toolsHover.settled())
+	})
+	onDestroy(() => toolsHover.dispose())
+	/** An attachment on the toolbar: a mouse pointing at it opens the tools, while they collapse (the option). */
+	function hoverOpensTools(el: HTMLElement) {
+		if (!session.options.collapseTools) return
+		const enter = (e: PointerEvent) => toolsHover.enter(e)
+		const leave = (e: PointerEvent) => toolsHover.leave(e)
+		el.addEventListener('pointerenter', enter)
+		el.addEventListener('pointerleave', leave)
+		return () => {
+			el.removeEventListener('pointerenter', enter)
+			el.removeEventListener('pointerleave', leave)
+		}
+	}
 	// A press anywhere but the toolbar and its pop-ups closes the opened toolbar again.
 	$effect(() => {
 		if (!toolsOpen || !root) return
@@ -314,6 +337,8 @@
 	/** Opens the collapsed toolbar; from the keyboard, the focus goes to the tool in use, as a menu's does. */
 	function openTools(viaKeyboard: boolean) {
 		toolsOpen = true
+		// (Opened on purpose: it stays open when the pointer leaves.)
+		toolsHover.settled()
 		// (The button pressed goes as the bar opens: the focus stays in the editor, so Escape and the keys still reach it.)
 		if (viaKeyboard) tick().then(() => toolbarEl?.querySelector<HTMLElement>('.oxidian-drawing-tool[aria-pressed="true"]')?.focus())
 		else root?.focus({ preventScroll: true })
@@ -1235,12 +1260,17 @@
 		}
 	}
 
+	/** Whether a press zooms by dragging: Alt and a mouse's middle button, about the press point, as in Uidini. */
+	const zoomsByDrag = (e: PointerEvent) => e.button === 1 && e.altKey && e.pointerType === 'mouse'
+
 	function onPointerDown(e: PointerEvent) {
 		// Pens report their eraser end as button 5; other buttons beyond the middle one are left alone.
 		if (mode !== 'edit' || (e.button > 1 && e.pointerType !== 'pen')) return
 		// A host's tool passing presses through to the background gets none here (the canvas lets them by), and
-		// none is captured or stopped, which would end the background's text selection before it starts.
-		if (hostTool?.passThrough) return
+		// none is captured or stopped, which would end the background's text selection before it starts. Alt and
+		// the middle button still zoom: a host hands the canvas those presses while Alt is held (a PDF's
+		// `text-hover.ts`).
+		if (hostTool?.passThrough && !zoomsByDrag(e)) return
 		// (An entered chart keeps its own presses: one reaching the canvas was outside it, which leaves it.)
 		enteredChart = null
 		// (Text selected in an embed's note stays selected otherwise, and Ctrl+C would copy it, not the shapes.)
@@ -1268,7 +1298,7 @@
 
 		const world = toWorld(e.clientX, e.clientY)
 		// Alt + middle-drag zooms about the press point, as in Uidini; the middle button alone pans.
-		if (e.button === 1 && e.altKey && e.pointerType === 'mouse') {
+		if (zoomsByDrag(e)) {
 			e.preventDefault()
 			const r = svg!.getBoundingClientRect()
 			gesture = { kind: 'zoom', anchor: { x: e.clientX - r.left, y: e.clientY - r.top } }
@@ -6400,7 +6430,13 @@
 			{/if}
 		</div>
 
-		<div class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]} bind:this={toolbarEl} role="toolbar" aria-labelledby={`${uid}-tools`}>
+		<div
+			class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]}
+			bind:this={toolbarEl}
+			role="toolbar"
+			aria-labelledby={`${uid}-tools`}
+			{@attach hoverOpensTools}
+		>
 			{#if toolsCollapsed}
 				<!-- Collapsed (`DrawingOptions.collapseTools`): the tool in use, which opens every tool when clicked. -->
 				<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />

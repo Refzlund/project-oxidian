@@ -369,8 +369,9 @@ export interface DrawingOptions {
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
 	/**
-	 * The toolbar shows only the tool in use until it's clicked, then every tool until one is picked (a PDF's
-	 * *Collapse the tools* setting). Absent or false: every tool, as a drawing has them.
+	 * The toolbar shows only the tool in use until it's clicked or a mouse points at it, then every tool until
+	 * one is picked or the pointer leaves (`tools-hover.ts`; a PDF's *Collapse the tools (expand on hover)*
+	 * setting). Absent or false: every tool, as a drawing has them.
 	 */
 	collapseTools?: boolean
 }

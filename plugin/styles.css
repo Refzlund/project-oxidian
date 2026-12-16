@@ -1120,6 +1120,37 @@ body:not(.is-mobile) .oxidian-format-bar {
 	--oxidian-highlighter-blend: lighten;
 }
 
+/* The bright colours a highlight on a PDF's light paper is a tint of (`shared/highlight-colors.ts`): the dark
+   theme's named colours, which are light. A dark theme's own; in a light theme, where they can't be read,
+   Obsidian's default dark ones. (Set on `body`, so an element on light paper, with `theme-light`, inherits the
+   app's values as they are; a theme may set these too.) */
+body {
+	--oxidian-highlight-default: #dadada;
+	--oxidian-highlight-muted: #b3b3b3;
+	--oxidian-highlight-accent: var(--color-accent);
+	--oxidian-highlight-red: #fb464c;
+	--oxidian-highlight-orange: #e9973f;
+	--oxidian-highlight-yellow: #e0de71;
+	--oxidian-highlight-green: #44cf6e;
+	--oxidian-highlight-cyan: #53dfdd;
+	--oxidian-highlight-blue: #027aff;
+	--oxidian-highlight-purple: #a882ff;
+	--oxidian-highlight-pink: #fa99cd;
+}
+
+body.theme-dark {
+	--oxidian-highlight-default: var(--text-normal);
+	--oxidian-highlight-muted: var(--text-muted);
+	--oxidian-highlight-red: var(--color-red);
+	--oxidian-highlight-orange: var(--color-orange);
+	--oxidian-highlight-yellow: var(--color-yellow);
+	--oxidian-highlight-green: var(--color-green);
+	--oxidian-highlight-cyan: var(--color-cyan);
+	--oxidian-highlight-blue: var(--color-blue);
+	--oxidian-highlight-purple: var(--color-purple);
+	--oxidian-highlight-pink: var(--color-pink);
+}
+
 .oxidian-drawing-el .is-highlighter {
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
 }
@@ -5543,6 +5574,16 @@ button.oxidian-pdf-cleared-marker.is-active {
 	cursor: text;
 }
 
+/* Alt held (`view/text-hover.ts`): the canvas takes every press, over text and under a text tool too, so Alt
+   and the middle button zoom it there as anywhere. */
+.oxidian-pdf-editor.is-alt-held .oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas {
+	pointer-events: auto;
+}
+
+.oxidian-pdf-editor.is-alt-held .oxidian-pdf-text {
+	pointer-events: none;
+}
+
 /* The pop-up over selected text or a clicked highlight (`view/SelectionPopup.svelte`). */
 .oxidian-pdf-popup {
 	position: absolute;
@@ -5555,7 +5596,9 @@ button.oxidian-pdf-cleared-marker.is-active {
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
 	background: var(--background-primary);
-	box-shadow: var(--shadow-s);
+	/* A shadow that ends within the gap to the passage (`popup-place.ts`, 8 px): Obsidian's `--shadow-s` reaches
+	   about 45 px, and darkened the selected highlight under the pop-up (a yellow one looked dark orange). */
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 5px rgba(0, 0, 0, 0.14);
 	user-select: none;
 }
 
@@ -6263,14 +6306,11 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 }
 
 /* A highlight mixes with the page under it, in its paper's highlight palette (`shared/highlight-colors.ts`):
-   `multiply` on light paper, `lighten` on dark (the paper's class), where it's drawn in full as in the view. */
+   `multiply` on light paper, `lighten` on dark (the paper's class), drawn in full as in the view. (Light paper's
+   palette is a see-through tint itself, so it isn't faded again here: before 2026-12-16 it was full strength,
+   and embeds drew it at 40%.) */
 .oxidian-pdf-embed-highlight {
-	opacity: 0.4;
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
-}
-
-.oxidian-pdf-embed-marks.theme-dark .oxidian-pdf-embed-highlight {
-	opacity: 1;
 }
 
 .oxidian-pdf-embed-marks .is-highlighter {
