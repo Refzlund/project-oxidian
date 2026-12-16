@@ -436,7 +436,7 @@ export class GridInput {
 		}
 		if (hit.region !== 'cell' || session.editing) return
 		session.select({ row: hit.row, col: hit.col })
-		// (Where it landed: a cell opening in a maths field puts the caret there, `math-cell.ts`.)
+		// (Where it landed: a cell holding one formula opens with the caret in its field there, `FormulaInput.svelte`.)
 		session.startEdit({ press: { x: e.clientX, y: e.clientY } })
 	}
 
@@ -925,7 +925,7 @@ export class GridInput {
 	/**
 	 * Makes one change to the text being typed, then puts the caret (or selection) where it says: through the
 	 * editor the edit is typed in, as an undo step of its own there, which tells the session; straight into the
-	 * session where no editor is on the page (a maths cell's field, until it has one).
+	 * session where no editor is on the page yet (an edit just begun, its editor not drawn).
 	 */
 	#applyEdit(edit: BraceEdit) {
 		const session = this.session
