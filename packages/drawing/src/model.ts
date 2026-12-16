@@ -73,6 +73,13 @@ interface Base {
 	align?: TextAlign;
 	/** Where the text sits up and down in its shape (labels; a text box is as tall as its text). */
 	valign?: VerticalAlign;
+	/**
+	 * A text box sized to its text (`true`, as new ones are): as wide as its longest line and as tall as its
+	 * lines, never wrapping; `w` and `h` are kept to that size. Missing: its width is fixed and its text wraps
+	 * in it (text boxes saved before this field). A reader that doesn't know it draws the box at `w`, which is
+	 * the text's width anyway.
+	 */
+	autoSize?: boolean;
 	/** Group ids, innermost first. Elements sharing a group are selected together. */
 	groups?: string[];
 	/** Settings worked out from an expression, such as `{ "h": "$a * 10" }`. */
