@@ -95,8 +95,8 @@ export interface SheetViewModes {
 
 /** Shown once per device: the values table is written from the sheet. */
 const valuesNoticeKey = 'oxidian-sheet-values-notice'
-/** Where `#heldAtSave` keeps a note's cells saved while holding (this device's storage, by the note's path). */
-const heldKey = (path: string) => `oxidian-sheet-held:${path}`
+/** Where `#heldAtSave` keeps a note's cells saved while holding (this device's storage, by the note's sync id). */
+const heldKey = (fileId: string) => `oxidian-sheet-held:${fileId}`
 /** This run of the plugin: a record `#heldAtSave` made in this run is never told of (another pane is still holding). */
 const thisRun = Math.random().toString(36).slice(2)
 
@@ -184,6 +184,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#opsSinceWrite: LineOp[] = []
 	/** Letting the note go, waiting for the change this view holds its sends for (`#agreedBeforeLeaving`). */
 	#settling: { settled: Promise<void>; settle: () => void } | null = null
+	/** The note (sync id) whose cells `#heldAtSave` recorded in this run, until the hold ends. */
+	#heldRecorded: string | null = null
 	/** What the binding waits for to let the note go: the wait, and what was being typed committed after it (`onUnloadFile`). */
 	#letGo: { done: Promise<void>; go: () => void } | null = null
 
@@ -279,8 +281,12 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * has goes out with the binding's last send (`liveSettling`), before Obsidian's save can clear the view.
 	 * → GOTCHA: only Obsidian's own letting go waits. Sync stopping (the plugin unloading or updating) or the note
 	 *   closed under the view lets go at once (`ViewBindings.unbind`'s `now`): what was typed then goes with the last
-	 *   send, racing the change (`liveLeaving`). Obsidian quitting saves the view and unbinds nothing: the cells typed
-	 *   while holding are saved where they were before the change, and the next opening names them (`#heldAtSave`).
+	 *   send, racing the change (`liveLeaving`). Obsidian quitting unbinds nothing: it saves open views, and a pane
+	 *   closed just before is saved only by the save before this wait. Either way the cells typed while holding are
+	 *   saved where they were before the change, and the next run's opening of the note names them (`#heldAtSave`).
+	 * → GOTCHA: two panes of one note on this device share its awareness: one letting go clears this device's part in
+	 *   the agreement for both (`#joinAgreement`) until the other is bound again, and one bound during another's wait
+	 *   doesn't know of the change being waited for. Not handled.
 	 */
 	async #agreedBeforeLeaving(): Promise<void> {
 		// (Obsidian letting go again meanwhile waits for the same.)
@@ -291,6 +297,10 @@ export class SheetView extends TextFileView implements LiveHost {
 			let go = () => {}
 			this.#letGo = { done: new Promise<void>((resolve) => (go = resolve)), go }
 			this.#barrier?.leave()
+			// (On disk before the wait: Obsidian quitting just after a pane closed saves it no more, as the pane's leaf is
+			// gone before the view closes. Saved where the cells are before the change: `#heldAtSave`.)
+			this.#session.commitEdit(null)
+			await this.save()
 		}
 		await this.#settling?.settled
 	}
@@ -306,7 +316,9 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	/** Ends `#agreedBeforeLeaving`'s wait once this view holds its sends no more, or isn't bound any more. */
 	#settled() {
-		if (!this.#settling || this.#holds()) return
+		if (this.#holds()) return
+		this.#forgetHeldAtSave()
+		if (!this.#settling) return
 		this.#settling.settle()
 		this.#settling = null
 	}
@@ -339,7 +351,6 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#session.path = path
 		this.#session.load(readSheetNote(data).spreadsheet, fresh)
 		this.#own.seen(this.#session.spreadsheet)
-		if (fresh && path) this.#tellHeldAtSave(path)
 		const pending = this.#pendingSubpath
 		this.#pendingSubpath = null
 		// (Only for the note the link opened: never carried over to the next note shown here.)
@@ -711,7 +722,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * document as it closes.
 	 */
 	liveLeaving(): void {
-		// (Holding what arrived for a race's answer: shown as merged, and it goes with the last send too.)
+		// (Holding what arrived for a race's answer: shown as merged, and it goes with the last send too. Exact only while
+		// the loser hasn't this device's change yet: having it, the loser does its own again after it, and what this one
+		// typed meanwhile, at its places before that, may land beside another record. Sync stopping can't wait.)
 		this.#stopHolding()
 		const barrier = this.#barrier
 		if (!barrier) return
@@ -841,7 +854,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (barrier.unanswered.some((client) => Date.now() - (awareness?.meta.get(client)?.lastUpdated ?? 0) < awayAfter)) {
 			this.#waiting = null
 			barrier.end(false)
-			new Notice(`Oxidian: your ${waiting.travel ? 'undo or redo' : 'change of rows or columns'} wasn't made: someone with ${this.file?.basename ?? 'the spreadsheet'} open didn't answer in time. Try again.`)
+			new Notice(`Oxidian: your ${waiting.travel ? 'undo or redo' : 'change of rows or columns'} wasn't made: someone with ${this.file?.basename ?? 'the spreadsheet'} open didn't answer in time. Try again in about 20 seconds.`)
 			this.#live?.changed()
 			this.#next(null)
 			return
@@ -914,6 +927,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#live = link
 		this.#session.live = link
 		this.#joinAgreement(link)
+		if (link?.fileId) this.#tellHeldAtSave(link.fileId)
 		this.#settled()
 		// (Bound afresh, or let go: nothing made before races what comes now.)
 		this.#own.reset(this.#session.spreadsheet)
@@ -1078,20 +1092,30 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * names them (`#tellHeldAtSave`).
 	 */
 	#heldAtSave(written: string) {
-		const path = this.file?.path
-		if (!path) return
-		if (!this.#barrier?.answered) return void this.app.saveLocalStorage(heldKey(path), null)
+		const fileId = this.#live?.fileId
+		if (!fileId || !this.#holds()) return
+		const sheets = readSheetNote(written).spreadsheet
 		const agreed = new Map(readSheetNote(this.#agreed).spreadsheet.cells.map((cell) => [`${cell.sheet}!${cell.cell}`, cell.input]))
-		const typed = readSheetNote(written).spreadsheet.cells.filter((cell) => agreed.get(`${cell.sheet}!${cell.cell}`) !== cell.input).map((cell) => cell.cell)
-		this.app.saveLocalStorage(heldKey(path), typed.length ? { run: thisRun, cells: typed } : null)
+		const name = (sheet: string) => sheets.sheets.find((one) => one.sheet === sheet)?.name ?? sheet
+		const typed = sheets.cells.filter((cell) => agreed.get(`${cell.sheet}!${cell.cell}`) !== cell.input).map((cell) => `${name(cell.sheet)}!${cell.cell}`)
+		if (!typed.length) return
+		this.app.saveLocalStorage(heldKey(fileId), { run: thisRun, cells: typed })
+		this.#heldRecorded = fileId
 	}
 
-	/** Opening a note an earlier run saved while holding (`#heldAtSave`): the cells it may have put beside the wrong record, named. */
-	#tellHeldAtSave(path: string) {
-		const held = this.app.loadLocalStorage(heldKey(path)) as { run: string; cells: string[] } | null
+	/** The hold ended here: what `#heldAtSave` recorded is forgotten (this device saves the note as agreed from now). */
+	#forgetHeldAtSave() {
+		if (!this.#heldRecorded) return
+		this.app.saveLocalStorage(heldKey(this.#heldRecorded), null)
+		this.#heldRecorded = null
+	}
+
+	/** Bound to a note an earlier run saved while holding (`#heldAtSave`): the cells it may have put beside the wrong record, named. */
+	#tellHeldAtSave(fileId: string) {
+		const held = this.app.loadLocalStorage(heldKey(fileId)) as { run: string; cells: string[] } | null
 		if (!held?.cells?.length || held.run === thisRun) return
-		this.app.saveLocalStorage(heldKey(path), null)
-		new Notice(`Oxidian: ${this.file?.basename ?? path} was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in ${held.cells.join(', ')} was saved where those cells were before the change, which may have moved their records: check them.`, 0)
+		this.app.saveLocalStorage(heldKey(fileId), null)
+		new Notice(`Oxidian: ${this.file?.basename ?? 'a spreadsheet'} was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in ${held.cells.join(', ')} was saved where those cells were before the change, which may have moved their records: check them.`, 0)
 	}
 
 	/** The values table was edited by hand (the block wasn't): it will be written afresh, and the first time that happens, a notice says so. */

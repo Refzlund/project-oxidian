@@ -25,6 +25,8 @@ export interface LiveLink {
 	 * changes (the server's answer came after binding), the view is given a new link (`liveAttach` again).
 	 */
 	readonly readOnly: boolean
+	/** The note's id in sync, which a rename doesn't change. Optional. */
+	readonly fileId?: string
 }
 
 /**

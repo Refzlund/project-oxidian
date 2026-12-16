@@ -111,7 +111,7 @@ export class ViewBindings {
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
 		let live: LiveText | null = null
 		/** A link as the note is now: `readOnly` is fixed in it, so a view watching its link sees a change. */
-		const link = (): LiveLink => ({ changed: () => live?.changed(), awareness: note.awareness, readOnly: note.level === 'read' })
+		const link = (): LiveLink => ({ changed: () => live?.changed(), awareness: note.awareness, readOnly: note.level === 'read', fileId: note.fileId })
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
 		host.liveAttach(link())
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
@@ -167,11 +167,14 @@ export class ViewBindings {
 		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
 		const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
 		const base = host.liveFile() === bound.path && typeof saved === 'string' ? saved : undefined
+		// The note first: it sends the view's last edits before anything of the device's awareness, and the view's
+		// letting go clears its part in that awareness at once. The other way round, others took it as gone before its
+		// last text came, and made a change it hadn't answered from a text without it (`barrier.ts`'s `leave`).
 		try {
-			host.liveAttach(null)
-		} finally {
 			if (left) bound.live.close()
 			else bound.live.release(base)
+		} finally {
+			host.liveAttach(null)
 		}
 	}
 

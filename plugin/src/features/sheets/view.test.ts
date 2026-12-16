@@ -614,7 +614,7 @@ describe('two people in one spreadsheet, live', () => {
 		const ytext = doc.getText('content')
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
-		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
+		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false, fileId: note.fileId })
 		// (As `ViewBindings` binds it; an older version's binding has no `ops`, so nothing goes beside the text or comes from it.)
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld() } : {}
 		// (Against the bound path, which a rename moves, as `ViewBindings` keeps it: `renamed`.)
@@ -2103,9 +2103,9 @@ describe('two people in one spreadsheet, live', () => {
 		})
 
 		/**
-		 * `who` drops out once let go: its link, and its awareness. (Its awareness reaches the others after its last
-		 * updates, as the server passes both on one socket, in order; this harness hands awareness over at once, so this
-		 * waits for the delivery.)
+		 * `who` drops out once let go: its link, and its awareness. Called after its last updates were delivered, the
+		 * order `ViewBindings.unbind` keeps: the note's close sends them before the device's awareness changes, on one
+		 * socket. (This harness hands awareness over at once, so the caller waits for the delivery.)
 		 */
 		const gone = (who: Awaited<ReturnType<typeof steppedPair>>['a'], awareness: InstanceType<typeof Awareness>) => {
 			who.view.liveAttach(null)
@@ -2129,6 +2129,8 @@ describe('two people in one spreadsheet, live', () => {
 			const closed = closePane(both.b)
 			await settle()
 			expect(both.b.view.liveSettling()).not.toBeNull()
+			// (On disk already: Obsidian quitting right after a pane closed saves it no more.)
+			expect(both.b.vault.disk('Budget')).toContain('typed while holding')
 			both.deliver('a', true)
 			await closed
 			both.deliver('b', true)
@@ -2238,6 +2240,13 @@ describe('two people in one spreadsheet, live', () => {
 				await Bun.sleep(holdWait / 2 + 300)
 				expect(await letGoSoon(closed)).toBe('let go')
 				gone(b, group.awareness[1])
+				// His change and Carl's: each made, or refused with a notice; the two who stayed agree.
+				for (let i = 0; i < 20 && group.hops().length; i++) for (const one of group.hops()) one.run(true)
+				await Bun.sleep(intentWait + 200)
+				for (let i = 0; i < 20 && group.hops().length; i++) for (const one of group.hops()) one.run(true)
+				await settle()
+				expect(a.ytext.toString()).toBe(c.ytext.toString())
+				for (const one of [a, c]) expect(one.view.liveAgreeing).toBe(false)
 				for (const one of [a, c]) one.view.liveAttach(null)
 			},
 			holdWait + 5000
@@ -2323,15 +2332,27 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			both.b.session.type('C2', 'typed while holding')
 			await both.b.view.save()
-			const held = both.b.vault.app.loadLocalStorage('oxidian-sheet-held:Budget.md') as { run: string; cells: string[] }
-			expect(held.cells).toEqual(['C2'])
-			// (Not told in the run that made it: another pane of this note may be holding still.)
+			const key = 'oxidian-sheet-held:f1'
+			const held = both.b.vault.app.loadLocalStorage(key) as { run: string; cells: string[] }
+			expect(held.cells).toEqual(['Sheet 1!C2'])
+			// The hold ends here (his change came): forgotten, the note saved as agreed from now.
+			both.deliver('b', true)
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			expect(both.b.view.liveAgreeing).toBe(false)
+			expect(both.b.vault.app.loadLocalStorage(key)).toBeNull()
+			// Bound in a run that made the record: not told (another pane of this note may be holding still); bound in a later run: told.
 			const told = notices.length
-			await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage('oxidian-sheet-held:Budget.md', held))
+			const bind = async (record: unknown) => {
+				const opened = await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage(key, record))
+				opened.view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'f1' })
+				opened.view.liveAttach(null)
+			}
+			await bind(held)
 			expect(notices.slice(told)).toEqual([])
-			// The next run opens it.
-			await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage('oxidian-sheet-held:Budget.md', { run: 'an earlier run', cells: held.cells }))
-			expect(notices.slice(told)).toEqual(["Oxidian: Budget was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in C2 was saved where those cells were before the change, which may have moved their records: check them."])
+			await bind({ run: 'an earlier run', cells: held.cells })
+			expect(notices.slice(told)).toEqual(["Oxidian: Budget was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in Sheet 1!C2 was saved where those cells were before the change, which may have moved their records: check them."])
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
@@ -2349,9 +2370,11 @@ describe('two people in one spreadsheet, live', () => {
 			expect(both.a.view.liveHeld()).toBe(true)
 			both.a.session.type('C2', 'typed while held')
 			await settle()
+			// (Exact while she hasn't his change yet: see `liveLeaving`.)
 			unload(both.a)
 			both.a.view.liveAttach(null)
-			expect(both.a.ytext.toString()).toContain('typed while held')
+			await drain(both)
+			expect(byRecord(both.b).name2).toEqual({ B: 'v2', C: 'typed while held' })
 			both.b.view.liveAttach(null)
 		})
 
@@ -2475,7 +2498,7 @@ describe('two people in one spreadsheet, live', () => {
 			both.b.session.type('C5', 'typed while slow')
 			await Bun.sleep(intentWait + 100)
 			expect(cells(both.a).A3).toBe('name3')
-			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made: someone with Budget open didn't answer in time. Try again."])
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made: someone with Budget open didn't answer in time. Try again in about 20 seconds."])
 			both.queued.b.unshift(...slow)
 			await drain(both)
 			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())

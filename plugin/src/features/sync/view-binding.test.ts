@@ -431,3 +431,19 @@ test('a view closing while it waits is told of a rename (Obsidian sends it no on
 	expect(note.text.toString()).toBe('za\ncarried\n')
 	expect(note.closed).toBe(true)
 })
+
+test("a view is let go only after its note: the note's close sends the last edits before the device's awareness changes", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	const seen: boolean[] = []
+	const attach = host.liveAttach.bind(host)
+	host.liveAttach = (link) => {
+		if (!link) seen.push(notes.get('Budget.md')!.closed)
+		attach(link)
+	}
+	hosts.length = 0
+	await bindings.refresh()
+	expect(seen).toEqual([true])
+})

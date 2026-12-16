@@ -145,3 +145,16 @@ describe('the agreement', () => {
 		for (const other of [null, 'x', { kind: 'answer', id: 'a', to: 'b' }, { kind: 'lines', sheet: 's1' }, { kind: 'ack', to: 'a' }, { kind: 'intent', id: 'a', sheet: 's1' }]) expect(isBarrierEntry(other)).toBe(false)
 	})
 })
+
+test('one letting go answers no intent: neither one arriving, nor one it deferred for its own change, once that ends', () => {
+	const barrier = new Barrier(5)
+	barrier.ask('s1', [2, 9], 'x')
+	barrier.take()
+	// (Carl's comes after Barbara's own, the lower id: deferred.)
+	barrier.arrived([{ kind: 'intent', id: 'y', sheet: 's1', client: 9 }])
+	barrier.leave()
+	barrier.arrived([{ kind: 'intent', id: 'z', sheet: 's1', client: 2 }])
+	barrier.end(true)
+	expect(barrier.take().map((entry) => entry.kind)).toEqual(['done'])
+	expect(barrier.answered).toBe(false)
+})

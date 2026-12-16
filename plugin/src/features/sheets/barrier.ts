@@ -207,7 +207,7 @@ export class Barrier {
 	/** Another device's intent: answered now, or once this device's own change went first (the lower id, or answered first). */
 	#intent(entry: Extract<BarrierEntry, { kind: 'intent' }>): void {
 		// (One that answered ours first holds for it: its own comes after ours, whatever the ids. One letting go answers
-		// none: its asker takes it as away once `intentWait` ran out.)
+		// none: `leave`.)
 		if (this.#leaving || (this.#mine && (this.client < entry.client || !this.#mine.waiting.has(entry.client)))) {
 			this.#deferred.push(entry)
 			return
@@ -257,6 +257,8 @@ export class Barrier {
 		if (!mine) return
 		this.#mine = null
 		this.#outbox.push(made ? { kind: 'done', to: mine.id } : { kind: 'withdraw', to: mine.id })
+		// (Letting go, it answers none: see `leave`.)
+		if (this.#leaving) return
 		for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client)
 	}
 
@@ -266,12 +268,16 @@ export class Barrier {
 		this.#answering.clear()
 	}
 
-	/** Bound afresh, or let go: nothing is pending. */
-	/** This device is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out. */
+	/**
+	 * This device is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out.
+	 * Its asker waits for it as for any other: until its note closes here (which sends its last text before its
+	 * awareness goes: `ViewBindings.unbind`), or `intentWait` runs out.
+	 */
 	leave(): void {
 		this.#leaving = true
 	}
 
+	/** Bound afresh, or let go: nothing is pending. */
 	reset(): void {
 		this.#leaving = false
 		this.#mine = null
