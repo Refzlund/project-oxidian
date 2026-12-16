@@ -1153,12 +1153,11 @@ describe("the note's level", () => {
 		cm.destroy()
 	})
 
-	test('a level change for a pane that moved on to another note reaches nothing', async () => {
+	test('a level change after sync stopped (every binding let go) reaches nothing', async () => {
 		const live = levelNote('Hello\n')
-		const { bindings, cm, view } = realTab('Hello\n', live)
+		const { bindings, cm } = realTab('Hello\n', live)
 		await bindings.refresh()
 		bindings.unbindAll()
-		view.file = { path: 'Other.md' } as MarkdownView['file']
 		live.setLevel('read')
 		expect(cm.state.readOnly).toBe(false)
 		cm.destroy()
