@@ -643,6 +643,7 @@ describe('in a drawing', () => {
 	test('a pick goes into the field being edited in the text', async () => {
 		const { view, drawing, pressIn, done } = await drawingText('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')
+		await settle()
 		pressIn()
 		expect(drawing.querySelector(`:scope > .${palettePopoverClass}`)).not.toBeNull()
 		latest!.pick(itemNamed('Fraction'))

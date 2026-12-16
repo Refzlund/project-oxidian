@@ -129,9 +129,12 @@ export function keepsTokens(source: string, rewritten: string): boolean {
 /** `\placeholder{}` as MathLive writes it, optionally with an id (`\placeholder[id]{}`). */
 const placeholder = /\\placeholder(?:\[[^\]]*\])?\{\}/g
 
-/** What may come just before a placeholder alone in a group (`{`, or `[` of an optional argument), not escaped. */
-const groupOpens = /(?<!\\)[{[]\s*$/
-const groupCloses = /^\s*[}\]]/
+/**
+ * What may come just before a placeholder alone in a group: `{`, not escaped. (Not `[` of an optional argument:
+ * a field doesn't keep `\sqrt[]{x}` as written, `runtime.carries`, so the box stays a group in it, `\sqrt[{}]{x}`.)
+ */
+const groupOpens = /(?<!\\)\{\s*$/
+const groupCloses = /^\s*\}/
 /** What may come just before and after a placeholder alone in a matrix cell. */
 const cellOpens = /(?:&|\\\\|\\begin\{[^}]*\}(?:\{[^}]*\})?)\s*$/
 const cellCloses = /^\s*(?:&|\\\\|\\end\{)/
@@ -143,7 +146,8 @@ const cellCloses = /^\s*(?:&|\\\\|\\end\{)/
  *   `\placeholder{}` once an edit has rewritten the formula's top level (measured: `{}^{14}C` becomes
  *   `\placeholder{}^{14}C`), and removing it would take the box out of the note.
  * @param latex - the field's value in its `latex` format
- * @returns the LaTeX for the note (`\frac{\placeholder{}}{x}` → `\frac{}{x}`, `\placeholder{}^{14}C` → `{}^{14}C`)
+ * @returns the LaTeX for the note (`\frac{\placeholder{}}{x}` → `\frac{}{x}`, `\placeholder{}^{14}C` → `{}^{14}C`,
+ *   `\sqrt[\placeholder{}]{x}` → `\sqrt[{}]{x}`)
  */
 export function withoutPlaceholders(latex: string): string {
 	return latex.replace(placeholder, (box: string, at: number) => {
