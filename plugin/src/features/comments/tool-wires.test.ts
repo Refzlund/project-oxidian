@@ -13,13 +13,13 @@ const flat = (text: string) => text.replace(/\s+/g, ' ')
 
 test('a drawing hands Shift to `bareKey` and hides or shows comments on its answer: Shift+C never picks the Comment tool', async () => {
 	const drawing = flat(await source('../drawings/Drawing.svelte'))
-	expect(drawing).toContain('const action = bareKey(key, e.shiftKey, hostTools, hiddenTools, commenting)')
+	expect(drawing).toContain('const action = bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting)')
 	expect(drawing).toContain("if (action?.kind === 'toggle-comments') host.comments?.toggle() else if (action) pickTool(action.tool)")
 })
 
 test("a drawing's tool bar has the \"Add comment\" button where comments are offered: it picks the Comment tool, and its right-click opens the panel", async () => {
 	const drawing = flat(await source('../drawings/Drawing.svelte'))
-	const button = drawing.match(/\{#if commenting\}(?:(?!\{\/if\}).)*?<CommentButton (.*?)\/>/)?.[1] ?? ''
+	const button = drawing.match(/\{#if commenting && !readOnly\}(?:(?!\{\/if\}).)*?<CommentButton (.*?)\/>/)?.[1] ?? ''
 	expect(button).toContain("onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}")
 	expect(button).toContain('onpanel={() => host.comments?.openPanel()}')
 })
