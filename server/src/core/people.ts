@@ -34,6 +34,20 @@ interface DeviceRow {
 	folders: string | null;
 }
 
+/** An invite as a claim reads it. */
+interface InviteRow {
+	kind: string;
+	person_id: string | null;
+	admin: number;
+	expires: number;
+	used: number;
+	folders: string | null;
+	created_by: string;
+	vault_name: string | null;
+	/** The device the invite made (server 0.1.33+; null before, and for the phone app's claims). */
+	used_by: string | null;
+}
+
 const RECOVERY = 'rh:';
 /** `OpenInvite.id`: the invite's row, prefixed so it can't be mistaken for a code. */
 const INVITE_ID = 'i';
@@ -311,24 +325,9 @@ export class People {
 	 */
 	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, recoveryHash?: string, phone = false): Joined {
 		return this.sql.tx(() => {
-			type Row = {
-				kind: string;
-				person_id: string | null;
-				admin: number;
-				expires: number;
-				used: number;
-				folders: string | null;
-				created_by: string;
-				vault_name: string | null;
-			};
-			const columns = 'kind, person_id, admin, expires, used, folders, created_by, vault_name';
-			// A recovery row is found only by its hash: knowing the stored key alone gets nobody in.
-			const invite =
-				this.sql.all<Row>(`SELECT ${columns} FROM invites WHERE code = ? AND kind != 'recovery'`, code)[0] ??
-				(recoveryHash && /^[0-9a-f]{64}$/.test(recoveryHash)
-					? this.sql.all<Row>(`SELECT ${columns} FROM invites WHERE code = ? AND kind = 'recovery'`, RECOVERY + recoveryHash)[0]
-					: undefined);
-			if (invite?.kind === 'recovery') code = RECOVERY + recoveryHash;
+			const found = this.findInvite(code, recoveryHash);
+			const invite = found?.invite;
+			if (found) code = found.code;
 			if (!invite || invite.used || invite.expires < this.now()) throw new SyncError('invite-used');
 			// A removed person's links die with them (`remove` deletes them; this covers any made in between).
 			if (invite.kind !== 'recovery' && this.person(invite.created_by)?.removed) throw new SyncError('invite-used');
@@ -341,6 +340,9 @@ export class People {
 				personId = this.addPerson(personName, !!invite.admin);
 			} else if (!personId || this.person(personId)?.removed) throw new SyncError('invite-used');
 			const deviceId = this.addDevice(personId!, deviceName, publicKey);
+			// Kept for `claimedBefore`. Not for the phone app: its answer carried a fresh `vaultCode`, which a repeat
+			// couldn't give back, and its key is a limited one that no other client may be handed.
+			if (!phone) this.sql.run('UPDATE invites SET used_by = ? WHERE code = ?', deviceId, code);
 			// The person's other devices are told, so a leaked link can't be used unnoticed: a recovery link, or a
 			// link someone else (an admin) made for them, which lets that someone read what the person can.
 			const madeByOther = invite.kind !== 'person' && invite.kind !== 'recovery' && invite.created_by !== personId;
@@ -379,6 +381,49 @@ export class People {
 			}
 			return { personId: personId!, deviceId, personName: name };
 		});
+	}
+
+	/**
+	 * @description The answer an invite already gave, when the same device claims it again: the setup program
+	 *   retrying a claim whose answer it never got back. Only for the device the invite made (`invites.used_by`),
+	 *   while it isn't removed, and only to the holder of that device's public key, so the ids go to nobody else;
+	 *   they are no use without the private key anyway (a session needs its signature). Never for the phone app.
+	 *   An invite past its expiry still answers: it was used in time.
+	 * @param code - the code as sent (a recovery link is found by `recoveryHash`, as in `claim`)
+	 * @param publicKey - the claiming device's key, exactly as sent the first time
+	 * @param recoveryHash - the code's SHA-256 hex, for a recovery link
+	 * @param phone - the request came from the phone app (`ClaimRequest.phone`): never a repeat
+	 * @returns the first claim's `{personId, deviceId, personName}` (and a widget key's folders), or null when this
+	 *   isn't the same device claiming again; `claim` then answers as it always did
+	 */
+	claimedBefore(code: string, publicKey: string, recoveryHash?: string, phone = false): Joined | null {
+		if (phone) return null;
+		const invite = this.findInvite(code, recoveryHash)?.invite;
+		if (!invite?.used || !invite.used_by) return null;
+		const device = this.sql.all<{ person_id: string; kind: string }>(
+			`SELECT d.person_id, d.kind FROM devices d JOIN people p ON p.person_id = d.person_id
+			 WHERE d.device_id = ? AND d.public_key = ? AND d.revoked = 0 AND p.removed = 0`,
+			invite.used_by,
+			publicKey
+		)[0];
+		if (!device) return null;
+		const joined: Joined = { personId: device.person_id, deviceId: invite.used_by, personName: this.person(device.person_id)!.name };
+		if (device.kind === 'widget') joined.folders = this.folders(invite.used_by) ?? [];
+		return joined;
+	}
+
+	/**
+	 * The invite a claim names, and the key it's stored under. A recovery row is found only by its hash (stored as
+	 * `RECOVERY + hash`): knowing the stored key alone gets nobody in.
+	 */
+	private findInvite(code: string, recoveryHash?: string): { invite: InviteRow; code: string } | null {
+		const columns = 'kind, person_id, admin, expires, used, folders, created_by, vault_name, used_by';
+		const plain = this.sql.all<InviteRow>(`SELECT ${columns} FROM invites WHERE code = ? AND kind != 'recovery'`, code)[0];
+		if (plain) return { invite: plain, code };
+		if (!recoveryHash || !/^[0-9a-f]{64}$/.test(recoveryHash)) return null;
+		const key = RECOVERY + recoveryHash;
+		const recovery = this.sql.all<InviteRow>(`SELECT ${columns} FROM invites WHERE code = ? AND kind = 'recovery'`, key)[0];
+		return recovery ? { invite: recovery, code: key } : null;
 	}
 
 	/** A widget key's folders, or null for a full device (which sees whatever its person may). */

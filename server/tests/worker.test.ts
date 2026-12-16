@@ -113,7 +113,11 @@ describe('the Worker on workerd', () => {
 		const joined = (await (
 			await post('claim', { code: inv.code, personName: 'Basia', deviceName: 'Phone', publicKey: await basiaKeys.publicKey() })
 		).json()) as { personId: string; deviceId: string };
-		expect((await post('claim', { code: inv.code, personName: 'X', deviceName: 'Y', publicKey: await basiaKeys.publicKey() })).status).toBe(409);
+		// The code works once; only the same device claiming again (its answer lost) gets the same ids back.
+		const otherKeys = keysFrom(await generateKeys());
+		expect((await post('claim', { code: inv.code, personName: 'X', deviceName: 'Y', publicKey: await otherKeys.publicKey() })).status).toBe(409);
+		const again = await post('claim', { code: inv.code, personName: 'Basia', deviceName: 'Phone', publicKey: await basiaKeys.publicKey() });
+		expect(await again.json()).toEqual({ ...joined, personName: 'Basia' });
 		const basia = await signIn(joined.deviceId, basiaKeys);
 		await post('commit', { ops: [{ op: 'note', path: 'Secret.md', update: toBase64(freshDocument('---\nPrivate: true\n---\nzanzibar\n')), mtime: 1 }] }, token);
 		const seen = (await (await get('changes?since=0', basia)).json()) as { entries: { file: { path: string } }[] };

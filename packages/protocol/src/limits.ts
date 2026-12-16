@@ -49,6 +49,13 @@ export const LIMITS = {
 	 * carries every segment in one commit, which has to fit through the Worker and the Durable Object's call limits.
 	 */
 	noteLiveMax: 16 * 1024 * 1024,
+	/**
+	 * `POST notes/texts` (the setup program's note download): most ids one request may name, and the UTF-8 bytes
+	 * of note text one answer carries before the rest go to `later`. One note always goes out, so a single note of
+	 * up to `noteLiveMax` characters (3 bytes each at most) comes as the only note of its answer.
+	 */
+	noteTextsBatch: 100,
+	noteTextsBytes: 4 * 1024 * 1024,
 	/** Memory budget for loaded note segments on the server, in bytes. */
 	noteMemoryBudget: 32 * 1024 * 1024,
 	/** Updates stored for a note before it's compacted into one. */

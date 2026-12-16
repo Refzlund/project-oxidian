@@ -861,6 +861,67 @@
 			"required": [
 				"error"
 			]
+		},
+		"NoteTextsRequest": {
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_-]{1,64}$"
+					},
+					"minItems": 1,
+					"maxItems": 100
+				}
+			},
+			"required": [
+				"ids"
+			]
+		},
+		"NoteTextsAnswer": {
+			"type": "object",
+			"properties": {
+				"notes": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"fileId": {
+								"type": "string"
+							},
+							"version": {
+								"type": "number"
+							},
+							"utf8": {
+								"type": "string"
+							}
+						},
+						"required": [
+							"fileId",
+							"version",
+							"utf8"
+						]
+					}
+				},
+				"missing": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"later": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"notes",
+				"missing",
+				"later"
+			]
 		}
 	}
 }

@@ -24,6 +24,7 @@ import {
 	type Level,
 	type LogEntry,
 	type NoteHead,
+	type NoteTextsAnswer,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -54,6 +55,9 @@ import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** How long a `joinFolders` answer is kept for its code and shape (the setup program asks once or twice per install). */
 const JOIN_FOLDERS_MS = 60_000;
+
+/** Note text as the bytes a device writes to disk (WHATWG UTF-8: a lone surrogate becomes EF BF BD, as Node writes it). */
+const UTF8 = new TextEncoder();
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
 export { OXIDIAN_PLUGIN_ID };
@@ -439,6 +443,9 @@ export class VaultCore {
 
 	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, vault?: string, recoveryHash?: string, phone?: boolean): Joined {
 		if (vault) this.rememberVault(vault);
+		// The same device claiming again (its first answer was lost): the same ids, and nobody is told twice.
+		const again = this.people.claimedBefore(code, publicKey, recoveryHash, phone === true);
+		if (again) return again;
 		const joined = this.sql.tx(() => {
 			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash, phone === true);
 			this.sharing.addPerson(j.personId);
@@ -493,6 +500,39 @@ export class VaultCore {
 			heads.push({ fileId, version: row.version, head: frontmatterBlock(this.segments.text(fileId)) });
 		}
 		return heads;
+	}
+
+	/**
+	 * @description Notes' whole texts as UTF-8 bytes, for the setup program's download before Obsidian opens. The
+	 *   same access as `noteHeads`. The text is the one every device writes to disk once it syncs the note (all
+	 *   segments joined), so the bytes are equal to that file's.
+	 * @param p - the signed-in caller (a full device)
+	 * @param fileIds - up to `LIMITS.noteTextsBatch` ids, answered in this order (a repeated id once)
+	 * @returns `notes` (base64 of the UTF-8 bytes, see `NoteTextsAnswerSchema`); `missing`: ids that aren't a live
+	 *   note the caller may see; `later`: the ids left once the answer holds `LIMITS.noteTextsBytes` of text. The
+	 *   first note always goes in, whatever its size.
+	 * @example noteTexts(p, ['a', 'b']) // { notes: [{ fileId: 'a', version: 3, utf8: 'aGk=' }], missing: ['b'], later: [] }
+	 */
+	noteTexts(p: Principal, fileIds: string[]): NoteTextsAnswer {
+		const reader = this.people.authorize(p);
+		const answer: NoteTextsAnswer = { notes: [], missing: [], later: [] };
+		const ids = [...new Set(fileIds)];
+		let bytes = 0;
+		for (const [i, fileId] of ids.entries()) {
+			const row = getFile(this.sql, fileId);
+			if (!row || row.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') {
+				answer.missing.push(fileId);
+				continue;
+			}
+			const utf8 = UTF8.encode(this.segments.text(fileId));
+			if (answer.notes.length > 0 && bytes + utf8.length > LIMITS.noteTextsBytes) {
+				answer.later = ids.slice(i);
+				break;
+			}
+			bytes += utf8.length;
+			answer.notes.push({ fileId, version: row.version, utf8: toBase64(utf8) });
+		}
+		return answer;
 	}
 
 	/**

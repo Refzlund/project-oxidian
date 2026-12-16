@@ -33,6 +33,7 @@ import {
 	RulesRequest,
 	PathSettingRequest,
 	NoteHeadsRequest,
+	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
 	WidgetFoldersRequest,
@@ -295,6 +296,11 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'notes/heads') {
 		const req = await body<{ ids: string[] }>(NoteHeadsRequest);
 		return json({ heads: await call('noteHeads', p, req.ids) });
+	}
+	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
+	if (method === 'POST' && rest === 'notes/texts') {
+		const req = await body<NoteTextsRequest>(NoteTextsRequest);
+		return json(await call('noteTexts', p, req.ids));
 	}
 	if (method === 'GET' && rest === 'sharing/settings') return json({ settings: await call('pathSettings', p) });
 	if (method === 'POST' && rest === 'sharing/settings') {
