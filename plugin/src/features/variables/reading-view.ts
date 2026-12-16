@@ -371,6 +371,9 @@ function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[]
 	if (!regions.length) return
 	// Maths inside maths is part of it; an embed's maths is its own sections'.
 	const drawn = [...el.querySelectorAll<HTMLElement>('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
+	// Obsidian draws a section again with the elements of its formulas drawn before, where their LaTeX is the same
+	// (its recycler): a display formula's answer placed inside one then is in it still.
+	for (const maths of drawn) for (const old of [...maths.children].filter((child) => child.classList.contains(answerClass))) old.remove()
 	if (drawn.length !== regions.length) return
 
 	drawn.forEach((maths, i) => bindFormulaMenu(maths, regions[i], answers, noteText))

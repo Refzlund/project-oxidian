@@ -80,11 +80,13 @@ const { rememberDrawnText, setAnswerMenuHost } = await import('./answer-menu')
 const { bindFormulaMenu, registerCalculateInEditorMenu } = await import('./formula-menu')
 const { variablesReadingView } = await import('./reading-view')
 const { scan } = await import('./scan')
-const { editor, hostsOf } = await import('../maths-editor/test-editor')
+const { editor, fieldsOf, hostsOf, keyInNote } = await import('../maths-editor/test-editor')
 type View = import('../maths-editor/test-editor').View
 
+/** The Inline maths settings, which tests change; the note variables' stay on. */
 const settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' as const }
-const plugin = { settings: { data: { variables: settings, math: settings, wysiwyg: { enabled: false } } }, register: () => {} }
+const variables = { enabled: true, readingView: true, livePreview: true }
+const plugin = { settings: { data: { variables, math: settings, wysiwyg: { enabled: false } } }, register: () => {} }
 const service = { evaluate: (noteScan: Parameters<typeof evaluateNote>[0]) => evaluateNote(noteScan, { external: () => ({ error: 'none' }), isThisNote: () => false }) }
 const app = { hotkeyManager: { getHotkeys: () => undefined, getDefaultHotkeys: () => undefined } }
 
@@ -95,6 +97,7 @@ afterEach(() => {
 	notices.length = 0
 	setAnswerMenuHost(null)
 	settings.enabled = true
+	settings.livePreview = true
 })
 
 /** A note in Live Preview with the maths editor, its answers and the answer menu, the cursor at `|`. */
@@ -178,6 +181,39 @@ describe('Live Preview: Don’t calculate, and Calculate on the formula', () => 
 		const marked = note('Half: $\\frac12\\mathrel{=}$|')
 		settings.enabled = false
 		expect(rightClick(hostsOf(marked)[0])).toBe(false)
+		expect(menus).toEqual([])
+	})
+
+	test('a block in a list, drawn from its line’s start (before its indent): Calculate on it all the same', async () => {
+		const marked = '- item\n\n  $$\n  2 + 3 \\mathrel{=}\n  $$\n\nafter'
+		const view = note(`${marked}|`)
+		await settle()
+		// The premise: the maths editor's drawing starts at the line, not at the `$$` the formula starts at.
+		expect(view.posAtDOM(hostsOf(view)[0])).toBe(marked.indexOf('  $$'))
+		expect(rightClick(hostsOf(view)[0])).toBe(true)
+		entry('Calculate')!.run()
+		expect(view.state.doc.toString()).toBe('- item\n\n  $$\n  2 + 3 =\n  $$\n\nafter')
+	})
+
+	test('in an open field, MathLive’s own right-click: never this menu', async () => {
+		const view = note('Half: |$\\frac12\\mathrel{=}$')
+		await settle()
+		keyInNote(view, 'ArrowRight')
+		// The premise: the formula is open in its field.
+		const [field] = fieldsOf(view)
+		expect(field).toBeDefined()
+		rightClick(field as unknown as Element)
+		expect(menus).toEqual([])
+	})
+
+	test('with Live Preview’s answers hidden (note variables still shown), a formula keeps its own right-click', async () => {
+		settings.livePreview = false
+		const view = note('Half: $\\frac12=$|')
+		await settle()
+		// The premise: the formula is drawn and its answer, hidden, worked out all the same.
+		expect(hostsOf(view).length).toBe(1)
+		expect(answerIn(view)).toBeNull()
+		expect(rightClick(hostsOf(view)[0])).toBe(false)
 		expect(menus).toEqual([])
 	})
 
@@ -296,25 +332,51 @@ describe('Reading view: the formula’s right-click', () => {
 		expect(menus).toEqual([])
 	})
 
-	test('bound by the post-processor itself, each drawn formula to its own place in the note', async () => {
-		const text = 'One $1 + 1\\mathrel{=}$ and two $2 + 2\\mathrel{=}$'
-		const { file, containerEl } = await reading(text)
-		// The section as Obsidian draws it (MathJax's drawing holds its maths as text) and hands it over.
+	/** Obsidian's drawing of a formula, MathJax's, which holds its maths as text. */
+	const drawn = (latex: string) => `<span class="math math-inline is-loaded"><mjx-container>${latex}</mjx-container></span>`
+
+	/**
+	 * Hands a section to the Reading view post-processor as Obsidian does: `html` drawn from the note's line `line`,
+	 * in a new paragraph of the view. `formula`, if given, is put in its place: a formula's element drawn before.
+	 */
+	function drawSection(containerEl: HTMLElement, text: string, line: number, html: string, formula?: Element): HTMLElement {
 		const section = containerEl.appendChild(window.document.createElement('p') as unknown as HTMLElement)
-		const drawn = (latex: string) => `<span class="math math-inline is-loaded"><mjx-container>${latex}</mjx-container></span>`
-		section.innerHTML = `One ${drawn('1+1=')} and two ${drawn('2+2=')}`
+		section.innerHTML = html
+		if (formula) section.querySelector('.math')!.replaceWith(formula as never)
 		const settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' }
 		const postProcess = variablesReadingView({ settings: { data: { variables: settings, math: settings } } } as never, {
 			...service,
 			scan: (noteText: string) => scan(noteText)
 		} as never)
-		const ctx = { sourcePath: file.path, getSectionInfo: () => ({ text, lineStart: 0, lineEnd: 0 }) }
-		void postProcess(section, ctx as never)
+		void postProcess(section, { sourcePath: 'Note.md', getSectionInfo: () => ({ text, lineStart: line, lineEnd: line }) } as never)
+		return section
+	}
+
+	test('bound by the post-processor itself, each drawn formula to its own place in the note', async () => {
+		const text = 'One $1 + 1\\mathrel{=}$ and two $2 + 2\\mathrel{=}$'
+		const { file, containerEl } = await reading(text)
+		const section = drawSection(containerEl, text, 0, `One ${drawn('1+1=')} and two ${drawn('2+2=')}`)
 
 		// The second formula: its own mark is taken back, not the first's.
 		expect(rightClick(section.querySelectorAll('.math')[1])).toBe(true)
 		entry('Calculate')!.run()
 		await settle()
 		expect(file.text).toBe('One $1 + 1\\mathrel{=}$ and two $2 + 2=$')
+	})
+
+	test('drawn again with the element drawn before (Obsidian’s recycler): one menu, for the formula as drawn last', async () => {
+		const { file, containerEl } = await reading('Intro\n\n$\\frac12=$')
+		const formula = drawSection(containerEl, file.text, 2, drawn('½=')).querySelector('.math')!
+		// Changed above it in another pane: Obsidian draws the section again, with the formula's element (its LaTeX
+		// is the same), before the post-processor runs.
+		file.text = 'Intro, edited\n\n$\\frac12=$'
+		drawSection(containerEl, file.text, 2, drawn('½='), formula)
+
+		rightClick(formula)
+		expect(menus.length).toBe(1)
+		// The answer as drawn last, so its place is the note's now and Don't calculate is written there.
+		entry("Don't calculate")!.run()
+		await settle()
+		expect(file.text).toBe('Intro, edited\n\n$\\frac12\\mathrel{=}$')
 	})
 })

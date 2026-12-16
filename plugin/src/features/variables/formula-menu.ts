@@ -154,33 +154,51 @@ export function registerCalculateInEditorMenu(plugin: OxidianPlugin) {
 	──────────────────────────────
 */
 
+/** What a formula drawn in Reading view stands for, as it was last drawn: its region, its section's answers, the note's text. */
+interface DrawnFormula {
+	region: MathsRegion
+	answers: readonly Answer[]
+	text: string
+}
+
+/** Each Reading view formula given a right-click, and what it stands for now (`bindFormulaMenu`). */
+const drawnFormulas = new WeakMap<HTMLElement, DrawnFormula>()
+
 /**
  * @description Gives a formula drawn in Reading view its right-click: its answer's menu (`readingSite`), or
  * "Calculate" written into the note's file, where the note is unchanged since it was drawn (`readingWriter`).
- * Side effect: a listener on `maths`.
+ * Side effect: a listener on `maths`, once: Obsidian draws a section again with the elements of its formulas drawn
+ * before (its recycler), and the listener reads what the formula stands for as it was drawn last.
  * @param maths - the drawn formula (`.math`)
  * @param region - the maths region it draws
  * @param answers - the section's answers
  * @param text - the note's text as the section was drawn from it
  */
 export function bindFormulaMenu(maths: HTMLElement, region: MathsRegion, answers: readonly Answer[], text: string) {
+	const bound = drawnFormulas.has(maths)
+	drawnFormulas.set(maths, { region, answers, text })
+	if (bound) return
 	maths.addEventListener('contextmenu', (event) => {
 		const target = event.target as Element | null
-		if (!answerMenuOn() || target?.closest?.(`.${answerClass}`)) return
-		const at = { x: event.clientX, y: event.clientY }
-		const answer = answerOfFormula(answers, region)
-		let opened = false
-		if (answer) opened = openAnswerMenu(maths, answer, () => readingSite(maths, answer), at)
-		else {
-			const writer = readingWriter(maths, text)
-			const change = writer && calculateChange(text, region.from, region.to)
-			if (writer && change) {
-				openCalculateMenu(maths.ownerDocument, at, () => writer.apply([change]))
-				opened = true
-			}
+		const drawn = drawnFormulas.get(maths)
+		if (!drawn || !answerMenuOn() || target?.closest?.(`.${answerClass}`)) return
+		if (openFormulaMenu(maths, drawn, { x: event.clientX, y: event.clientY })) {
+			event.preventDefault()
+			event.stopPropagation()
 		}
-		if (!opened) return
-		event.preventDefault()
-		event.stopPropagation()
 	})
+}
+
+/**
+ * @description Opens a Reading view formula's menu: its answer's, or "Calculate" (see `bindFormulaMenu`). Side effect: the menu.
+ * @returns whether one opened
+ */
+function openFormulaMenu(maths: HTMLElement, { region, answers, text }: DrawnFormula, at: Point): boolean {
+	const answer = answerOfFormula(answers, region)
+	if (answer) return openAnswerMenu(maths, answer, () => readingSite(maths, answer), at)
+	const writer = readingWriter(maths, text)
+	const change = writer && calculateChange(text, region.from, region.to)
+	if (!writer || !change) return false
+	openCalculateMenu(maths.ownerDocument, at, () => writer.apply([change]))
+	return true
 }

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { escapeQuoted, escapeStatements } from '../pdf/core/markdown-escape'
 import { calculateChange, dontCalculateChange } from './dont-calculate'
 import { scan } from './scan'
 
@@ -101,5 +102,92 @@ describe('Calculate (taking it back)', () => {
 		const note = '$\\frac12$ here\n\n3 + 4 \\='
 		const formula = scan(note).maths![0]
 		expect(calculateChange(note, formula.from, formula.to)).toBeNull()
+	})
+
+	test('only the calculation the formula is in: a right-click on one formula never brings back another calculation', () => {
+		const note = '$\\frac12$ and 2 + 2 \\='
+		const formula = scan(note).maths![0]
+		expect(calculateChange(note, formula.from, formula.to)).toBeNull()
+		// (The line itself, from the editor menu, does bring it back.)
+		expect(applied(note, calculateChange(note, 0, note.length)!)).toBe('$\\frac12$ and 2 + 2 =')
+	})
+
+	test('not a mark before a written answer: written back, it asks nothing', () => {
+		expect(calculateChange('2 + 2 \\= 4', 0, 10)).toBeNull()
+	})
+})
+
+describe('Calculate never writes back an escaped assignment or equation (`pdf/core/markdown-escape.ts`)', () => {
+	/** A note quoting words from a PDF, between a value given to `$total` and a calculation using it. */
+	const quotedIn = (quoted: string) => `**$total = 120**\n\n${quoted}\n\n$total * 2 =`
+
+	/** The note with the last `\=` of the quote written `=`, as "Calculate" would write it: where that `=` is. */
+	function writtenBack(note: string, quoted: string): { text: string; at: number } {
+		const at = note.indexOf(quoted) + quoted.lastIndexOf('\\=')
+		return { text: note.slice(0, at) + '=' + note.slice(at + 2), at }
+	}
+
+	// Words that read two ways with their `=` written back: a calculation asking (a closing `|` or `**` after it)
+	// and an assignment, whose value is that `|` or `**`.
+	for (const words of ['$total = |', '$r =**', '$r=* |', '> $total = |', '- $r =**']) {
+		for (const [how, escape] of [
+			['escapeQuoted', escapeQuoted],
+			['escapeStatements', escapeStatements]
+		] as const) {
+			test(`${JSON.stringify(words)} as ${how} writes it stays escaped`, () => {
+				const quoted = escape(words)
+				const note = quotedIn(quoted)
+				// The premise: written back, its `=` asks, so only the assignment it also makes refuses it.
+				const back = writtenBack(note, quoted)
+				expect(scan(back.text).queries.some((query) => !query.written && query.end - 1 === back.at)).toBe(true)
+
+				const from = note.indexOf(quoted)
+				expect(calculateChange(note, from, from + quoted.length)).toBeNull()
+			})
+		}
+	}
+
+	test('an escaped assignment or equation that asks nothing is not offered at all', () => {
+		for (const words of ['$total = 120', '**$x + 2 = 3**']) {
+			const quoted = escapeQuoted(words)
+			const note = quotedIn(quoted)
+			const from = note.indexOf(quoted)
+			expect(calculateChange(note, from, from + quoted.length)).toBeNull()
+		}
+	})
+
+	test('a mark inside an assignment’s value: written back, it would change what the variable holds', () => {
+		const note = '**$r = $\\frac12\\mathrel{=}$**'
+		// The premise: written back, the formula asks (and `$r` takes its answer, 0.5, for its text).
+		const at = note.indexOf('\\mathrel{=}')
+		const back = note.slice(0, at) + '=' + note.slice(at + '\\mathrel{=}'.length)
+		expect(scan(back).queries.some((query) => query.equalsInMaths?.to === at + 1)).toBe(true)
+		expect(calculateChange(note, 0, note.length)).toBeNull()
+	})
+
+	test('beside a quote, a calculation of the user’s own still comes back: only its own mark is written', () => {
+		const quoted = escapeQuoted('$total = |')
+		const note = `${quoted} and 2 + 2 \\=`
+		expect(applied(note, calculateChange(note, 0, note.length)!)).toBe(`${quoted} and 2 + 2 =`)
+	})
+
+	test('a line of many escaped `=`s reads the note a few times, not once per mark', () => {
+		const quoted = escapeQuoted(Array.from({ length: 40 }, (_, i) => `$v${i} = ${i}`).join(' and '))
+		const note = `${'Words.\n\n'.repeat(20000)}${quoted}`
+		const from = note.indexOf(quoted)
+		/** The fastest of three runs, in ms: what the work costs, without the machine's other work. */
+		const fastest = (run: () => unknown) =>
+			Math.min(
+				...[0, 1, 2].map(() => {
+					const started = performance.now()
+					run()
+					return performance.now() - started
+				})
+			)
+		scan(note)
+		const reading = fastest(() => scan(note))
+		expect(calculateChange(note, from, note.length)).toBeNull()
+		// Measured against one reading of the same note, so a busy machine slows both alike. One per mark is 40.
+		expect(fastest(() => calculateChange(note, from, note.length))).toBeLessThan(10 * reading)
 	})
 })

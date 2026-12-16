@@ -24,22 +24,33 @@ mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePrevie
 const { evaluateNote } = await import('./evaluate')
 const { refreshVariables, variablesLivePreview } = await import('./live-preview')
 
-/** A stand-in for Obsidian's MathJax drawing of one block: drawn a promise after it is made, emptying itself first. */
+/**
+ * A stand-in for Obsidian 1.15.1's maths widget (read in its app.js: `initDOM`, `render`, `Zp.toDOM`): a plain
+ * `.math` when CodeMirror puts it on the page, which a promise later empties itself, draws its maths and only then
+ * is a `.math-block` (a block's, or display maths within a line); its element made once per widget.
+ */
 class MathJaxStandIn extends WidgetType {
-	constructor(readonly latex: string) {
+	#element: HTMLElement | null = null
+	constructor(
+		readonly latex: string,
+		readonly inLine = false
+	) {
 		super()
 	}
 	eq(other: Widget) {
-		return other instanceof MathJaxStandIn && other.latex === this.latex
+		return other instanceof MathJaxStandIn && other.latex === this.latex && other.inLine === this.inLine
 	}
 	toDOM() {
-		const el = window.document.createElement('div') as unknown as HTMLElement
-		el.className = 'math math-block cm-embed-block'
+		if (this.#element) return this.#element
+		const el = window.document.createElement(this.inLine ? 'span' : 'div') as unknown as HTMLElement
+		el.className = 'math'
 		Promise.resolve().then(() => {
+			el.classList.add('math-block', 'cm-embed-block')
 			const drawn = window.document.createElement('mjx-container') as unknown as HTMLElement
 			drawn.textContent = this.latex
 			el.replaceChildren(drawn)
 		})
+		this.#element = el
 		return el
 	}
 }
@@ -69,6 +80,11 @@ const obsidianMathJax = StateField.define<DecorationSet>({
 function mathJaxDecorations(state: State): DecorationSet {
 	const ranges = []
 	const text = state.doc.toString()
+	// Display maths after text on its line: drawn within the line, a block of its own only by its look.
+	for (const match of text.matchAll(/(?<=\S[^\n$]*)\$\$[^\n$]+\$\$/g)) {
+		const widget = new MathJaxStandIn(match[0].slice(2, -2).trim(), true)
+		ranges.push(Decoration.replace({ widget }).range(match.index, match.index + match[0].length))
+	}
 	for (const match of text.matchAll(/^\$\$\n[\s\S]*?\n\$\$$/gm)) {
 		const from = match.index
 		const to = from + match[0].length
@@ -143,6 +159,22 @@ describe('a `$$` block’s answer with Obsidian’s maths drawing (the maths edi
 		// Drawn after Obsidian's own maths, which emptied the drawing first.
 		const drawing = view.contentDOM.querySelector('.math-block')!
 		expect([...drawing.children].map((child) => child.localName)).toEqual(['mjx-container', 'span'])
+	})
+
+	test('a block arriving with the caret elsewhere (sync, another pane): in its drawing once Obsidian has drawn it', async () => {
+		const view = note('Intro\n\nafter', 0)
+		await settle()
+		// Nothing follows the change: no selection, no edit, no focus.
+		view.dispatch({ changes: { from: view.state.doc.length, insert: '\n\n$$\n4 + 5 =\n$$\n\nend' } })
+		await settle()
+		expect(answers(view)).toEqual(['9 in the drawing'])
+	})
+
+	test('display maths after text on its line is drawn within the line: its answer follows it in the text', async () => {
+		const view = note('Sum: $$1 + 1 =$$\n\nafter')
+		await settle()
+		expect(view.contentDOM.querySelector('.cm-line .math-block')).not.toBeNull()
+		expect(answers(view)).toEqual(['2 in the text'])
 	})
 
 	test('with the cursor in the block while the editor has the focus, after its source’s =', async () => {

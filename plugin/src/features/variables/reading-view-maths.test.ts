@@ -169,4 +169,27 @@ describe('Reading view: a display block’s answer (`$$⏎…=⏎$$`), inside th
 	test('followed by =, its answer goes after that = as before', () => {
 		expect(render('$$1 + 2$$ =', `<p><span class="math math-block is-loaded">1+2</span> =</p>`)).toBe(`<p><span class="math math-block is-loaded">1+2</span> =${answer('3')}</p>`)
 	})
+
+	test('drawn again with the element drawn before (Obsidian’s recycler): one answer, the new one', () => {
+		const section = (note: string, maths: Element) => {
+			const el = doc.createElement('div')
+			el.innerHTML = '<ul><li><p></p></li><li><p></p></li></ul>'
+			el.querySelectorAll('p')[0].textContent = '$a = …'
+			el.querySelectorAll('p')[1].append(maths)
+			const ctx = { sourcePath: here.path, getSectionInfo: () => ({ text: note, lineStart: 0, lineEnd: 3 }) } as unknown as MarkdownPostProcessorContext
+			service.invalidate()
+			void postProcess(el, ctx)
+			return el
+		}
+		const holder = doc.createElement('div')
+		holder.innerHTML = '<span class="math math-block is-loaded">a+1=</span>'
+		const maths = holder.firstElementChild!
+		section('- **$a = 2**\n- $$\n  a + 1 =\n  $$', maths)
+		expect(maths.innerHTML).toBe(`a+1=${answer('3')}`)
+
+		// `$a` changed in another pane: Obsidian draws the section again, putting the formula's old element (its
+		// LaTeX is the same) in the new drawing's place, answer and all, before the post-processor runs.
+		section('- **$a = 5**\n- $$\n  a + 1 =\n  $$', maths)
+		expect(maths.innerHTML).toBe(`a+1=${answer('6')}`)
+	})
 })

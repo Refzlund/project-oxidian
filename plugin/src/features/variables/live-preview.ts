@@ -353,10 +353,26 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 			/** A right-click on a formula: its answer's menu, or Calculate (`formula-menu.ts`). */
 			readonly #onContextMenu: (event: MouseEvent) => void
 
+			/**
+			 * Obsidian's block drawings becoming drawings: its maths widget is a plain `.math` when CodeMirror puts it on
+			 * the page, and a `.math-block` only once it has drawn, a promise later, after every placing of that update
+			 * has looked for it. Its drawing brings no update that places it, so this does (`#placeSoon`).
+			 */
+			readonly #drawingsDrawn: MutationObserver | null
+
 			constructor(private readonly view: EditorView) {
 				this.decorations = this.build(view)
+				// (The editor's own window's: a pop-out window has its own.)
+				const page = view.contentDOM.ownerDocument.defaultView
+				this.#drawingsDrawn = page
+					? new page.MutationObserver((records) => {
+							if (records.some(({ target }) => (target as Element).classList?.contains('math-block'))) this.#placeSoon(view)
+						})
+					: null
+				this.#drawingsDrawn?.observe(view.contentDOM, { subtree: true, attributes: true, attributeFilter: ['class'] })
 				this.#onContextMenu = formulaMenuOpener(view, {
-					enabled: () => plugin.settings.data.math.enabled,
+					// As the answers it opens for are shown: not while Live Preview hides them.
+					enabled: () => plugin.settings.data.math.enabled && plugin.settings.data.math.livePreview,
 					note: () => this.#note,
 					site: (answer) => answerSiteIn(view, answer)
 				})
@@ -387,6 +403,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 
 			destroy() {
 				this.#destroyed = true
+				this.#drawingsDrawn?.disconnect()
 				this.view.contentDOM.removeEventListener('contextmenu', this.#onContextMenu, { capture: true })
 				for (const { element } of this.#placed.values()) element.remove()
 				this.#placed.clear()
@@ -600,8 +617,9 @@ function answerSiteIn(view: EditorView, answer: Answer) {
 	  it measures (`docViewUpdate`), or once an update that drew nothing is over, and kept there while it is the
 	  same. The maths editor keeps it when it draws its maths again or opens its field (`afterMathsClass`).
 	→ GOTCHA: Obsidian's own block (the maths editor off, or a formula left to MathJax) draws its maths a promise
-	  later, emptying its element: its answer goes in after that, in a microtask queued after Obsidian's. While
-	  MathJax is still loading it shows from the next drawing on.
+	  later, emptying its element: its answer goes in after that, in a microtask queued after Obsidian's. A block it
+	  draws anew is no `.math-block` until then (Obsidian 1.15.1's maths widget adds the class as it draws), so the
+	  placings of the update that made it find nothing: the class arriving places it (`#drawingsDrawn`).
 */
 
 /** An answer drawn into a display formula's drawing (`placeDisplayAnswers`). */
