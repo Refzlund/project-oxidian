@@ -7,7 +7,7 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { spokenNames } = await import('./name-speech')
+const { spokenLatex, spokenNames } = await import('./name-speech')
 const { body, keyInField, runtime, sinkOf } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
@@ -20,6 +20,16 @@ describe('MathLive’s speech made readable', () => {
 	test('MathLive’s speech markup is taken out; the rest is as it was', () => {
 		expect(spokenNames('<mark name="a1"/>2<mark name="b2"/>oxidianName <break time="150ms"/> plus 1', ['budget'])).toBe('2 budget plus 1')
 		expect(spokenNames('deleted: oxidianNames xoxidianName', [])).toBe('deleted: oxidianNames xoxidianName')
+	})
+})
+
+describe('a formula drawn where no field is open', () => {
+	test('is heard as MathLive speaks a field’s formula, without its speech markup', () => {
+		expect(spokenLatex(runtime, '\\frac12')).toBe('half')
+		expect(spokenLatex(runtime, '\\sqrt{16}+2^3')).toBe('the square root of 16. End square root plus 2 cubed')
+		expect(spokenLatex(runtime, '')).toBe('')
+		// MathLive's own speech of a pause carries markup a screen reader would read out.
+		expect(spokenLatex(runtime, 'a\\quad b')).not.toMatch(/[<>]/)
 	})
 })
 

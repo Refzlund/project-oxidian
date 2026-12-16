@@ -25,6 +25,7 @@ const { drawnRange, formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
 const { insertLatex, insertMaths, insertMathsChange, startInlineFormula } = await import('./insert-maths')
 const { editsNote } = await import('./line-below-block')
+const { mathsEditorExtension } = await import('./live-preview')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 const harness = await import('./test-editor')
 const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
@@ -1358,6 +1359,55 @@ describe('a pop-out window', () => {
 		typeInNote(view, 'x')
 		expect(view.state.doc.toString()).toBe('Area $x$')
 		view.destroy()
+	})
+})
+
+describe('what a screen reader hears of a drawn formula', () => {
+	/** The static drawing of an editor's first formula: its role and its label. */
+	const heard = (view: View) => {
+		const drawing = hostsOf(view)[0].firstElementChild
+		return [drawing?.getAttribute('role'), drawing?.getAttribute('aria-label')]
+	}
+
+	test('a formula drawn where no field is open is `math`, labelled with its spoken form: as drawn, changed in the note, and when its field closes', async () => {
+		const view = editor('Area $\\frac12$ and |')
+		expect(heard(view)).toEqual(['math', 'half'])
+		// Changed in the note (another device's edit): the same element, drawn again.
+		const host = hostsOf(view)[0]
+		view.dispatch({ changes: { from: 6, to: 13, insert: '\\sqrt{16}' } })
+		expect([hostsOf(view)[0] === host, heard(view)]).toEqual([true, ['math', 'the square root of 16. End square root']])
+		// Edited in its field, then left: drawn again from what the field wrote.
+		view.dispatch({ selection: { anchor: view.state.doc.length - 5 } })
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = field.lastOffset
+		await typeInField(field, '+1')
+		await focusLeaves(view, field)
+		expect([fieldsOf(view).length, heard(view)]).toEqual([0, ['math', 'the square root of 16. End square root plus 1']])
+		view.destroy()
+	})
+
+	test('a formula MathLive can’t draw is its LaTeX as text, read as it is: no label', async () => {
+		const mathlive = await importMathLive()
+		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)
+		const consoleError = console.error
+		console.error = () => {}
+		const view = new EditorView({
+			state: EditorState.create({
+				doc: 'Area $x^2$ and ',
+				extensions: [obsidianMaths, mathsEditorExtension({ runtime: failing, mathsKeyboard: () => false, mac: false, isLivePreview: () => true })]
+			}),
+			parent: body()
+		})
+		try {
+			// (Premise: the drawing failed, so its text is the LaTeX.)
+			expect(hostsOf(view)[0].textContent).toBe('x^2')
+			expect(heard(view)).toEqual([null, null])
+		} finally {
+			view.destroy()
+			console.error = consoleError
+			failing.dispose()
+		}
 	})
 })
 

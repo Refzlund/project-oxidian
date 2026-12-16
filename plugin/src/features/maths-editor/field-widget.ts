@@ -41,7 +41,8 @@ import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
 import { formulaAt, type Formula } from './formulas'
 import { emptyInline, fieldLatex, minimalChange, withoutPlaceholders } from './latex-edit'
-import type { MathRuntime } from './mathlive-runtime'
+import { undrawnClass, type MathRuntime } from './mathlive-runtime'
+import { spokenLatex } from './name-speech'
 
 /** The class of a formula's element in the editor. */
 export const mathsClass = 'oxidian-maths'
@@ -214,7 +215,7 @@ export class MathsWidget extends WidgetType {
 		host.classList.toggle('is-display', this.display)
 		host.classList.toggle('is-selected', this.selected)
 		hostStates.set(host, { view, latex: this.latex, display: this.display, context: this.context, binding: null, floating: this.floating, anchor: null })
-		host.appendChild(this.context.runtime.renderStatic(doc, this.latex, this.display))
+		host.appendChild(drawnStatic(this.context.runtime, doc, this.latex, this.display))
 		listenToHost(host)
 		return host
 	}
@@ -231,7 +232,7 @@ export class MathsWidget extends WidgetType {
 			binding.field.readOnly = this.readOnly
 			if (writtenIn(view, binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
 		} else if (changed) {
-			dom.replaceChildren(this.context.runtime.renderStatic(dom.ownerDocument, this.latex, this.display))
+			dom.replaceChildren(drawnStatic(this.context.runtime, dom.ownerDocument, this.latex, this.display))
 		}
 		return true
 	}
@@ -521,7 +522,24 @@ function closeField(host: HTMLElement) {
 	if (!state?.binding || !host.isConnected || host.contains(host.ownerDocument.activeElement)) return
 	if (state.anchor !== null) return closeFloatingField(state.view)
 	state.binding = null
-	host.replaceChildren(state.context.runtime.renderStatic(host.ownerDocument, state.latex, state.display))
+	host.replaceChildren(drawnStatic(state.context.runtime, host.ownerDocument, state.latex, state.display))
+}
+
+/**
+ * @description A formula drawn where no field is open, labelled with what a screen reader hears of it
+ * (`spokenLatex`): MathLive's static drawing is a heap of spans, read out letter by letter. One MathLive
+ * couldn't draw (`undrawnClass`) is its LaTeX as text, read as it is.
+ * @param runtime - MathLive
+ * @param doc - the document it goes in
+ * @param latex - the formula
+ * @param display - whether it is display maths
+ */
+function drawnStatic(runtime: MathRuntime, doc: Document, latex: string, display: boolean): HTMLElement {
+	const drawn = runtime.renderStatic(doc, latex, display)
+	if (drawn.classList.contains(undrawnClass)) return drawn
+	drawn.setAttribute('role', 'math')
+	drawn.setAttribute('aria-label', spokenLatex(runtime, latex))
+	return drawn
 }
 
 /**
