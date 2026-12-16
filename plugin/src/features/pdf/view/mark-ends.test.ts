@@ -6,9 +6,9 @@ import { pageText, type PageText } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
-import { boundaryNear, draggedEnd, endEdge, markResized, markStretch, placedText, withMarkResized, type PlacedText, type Stretch } from './mark-ends'
+import { boundaryNear, draggedEnd, endEdge, markResized, placedText, withMarkResized, type PlacedText, type Stretch } from './mark-ends'
 import { changeMarks } from './mark-history'
-import { selectionPart } from './text-selection'
+import { markStretch, selectionPart } from './text-selection'
 
 /*
 	Dragging a text mark's ends, on real PDF text: the corpus's `text` PDF, page 1, as PDF.js reads it. Its

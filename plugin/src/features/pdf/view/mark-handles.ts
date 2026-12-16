@@ -5,8 +5,9 @@ import type { HighlightAnnotation, UserPoint } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { EdgeScroll } from './edge-scroll'
 import { canvasBox, fitOverCanvas, handleLayer } from './handle-layer'
-import { boundaryNear, draggedEnd, endEdge, markResized, markStretch, placedText, type MarkEnd, type PlacedText, type Stretch } from './mark-ends'
+import { boundaryNear, draggedEnd, endEdge, markResized, placedText, type MarkEnd, type PlacedText, type Stretch } from './mark-ends'
 import type { OpenedPdf } from './opened-pdf.svelte'
+import { markStretch } from './text-selection'
 import { watch } from './watch.svelte'
 
 /*

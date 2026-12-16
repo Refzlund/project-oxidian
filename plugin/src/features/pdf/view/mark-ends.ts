@@ -1,8 +1,6 @@
-import { findQuote } from '../core/anchor'
-import { normalizeText } from '../core/normalize'
 import type { Annotation, Companion, HighlightAnnotation, UserPoint, UserRect } from '../core/types'
-import { matchRects, selectionRange, type PageText } from '../render/page-text'
-import { selectionPart, type SpanPoint } from './text-selection'
+import { matchRects, selectionOf, type PageText } from '../render/page-text'
+import { selectionPart } from './text-selection'
 
 /*
 	──────────────────────────────
@@ -156,20 +154,6 @@ export function draggedEnd(placed: PlacedText, stretch: Stretch, which: MarkEnd,
 }
 
 /**
- * @description Where a mark's words are in its page's text: its `selection=` numbers when they name its quote's
- *   words, else its quote found on the page.
- * @returns null when neither finds them (a page with no text, a quote the page doesn't hold)
- */
-export function markStretch(mark: HighlightAnnotation, text: PageText): Stretch | null {
-	const words = normalizeText(mark.quote.exact).text
-	const numbered = mark.selection ? selectionRange(text, mark.selection) : null
-	if (numbered && normalizeText(text.text.slice(numbered.start, numbered.end)).text === words) return numbered
-	if (!words) return null
-	const found = findQuote(mark.quote, [text.text], 1)
-	return found ? { start: found.start, end: found.end } : null
-}
-
-/**
  * @description Where a dragged end's handle stands: the edge of the stretch's first (or last) drawn character
  *   that faces out of the mark, from the foot of its box (the line's bottom, as it stands) to its head.
  * @returns the edge's foot and head in user space; null when the stretch draws no character
@@ -190,20 +174,6 @@ export function endEdge(placed: PlacedText, stretch: Stretch, which: MarkEnd): {
 	return { foot: { x: left, y }, head: { x: right, y } }
 }
 
-/** Where a stretch begins in Obsidian's numbering: the first run with text after it starts, at the stretch's start or that run's own. */
-function beginPoint(text: PageText, start: number): SpanPoint | null {
-	const index = text.runs.findIndex((run) => run.end > run.start && run.end > start)
-	const run = text.runs[index]
-	return run ? { run: index, offset: Math.max(0, start - run.start) } : null
-}
-
-/** Where a stretch ends in Obsidian's numbering: the last run with text before its end, at the end or that run's own. */
-function endPoint(text: PageText, end: number): SpanPoint | null {
-	const index = text.runs.findLastIndex((run) => run.end > run.start && run.start < end)
-	const run = text.runs[index]
-	return run ? { run: index, offset: Math.min(end, run.end) - run.start } : null
-}
-
 /**
  * @description A text mark over new words: its lines, quote and `selection=` numbers made as a fresh selection
  *   of them makes them (`selectionPart`). Its id, page, colour, style and comment stay; a *Check this* flag goes,
@@ -211,9 +181,8 @@ function endPoint(text: PageText, end: number): SpanPoint | null {
  * @returns null when the stretch draws nothing
  */
 export function markResized(mark: HighlightAnnotation, text: PageText, stretch: Stretch): HighlightAnnotation | null {
-	const begin = beginPoint(text, stretch.start)
-	const end = endPoint(text, stretch.end)
-	const part = begin && end ? selectionPart(mark.page, text, begin, end) : null
+	const numbers = selectionOf(text, stretch.start, stretch.end)
+	const part = numbers ? selectionPart(mark.page, text, { run: numbers[0], offset: numbers[1] }, { run: numbers[2], offset: numbers[3] }) : null
 	if (!part?.selection || !part.quads.length) return null
 	const { unverified: _placedByHand, ...kept } = mark
 	return { ...kept, quads: part.quads, quote: part.quote, selection: part.selection }

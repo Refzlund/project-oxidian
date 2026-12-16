@@ -7,16 +7,16 @@ import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, ho
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
-import type { Annotation, Companion, CompanionHeader, UserRect } from '../core/types'
+import type { Annotation, Companion, CompanionHeader } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
-import { matchRects, type PageTexts } from '../render/page-text'
+import { matchRects, selectionOf, type PageTexts } from '../render/page-text'
 import { companionFiles, lostToPlaceholder, wholeHere, writtenTimes } from './companion-files'
 import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
-import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOutcome } from './refind'
+import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, type PlaceAgainOutcome } from './refind'
 
 /*
 	──────────────────────────────
@@ -473,11 +473,11 @@ export class CompanionStore {
 	async placeOneAgain(id: string): Promise<PlaceAgainOutcome | 'refused'> {
 		const texts = this.texts
 		if (this.readOnly || this.#closed || !texts) return 'refused'
-		const { prepared, quadsOf } = await this.#searchable(texts)
+		const { prepared, placeOf } = await this.#searchable(texts)
 		let outcome: PlaceAgainOutcome = 'no-quote'
 		// (Worked out from the companion as it is when the change lands, not as it was before the texts were read.)
 		const changed = this.change((c) => {
-			const result = placeOneAgain(c, id, prepared, quadsOf)
+			const result = placeOneAgain(c, id, prepared, placeOf)
 			outcome = result.outcome
 			return result.companion
 		})
@@ -694,8 +694,8 @@ export class CompanionStore {
 	async #placeAgain(local: PdfFingerprint): Promise<void> {
 		const texts = this.texts
 		if (!texts) return
-		const { prepared, quadsOf } = await this.#searchable(texts)
-		const next = placeAgain(this.companion, prepared, { id: newId(), sha256: local.sha256, size: local.size, count: texts.count }, quadsOf)
+		const { prepared, placeOf } = await this.#searchable(texts)
+		const next = placeAgain(this.companion, prepared, { id: newId(), sha256: local.sha256, size: local.size, count: texts.count }, placeOf)
 		this.#pending = true
 		this.#set(next, null)
 		const { couldntPlace, checkThis } = problemsOf(next)
@@ -703,14 +703,19 @@ export class CompanionStore {
 		await this.flush()
 	}
 
-	/** The PDF's page texts ready for finding quotes in, and a found quote's rectangles from its page's text runs. */
-	async #searchable(texts: PageTexts): Promise<{ prepared: PreparedPages; quadsOf: (match: QuoteMatch) => UserRect[] | undefined }> {
+	/**
+	 * The PDF's page texts ready for finding quotes in, and a found quote's place from its page's text runs: its
+	 * rectangles and the `selection=` numbers of the words found (the old ones count the old PDF's runs).
+	 */
+	async #searchable(texts: PageTexts): Promise<{ prepared: PreparedPages; placeOf: (match: QuoteMatch) => FoundPlace }> {
 		const [prepared, pages] = await Promise.all([texts.all(), texts.pages()])
-		const quadsOf = (match: QuoteMatch) => {
+		const placeOf = (match: QuoteMatch): FoundPlace => {
 			const page = pages[match.page - 1]
-			return page ? matchRects(page, match.start, match.end) : undefined
+			if (!page) return {}
+			const selection = selectionOf(page, match.start, match.end)
+			return { quads: matchRects(page, match.start, match.end), ...(selection ? { selection } : {}) }
 		}
-		return { prepared, quadsOf }
+		return { prepared, placeOf }
 	}
 
 	async #fingerprint(): Promise<PdfFingerprint | null> {

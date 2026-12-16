@@ -1,3 +1,4 @@
+import { findQuote } from '../core/anchor'
 import { normalizeText } from '../core/normalize'
 import { quoteText } from '../core/source'
 import type { HighlightAnnotation, TextQuote, UserRect } from '../core/types'
@@ -148,17 +149,37 @@ export function selectionPart(page: number, text: PageText, begin: SpanPoint, en
 }
 
 /**
- * A selection whose parts all have their `cover`: a clicked highlight's read again from its page by its
- * `selection=` numbers. A part that can't be read (reported) keeps none, and its marks' lines stand in.
+ * @description Where a mark's words are in its page's text: its `selection=` numbers when they name its quote's
+ *   words, else its quote found on the page.
+ *
+ *   → GOTCHA: the numbers alone are not enough. They count the runs of the PDF the mark was made on, so after the
+ *   PDF changed they can name other words (`core/remap.ts` `placedByQuote` refreshes them, but notes written
+ *   before it still carry stale ones). Only the quote says which words the mark is on.
+ * @param mark - a text mark, or a clicked highlight's selection part: its quote, and its numbers when it has them
+ * @returns null when neither finds them (a page with no text, a quote the page doesn't hold)
+ */
+export function markStretch(mark: { quote: TextQuote; selection?: readonly [number, number, number, number] }, text: PageText): { start: number; end: number } | null {
+	const words = normalizeText(mark.quote.exact).text
+	const numbered = mark.selection ? selectionRange(text, mark.selection) : null
+	if (numbered && normalizeText(text.text.slice(numbered.start, numbered.end)).text === words) return numbered
+	if (!words) return null
+	const found = findQuote(mark.quote, [text.text], 1)
+	return found ? { start: found.start, end: found.end } : null
+}
+
+/**
+ * A selection whose parts all have their `cover`: a clicked highlight's read again from its page, over the
+ * words `markStretch` finds for it. A part whose words can't be found or read (reported) keeps none, and its
+ * marks' lines stand in.
  */
 export async function withCover(selection: PdfTextSelection, texts: PageTexts | null): Promise<PdfTextSelection> {
 	if (!texts || selection.parts.every((part) => part.cover)) return selection
 	const parts = await Promise.all(
 		selection.parts.map(async (part) => {
-			if (part.cover || !part.selection) return part
+			if (part.cover) return part
 			try {
 				const text = await texts.placed(part.page)
-				const range = selectionRange(text, part.selection)
+				const range = markStretch(part, text)
 				return range ? { ...part, cover: lineQuads(coverRects(text, range.start, range.end)) } : part
 			} catch (error) {
 				console.error(`[Oxidian] PDFs: page ${part.page}'s text couldn't be read to cover the highlight's whole type; its lines are redacted as marked`, error)

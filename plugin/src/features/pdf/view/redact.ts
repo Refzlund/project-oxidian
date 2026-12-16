@@ -48,8 +48,12 @@ const redactSelection: PdfSelectionItem = {
 		}
 		// A highlight clicked has only its marks' lines: its whole type is read from its page first. Selected text
 		// has it already, and is marked at once.
-		if (selection.parts.every((part) => part.cover || !part.selection)) return mark(selection)
-		return withCover(selection, ctx.pdf?.texts ?? null).then(mark)
+		const pdf = ctx.pdf
+		if (!pdf?.texts || selection.parts.every((part) => part.cover)) return mark(selection)
+		// (A PDF opened in this pane meanwhile doesn't get marks made from the last one's words.)
+		return withCover(selection, pdf.texts).then((covered) => {
+			if (ctx.pdf === pdf) mark(covered)
+		})
 	}
 }
 

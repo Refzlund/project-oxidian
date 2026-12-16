@@ -125,6 +125,22 @@ export function selectionRange(page: PageText, [beginSpan, beginOffset, endSpan,
 	return stop > start ? { start, end: stop } : null
 }
 
+/**
+ * @description `selectionRange` the other way: the `selection=` numbers that name a stretch of `page.text`. It
+ *   begins in the first run with characters that ends after `start` (at `start`, or that run's own start when
+ *   `start` is a line break before it), and ends in the last run with characters that starts before `end`.
+ * @returns begin span, begin offset, end span, end offset; null when the stretch holds no run's characters
+ * @example selectionOf(page, 6, 11) // [0, 6, 0, 11] on a page whose first run is "Hello world"
+ */
+export function selectionOf(page: PageText, start: number, end: number): [number, number, number, number] | null {
+	const first = page.runs.findIndex((run) => run.end > run.start && run.end > start)
+	const last = page.runs.findLastIndex((run) => run.end > run.start && run.start < end)
+	const begin = page.runs[first]
+	const stop = page.runs[last]
+	if (!begin || !stop || last < first) return null
+	return [first, Math.max(0, start - begin.start), last, Math.min(end, stop.end) - stop.start]
+}
+
 /** A page's runs' edges, in its runs' order (`glyph-edges.ts` `runEdges`): null for a run they can't place. */
 export type PageEdges = readonly (readonly number[] | null)[]
 

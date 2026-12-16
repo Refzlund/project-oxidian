@@ -131,7 +131,7 @@ describe('Redact', () => {
 	test('new marks, dragged or from the pop-up, get the box colour and label of the settings', () => {
 		const { ctx, companion } = viewWith({ redactColour: '#b22222', redactLabel: 'Private' })
 		drag(redactExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
-		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
 		void redactExtension.selectionItems![0].run(selection, ctx)
 		expect(companion().annotations).toMatchObject([
 			{ type: 'redaction', color: '#b22222', label: 'Private' },
@@ -142,7 +142,7 @@ describe('Redact', () => {
 	test('the pop-up’s Redact marks the selected text with its words, on each page; offered only over placed lines', () => {
 		const { ctx, companion } = viewWith()
 		const [item] = redactExtension.selectionItems!
-		const selection: PdfTextSelection = { text: 'Account 1234', parts: [{ page: 1, quads: [[100, 700, 200, 710]], quote: { exact: 'Account 1234', prefix: '', suffix: '' } }] }
+		const selection: PdfTextSelection = { text: 'Account 1234', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Account 1234', prefix: '', suffix: '' } }] }
 		expect(item.when!(selection, ctx)).toBe(true)
 		void item.run(selection, ctx)
 		expect(companion().annotations).toMatchObject([{ type: 'redaction', page: 1, map: 2, text: 'Account 1234' }])
@@ -154,6 +154,13 @@ describe('Redact', () => {
 		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, selection: [0, 0, 0, 4], quads: [[100, 698, 124, 708]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
 		await redactExtension.selectionItems![0].run(selection, ctx)
 		// A quarter of 10 pt below the baseline to its full height, padded: 12.5 pt tall, 2.5 to the sides.
+		expect((companion().annotations[0] as RedactionAnnotation).rects).toEqual([[97.5, 697.25, 126.5, 710.25]])
+	})
+
+	test('a highlight clicked that has no selection= numbers is found on its page by its quote, and redacted over its whole type', async () => {
+		const { ctx, companion } = viewWith()
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 698, 124, 708]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		await redactExtension.selectionItems![0].run(selection, ctx)
 		expect((companion().annotations[0] as RedactionAnnotation).rects).toEqual([[97.5, 697.25, 126.5, 710.25]])
 	})
 
@@ -170,7 +177,7 @@ describe('Ctrl+Z after Clear area and Redact', () => {
 		drag(clearAreaExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
 		await settle()
 		drag(redactExtension.hostTools!(ctx)[0], [72, 200], [300, 260])
-		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], cover: [[100, 697, 200, 712]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
 		void redactExtension.selectionItems![0].run(selection, ctx)
 		const types = () => companion().annotations.map((a) => ('text' in a ? `${a.type} ${a.text}` : a.type))
 		expect(types()).toEqual(['cover', 'redaction', 'redaction Jane'])
