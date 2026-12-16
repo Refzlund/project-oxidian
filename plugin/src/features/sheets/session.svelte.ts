@@ -451,18 +451,20 @@ export class SheetSession {
 	 *
 	 * @returns Whether anything changed.
 	 */
-	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}): boolean {
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}, gated = true): boolean {
 		// (Every command's change passes here: refusing it here refuses them all, menus and keys alike.)
 		if (this.readOnly) return false
 		const before = this.spreadsheet
 		const next = change(before)
-		// As in Sheets, the copied range's outline goes with any change but pasting it again.
-		if (!after.keepCopied && next !== before) this.copied = null
 		if (next === before) {
 			if (after.sheetId) this.sheetId = after.sheetId
 			if (after.selection) this.selection = after.selection
 			return false
 		}
+		// Held back (a structural change agreed with the others first): made later, from what is there then.
+		if (gated && this.gate && !this.gate(before, next, () => this.apply(change, after, false))) return false
+		// As in Sheets, the copied range's outline goes with any change but pasting it again.
+		if (!after.keepCopied) this.copied = null
 		// Anchors this edit takes away: their threads no longer follow them through undo (`comment-host.ts`).
 		const comments = this.host.comments
 		if (comments?.following) {
@@ -478,6 +480,12 @@ export class SheetSession {
 		this.onChange(next)
 		return true
 	}
+
+	/**
+	 * Asked before a change is made (`apply`): false holds it back, and `retry` makes it later, unasked, from the
+	 * spreadsheet as it is then (the view agrees structural changes with the others first: `barrier.ts`).
+	 */
+	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean) => boolean) | null = null
 
 	undo() {
 		this.#travel((current) => this.history.undo(current))

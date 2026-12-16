@@ -21,6 +21,11 @@
 	  every other: the edit's author takes that copy out too (`Left`), or the value shows twice.
 	→ KEY: own edits follow this device's own structural changes as they are made (`#carryOwn`), so each is always
 	  known where the text has it now.
+	→ KEY: with the others present that take part, a structural change is agreed first (`barrier.ts`): every one
+	  of them sent all it had before it is made and holds what it types until it arrives, so it races nothing.
+	  Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one arriving
+	  (none of the others' edits is unseen). Everything below is the fallback: a device that was offline (whose
+	  sends from then meet the change later), one of an earlier version, or a change made with nobody present.
 	→ KEY: two structural changes at the same moment: BOTH apply. On any two sheets, not just one: a change rewrites
 	  the formulas on other sheets that read the lines it moved. Which one adjusts is decided the same way on both
 	  devices, once per race: the first own change the other's raced, against the first of the other author's that
@@ -52,8 +57,9 @@
 	    as it is. That loser went away between its change going out and ours arriving.
 	  - A structural change made here while holding what arrived (a race won, its answer not in yet) is made on
 	    what this device showed, without the loser's change: at the others it can land a line off, and an edit can
-	    end beside the wrong record or twice. The stepped probe's second-change arm finds it, or a second race in
-	    one batch (above), in about 1% of trials (`view.test.ts`).
+	    end beside the wrong record or twice.
+	  The stepped probe with nobody present (`LIVE_PROBE_BARRIER=0`, `view.test.ts`) finds these: 1487 of seeds 1 to
+	  2000 clean, and of the 513 not, 424 had three people. With the others present (agreed first) all 2000 are.
 	→ NOTE: a draft (a cell being typed in, not committed) still follows rule v5 (`line-shift.ts`) when a change
 	  arrives, with or without these.
 */
@@ -265,11 +271,14 @@ export class OwnChanges {
 		this.#waiting.clear()
 	}
 
-	/** The view's text was sent: every change made since went with this send. */
-	sent(): void {
+	/**
+	 * A send went out (one the binding counts): every change made since went with it, unless `carried` is false (only
+	 * entries went, the view holding its text back: `barrier.ts`), and they are still to be sent.
+	 */
+	sent(carried = true): void {
 		this.#sends++
-		for (const cell of this.#cells.values()) for (const edit of cell.edits) edit.send ??= this.#sends
-		for (const own of this.#ops) own.send ??= this.#sends
+		if (carried) for (const cell of this.#cells.values()) for (const edit of cell.edits) edit.send ??= this.#sends
+		if (carried) for (const own of this.#ops) own.send ??= this.#sends
 		// (Sent long enough ago, no change can still race them: `keptSends`.)
 		const stale = this.#sends - keptSends
 		for (const [key, cell] of this.#cells) if (cell.edits.every((edit) => edit.send !== null && edit.send <= stale)) this.#cells.delete(key)
