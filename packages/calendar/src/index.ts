@@ -16,3 +16,4 @@ export * from './quick-add';
 export * from './property-names';
 export { moveOccurrence, deleteOccurrence, splitOff, ownTimes, applyPatch, newEventProperties, rangeEnd, writeWhen } from './edits';
 export type { PropertyPatch, NewEventNote, EditResult, EditScope, NewTimes } from './edits';
+export * from './deadline';

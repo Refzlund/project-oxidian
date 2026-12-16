@@ -8,7 +8,7 @@
 	the readable view of them and the way into the calendar's editor. Pure, so it is tested on its own.
 */
 
-import { colorOf, colorValue, prop, remindersOf, type CalendarSettings, type CalEvent, type Pause } from '@oxidian/calendar'
+import { colorOf, colorValue, deadlineState, fromInstant, prop, remindersOf, type CalendarSettings, type CalEvent, type Pause } from '@oxidian/calendar'
 import { firstOccurrence } from '../editor/occurrence'
 import { longDate, remindersText, repeatText, shortDate, whenText } from '../views/format'
 
@@ -75,4 +75,32 @@ function pauseText(pause: Pause): string {
 	if (pause.from === pause.to) return shortDate(pause.from, -1)
 	const sameYear = pause.from.slice(0, 4) === pause.to.slice(0, 4)
 	return `${sameYear ? shortDate(pause.from) : shortDate(pause.from, -1)} – ${shortDate(pause.to, -1)}`
+}
+
+/** The banner an overdue deadline's card opens with (see `overdueBanner`). */
+export interface OverdueBanner {
+	/** "2d late". */
+	late: string
+	/** "Was due Mon 14 Dec". */
+	due: string
+	/** "The lead-up started Mon 7 Dec". */
+	leadUp: string
+}
+
+/**
+ * @description The overdue banner for a deadline note: shown while it's past its day, has no `End` and isn't done.
+ * @param event - the event as read from the note
+ * @param now - the moment (ms)
+ * @param zone - the viewer's zone
+ * @returns the banner's lines, or null when the note isn't an overdue deadline
+ */
+export function overdueBanner(event: CalEvent, now: number, zone: string): OverdueBanner | null {
+	const state = deadlineState(event, now, zone)
+	if (state?.stage !== 'overdue') return null
+	const thisYear = Number(fromInstant(now, zone).day.slice(0, 4))
+	return {
+		late: state.countdown,
+		due: `Was due ${shortDate(state.occurrence.start, thisYear)}`,
+		leadUp: `The lead-up started ${shortDate(fromInstant(state.presentFrom, zone).day, thisYear)}`
+	}
 }

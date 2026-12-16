@@ -7,7 +7,7 @@
 	import Dropdown from '../../../ui/Dropdown.svelte'
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import Slider from '../../../ui/Slider.svelte'
-	import type { CalendarPluginSettings, ClockMode, RemindMode } from '../../../settings/settings'
+	import type { CalendarPluginSettings, ClockMode, DeadlineStyle, RemindMode } from '../../../settings/settings'
 	import type { SettingsStore } from '../../../settings/settings-store.svelte'
 	import CalendarsEditor from './CalendarsEditor.svelte'
 	import { remindMode, setRemindMode } from '../reminders/device-choice'
@@ -39,6 +39,11 @@
 		{ value: '24h', label: '24-hour (14:30)' },
 		{ value: '12h', label: '12-hour (2:30 PM)' }
 	]
+
+	const deadlineOptions: { value: DeadlineStyle; label: string }[] = [
+		{ value: 'bars', label: 'Bars' },
+		{ value: 'rings', label: 'Rings' }
+	]
 </script>
 
 <SettingItem
@@ -61,6 +66,10 @@
 
 <SettingItem name="Clock" description="How the calendar shows times.">
 	<Dropdown label="Clock" options={clockOptions} value={calendar.clock} onchange={(v) => set('clock', v)} />
+</SettingItem>
+
+<SettingItem name="Deadlines in the Schedule sidebar" description="Bars show the three most pressing deadlines, the rest folded into “+N more”. Rings show them all in one row.">
+	<Dropdown label="Deadlines in the Schedule sidebar" options={deadlineOptions} value={calendar.deadlineStyle} onchange={(v) => set('deadlineStyle', v)} />
 </SettingItem>
 
 <CalendarsEditor {app} />

@@ -6,7 +6,7 @@
 <script lang="ts">
 	import type { Place } from '../../locations/geo'
 	import { icon } from '../views/icon'
-	import type { CardSummary } from './card-summary'
+	import type { CardSummary, OverdueBanner } from './card-summary'
 
 	interface Props {
 		summary: CardSummary
@@ -14,9 +14,13 @@
 		place: { label: string; place: Place | null } | null
 		onedit: () => void
 		onmap: (place: Place) => void
+		/** Set while the note is an overdue deadline: the banner above the card. */
+		overdue?: OverdueBanner | null
+		/** Marks the deadline done (its `Done` property). */
+		ondone?: () => void
 	}
 
-	let { summary, place, onedit, onmap }: Props = $props()
+	let { summary, place, onedit, onmap, overdue = null, ondone }: Props = $props()
 
 	function key(e: KeyboardEvent) {
 		if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
@@ -24,6 +28,21 @@
 		onedit()
 	}
 </script>
+
+{#if overdue}
+	<div class="oxc-overdue" style:--oxc-card-color={summary.color} role="status">
+		<div class="oxc-overdue-head">
+			<span class="oxc-overdue-flag" aria-hidden="true">⚑</span>
+			<span class="oxc-overdue-late">{overdue.late}</span>
+			<span class="oxc-overdue-due">{overdue.due}</span>
+		</div>
+		<div class="oxc-overdue-line">{overdue.leadUp}</div>
+		<div class="oxc-overdue-actions">
+			<button class="mod-cta" onclick={() => ondone?.()}>Mark done</button>
+			<button onclick={onedit}>New date…</button>
+		</div>
+	</div>
+{/if}
 
 <div class="oxc-card" role="button" tabindex="0" aria-label="Edit event" style:--oxc-card-color={summary.color} onclick={onedit} onkeydown={key}>
 	<div class="oxc-card-head">
@@ -69,6 +88,44 @@
 </div>
 
 <style>
+	/* The overdue banner: in the deadline's own colour; only the solid pill is red (never a red outline). */
+	.oxc-overdue {
+		display: flex;
+		flex-direction: column;
+		gap: var(--size-4-1);
+		margin: 0 0 var(--size-4-2);
+		padding: var(--size-4-2) var(--size-4-3);
+		border-left: 4px solid var(--oxc-card-color);
+		border-radius: var(--radius-m);
+		background: color-mix(in srgb, var(--oxc-card-color) 14%, var(--background-secondary));
+		font-size: var(--font-ui-small);
+	}
+	.oxc-overdue-head {
+		display: flex;
+		align-items: center;
+		gap: var(--size-4-2);
+		font-weight: var(--font-semibold);
+		color: var(--text-normal);
+	}
+	.oxc-overdue-flag {
+		color: var(--oxc-card-color);
+	}
+	.oxc-overdue-late {
+		padding: 0 7px;
+		border-radius: 9px;
+		line-height: 18px;
+		font-size: var(--font-ui-smaller);
+		background: #ff4d5e;
+		color: #ffffff;
+	}
+	.oxc-overdue-line {
+		color: var(--text-muted);
+	}
+	.oxc-overdue-actions {
+		display: flex;
+		gap: var(--size-4-2);
+		margin-top: var(--size-4-1);
+	}
 	.oxc-card {
 		display: flex;
 		flex-direction: column;

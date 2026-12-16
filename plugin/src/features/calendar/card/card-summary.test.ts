@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { colorFor, DEFAULT_NAMES, DEFAULT_SETTINGS, readEventIn, type CalendarSettings } from '@oxidian/calendar'
-import { cardSummary } from './card-summary'
+import { colorFor, DEFAULT_NAMES, DEFAULT_SETTINGS, doneValueFor, PROP, propertyNames, readEvent, readEventIn, toInstant, type CalendarSettings } from '@oxidian/calendar'
+import { cardSummary, overdueBanner } from './card-summary'
+import { editInNoteNames } from '../editor/apply'
 
 /** An event read from frontmatter, as a note would have it. */
 function eventOf(frontmatter: Record<string, unknown>) {
@@ -76,5 +77,40 @@ describe('the Event card', () => {
 		const props = { Start: '2027-01-05', Ink: true }
 		const event = { ...eventOf(props), ink: true }
 		expect(cardSummary(event, props, settings, 'UTC', false, []).reminders).toBeNull()
+	})
+})
+
+describe('overdueBanner', () => {
+	const zone = 'Europe/Copenhagen'
+	const now = toInstant('2026-12-16', 12 * 60, zone)
+
+	test('an overdue deadline says how late, when it was due and when its lead-up began', () => {
+		const event = readEvent({ Start: '2026-12-14', Deadline: 7 }, 'Tax')!
+		expect(overdueBanner(event, now, zone)).toEqual({ late: '2d late', due: 'Was due Mon 14 Dec', leadUp: 'The lead-up started Mon 7 Dec' })
+	})
+
+	test('no banner when done, upcoming, ending, or not a deadline', () => {
+		for (const props of [
+			{ Start: '2026-12-14', Deadline: 7, Done: true },
+			{ Start: '2026-12-18', Deadline: 7 },
+			{ Start: '2026-12-10', End: '2026-12-12', Deadline: 7 },
+			{ Start: '2026-12-14' }
+		])
+			expect(overdueBanner(readEvent(props, 'X')!, now, zone)).toBeNull()
+	})
+})
+
+describe('marking done', () => {
+	test('writes the word into the property the lists name for Done (even a missing one), a tick into a new Done', () => {
+		const names = propertyNames({ done: ['Status'] })
+		const status: Record<string, unknown> = { Start: '2026-12-14', Status: 'In progress' }
+		editInNoteNames(status, names, (p) => (p[PROP.done] = doneValueFor(p[PROP.done])))
+		expect(status).toEqual({ Start: '2026-12-14', Status: 'Done' })
+		const noStatus: Record<string, unknown> = { Start: '2026-12-14' }
+		editInNoteNames(noStatus, names, (p) => (p[PROP.done] = doneValueFor(p[PROP.done], true)))
+		expect(noStatus).toEqual({ Start: '2026-12-14', Status: 'Done' })
+		const plain: Record<string, unknown> = { Start: '2026-12-14' }
+		editInNoteNames(plain, propertyNames(), (p) => (p[PROP.done] = doneValueFor(p[PROP.done])))
+		expect(plain).toEqual({ Start: '2026-12-14', Done: true })
 	})
 })

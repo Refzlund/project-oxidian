@@ -19,7 +19,7 @@ export function parseProps(frontmatter: string): Record<string, unknown> {
 export async function buildSidecar(): Promise<Record<string, Record<string, unknown>>> {
 	const examples = await Bun.file(new URL('../examples/examples.json', import.meta.url)).json();
 	const out: Record<string, Record<string, unknown>> = {};
-	for (const ex of [...examples.events, ...examples.reminders]) {
+	for (const ex of [...examples.events, ...examples.reminders, ...examples.deadlines]) {
 		out[ex.frontmatter] = parseProps(ex.frontmatter);
 		if (ex.settings) out[ex.settings] = parseProps(ex.settings);
 	}
