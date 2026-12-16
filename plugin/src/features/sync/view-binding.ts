@@ -19,6 +19,9 @@ interface Bound {
  *   queued write. Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't
  *   taken for an edit (undoing a later change, or clashing with an edit taken in since).
  * → KEY: a renamed note keeps its view bound (`fileRenamed`): it never left the note.
+ * → KEY: a view letting its note go while it waits for something it must take in first (a spreadsheet holding its
+ *   sends for a change another device asked for) stays bound until it did (`liveSettling`): Obsidian waits for it
+ *   too, before its last save. Only sync stopping, or the note closed under it, lets go at once.
  */
 export class ViewBindings {
 	private readonly bound = new Map<LiveHost, Bound>()
@@ -124,7 +127,7 @@ export class ViewBindings {
 		this.bound.set(host, { path, live })
 		// (Guarded: closing the view's opening drops this, but the note may be part-way through its callbacks then.)
 		note.onClosed(() => {
-			if (this.bound.get(host)?.live === live) this.unbind(host, false)
+			if (this.bound.get(host)?.live === live) this.unbind(host, false, true)
 		})
 		// → GOTCHA: the level can arrive after binding (opened offline, or before the socket connected). A view
 		//   that drew itself writable for a reader would let them edit what's never sent and is written over
@@ -135,12 +138,22 @@ export class ViewBindings {
 	}
 
 	/**
-	 * @description Lets a view's note go, its last changes sent first. `left`: the view no longer shows the note (it
-	 *   shows another, or closed), so the note is closed; otherwise it's released (see the class banner).
+	 * @description Lets a view's note go, its last changes sent first; once the view took in what it waits for, if
+	 *   anything (see the class banner).
+	 * @param left - the view no longer shows the note (it shows another, or closed), so the note is closed; otherwise
+	 *   it's released (see the class banner)
+	 * @param now - without waiting: sync stops, or the note was closed under the view. What the view holds back then
+	 *   goes with the last send (`liveLeaving`)
 	 */
-	private unbind(host: LiveHost, left: boolean): void {
+	private unbind(host: LiveHost, left: boolean, now = false): void {
 		const bound = this.bound.get(host)
 		if (!bound) return
+		// (Asked again meanwhile, it waits for the same; once one let go, the rest find nothing bound.)
+		const settling = now ? null : host.liveSettling?.()
+		if (settling) {
+			void settling.then(() => this.unbind(host, left, true))
+			return
+		}
 		this.bound.delete(host)
 		// Its last changes go before the note is let go, what it held back included (a spreadsheet holding its sends
 		// while others agree a change: `barrier.ts`), or the document would write over them as the note closes.
@@ -172,6 +185,6 @@ export class ViewBindings {
 
 	unbindAll(): void {
 		const open = new Set(this.hosts())
-		for (const [host, bound] of [...this.bound]) this.unbind(host, !open.has(host) || host.liveFile() !== bound.path)
+		for (const [host, bound] of [...this.bound]) this.unbind(host, !open.has(host) || host.liveFile() !== bound.path, true)
 	}
 }

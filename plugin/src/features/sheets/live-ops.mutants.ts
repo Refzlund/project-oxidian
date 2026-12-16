@@ -3,8 +3,9 @@
 	  Mutants of the live-ops guards
 	──────────────────────────────
 	Each guard of a spreadsheet's structural changes carried beside the text (sync-client's `LiveText`; here
-	`own-changes.ts`, `op-rebase.ts`, `line-transform.ts`, `sheet-ops.ts` and the view's holding) broken one at a
-	time, with the tests that should catch it run: every one must make them FAIL. Run from plugin/:
+	`own-changes.ts`, `op-rebase.ts`, `line-transform.ts`, `sheet-ops.ts`, the view's holding, and sync's
+	`view-binding.ts` letting a view go) broken one at a time, with the tests that should catch it run: every one
+	must make them FAIL. Run from plugin/:
 
 	    bun src/features/sheets/live-ops.mutants.ts                  every mutant
 	    bun src/features/sheets/live-ops.mutants.ts --only <words>   those whose name holds <words>
@@ -30,7 +31,8 @@ const tests = {
 	server: { cwd: 'plugin', file: 'src/features/sheets/live-ops-server.test.ts' },
 	format: { cwd: 'plugin', file: 'src/features/sheets/format.test.ts' },
 	barrier: { cwd: 'plugin', file: 'src/features/sheets/barrier.test.ts' },
-	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' }
+	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' },
+	binding: { cwd: 'plugin', file: 'src/features/sync/view-binding.test.ts' }
 } as const
 
 /** One guard broken: in `file` (from the repository), `find` (found exactly once) becomes `replace`. */
@@ -55,6 +57,7 @@ const sheetOps = 'plugin/src/features/sheets/sheet-ops.ts'
 const format = 'plugin/src/features/sheets/format.ts'
 const barrier = 'plugin/src/features/sheets/barrier.ts'
 const session = 'plugin/src/features/sheets/session.svelte.ts'
+const binding = 'plugin/src/features/sync/view-binding.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -190,6 +193,17 @@ const mutants: Mutant[] = [
 	{ name: 'view: bound again, what is under way dropped', file: view, find: 'if (link && this.#live && link.awareness === this.#live.awareness) {', replace: 'if (false) {', test: 'view' },
 	{ name: 'view: closed while holding, what was typed held back and written over', file: view, find: `${T2}if (!barrier.answered) return\n${T2}barrier.stopHolding()\n`, replace: `${T2}if (!barrier.answered) return\n`, test: 'view' },
 	{ name: 'view: closed with its own change waiting, the others left holding', file: view, find: `${T2}if (barrier.mine) barrier.end(false)\n`, replace: '', test: 'view' },
+	{ name: 'view: a pane closed while holding let go before the change came', file: view, find: `${T2}await this.#agreedBeforeLeaving()\n`, replace: '', test: 'view' },
+	{ name: 'view: a closed pane waits on after the change came', file: view, find: `${T2}this.#settled()\n${T2}// (An answer, or a change made once agreed, goes out at once.)`, replace: `${T2}// (An answer, or a change made once agreed, goes out at once.)`, test: 'view' },
+	{ name: 'view: a closed pane whose wait ran out waits on', file: view, find: `${T2}this.#live?.changed()\n${T2}this.#settled()\n`, replace: `${T2}this.#live?.changed()\n`, test: 'view' },
+	{ name: 'view: a closed pane let go under it (sync stopping) waits on', file: view, find: `${T2}this.#joinAgreement(link)\n${T2}this.#settled()\n`, replace: `${T2}this.#joinAgreement(link)\n`, test: 'view' },
+	{ name: 'view: a closed pane waits though it holds for nothing', file: view, find: 'if (!this.#settling && this.#live && this.#barrier?.answered) {', replace: 'if (!this.#settling && this.#live) {', test: 'view' },
+	{ name: 'view: a pane let go twice waits on the second time only', file: view, find: 'if (!this.#settling && this.#live && this.#barrier?.answered) {', replace: 'if (this.#live && this.#barrier?.answered) {', test: 'view' },
+	{ name: 'bindings: what a view holds back not sent as it lets go', file: binding, find: `${T2}host.liveLeaving?.()\n`, replace: '', test: 'binding' },
+	{ name: 'bindings: a closed view let go before it took in what it waits for', file: binding, find: 'const settling = now ? null : host.liveSettling?.()', replace: 'const settling = null', test: 'binding' },
+	{ name: 'bindings: a settling view never let go', file: binding, find: 'void settling.then(() => this.unbind(host, left, true))', replace: 'void settling', test: 'binding' },
+	{ name: 'bindings: sync stopping waits for a settling view', file: binding, find: 'host.liveFile() !== bound.path, true)', replace: 'host.liveFile() !== bound.path)', test: 'binding' },
+	{ name: 'bindings: the note closed under a settling view waits for it', file: binding, find: 'this.unbind(host, false, true)', replace: 'this.unbind(host, false)', test: 'binding' },
 	{ name: "view: a change made where it was asked, not through others' that landed", file: view, find: 'const again = through?.[0].length === 1 ? through[0][0] : null', replace: 'const again = waiting.op', test: 'view' },
 	{ name: "view: a change others' moved made as asked", file: view, find: 'const asAsked = !waiting.landed.length || (!!again && sameLineOp(again, waiting.op))', replace: 'const asAsked = true', test: 'view' },
 	{ name: "view: an undo made again through others' changes", file: view, find: '!waiting.travel && !!again', replace: '!!again', test: 'view' },

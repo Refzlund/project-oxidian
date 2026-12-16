@@ -593,6 +593,7 @@ describe('the comments of the note shown (mutant: the host attached under the pa
 const { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } = await import('y-protocols/awareness')
 const Y = await import('yjs')
 const { LiveText } = await import('@oxidian/sync-client')
+const { holdWait } = await import('./barrier')
 
 describe('two people in one spreadsheet, live', () => {
 	/** How one person's device binds: `carries: false` is an older version, which carries no structural changes beside the text. */
@@ -613,6 +614,32 @@ describe('two people in one spreadsheet, live', () => {
 		const ops = carries ? { ops: () => view.liveOps(), held: () => view.liveHeld() } : {}
 		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Budget.md', ...ops })
 		return { ...opened, doc, ytext, live }
+	}
+
+	/** One person's view and binding, as `closePane` and `quit` let them go. */
+	interface Leaver {
+		view: { onClose(): Promise<void>; liveSettling(): Promise<void> | null; liveLeaving(): void }
+		live: { sync(): void; close(): void }
+	}
+
+	/**
+	 * `who`'s pane closes as Obsidian closes it (`onClose`, whose last save waits for a change the view holds its sends
+	 * for), and the binding lets the note go as `ViewBindings.unbind` does once the view settled (`liveSettling`):
+	 * what it holds back, then its last send. Its `liveAttach(null)` is left to the caller: this harness hands
+	 * awareness over at once, so a view dropping out waits for its last updates' delivery.
+	 * @returns what settles once the note was let go
+	 */
+	function closePane(who: Leaver): Promise<void> {
+		void who.view.onClose()
+		const settling = who.view.liveSettling()
+		return settling ? settling.then(() => quit(who)) : Promise.resolve(quit(who))
+	}
+
+	/** Sync stops under `who` (the plugin unloading, or Obsidian quitting): let go at once, as `unbindAll` does. */
+	function quit(who: Leaver) {
+		who.view.liveLeaving()
+		who.live.sync()
+		who.live.close()
 	}
 
 	/**
@@ -1353,7 +1380,8 @@ describe('two people in one spreadsheet, live', () => {
 		ones do; and in a quarter of trials all type in one record's L22 (W). Two typing in one cell at the same moment:
 		one of the values must show, and the person whose value went must be told, with the text (`noticesBy`: to
 		them, not anyone), unless it is still in the text as a second line nobody wrote over yet, or someone typed over
-		it having seen it. In an eighth of trials someone closes the spreadsheet among their steps, and in an eighth
+		it having seen it. In an eighth of trials someone closes the spreadsheet among their steps (in a quarter of those,
+		sync stops under them instead: the binding lets go at once, racing a change they held their sends for), and in an eighth
 		someone's view is bound again to the note. A change not made, with a notice to its author, is not a fault, but it
 		is counted and reported: refusals are a cost, not a pass. Nobody clears a cell but where the probe says so, so a
 		notice that one was cleared is a fault.
@@ -1647,6 +1675,8 @@ describe('two people in one spreadsheet, live', () => {
 		conflicts: Conflicts
 		/** Changes of rows or columns asked for, and those refused with a notice. */
 		changes: { asked: number; refused: number }
+		/** The arms (`Arms`) that came up in it: what its faults are counted under. */
+		arm: 'closes' | 'quits' | 'rebound' | null
 	}
 
 	/**
@@ -1659,7 +1689,10 @@ describe('two people in one spreadsheet, live', () => {
 		three: boolean
 		/** A value cleared in a third of each person's trials. */
 		clears: boolean
-		/** In an eighth of trials, one person closes the spreadsheet among their steps (`liveLeaving`, as unbinding does). */
+		/**
+		 * In an eighth of trials, one person closes the spreadsheet among their steps (`closePane`); in a quarter of
+		 * those, sync stops under them instead (`quit`), which can't wait for a change they hold their sends for.
+		 */
 		close?: boolean
 		/** In an eighth of trials, one person's view is bound again to the same note among their steps (its level came). */
 		rebind?: boolean
@@ -1694,20 +1727,28 @@ describe('two people in one spreadsheet, live', () => {
 			/** Those who closed the spreadsheet; `gone`, once all they sent was passed on and their awareness went too. */
 			const left = new Set<Who>()
 			const gone = new Set<Who>()
+			/** Those of `left` whose binding let the note go (a pane closed while holding waits for the change first). */
+			const unbound = new Set<Who>()
+			/** Those of `left` under whom sync stopped instead. */
+			const quitters = new Set<Who>()
 			if (arms.close && pick(8) === 0) {
 				const who = group.names[pick(group.names.length)]
+				const quits = pick(4) === 0
 				steps[who].splice(1 + pick(steps[who].length), 0, () => {
-					log(`${who} closes the spreadsheet`)
+					log(`${who} ${quits ? 'quits' : 'closes the spreadsheet'}`)
 					const person = group.people[who]
-					// (As `ViewBindings.unbind`: what it holds back, then its last send; it takes in nothing after.)
-					person.view.liveLeaving()
-					person.live.sync()
-					person.live.close()
+					if (quits) {
+						quit(person)
+						unbound.add(who)
+					} else void closePane(person).then(() => unbound.add(who))
 					left.add(who)
+					if (quits) quitters.add(who)
 					steps[who].length = 0
 				})
 			}
+			let rebound = false
 			if (arms.rebind && pick(8) === 0) {
+				rebound = true
 				const who = group.names[pick(group.names.length)]
 				steps[who].splice(1 + pick(steps[who].length), 0, () => {
 					log(`${who} is bound again`)
@@ -1718,7 +1759,7 @@ describe('two people in one spreadsheet, live', () => {
 			// (One who closed drops out of the others' awareness after its last updates, as one socket passes both on.)
 			const goneOnceSent = () => {
 				for (const who of left) {
-					if (gone.has(who) || group.waitingFrom(who)) continue
+					if (gone.has(who) || !unbound.has(who) || group.waitingFrom(who)) continue
 					gone.add(who)
 					group.people[who].view.liveAttach(null)
 					group.awareness[group.names.indexOf(who)].setLocalState(null)
@@ -1759,8 +1800,9 @@ describe('two people in one spreadsheet, live', () => {
 			if (present && made + refused !== asked) faults.push(`${asked} changes of rows or columns asked for, ${made} made and ${refused} refused with a notice`)
 			if (Bun.env.LIVE_PROBE_DEBUG) console.log(`${people[0].ytext.toString()}\n${notices.slice(told).join('\n')}`)
 			const label = group.names.map((who) => plans[who]!.changes.map((c) => c.label).join(' + ')).join(' / ')
-			const more = [offline ? 'offline' : '', same ? `all type ${same}` : '', cleared.length ? `clears ${cleared.join(' ')}` : '', left.size ? `${[...left].join('')} closes` : ''].filter(Boolean)
-			return { label: [label, ...more].join(', '), faults, conflicts, changes: { asked, refused } }
+			const more = [offline ? 'offline' : '', same ? `all type ${same}` : '', cleared.length ? `clears ${cleared.join(' ')}` : '', left.size ? `${[...left].join('')} ${quitters.size ? 'quits' : 'closes'}` : ''].filter(Boolean)
+			const arm = quitters.size ? 'quits' : left.size ? 'closes' : rebound ? 'rebound' : null
+			return { label: [label, ...more].join(', '), faults, conflicts, changes: { asked, refused }, arm }
 		} finally {
 			Math.random = random
 		}
@@ -1771,14 +1813,19 @@ describe('two people in one spreadsheet, live', () => {
 		const dirty: string[] = []
 		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		const changes = { asked: 0, refused: 0 }
+		/** Per arm (a trial with a close and a rebind counts as the close): its trials, and those with a fault. */
+		const byArm: Record<string, { trials: number; faulty: number }> = {}
 		for (let seed = first; seed < first + trials; seed++) {
 			const trial = await steppedTrial(seed, present, arms)
 			changes.asked += trial.changes.asked
 			changes.refused += trial.changes.refused
+			const tally = (byArm[trial.arm ?? 'none'] ??= { trials: 0, faulty: 0 })
+			tally.trials++
+			if (trial.faults.length) tally.faulty++
 			if (trial.faults.length) dirty.push(`seed ${seed} (${trial.label}): ${trial.faults.join('; ')}`)
 			for (const key of Object.keys(conflicts) as (keyof Conflicts)[]) conflicts[key] += trial.conflicts[key]
 		}
-		return { clean: trials - dirty.length, dirty, conflicts, changes }
+		return { clean: trials - dirty.length, dirty, conflicts, changes, byArm }
 	}
 
 	test(
@@ -1813,8 +1860,8 @@ describe('two people in one spreadsheet, live', () => {
 		async () => {
 			const trials = Number(Bun.env.LIVE_PROBE_STEPPED)
 			const present = Bun.env.LIVE_PROBE_BARRIER !== '0'
-			const { clean, dirty, conflicts, changes } = await steppedRun(Number(Bun.env.LIVE_PROBE_SEED ?? 1), trials, present, Bun.env.LIVE_PROBE_ARMS === 'two' ? { three: false, clears: false } : undefined)
-			console.log(`\nstepped probe (${present ? 'others present: changes agreed first' : 'nobody present: changes moved after the fact'}): ${clean} of ${trials} clean; ${changes.refused} of ${changes.asked} changes of rows or columns refused with a notice; same-cell conflicts: ${JSON.stringify(conflicts)}${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
+			const { clean, dirty, conflicts, changes, byArm } = await steppedRun(Number(Bun.env.LIVE_PROBE_SEED ?? 1), trials, present, Bun.env.LIVE_PROBE_ARMS === 'two' ? { three: false, clears: false } : undefined)
+			console.log(`\nstepped probe (${present ? 'others present: changes agreed first' : 'nobody present: changes moved after the fact'}): ${clean} of ${trials} clean; ${changes.refused} of ${changes.asked} changes of rows or columns refused with a notice; same-cell conflicts: ${JSON.stringify(conflicts)}; trials (with a fault) per arm: ${Object.entries(byArm).map(([arm, { trials, faulty }]) => `${arm} ${trials} (${faulty})`).join(', ')}${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
 		},
 		3_600_000
 	)
@@ -2033,20 +2080,109 @@ describe('two people in one spreadsheet, live', () => {
 		})
 
 		/**
-		 * `who` lets the note go, as `ViewBindings.unbind` does: what it holds back first, then its last send; `gone`
-		 * then lets the link go. (Its awareness reaches the others after its last updates, as the server passes both on
-		 * one socket, in order; this harness hands awareness over at once, so `gone` waits for the delivery.)
+		 * `who` drops out once let go: its link, and its awareness. (Its awareness reaches the others after its last
+		 * updates, as the server passes both on one socket, in order; this harness hands awareness over at once, so this
+		 * waits for the delivery.)
 		 */
-		const leave = (who: Awaited<ReturnType<typeof steppedPair>>['a']) => {
-			who.view.liveLeaving()
-			who.live.sync()
-			return () => {
-				who.view.liveAttach(null)
-				who.live.close()
-			}
+		const gone = (who: Awaited<ReturnType<typeof steppedPair>>['a'], awareness: InstanceType<typeof Awareness>) => {
+			who.view.liveAttach(null)
+			awareness.setLocalState(null)
 		}
 
-		test('closed while holding: what was typed meanwhile goes with the last send, not written over by the document', async () => {
+		test('closed while holding: it takes in the change first, carrying what was typed meanwhile to where its record went, then lets go', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// He has her answer, and makes his change; it is on its way to her as she types in name2's row (C2, for her)
+			// and closes the spreadsheet.
+			both.deliver('b', true)
+			await settle()
+			both.b.session.type('C2', 'typed while holding')
+			await settle()
+			const closed = closePane(both.b)
+			await settle()
+			expect(both.b.view.liveSettling()).not.toBeNull()
+			both.deliver('a', true)
+			await closed
+			both.deliver('b', true)
+			await settle()
+			gone(both.b, both.awareness[1])
+			await settle()
+			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'typed while holding' })
+			expect(byRecord(both.a).name1).toEqual({ B: 'v1' })
+			expect(both.a.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+			both.a.view.liveAttach(null)
+		})
+
+		/** Whether `closing` settled within a second (a pane that waits on never does). */
+		const letGoSoon = (closing: Promise<void>) => Promise.race([closing.then(() => 'let go'), Bun.sleep(1000).then(() => 'still waiting')])
+
+		test(
+			'closed while holding, the change never coming: once its wait ran out it sends what was typed, as before, and lets go',
+			async () => {
+				const { insertLines } = await import('./structure')
+				const both = await steppedPair(records(true), [2, 7], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				both.b.session.type('C2', 'typed while holding')
+				await settle()
+				const closed = closePane(both.b)
+				// (Its wait runs from the send that carried her answer, a moment before.)
+				await Bun.sleep(holdWait - 2500)
+				expect(both.b.view.liveSettling()).not.toBeNull()
+				expect(await letGoSoon(closed)).toBe('still waiting')
+				await Bun.sleep(1000)
+				expect(await letGoSoon(closed)).toBe('let go')
+				expect(both.b.ytext.toString()).toContain('typed while holding')
+				gone(both.b, both.awareness[1])
+				both.a.view.liveAttach(null)
+			},
+			holdWait + 5000
+		)
+
+		test('let go twice while holding (closed while it switched): both wait for the same change, and both go on once it came', async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			const first = both.b.view.onClose()
+			const second = closePane(both.b)
+			await settle()
+			both.deliver('a', true)
+			expect(await letGoSoon(first)).toBe('let go')
+			expect(await letGoSoon(second)).toBe('let go')
+			gone(both.b, both.awareness[1])
+			both.a.view.liveAttach(null)
+		})
+
+		test('sync stopping while a closed pane waits lets it go at once, and the close goes on', async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const closed = closePane(both.b)
+			await settle()
+			expect(both.b.view.liveSettling()).not.toBeNull()
+			quit(both.b)
+			gone(both.b, both.awareness[1])
+			expect(await letGoSoon(closed)).toBe('let go')
+			both.a.view.liveAttach(null)
+		})
+
+		test("sync stopping while holding can't wait: what was typed meanwhile goes with the last send, not written over by the document", async () => {
 			const { insertLines } = await import('./structure')
 			const told = notices.length
 			const both = await steppedPair(records(true), [2, 7], true)
@@ -2056,12 +2192,11 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			both.b.session.type('C2', 'typed while holding')
 			await settle()
-			const gone = leave(both.b)
+			quit(both.b)
 			// (Her answer and her last send in one frame: he makes his change from a text that has it.)
 			both.deliver('b', true)
 			await settle()
-			gone()
-			both.awareness[1].setLocalState(null)
+			gone(both.b, both.awareness[1])
 			await settle()
 			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'typed while holding' })
 			expect(both.a.view.liveAgreeing).toBe(false)
@@ -2078,11 +2213,10 @@ describe('two people in one spreadsheet, live', () => {
 			both.deliver('b', true)
 			await settle()
 			expect(both.a.view.liveAgreeing).toBe(true)
-			const gone = leave(both.b)
+			const closed = closePane(both.b)
 			both.deliver('b', true)
-			await settle()
-			gone()
-			both.awareness[1].setLocalState(null)
+			await closed
+			gone(both.b, both.awareness[1])
 			await settle()
 			expect(both.a.view.liveAgreeing).toBe(false)
 			expect(cells(both.a).B1).toBe('v1')

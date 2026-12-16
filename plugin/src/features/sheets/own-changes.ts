@@ -26,7 +26,7 @@
 	  of them sent all it had before it is made and holds what it types until it arrives, so no edit of theirs
 	  races it. Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one
 	  arriving (none of the others' edits is unseen). Everything below is the fallback: a device that was offline,
-	  didn't answer in time or closed while holding (`barrier.ts`'s GOTCHAs), one of an earlier version, or a change
+	  didn't answer in time or let go at once while holding (`barrier.ts`'s GOTCHAs), one of an earlier version, or a change
 	  made with nobody present.
 	→ KEY: two structural changes at the same moment: BOTH apply. On any two sheets, not just one: a change rewrites
 	  the formulas on other sheets that read the lines it moved. Which one adjusts is decided the same way on both

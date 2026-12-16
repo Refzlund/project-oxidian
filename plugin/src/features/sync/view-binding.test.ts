@@ -56,6 +56,10 @@ class TextHost implements LiveHost {
 	lastSavedData: string | null = null
 	link: LiveLink | null = null
 	attached: (LiveLink | null)[] = []
+	/** What the view still waits for, letting its note go (a spreadsheet holding its sends for another's change). */
+	settling: Promise<void> | null = null
+	/** What the view does as it is let go (a spreadsheet sending what it held back). */
+	liveLeaving?: () => void
 	constructor(
 		public path: string | null,
 		public text: string
@@ -74,6 +78,9 @@ class TextHost implements LiveHost {
 	liveAttach(link: LiveLink | null) {
 		this.link = link
 		this.attached.push(link)
+	}
+	liveSettling() {
+		return this.settling
 	}
 	/** A local edit. */
 	type(text: string) {
@@ -315,4 +322,68 @@ test("closed by the server after the view moved on (no refresh yet): released ag
 	for (const fn of notes.get('One.md')!.closedFns) fn('deleted')
 	expect(notes.get('One.md')!.released).toBe(true)
 	expect(notes.get('One.md')!.base).toBeUndefined()
+})
+
+/** A host waiting for what it must take in before it lets go, and the call that ends the wait. */
+function settlingHost(path: string, text: string) {
+	const host = new TextHost(path, text)
+	let settle = () => {}
+	host.settling = new Promise<void>((resolve) => (settle = resolve))
+	return { host, settle }
+}
+
+test('a view closed while it waits for what it must take in first stays bound until it did, and its text then is sent', async () => {
+	const { host, settle } = settlingHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	hosts.length = 0
+	await bindings.refresh()
+	await bindings.refresh()
+	const note = notes.get('Budget.md')!
+	expect(note.closed).toBe(false)
+	expect(host.link).not.toBeNull()
+	// (It took in the change it waited for, its own edits carried through it.)
+	host.text = 'a\ncarried\n'
+	host.settling = null
+	settle()
+	await Bun.sleep(0)
+	expect(note.text.toString()).toBe('a\ncarried\n')
+	expect(note.closed).toBe(true)
+	expect(host.link).toBeNull()
+	expect(host.attached.filter((link) => link === null)).toHaveLength(1)
+})
+
+test('sync stopping lets such a view go at once, with what it has: nothing waits on a plugin unloading', async () => {
+	const { host } = settlingHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.text = 'a\ntyped\n'
+	bindings.unbindAll()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\ntyped\n')
+	expect(host.link).toBeNull()
+})
+
+test('the server closing the note under such a view lets it go at once', async () => {
+	const { host } = settlingHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
+	expect(host.link).toBeNull()
+	expect(notes.get('Budget.md')!.released).toBe(true)
+})
+
+test('a view let go sends what it held back with its last send (`liveLeaving`), before the note closes', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.liveLeaving = () => {
+		host.text = 'a\nheld back\n'
+	}
+	hosts.length = 0
+	await bindings.refresh()
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nheld back\n')
+	expect(notes.get('Budget.md')!.closed).toBe(true)
 })

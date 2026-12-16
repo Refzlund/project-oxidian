@@ -178,6 +178,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * as `data` has it, before them, and is moved through them before it goes out (`#writeData`).
 	 */
 	#opsSinceWrite: LineOp[] = []
+	/** Letting the note go, waiting for the change this view holds its sends for (`#agreedBeforeLeaving`). */
+	#settling: { settled: Promise<void>; settle: () => void } | null = null
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -251,7 +253,41 @@ export class SheetView extends TextFileView implements LiveHost {
 	async onUnloadFile(file: TFile) {
 		// What is being typed belongs in the save Obsidian makes now.
 		this.#session.commitEdit(null)
+		await this.#agreedBeforeLeaving()
 		await super.onUnloadFile(file)
+	}
+
+	/**
+	 * The view is letting its note go (Obsidian's `loadFile`: the pane closes, or shows another note) while it holds
+	 * its sends for a change another device asked for (`barrier.ts`). It stays bound until that change came, or was
+	 * withdrawn, or the wait for it ran out (`#endHolding`), and takes it in as any bound view does, carrying what was
+	 * typed meanwhile to where its records went, and sends it (at once: `LiveText`'s next task, before Obsidian's save
+	 * can clear the view). Obsidian waits for this before its last save and moving on, and the binding lets the note
+	 * go after it (`liveSettling`).
+	 * → GOTCHA: only Obsidian's own letting go can wait. Sync stopping (the plugin unloading or updating) or the note
+	 *   closed under the view lets go at once (`ViewBindings.unbind`'s `now`): what was typed then goes with the last
+	 *   send, racing the change (`liveLeaving`). Quitting Obsidian ends sync that way, if it ends it at all.
+	 */
+	async #agreedBeforeLeaving(): Promise<void> {
+		// (The wait runs from the send that carried the answer, which a bound view always makes, offline too: `liveSent`.
+		// Obsidian letting go again meanwhile waits for the same.)
+		if (!this.#settling && this.#live && this.#barrier?.answered) {
+			let settle = () => {}
+			const settled = new Promise<void>((resolve) => (settle = resolve))
+			this.#settling = { settled, settle }
+		}
+		await this.#settling?.settled
+	}
+
+	liveSettling(): Promise<void> | null {
+		return this.#settling?.settled ?? null
+	}
+
+	/** Ends `#agreedBeforeLeaving`'s wait once this view holds its sends for no change, or isn't bound any more. */
+	#settled() {
+		if (!this.#settling || (this.#live && this.#barrier?.answered)) return
+		this.#settling.settle()
+		this.#settling = null
 	}
 
 	async onClose() {
@@ -506,6 +542,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (Not while holding for another's change: that one goes first, and this one is made after it, through it.)
 		if (step?.released) this.#proceed()
 		else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()
+		this.#settled()
 		// (An answer, or a change made once agreed, goes out at once.)
 		return more || !!step?.released || !!step?.ready || !!this.#barrier?.outgoing
 	}
@@ -637,9 +674,10 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	/**
-	 * The note is about to be let go (its pane closed or switched): its own changes not made are given up, said, and
-	 * what was typed while holding for another's goes with the last send, racing that change (`barrier.ts`'s GOTCHA),
-	 * rather than be written over by the document as it closes.
+	 * The note is about to be let go: its own changes not made are given up, said. Holding for another's change still
+	 * (only when sync stops, or the note was closed under it: Obsidian's letting go waits, `#agreedBeforeLeaving`),
+	 * what was typed meanwhile goes with the last send, racing that change, rather than be written over by the
+	 * document as it closes.
 	 */
 	liveLeaving(): void {
 		const barrier = this.#barrier
@@ -777,6 +815,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#barrier.stopHolding()
 		this.#proceed()
 		this.#live?.changed()
+		this.#settled()
 	}
 
 	#clearHoldTimer() {
@@ -830,6 +869,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#live = link
 		this.#session.live = link
 		this.#joinAgreement(link)
+		this.#settled()
 		// (Bound afresh, or let go: nothing made before races what comes now.)
 		this.#own.reset(this.#session.spreadsheet)
 		if (link) return
