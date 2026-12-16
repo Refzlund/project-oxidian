@@ -31,8 +31,12 @@ import type { PdfFit, PdfViewMemory } from './view-memory'
 	→ NOTE: an embed edited in place (`pdf-view.ts`, `PdfEditor`) gives `bounds` (its pages) and `focus` (its
 	  region, which the fits frame instead of the page).
 	→ NOTE: a PDF this device hasn't shown opens at actual size at most (`readerStart`), with no fit kept after;
-	  one it has opens where it was last, at the fit's zoom if a fit is kept. A resize keeps a fit with the
-	  line at the top of the view where it is; choosing a fit goes to the top of the page in view.
+	  one it has opens where it was last, at the fit's zoom if a fit is kept; a link's place wins over both.
+	  A resize keeps a fit with the line at the top of the view where it is; choosing a fit goes to the top of
+	  the page in view.
+	→ GOTCHA: the editor reports a camera a moment after it's set, and restores its saved view a frame after
+	  a PDF is shown: moves made in between start from the camera asked for (`#asked`), and the restore keeps
+	  a link's place already gone to (`#targetShown`).
 	→ KEY: world units are PDF points; 100% (actual size) is 96 dpi, so a zoom of 96/72 world units per pixel.
 */
 
@@ -66,6 +70,8 @@ export interface CameraNavHost {
 	scrolling?(): PdfScrolling
 	/** A PDF this device hasn't shown opens as a reader opens it (`readerStart`); absent (an embed): at its fit. */
 	opensAsReader?: boolean
+	/** The camera is moved some other way than by scrolling (a page, a link, a fit, a zoom): a glide of the wheel stops. */
+	jumped?(): void
 }
 
 /** What's left to do once the editor has its size: a first view, a fit (from the page's top), or a fit keeping the place. */
@@ -98,6 +104,13 @@ export class CameraNav {
 	#pendingTarget: PdfTarget | null = null
 	/** Where the first view of a PDF put the camera, until the camera is reported anywhere else. */
 	#firstView: DrawingCamera | null = null
+	/**
+	 * The camera last asked of the editor, until it reports it (it does a moment later): a move that follows at
+	 * once (a link's place right after the first view, two scrolls) starts from it, not from the camera before.
+	 */
+	#asked: DrawingCamera | null = null
+	/** A link's place was gone to since the PDF was shown: the editor's restore, which comes a frame later, keeps it. */
+	#targetShown = false
 
 	constructor(private host: CameraNavHost) {}
 
@@ -119,6 +132,7 @@ export class CameraNav {
 	shown(opened: OpenedPdf): void {
 		this.#pending = this.host.memory() ? null : this.host.opensAsReader ? 'first' : 'fit'
 		this.#firstView = null
+		this.#targetShown = false
 		if (!this.size.width) return
 		opened.layer.view(this.camera, this.size)
 		this.#settle()
@@ -135,6 +149,7 @@ export class CameraNav {
 		const resized = size.width !== this.size.width || size.height !== this.size.height
 		// (Moved from the first view: it's no longer worked out again as the pages' sizes are read.)
 		if (this.#firstView && !sameCamera(camera, this.#firstView)) this.#firstView = null
+		this.#asked = null
 		this.camera = { ...camera }
 		this.size = { ...size }
 		this.host.controls.zoom = camera.zoom / actualSize
@@ -164,20 +179,35 @@ export class CameraNav {
 		const opened = this.host.opened()
 		const slot = opened?.arrangement.slots[page - 1]?.page
 		if (!opened || !slot) return
-		const zoom = this.camera.zoom
+		const { zoom } = this.#now()
 		const spot = opened.layer.worldPoint(page, left, top) ?? { x: slot.x, y: slot.y }
 		const y = top === null ? slot.y : spot.y
 		this.setCamera({ zoom, x: this.size.width / 2 - (slot.x + slot.w / 2) * zoom, y: fitPadding - y * zoom })
 	}
 
+	/** Moves the camera (not by scrolling: a glide of the wheel stops, `jumped`). */
 	setCamera(camera: DrawingCamera): void {
-		this.host.session.setCamera?.(camera)
+		this.host.jumped?.()
+		this.#move(camera)
+	}
+
+	/** Asks the editor for a camera, kept as asked until it's reported (`#asked`). */
+	#move(camera: DrawingCamera): void {
+		const set = this.host.session.setCamera
+		if (!set) return
+		this.#asked = camera
+		set(camera)
+	}
+
+	/** The camera as it is, or as last asked for when the editor hasn't reported that yet. */
+	#now(): DrawingCamera {
+		return this.#asked ?? this.camera
 	}
 
 	/** Zooms about the middle of the view. */
 	zoomTo(zoom: number): void {
 		if (!this.size.width) return
-		const { x, y, zoom: from } = this.camera
+		const { x, y, zoom: from } = this.#now()
 		const to = Math.min(maxZoom, Math.max(minZoom, zoom))
 		const cx = (this.size.width / 2 - x) / from
 		const cy = (this.size.height / 2 - y) / from
@@ -198,8 +228,8 @@ export class CameraNav {
 
 	/** Moves the view by screen pixels, as scrolling would (positive: what's further right or down shows). */
 	scrollBy(dx: number, dy: number): void {
-		const { x, y, zoom } = this.camera
-		this.setCamera({ zoom, x: x - dx, y: y - dy })
+		const { x, y, zoom } = this.#now()
+		this.#move({ zoom, x: x - dx, y: y - dy })
 	}
 
 	/** The directions there is anything to scroll in now (`scrollAxes`). */
@@ -220,7 +250,7 @@ export class CameraNav {
 
 	/** Puts the camera back on the pages now, if it's past the limits (the scrolling chosen, the pages placed again). */
 	keepOnPages(): void {
-		const kept = this.size.width && this.host.session.setCamera ? this.#kept(this.camera, this.size) : null
+		const kept = this.size.width && this.host.session.setCamera ? this.#kept(this.#now(), this.size) : null
 		if (kept) this.setCamera(kept)
 	}
 
@@ -232,10 +262,11 @@ export class CameraNav {
 
 	/** Brings a world point into view when it's off screen (a find match), keeping the zoom. */
 	reveal(spot: DisplayPoint): void {
-		const { zoom } = this.camera
-		const screenY = spot.y * zoom + this.camera.y
+		const camera = this.#now()
+		const { zoom } = camera
+		const screenY = spot.y * zoom + camera.y
 		if (screenY > fitPadding && screenY < this.size.height - fitPadding) return
-		this.setCamera({ zoom, x: this.camera.x, y: this.size.height / 3 - spot.y * zoom })
+		this.setCamera({ zoom, x: camera.x, y: this.size.height / 3 - spot.y * zoom })
 	}
 
 	/** The view now, as remembered. */
@@ -261,13 +292,14 @@ export class CameraNav {
 	 */
 	savedView(): { cx: number; cy: number; zoom: number } | null {
 		const target = this.#pendingTarget
+		// (A link's place already gone to: this restore comes a frame after it, and must not undo it.)
+		if (!target && this.#targetShown) return this.#viewOf(this.#now())
 		const memory = this.host.memory()
 		const first = !memory && this.host.opensAsReader ? this.#firstCamera() : null
 		const fitted = first ? null : this.#fitCamera(false)
 		if (fitted) this.#fitZoom = fitted.zoom
-		const { width, height } = this.size
 		const start = first ?? (memory ? null : fitted)
-		if (!target && start) return { cx: (width / 2 - start.x) / start.zoom, cy: (height / 2 - start.y) / start.zoom, zoom: start.zoom }
+		if (!target && start) return this.#viewOf(start)
 		if (!target && memory) return { cx: memory.cx, cy: memory.cy, zoom: fitted?.zoom ?? memory.zoom }
 		const opened = this.host.opened()
 		const page = target?.page ?? (target?.id ? opened?.store.companion.annotations.find((a) => a.id === target.id)?.page : undefined)
@@ -326,16 +358,23 @@ export class CameraNav {
 	 * the zoom stays where it opened when the pane is resized; waits when the pages aren't placed yet.
 	 */
 	#applyFirst(): void {
-		const camera = this.#firstCamera()
-		if (!camera) {
+		const start = this.#firstCamera()
+		if (!start) {
 			this.#pending = 'first'
 			return
 		}
+		// (Within the limits already, so it's remembered as shown, and the editor reports what was set.)
+		const camera = this.#kept(start, this.size) ?? start
 		this.#fitZoom = null
 		this.#firstView = camera
 		this.setCamera(camera)
+		this.host.set({ ...this.#viewOf(camera), fit: 'free' })
+	}
+
+	/** A camera as a remembered view: the world point at the middle of the view, and the zoom. */
+	#viewOf(camera: DrawingCamera): { cx: number; cy: number; zoom: number } {
 		const { width, height } = this.size
-		this.host.set({ cx: (width / 2 - camera.x) / camera.zoom, cy: (height / 2 - camera.y) / camera.zoom, zoom: camera.zoom, fit: 'free' })
+		return { cx: (width / 2 - camera.x) / camera.zoom, cy: (height / 2 - camera.y) / camera.zoom, zoom: camera.zoom }
 	}
 
 	/** `readerStart` for the pages and the view now. */
@@ -421,6 +460,7 @@ export class CameraNav {
 
 	/** Brings a place into view (at the zoom in use, unless it doesn't fit), and flashes it. */
 	#goToPlace(opened: OpenedPdf, place: TargetPlace): void {
+		this.#targetShown = true
 		const slot = opened.arrangement.slots[place.page - 1]?.page
 		const box = boxAround(place.boxes)
 		if (!slot || !box) {
@@ -429,9 +469,11 @@ export class CameraNav {
 		}
 		const world: DisplayBox = { x: slot.x + box.x, y: slot.y + box.y, w: box.w, h: box.h }
 		const { width, height } = this.size
-		const zoom = this.camera.zoom
-		if (world.w * zoom > width - 2 * fitPadding || world.h * zoom > height - 2 * fitPadding) this.host.session.fitBox?.(world, fitPadding)
-		else this.setCamera({ zoom, x: width / 2 - (world.x + world.w / 2) * zoom, y: height / 3 - world.y * zoom })
+		const { zoom } = this.#now()
+		if (world.w * zoom > width - 2 * fitPadding || world.h * zoom > height - 2 * fitPadding) {
+			this.host.jumped?.()
+			this.host.session.fitBox?.(world, fitPadding)
+		} else this.setCamera({ zoom, x: width / 2 - (world.x + world.w / 2) * zoom, y: height / 3 - world.y * zoom })
 		opened.layer.flash(place.page, place.boxes.length ? place.boxes : [box])
 	}
 }

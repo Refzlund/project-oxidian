@@ -112,6 +112,26 @@ describe('readerStart', () => {
 		expect(camera.y).toBeCloseTo(padding - slots[0].page.y * camera.zoom)
 	})
 
+	test('pages side by side fit across together: a spread’s pair, a row’s pages', () => {
+		const letters = (n: number) => Array.from({ length: n }, () => ({ w: 612, h: 792 }))
+		const spread = readerStart(layoutPages(letters(4), { mode: 'spread', gap: 16 }), view, padding, actual, limits)!
+		expect(spread.zoom).toBeCloseTo((view.width - 2 * padding) / (2 * 612 + 16))
+		const row = readerStart(layoutPages(letters(4), { mode: 'row', gap: 16 }), view, padding, actual, limits)!
+		expect(row.zoom).toBeCloseTo((view.width - 2 * padding) / (4 * 612 + 3 * 16))
+	})
+
+	test('too many to fit even at the smallest zoom (one row of a long PDF): page 1 at the left, not off screen', () => {
+		const row = layoutPages(
+			Array.from({ length: 100 }, () => ({ w: 612, h: 792 })),
+			{ mode: 'row', gap: 16 }
+		)
+		const start = readerStart(row, view, padding, actual, limits)!
+		expect(start.zoom).toBe(limits.min)
+		expect(row[0].page.x * start.zoom + start.x).toBeCloseTo(padding)
+		// (The limits leave it there across; up and down they centre the row, which fits.)
+		expect(centredCamera(start, view, pagesBox(row)!, padding)?.x).toBe(start.x)
+	})
+
 	test('nothing before the pages are placed or the view has a size', () => {
 		expect(readerStart([], view, padding, actual, limits)).toBeNull()
 		expect(readerStart(column(), { width: 0, height: 0 }, padding, actual, limits)).toBeNull()

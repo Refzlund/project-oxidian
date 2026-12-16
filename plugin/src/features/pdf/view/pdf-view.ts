@@ -79,8 +79,8 @@ import { WheelGlide, wheelMove, type WheelReading } from './wheel-scroll'
 	  camera is its own (never saved), its layout a column of its pages, and its look the view's for the PDF.
 	→ KEY: the middle button is the auto-scroll feature's (`auto-scroll/surfaces.ts`): a drag pans, over the text
 	  layer too (which a press reaches past the canvas, `text-hover.ts`), and a click or a hold auto-scrolls.
-	→ GOTCHA: the scrollbars (`DrawingHost.scrollBounds`) are read once, as the editor mounts: given in the
-	  constructor, never later.
+	→ GOTCHA: whether there are scrollbars (`DrawingHost.scrollBounds`) is read once, as the editor mounts: the
+	  method is given in the constructor, never later.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
 	  class), and the zoom label replaces the editor's own, as the editor has no slot for a host's controls.
 	→ GOTCHA: closing the pane (or loading another PDF) ends any text being typed FIRST, while the PDF is still
@@ -110,7 +110,8 @@ const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'im
  * What a middle press over the editor leaves alone (`registerScrollSurface`): its bars, buttons, fields and
  * pop-ups, links in its texts, and what's being typed.
  */
-const ownMiddleClick = 'button, input, textarea, select, a, [contenteditable], [role="button"], iframe, .menu, .internal-link, .external-link, .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup'
+const ownMiddleClick =
+	'button, input, textarea, select, a, iframe, [contenteditable], [role="button"], [role="link"], [role="toolbar"], [draggable="true"], .clickable-icon, .menu, .internal-link, .external-link, .oxidian-drawing-corner, .oxidian-drawing-toolbar, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup'
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -287,7 +288,8 @@ export class PdfEditor extends Component {
 			bounds: () => (embed ? this.#shownBounds() : null),
 			focus: () => (embed?.region ? this.#worldBox(embed.region.page, embed.region.rect) : null),
 			scrolling: embed ? undefined : () => this.#scrolling(),
-			opensAsReader: !embed
+			opensAsReader: !embed,
+			jumped: () => this.#glide.stop()
 		})
 		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
 		this.#bridge = new EditorBridge({
@@ -1130,7 +1132,7 @@ export class PdfEditor extends Component {
 	 * a touchpad's movement moves the view at once. Always the view's: true.
 	 */
 	#scrollWheel(e: WheelEvent): boolean {
-		const { dx, dy, notched } = wheelMove(e as WheelEvent & WheelReading, this.plugin.settings.data.pdf.wheelStep, this.#nav.size)
+		const { dx, dy, notched } = wheelMove(e as WheelEvent & WheelReading, this.plugin.settings.data.pdf.wheelStep, this.#nav.size, !Platform.isMacOS)
 		const reducedMotion = this.#editor.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 		if (notched && !reducedMotion) this.#glide.add(dx, dy)
 		else this.#nav.scrollBy(dx, dy)

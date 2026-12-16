@@ -64,19 +64,43 @@ function keptOn(offset: number, view: number, start: number, length: number, pad
 }
 
 /**
- * Where a PDF this device hasn't shown before opens: at actual size, or smaller so the widest page (writing
- * beside it included) fits across the view with the fits' room either side; the pages centred across, the
- * first page's top at the top. Null before the pages are placed or the view has a size.
+ * Where a PDF this device hasn't shown before opens: at actual size, or smaller so the widest row of pages
+ * (a page in a column, two in a spread; writing beside them included) fits across the view with the fits'
+ * room either side; the first page's top at the top, the pages centred across, or, when they're wider than
+ * the view all the same (one row of every page), their left edge at the left. Null before the pages are
+ * placed or the view has a size.
  * @param actual - the zoom of actual size (world units are points, `camera-nav.ts`)
  * @param limits - the editor's zoom range
  */
 export function readerStart(slots: readonly PageSlot[], size: { width: number; height: number }, padding: number, actual: number, limits: { min: number; max: number }): DrawingCamera | null {
 	const pages = pagesBox(slots)
-	const first = slots.find((slot) => !slot.hidden)?.page
+	const shown = slots.filter((slot) => !slot.hidden)
+	const first = shown[0]?.page
 	if (!pages || !first || size.width <= 0) return null
-	const fits = (size.width - 2 * padding) / pages.w
+	const fits = (size.width - 2 * padding) / widestRow(shown)
 	const zoom = Math.min(limits.max, Math.max(limits.min, Math.min(actual, fits)))
-	return { zoom, x: size.width / 2 - (pages.x + pages.w / 2) * zoom, y: padding - first.y * zoom }
+	const centred = pages.w * zoom + 2 * padding <= size.width
+	const x = centred ? size.width / 2 - (pages.x + pages.w / 2) * zoom : padding - pages.x * zoom
+	return { zoom, x, y: padding - first.y * zoom }
+}
+
+/**
+ * The width of the widest row of slots (world units): slots side by side, whose pages overlap in height, as
+ * the layouts place them (their tops line up). Rows are found in one pass down the slots in height order.
+ */
+function widestRow(slots: readonly PageSlot[]): number {
+	const byTop = [...slots].sort((a, b) => a.page.y - b.page.y)
+	let widest = 0
+	let row: { bottom: number; left: number; right: number } | null = null
+	for (const { page, extent } of byTop) {
+		if (row && page.y < row.bottom) {
+			row.bottom = Math.max(row.bottom, page.y + page.h)
+			row.left = Math.min(row.left, extent.x)
+			row.right = Math.max(row.right, extent.x + extent.w)
+		} else row = { bottom: page.y + page.h, left: extent.x, right: extent.x + extent.w }
+		widest = Math.max(widest, row.right - row.left)
+	}
+	return widest
 }
 
 /**

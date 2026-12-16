@@ -21,6 +21,17 @@ describe('wheelMove', () => {
 		expect(wheelMove({ deltaMode: 0, deltaX: 0, deltaY: 100 }, 80, view)).toEqual({ dx: 0, dy: 100, notched: false })
 	})
 
+	test('the way it goes is the delta’s; an axis that doesn’t move doesn’t, whatever wheelDelta says', () => {
+		expect(wheelMove({ deltaMode: 0, deltaX: 0, deltaY: -100, wheelDeltaX: 0, wheelDeltaY: -120 }, 80, view)).toEqual({ dx: 0, dy: -80, notched: true })
+		expect(wheelMove({ deltaMode: 0, deltaX: 0, deltaY: 100, wheelDeltaX: 120, wheelDeltaY: -120 }, 80, view)).toEqual({ dx: 0, dy: 80, notched: true })
+	})
+
+	test('where notches can’t be told apart (macOS), the pixels are taken as they are', () => {
+		expect(wheelMove({ deltaMode: 0, deltaX: 0, deltaY: 40, wheelDeltaX: 0, wheelDeltaY: -120 }, 80, view, false)).toEqual({ dx: 0, dy: 40, notched: false })
+		// (Lines are still notches.)
+		expect(wheelMove({ deltaMode: 1, deltaX: 0, deltaY: 3 }, 80, view, false)).toEqual({ dx: 0, dy: 80, notched: true })
+	})
+
 	test('a wheel that counts lines or pages glides too', () => {
 		expect(wheelMove({ deltaMode: 1, deltaX: 0, deltaY: 3 }, 80, view)).toEqual({ dx: 0, dy: 80, notched: true })
 		expect(wheelMove({ deltaMode: 2, deltaX: 0, deltaY: -1 }, 80, view)).toEqual({ dx: 0, dy: -540, notched: true })

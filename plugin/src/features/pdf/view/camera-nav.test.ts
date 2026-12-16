@@ -119,14 +119,20 @@ function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'ce
 		Array.from({ length: 3 }, () => ({ w: 612, h: 792 })),
 		{ mode: 'column', gap: 16 }
 	)
-	const opened = { arrangement: { slots, matrices: [] }, layer: { view: () => {} } } as unknown as OpenedPdf
+	const opened = {
+		arrangement: { slots, matrices: [] },
+		geometries: slots.map(() => ({})),
+		store: { companion: { annotations: [] } },
+		layer: { view: () => {}, worldPoint: () => null, flash: () => {} }
+	} as unknown as OpenedPdf
 	const moves: DrawingCamera[] = []
-	// As the editor does: a camera set is reported back, at the size it was last reported with.
+	// As the editor does: a camera set is reported back a moment later (its effects run after the task), at
+	// the size it was last reported with.
 	let lastSize = { width: 0, height: 0 }
 	const session = {
 		setCamera: (next: DrawingCamera) => {
 			moves.push(next)
-			camera.cameraMoved(next, lastSize)
+			queueMicrotask(() => camera.cameraMoved(next, lastSize))
 		}
 	} as unknown as DrawingSession
 	let memory = options.memory ?? null
@@ -145,7 +151,9 @@ function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'ce
 		lastSize = size
 		camera.cameraMoved(at, size)
 	}
-	return { camera, moves, opened, slots, memory: () => memory, report }
+	/** Another PDF loaded in the pane: this device's view of it (null: never shown here). */
+	const remember = (next: PdfViewMemory | null) => (memory = next)
+	return { camera, moves, opened, slots, memory: () => memory, report, remember }
 }
 
 /** Where the pages' (the column's) left and right edges and top are on screen for a camera. */
@@ -192,6 +200,7 @@ describe('the view', () => {
 		moved.report({ x: 0, y: 0, zoom: 1 }, wide)
 		await settled()
 		moved.camera.scrollBy(0, 300)
+		await settled()
 		moved.opened.arrangement.slots = real
 		moved.camera.pagesPlaced()
 		expect(moved.moves.at(-1)!.zoom).toBe(actualSize)
@@ -242,10 +251,11 @@ describe('the view', () => {
 		expect(free.camera.camera.x).toBe(4000)
 	})
 
-	test('chosen centred while past the pages, it comes back at once', () => {
+	test('chosen centred while past the pages, it comes back at once', async () => {
 		let scrolling: 'center' | 'free' = 'free'
 		const { camera, moves, report } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' }, scrolling: () => scrolling })
 		report({ x: 4000, y: 9000, zoom: 1 }, size)
+		await settled()
 		camera.keepOnPages()
 		expect(moves).toEqual([])
 		scrolling = 'center'
@@ -253,13 +263,44 @@ describe('the view', () => {
 		expect(pageEdges(moves.at(-1)!).top).toBe(fitPadding)
 	})
 
-	test('scrolled by screen pixels, as an element is; across only once the pages are wider than the view', () => {
+	test('scrolled by screen pixels, as an element is; across only once the pages are wider than the view', async () => {
 		const { camera, moves, report } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' } })
 		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
 		camera.scrollBy(10, 100)
 		expect(moves.at(-1)).toEqual({ x: 390, y: -400, zoom: 1 })
+		// (A second scroll before the editor reports the first adds to it.)
+		camera.scrollBy(0, 50)
+		expect(moves.at(-1)).toEqual({ x: 390, y: -450, zoom: 1 })
+		await settled()
 		expect(camera.scrollAxes()).toEqual({ x: false, y: true })
 		report({ x: 400, y: -300, zoom: 3 }, size)
 		expect(camera.scrollAxes()).toEqual({ x: true, y: true })
+	})
+
+	test('a link’s place gone to on opening is kept through the editor’s restore, which comes a frame later', async () => {
+		const { camera, opened, report } = viewNav({ memory: { cx: 0, cy: 100, zoom: 1, fit: 'free' } })
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		camera.shown(opened)
+		camera.goToTarget({ page: 3 })
+		await settled()
+		// Page 3's top (y = 2 × 808) at the top of the view, not the remembered place.
+		expect(camera.savedView()?.cy).toBeCloseTo(2 * 808 + (size.height / 2 - fitPadding))
+	})
+
+	test('a link on a PDF’s first open, in a pane that has its size, goes there at the first view’s zoom', async () => {
+		// (The PDF shown before was at 250%.)
+		const { camera, opened, moves, report, remember } = viewNav({ memory: { cx: 0, cy: 0, zoom: 2.5, fit: 'free' } })
+		report({ x: 0, y: 0, zoom: 2.5 }, size)
+		await settled()
+		expect(camera.camera.zoom).toBe(2.5)
+		remember(null)
+		camera.shown(opened)
+		camera.goToTarget({ page: 3 })
+		await settled()
+		const first = (size.width - 2 * fitPadding) / 612
+		expect(moves.at(-1)!.zoom).toBeCloseTo(first)
+		expect(camera.camera.zoom).toBeCloseTo(first)
 	})
 })

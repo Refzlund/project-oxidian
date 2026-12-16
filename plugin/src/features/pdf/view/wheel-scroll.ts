@@ -8,8 +8,12 @@
 	move the view at once, as far as they say, since they already come many to a movement.
 
 	→ GOTCHA: Chromium reports a notch in pixels (`deltaMode` 0), as a touchpad's movement is, and how many
-	  depends on Windows' "lines to scroll" and the display's scale. What tells a notch apart is `wheelDelta`:
-	  120 a notch, and a touchpad's or a high-resolution wheel's parts of one are rarely a whole multiple of it.
+	  depends on Windows' "lines to scroll" and the display's scale. What tells a notch apart on Windows (and
+	  Linux) is `wheelDelta`: 120 a notch, and a touchpad's or a high-resolution wheel's parts of one are
+	  rarely a whole multiple of it (checked in Obsidian on Windows).
+	→ NOTE: not on macOS, where Chromium is said to give a touchpad's `wheelDelta` as three times its pixels,
+	  so a movement of 40 px would read as a notch: there (`readsNotches` false) the pixels are taken as they
+	  are, as before this, unchecked on a Mac.
 	→ NOTE: with the system's "reduce motion" on, a notch moves at once.
 */
 
@@ -35,26 +39,26 @@ const pageShare = 0.9
  * How far a wheel event scrolls the view, in screen pixels (positive: what's further right or down shows).
  * @param step - how far one notch scrolls (`pdf.wheelStep`)
  * @param view - the view's size, for a wheel that counts pages
+ * @param readsNotches - whether pixel events can be told apart as notches (`wheelDelta`; not on macOS)
  * @returns the distance, and whether it came from notches (which glide) rather than a touchpad's movement
  */
-export function wheelMove(e: WheelReading, step: number, view: { width: number; height: number }): { dx: number; dy: number; notched: boolean } {
+export function wheelMove(e: WheelReading, step: number, view: { width: number; height: number }, readsNotches = true): { dx: number; dy: number; notched: boolean } {
 	if (e.deltaMode === 2) return { dx: e.deltaX * view.width * pageShare, dy: e.deltaY * view.height * pageShare, notched: true }
 	if (e.deltaMode === 1) return { dx: (e.deltaX / linesPerNotch) * step, dy: (e.deltaY / linesPerNotch) * step, notched: true }
-	const x = notchesOf(e.deltaX, e.wheelDeltaX)
-	const y = notchesOf(e.deltaY, e.wheelDeltaY)
+	const x = readsNotches ? notchesOf(e.deltaX, e.wheelDeltaX) : null
+	const y = readsNotches ? notchesOf(e.deltaY, e.wheelDeltaY) : null
 	if (x === null || y === null) return { dx: e.deltaX, dy: e.deltaY, notched: false }
 	return { dx: x * step, dy: y * step, notched: true }
 }
 
 /**
- * Whole notches along one axis, signed as `delta` scrolls; 0 for none; null when it's a touchpad's (or a
- * free-spinning wheel's) movement rather than notches, or `wheelDelta` isn't there to tell.
+ * Whole notches along one axis, the way `delta` scrolls; 0 when it doesn't; null when it's a touchpad's (or
+ * a free-spinning wheel's) movement rather than notches, or `wheelDelta` isn't there to tell.
  */
 function notchesOf(delta: number, wheelDelta: number | undefined): number | null {
-	if (!delta && !wheelDelta) return 0
-	if (wheelDelta === undefined || !wheelDelta || wheelDelta % notch !== 0) return null
-	// (`wheelDelta` counts the other way: positive scrolls up.)
-	return -wheelDelta / notch
+	if (!delta) return 0
+	if (!wheelDelta || wheelDelta % notch !== 0) return null
+	return Math.sign(delta) * Math.abs(wheelDelta / notch)
 }
 
 /** How long a glide takes to cover most of its way (ms): about 95% in three times this. */
