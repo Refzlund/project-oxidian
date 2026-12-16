@@ -78,5 +78,6 @@ export function stickyFit(el: BoxElement, measure: MeasureLabel): StickyFit {
 	const width = Math.max(0, el.w - 2 * labelPadX)
 	const room = el.h - 2 * labelPadY
 	for (let fontSize = stickyFontMax; fontSize >= stickyFontMin; fontSize--) if (measure(fontSize, width) <= room) return { fontSize, h: el.h }
-	return { fontSize: stickyFontMin, h: Math.max(el.h, Math.ceil(measure(stickyFontMin, width) + 2 * labelPadY)) }
+	// (Taller than it is by construction: the text overflowed `room` at this size.)
+	return { fontSize: stickyFontMin, h: Math.ceil(measure(stickyFontMin, width) + 2 * labelPadY) }
 }
