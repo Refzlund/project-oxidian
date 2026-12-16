@@ -9,8 +9,9 @@
 	  answerLatex(value, fraction)  a value's LaTeX, and whether it needs typesetting (pure)
 	  typesetLatex(answer, mode)    the LaTeX to draw for an answer, or null to show its text
 	  setAnswerContent(el, …)       fills an answer's element with its text or its drawn maths
-	  latexToWrite(answer)          the second way to write an answer: `$…$` (Tab and a click write note syntax)
+	  latexToWrite(answer, size?)   the second way to write an answer: `$…$` (Tab and a click write note syntax)
 	  setAnswerFractions(size)      the size an answer's fractions are written at, from the settings
+	  answerFractionSize()          that size, now
 
 	→ KEY: the LaTeX comes from `math/symbolic/print.ts`'s printer for expressions, and its `latexText` for
 	  any text, so a `\text{…}` holds what it shows (F4).
@@ -186,6 +187,9 @@ export function setAnswerFractions(size: FractionSize) {
 	answerFractions = size
 }
 
+/** The size an answer's fractions are written at now, as the settings chose it (`setAnswerFractions`). */
+export const answerFractionSize = (): FractionSize => answerFractions
+
 /**
  * The LaTeX to draw for an answer, or null when it shows as text: the mode says so, MathJax isn't loaded
  * yet, the answer is an error or already written, or it is in code (where nothing is maths).
@@ -256,9 +260,11 @@ export function setAnswerContent(el: HTMLElement, text: string, spacing: string,
  * The second way to write an answer into the note: as LaTeX, `$\dfrac{1}{2}$` (its fractions at the size the
  * settings choose), after its spacing. Null for an answer with no value, one already written, or one in code
  * (where `$` is no maths): those write as usual.
+ * @param fraction - the size its fractions are written at; the settings' by default. The answer menu offers the
+ *   other size too ("Insert the answer as LaTeX, small fraction", `answer-actions.ts`).
  */
-export function latexToWrite(answer: Answer): string | null {
+export function latexToWrite(answer: Answer, fraction: FractionSize = answerFractions): string | null {
 	if (!('value' in answer.result) || answer.query.written || answer.query.inCode) return null
-	const latex = answerLatex(answer.result.value, answerFractions)
+	const latex = answerLatex(answer.result.value, fraction)
 	return latex ? `${answerSpacing(answer)}$${latex.latex}$` : null
 }

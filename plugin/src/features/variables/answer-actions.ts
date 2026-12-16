@@ -11,12 +11,17 @@
 	  EXACTLY would show something else (`EXACTLY(SQRT(2))` is still 1.41421356237, so it isn't offered there).
 	→ NOTE: the exact edit is the command "Toggle exact answer"'s own (`exact-toggle.ts` `exactToggle`), so
 	  whatever that command learns to toggle, the menu offers too.
+	→ KEY: "Don't calculate" writes the asking `=` so that it asks nothing (`dont-calculate.ts`); a right-click
+	  on the formula, or on the line while editing, offers "Calculate" to take it back (`formula-menu.ts`).
+	→ KEY: "Insert the answer as LaTeX" writes fractions at the size the settings choose; for an answer with a
+	  fraction, the entry after it writes them at the other size (`otherSizeAction`).
 */
 
 import { answerWorking } from '../math/steps/answer-steps'
 import type { Working } from '../math/steps/working'
 import { isRich } from '../math/value'
 import { conversionUnits, type TextChange } from './convert-to'
+import { dontCalculateChange } from './dont-calculate'
 import { paragraphAbove, shouldEscapeDollar } from './escape'
 import type { Answer, EvaluatedAssignment } from './evaluate'
 import { exactToggle } from './exact-toggle'
@@ -24,7 +29,8 @@ import { formatAnswer, type Result } from './expression'
 import { answerToWrite, answerValueText } from './render'
 import type { Query } from './scan'
 import { blockEnd, stepsInsert } from './steps-command'
-import { latexToWrite } from './typeset'
+import type { FractionSize } from '../math/notation-symbols'
+import { answerFractionSize, answerLatex, latexToWrite } from './typeset'
 import { answerChange } from './latex/calculate'
 
 /** Where an answer's calculation is, in a text that can be changed: a note, or a drawing's text. */
@@ -55,18 +61,21 @@ export interface AnswerFacts {
 export type AnswerAction =
 	| { id: 'insert'; label: string; change: TextChange }
 	| { id: 'insert-latex'; label: string; change: TextChange }
+	/** The answer as LaTeX with its fractions at the size the settings don't choose (`fraction`). */
+	| { id: 'insert-latex-other'; label: string; change: TextChange; fraction: FractionSize }
 	| { id: 'exact'; label: string; change: TextChange }
 	| { id: 'all-solutions'; label: string; change: TextChange }
 	| { id: 'convert'; label: string; units: string[] }
 	| { id: 'show-steps'; label: string; working: Working }
 	| { id: 'write-steps'; label: string; change: TextChange }
 	| { id: 'copy'; label: string; text: string }
+	| { id: 'dont-calculate'; label: string; change: TextChange }
 
 /**
  * @description The entries an answer's menu offers, in order, each only where it applies (see the file's notes).
  * Nothing for an answer without a value (an error, one still being worked out).
  * @example answerActions(answerTo('1/3 + 1/6 ='), facts).map((a) => a.label)
- *   // ['Insert the answer', 'Show as a fraction', 'Copy the value']
+ *   // ['Insert the answer', 'Show as a fraction', 'Copy the value', "Don't calculate"]
  */
 export function answerActions(answer: Answer, facts: AnswerFacts): AnswerAction[] {
 	if (!('value' in answer.result)) return []
@@ -78,8 +87,12 @@ export function answerActions(answer: Answer, facts: AnswerFacts): AnswerAction[
 	if (place) {
 		const insert = answerInsertChange(answer, place, false)
 		if (insert) actions.push({ id: 'insert', label: 'Insert the answer', change: insert })
-		const latex = facts.writesLatex && !place.inCode && latexToWrite(answer) !== null ? answerInsertChange(answer, place, true) : null
+		// (Inside display maths the answer is written as LaTeX either way: one entry.)
+		const latex =
+			facts.writesLatex && !place.inCode && !writesInsideMaths(place.query) && latexToWrite(answer) !== null ? answerInsertChange(answer, place, true) : null
 		if (latex) actions.push({ id: 'insert-latex', label: 'Insert the answer as LaTeX', change: latex })
+		const otherSize = latex ? otherSizeAction(answer, place) : null
+		if (otherSize) actions.push(otherSize)
 		const exact = exactAction(answer, place, facts.answerOf)
 		if (exact) actions.push({ id: 'exact', ...exact })
 		// (Only in a note: a drawing's text has places of its own, and the equation is in the note.)
@@ -92,21 +105,68 @@ export function answerActions(answer: Answer, facts: AnswerFacts): AnswerAction[
 	if (working && place && facts.writesBlocks) actions.push({ id: 'write-steps', label: 'Write the steps into the note', change: stepsChange(place, working) })
 	const text = answerValueText(answer)
 	if (text !== null) actions.push({ id: 'copy', label: 'Copy the value', text })
+	const off = place && facts.writesBlocks && !place.inCode && !inAssignment(place.query, facts.assignments) ? dontCalculateChange(place.text, place.query) : null
+	if (off) actions.push({ id: 'dont-calculate', label: "Don't calculate", change: off })
 	return actions
 }
+
+/** The words of the entry that writes an answer's fractions at a size, by that size. */
+const otherSizeLabels: Record<FractionSize, string> = {
+	frac: 'Insert the answer as LaTeX, small fraction',
+	dfrac: 'Insert the answer as LaTeX, full-size fraction'
+}
+
+/**
+ * @description "Insert the answer as LaTeX" with its fractions at the size the settings don't choose: small
+ * (`\frac`) while answers are written full size (`\dfrac`, the default), full size while they are small (Arthur,
+ * 2026-12-16: the setting stays, and the menu offers the other). Only for an answer whose LaTeX the size changes,
+ * one with a fraction outside a power (`latexToWrite`), and only where it is written as LaTeX at all.
+ * @param place - where the answer is written; the caller has checked it takes LaTeX
+ * @returns null for an answer the size doesn't change
+ */
+function otherSizeAction(answer: Answer, place: AnswerPlace): AnswerAction | null {
+	const fraction: FractionSize = answerFractionSize() === 'dfrac' ? 'frac' : 'dfrac'
+	if (latexToWrite(answer, fraction) === latexToWrite(answer)) return null
+	const change = answerInsertChange(answer, place, true, fraction)
+	return change ? { id: 'insert-latex-other', label: otherSizeLabels[fraction], change, fraction } : null
+}
+
+/**
+ * @description Whether a calculation is part of an assignment's value (`**$r = 1/2 =**`, `$r = $\frac12$ =`): the
+ * assignment takes its answer, and a mark keeping the `=` from asking would become part of what it holds.
+ * @param assignments - the note's assignments, in the note's places (the calculation's own where the place is the note)
+ */
+function inAssignment(query: Query, assignments: readonly EvaluatedAssignment[]): boolean {
+	return assignments.some(({ start, end, source }) => source !== 'brace' && start <= query.start && query.end <= end)
+}
+
+/**
+ * @description Whether an answer is written inside its formula rather than after it: a display formula asking with
+ * its own `=` (`$$⏎1 + 2 \cdot 3 =⏎$$`), whose answer goes after that `=`, as LaTeX (`1 + 2 \cdot 3 = 7`). An inline
+ * formula's `=` moves out (`$\frac12$ = 0.5`, `answerChange`); moved out of a block, it would leave text after the
+ * closing `$$`, and Obsidian reads no block there: Reading view then draws the rest of the paragraph as maths.
+ */
+export const writesInsideMaths = (query: Query): boolean => query.latex === 'display' && !!query.equalsInMaths
 
 /**
  * @description What Tab (or Alt-click, `asLatex`) writes after a calculation's `=`, as a change to its text:
  * the answer with its spacing, `$` escaped where the note would read it as maths (`answerToWrite`), or as
  * LaTeX (`latexToWrite`), which in code it never is; an answer with no LaTeX form is written as text then.
+ * Inside display maths asking with its own `=` (`writesInsideMaths`), its LaTeX after that `=`, either way.
+ * @param fraction - the size its fractions are written at as LaTeX; the settings' by default
  * @returns null where nothing is written (an error, an answer already written)
  */
-export function answerInsertChange(answer: Answer, place: AnswerPlace, asLatex: boolean): TextChange | null {
+export function answerInsertChange(answer: Answer, place: AnswerPlace, asLatex: boolean, fraction: FractionSize = answerFractionSize()): TextChange | null {
 	const { text, query, inCode } = place
+	if (writesInsideMaths(query) && query.equalsInMaths) {
+		const latex = 'value' in answer.result && !query.written ? answerLatex(answer.result.value, fraction)?.latex : undefined
+		const at = query.equalsInMaths.to
+		return latex ? { from: at, to: at, insert: ` ${latex}` } : null
+	}
 	const lineFrom = text.lastIndexOf('\n', query.answerAt - 1) + 1
 	const lineEnd = text.indexOf('\n', query.answerAt)
 	const line = text.slice(lineFrom, lineEnd === -1 ? text.length : lineEnd)
-	const latex = asLatex && !inCode ? latexToWrite(answer) : null
+	const latex = asLatex && !inCode ? latexToWrite(answer, fraction) : null
 	const insert = latex ?? answerToWrite(answer, text.slice(lineFrom, query.answerAt), paragraphAbove(linesAbove(text, lineFrom), line), inCode)
 	// (A formula asking with its own `=`, `$\frac12=$`, has that `=` moved out: `answerChange`.)
 	return insert === null ? null : answerChange(query, insert, text)

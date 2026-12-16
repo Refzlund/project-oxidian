@@ -35,6 +35,7 @@ import { setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
 import { bindAnswerMenu, rememberDrawnText } from './answer-menu'
+import { bindFormulaMenu, mathsRegionStart } from './formula-menu'
 
 /**
  * Elements of a section whose text holds nothing to work on: code, maths, embeds (their own sections), values
@@ -360,25 +361,27 @@ const squeezed = (text: string) => text.replace(/\\\$/g, '$').replace(/[\s*_]+/g
  * (a calculation's last formula), where the rendered text there up to the line's end is what the note holds
  * between that maths and the `=`. Reading view keeps no LaTeX to match them by, so the section's drawn maths
  * are paired in order with its maths regions, and only when there are as many of each: a wrong answer beside a
- * formula is worse than none.
+ * formula is worse than none. Each formula so paired gets its own right-click too (`formula-menu.ts`): its
+ * answer's menu, or "Calculate" where "Don't calculate" was chosen.
  * @param regions - the section's maths regions as Reading view draws them (`drawnMathsRegions`), in order
  * @param answers - the section's answers to maths regions and to calculations holding formulas
  * @param noteText - the note's text, which the regions' and answers' places are in
  */
 function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[], mode: TypesetMode, noteText: string) {
-	if (!answers.length) return
+	if (!regions.length) return
 	// Maths inside maths is part of it; an embed's maths is its own sections'.
-	const drawn = [...el.querySelectorAll('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
+	const drawn = [...el.querySelectorAll<HTMLElement>('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
+	// Obsidian draws a section again with the elements of its formulas drawn before, where their LaTeX is the same
+	// (its recycler): a display formula's answer placed inside one then is in it still.
+	for (const maths of drawn) for (const old of [...maths.children].filter((child) => child.classList.contains(answerClass))) old.remove()
 	if (drawn.length !== regions.length) return
 
+	drawn.forEach((maths, i) => bindFormulaMenu(maths, regions[i], answers, noteText))
 	for (const answer of answers) {
 		const index = regions.findIndex(({ from }) => from === mathsRegionStart(answer.query))
 		if (index !== -1 && drawn[index]) placeMathsAnswer(drawn[index], regions[index], answer, mode, noteText)
 	}
 }
-
-/** Where the maths region an answer to maths belongs to starts: its formula's, or a calculation's last formula's. */
-const mathsRegionStart = (query: Query): number => query.maths?.at(-1)?.from ?? query.start
 
 /** Whether an answer goes beside drawn maths: a formula's (`$\frac12$ =`), or a calculation's holding one (`$\frac12$ + 1 =`). */
 const holdsMaths = ({ query }: Answer): boolean => !!query.latex || !!query.maths
@@ -386,13 +389,21 @@ const holdsMaths = ({ query }: Answer): boolean => !!query.latex || !!query.math
 /**
  * @description Puts an answer to maths after its `=`, found after the drawn maths of its region: where the
  * rendered text there up to the line's end is what the note holds between that maths and the `=`; for a
- * formula with its own `=` (`$\frac12=$`), right after the maths when nothing follows it.
+ * formula with its own `=` (`$\frac12=$`), right after the maths when nothing follows it. A display formula's
+ * (`$$⏎1 + 2 \cdot 3 =⏎$$`) goes inside its drawing, after the maths, as a block's drawing takes its line to itself:
+ * after the block, the answer stood below it, at the start of the next line.
  * @param maths - the drawn maths of the answer's region
  * @param noteText - the note's text, which the region's and answer's places are in
  * @returns whether the answer was placed
  */
 function placeMathsAnswer(maths: Element, region: MathsRegion, answer: Answer, mode: TypesetMode, noteText: string): boolean {
 	const wanted = squeezed(noteText.slice(region.to, answer.query.end))
+	if (wanted === '' && region.display) {
+		const shown = answerAfterEquals(answer, mode)
+		if (maths.classList.contains('is-loaded')) maths.append(...shown)
+		else afterUntilDrawn(maths, shown)
+		return true
+	}
 	const after = maths.nextSibling
 	// A text node (`Node.TEXT_NODE`) holding what comes up to the `=`, and nothing more on its line; or, for a
 	// formula with its own `=`, nothing at all after the maths.
@@ -408,6 +419,26 @@ function placeMathsAnswer(maths: Element, region: MathsRegion, answer: Answer, m
 	const at = wanted === '' ? 0 : lineText.lastIndexOf('=') + 1
 	applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
 	return true
+}
+
+/**
+ * @description Shows elements after a formula Obsidian's MathJax hasn't drawn yet, and moves them into it once it
+ * has (`is-loaded`): MathJax reads the formula's LaTeX from what its element holds, later, and would read them with
+ * it. Side effects: `maths`'s neighbours, and an observer of its class until it is drawn.
+ * @param maths - the formula's element, not yet drawn
+ * @param shown - what goes after its maths
+ */
+function afterUntilDrawn(maths: Element, shown: HTMLElement[]) {
+	maths.after(...shown)
+	// (The element's own window's: a pop-out window has its own.)
+	const page = maths.ownerDocument.defaultView
+	if (!page) return
+	const observer = new page.MutationObserver(() => {
+		if (!maths.classList.contains('is-loaded')) return
+		observer.disconnect()
+		maths.append(...shown)
+	})
+	observer.observe(maths, { attributes: true, attributeFilter: ['class'] })
 }
 
 /**
