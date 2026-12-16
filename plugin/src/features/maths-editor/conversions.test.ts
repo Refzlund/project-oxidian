@@ -134,13 +134,47 @@ describe('typing in a field', () => {
 		expect(await typed('2*3', [timesConversion], [], 'cross')).toBe('2*3')
 	})
 
-	test('`*` stays as typed in a power or a subscript, however deep: the conjugate, the adjoint', async () => {
+	test('`*` typed straight on in a power or a subscript leaves it, as the note reads `x^2*3` as (x²)·3', async () => {
+		expect(await typed('x^2*3')).toBe('x^2\\cdot3')
+		expect(await typed('x_1*y')).toBe('x_1\\cdot y')
+		expect(await typed('x^a*b')).toBe('x^{a}\\cdot b')
+		expect(await typed('e^x^2*3')).toBe('e^{x^2}\\cdot3')
+		// Turned off, it still leaves: the power means the same, only the sign is `*`.
+		expect(await typed('x^2*3', [timesConversion])).toBe('x^2*3')
+	})
+
+	test('`*` stays as typed where a power keeps the key: its start, a caret put there, a bracket, a bound', async () => {
+		// The conjugate, the adjoint: nothing typed into the power yet.
 		expect(await typed('z^*')).toBe('z^{*}')
 		expect(await typed('A^*')).toBe('A^{*}')
 		expect(await typed('A_*')).toBe('A_{*}')
-		// Typed on in the power, and in a bracket in it.
-		expect(await typed('x^a*b')).toBe('x^{a*b}')
+		// In a bracket in the power: `)` closes it, then the power ends.
 		expect(await typed('x^(a*b)')).toBe('x^{\\left(a*b\\right)}')
+		// The caret put into the power by an arrow key, or a press.
+		const arrows = await fieldWith()
+		await typeInField(arrows, 'e^x')
+		await keyInField(arrows, 'ArrowLeft')
+		await keyInField(arrows, 'ArrowRight')
+		await typeInField(arrows, '*2')
+		expect(arrows.getValue('latex')).toBe('e^{x*2}')
+		arrows.remove()
+		const pressed = await fieldWith()
+		await typeInField(pressed, 'e^x=1')
+		// Right after the `x`, in the power.
+		pressAt(pressed, 3)
+		await typeInField(pressed, '*2')
+		expect(pressed.getValue('latex')).toBe('e^{x*2}=1')
+		pressed.remove()
+		// The bounds of ∑, ∏, ∫ and lim aren't a power of what is before them.
+		expect(await typed('sum k*2')).toBe('\\sum_{k*2}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('prod k*2')).toBe('\\prod_{k*2}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('int 0*1')).toMatch(/^\\int_\{0\*1\}/)
+		expect(await typed('lim x*2')).toMatch(/^\\lim_\{x\*2\\to/)
+		const sum = await fieldWith()
+		insertIntoField(sum, paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Sum')!.latex)
+		await typeInField(sum, 'k=1*2')
+		expect(sum.getValue('latex')).toMatch(/^\\sum_\{k=1\*2\}/)
+		sum.remove()
 		// After the power (`=` left it), `*` is the times sign again.
 		expect(await typed('z^*=w*v')).toBe('z^{*}=w\\cdot v')
 		// Left with →, as the docs tell.

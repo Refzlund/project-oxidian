@@ -7,9 +7,9 @@
 	  for powers and subscripts. MathLive's own; only `/` can be turned off (`^` and `_` are how a power
 	  and a subscript are typed at all). A `/` right after a quantity's unit is the unit's own, a plain
 	  slash (`km/h`: `calculation-words.ts`).
-	- `=`, `<`, `>`, `,` and `)` typed straight on in a power or a subscript leave it first (`scriptEnders`):
-	  `x^2=4` is x² = 4, and `solve(x^2=4,x)` types straight through (`)` then closes the bracket the power
-	  is in). A power rarely holds them; to put one there, move the caret into the power (an arrow key, a
+	- `=`, `<`, `>`, `,`, `)` and `*` typed straight on in a power or a subscript leave it first (`scriptEnders`):
+	  `x^2=4` is x² = 4, `x^2*3` is x²·3 (as the note's grammar reads it), and `solve(x^2=4,x)` types
+	  straight through (`)` then closes the bracket the power is in). A power rarely holds them; to put one there, move the caret into the power (an arrow key, a
 	  press) and type it: only typing straight on leaves. A power the caret is at the start of keeps the key
 	  (`x^` then `=`), and so do the bounds of ∑, ∏, ∫ and lim (`\sum_{k=1}`), which aren't a power of
 	  what is before them. A comma in an index (`a_{i,j}`) is typed the same way (the calculations read no
@@ -23,7 +23,9 @@
 	  stays, as `x<-1` is x < −1 and the arrow would change what the formula says; a key after `<-` is all
 	  that tells the two apart, so the arrow waits for that key.
 	- `*` becomes a times sign at once, `·` or `×` as the settings choose (`convertTimes`), but in a power or
-	  a subscript, at any depth, where it is the conjugate or the adjoint (`z^*`, `A^*`) and stays.
+	  a subscript, at any depth, where it is the conjugate or the adjoint (`z^*`, `A^*`) and stays. Typed
+	  straight on in a power with something in it, it leaves the power first (above), so it stays only where
+	  the power keeps the key: at its start (`z^*`), with the caret put there, or in a bracket or a bound.
 	- Words become symbols and templates only as whole words, when a boundary is typed after them (a
 	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
@@ -347,9 +349,10 @@ function replaceWithSign(field: MathfieldElement, length: number, latex: string)
 /**
  * The keys that end a power or a subscript typed into, before they are typed (`x^2=4`: the `=` after the
  * power, see the file note). A power rarely holds them, and `)` closes a bracket opened before the power.
- * A big operator's bounds keep them (`\sum_{k=1}`: `inLeavableScript`).
+ * `*` too: the note's grammar reads `x^2*3` as (x²)·3, so it is drawn so. A big operator's bounds keep them
+ * (`\sum_{k=1}`: `inLeavableScript`).
  */
-const scriptEnders: ReadonlySet<string> = new Set(['=', '<', '>', ',', ')'])
+const scriptEnders: ReadonlySet<string> = new Set(['=', '<', '>', ',', ')', '*'])
 
 /**
  * An atom of MathLive's model: its kind (`first` for a branch's start), which branch of its parent it is in,
@@ -675,10 +678,11 @@ export function configureTyping(
 		if (leftArrowTyped) convertLeftArrow(field, leftArrow)
 		const numerator = typedOn && runSpaced ? run : ''
 		const latex = convert(key)
+		// Before `*` becomes the times sign: out of the power, it is one (`x^2*3`).
+		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
 		if (key === timesConversion && times !== null && convertTimes(field, times)) return true
 		if (key === '/' && typeUnitSlash(field, typedOn)) return true
 		if (key === '/' && !off.has(fractionConversion) && typeMixedFraction(field, numerator)) return true
-		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
 		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
 		// behind the keyword, an arrow or a unit's slash (see the file note), isn't typed.
 		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{') || latex.startsWith('\\mathrm{'))
