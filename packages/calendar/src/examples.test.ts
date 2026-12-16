@@ -127,7 +127,7 @@ describe('deadlines', () => {
 			expect(event.problems.map((p) => p.prop)).toEqual(('problems' in ex ? ex.problems : []) as string[]);
 			const state = deadlineState(event, instantOf(ex.now, ex.zone), ex.zone);
 			const seen = state && { due: state.occurrence.start, stage: state.stage, daysLeft: state.daysLeft, countdown: state.countdown, progress: Math.round(state.progress * 100) / 100 };
-			expect(seen).toEqual(ex.expect);
+			expect(seen).toEqual(ex.expect as typeof seen);
 		});
 	}
 });
