@@ -1262,6 +1262,18 @@ body:not(.is-mobile) .oxidian-format-bar {
 	opacity: 0.6;
 }
 
+/* Where a dragged arrow end attaches; filled at the middle of a side or a line. */
+.oxidian-drawing-attach-mark {
+	fill: var(--background-primary);
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	pointer-events: none;
+}
+
+.oxidian-drawing-attach-mark.is-middle {
+	fill: var(--interactive-accent);
+}
+
 .oxidian-drawing-marquee {
 	fill: hsla(var(--interactive-accent-hsl), 0.08);
 	stroke: var(--interactive-accent);

@@ -57,6 +57,7 @@
 	import {
 		absolutePoints,
 		attachableAt,
+		attachmentAt,
 		boundsOf,
 		center,
 		contains,
@@ -186,6 +187,7 @@
 	import { chartData, chartEditorChoices, defaultChartSize, newChartElement, parseChartEmbed, type ChartEmbed, type PlacedSheetChart } from './chart-element'
 	import DrawingPlot from './DrawingPlot.svelte'
 	import DrawingEmbed from './DrawingEmbed.svelte'
+	import { lineLookKeys, lineLookOf, loadLineLooks, saveLineLooks, touchedLine, type LineLook, type LineLooks } from './line-memory'
 	import { defaultEmbedSize, embedZooms, isWebSrc, newEmbed, writtenEmbed, zoomOf, type WrittenEmbed } from './embed'
 	import { isWebAddress, webEmbed } from './web-embed'
 	import { isMermaidCode, MermaidError, mermaidToElements } from './mermaid'
@@ -328,6 +330,11 @@
 	let caretOnOpen: { x: number; y: number } | null = null
 	let guides: { x?: number; y?: number }[] = $state.raw([])
 	let marquee: Rect | null = $state.raw(null)
+	/**
+	 * Where the end being dragged attaches, while it's over a shape or a line: a ring there, filled when it
+	 * sits at a middle (a side's, or a line's). Null otherwise.
+	 */
+	let attachMark: { at: Point; middle: boolean } | null = $state.raw(null)
 	let liveStroke: [number, number, number][] = $state.raw([])
 	let livePressure = $state(false)
 	/** When each point of the stroke being drawn came (ms), for width from speed; kept in step with `liveStroke`. */
@@ -424,7 +431,74 @@
 		// (Pins follow what they're on: gone with it, or their saved `x`/`y` kept up to date: `comment-pins.ts`.)
 		elements = followTargets(settled(next), before)
 		save()
+		rememberTouchedLine(before, elements)
 	}
+
+	// ── The last line's look, for the next (`line-memory.ts`) ─────────────────────────────────────────
+
+	/**
+	 * The looks of the last line and arrow made or restyled, read afresh each time (another drawing open
+	 * beside this one may have kept a newer one).
+	 */
+	const lineLooks = (): LineLooks => loadLineLooks(globalThis.localStorage)
+
+	/** Keeps the look of the line or arrow a change made or restyled, for the next one drawn. */
+	function rememberTouchedLine(before: readonly DrawingElement[], after: readonly DrawingElement[]) {
+		const line = touchedLine(before, after)
+		if (!line) return
+		saveLineLooks(globalThis.localStorage, { ...lineLooks(), [line.type]: lineLookOf(line) })
+	}
+
+	/** A style picked with the line or arrow tool in hand (nothing selected): the next one's look. */
+	function rememberToolStyle(change: Partial<DrawingElement>) {
+		if (tool !== 'line' && tool !== 'arrow') return
+		const looks = lineLooks()
+		const look: Record<string, unknown> = { ...(looks[tool] ?? defaultLineLook(tool)) }
+		for (const key of lineLookKeys) if (key in change) look[key] = change[key]
+		// (Defaults aren't kept, as a line doesn't keep them: solid, still, straight, no end.)
+		if (look.strokeStyle === 'solid') delete look.strokeStyle
+		if (!look.strokeStyle || look.flow === 0) delete look.flow
+		if (look.route === 'straight') delete look.route
+		for (const key of ['avoid', 'jump'] as const) if (look[key] === false) delete look[key]
+		for (const key of ['startHead', 'endHead'] as const) if (look[key] === 'none') delete look[key]
+		if (look.labelStyle === defaultLabelStyle) delete look.labelStyle
+		saveLineLooks(globalThis.localStorage, { ...looks, [tool]: look })
+	}
+
+	/** A line's or arrow's look before any is remembered: the style bar's, with an arrow's end on an arrow. */
+	function defaultLineLook(kind: 'line' | 'arrow'): LineLook {
+		return {
+			stroke: style.stroke,
+			strokeWidth: style.strokeWidth,
+			...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+			...(style.route !== 'straight' ? { route: style.route } : {}),
+			...(kind === 'arrow' ? { endHead: 'arrow' as const } : {})
+		}
+	}
+
+	/** The style bar's line settings from before the line or arrow tool was taken up, given back after it. */
+	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; flow: number; route: Route } | null = null
+
+	// Taking up the line or arrow tool shows its remembered look in the style bar (which draws the next one);
+	// putting it down gives the other tools their own settings back.
+	$effect(() => {
+		const kind = tool
+		untrack(() => {
+			if (kind !== 'line' && kind !== 'arrow') {
+				if (styleBeforeLines) Object.assign(style, styleBeforeLines)
+				styleBeforeLines = null
+				return
+			}
+			const look = lineLooks()[kind]
+			if (!look) return
+			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, route: style.route }
+			style.stroke = look.stroke ?? 'default'
+			style.strokeWidth = look.strokeWidth ?? 2
+			style.strokeStyle = look.strokeStyle ?? 'solid'
+			style.flow = look.flow ?? 0
+			style.route = look.route ?? 'straight'
+		})
+	})
 
 	/** A new element as the host has it (`DrawingHost.created`: a PDF stamps its page); as it is without one. */
 	function hostCreated<T extends DrawingElement>(el: T): T {
@@ -448,6 +522,23 @@
 
 	/** What an arrow's end can be over (`attachableAt`): the host's things, under `list` (`withTargetsBelow`). */
 	const withTargets = (list: readonly DrawingElement[]) => withTargetsBelow(list, host.attachTargets?.())
+
+	/**
+	 * How near (in drawing units, 8 pixels on screen) an arrow's end must come to the middle of a side or
+	 * a line to snap there (`attachmentAt`).
+	 */
+	const attachSnap = () => 8 / camera.zoom
+
+	/** The ring for a line's attached end (`attachMark`); null when that end isn't attached. */
+	function markOf(el: DrawingElement | undefined, which: 'start' | 'end'): { at: Point; middle: boolean } | null {
+		if (!el || !isPath(el)) return null
+		const end = el[which]
+		if (!end) return null
+		const points = absolutePoints(el)
+		const at = which === 'start' ? points[0] : points[points.length - 1]
+		const middle = end.along === 0.5 || (!!end.at && (end.at[0] === 0.5 || end.at[1] === 0.5))
+		return { at, middle }
+	}
 
 	// Edits as `edit.ts` makes them, keeping the host's things as arrows' ends: re-routing without them
 	// would drop an arrow's end on a highlight, as an attachment to a shape that's gone.
@@ -909,6 +1000,7 @@
 		heldShape = null
 		stopHold()
 		marquee = null
+		attachMark = null
 		guides = []
 		turning = null
 		iconDraft = null
@@ -1195,12 +1287,9 @@
 						[0, 0],
 						[0, 0]
 					],
-					stroke: style.stroke,
-					strokeWidth: style.strokeWidth,
-					...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
-					...(style.route !== 'straight' ? { route: style.route } : {}),
-					...(tool === 'arrow' ? { endHead: 'arrow' as const } : {}),
-					...(target ? { start: { id: target.id } } : {})
+					// (The last line's or arrow's look: `line-memory.ts`.)
+					...(lineLooks()[tool] ?? defaultLineLook(tool)),
+					...(target ? { start: attachmentAt(target, world, attachSnap()) } : {})
 				})
 				gesture = { kind: 'path', before: elements, id: el.id, start }
 				elements = [...elements, el]
@@ -1368,8 +1457,9 @@
 				let end = target ? world : snapPoint(world, e)
 				if (e.shiftKey && !target) end = snapAngle(gesture.start, end)
 				let next: PathElement = withPoints(el, [gesture.start, end])
-				next = target ? { ...next, end: { id: target.id } } : { ...next, end: undefined }
+				next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(elements.map((x) => (x.id === id ? clean(next) : x)))
+				attachMark = markOf(elements.find((x) => x.id === id), 'end')
 				return
 			}
 			case 'label': {
@@ -1391,9 +1481,10 @@
 				if (index === -1) points.splice(1, 0, snapPoint(world, e))
 				else points[index] = target ? world : snapPoint(world, e)
 				let next: PathElement = withPoints(el, points)
-				if (index === 0) next = target ? { ...next, start: { id: target.id } } : { ...next, start: undefined }
-				if (index > 0 && index === points.length - 1) next = target ? { ...next, end: { id: target.id } } : { ...next, end: undefined }
+				if (index === 0) next = target ? { ...next, start: attachmentAt(target, world, attachSnap()) } : { ...next, start: undefined }
+				if (index > 0 && index === points.length - 1) next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(gesture.before.map((x) => (x.id === id ? clean(next) : x)))
+				attachMark = isEnd ? markOf(elements.find((x) => x.id === id), index === 0 ? 'start' : 'end') : null
 				return
 			}
 			case 'crop': {
@@ -1501,6 +1592,7 @@
 		const g = gesture
 		gesture = null
 		guides = []
+		attachMark = null
 
 		switch (g.kind) {
 			case 'zoom':
@@ -2838,7 +2930,10 @@
 
 	function setStyle(change: Partial<DrawingElement>) {
 		for (const [key, value] of Object.entries(change)) if (key in style) (style as Record<string, unknown>)[key] = value
-		if (!selected.size) return
+		if (!selected.size) {
+			rememberToolStyle(change)
+			return
+		}
 		// (A mind map idea's new colour goes to its branch: `followColours`.)
 		const recolour = (next: DrawingElement[]) => ('stroke' in change ? followColours(elements, next, selected) : next)
 		commit(
@@ -5753,6 +5848,10 @@
 				{#if guide.y !== undefined}<line class="oxidian-drawing-guide" y1={guide.y * camera.zoom + camera.y} y2={guide.y * camera.zoom + camera.y} x1="0" x2="100%" />{/if}
 			{/each}
 
+			{#if attachMark}
+				{@const a = screen(attachMark.at)}
+				<circle class={['oxidian-drawing-attach-mark', { 'is-middle': attachMark.middle }]} cx={a.x} cy={a.y} r="5" />
+			{/if}
 			{#if marquee}
 				{@const a = screen(marquee)}
 				<rect class="oxidian-drawing-marquee" x={a.x} y={a.y} width={marquee.w * camera.zoom} height={marquee.h * camera.zoom} />
