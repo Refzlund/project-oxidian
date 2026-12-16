@@ -16,14 +16,20 @@ import type { Companion } from './types'
 	→ KEY: a pure function of the three texts: no store, no file read. What it can't decide alone, it returns
 	  null for, and sync falls back to its line merge (a conflict copy when lines clash): a side with no closed
 	  `oxidian-pdf` block (a placeholder is its frontmatter alone), two renumberings of the pages at once
-	  (the open PDF keeps the side whose PDF this device has, which needs the PDF), a clash in the rest of
-	  the note, or the block or text section moved by hand to two different places.
+	  (the open PDF keeps the side whose PDF this device has, which needs the PDF; a part note, which keeps no
+	  remaps, shows them as its numbering moved on in both), a clash in the rest of the note, or the block or
+	  text section moved by hand to two different places.
+	→ KEY: a note only one side changed is that side's text exactly, not written again.
+	→ KEY: the companion is the note's FIRST `oxidian-pdf` block, as the store reads it. A later one (the store's
+	  write into a placeholder, put below the server's text when it came down) is the person's text here, merged
+	  line by line and kept as it is.
 	→ KEY: the disk is `ours`: a field both sides changed differently keeps this device's value, as the open
 	  PDF keeps its unsaved one.
 	→ NOTE: the text section is written again from the merged annotations, never merged: it is generated.
-	→ GOTCHA: sync asks this only in its own three-way merge. Two devices' changes to the same note reach its
-	  document as edits of its text, which Yjs merges letter by letter, and never come here: two edits of one
-	  annotation's line can mix into a line that no longer reads (then kept as a broken line, `companion.ts`).
+	→ GOTCHA: sync asks this only in its own three-way merge: this disk's change against what its document holds.
+	  Changes that both reach the document (two devices' edits to it) are merged there by Yjs, letter by
+	  letter, and never come here: two edits of one annotation's line can mix into a line that no longer
+	  reads (then kept as a broken line, `companion.ts`).
 */
 
 /** Where the block stands in a note's rest while the rest is merged: a line no note holds (NUL can't be typed). */
@@ -51,6 +57,17 @@ function sideOf(text: string): Side | null {
 	return { companion: parseCompanion(block.source), rest: text.slice(0, block.from) + blockMark + after }
 }
 
+/**
+ * Whether a part note was renumbered on both sides since the base. A part keeps no remaps of its own (the main note
+ * does: `layoutCompanion`), so `mergeAnnotations` can't see two page tools at once in one; its numbering version
+ * (`pageMap`) moving on in both is the sign. Merged anyway, each annotation's page would be this device's while
+ * the main note, which gives null for the same two tools, keeps the other device's.
+ */
+function bothRenumbered(base: Companion, disk: Companion, doc: Companion): boolean {
+	const isPart = [base, disk, doc].some((c) => c.header.part !== undefined)
+	return isPart && disk.header.pageMap > base.header.pageMap && doc.header.pageMap > base.header.pageMap
+}
+
 /** How many times `mark` occurs in `text`. */
 const occurrences = (text: string, mark: string) => text.split(mark).length - 1
 
@@ -64,9 +81,14 @@ const occurrences = (text: string, mark: string) => text.split(mark).length - 1
  * @example companionNoteMerge(base, diskWithH3, docWithH4) // the note with both h3 and h4 in its block
  */
 export function companionNoteMerge(base: string, disk: string, doc: string): string | null {
+	// Only one side changed (or both alike): that side as it is, never written again in the store's form.
+	if (disk === base || disk === doc) return doc
+	if (doc === base) return disk
+
 	const sides = [sideOf(base), sideOf(disk), sideOf(doc)]
 	if (sides.some((side) => !side)) return null
 	const [b, d, s] = sides as Side[]
+	if (bothRenumbered(b.companion, d.companion, s.companion)) return null
 
 	const merged = mergeAnnotations(b.companion, d.companion, s.companion)
 	if (merged.remapConflict) return null

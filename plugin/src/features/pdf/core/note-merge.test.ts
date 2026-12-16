@@ -80,11 +80,42 @@ describe('a companion note merged for sync', () => {
 		expect((readCompanionNote(companionNoteMerge(base, disk, doc)!).companion.annotations[0] as { color: string }).color).toBe('red')
 	})
 
-	test('a part note merges the same way', () => {
-		const part = (...annotations: Annotation[]) => writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], part: '51-100' }, annotations: annotations.map((a) => ({ ...a, page: a.page + 50 })) }, 'Paper.pdf')
-		const merged = companionNoteMerge(part(highlight('h1', 1)), part(highlight('h1', 1), highlight('h3', 3)), part(highlight('h1', 1), highlight('h4', 4)))!
-		expect(ids(merged).sort()).toEqual(['h1', 'h3', 'h4'])
+	test('a part note renumbered on both sides gives null, as its main note does; renumbered on one, it merges', () => {
+		/** Part `51-100` in numbering `pageMap`, its highlights on these pages, as the store writes a part. */
+		const part = (pageMap: number, pages: Record<string, number>) =>
+			writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap, remaps: [], part: '51-100' }, annotations: Object.entries(pages).map(([id, page]) => ({ ...highlight(id, page), map: pageMap })) }, 'Paper.pdf')
+		const before = part(0, { a: 60, b: 70, c: 80 })
+		// This device deleted page 1; the other put a page in at 1.
+		const deleted = part(1, { a: 59, b: 69, c: 79 })
+		const inserted = part(1, { a: 61, b: 71, c: 81 })
+		// (The premise: line by line the two clash, so sync keeps the other device's at the path, as for the main note.)
+		expect(merge3(before, deleted, inserted)).toEqual({ conflict: true })
+		expect(companionNoteMerge(before, deleted, inserted)).toBeNull()
+
+		// Only this device renumbered; the other added a highlight: merged, nothing lost.
+		const added = part(0, { a: 60, b: 70, c: 80, d: 90 })
+		const merged = companionNoteMerge(before, deleted, added)!
+		expect(ids(merged).sort()).toEqual(['a', 'b', 'c', 'd'])
 		expect(readCompanionNote(merged).companion.header.part).toBe('51-100')
+	})
+
+	test('the companion is the first block; a second (a write into a placeholder, below the server’s text) stays as it is', () => {
+		// What sync's disk holds after the store wrote into the note's placeholder: the server's note, then the write.
+		const written = '\n```oxidian-pdf\n{"version":1,"pageMap":0,"remaps":[]}\n{"id":"w1","type":"bookmark","page":1,"map":0,"y":10,"name":"Written"}\n```\n'
+		const disk = base + written
+		const doc = note(companion(highlight('h1', 1), highlight('h2', 2), highlight('h4', 4)))
+		const merged = companionNoteMerge(base, disk, doc)!
+		expect(ids(merged)).toEqual(['h1', 'h2', 'h4'])
+		expect(merged.endsWith(written)).toBe(true)
+		expect(merged).not.toContain('words of w1')
+	})
+
+	test('a note only one side changed is that side exactly, not written again', () => {
+		// A block as a hand or another version wrote it: blank lines, keys in another order, long decimals.
+		const loose = base.replace('{"id":"h1"', '\n{"color":"yellow","id":"h1"').replace('72,600', '72.123456,600')
+		expect(companionNoteMerge(base, base, loose)).toBe(loose)
+		expect(companionNoteMerge(base, loose, base)).toBe(loose)
+		expect(companionNoteMerge(base, loose, loose)).toBe(loose)
 	})
 
 	test('a side it can’t take apart gives null, so sync merges line by line', () => {
@@ -123,5 +154,11 @@ describe('a companion note merged for sync', () => {
 		// Two page tools on two devices from the same numbering: which side stands needs the PDF, which this can't read.
 		const renumbered = (id: string, at: number) => note(recordRemap(readCompanionNote(base).companion, { id, pages: makeRemap(5, [{ op: 'delete', at }]).pages, sha256: id, count: 4 }))
 		expect(companionNoteMerge(base, renumbered('desktop', 5), renumbered('phone', 4))).toBeNull()
+
+		// The same renumbering on both sides (one page tool, its note already synced), then a highlight added on each:
+		// the main note's numbering moved on in both, and merges (only a part reads that as two renumberings).
+		const shared = readCompanionNote(renumbered('desktop', 5)).companion
+		const added = (id: string, page: number) => note({ ...shared, annotations: [...shared.annotations, { ...highlight(id, page), map: shared.header.pageMap }] })
+		expect(ids(companionNoteMerge(base, added('h3', 3), added('h4', 4))!).sort()).toEqual(['h1', 'h2', 'h3', 'h4'])
 	})
 })
