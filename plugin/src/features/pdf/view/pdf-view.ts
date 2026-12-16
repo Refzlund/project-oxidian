@@ -47,6 +47,7 @@ import { pagesBox, scrollRange } from './page-scroll'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
+import { placeNavColumn } from './controls-place'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
@@ -86,7 +87,8 @@ import { WheelGlide } from './wheel-scroll'
 	→ GOTCHA: whether there are scrollbars (`DrawingHost.scrollBounds`) is read once, as the editor mounts: the
 	  method is given in the constructor, never later.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
-	  class), and the zoom label replaces the editor's own, as the editor has no slot for a host's controls.
+	  class), the editor's zoom is moved under its top left's undo and redo (`controls-place.ts`), and the zoom
+	  label replaces the editor's own, as the editor has no slot for a host's controls.
 	→ GOTCHA: closing the pane (or loading another PDF) ends any text being typed FIRST, while the PDF is still
 	  open: the editor's last change has nowhere to go once `#close` has let go of it.
 */
@@ -1061,13 +1063,17 @@ export class PdfEditor extends Component {
 	/* ── The editor's chrome ─────────────────────────────────────────────── */
 
 	/**
-	 * Puts the page field and find before the editor's zoom, its own zoom label in place of the editor's, and the
-	 * display menu in its top right. An embed's editor gets only the zoom label.
+	 * Puts the page field and find, then the editor's zoom, in a column under the top left's undo and redo
+	 * (`controls-place.ts`), its own zoom label in place of the editor's, and the display menu in its top right.
+	 * An embed's editor gets only the zoom label, its zoom staying in the top centre as a drawing's does.
 	 */
 	#placeControls(): void {
 		const embed = this.options.embed
 		const centre = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-center') ?? this.#editor.createDiv({ cls: 'oxidian-pdf-top' })
-		const controls = embed ? null : mount(PdfControlsView, { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
+		const nav = embed ? null : placeNavColumn(this.#editor)
+		const controls = embed
+			? null
+			: mount(PdfControlsView, nav ? { target: nav.column, anchor: nav.zoom ?? undefined, props: { controls: this.#controls } } : { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
 		// The editor's label counts one world unit per pixel; a PDF's 100% is actual size (the editor's is hidden by CSS).
 		const ownLabel = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-zoom .oxidian-drawing-zoom-level')
 		const zoom = ownLabel?.parentElement ? mount(PdfZoomLabelView, { target: ownLabel.parentElement, anchor: ownLabel, props: { controls: this.#controls } }) : null

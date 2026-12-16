@@ -12,20 +12,28 @@ import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { labelFor, type QuoteSource } from '../view/quote-text'
 import { regionOf } from '../view/selection-items'
 import { watch } from '../view/watch.svelte'
-import { embedChoice, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
+import { embedKindOf } from '../embed/plan'
+import { embedChoice, embedTarget, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
 import { pictureAt, placedAt, regionFromDrag, type PageRegion, type PlacedPage } from './geometry'
 import { saveRegionImage } from './save-image'
 
 /*
 	──────────────────────────────
-	   The Region tool, Copy embed
+	   The Embed region tool, Copy embed
 	──────────────────────────────
-	The PDF view's *Region* pointer tool and *Copy embed* key (design → The controls, Keys; Rectangles, pages and
-	page ranges; Quotes → Images), added through the view's extension API:
-	- **Drag** a rectangle on a page: its embed (`![[Paper.pdf#page=3&rect=72,300,410,460]]`) is copied, and the
-	  region stays outlined as "the region just drawn" while the tool is in use (Escape lets go of it).
-	- **Hover** a picture on the page: it is outlined. **Click** it: its exact box becomes the region, and a menu
-	  offers *Copy image* (an embed of that box) and *Save image* (a PNG attachment, its embed and source copied).
+	The PDF view's *Embed region* tool (its own toolbar button, as drawings' *Frame*) and *Copy embed* key
+	(design → The controls, Keys; Rectangles, pages and page ranges; Quotes → Images), added through the view's
+	extension API:
+	- **Drag** a rectangle on a page: it stays outlined as "the region just drawn" while the tool is in use
+	  (Escape lets go of it), and its menu opens: *Copy embed link* (`![[Paper.pdf#page=3&rect=72,300,410,460]]`,
+	  its annotations shown), *Copy embed link without annotations* (`&annotations=none`) and *Save as image*.
+	- **Right-click** (or long-press) the region for that menu again; elsewhere on a page, for the page's two
+	  embed links. Other tools keep the editor's own menu.
+	- **Hover** a picture on the page: it is outlined. **Click** it: its exact box becomes the region, and the
+	  same menu opens for it (*Save image*: a PNG attachment, its embed and source copied).
+
+	→ NOTE: the region is not saved (no frame-like annotation): what's kept is the link, and the link alone says
+	  what the embed shows, so there is nothing for the companion note to hold.
 	- **Ctrl/Cmd+Shift+C**, in any tool: an embed of the region just drawn, else of the text selected, else of
 	  the page the view is on. Over selected text the selection pop-up hears the key first and runs its own
 	  *Copy region* (`view/highlighter.ts`), which copies the same embed.
@@ -68,7 +76,25 @@ function fileEmbed(ctx: PdfViewContext, file: TFile): string {
 	return link.startsWith('!') ? link : `!${link}`
 }
 
-/** The *Region* tool and *Copy embed* in one PDF view. */
+/** One item of the region's menu. */
+export interface RegionAction {
+	title: string
+	/** Obsidian icon id. */
+	icon: string
+	run(): void
+}
+
+/** Shows a menu of actions at a point on the screen (client coordinates). */
+export type ShowRegionMenu = (actions: readonly RegionAction[], at: { x: number; y: number }) => void
+
+/** The menu as Obsidian shows it. */
+const obsidianMenu: ShowRegionMenu = (actions, at) => {
+	const menu = new Menu()
+	for (const action of actions) menu.addItem((item) => item.setTitle(action.title).setIcon(action.icon).onClick(() => action.run()))
+	menu.showAtPosition(at)
+}
+
+/** The *Embed region* tool and *Copy embed* in one PDF view. */
 export class RegionTool {
 	/** Where the press began (world), while one is down. */
 	#from: DisplayPoint | null = null
@@ -79,15 +105,23 @@ export class RegionTool {
 	/** Each page's picture boxes, once read (a promise while being read). */
 	#pictures = new Map<number, UserRect[] | Promise<UserRect[]>>()
 
-	/** The tool of one view: it draws, outlines and copies over that view's pages (`ctx`). */
-	constructor(private ctx: PdfViewContext) {}
+	/**
+	 * The tool of one view: it draws, outlines and copies over that view's pages (`ctx`).
+	 * @param showMenu - how its menu is shown: Obsidian's menu, or a stand-in in tests
+	 */
+	constructor(
+		private ctx: PdfViewContext,
+		private showMenu: ShowRegionMenu = obsidianMenu
+	) {}
 
-	/** The tool, for the toolbar's pointer group. */
+	/**
+	 * The tool: a button of its own in the toolbar, as drawings' *Frame* is (not in the pointer group, where it
+	 * went unfound).
+	 */
 	readonly tool: HostTool = {
 		id: 'pdf-region',
-		icon: 'lucide-crop',
-		label: 'Copy region (drag, or click a picture)',
-		group: 'pointer',
+		icon: 'lucide-frame',
+		label: 'Embed region: drag over a page, or click a picture',
 		cursor: 'crosshair',
 		// (Free in `keys.ts` and the editor's tools: `keys.test.ts` checks it. S, as in *snip*.)
 		key: 's',
@@ -106,7 +140,7 @@ export class RegionTool {
 			const zoom = this.ctx.session.camera.zoom
 			const drag = boxBetween(from, p)
 			if (drag.w * zoom < minDrag && drag.h * zoom < minDrag) void this.#clicked(p, e)
-			else this.#dragged(from, p)
+			else this.#dragged(from, p, e)
 		},
 		cancel: () => {
 			this.#from = null
@@ -172,24 +206,40 @@ export class RegionTool {
 		return true
 	}
 
-	/** An embed of a place in the open PDF, in the vault's link format. */
-	#embed(file: TFile, target: PdfTarget): string {
-		return pdfLink(this.ctx.app, file, target, undefined, true)
+	/**
+	 * An embed of a place in the open PDF, in the vault's link format.
+	 * @param withAnnotations - say whether its annotations show (`copy-text.ts` `embedTarget`); left out, the
+	 *   link leaves that to the `embedLayers` setting, as *Copy embed* (Ctrl/Cmd+Shift+C) does
+	 */
+	#embed(file: TFile, target: PdfTarget, withAnnotations?: boolean): string {
+		const setting = this.ctx.plugin.settings.data.pdf.embedLayers[embedKindOf(target)]
+		const place = withAnnotations === undefined ? target : embedTarget(target, withAnnotations, setting)
+		return pdfLink(this.ctx.app, file, place, undefined, true)
 	}
 
-	/** A drag ended: its region's embed is copied, and the region stays outlined. */
-	#dragged(from: DisplayPoint, to: DisplayPoint): void {
+	/**
+	 * *Copy embed link* and *Copy embed link without annotations* for a place in the open PDF.
+	 * @param what - what the notice calls it (`Region of page 3`, `Page 3`)
+	 */
+	#linkActions(file: TFile, target: PdfTarget, what: string): RegionAction[] {
+		return [
+			{ title: 'Copy embed link', icon: 'lucide-link', run: () => this.ctx.copy(this.#embed(file, target, true), `${what}: embed link copied`) },
+			{ title: 'Copy embed link without annotations', icon: 'lucide-eye-off', run: () => this.ctx.copy(this.#embed(file, target, false), `${what}: embed link without annotations copied`) }
+		]
+	}
+
+	/** A drag ended: its region stays outlined and its menu opens where the pointer let go. */
+	#dragged(from: DisplayPoint, to: DisplayPoint, e: PointerEvent): void {
 		const pdf = this.ctx.pdf
-		const file = this.ctx.file
 		const region = pdf ? regionFromDrag(placedPages(pdf), from, to) : null
 		this.#region = region
 		this.#show()
-		if (!file) return
+		if (!this.ctx.file) return
 		if (!region) {
-			new Notice('Drag over a page to copy a part of it.')
+			new Notice('Drag over a page to embed a part of it.')
 			return
 		}
-		this.ctx.copy(this.#embed(file, region), `Region of page ${labelOf(pdf?.labels, region.page)} copied`)
+		this.#regionMenu(region, e, false)
 	}
 
 	/** A click: on a picture, its box becomes the region and its menu opens; elsewhere, the region is let go. */
@@ -197,30 +247,47 @@ export class RegionTool {
 		const picture = await this.#pictureAt(world, true)
 		this.#region = picture
 		this.#show()
-		if (picture) this.#pictureMenu(picture, e)
+		if (picture) this.#regionMenu(picture, e, true)
 	}
 
-	/** *Copy image* and *Save image* for the picture clicked. */
-	#pictureMenu(picture: PageRegion, e: PointerEvent): void {
+	/**
+	 * The region's menu: its two embed links, then *Save as image*.
+	 * @param picture - the region is a picture's box (the save item says *Save image*)
+	 */
+	#regionMenu(region: PageRegion, at: Pick<MouseEvent, 'clientX' | 'clientY'>, picture: boolean): void {
 		const file = this.ctx.file
 		if (!file) return
-		new Menu()
-			.addItem((item) =>
-				item
-					.setTitle('Copy image (an embed of the picture)')
-					.setIcon('lucide-image')
-					.onClick(() => this.ctx.copy(this.#embed(file, picture), 'Image embed copied'))
-			)
-			.addItem((item) =>
-				item
-					.setTitle('Save image (as a PNG attachment)')
-					.setIcon('lucide-image-down')
-					.onClick(() => void this.#saveImage(file, picture))
-			)
-			.showAtPosition({ x: e.clientX, y: e.clientY })
+		const what = `${picture ? 'Picture' : 'Region'} of page ${labelOf(this.ctx.pdf?.labels, region.page)}`
+		const save: RegionAction = {
+			title: picture ? 'Save image (as a PNG attachment)' : 'Save as image (a PNG attachment)',
+			icon: 'lucide-image-down',
+			run: () => void this.#saveImage(file, region)
+		}
+		this.showMenu([...this.#linkActions(file, region, what), save], { x: at.clientX, y: at.clientY })
 	}
 
-	/** *Save image*: the picture as a PNG attachment; its embed and the source line are copied. */
+	/**
+	 * A right-click (or long-press) over the pages while the tool is in use: on the region just drawn, its menu;
+	 * elsewhere on a page, that page's embed links.
+	 * @returns whether it was taken (the editor's own menu doesn't open then)
+	 */
+	contextMenu(e: Pick<MouseEvent, 'clientX' | 'clientY'>, world: DisplayPoint): boolean {
+		const pdf = this.ctx.pdf
+		const file = this.ctx.file
+		if (this.ctx.session.activeTool !== this.tool.id || !pdf || !file) return false
+		const region = this.#region
+		const box = region && this.ctx.worldBox(region.page, region.rect)
+		if (region && box && world.x >= box.x && world.x <= box.x + box.w && world.y >= box.y && world.y <= box.y + box.h) {
+			this.#regionMenu(region, e, false)
+			return true
+		}
+		const on = placedAt(placedPages(pdf), world)
+		if (!on) return false
+		this.showMenu(this.#linkActions(file, { page: on.page }, `Page ${labelOf(pdf.labels, on.page)}`), { x: e.clientX, y: e.clientY })
+		return true
+	}
+
+	/** *Save image* (*Save as image*): the picture or region as a PNG attachment; its embed and the source line are copied. */
 	async #saveImage(file: TFile, picture: PageRegion): Promise<void> {
 		const pdf = this.ctx.pdf
 		if (!pdf) return
@@ -229,8 +296,8 @@ export class RegionTool {
 		try {
 			saved = await saveRegionImage(this.ctx.app, pdf.doc, file, picture.page, picture.rect, name)
 		} catch (error) {
-			console.error('[Oxidian] PDFs: a picture could not be saved', error)
-			new Notice('Couldn’t save the picture. The console has the details.')
+			console.error('[Oxidian] PDFs: a region could not be saved as an image', error)
+			new Notice('Couldn’t save the image. The console has the details.')
 			return
 		}
 		const source = pdfLink(this.ctx.app, file, picture, labelFor(sourceOf(this.ctx, file), picture.page))
@@ -322,7 +389,7 @@ function toolOf(ctx: PdfViewContext): RegionTool {
 	return tool
 }
 
-/** The *Region* tool and *Copy embed*, as a view extension (registered in `features/pdf/index.ts`). */
+/** The *Embed region* tool and *Copy embed*, as a view extension (registered in `features/pdf/index.ts`). */
 export const regionExtension: PdfViewExtension = {
 	id: 'pdf-region',
 	hostTools: (ctx) => [toolOf(ctx).tool],
@@ -340,11 +407,20 @@ export const regionExtension: PdfViewExtension = {
 		)
 		const stopKey = ctx.onKey(regionKeys(region, Platform.isMacOS))
 		const stopPointer = ctx.onPagePointer({ hover: (_e, world) => region.hover(world) })
+		// (Captured, before the editor's own menu hears it; only while this tool is in use, `contextMenu`.)
+		const onMenu = (e: MouseEvent) => {
+			const world = ctx.worldAt(e.clientX, e.clientY)
+			if (!world || !region.contextMenu(e, world)) return
+			e.preventDefault()
+			e.stopPropagation()
+		}
+		ctx.el.addEventListener('contextmenu', onMenu, { capture: true })
 		return () => {
 			stopTool()
 			stopPdf()
 			stopKey()
 			stopPointer()
+			ctx.el.removeEventListener('contextmenu', onMenu, { capture: true })
 			region.leave()
 		}
 	}

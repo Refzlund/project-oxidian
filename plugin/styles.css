@@ -5180,12 +5180,53 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	cursor: pointer !important;
 }
 
-/* The page field and find, on one line with the editor's zoom; find's bar below them. */
+/* The top centre of a PDF: an embed's zoom, the sync notice (the view's page field and zoom are top left). */
 .oxidian-pdf-view .oxidian-drawing-corner.is-top-center {
 	flex-direction: row;
 	flex-wrap: wrap;
 	justify-content: center;
 	max-width: 60%;
+}
+
+/* The view's page field, then its zoom, then find's bar and the status lines, in a column under undo and redo
+   (`view/controls-place.ts`): top centre, they sat over the paper. An embed's zoom stays top centre. */
+.oxidian-drawing-corner > .oxidian-pdf-nav {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	pointer-events: none;
+}
+
+.oxidian-pdf-nav > * {
+	pointer-events: auto;
+}
+
+/* Over a page zoomed past the pane's width, the page's text must not show through them. */
+.oxidian-pdf-nav :is(.oxidian-pdf-controls, .oxidian-drawing-zoom) {
+	border-radius: var(--radius-m);
+	background: color-mix(in srgb, var(--background-primary) 92%, transparent);
+}
+
+/* A narrow pane (a phone, a side pane) wraps the page field's buttons rather than running off the corner. */
+.oxidian-pdf-nav .oxidian-pdf-controls {
+	flex-wrap: wrap;
+}
+
+/* Find's bar and the status lines may be wider than the column's buttons, up to the pane's width. */
+.oxidian-pdf-nav :is(.oxidian-pdf-find, .oxidian-pdf-waiting) {
+	flex-basis: auto;
+	max-width: calc(100cqw - 2 * var(--oxidian-drawing-inset));
+	text-align: start;
+}
+
+.oxidian-pdf-nav .oxidian-pdf-find {
+	width: min(320px, calc(100cqw - 2 * var(--oxidian-drawing-inset)));
+}
+
+.oxidian-pdf-nav .oxidian-pdf-waiting {
+	width: max-content;
+	max-width: min(420px, calc(100cqw - 2 * var(--oxidian-drawing-inset)));
 }
 
 .oxidian-pdf-top {
