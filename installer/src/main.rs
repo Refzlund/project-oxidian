@@ -48,6 +48,8 @@ mod screens;
 #[cfg(feature = "screenshots")]
 mod shots;
 mod ui;
+#[allow(dead_code)]
+mod vault_api;
 mod vault_files;
 mod vault_list;
 mod win;
