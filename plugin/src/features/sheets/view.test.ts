@@ -170,11 +170,17 @@ const on = (handlers: Handlers) => (name: string, callback: () => void) => {
 	return { off() {} }
 }
 
+/** Every notice shown, by its text. */
+const notices: string[] = []
 mock.module('obsidian', () => ({
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
 	Scope: class {},
-	Notice: class {},
+	Notice: class {
+		constructor(message: string) {
+			notices.push(message)
+		}
+	},
 	MarkdownRenderer: {},
 	Menu: class {},
 	Modal: class {},
@@ -664,4 +670,6 @@ test("a reader's edit of a live spreadsheet's file (the properties sidebar) isn'
 	vault.outside('Budget', before.replace('oxidian-sheet: true\n', 'oxidian-sheet: true\nstatus: done\n'))
 	await Bun.sleep(20)
 	expect(view.liveText()).toBe(before)
+	// And it's said, not lost without a word.
+	expect(notices.some((n) => n.includes("isn't kept"))).toBe(true)
 })

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { joinTexts } from '@oxidian/notes';
 import { LiveText, type LiveTextView } from '@oxidian/sync-client';
-import { online, until, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
  * Spreadsheets and drawings are notes shown as something else than text, each record (a cell, a shape) one line.
@@ -169,5 +169,25 @@ describe('views bound live (spreadsheets, drawings)', () => {
 		await until(() => b.model.get('A2') === 'typed early', 2000);
 		a.live.close();
 		b.live.close();
+	});
+});
+
+describe('the level arriving after binding', () => {
+	test('a reader who opened a note offline is told it is read-only once the server answers', async () => {
+		await laptop.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Shared")', who: 'everyone', level: 'read' }]);
+		laptop.fs.put('Shared/Plan.md', 'A1=1\n');
+		await world.settle();
+		expect(basia.fs.text('Shared/Plan.md')).toBe('A1=1\n');
+		await offline(basia);
+		const note = (await basia.engine.openNote('Shared/Plan.md'))!;
+		// Offline, nothing has said otherwise yet: the note is bound as if it could be edited.
+		expect(note.level).toBe('edit');
+		const changes: string[] = [];
+		note.onLevel?.(() => changes.push(note.level));
+		await online(basia);
+		await until(() => changes.length > 0, 3000);
+		expect(changes).toEqual(['read']);
+		note.close();
+		await laptop.engine.api.setRules([]);
 	});
 });

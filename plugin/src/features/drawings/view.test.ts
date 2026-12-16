@@ -121,6 +121,8 @@ class SessionStandIn {
 
 // (On top of the preload's stand-in, whose names the view's other imports reach for: `testing/obsidian-module.ts`.)
 const preloaded = await import('obsidian')
+/** Every notice shown, by its text. */
+const notices: string[] = []
 mock.module('obsidian', () => ({
 	...preloaded,
 	TextFileView: TextFileViewStandIn,
@@ -130,7 +132,11 @@ mock.module('obsidian', () => ({
 	Scope: class {
 		register() {}
 	},
-	Notice: class {},
+	Notice: class {
+		constructor(message: string) {
+			notices.push(message)
+		}
+	},
 	MarkdownRenderer: {},
 	Menu: class {},
 	Modal: class {},
@@ -562,4 +568,6 @@ test("a reader's edit of a live drawing's file (the properties sidebar) isn't ta
 	vault.outside('Sketch', before.replace('oxidian-drawing: true\n', 'oxidian-drawing: true\nstatus: done\n'))
 	await Bun.sleep(20)
 	expect(view.liveText()).toBe(before)
+	// And it's said, not lost without a word.
+	expect(notices.some((n) => n.includes("isn't kept"))).toBe(true)
 })

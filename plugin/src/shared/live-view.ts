@@ -20,7 +20,10 @@ export interface LiveLink {
 	changed(): void
 	/** Who else has the note open, and where they are; set this view's own place with `setLocalStateField`. */
 	readonly awareness: Awareness
-	/** This person may only read the note: local changes aren't sent. */
+	/**
+	 * This person may only read the note: local changes aren't sent. Fixed for this link: when the level
+	 * changes (the server's answer came after binding), the view is given a new link (`liveAttach` again).
+	 */
 	readonly readOnly: boolean
 }
 

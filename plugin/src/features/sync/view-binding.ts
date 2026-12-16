@@ -98,15 +98,10 @@ export class ViewBindings {
 
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
 		let live: LiveText | null = null
-		const link: LiveLink = {
-			changed: () => live?.changed(),
-			awareness: note.awareness,
-			get readOnly() {
-				return note.level === 'read'
-			}
-		}
+		/** A link as the note is now: `readOnly` is fixed in it, so a view watching its link sees a change. */
+		const link = (): LiveLink => ({ changed: () => live?.changed(), awareness: note.awareness, readOnly: note.level === 'read' })
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
-		host.liveAttach(link)
+		host.liveAttach(link())
 		live = new LiveText(note, {
 			text: () => host.liveText(),
 			incoming: (text) => host.liveIncoming(text),
@@ -117,6 +112,12 @@ export class ViewBindings {
 		// (The note's own list: still called after this view moved on, while another pane keeps the note open.)
 		note.onClosed(() => {
 			if (this.bound.get(host)?.live === live) this.unbind(host)
+		})
+		// → GOTCHA: the level can arrive after binding (opened offline, or before the socket connected). A view
+		//   that drew itself writable for a reader would let them edit what's never sent and is written over
+		//   when the note closes; given a new link, it draws itself read-only at once.
+		note.onLevel?.(() => {
+			if (this.bound.get(host)?.live === live) host.liveAttach(link())
 		})
 	}
 

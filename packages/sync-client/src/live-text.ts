@@ -53,7 +53,9 @@ export class LiveText {
 		readonly note: LiveNote,
 		private readonly view: LiveTextView
 	) {
-		this.base = joinTexts(note.segments());
+		// (Bound mid-swap, the base is empty until the note is whole again: `onLayout` then hands its text over.)
+		const whole = note.ready?.() !== false;
+		this.base = whole ? joinTexts(note.segments()) : '';
 		this.watch();
 		note.onLayout(() => {
 			if (this.closed) return;
@@ -62,7 +64,7 @@ export class LiveText {
 		});
 		// The document may hold what the view hasn't seen (another device's edits, the disk merged in on
 		// opening), and the view may hold what the document hasn't (typed while the note was being opened).
-		if (view.valid?.() !== false && view.incoming(this.base)) this.push();
+		if (whole && view.valid?.() !== false && view.incoming(this.base)) this.push();
 	}
 
 	/** Whether this device may only read the note: the view's changes then stay local. */

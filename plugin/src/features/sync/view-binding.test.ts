@@ -23,8 +23,12 @@ function liveNote(text: string) {
 		keys: () => [text],
 		onLayout() {},
 		awareness: new Awareness(new Y.Doc()),
-		level: 'edit' as const,
+		level: 'edit' as 'edit' | 'read',
 		closedFns: [] as ((reason: string) => void)[],
+		levelFns: [] as (() => void)[],
+		onLevel(fn: () => void) {
+			this.levelFns.push(fn)
+		},
 		onClosed(fn: (reason: string) => void) {
 			this.closedFns.push(fn)
 		},
@@ -187,4 +191,17 @@ test("a note closed by the server after the pane moved on doesn't unbind the pan
 	await bindings.refresh()
 	for (const fn of notes.get('One.md')!.closedFns) fn('hidden')
 	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test("a level that arrives after binding (opened offline) reaches the view: a reader's view turns read-only", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	expect(host.link?.readOnly).toBe(false)
+	const note = notes.get('Budget.md')!
+	note.level = 'read'
+	for (const fn of note.levelFns) fn()
+	expect(host.link?.readOnly).toBe(true)
+	// A new link object, so a view watching its link (a Svelte `$derived` over it) sees the change.
+	expect(host.attached.length).toBe(2)
 })

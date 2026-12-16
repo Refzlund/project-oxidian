@@ -30,6 +30,11 @@ export interface LiveNote {
 	level: 'read' | 'edit';
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
+	/**
+	 * Called when `level` changes: the server's answer to opening can come after the note was bound (opened
+	 * offline, or before the socket connected), or say otherwise after a reconnect.
+	 */
+	onLevel?(fn: () => void): void;
 	close(): void;
 }
 
@@ -41,6 +46,7 @@ interface Live {
 	opened: boolean;
 	closed: ((reason: string) => void)[];
 	layoutChanged: (() => void)[];
+	levelChanged: (() => void)[];
 	refs: number;
 	/** Resolves once the server said "opened" (with this person's level), or after a short wait offline. */
 	ready: Promise<void>;
@@ -453,7 +459,7 @@ export class NoteDocs {
 			});
 			let settle = () => {};
 			const ready = new Promise<void>((resolve) => (settle = resolve));
-			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], refs: 0, ready, settle };
+			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, ready, settle };
 			this.live.set(fileId, live);
 			this.sendOpen(fileId);
 			const cancel = this.clock.after(3000, settle);
@@ -482,6 +488,7 @@ export class NoteDocs {
 				return entry.level;
 			},
 			onClosed: (fn) => entry.closed.push(fn),
+			onLevel: (fn) => entry.levelChanged.push(fn),
 			close: () => {
 				if (closed) return;
 				closed = true;
@@ -550,8 +557,10 @@ export class NoteDocs {
 					if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
 				}
 			}
+			const levelWas = live.level;
 			live.level = msg.level;
 			live.opened = true;
+			if (msg.level !== levelWas) for (const fn of live.levelChanged) fn();
 			live.settle();
 			this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();
