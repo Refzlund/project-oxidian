@@ -85,7 +85,7 @@ export interface CellTextHost {
 	cancel(): void
 	/** A maths field in the editor took the focus (true) or lost it to something that is no field (false). */
 	inField(on: boolean): void
-	/** The caret left a maths field by ← or → (or the maths keyboard's arrows), for the text beside it. */
+	/** The caret left a maths field for the text beside it: by ← or → (or the maths keyboard's arrows), or a press there. */
 	leftField(): void
 }
 
@@ -474,7 +474,11 @@ function listenToFocus(view: EditorView, host: CellTextHost): () => void {
 	}
 	const onfocusout = (event: FocusEvent) => {
 		const to = event.relatedTarget as Element | null
-		if (fieldOf(event) && !to?.closest?.('math-field')) host.inField(false)
+		if (fieldOf(event) && !to?.closest?.('math-field')) {
+			host.inField(false)
+			// Into the text beside the formula (a press there): the caret left it, as by ← and →.
+			if (to && dom.contains(to)) host.leftField()
+		}
 		win.setTimeout(() => {
 			const active = dom.ownerDocument.activeElement
 			if (!dom.isConnected || dom.contains(active)) return

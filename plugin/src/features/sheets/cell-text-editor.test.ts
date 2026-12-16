@@ -452,6 +452,17 @@ describe('the keys of a maths field in the editor', () => {
 		expect(said()).toEqual([])
 	})
 
+	test('the focus leaving a field for the editor’s text is the caret leaving the formula; for somewhere outside, it is not (mutant: a press beside it left it unsaid)', async () => {
+		const { field, said, view } = await withField('x')
+		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
+		expect(said()).toEqual(['leftField'])
+		const outside = doc.createElement('input')
+		body().appendChild(outside)
+		placed.push(outside)
+		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: outside as never }) as unknown as Event)
+		expect(said()).toEqual(['leftField'])
+	})
+
 	test('a field taking the focus, and losing it to the text, is told', async () => {
 		const { field, heard, view } = await withField('x')
 		field.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
