@@ -40,13 +40,18 @@ pub const CLOCK_SKEW_MAX_MS: i64 = 5 * 60_000;
 /** A clock further off than this is worth telling the person about: near enough the server's limit to fail soon. */
 pub const CLOCK_SKEW_WARN_MS: i64 = 4 * 60_000;
 
-/** Most ids one `notes/texts` request may carry (the route's `NoteTextsRequest`). */
+/** Most ids one `notes/texts` request may carry (`LIMITS.noteTextsBatch`; a test reads it). */
 pub const NOTE_IDS_MAX: usize = 100;
 
 /** The largest snapshot answer setup reads (streamed: never held as text). */
 const SNAPSHOT_MAX: u64 = 256 << 20;
 
-/** The largest `notes/texts` answer (the server stops adding notes at 4 MiB of text; base64 makes it larger). */
+/**
+ * The largest `notes/texts` answer setup reads. The server stops adding notes at 4 MiB of text
+ * (`LIMITS.noteTextsBytes`; base64 makes that about 5.4 MiB), but always sends the first: a single note of up to
+ * `noteLiveMax` characters (about 48 MiB of UTF-8) arrives alone. Past this the answer is `TooLarge`, and that note
+ * is left to the plugin, which syncs it the usual way.
+ */
 const NOTE_TEXTS_MAX: u64 = 16 << 20;
 
 /** The largest small JSON answer (health, claim, session). */
@@ -79,6 +84,8 @@ pub enum ApiError {
     Malformed(&'static str),
     /** Writing a download where the caller asked failed (the disk, not the server). */
     Sink(std::io::Error),
+    /** A 2xx answer longer than setup reads: asking again gets the same. */
+    TooLarge,
 }
 
 impl ApiError {
@@ -90,7 +97,7 @@ impl ApiError {
         match self {
             ApiError::Network(_) => true,
             ApiError::Status { status, .. } => *status == 429 || *status >= 500,
-            ApiError::Malformed(_) | ApiError::Sink(_) => false,
+            ApiError::Malformed(_) | ApiError::Sink(_) | ApiError::TooLarge => false,
         }
     }
 
@@ -116,6 +123,7 @@ impl std::fmt::Display for ApiError {
             ApiError::Status { status, code: None, .. } => write!(f, "the server answered {status}"),
             ApiError::Malformed(what) => write!(f, "the server's answer isn't one setup understands: {what}"),
             ApiError::Sink(e) => write!(f, "couldn't save a download: {e}"),
+            ApiError::TooLarge => write!(f, "the server's answer is larger than setup reads"),
         }
     }
 }
@@ -279,8 +287,35 @@ fn network(e: ureq::Error) -> ApiError {
  * @param what - names the answer when it can't be read
  */
 fn read_json<T: serde::de::DeserializeOwned>(mut response: ureq::http::Response<ureq::Body>, max: u64, what: &'static str) -> Result<T, ApiError> {
-    let reader = response.body_mut().with_config().limit(max).reader();
-    serde_json::from_reader(std::io::BufReader::new(reader)).map_err(|e| if e.is_io() { ApiError::Network(e.to_string()) } else { ApiError::Malformed(what) })
+    let mut capped = Capped { inner: response.body_mut().with_config().limit(u64::MAX).reader(), left: max, over: false };
+    let parsed = serde_json::from_reader(std::io::BufReader::new(&mut capped));
+    if capped.over {
+        return Err(ApiError::TooLarge);
+    }
+    parsed.map_err(|e| if e.is_io() { ApiError::Network(e.to_string()) } else { ApiError::Malformed(what) })
+}
+
+/** A reader that ends after `left` bytes and notes whether there was more. */
+struct Capped<R> {
+    inner: R,
+    left: u64,
+    /** A byte past the cap was there. */
+    over: bool,
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            // One byte more says whether the answer went on.
+            let mut probe = [0u8; 1];
+            self.over = self.inner.read(&mut probe)? > 0;
+            return Ok(0);
+        }
+        let room = buf.len().min(self.left.min(usize::MAX as u64) as usize);
+        let read = self.inner.read(&mut buf[..room])?;
+        self.left -= read as u64;
+        Ok(read)
+    }
 }
 
 /**
@@ -892,6 +927,13 @@ mod tests {
         assert_eq!(CHUNK_MAX, 16 * 1024 * 1024);
         assert!(line("clockSkewMs").contains("5 * 60_000"), "{}", line("clockSkewMs"));
         assert_eq!(CLOCK_SKEW_MAX_MS, 5 * 60_000);
+        // → NOTE: `noteTextsBatch` arrives with the server piece (feat/presync-server); until this branch has it, its
+        //   value is checked from the design (100), and the check reads limits.ts once it is there.
+        if limits.contains("noteTextsBatch:") {
+            assert_eq!(line("noteTextsBatch").split(':').nth(1).unwrap().trim().trim_end_matches(','), NOTE_IDS_MAX.to_string());
+        } else {
+            assert_eq!(NOTE_IDS_MAX, 100);
+        }
         let router = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/src/http/router.ts")).unwrap();
         assert!(router.contains("request.headers.get('x-oxidian-protocol')"), "the header's name");
     }
@@ -1091,6 +1133,18 @@ mod tests {
         assert_eq!(texts.notes, [NoteText { file_id: "n1".into(), version: 4, bytes: "\u{feff}a\r\n\u{fffd}".as_bytes().to_vec() }]);
         assert_eq!((texts.missing, texts.later), (vec!["n2".to_string()], vec!["n3".to_string()]));
         assert!(!format!("{:?}", texts.notes[0]).contains('a'), "Debug shows no text");
+
+        // One note too large for an answer setup reads: TooLarge, not retried (asking again gets the same).
+        let huge = TestServer::start(|request| {
+            if request.path.ends_with("/session") {
+                return Reply::json(200, serde_json::json!({ "token": "t", "expires": system_clock_ms() + 600_000 }));
+            }
+            let utf8 = STANDARD.encode(vec![b'x'; (NOTE_TEXTS_MAX as usize / 4) * 3 + 3]);
+            Reply::json(200, serde_json::json!({ "notes": [{ "fileId": "n1", "version": 1, "utf8": utf8 }], "missing": [], "later": [] }))
+        });
+        let api = VaultApi::new(crate::http::api_agent(), device(&huge), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
+        let error = api.note_texts(&["n1".into()]).unwrap_err();
+        assert!(matches!(error, ApiError::TooLarge) && !error.is_retryable(), "{error}");
 
         let old = TestServer::start(|request| {
             if request.path.ends_with("/session") {
