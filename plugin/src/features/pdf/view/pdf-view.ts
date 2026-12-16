@@ -8,6 +8,7 @@ import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import { registerScrollSurface } from '../../auto-scroll/surfaces'
 import type { DrawingElement } from '../../drawings/model'
+import type { PaperArea } from '../../drawings/paper-split'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
@@ -75,7 +76,7 @@ import { WheelGlide } from './wheel-scroll'
 	Opening a PDF never writes anything.
 
 	→ KEY: the editor's host contract (`DrawingHost.background`, `hostTools`, `hiddenTools`, `paperAt`,
-	  `highlightPaperAt`, `drawn`, `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
+	  `highlightPaperAt`, `paperAreas`, `drawn`, `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
 	  under it and lets the view move its camera.
 	→ KEY: an embed's editor and a view of the same PDF share one companion store (`CompanionStore.open`), so
 	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
@@ -109,6 +110,9 @@ export interface PdfViewModes {
  *   which leaves them out and says so (`write/drawing-items.ts`), and a PDF embed in a note draws one as its box.
  */
 const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'image', 'icon', 'frame']
+
+/** The pages' paper before a PDF has opened: none, and the same array each time (`DrawingHost.paperAreas`). */
+const noAreas: readonly PaperArea[] = []
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -262,6 +266,11 @@ export class PdfEditor extends Component {
 			highlightPaperAt: (x, y) => {
 				void this.#controls.paper
 				return opened()?.layer.highlightPaperAt(x, y) ?? null
+			},
+			// (Ink across a page's edge is drawn in each paper's colours, `drawings/paper-split.ts`.)
+			paperAreas: () => {
+				void this.#controls.paper
+				return opened()?.layer.paperAreas() ?? noAreas
 			},
 			scrollWheel: (e) => this.#wheel(e),
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)

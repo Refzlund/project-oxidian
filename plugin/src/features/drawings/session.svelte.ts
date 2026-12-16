@@ -15,6 +15,7 @@ import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
+import type { PaperArea } from './paper-split'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
@@ -133,6 +134,13 @@ export interface DrawingHost {
 	 * `paperAt`'s paper is used. Asked as `paperAt` is, so `$state` it reads draws highlighters again.
 	 */
 	highlightPaperAt?(x: number, y: number): 'light' | 'sepia' | 'dark' | null
+	/**
+	 * Every page's paper, in world units (`paper-split.ts`): an element that crosses a page's edge is drawn
+	 * once per paper it lies on, each part clipped to it, so the part beside the pages follows the app's
+	 * theme. Without it, an element takes the paper under its centre (`paperAt`). Asked as `paperAt` is;
+	 * return the same array while nothing changes (it's indexed once per array).
+	 */
+	paperAreas?(): readonly PaperArea[]
 	/**
 	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
 	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
