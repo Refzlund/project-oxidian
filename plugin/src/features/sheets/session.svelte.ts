@@ -172,19 +172,17 @@ export interface EditState {
 	/** The AutoComplete shown (`editor-assist.svelte.ts`): the text with it, and the column entry's input as stored, saved instead while the text is unchanged. */
 	completion?: { text: string; entry: string } | null
 	/**
-	 * Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`.
-	 * False once the edit has left its field for the textarea (`editAsText`: an arrow past the formula's end, a
-	 * press beside it), where it stays until it ends, though its text may still be one formula.
+	 * A maths field in the editor has the focus (`cell-text-editor.ts`): the caret is in the formula, not in the
+	 * text, so no cell is picked into the text (`isPointing`) and no look is put round the input
+	 * (`heldInMathsField`).
 	 */
-	maths?: boolean
+	inField?: boolean
 	/**
-	 * Where a press opened the edit, or moved it between the cell and the formula bar (a double-click on the cell,
-	 * a press on a formula drawn in the other place), in the window's coordinates (`clientX`, `clientY`). The maths
-	 * field opening for it puts its caret there, once (`takePress`); a textarea doesn't use it.
+	 * Where a press opened the edit (a double-click on the cell), in the window's coordinates (`clientX`,
+	 * `clientY`). A cell holding one formula opens with the caret in its field, there (`FormulaInput.svelte`), once
+	 * (`takePress`); the text has no use for it, since the grid draws Markdown where the editor shows its source.
 	 */
 	press?: PressPoint
-	/** A maths palette pick that started the edit (`MathCellEditor.svelte`): the maths field takes it as it opens, once (`takePick`). Nothing sets it since the palette shows only while a maths cell is edited (2026-12-13; see `cellPalette`). */
-	pick?: string
 	/**
 	 * The `source` of the quote cell the edit opened on (its words, not typed over): decided as it opened, so the
 	 * text, which is the PDF's words (`editQuote`), is stored as a quote's (`storeQuote`) and keeps this source,
@@ -269,6 +267,8 @@ export class SheetSession {
 	hasFocus: () => boolean = () => false
 	/** F2 on a focused sheet tab: starts renaming it; false when no tab has the focus (set by the component). */
 	renameFocusedTab: () => boolean = () => false
+	/** What runs first whenever an edit is committed or dropped (`beforeEditEnds`). */
+	#beforeEditEnds = new Set<() => void>()
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
@@ -737,16 +737,17 @@ export class SheetSession {
 
 	/**
 	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
-	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `pick`: a
-	 * maths palette pick the edit starts with (nothing passes one now: `cellPalette`). `press`: where a press
-	 * started it (a double-click on the cell), for a maths field's caret (`EditState.press`). Refused while the
-	 * note is read only: what was typed could never be saved.
+	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `press`: where a
+	 * press started it (a double-click on the cell), for a maths field's caret (`EditState.press`). Refused while
+	 * the note is read only: what was typed could never be saved.
 	 */
-	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string; press?: PressPoint } = {}) {
+	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; press?: PressPoint } = {}) {
 		if (this.readOnly) return
 		const { row, col } = this.selection.active
-		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
-		const shown = this.inputText(row, col)
+		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.) Its line breaks as
+		// `\n`, as the cell's editor holds them (a CSV from Windows brings `\r\n`: `cell-text-editor.ts`); the cell
+		// keeps its own unless the text is changed, since `original` is read the same way.
+		const shown = this.inputText(row, col).replace(/\r\n?/g, '\n')
 		const text = options.text ?? shown
 		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
@@ -765,19 +766,9 @@ export class SheetSession {
 			caretEnd: caret,
 			picked: null,
 			point: null,
-			...(options.pick === undefined ? {} : { pick: options.pick }),
 			...(options.press === undefined ? {} : { press: options.press }),
 			...(options.text === undefined && typeof source === 'string' ? { quote: source } : {})
 		}
-	}
-
-	/** The maths palette pick the edit started with, once: the maths field takes it as it opens (`MathCellEditor.svelte`). */
-	takePick(): string | null {
-		const editing = this.editing
-		if (editing?.pick === undefined) return null
-		const { pick, ...rest } = editing
-		this.editing = rest
-		return pick
 	}
 
 	/** The editor's text or caret changed. Typing ends any picking (the next pick goes at the caret). */
@@ -789,17 +780,8 @@ export class SheetSession {
 	}
 
 	/**
-	 * The edit goes on in a maths field (`math-cell.ts`), with `text` as typed so far: the cell's formula, or
-	 * nothing once `$$` has started one.
-	 */
-	editAsMaths(text: string) {
-		const editing = this.editing
-		if (editing) this.editing = { ...editing, maths: true, text, caret: text.length, caretEnd: text.length }
-	}
-
-	/**
-	 * The press the edit opened or moved with, once: the maths field opening for it puts its caret there
-	 * (`MathCellEditor.svelte`); null when no press did (a key, F2), or the field has taken it.
+	 * The press the edit opened with, once: the field of the cell's one formula, opening for it, puts its caret
+	 * there (`FormulaInput.svelte`); null when no press did (a key, F2), or it was taken.
 	 */
 	takePress(): PressPoint | null {
 		const editing = this.editing
@@ -809,25 +791,28 @@ export class SheetSession {
 		return press
 	}
 
-	/**
-	 * The edit leaves its maths field for the textarea (`math-cell.ts`: an arrow past the formula's end, a press
-	 * beside it), with what was typed as text and the caret at `caret`. It stays there until it ends, its arrows
-	 * moving the caret (as after F2) since they brought it out of the formula.
-	 */
-	editAsText(caret: number) {
+	/** A maths field in the cell's editor took the focus (true), or lost it to anything that is no field (`editor-host.ts`). */
+	editInField(on: boolean) {
 		const editing = this.editing
-		if (editing?.maths) this.editing = { ...editing, maths: false, mode: 'edit', caret, caretEnd: caret }
+		if (editing && !!editing.inField !== on) this.editing = { ...editing, inField: on }
 	}
 
 	/**
-	 * Moves the focus between the cell's editor and the formula bar; `press`: where a press moved it (on a
-	 * formula drawn there), for that place's maths field's caret (`EditState.press`). A move without one keeps
-	 * no press from before, which was the other place's.
+	 * The caret left a maths field in the cell's editor for the text beside it: from then on the arrows move the
+	 * caret, as after F2, since they brought it out of the formula.
 	 */
-	editIn(place: 'cell' | 'bar', press?: PressPoint) {
+	leaveField() {
+		if (this.editing) this.editing = { ...this.editing, mode: 'edit' }
+	}
+
+	/**
+	 * Moves the focus between the cell's editor and the formula bar. A press the edit opened with and nothing has
+	 * taken goes (`EditState.press`): it was the other place's.
+	 */
+	editIn(place: 'cell' | 'bar') {
 		if (!this.editing || this.editing.place === place) return
 		const { press: _before, ...editing } = this.editing
-		this.editing = press === undefined ? { ...editing, place } : { ...editing, place, press }
+		this.editing = { ...editing, place }
 	}
 
 	/** F2 while typing: between moving the caret and picking cells with the arrows. */
@@ -838,7 +823,7 @@ export class SheetSession {
 	/** Whether a click or an arrow would now pick a cell into the formula being typed. */
 	isPointing(): boolean {
 		const editing = this.editing
-		return !!editing && canPoint(editing.text, editing.caret, editing.picked)
+		return !!editing && !editing.inField && canPoint(editing.text, editing.caret, editing.picked)
 	}
 
 	/**
@@ -847,7 +832,7 @@ export class SheetSession {
 	 */
 	pick(anchor: CellPosition, focus: CellPosition = anchor): boolean {
 		const editing = this.editing
-		if (!editing || !canPoint(editing.text, editing.caret, editing.picked)) return false
+		if (!editing || !this.isPointing()) return false
 		const range = rangeOf(anchor, focus)
 		const sheetName = this.sheetId === editing.sheetId ? null : this.sheet.name
 		const inserted = insertReference(editing.text, editing.caret, editing.picked, referenceText(range, sheetName))
@@ -872,6 +857,7 @@ export class SheetSession {
 	 * @param also - a further change made in the same undo step (an accepted Flash Fill preview)
 	 */
 	commitEdit(then: CommitKey | Direction | null = 'enter', also?: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
@@ -905,6 +891,7 @@ export class SheetSession {
 
 	/** Ctrl/Cmd+Enter while typing: what was typed goes into every selected cell, formulas shifted to each. */
 	commitToSelection(fill: (spreadsheet: Spreadsheet, sheetId: string, ranges: CellRange[], input: string, origin: CellPosition, edited: boolean) => Spreadsheet) {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
@@ -920,10 +907,29 @@ export class SheetSession {
 
 	/** Escape: drops what was typed. */
 	cancelEdit() {
+		this.#editEnding()
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
 		this.sheetId = editing.sheetId
+	}
+
+	/**
+	 * @description Runs `listener` first whenever an edit is committed or dropped, however it ends (a key, a press on
+	 * the grid, Ctrl+Enter, the phone's Done, another tab), before the edit's text is read: a cell's editor leaves a
+	 * maths field with the focus for its text there (`CellTextEditor.leaveField`).
+	 * @param listener - what runs; it may change the edit's text
+	 * @returns what stops it
+	 */
+	beforeEditEnds(listener: () => void): () => void {
+		this.#beforeEditEnds.add(listener)
+		return () => void this.#beforeEditEnds.delete(listener)
+	}
+
+	/** An edit is about to end: what was asked to run first runs (`beforeEditEnds`). */
+	#editEnding() {
+		if (!this.editing) return
+		for (const listener of this.#beforeEditEnds) listener()
 	}
 
 	/*

@@ -101,6 +101,8 @@ export interface EditorOptions {
 	scope?: import('./field-scope').FieldScope
 	/** Ends the note's undo step in sync's history (`MathsEditorConfig.startUndoStep`); none by default. */
 	startUndoStep?: (view: View) => void
+	/** The editor's own step in the making of each field (`MathsWidgetContext.configureField`); none by default. */
+	configureField?: (field: Field) => void
 }
 
 /** Switches a test editor's read-only state. */
@@ -132,7 +134,8 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 				mac: false,
 				scope: options.scope,
 				isLivePreview,
-				startUndoStep: options.startUndoStep
+				startUndoStep: options.startUndoStep,
+				configureField: options.configureField
 			}),
 			dollarDollar(),
 			emptyPairOpensField()

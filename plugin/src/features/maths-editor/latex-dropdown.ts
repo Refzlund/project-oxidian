@@ -16,9 +16,10 @@
 	  runs first among the fields' steps, `index.ts`): with MathLive's popover off, MathLive's own Enter
 	  would insert the typed letters as they are, and its Tab and arrows would do nothing.
 	→ GOTCHA: a key it takes is stopped with `stopImmediatePropagation`, not `stopPropagation`: the field's
-	  other listeners are on the field itself (a sheet cell's Enter that commits and Escape that drops the
-	  edit, `sheets/math-cell.ts`; Escape leaving a drawing's text field, `field-widget.ts`; the word
-	  conversions), and `stopPropagation` stops none on the same element.
+	  other listeners are on the field itself (Escape leaving a drawing's text field, `field-widget.ts`; the
+	  word conversions), and `stopPropagation` stops none on the same element. A sheet cell's Enter that commits
+	  and Escape that drops the edit are heard before any of them, on the cell's editor (`sheets/cell-text-editor.ts`),
+	  and leave every key of LaTeX entry alone, which is where the list is open.
 	→ GOTCHA: a press on a row must keep the focus in the field: MathLive ends the entry, accepting what
 	  was typed, as soon as its caret or focus leaves it.
 	→ NOTE: every caret move draws the rows again, so each picture is drawn once and copied after that

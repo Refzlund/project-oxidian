@@ -28,6 +28,10 @@ export const mathsEditorCss = `
 	--placeholder-opacity: 1;
 	cursor: text;
 }
+/* A drawn formula's label is what a screen reader hears ("half"); Obsidian would show it as a tooltip on hover. */
+.oxidian-maths > [role='math'] {
+	--no-tooltip: true;
+}
 .oxidian-maths math-field {
 	display: inline-block;
 	vertical-align: baseline;

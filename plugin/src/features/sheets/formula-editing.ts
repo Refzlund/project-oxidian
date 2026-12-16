@@ -144,16 +144,3 @@ function insideString(text: string, from: number, offset: number): boolean {
 	}
 	return false
 }
-
-/** A formula's text split into pieces, its references carrying their colours (for the editors' coloured text). */
-export function colorSegments(text: string): { text: string; color?: string }[] {
-	const out: { text: string; color?: string }[] = []
-	let at = 0
-	for (const ref of coloredRanges(text)) {
-		if (ref.start > at) out.push({ text: text.slice(at, ref.start) })
-		out.push({ text: text.slice(ref.start, ref.end), color: ref.color })
-		at = ref.end
-	}
-	if (at < text.length) out.push({ text: text.slice(at) })
-	return out
-}

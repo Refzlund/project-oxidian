@@ -23,7 +23,9 @@ const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
 const { drawnRange, formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { insertLatex, insertMaths, insertMathsChange } = await import('./insert-maths')
+const { insertLatex, insertMaths, insertMathsChange, startInlineFormula } = await import('./insert-maths')
+const { editsNote } = await import('./line-below-block')
+const { mathsEditorExtension } = await import('./live-preview')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 const harness = await import('./test-editor')
 const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
@@ -1368,6 +1370,100 @@ describe('a pop-out window', () => {
 	})
 })
 
+describe('what a screen reader hears of a drawn formula', () => {
+	/** The static drawing of an editor's first formula: its role and its label. */
+	const heard = (view: View) => {
+		const drawing = hostsOf(view)[0].firstElementChild
+		return [drawing?.getAttribute('role'), drawing?.getAttribute('aria-label')]
+	}
+
+	test('a formula drawn where no field is open is `math`, labelled with its spoken form: as drawn, changed in the note, and when its field closes', async () => {
+		const view = editor('Area $\\frac12$ and |')
+		expect(heard(view)).toEqual(['math', 'half'])
+		// Changed in the note (another device's edit): the same element, drawn again.
+		const host = hostsOf(view)[0]
+		view.dispatch({ changes: { from: 6, to: 13, insert: '\\sqrt{16}' } })
+		expect([hostsOf(view)[0] === host, heard(view)]).toEqual([true, ['math', 'the square root of 16. End square root']])
+		// Edited in its field, then left: drawn again from what the field wrote.
+		view.dispatch({ selection: { anchor: view.state.doc.length - 5 } })
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = field.lastOffset
+		await typeInField(field, '+1')
+		await focusLeaves(view, field)
+		expect([fieldsOf(view).length, heard(view)]).toEqual([0, ['math', 'the square root of 16. End square root plus 1']])
+		view.destroy()
+	})
+
+	test('Obsidian shows no tooltip of that label on hover: the drawing opts out with `--no-tooltip`, as drawn and drawn again (mutant: the rule gone)', async () => {
+		const view = editor('Area $\\frac12$ and |')
+		/** Whether Obsidian's tooltip leaves the editor's first drawn formula alone: its `--no-tooltip`, as Obsidian reads it. */
+		const noTooltip = () => {
+			const drawing = hostsOf(view)[0].firstElementChild as HTMLElement
+			return [drawing.getAttribute('aria-label'), window.getComputedStyle(drawing as never).getPropertyValue('--no-tooltip').trim()]
+		}
+		expect(noTooltip()).toEqual(['half', 'true'])
+		view.dispatch({ changes: { from: 6, to: 13, insert: '\\sqrt{16}' } })
+		expect(noTooltip()).toEqual(['the square root of 16. End square root', 'true'])
+		view.destroy()
+	})
+
+	test('a formula MathLive can’t draw is its LaTeX as text, read as it is: no label', async () => {
+		const mathlive = await importMathLive()
+		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)
+		const consoleError = console.error
+		console.error = () => {}
+		const view = new EditorView({
+			state: EditorState.create({
+				doc: 'Area $x^2$ and ',
+				extensions: [obsidianMaths, mathsEditorExtension({ runtime: failing, mathsKeyboard: () => false, mac: false, isLivePreview: () => true })]
+			}),
+			parent: body()
+		})
+		try {
+			// (Premise: the drawing failed, so its text is the LaTeX.)
+			expect(hostsOf(view)[0].textContent).toBe('x^2')
+			expect(heard(view)).toEqual([null, null])
+		} finally {
+			view.destroy()
+			console.error = consoleError
+			failing.dispose()
+		}
+	})
+})
+
+describe('an editor’s own step in the making of its fields (`MathsWidgetContext.configureField`)', () => {
+	test('runs on each field it opens, as the field is made: before its value, and before it is on the page (where it mounts)', async () => {
+		const steps: [string, boolean][] = []
+		const view = editor('Area $x$| and $y$ now', { configureField: (field) => steps.push([field.value, field.isConnected]) })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		await focusLeaves(view, fieldsOf(view)[0])
+		view.dispatch({ selection: { anchor: 16 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		expect(steps).toEqual([
+			['', false],
+			['', false]
+		])
+		view.destroy()
+	})
+
+	test('and on a field made anew for the note’s value (an align environment undone)', async () => {
+		let steps = 0
+		const view = editor('Before\n$$\nq\n$$\n|After', { configureField: () => steps++ })
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		field.insert('\\begin{align} a &= b \\\\ c &= d \\end{align}')
+		await settle()
+		await keyInField(field, 'z', { ctrlKey: true })
+		// (Premise: the note's value took a new field.)
+		expect(fieldsOf(view)[0] === field).toBe(false)
+		expect(steps).toBe(2)
+		view.destroy()
+	})
+})
+
 describe('a read-only note', () => {
 	test('no field opens: not by the arrow keys, not by a press', () => {
 		const view = editor('Area |$x$ now', { readOnly: true })
@@ -1760,6 +1856,55 @@ describe('starting a formula', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('- ${}$')
 		view.destroy()
+	})
+
+	test('in an editor that holds no note (`editsNote`: a spreadsheet cell), `$` typed first into the new empty field is the field’s: no block', async () => {
+		const view = editor('|', { before: [easyTyping, editsNote.of(false)] })
+		await typeDollars(view)
+		// (Premise: the pair opened its field, alone on its line, as where the block is made.)
+		expect([view.state.doc.toString(), focusIn(view)]).toEqual(['${}$', 'field'])
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect([view.state.doc.toString().includes('\n'), fieldsOf(view).length, focusIn(view)]).toEqual([false, 1, 'field'])
+		view.destroy()
+	})
+
+	test('`startInlineFormula` writes an empty inline formula in place of what it is given and opens its field, at a line’s start too; one undo gives back what was there', async () => {
+		const view = editor('|')
+		typeInNote(view, '$')
+		// (Premise: `$$` at a line's start is left to a display block.)
+		expect(view.state.doc.toString()).toBe('$')
+		expect(startInlineFormula(view, 0, 1)).toBe(true)
+		expect([shown(view), focusIn(view)]).toEqual(['|${}$', 'field'])
+		await typeWhereFocused(view, '2')
+		expect(view.state.doc.toString()).toBe('$2$')
+		view.destroy()
+
+		// The `$` just typed stays a step of its own: the start never joins it.
+		const undone = editor('Area |')
+		typeInNote(undone, '$')
+		expect(startInlineFormula(undone, 5, 6)).toBe(true)
+		expect(undone.state.doc.toString()).toBe('Area ${}$')
+		await keyInField(fieldsOf(undone)[0], 'z', { ctrlKey: true })
+		await settle()
+		expect([shown(undone), fieldsOf(undone).length]).toEqual(['Area $|', 0])
+		undone.destroy()
+	})
+
+	test('`startInlineFormula` writes nothing where no field would open: a read-only editor, Source mode, code, other maths', async () => {
+		/** A note, its options, and the range the formula would replace. */
+		const cases: [string, EditorOptions, number, number][] = [
+			['$|', { readOnly: true }, 0, 1],
+			['$|', { livePreview: false }, 0, 1],
+			['Code `$|`', {}, 6, 7],
+			['Area $x + |$', {}, 9, 9]
+		]
+		for (const [marked, options, from, to] of cases) {
+			const view = editor(marked, options)
+			const before = view.state.doc.toString()
+			expect([marked, startInlineFormula(view, from, to), view.state.doc.toString()]).toEqual([marked, false, before])
+			view.destroy()
+		}
 	})
 
 	test('without Easy Typing (a plugin pairing `$` as it is typed), `$` in the new empty field makes the block too', async () => {

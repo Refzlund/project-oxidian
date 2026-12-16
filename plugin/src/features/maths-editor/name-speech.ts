@@ -16,10 +16,13 @@
 	  it, at `beforeinput`, less those after); otherwise those just before the caret (MathLive speaks the
 	  atom the caret has just passed). One not found is heard as "variable". (MathLive announces a
 	  selection only when Tab leaps onto a box to fill or a text, never onto a name.)
+	→ NOTE: a formula drawn where no field is open (a note's, a sheet's) is heard the same way, from its
+	  label (`spokenLatex`).
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { nameBox, nameBoxNames } from './latex-edit'
+import { fieldLatex, nameBox, nameBoxNames } from './latex-edit'
+import type { MathRuntime } from './mathlive-runtime'
 
 /** The word MathLive speaks for a name's box: its command, without the backslash (a digit may touch it: `2oxidianName`). */
 const boxWord = new RegExp(`(?<![A-Za-z])${nameBox}(?![A-Za-z])`, 'g')
@@ -38,6 +41,20 @@ export function spokenNames(spoken: string, names: readonly string[]): string {
 		.replace(boxWord, () => ` ${names[next++] ?? 'variable'} `)
 		.replace(/ {2,}/g, ' ')
 		.replace(/^ /, '')
+}
+
+/**
+ * @description What a screen reader hears of a formula drawn where no field is open (a note's, a sheet's,
+ * whose drawing is labelled with it): MathLive's speech for it, made readable as a field's is
+ * (`spokenNames`: its markup out, a name's box as its name).
+ * @param runtime - MathLive, loaded
+ * @param latex - the formula, as between its dollars
+ * @returns '' for an empty formula
+ * @example spokenLatex(runtime, '\\frac12') // "half"
+ */
+export function spokenLatex(runtime: Pick<MathRuntime, 'mathlive'>, latex: string): string {
+	const shown = fieldLatex(latex)
+	return spokenNames(runtime.mathlive.convertLatexToSpeakableText(shown), nameBoxNames(shown)).trim()
 }
 
 /**

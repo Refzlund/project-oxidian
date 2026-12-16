@@ -189,21 +189,33 @@ describe('starting the maths editor', () => {
 	})
 
 	test('a fraction typed into a spreadsheet cell’s formula is `\\frac` whatever the setting: a cell is a line high', async () => {
-		const { mathCellField } = await import('../sheets/math-cell')
+		const { cellMathsExtension, cellTextEditor } = await import('../sheets/cell-text-editor')
+		/** A cell's editor (the cell's or the formula bar's: one kind, `FormulaInput.svelte`) holding `text`, on the page. */
+		const cellEditor = (runtime: Awaited<ReturnType<typeof start>>['runtime'], text: string) => {
+			const parent = window.document.createElement('div') as unknown as HTMLElement
+			body().appendChild(parent)
+			const host = { edited() {}, key() {}, brace: () => null, focused() {}, blurred() {}, commit() {}, cancel() {}, inField() {}, leftField() {} }
+			const made = cellTextEditor(parent, { text, label: 'Edit B2', readOnly: false, host, maths: cellMathsExtension({ runtime, mathsKeyboard: () => false }) })
+			started.push({ dispose: () => (made.destroy(), parent.remove()) })
+			return made
+		}
 		for (const fullSize of [true, false]) {
 			const { plugin, runtime } = await start()
 			plugin.settings.data.math.fullSizeFractions = fullSize
-			const field = mathCellField({ runtime, mathsKeyboard: () => false }, window.document as unknown as Document, '', {
-				update: () => {},
-				commit: () => {},
-				cancel: () => {},
-				blur: () => {}
-			})
-			body().appendChild(field)
-			started.push({ dispose: () => field.remove() })
-			await settle()
-			await typeInField(field, '1/2+x^1/2')
-			expect([fullSize, field.getValue('latex')]).toEqual([fullSize, '\\frac{1}{2+x^{\\frac12}}'])
+			// `$$` typed into an empty cell starts a formula, its field open.
+			const typed = cellEditor(runtime, '')
+			for (const key of '$$') {
+				const { from, to } = typed.view.state.selection.main
+				const insert = () => typed.view.state.update({ changes: { from, to, insert: key }, selection: { anchor: from + 1 }, userEvent: 'input.type' })
+				if (!typed.view.state.facet(EditorView.inputHandler).some((handler) => handler(typed.view, from, to, key, insert))) typed.view.dispatch(insert())
+			}
+			await typeInField(fieldsOf(typed.view)[0], '1/2+x^1/2')
+			expect([fullSize, typed.view.state.doc.toString()]).toEqual([fullSize, '$\\frac{1}{2+x^{\\frac12}}$'])
+			// A cell holding one formula opens in its field.
+			const opened = cellEditor(runtime, '$x$')
+			expect(opened.openFormula(null)).toBe(true)
+			await typeInField(fieldsOf(opened.view)[0], '+1/2')
+			expect([fullSize, opened.view.state.doc.toString()]).toEqual([fullSize, '$x+\\frac12$'])
 		}
 		// A note's field beside it still makes the setting's size.
 		const { runtime } = await start()

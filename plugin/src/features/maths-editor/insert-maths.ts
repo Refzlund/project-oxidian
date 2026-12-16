@@ -5,13 +5,15 @@
 	Three ways in: typing `$$` in a line, an empty pair `$|$` written around the cursor (another plugin's
 	`$$`), and the "Insert maths" command. Without a plugin that pairs `$` as it is typed, none changes what
 	a single `$` does (it still starts a `$variable` or an assignment); with one, a single `$` writes the
-	pair, and so opens a field.
+	pair, and so opens a field. An editor with ways in of its own starts a formula with `startInlineFormula`
+	(a spreadsheet cell's `$$` at the cell's start, `sheets/cell-text-editor.ts`).
 
 	→ KEY: with such a plugin, a third `$` at a line's start made the pair a display block (Easy Typing's
 	  `$$`, a line, `$$`); the pair now opens a field, which would take that `$`. So `$` typed first into a
 	  new, empty inline field alone on its line makes the display block instead (`dollarMakesBlock`, the
 	  owner's choice), whichever plugin wrote the pair. Elsewhere (in a sentence) a block would split the
-	  line, so there the `$` is the field's, as before.
+	  line, so there the `$` is the field's, as before; and in an editor that holds no note (`editsNote`: a
+	  spreadsheet cell, Obsidian's editor for one table cell), whose text has no lines to give a block.
 	→ KEY: starting a formula is an undo step of its own, in the editor's history and in sync's
 	  (`dispatchStart`), so undo straight after gives back the note as it was before it: the `$` typed, or
 	  the pair as the other plugin wrote it.
@@ -38,7 +40,7 @@ import { blockMarks } from './contexts'
 import { fieldPlace, fieldTarget, hostOfFormula, isModifierKey, isShortcut, openField, undoInNote, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
-import { lineBelowAt } from './line-below-block'
+import { editsNote, lineBelowAt } from './line-below-block'
 import { drawnFormulas, drawsFormula, mathsEditorConfig } from './live-preview'
 
 /**
@@ -228,9 +230,11 @@ const emptyFormula = `$${emptyInline}$`
  * @param state - the editor's state
  * @param from - where the formula starts
  * @returns the block's text, for the formula's place; null when the formula there isn't `${}$`, or isn't
- *   alone on its line (nothing but quote and list marks before it, nothing after)
+ *   alone on its line (nothing but quote and list marks before it, nothing after), or the editor holds no
+ *   note (`editsNote`), whose text has no lines to give a block
  */
 function blockFor(state: EditorState, from: number): string | null {
+	if (!state.facet(editsNote)) return null
 	const to = from + emptyFormula.length
 	if (state.sliceDoc(from, to) !== emptyFormula) return null
 	const line = state.doc.lineAt(from)
@@ -283,6 +287,27 @@ function dollarMakesBlock(view: EditorView, field: MathfieldElement, started: St
 		})
 	}
 	field.addEventListener('keydown', firstKey, true)
+}
+
+/**
+ * @description Starts a new, empty inline formula in place of `from`..`to` (the `$` just typed, say) and opens
+ * its field, as `$$` typed in a line does, where that formula would be drawn as a field (`opensField`): for an
+ * editor with ways in of its own, such as a spreadsheet cell's `$$` at the cell's start, which in a note
+ * begins a display block (`dollarDollarChange`). Written as a start of its own (`dispatchStart`), so one undo
+ * gives back what was there.
+ * Side effects: the editor's text, and the new formula's field takes the focus (at once, or once drawn).
+ * @param view - the editor
+ * @param from - where the formula starts
+ * @param to - the end of what it replaces; `from` to replace nothing
+ * @returns whether it was written: not where no field would open (a read-only editor, one without the maths
+ *   editor, inside code or other maths)
+ */
+export function startInlineFormula(view: EditorView, from: number, to: number): boolean {
+	const change = { from, to, insert: emptyFormula }
+	if (!opensField(view.state, change, { from, to: from + emptyFormula.length })) return false
+	dispatchStart(view, { changes: change, selection: EditorSelection.cursor(from) })
+	openStarted(view, () => focusFormulaAt(view, from, 'start'))
+	return true
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { canPoint, colorSegments, coloredRanges, completeFunction, finishFormula, insertReference, nameAtCaret, referenceText } from './formula-editing'
+import { canPoint, coloredRanges, completeFunction, finishFormula, insertReference, nameAtCaret, referenceText } from './formula-editing'
 
 describe('pointing at cells while typing a formula', () => {
 	test('on after something a reference can follow, off elsewhere', () => {
@@ -56,9 +56,4 @@ describe('colouring and finishing', () => {
 		expect(finishFormula('=if(a1>1; "yes"; round(2.5')).toBe('=IF(A1>1, "yes", ROUND(2.5))')
 		expect(finishFormula('plain text (')).toBe('plain text (')
 	})
-})
-
-test('a formula splits into coloured references and plain text', () => {
-	expect(colorSegments('=A1+2')).toEqual([{ text: '=' }, { text: 'A1', color: 'blue' }, { text: '+2' }])
-	expect(colorSegments('plain')).toEqual([{ text: 'plain' }])
 })

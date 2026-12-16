@@ -6,9 +6,11 @@
 	(`palette-css.ts`), opening a popover of templates and symbols (`Palette.svelte`). It shows only where
 	maths is being written (Arthur, 2026-12-13: "only show it when the cursor is inside a math block"), and
 	a pick goes there: into the maths field being edited, at its caret; or, in a formula's LaTeX source, as
-	LaTeX at the cursor (`maths-at-cursor.ts`). A field that is no formula of a note (a spreadsheet cell's:
-	`standaloneField`) takes it too. A new formula is started as before: Insert maths, `$$`, or the
-	formatting bar's maths item, which does Obsidian's own maths formatting while the button is hidden.
+	LaTeX at the cursor (`maths-at-cursor.ts`). A field of an editor inside the note (a spreadsheet cell's, in
+	the cell's own editor) takes it too: every field is a formula's (`field-widget.ts`), and `fieldTarget`
+	finds those of the editors inside the note as well. A new formula is started as before: Insert maths,
+	`$$`, or the formatting bar's maths item, which does Obsidian's own maths formatting while the button is
+	hidden.
 
 	Where it stands (Tasks/Maths editor in notes.md, part 8; "Where the palette sits" in the design note):
 	→ KEY: a note's own editor in Live Preview, while its maths field has the focus or the cursor is in a
@@ -18,9 +20,10 @@
 	→ KEY: a drawing's text or label with a formula being edited (Obsidian's editor in the text box): on
 	  the drawing, on top of its bottom-right column (`paletteHostOf`). The hidden editor a drawing formats
 	  in gets none.
-	→ KEY: a spreadsheet cell edited in a maths field where no note's button is (a sheet's own view, a note
-	  in Reading view, a hover preview or a Canvas card): on the sheet, above its style button, while the
-	  cell is edited (`fieldPalette`, from `sheets/math-cell.ts`). Under a note's button, the note's shows.
+	→ KEY: a spreadsheet cell's formula in its field where no note's button is (a sheet's own view, a note in
+	  Reading view, a hover preview or a Canvas card): on the sheet, above its style button, while a field in
+	  the cell's editor or the formula bar has the focus (`cellPalette`, `sheets/math-cell.ts`). Under a note's
+	  button, the note's shows.
 	→ Everywhere opt-in (the "Maths palette" setting, followed as it changes).
 	→ GOTCHA: a press on the button or an item mustn't take the focus: the field being edited would lose
 	  it and close. So both keep it (`mousedown`), and where a pick goes is read when the popover opens,
@@ -35,10 +38,10 @@
 import { setIcon } from 'obsidian'
 import { EditorView, ViewPlugin, type PluginValue } from '@codemirror/view'
 import { fractionSizeAt } from '../conversions'
-import { fieldTarget } from '../field-widget'
+import { fieldTarget, openField, type FieldTarget } from '../field-widget'
 import type { MathfieldElement } from 'mathlive'
 import { isTableCell, tableCellLatex } from '../contexts'
-import { insertIntoField, insertLatex } from '../insert-maths'
+import { insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { formulaAtCursor, sourceInsertion } from './maths-at-cursor'
 import { drawingBarClass, paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
@@ -138,16 +141,6 @@ export function cellEditor(view: EditorView): EditorView | null {
 	if (!active || !view.dom.contains(active)) return null
 	const cell = active.closest<HTMLElement>('.table-cell-wrapper .cm-editor')
 	return cell ? EditorView.findFromDOM(cell) : null
-}
-
-/**
- * @description A maths field in a note's editor, with the focus, that is no formula of the note: a
- * spreadsheet cell's (`sheets/math-cell.ts`), in a sheet in the note. Asked after the note's own fields.
- * @param view - the note's editor
- */
-export function standaloneField(view: EditorView): MathfieldElement | null {
-	for (const field of view.dom.querySelectorAll<MathfieldElement>('math-field')) if (field.hasFocus()) return field
-	return null
 }
 
 /**
@@ -294,6 +287,29 @@ export class PaletteControl {
 	}
 }
 
+/**
+ * @description The editor a formula's element is in: the note's own, or an editor inside the note (a spreadsheet
+ * cell's, in a sheet drawn in the note), whose fields the note's `fieldTarget` finds among its own.
+ * @param host - the formula's element, on the page
+ * @param editor - the note's editor, for an element in no editor (a floating field's popover)
+ */
+function editorAround(host: HTMLElement, editor: EditorView): EditorView {
+	const dom = host.closest<HTMLElement>('.cm-editor')
+	return (dom && EditorView.findFromDOM(dom)) ?? editor
+}
+
+/**
+ * @description Escape closed the popover over a field of an editor inside the note (a spreadsheet cell's): the
+ * field again, where its caret was, or the editor's text where its formula has gone (a new empty one), so the
+ * edit there goes on. Side effect: the focus.
+ * @param inside - the editor inside the note
+ * @param target - its field, as it was when the popover opened
+ */
+function refocusInside(inside: EditorView, target: FieldTarget | null) {
+	if (target?.host.isConnected && openField(target.host, target.position)) return
+	inside.focus()
+}
+
 /** Each editor's palette button, by the editor's element: a table cell's editor finds the note's around it. */
 const buttons = new WeakMap<HTMLElement, PaletteButton>()
 
@@ -340,7 +356,7 @@ class PaletteButton implements PluginValue {
 	inMaths(): boolean {
 		if (this.control?.popover) return true
 		const editor = cellEditor(this.view) ?? this.view
-		return fieldTarget(editor) !== null || standaloneField(this.view) !== null || inSource(editor)
+		return fieldTarget(editor) !== null || inSource(editor)
 	}
 
 	/** Shows or hides the button as things are now. */
@@ -370,28 +386,29 @@ class PaletteButton implements PluginValue {
 
 	/**
 	 * Where a pick goes now: the field being edited, in this editor or in a table cell's that has the
-	 * cursor; else a field of no formula of the note with the focus (a sheet's cell); else, with the cursor in
-	 * a formula's LaTeX, that LaTeX.
+	 * cursor, or in an editor inside the note (a spreadsheet cell's); else, with the cursor in a formula's
+	 * LaTeX, that LaTeX.
 	 */
 	target(): PaletteTarget {
 		const editor = cellEditor(this.view) ?? this.view
 		const target = fieldTarget(editor)
-		const field = target ? null : standaloneField(this.view)
-		const source = !target && !field && inSource(editor)
+		const source = !target && inSource(editor)
 		// (A drawing's text: the popover isn't in the editor, so Escape from its search would leave the text unfocused.)
 		const inDrawing = this.control.host !== this.view.dom
-		const pickedInto = field ?? target?.host.querySelector<MathfieldElement>('math-field') ?? null
+		const pickedInto = target?.host.querySelector<MathfieldElement>('math-field') ?? null
+		// A field of an editor inside the note is that editor's: a pick after its formula went (a new empty one,
+		// taken away as the popover's search took the focus) starts a formula there, never in the note's text.
+		const inside = target ? editorAround(target.host, editor) : editor
 		return {
 			fractionSize: (chosen) => (pickedInto ? fractionSizeAt(pickedInto, chosen) : chosen),
 			insert: (latex) => {
-				if (field?.isConnected) insertIntoField(field, latex)
-				else if (source) {
+				if (source) {
 					editor.dispatch(sourceInsertion(editor.state, isTableCell(editor) ? tableCellLatex(latex) : latex))
 					editor.focus()
-				} else insertLatex(editor, latex, target)
+				} else insertLatex(inside, latex, target)
 			},
 			refocus: (fromPopover) => {
-				if (field?.isConnected) field.focus()
+				if (inside !== editor) refocusInside(inside, target)
 				else if ((inDrawing || source) && fromPopover) editor.focus()
 			}
 		}
@@ -416,30 +433,4 @@ class PaletteButton implements PluginValue {
  */
 export function mathsPalette(config: PaletteConfig) {
 	return ViewPlugin.define((view) => new PaletteButton(view, config))
-}
-
-/**
- * @description The maths palette for one maths field of no note, while it is edited (a spreadsheet cell's,
- * in a sheet's own view): its button on `host`, a pick going into the field. Side effects: the button on
- * `host`, a settings listener, document and key listeners.
- * @param host - the element the button stands on (the sheet's)
- * @param source - the maths editor's side of the palette
- * @param field - the field a pick goes into
- * @returns what takes the button down again
- */
-export function fieldPalette(host: HTMLElement, source: PaletteSource, field: MathfieldElement): () => void {
-	const control = new PaletteControl(host, source, {
-		host: () => host,
-		target: () => ({
-			fractionSize: (chosen) => fractionSizeAt(field, chosen),
-			insert: (latex) => {
-				if (field.isConnected) insertIntoField(field, latex)
-			},
-			refocus: () => {
-				if (field.isConnected) field.focus()
-			}
-		})
-	})
-	control.refresh()
-	return () => control.destroy()
 }

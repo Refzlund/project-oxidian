@@ -41,7 +41,8 @@ import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
 import { formulaAt, type Formula } from './formulas'
 import { emptyInline, fieldLatex, minimalChange, withoutPlaceholders } from './latex-edit'
-import type { MathRuntime } from './mathlive-runtime'
+import { undrawnClass, type MathRuntime } from './mathlive-runtime'
+import { spokenLatex } from './name-speech'
 
 /** The class of a formula's element in the editor. */
 export const mathsClass = 'oxidian-maths'
@@ -76,6 +77,12 @@ export interface MathsWidgetContext {
 	mac: boolean
 	/** Holds Obsidian's hotkeys that would change the note while a field has the focus (`field-scope.ts`). */
 	scope?: FieldScope
+	/**
+	 * A step of this editor's own in the making of each of its fields, after the runtime's
+	 * (`MathRuntime.configureField`), before the field mounts: a spreadsheet cell's editor keeps its fractions a
+	 * line high (`keepFractionsLineSize`). None in a note.
+	 */
+	configureField?: (field: MathfieldElement) => void
 }
 
 /** The user event of a field's edits: joinable like typing (`input.type`), so a run of typing is one undo step. */
@@ -156,8 +163,8 @@ const boundSinks = new WeakSet<Element>()
 export const fieldIn = (host: Element): MathfieldElement | null => host.querySelector('math-field') as MathfieldElement | null
 
 /**
- * @description Where a note's field is: its editor, and where its formula starts in it. Null for a field that
- * is no formula of a note's (a sheet cell's), or whose formula is gone.
+ * @description Where a formula's field is: its editor (a note's, or a spreadsheet cell's), and where its formula
+ * starts in it. Null for a field that is no formula's (one another plugin made), or whose formula is gone.
  * @param field - the field
  */
 export function fieldPlace(field: MathfieldElement): { view: EditorView; position: number } | null {
@@ -232,7 +239,7 @@ export class MathsWidget extends WidgetType {
 		host.classList.toggle('is-display', this.display)
 		host.classList.toggle('is-selected', this.selected)
 		hostStates.set(host, { view, latex: this.latex, display: this.display, context: this.context, binding: null, floating: this.floating, anchor: null })
-		host.appendChild(this.context.runtime.renderStatic(doc, this.latex, this.display))
+		host.appendChild(drawnStatic(this.context.runtime, doc, this.latex, this.display))
 		listenToHost(host)
 		return host
 	}
@@ -249,7 +256,7 @@ export class MathsWidget extends WidgetType {
 			binding.field.readOnly = this.readOnly
 			if (writtenIn(view, binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
 		} else if (changed) {
-			showMaths(dom, this.context.runtime.renderStatic(dom.ownerDocument, this.latex, this.display))
+			showMaths(dom, drawnStatic(this.context.runtime, dom.ownerDocument, this.latex, this.display))
 		}
 		return true
 	}
@@ -294,6 +301,7 @@ function giveNoteValue(host: HTMLElement, state: HostState, binding: FieldBindin
 	if (field.getValue('latex') !== state.context.runtime.fieldValue(value)) {
 		const focused = field.hasFocus()
 		field = state.context.runtime.createField(host.ownerDocument, { display: state.display, phone: state.context.mathsKeyboard(), readOnly: field.readOnly })
+		state.context.configureField?.(field)
 		field.value = value
 		state.binding = bindField(host, field)
 		showMaths(host, field)
@@ -348,8 +356,9 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 	if (state.floating) return openFloatingField(host, state, typeof at === 'object' ? 'end' : at)
 	let field = state.binding?.field
 	if (!field) {
-		const { runtime, mathsKeyboard } = state.context
+		const { runtime, mathsKeyboard, configureField } = state.context
 		field = runtime.createField(host.ownerDocument, { display: state.display, phone: mathsKeyboard(), readOnly: false })
+		configureField?.(field)
 		field.value = fieldLatex(state.latex)
 		showMaths(host, field)
 		state.binding = bindField(host, field)
@@ -539,7 +548,24 @@ function closeField(host: HTMLElement) {
 	if (!state?.binding || !host.isConnected || host.contains(host.ownerDocument.activeElement)) return
 	if (state.anchor !== null) return closeFloatingField(state.view)
 	state.binding = null
-	showMaths(host, state.context.runtime.renderStatic(host.ownerDocument, state.latex, state.display))
+	showMaths(host, drawnStatic(state.context.runtime, host.ownerDocument, state.latex, state.display))
+}
+
+/**
+ * @description A formula drawn where no field is open, labelled with what a screen reader hears of it
+ * (`spokenLatex`): MathLive's static drawing is a heap of spans, read out letter by letter. One MathLive
+ * couldn't draw (`undrawnClass`) is its LaTeX as text, read as it is.
+ * @param runtime - MathLive
+ * @param doc - the document it goes in
+ * @param latex - the formula
+ * @param display - whether it is display maths
+ */
+function drawnStatic(runtime: MathRuntime, doc: Document, latex: string, display: boolean): HTMLElement {
+	const drawn = runtime.renderStatic(doc, latex, display)
+	if (drawn.classList.contains(undrawnClass)) return drawn
+	drawn.setAttribute('role', 'math')
+	drawn.setAttribute('aria-label', spokenLatex(runtime, latex))
+	return drawn
 }
 
 /**

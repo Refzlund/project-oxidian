@@ -2,8 +2,8 @@
 	──────────────────────────────
 	  The maths editor, as started
 	──────────────────────────────
-	For features that make maths fields of their own, outside a note's editor (a sheet's cell editor,
-	`sheets/math-cell.ts`): MathLive, loaded, while the setting "Maths editor" is on. `index.ts` keeps it.
+	For features that edit maths outside a note's editor (a sheet's cell editor and formula bar,
+	`sheets/cell-text-editor.ts`): MathLive, loaded, while the setting "Maths editor" is on. `index.ts` keeps it.
 
 	→ NOTE: one per app, as there is one Oxidian per app; `index.ts` clears it when the setting is turned
 	  off and on unload, so nothing outside makes a field while the editor is off.
@@ -19,8 +19,9 @@ export interface StartedMathsEditor {
 	/** Whether a field shows the maths keyboard (`showsMathsKeyboard`), asked as each field is made. */
 	mathsKeyboard(): boolean
 	/**
-	 * The maths palette, for a field outside any note's editor to show its button by (`fieldPalette`); it
-	 * follows the palette setting itself. Absent where none is given (tests' stand-ins).
+	 * The maths palette, for an editor outside any note's editor to show its button by (a sheet's:
+	 * `sheets/math-cell.ts`, `cellPalette`); it follows the palette setting itself. Absent where none is given
+	 * (tests' stand-ins).
 	 */
 	palette?: PaletteSource
 }

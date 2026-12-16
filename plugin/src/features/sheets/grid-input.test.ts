@@ -10,8 +10,10 @@ import type { SheetHost, SheetSession as Session } from './session.svelte'
 	modules this file doesn't grade) are stand-ins.
 */
 
-mock.module('./editor-assist.svelte', () => ({ EditorAssist: class { autoComplete() {} } }))
-mock.module('./fill-ui.svelte', () => ({ fillUiFor: () => ({}) }))
+mock.module('./editor-assist.svelte', () => ({ EditorAssist: class { links = []; braces = []; entries = []; suggestions = []; autoComplete() {} } }))
+/** Whether each commit asked Flash Fill's preview for Shift's (upwards) answer. */
+const acceptedWith: boolean[] = []
+mock.module('./fill-ui.svelte', () => ({ fillUiFor: () => ({ accepted: (shift: boolean) => void acceptedWith.push(shift) }) }))
 
 let runes: CompiledRunes
 let SheetSession: typeof Session
@@ -38,10 +40,13 @@ function open(cells: Record<string, string>) {
 		hit: (x: number, y: number) => ({ region: x < 46 || y < 24 ? 'row' : 'cell', row: Math.floor((y - 24) / 24), col: Math.floor((x - 46) / 100) }),
 		edgeAt: () => null,
 		screenRect: (row: number, col: number) => ({ x: 46 + col * 100, y: 24 + row * 24, width: 100, height: 24 }),
-		reveal() {}
+		reveals: [] as unknown[],
+		reveal(at: unknown) {
+			this.reveals.push(at)
+		}
 	}
 	const input = new GridInput(view as never, { read: async () => ({ text: '', html: null }), write: async () => {} })
-	return { session, input }
+	return { session, input, reveals: view.reveals }
 }
 
 describe('a double-click on a cell', () => {
@@ -54,10 +59,101 @@ describe('a double-click on a cell', () => {
 	test('on a cell of text, no field takes the press; moving the typing to the formula bar drops it, so no field there opens at it (mutant: a stale press kept)', () => {
 		const { session, input } = open({ B2: 'abc' })
 		input.onDoubleClick({ clientX: 180, clientY: 60, target: null } as unknown as MouseEvent)
+		// (Premise: the edit opened with the press.)
+		expect(session.editing?.press).toEqual({ x: 180, y: 60 })
 		session.editIn('bar')
 		expect(session.editing && 'press' in session.editing).toBe(false)
-		// A move made by a press carries its own.
-		session.editIn('cell', { x: 5, y: 6 })
-		expect(session.editing?.press).toEqual({ x: 5, y: 6 })
+	})
+})
+
+describe('changes made to the text being typed, and keys in it', () => {
+	/** An editor stand-in in `place`, recording each change made through it. */
+	function editorIn(input: Input, place: 'cell' | 'bar') {
+		const applied: unknown[] = []
+		const forget = input.useEditor(place, { apply: (edit: unknown) => applied.push(edit) } as never)
+		return { applied, forget }
+	}
+
+	test('go through the editor the edit is typed in, as an undo step of its own there', () => {
+		const { session, input } = open({ B2: 'ab' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		const cell = editorIn(input, 'cell')
+		const bar = editorIn(input, 'bar')
+		input.typeText('\n')
+		expect(cell.applied).toEqual([{ from: 2, to: 2, insert: '\n', caret: 3, caretEnd: 3 }])
+		expect(bar.applied).toEqual([])
+		// (The editor tells the session; the stand-in doesn't.)
+		expect(session.editing?.text).toBe('ab')
+	})
+
+	test('typed over the selection, the caret after what was typed', () => {
+		const { session, input } = open({ B2: 'abcd' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		session.updateEdit('abcd', 1, 3)
+		const cell = editorIn(input, 'cell')
+		input.typeText('=')
+		expect(cell.applied).toEqual([{ from: 1, to: 3, insert: '=', caret: 2, caretEnd: 2 }])
+	})
+
+	test('with no editor on the page (a maths cell’s field), straight into the session', () => {
+		const { session, input } = open({ B2: 'ab' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		input.typeText('c')
+		expect(session.editing).toMatchObject({ text: 'abc', caret: 3, caretEnd: 3 })
+	})
+
+	test('an editor taken off the page is forgotten, but not one put in its place since', () => {
+		const { session, input } = open({ B2: 'ab' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		const first = editorIn(input, 'cell')
+		const second = editorIn(input, 'cell')
+		first.forget()
+		input.typeText('c')
+		expect(second.applied).toHaveLength(1)
+		second.forget()
+		input.typeText('d')
+		expect(session.editing?.text).toBe('abd')
+	})
+
+	test('a chosen function goes through the editor too', () => {
+		const { session, input } = open({})
+		session.startEdit({ text: '=SU' })
+		const cell = editorIn(input, 'cell')
+		input.complete('SUM')
+		expect(cell.applied).toEqual([{ from: 3, to: 3, insert: 'M(', caret: 5, caretEnd: 5 }])
+	})
+
+	test('Alt+Enter in the editor types a line break; Enter and Tab commit and move on', () => {
+		const { session, input } = open({ B2: 'ab' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		const cell = editorIn(input, 'cell')
+		const key = (name: string, held: { altKey?: boolean; shiftKey?: boolean } = {}) => {
+			const event = { key: name, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, defaultPrevented: false, ...held, preventDefault() { this.defaultPrevented = true } }
+			input.onEditorKeyDown(event as unknown as KeyboardEvent)
+			return event.defaultPrevented
+		}
+		expect(key('Enter', { altKey: true })).toBe(true)
+		expect(cell.applied).toEqual([{ from: 2, to: 2, insert: '\n', caret: 3, caretEnd: 3 }])
+		acceptedWith.length = 0
+		expect(key('Tab', { shiftKey: true })).toBe(true)
+		expect(session.editing).toBeNull()
+		expect(session.selection.active).toEqual({ row: 1, col: 0 })
+		expect(acceptedWith).toEqual([true])
+	})
+
+	test('a commit from the editor (a maths field’s Enter) moves on and shows the cell moved to', () => {
+		const { session, input, reveals } = open({ B2: 'ab' })
+		session.select({ row: 1, col: 1 })
+		session.startEdit()
+		acceptedWith.length = 0
+		input.commitTyping('enter')
+		expect(session.selection.active).toEqual({ row: 2, col: 1 })
+		expect(reveals).toEqual([{ row: 2, col: 1 }])
+		expect(acceptedWith).toEqual([false])
 	})
 })
