@@ -164,6 +164,7 @@ export class MarkdownForm {
 	pageLinks = $state(true)
 	pictures = $state(true)
 	highlights = $state(true)
+	comments = $state(true)
 	/** Read scanned pages' text (OCR) instead of taking each as a picture; offered only when OCR is available. */
 	recognise = $state(true)
 }

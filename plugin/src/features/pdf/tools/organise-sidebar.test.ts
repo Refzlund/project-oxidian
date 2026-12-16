@@ -88,6 +88,39 @@ describe('the page menu collects into the sidebar’s grid', () => {
 	})
 })
 
+describe('pages dragged in the Pages tab collect a move into the sidebar’s grid', () => {
+	test('a drag (or Alt+Up/Down) is one move step, beside the page in the grid wherever it is, and the pages moved stay picked', async () => {
+		const { v, source, link } = await sidebarOver()
+		const move = (pages: number[], page: number, after: boolean) => organising.collectMove(v.app as never, source, link, pages, { page, after })
+		expect(await move([3], 1, false)).toBe('collected')
+		const session = (await organising.organiseFor(v.app as never, source).current(link))!
+		expect(session.grid.steps).toEqual([{ kind: 'move', pages: [3], before: 1 }])
+		expect(session.grid.view.map).toEqual([2, 3, 1])
+		expect(session.grid.selected).toEqual([1])
+		// The grid is [3, 1, 2] in disk pages: disk page 1 (at position 2) after disk page 2 (at 3) is the end.
+		expect(await move([1], 2, true)).toBe('collected')
+		expect(session.grid.steps.at(-1)).toEqual({ kind: 'move', pages: [2], before: null })
+		expect(session.grid.view.map).toEqual([3, 2, 1])
+		// Now [3, 2, 1]: disk page 3 before disk page 2 is where it is; before disk page 1 (at 3), it moves.
+		expect(await move([3], 2, false)).toBe('unchanged')
+		expect(await move([3], 1, false)).toBe('collected')
+		expect(session.grid.view.map).toEqual([3, 1, 2])
+	})
+
+	test('a drop that leaves the pages where they are collects nothing', async () => {
+		const { v, source, link } = await sidebarOver()
+		expect(await organising.collectMove(v.app as never, source, link, [1, 2], { page: 3, after: false })).toBe('unchanged')
+		expect(await organising.collectMove(v.app as never, source, link, [2], { page: 1, after: true })).toBe('unchanged')
+		expect((await organising.organiseFor(v.app as never, source).current(link))!.grid.steps).toEqual([])
+	})
+
+	test('pages already deleted in the grid are said, not moved', async () => {
+		const { v, source, link } = await sidebarOver()
+		await organising.collect(v.app as never, source, link, [2], 'delete')
+		expect(await organising.collectMove(v.app as never, source, link, [2], { page: 1, after: false })).toBe('gone')
+	})
+})
+
 describe('a sidebar closing for good', () => {
 	test('lets its organising go: the session closed, and a new one made for a sidebar opened again', async () => {
 		const { v, source, link } = await sidebarOver()

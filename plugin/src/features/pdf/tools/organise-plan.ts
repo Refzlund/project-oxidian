@@ -54,6 +54,32 @@ export function gridPositions(map: PageMap, pages: readonly PageNumber[]): PageN
 	return [...new Set(positions)].sort((a, b) => a - b)
 }
 
+/**
+ * Where in the grid pages dropped next to a page of the PDF as it is on disk land (the sidebar's Pages tab shows
+ * those numbers): just before or after that page, wherever the collected changes put it. When they deleted it:
+ * before the next page on disk still in the grid (else the end), or after the one before it (else the start).
+ *
+ * @param map - each original page's position in the grid (`organised`'s `map`)
+ * @param place - the page on disk, and which side of it
+ * @param count - the pages in the grid
+ * @returns the 1-based position to drop before (`OrganiseState.move`'s `dropAt`), `count + 1` for the end
+ */
+export function gridDropAt(map: PageMap, place: { page: PageNumber; after: boolean }, count: number): number {
+	const positionOf = (page: number) => map[page - 1] ?? null
+	if (!place.after) {
+		for (let page = place.page; page <= map.length; page++) {
+			const position = positionOf(page)
+			if (position !== null) return position
+		}
+		return count + 1
+	}
+	for (let page = Math.min(place.page, map.length); page >= 1; page--) {
+		const position = positionOf(page)
+		if (position !== null) return position + 1
+	}
+	return 1
+}
+
 /** What the grid shows for a list of steps: the pages in order, and each original page's new number. */
 export function organised(pageCount: number, steps: readonly OrganiseStep[], insertedCounts: Record<number, number> = {}): { slots: Slot[]; map: PageMap } {
 	const slots = planOrganise(pageCount, [...steps], insertedCounts)
