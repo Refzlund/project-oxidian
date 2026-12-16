@@ -66,6 +66,15 @@ describe('withDefaults', () => {
 		expect(defaultSettings.math.palette).toBe(false)
 	})
 
+	test('the maths editor’s new conversions are on by default; `*` becomes · unless × is chosen', () => {
+		expect(defaultSettings.math.conversionsOff).toEqual([])
+		expect(defaultSettings.math.timesSign).toBe('dot')
+		expect(withDefaults({}).math.timesSign).toBe('dot')
+		expect(withDefaults({ math: { timesSign: 'cross' } }).math.timesSign).toBe('cross')
+		expect(withDefaults({ math: { timesSign: 'star' } }).math.timesSign).toBe('dot')
+		expect(withDefaults({ math: { timesSign: 3 } }).math.timesSign).toBe('dot')
+	})
+
 	test('keeps unknown top-level sections for future features', () => {
 		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
 	})

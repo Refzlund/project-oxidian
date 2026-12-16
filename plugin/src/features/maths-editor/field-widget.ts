@@ -397,9 +397,10 @@ export function fieldTarget(view: EditorView): FieldTarget | null {
 }
 
 /**
- * @description Marks a word's conversion in a field as one, so Backspace right after it undoes it, as
- * after MathLive's own: a word the pause converts has no key to tell it apart by. (`!=` needs no mark:
- * its `=` key is down.) It counts once MathLive reports inserting `latex` (its `input`, sent later).
+ * @description Marks a conversion of `conversions.ts`'s own in a field as one (a word's, and `*`, `!=` and
+ * `<-`), so Backspace right after it undoes it, as after MathLive's own: a word the pause converts has no
+ * key to tell it apart by, and the key that made the others may be up by the time MathLive reports the
+ * insertion. It counts once MathLive reports inserting `latex` (its `input`, sent later).
  * @param field - the field (a field outside a note has nothing to mark)
  * @param latex - what the conversion inserted, as given to `insert`
  */

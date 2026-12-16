@@ -18,7 +18,12 @@
 	  longer one replaces a shorter one it starts with as its last key is typed (`<=` → ≤, then `>` → ⇔).
 	  `!=` is done here instead (`convertNotEqual`): it is ≠ unless the key typed just before `!` was a
 	  digit, a letter or `)`, where `!` is a factorial (`5!=` stays). MathLive's own rule reads the field,
-	  where a space leaves no trace, so it can't tell `x != 0` (≠) from `x!=`.
+	  where a space leaves no trace, so it can't tell `x != 0` (≠) from `x!=`. `<-` is done here too
+	  (`convertLeftArrow`): it is ← only once a space is typed after it (`x <- 1`). Typed straight on it
+	  stays, as `x<-1` is x < −1 and the arrow would change what the formula says; a key after `<-` is all
+	  that tells the two apart, so the arrow waits for that key.
+	- `*` becomes a times sign at once, `·` or `×` as the settings choose (`convertTimes`), but in a power or
+	  a subscript, at any depth, where it is the conjugate or the adjoint (`z^*`, `A^*`) and stays.
 	- Words become symbols and templates only as whole words, when a boundary is typed after them (a
 	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
@@ -35,7 +40,7 @@
 	  words (a template whose first box is a bound gives way to a function: `sum(`) and a variable's
 	  name (`rate(`, after `$rate = 0.05`); never on the pause.
 	Every symbol conversion comes from `math/notation-symbols.ts`, and each can be turned off: the
-	settings hold the ids (`typed` forms) of those turned off.
+	settings hold the ids (`typed` forms, `*` for the times sign) of those turned off.
 
 	→ GOTCHA: MathLive's own table is replaced, not added to. It converts `in` (the unit keyword in
 	  calculations), `oo`, `sin`, `min` and Greek names as soon as they are typed, breaking words
@@ -43,7 +48,8 @@
 	→ GOTCHA: in MathLive a space in maths moves the caret out of the box it is in ("moveAfterParent").
 	  The space that converts a template's word would take the caret out of the template's first box,
 	  so it isn't passed on.
-	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`).
+	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`): a conversion done
+	  here is an undo step of its own after what was typed (`replaceWithSign`).
 	→ NOTE: the pause can't know a word goes on: `pi`, a pause, then `n` gives πn (Backspace right after
 	  the conversion gives `pi` back).
 	→ NOTE: nor can it know `(` comes next, so `sum` and `int`, which `(` makes the functions SUM and INT,
@@ -63,7 +69,7 @@
 */
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
-import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { combiningOperators, symbolWords, timesSigns, type TypedTimesSign } from '../math/notation-symbols'
 import { functionLatex, keywordLatex, unitLatex, unitSlash, type TypedWord } from './calculation-words'
 import { isModifierKey, isRefocusing, isShortcut, markConversion } from './field-widget'
 import { nameBox, nameBoxOf } from './latex-edit'
@@ -112,8 +118,26 @@ function withoutLeakedStyle(field: MathfieldElement, own: InsertStyleHook): Inse
 /** The id of the fraction conversion (`/` takes what is before it as the numerator). */
 export const fractionConversion = '/'
 
+/** The id of the times conversion (`*` becomes `·` or `×`, as the settings choose). */
+export const timesConversion = '*'
+
 /** The id of the not-equal conversion, which is done here, not by MathLive (see the file note). */
 const notEqualConversion = '!='
+
+/** The id of the left arrow's conversion, which is done here, not by MathLive (see the file note). */
+const leftArrowConversion = '<-'
+
+/** The combining operators the keys decide (see the file note), which MathLive's shortcuts leave out. */
+const decidedByKeys: ReadonlySet<string> = new Set([notEqualConversion, leftArrowConversion])
+
+/**
+ * @description The LaTeX of a combining operator that is on.
+ * @param off - the ids of the conversions turned off
+ * @param typed - the operator's id
+ * @returns its LaTeX, or null when it is off
+ */
+const operatorLatex = (off: ReadonlySet<string>, typed: string): string | null =>
+	off.has(typed) ? null : (combiningOperators.find((symbol) => symbol.typed === typed)?.latex ?? null)
 
 /** How long the caret must rest after a whole word before it converts without a boundary, in ms. */
 export const wordPause = 600
@@ -134,11 +158,19 @@ export interface ConversionChoice {
 	becomes: string
 }
 
-/** Every conversion that can be turned off, in the order the settings list them. */
+/** Every conversion that can be turned off, in the order the settings list them (`*` as it is by default). */
 export const conversionChoices: readonly ConversionChoice[] = [
 	{ id: fractionConversion, typed: 'a /', becomes: 'a fraction, a on top' },
+	{ id: timesConversion, typed: timesConversion, becomes: timesSigns.dot.symbol },
 	...[...combiningOperators, ...symbolWords].map(({ typed, symbol }) => ({ id: typed, typed, becomes: symbol }))
 ]
+
+/**
+ * @description The conversions as the settings list them, `*` becoming the times sign chosen.
+ * @param times - the times sign the settings choose
+ */
+export const conversionsListed = (times: TypedTimesSign): readonly ConversionChoice[] =>
+	conversionChoices.map((choice) => (choice.id === timesConversion ? { ...choice, becomes: timesSigns[times].symbol } : choice))
 
 /**
  * @description The conversions turned off after turning one on or off.
@@ -154,13 +186,14 @@ export function switchConversion(off: readonly string[], id: string, on: boolean
 
 /**
  * @description MathLive's inline shortcuts for a field: the combining operators that are on, and the
- * escapes it needs. Words (`convertWord`) and `!=` (`convertNotEqual`) aren't among them.
+ * escapes it needs. Words (`convertWord`), `*` (`convertTimes`), `!=` (`convertNotEqual`) and `<-`
+ * (`convertLeftArrow`) aren't among them.
  * @param off - the ids of the conversions turned off
  */
 export function inlineShortcuts(off: ReadonlySet<string>): Record<string, InlineShortcutDefinition> {
 	const shortcuts: Record<string, InlineShortcutDefinition> = { ...escapes }
 	for (const { typed, latex } of combiningOperators) {
-		if (!off.has(typed) && typed !== notEqualConversion) shortcuts[typed] = latex
+		if (!off.has(typed) && !decidedByKeys.has(typed)) shortcuts[typed] = latex
 	}
 	return shortcuts
 }
@@ -257,10 +290,58 @@ function convertNotEqual(field: MathfieldElement, latex: string): boolean {
 	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return false
 	if (end < 1 || field.getValue(end - 1, end, 'latex') !== '!') return false
 	field.insert('=', { insertionMode: 'replaceSelection', format: 'latex' })
-	endUndoStep(field)
-	field.selection = { ranges: [[end - 1, end + 1]], direction: 'forward' }
-	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'after', format: 'latex' })
+	replaceWithSign(field, 2, latex)
 	return true
+}
+
+/**
+ * @description Replaces the `<-` before the caret with the left arrow, as a space is typed after it (see the
+ * file note): an undo step of its own, so Backspace right after gives `<-` back. The space itself goes on to
+ * MathLive, as after any other symbol. Side effects: the field's value and its selection (after the arrow).
+ * @param field - a focused field, its selection collapsed
+ * @param latex - the arrow's LaTeX (`\leftarrow`)
+ * @returns whether it converted (not when `<-` isn't right before the caret any more, or not in maths)
+ */
+function convertLeftArrow(field: MathfieldElement, latex: string): boolean {
+	const end = field.position
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return false
+	if (end < 2 || field.getValue(end - 2, end, 'latex') !== leftArrowConversion) return false
+	replaceWithSign(field, 2, latex)
+	return true
+}
+
+/**
+ * @description Types `*` as the times sign (see the file note): `*` first, then the sign over it, so
+ * Backspace right after gives `*` back. Not in a power or a subscript, where `*` stays. Side effects: the
+ * field's value and its selection (after the sign).
+ * @param field - a focused field, its `*` key not passed on to MathLive
+ * @param latex - the sign's LaTeX (`\cdot`, `\times`)
+ * @returns whether it converted (the key is then taken)
+ */
+function convertTimes(field: MathfieldElement, latex: string): boolean {
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed || inScript(caretAtom(field))) return false
+	field.insert('*', { insertionMode: 'replaceSelection', format: 'latex' })
+	replaceWithSign(field, 1, latex)
+	return true
+}
+
+/**
+ * @description Replaces the `length` atoms right before the caret, just typed, with a sign: an undo step of
+ * its own, so one step back (Backspace right after it, `field-widget.ts`) gives the typed characters back,
+ * as after MathLive's own conversions. Side effects: the field's value and its selection (after the sign).
+ * → GOTCHA: marked as a conversion (`markConversion`), not left to the key down: MathLive reports the
+ *   insertion later, and by then the key may be up and forgotten. The arrow's space was (Backspace after
+ *   `x <- ` deleted the arrow rather than give `<-` back).
+ * @param field - a field in maths, its selection collapsed
+ * @param length - how many atoms the typed form is
+ * @param latex - the sign's LaTeX
+ */
+function replaceWithSign(field: MathfieldElement, length: number, latex: string) {
+	const end = field.position
+	endUndoStep(field)
+	field.selection = { ranges: [[end - length, end]], direction: 'forward' }
+	markConversion(field, latex)
+	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'after', format: 'latex' })
 }
 
 /**
@@ -277,7 +358,7 @@ const scriptEnders: ReadonlySet<string> = new Set(['=', '<', '>', ',', ')'])
 interface ModelAtom {
 	readonly type: string
 	readonly parentBranch?: unknown
-	readonly parent?: { readonly type?: string }
+	readonly parent?: ModelAtom
 }
 
 /**
@@ -301,6 +382,18 @@ function caretAtom(field: MathfieldElement): ModelAtom | undefined {
  */
 const inLeavableScript = (atom: ModelAtom | undefined): boolean =>
 	!!atom && atom.type !== 'first' && atom.parent?.type === 'subsup' && (atom.parentBranch === 'superscript' || atom.parentBranch === 'subscript')
+
+/**
+ * @description Whether the caret is anywhere in a power or a subscript, however deep (`z^*`, `x^{(a*b)}`), a
+ * big operator's bounds among them (`\sum_{k}`). False when the model can't be read (`caretAtom`).
+ * @param atom - the atom before the caret (`caretAtom`)
+ */
+function inScript(atom: ModelAtom | undefined): boolean {
+	for (let at = atom; at; at = at.parent) {
+		if (at.parentBranch === 'superscript' || at.parentBranch === 'subscript') return true
+	}
+	return false
+}
 
 /**
  * @description Takes the caret out of the powers and subscripts it is typing in, to after them (`x^{y^2}`:
@@ -394,15 +487,23 @@ export const wordOf = (run: string): string => run.replace(/^\d+/, '')
 /**
  * @description Sets up how typing converts in a new field (see the file note). Side effects: the field's
  * options (the style of what is typed among them) and its `/` key binding (when the fraction conversion
- * is off) on every mount, and its listeners for words and `!=`.
+ * is off) on every mount, and its listeners for words, `*`, `!=` and `<-`.
  * @param field - a field just made, not yet mounted
  * @param off - the ids of the conversions turned off, read now
  * @param names - the names of the variables assigned above the field's formula, asked when a word ends
+ * @param timesSign - what `*` becomes (when its conversion is on), read now
  */
-export function configureTyping(field: MathfieldElement, off: ReadonlySet<string>, names: () => ReadonlySet<string> = () => noNames) {
+export function configureTyping(
+	field: MathfieldElement,
+	off: ReadonlySet<string>,
+	names: () => ReadonlySet<string> = () => noNames,
+	timesSign: TypedTimesSign = 'dot'
+) {
 	const shortcuts = inlineShortcuts(off)
 	const words = new Map(symbolWords.filter((word) => !off.has(word.typed)).map((word) => [word.typed, word.latex]))
-	const notEqual = off.has(notEqualConversion) ? null : (combiningOperators.find((symbol) => symbol.typed === notEqualConversion)?.latex ?? null)
+	const notEqual = operatorLatex(off, notEqualConversion)
+	const leftArrow = operatorLatex(off, leftArrowConversion)
+	const times = off.has(timesConversion) ? null : timesSigns[timesSign].latex
 
 	// These can only be set while the field is mounted, and are MathLive's own again after every mount
 	// (CodeMirror redrawing a line takes the field out and puts it back: `mathlive-runtime.ts`).
@@ -514,7 +615,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	/**
 	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
 	 * it, Enter and Tab too (so a commit never writes `$2pi$`), anything else ends it.
-	 * @returns whether the key is taken here (`!=`, or the space after a template's word): not passed on
+	 * @returns whether the key is taken here (`*`, `!=`, or the space after a template's word): not passed on
 	 */
 	const typed = (key: string, shortcut: boolean): boolean => {
 		const taken = keyTyped(key, shortcut)
@@ -530,6 +631,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		clearTimeout(pause)
 		const last = previous
 		const afterBang = previous === '!' ? beforePrevious : null
+		const beforeLast = beforePrevious
 		beforePrevious = previous
 		previous = key
 		if (shortcut) {
@@ -567,8 +669,13 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		}
 		// Typed straight on: the caret is where the last key typed, not put there by a press or an arrow key.
 		const typedOn = !moved() && !leavingBoundaries.has(last)
+		// A space typed straight after `<-` (its `-` the last key, no space before that: `x < - 1` is x < −1)
+		// makes it the arrow; the space goes on as after any symbol (see the file note).
+		const leftArrowTyped = key === ' ' && leftArrow !== null && typedOn && last === '-' && beforeLast !== ' '
+		if (leftArrowTyped) convertLeftArrow(field, leftArrow)
 		const numerator = typedOn && runSpaced ? run : ''
 		const latex = convert(key)
+		if (key === timesConversion && times !== null && convertTimes(field, times)) return true
 		if (key === '/' && typeUnitSlash(field, typedOn)) return true
 		if (key === '/' && !off.has(fractionConversion) && typeMixedFraction(field, numerator)) return true
 		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
