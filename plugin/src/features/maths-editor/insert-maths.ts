@@ -37,7 +37,7 @@ import { EditorSelection, Transaction, type EditorState, type Extension, type Te
 import { EditorView, type ViewUpdate } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { blockMarks } from './contexts'
-import { fieldPlace, fieldTarget, hostOfFormula, isModifierKey, isShortcut, openField, undoInNote, type FieldTarget } from './field-widget'
+import { fieldIn, fieldPlace, fieldTarget, hostOfFormula, isModifierKey, isShortcut, openField, undoInNote, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
 import { editsNote, lineBelowAt } from './line-below-block'
@@ -453,8 +453,10 @@ export function insertIntoField(field: MathfieldElement, latex: string): boolean
  */
 export function insertLatex(view: EditorView, latex: string, target: FieldTarget | null = null): boolean {
 	const into = target?.host.isConnected ? target : (reopenedFloating(view, target) ?? fieldTarget(view))
-	if (into && openField(into.host, into.position)) {
-		const field = into.host.querySelector<MathfieldElement>('math-field')
+	// The field opened is found by its focus: opening it can draw the formula in a new element (`openField`).
+	const opened = into && openField(into.host, into.position) ? fieldTarget(view) : null
+	if (opened) {
+		const field = fieldIn(opened.host)
 		if (field && insertIntoField(field, latex)) return true
 	}
 	const insertion = insertMathsChange(view.state, latex)
