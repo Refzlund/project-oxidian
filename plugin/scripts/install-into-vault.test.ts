@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, type Plugin } from 'vite'
-import { installIntoVault } from './install-into-vault'
+import { installIntoVault, vaultAbove } from './install-into-vault'
 
 /*
 	Real Vite builds of a small plugin, so the hook's timing (after a failed build too, or not)
@@ -96,4 +96,24 @@ describe('installIntoVault', () => {
 		await expect(buildWith([], 'eager.js')).rejects.toThrow('throws while loading in Obsidian 1.7.6')
 		expect(await Bun.file(installed()).exists()).toBe(false)
 	}, 60_000)
+})
+
+describe('vaultAbove', () => {
+	test('finds the vault several folders up, and the nearest one when vaults nest', () => {
+		const deep = join(root, 'vault', 'Him', 'Projects', 'Oxidian', '.code', 'plugin')
+		mkdirSync(deep, { recursive: true })
+		expect(vaultAbove(deep)).toBe(join(root, 'vault'))
+		expect(vaultAbove(join(root, 'vault'))).toBe(join(root, 'vault'))
+
+		mkdirSync(join(root, 'vault', 'Him', '.obsidian'), { recursive: true })
+		// A folder with `.obsidian` but no `app.json` is not a vault.
+		expect(vaultAbove(deep)).toBe(join(root, 'vault'))
+		writeFileSync(join(root, 'vault', 'Him', '.obsidian', 'app.json'), '{}')
+		expect(vaultAbove(deep)).toBe(join(root, 'vault', 'Him'))
+		rmSync(join(root, 'vault', 'Him'), { recursive: true, force: true })
+	})
+
+	test('finds nothing outside any vault', () => {
+		expect(vaultAbove(join(root, 'src'))).toBeUndefined()
+	})
 })

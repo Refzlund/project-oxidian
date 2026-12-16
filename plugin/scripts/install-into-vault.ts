@@ -13,9 +13,24 @@
 	  this file, under Node.
 */
 
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { Plugin } from 'vite'
 import { strayFiles } from './single-file'
+
+/**
+ * @description The vault a folder sits in: the nearest folder at or above it holding `.obsidian/app.json`.
+ * Searched rather than a fixed number of levels up, because the project has moved within the vault before
+ * and a fixed path then silently installs nowhere.
+ * @param dir - the folder to start from (the plugin's folder)
+ * @returns the vault's folder, or undefined when no folder above holds a vault (a worktree outside it)
+ */
+export function vaultAbove(dir: string): string | undefined {
+	for (let here = dir; ; here = dirname(here)) {
+		if (existsSync(join(here, '.obsidian', 'app.json'))) return here
+		if (dirname(here) === here) return undefined
+	}
+}
 
 /** Where a build comes from and goes to. */
 export interface InstallOptions {
@@ -23,8 +38,8 @@ export interface InstallOptions {
 	root: string
 	/** The build's output folder, holding `main.js`. */
 	outDir: string
-	/** The vault to install into; without `.obsidian/app.json` there, nothing is installed (with a warning). */
-	vaultDir: string
+	/** The vault to install into; when missing or without `.obsidian/app.json`, nothing is installed (with a warning). */
+	vaultDir: string | undefined
 	/**
 	 * From `manifest.json`: the plugin folder's name, the version the message names, and the oldest Obsidian it
 	 * runs in; with that, the build is also load-checked in an older Obsidian (`load-check.ts --older`).
@@ -39,7 +54,6 @@ export interface InstallOptions {
  */
 export function installIntoVault(options: InstallOptions): Plugin {
 	const { root, outDir, vaultDir, manifest } = options
-	const pluginDir = join(vaultDir, '.obsidian', 'plugins', manifest.id)
 	const mainJs = join(outDir, 'main.js')
 
 	return {
@@ -64,10 +78,15 @@ export function installIntoVault(options: InstallOptions): Plugin {
 					this.error(`Not installed: the plugin fails to load.\n${check.stderr.toString()}${check.stdout.toString()}`)
 				}
 			}
+			if (!vaultDir) {
+				this.warn(`No Obsidian vault found in any folder above ${root}; set OXIDIAN_VAULT to install the plugin.`)
+				return
+			}
 			if (!(await Bun.file(join(vaultDir, '.obsidian', 'app.json')).exists())) {
 				this.warn(`No Obsidian vault found at ${vaultDir}; set OXIDIAN_VAULT to install the plugin.`)
 				return
 			}
+			const pluginDir = join(vaultDir, '.obsidian', 'plugins', manifest.id)
 			await Promise.all([
 				Bun.write(join(pluginDir, 'main.js'), Bun.file(mainJs)),
 				Bun.write(join(pluginDir, 'manifest.json'), Bun.file(join(root, 'manifest.json'))),
