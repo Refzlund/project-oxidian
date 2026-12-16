@@ -104,7 +104,11 @@ function carryingView(text = '') {
 			view.text_ = t;
 			return false;
 		},
-		sent() {},
+		sent(t: string) {
+			view.sends.push(t);
+		},
+		/** Each `sent` the binding made. */
+		sends: [] as string[],
 		ops() {
 			return view.made.splice(0);
 		}
@@ -132,8 +136,8 @@ function twoDevices(text: string) {
 /** Passes on to `to` everything `from` has that it lacks. */
 const deliver = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
 
-/** The structural changes handed to a view so far. */
-const handed = (view: ReturnType<typeof carryingView>) => view.got.flatMap((g) => g.ops ?? []);
+/** The structural changes handed to a view so far (without their author's random name). */
+const handed = (view: ReturnType<typeof carryingView>) => view.got.flatMap((g) => g.ops ?? []).map(({ author: _author, ...rest }) => rest);
 
 test('a structural change goes into the document in the same update as the text it rewrote', () => {
 	const { a, viewA, liveA } = twoDevices('x\n');
@@ -271,4 +275,83 @@ test("a structural change made after the note's documents were started again wit
 	live.sync();
 	expect((n.note.segments()[0].doc!.getArray(LIVE_OPS_KEY).toArray() as { op: unknown }[]).map((e) => e.op)).toEqual([{ id: 'after' }]);
 	live.close();
+});
+
+test('a structural change that leaves the text as it was is a send of its own, not part of the next one', () => {
+	const { a, b, viewA, viewB, liveA, liveB } = twoDevices('x\n');
+	// (A row inserted below the last record: the change goes, the text stays.)
+	viewA.made.push({ id: 'below' });
+	liveA.sync();
+	expect(viewA.sends).toEqual(['x\n']);
+	deliver(a, b);
+	viewA.text_ = 'x\ny\n';
+	liveA.sync();
+	// Basia had the change, not the text after it: one send raced, not both.
+	viewB.made.push({ id: 'b1' });
+	liveB.sync();
+	deliver(b, a);
+	expect(handed(viewA).at(-1)).toEqual({ op: { id: 'b1' }, unseen: 1, gap: false });
+});
+
+test("each change is handed over with its author's name, the same for all of one binding's", () => {
+	const { a, b, viewA, viewB, liveB } = twoDevices('x\n');
+	viewB.made.push({ id: 'b1' }, { id: 'b2' });
+	liveB.sync();
+	deliver(b, a);
+	const authors = viewA.got.flatMap((g) => g.ops ?? []).map((g) => g.author);
+	expect(authors).toHaveLength(2);
+	expect(new Set(authors).size).toBe(1);
+});
+
+/** A document edited in `sessions` past sessions, each its own client. */
+function editedIn(sessions: number): Y.Doc {
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, 'x\n');
+	for (let i = 0; i < sessions; i++) {
+		const past = new Y.Doc();
+		Y.applyUpdate(past, Y.encodeStateAsUpdate(doc));
+		past.getText('content').insert(0, `s${i}\n`);
+		Y.applyUpdate(doc, Y.encodeStateAsUpdate(past, Y.encodeStateVector(doc)));
+	}
+	return doc;
+}
+
+test("an entry's state vector is whole up to 64 clients, and cut to those seen sending while bound past that", () => {
+	const measure = (sessions: number) => {
+		const doc = editedIn(sessions);
+		const view = carryingView(doc.getText('content').toString());
+		const live = new LiveText(noteOf(doc), view);
+		const updates: Uint8Array[] = [];
+		doc.on('update', (u: Uint8Array) => updates.push(u));
+		view.made.push({ id: 'op', kind: 'lines', sheet: 's1', axis: 'row', at: 2, count: 1, before: 'h' });
+		live.sync();
+		const entry = doc.getArray(LIVE_OPS_KEY).get(0) as { seen: Uint8Array; partial?: true };
+		return { clients: Y.decodeStateVector(entry.seen).size, partial: entry.partial ?? false, bytes: updates[0].length };
+	};
+	const twenty = measure(20);
+	expect(twenty).toMatchObject({ clients: 21, partial: false });
+	// (About 220 bytes on the wire with 20 past sessions; see the report in the commit.)
+	expect(twenty.bytes).toBeLessThan(400);
+	const hundred = measure(100);
+	expect(hundred).toMatchObject({ partial: true });
+	expect(hundred.clients).toBeLessThanOrEqual(64);
+	expect(hundred.bytes).toBeLessThan(400);
+});
+
+test("a device left out of a cut state vector is handed the change as unknown (a gap), never as raced by nothing", () => {
+	const doc = editedIn(70);
+	const other = new Y.Doc();
+	Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+	const text = doc.getText('content').toString();
+	const viewA = carryingView(text);
+	const viewB = carryingView(text);
+	const liveA = new LiveText(noteOf(doc), viewA);
+	const liveB = new LiveText(noteOf(other), viewB);
+	// Basia sends (her client isn't among those Arthur sees sending), then Arthur's change, made without it.
+	viewB.text_ = `${text}b\n`;
+	liveB.sync();
+	viewA.made.push({ id: 'a1' });
+	liveA.sync();
+	deliver(doc, other);
+	expect(handed(viewB)).toEqual([{ op: { id: 'a1' }, unseen: 0, gap: true }]);
 });

@@ -29,7 +29,10 @@ export type LineOp =
 export type SheetOp = LineOp & {
 	/** Random: names it, and decides between two made at the same moment (the lower wins: `own-changes.ts`). */
 	id: string
-	/** The whole spreadsheet it was made from, hashed (`sheetHash`). */
+	/**
+	 * The whole spreadsheet it was made from, hashed (`sheetHash`): which state it was made on, for reading a note's
+	 * history. Races are settled without it, from Yjs causality and the ids.
+	 */
 	before: string
 }
 

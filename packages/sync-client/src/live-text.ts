@@ -20,6 +20,9 @@
 	  receiving it learns how many of its own latest sends the author hadn't seen (`ArrivedOp.unseen`): the edits
 	  in those were made at the same moment, against the text before the change, and the view, which knows
 	  exactly which edits were its own, moves them.
+	→ KEY: every send that put anything in the document is counted, a structural change alone included (a row
+	  inserted below the last record leaves the text as it was). Counted only with the next text send, it would
+	  be taken as part of it, and so would the edits that send carried.
 	→ GOTCHA: carried only for a note in ONE segment. A later segment's document has its own client id and
 	  clocks, which `seen` doesn't cover, so a note in several segments carries none and its view merges texts
 	  alone, as before. A server rebuild from text (a split, a new epoch) starts documents without the array:
@@ -44,8 +47,13 @@ export interface ArrivedOp {
 	 * the edits in those were made at the same moment as it, against the text before it.
 	 */
 	unseen: number;
-	/** Some of its author's earlier changes never reached this binding (pruned before they could): what they did is unknown. */
+	/**
+	 * Some of its author's earlier changes never reached this binding (pruned before they could), or which of this
+	 * binding's sends its author had can't be told (`seen` cut short): what it raced is unknown.
+	 */
 	gap: boolean;
+	/** The binding that made it: its changes come in the order it made them. */
+	author: string;
 }
 
 /** What a view that shows a note (not as text) gives the binding. */
@@ -83,6 +91,8 @@ interface OpEntry {
 	op: LiveOp;
 	/** The first segment document's state vector as the view's text had it when the change was made. */
 	seen: Uint8Array;
+	/** `seen` holds only the clients seen sending while its binding was bound (see `SEEN_CLIENTS`). */
+	partial?: true;
 }
 
 /** Each binding keeps its own last this many entries; the array keeps at most `KEPT_ALL`, the oldest going first. */
@@ -90,6 +100,30 @@ const KEPT_OWN = 10;
 const KEPT_ALL = 50;
 /** Sends remembered for `ArrivedOp.unseen`: past this, an edit is taken as seen by everyone. */
 const KEPT_SENDS = 200;
+/**
+ * A state vector of more clients than this (a note edited in that many sessions) goes into an entry cut to the
+ * clients seen sending while this binding was bound, so an entry stays a few hundred bytes. A device whose client
+ * isn't in a cut one can't tell what the author had of its sends: it takes the change as a `gap`.
+ */
+const SEEN_CLIENTS = 64;
+
+/**
+ * A state vector of `clients`, written as `Y.encodeStateVector` writes one (a count, then each client and clock as
+ * unsigned varints, clients descending), which Yjs exports no writer for.
+ */
+function encodeStateVector(clients: Map<number, number>): Uint8Array {
+	const bytes: number[] = [];
+	const varUint = (n: number) => {
+		for (; n > 0x7f; n = Math.floor(n / 128)) bytes.push(0x80 | (n % 128));
+		bytes.push(n);
+	};
+	varUint(clients.size);
+	for (const [client, clock] of [...clients].sort((a, b) => b[0] - a[0])) {
+		varUint(client);
+		varUint(clock);
+	}
+	return new Uint8Array(bytes);
+}
 
 const isEntry = (value: unknown): value is OpEntry => {
 	const entry = value as Partial<OpEntry> | null;
@@ -124,6 +158,8 @@ export class LiveText {
 	private readonly known = new Set<string>();
 	/** The last count seen from each author. */
 	private readonly lastSeq = new Map<string, number>();
+	/** The first segment's clients seen sending while bound (and this one's): what a cut `seen` keeps. */
+	private readonly active = new Set<number>();
 
 	constructor(
 		readonly note: LiveNote,
@@ -179,7 +215,7 @@ export class LiveText {
 		const arrived = this.arrivals();
 		// The view's base is the document's text either way: what the document holds now is what it has seen (and
 		// after a layout change, the first state it is known to have).
-		this.baseState = this.stateNow();
+		this.noteActive(this.baseState, (this.baseState = this.stateNow()));
 		if (now === this.base && !arrived.length) return false;
 		this.base = now;
 		return this.view.incoming(now, arrived.length ? arrived : undefined);
@@ -212,11 +248,14 @@ export class LiveText {
 			setSegmentsText(segments, text, this.origin, true);
 			this.send();
 		}, this.origin);
+		const end = Y.getState(first.store, client);
 		const textChanged = text !== this.base;
 		this.base = joinTexts(segments);
 		this.baseState = this.stateNow();
-		if (!textChanged) return;
-		this.sends.push({ client, start, end: Y.getState(first.store, client) });
+		this.active.add(client);
+		// (A structural change alone moved the clock: a send of its own, see the section note.)
+		if (!textChanged && end === start) return;
+		this.sends.push({ client, start, end });
 		if (this.sends.length > KEPT_SENDS) this.sends.shift();
 		this.view.sent(this.base);
 	}
@@ -269,6 +308,7 @@ export class LiveText {
 		this.outbox = [];
 		this.known.clear();
 		this.lastSeq.clear();
+		this.active.clear();
 		this.baseState = null;
 		this.view.ops?.();
 		const array = this.opsArray();
@@ -280,7 +320,23 @@ export class LiveText {
 		const ops = this.view.ops?.();
 		// Not carried (a reader's, a note in several segments, or made before the base was known): merged as text only.
 		if (!ops?.length || this.readOnly || !this.baseState || !this.opsArray()) return;
-		for (const op of ops) this.outbox.push({ author: this.author, seq: ++this.seq, op, seen: this.baseState });
+		const seen = this.seenToSend(this.baseState);
+		for (const op of ops) this.outbox.push({ author: this.author, seq: ++this.seq, op, ...seen });
+	}
+
+	/** `state` as an entry carries it: whole, or cut to the clients seen sending while bound (see `SEEN_CLIENTS`). */
+	private seenToSend(state: Uint8Array): Pick<OpEntry, 'seen' | 'partial'> {
+		const clients = Y.decodeStateVector(state);
+		if (clients.size <= SEEN_CLIENTS) return { seen: state };
+		const kept = [...clients].filter(([client]) => this.active.has(client)).slice(-SEEN_CLIENTS);
+		return { seen: encodeStateVector(new Map(kept)), partial: true };
+	}
+
+	/** Notes the clients whose clocks moved from `before` to `after` (two state vectors) as seen sending. */
+	private noteActive(before: Uint8Array | null, after: Uint8Array | null): void {
+		if (!before || !after) return;
+		const was = Y.decodeStateVector(before);
+		for (const [client, clock] of Y.decodeStateVector(after)) if (clock !== was.get(client)) this.active.add(client);
 	}
 
 	/** Adds the waiting entries to the array and prunes it: inside the send's transaction. */
@@ -311,11 +367,12 @@ export class LiveText {
 			if (this.known.has(key)) continue;
 			const gap = entry.seq !== (this.lastSeq.get(entry.author) ?? 0) + 1;
 			this.remember(entry);
-			if (entry.author === this.author) continue;
-			const unseen = this.unseen(entry.seen);
+			// (This binding's own entries are known from the moment it sends them.)
+			const unseen = this.unseen(entry);
 			// A state vector that doesn't read: which edits it raced can't be told, so the view merges it as text alone.
 			if (unseen === null) console.warn(`[Oxidian] Live note: ignored another device's structural change whose state can't be read (${key})`);
-			else arrived.push({ op: entry.op, unseen, gap });
+			else if (unseen === 'unknown') arrived.push({ op: entry.op, unseen: 0, gap: true, author: entry.author });
+			else arrived.push({ op: entry.op, unseen, gap, author: entry.author });
 		}
 		// (Pruned entries never come back: forgetting them keeps this as small as the array.)
 		for (const key of this.known) if (!present.has(key)) this.known.delete(key);
@@ -329,17 +386,18 @@ export class LiveText {
 	}
 
 	/**
-	 * How many of this binding's latest sends a device whose document had `seen` had not received, or null when
-	 * `seen` isn't a state vector.
+	 * How many of this binding's latest sends an entry's author had not received; 'unknown' when its `seen` is cut
+	 * and leaves out a client they were sent from; null when `seen` isn't a state vector.
 	 */
-	private unseen(seen: Uint8Array): number | null {
+	private unseen(entry: OpEntry): number | 'unknown' | null {
 		let state: Map<number, number>;
 		try {
-			state = Y.decodeStateVector(seen);
+			state = Y.decodeStateVector(entry.seen);
 		} catch (error) {
 			if (error instanceof Error) return null;
 			throw error;
 		}
+		if (entry.partial && this.sends.some((send) => !state.has(send.client))) return 'unknown';
 		let count = 0;
 		for (let i = this.sends.length - 1; i >= 0; i--) {
 			const { client, start, end } = this.sends[i];

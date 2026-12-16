@@ -33,15 +33,21 @@ export interface CellMove {
 	value: CellData | null
 	/** What the change's author has there, unless someone else wrote to it since. */
 	expected: CellData | null
-	/** Ends because this device's own structural change it was made on is undone (`Undo`), not because of the arriving one. */
+	/** Followed its record through this device's own structural changes taken out of the text and done again: where it
+	 * was made means nothing in what is shown then, so nothing is put back there. */
+	restructured?: boolean
+	/** Ended (`to` null) because it was in a row or column this device's undone change added: it has nowhere to go back to. */
 	undone?: boolean
 }
 
-/** This device's own structural change, undone: it lost to another device's made at the same moment (`own-changes.ts`). */
+/**
+ * This device's own structural changes, taken out of the text: they lost a race to another device's made at the same
+ * moment (`own-changes.ts`), and are done again after it, or stay undone.
+ */
 export interface Undo {
-	/** Each record it wrote: this device's line for it in the text (null: it removed the record). */
+	/** Each record they wrote: this device's line for it in the text (null: none to take out, or they removed it). */
 	mine: ReadonlyMap<string, string | null>
-	/** The lines of the spreadsheet as the winning change made it from the same start, by record. */
+	/** What goes back for a record where no line is left: as the winning change made it from the same start, by record. */
 	restore: ReadonlyMap<string, string>
 }
 
@@ -67,6 +73,8 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
 	for (const [key, line] of undo?.mine ?? []) {
 		if (line) take(key, line)
 		const restored = undo!.restore.get(key)
+		// → NOTE: parsing keeps a record's FIRST line and this one goes last, so a line left would win anyway; checking
+		//   says so here instead of resting on that order (and no test can tell the two apart).
 		if (!restored || byKey.get(key)?.some((entry) => !entry.gone)) continue
 		const entry = { line: restored, key, gone: false }
 		lines.push(entry)
@@ -85,7 +93,7 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
  */
 export function placeMoves(next: Spreadsheet, theirs: Spreadsheet, moves: readonly CellMove[]): { spreadsheet: Spreadsheet; moved: CellMove[]; lost: CellMove[] } {
 	let out = next
-	for (const move of moves) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
+	for (const move of moves) if (!move.restructured) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
 	const moved: CellMove[] = []
 	const lost: CellMove[] = []
 	for (const move of moves) {

@@ -3,7 +3,7 @@ import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { cellLine, serializeSheet, sheetBlock } from './format'
 import type { Spreadsheet } from './model'
-import { movedCell, sheetHash } from './op-replay'
+import { movedCell, replayOp, sheetHash } from './op-replay'
 import { OwnChanges } from './own-changes'
 import { isSheetOp, lineOpBetween, type SheetOp } from './sheet-ops'
 import { deleteLines, insertLines } from './structure'
@@ -36,7 +36,7 @@ function sentEdit(text: string) {
 describe('another device’s structural change arriving', () => {
 	test('it moves an own edit it raced to its record, taking the own line out of the text first', () => {
 		const { own, start, line } = sentEdit('for name5')
-		const fix = own.arrived([{ op: insertion(), unseen: 1, gap: false }], noteOf(insertLines(start, 's1', 'row', 2, 1), line))!
+		const fix = own.arrived([{ op: insertion(), unseen: 1, gap: false, author: 'arthur' }], noteOf(insertLines(start, 's1', 'row', 2, 1), line))!
 		expect(fix.theirs.cells.some((c) => c.cell === 'B5')).toBe(false)
 		const placed = own.place(fix, fix.theirs)
 		expect(placed.spreadsheet.cells.find((c) => c.cell === 'B6')?.input).toBe('for name5')
@@ -45,29 +45,15 @@ describe('another device’s structural change arriving', () => {
 	test('one whose author’s earlier changes never arrived moves nothing (guard: what they did is unknown)', () => {
 		const { own, start, line } = sentEdit('for name5')
 		const text = noteOf(insertLines(start, 's1', 'row', 2, 1), line)
-		expect(own.arrived([{ op: insertion(), unseen: 1, gap: true }], text)).toBeNull()
+		expect(own.arrived([{ op: insertion(), unseen: 1, gap: true, author: 'arthur' }], text)).toBeNull()
 		// And the edit is no longer one to move.
-		expect(own.arrived([{ op: insertion('zzzy'), unseen: 1, gap: false }], text)).toBeNull()
+		expect(own.arrived([{ op: insertion('zzzy'), unseen: 1, gap: false, author: 'arthur' }], text)).toBeNull()
 	})
 
 	test('an own edit whose line is no longer where it was put isn’t moved (guard: someone who had it rewrote it)', () => {
 		const { own, start } = sentEdit('for name5')
 		const carls = cellLine({ sheet: 's1', cell: 'B5', input: "Carl's" })!
-		expect(own.arrived([{ op: insertion(), unseen: 1, gap: false }], noteOf(insertLines(start, 's1', 'row', 2, 1), carls))).toBeNull()
-	})
-
-	test('an own change raced by one made from another spreadsheet isn’t undone: the person is told to check (guard: same start)', () => {
-		const own = new OwnChanges()
-		const start = names()
-		own.reset(start)
-		const mine = insertLines(start, 's1', 'row', 4, 1)
-		own.changed(mine)
-		expect(own.take()).toHaveLength(1)
-		own.sent()
-		// Theirs has the lower id, so ours loses; but it was made from something else.
-		const fix = own.arrived([{ op: { ...insertion('0'), before: 'elsewhere' }, unseen: 1, gap: false }], noteOf(mine))!
-		expect(fix.notices).toEqual(['Someone changed the rows of Sheet 1 at the same moment as you: check that its cells are where they should be.'])
-		expect(own.place(fix, fix.theirs).spreadsheet.cells.map((c) => [c.cell, c.input])).toEqual(mine.cells.map((c) => [c.cell, c.input]))
+		expect(own.arrived([{ op: insertion(), unseen: 1, gap: false, author: 'arthur' }], noteOf(insertLines(start, 's1', 'row', 2, 1), carls))).toBeNull()
 	})
 })
 
@@ -84,22 +70,116 @@ function mergedNote(start: Spreadsheet, ours: Spreadsheet, theirs: Spreadsheet):
 }
 
 describe('two structural changes to one sheet at the same moment', () => {
-	test("the loser's is undone where only its own lines were, the winner's lines put back where none is left", () => {
+	/** Cells by address, with what they hold. */
+	const byAddress = (s: Spreadsheet) => Object.fromEntries(s.cells.map((c) => [c.cell, c.input]))
+
+	/** This device's own structural change `ours`, sent, and the tracker. */
+	function sentChange(start: Spreadsheet, ours: Spreadsheet) {
 		const own = new OwnChanges()
-		const start = names()
 		own.reset(start)
-		const inserted = insertLines(start, 's1', 'row', 2, 1)
-		own.changed(inserted)
+		own.changed(ours)
 		own.take()
 		own.sent()
+		return own
+	}
+
+	test("the loser's is done again after the winner's where there is an exact way: both apply, and it goes out anew", () => {
+		const start = names()
+		const inserted = insertLines(start, 's1', 'row', 2, 1)
+		const own = sentChange(start, inserted)
 		// Theirs (id '0': lower than any) deleted row 4 from the same start; Yjs merged both rewrites.
 		const deleted = deleteLines(start, 's1', 'row', 3, 1)
 		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 3, count: -1, id: '0', before: sheetHash(start) }
-		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false }], mergedNote(start, inserted, deleted))!
-		const byAddress = (s: Spreadsheet) => Object.fromEntries(s.cells.map((c) => [c.cell, c.input]))
-		// (Row 3 was rewritten by ours alone: nothing of theirs is left there, so the start's name3 goes back.)
-		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(deleted))
+		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, inserted, deleted))!
+		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(insertLines(deleted, 's1', 'row', 2, 1)))
+		expect(fix.notices).toEqual([])
+		expect(own.take()).toMatchObject([{ kind: 'lines', axis: 'row', at: 2, count: 1 }])
+	})
+
+	test("with no exact way (a sort racing a deletion inside it), the loser's is undone, the winner's lines put back where none is left", () => {
+		const start = names()
+		// Ours: row 4 deleted (rows 4 to 6 rewritten). Theirs: rows 3 to 5 sorted the other way round.
+		const deleted = deleteLines(start, 's1', 'row', 3, 1)
+		const own = sentChange(start, deleted)
+		const sort: SheetOp = { kind: 'rows', sheet: 's1', first: 2, cols: [0, 0], order: [4, 3, 2], id: '0', before: sheetHash(start) }
+		const sorted = replayOp(start, sort)
+		const fix = own.arrived([{ op: sort, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, deleted, sorted))!
+		// (Row 6 was rewritten by ours alone and the sort leaves it in place: the start's name6 goes back.)
+		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(sorted))
 		expect(fix.notices).toEqual(['Someone changed the rows of Sheet 1 at the same moment, so your change to its rows was undone.'])
+		expect(own.take()).toEqual([])
+	})
+
+	test("undone, a cell the winner moved whose line read the same before and after is put back (only ours had rewritten it)", () => {
+		// A1:A6 a, b, c, d, z, z. Ours: rows 1 to 6 sorted, z first. Theirs: row 2 deleted, inside them: A5 gets the
+		// z from A6 and its line reads as it did, so theirs left it alone in the text, and ours, taken out, leaves none.
+		const start = spreadsheetWith({ A1: 'a', A2: 'b', A3: 'c', A4: 'd', A5: 'z', A6: 'z' })
+		const ours: SheetOp = { kind: 'rows', sheet: 's1', first: 0, cols: [0, 0], order: [5, 4, 3, 2, 1, 0], id: 'zz', before: sheetHash(start) }
+		const mine = replayOp(start, ours)
+		const own = sentChange(start, mine)
+		const deleted = deleteLines(start, 's1', 'row', 1, 1)
+		expect(byAddress(deleted)).toMatchObject({ A5: 'z' })
+		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 1, count: -1, id: '0', before: sheetHash(start) }
+		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, mine, deleted))!
+		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(deleted))
+	})
+
+	test("undone, a record the winner deleted isn't put back (guard: only what the winner's changes made)", () => {
+		const start = names()
+		// Ours: rows 3 to 6 sorted the other way round. Theirs: row 5 deleted, inside them.
+		const ours: SheetOp = { kind: 'rows', sheet: 's1', first: 2, cols: [0, 0], order: [5, 4, 3, 2], id: 'zz', before: sheetHash(start) }
+		const mine = replayOp(start, ours)
+		const own = sentChange(start, mine)
+		const deleted = deleteLines(start, 's1', 'row', 4, 1)
+		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1, id: '0', before: sheetHash(start) }
+		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, mine, deleted))!
+		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(deleted))
+	})
+
+	test('undone, what the winner typed with its change in a cell ours rewrote stays: its line is left, and nothing goes back over it', () => {
+		const start = names()
+		// Ours: rows 3 to 6 sorted the other way round. Theirs: row 5 deleted, inside them, and A3 typed in the same send.
+		const ours: SheetOp = { kind: 'rows', sheet: 's1', first: 2, cols: [0, 0], order: [5, 4, 3, 2], id: 'zz', before: sheetHash(start) }
+		const mine = replayOp(start, ours)
+		const own = sentChange(start, mine)
+		const typed = setInput(deleteLines(start, 's1', 'row', 4, 1), 's1', { row: 2, col: 0 }, 'typed by them')
+		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1, id: '0', before: sheetHash(start) }
+		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, mine, typed))!
+		expect(byAddress(own.place(fix, fix.theirs).spreadsheet)).toEqual(byAddress(typed))
+	})
+
+	test('undone, what was typed in a row the undone change added has nowhere to go: it ends, and the person is told', () => {
+		const start = names()
+		// Ours: a row inserted at row 3 and typed in. Theirs: rows 1 to 6 sorted, our new row among them.
+		const inserted = insertLines(start, 's1', 'row', 2, 1)
+		const own = new OwnChanges()
+		own.reset(start)
+		own.changed(inserted)
+		const typed = setInput(inserted, 's1', { row: 2, col: 0 }, 'new record')
+		own.changed(typed)
+		own.take()
+		own.sent()
+		const sort: SheetOp = { kind: 'rows', sheet: 's1', first: 0, cols: [0, 0], order: [5, 4, 3, 2, 1, 0], id: '0', before: sheetHash(start) }
+		const sorted = replayOp(start, sort)
+		const fix = own.arrived([{ op: sort, unseen: 1, gap: false, author: 'arthur' }], mergedNote(start, typed, sorted))!
+		const placed = own.place(fix, fix.theirs)
+		expect(byAddress(placed.spreadsheet)).toEqual(byAddress(sorted))
+		expect(placed.notices).toContain("A3 was on a row or column your undone change added, so your text wasn't saved: new record")
+	})
+})
+
+describe('an own edit that ends', () => {
+	test('one that only set a format says so, in those words', () => {
+		const own = new OwnChanges()
+		const start = names()
+		own.reset(start)
+		const styled = { ...start, cells: [...start.cells, { sheet: 's1', cell: 'B5', style: { bold: true } }] } as Spreadsheet
+		own.changed(styled)
+		own.sent()
+		const deleted = deleteLines(start, 's1', 'row', 4, 1)
+		const theirs: SheetOp = { kind: 'lines', sheet: 's1', axis: 'row', at: 4, count: -1, id: 'a', before: 'b' }
+		const fix = own.arrived([{ op: theirs, unseen: 1, gap: false, author: 'arthur' }], noteOf(deleted, cellLine(styled.cells.at(-1)!)!))!
+		expect(own.place(fix, fix.theirs).notices).toEqual(["The row or column of B5 was deleted elsewhere at the same moment, so the formatting you set on B5 wasn't kept"])
 	})
 })
 

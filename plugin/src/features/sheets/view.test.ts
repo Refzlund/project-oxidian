@@ -736,39 +736,259 @@ describe('two people in one spreadsheet, live', () => {
 		expect(notices.slice(told).filter((n) => n.includes("wasn't saved: Basia's"))).toHaveLength(1)
 	})
 
-	test('two people changing the rows at the same moment both end with one of the two changes, every value beside its record, and the other is told', async () => {
+	/**
+	 * Runs `fn` with structural changes given ids in the order they are made ('first wins': the first person to make
+	 * one wins every race) or the reverse, so both sides of a race are each tested.
+	 */
+	async function idsInOrder<T>(order: Order, fn: () => Promise<T>): Promise<T> {
+		const random = Math.random
+		let n = order === 'first wins' ? 1 : 997
+		Math.random = () => (order === 'first wins' ? n++ : n--) / 1000 + 0.0000123
+		try {
+			return await fn()
+		} finally {
+			Math.random = random
+		}
+	}
+	type Order = 'first wins' | 'last wins'
+	const orders: Order[] = ['first wins', 'last wins']
+
+	/** Cells by address, with what they hold. */
+	const byAddress = (s: Spreadsheet) => Object.fromEntries(s.cells.map((c) => [c.cell, c.input]))
+
+	/** Notices since `told` that say something was lost or undone. */
+	const losses = (told: number) => notices.slice(told).filter((n) => n.includes("wasn't") || n.includes('undone') || n.includes('check'))
+
+	test.each(orders)('two people changing the rows at the same moment both see both changes, every value beside its record (%s)', async (order) => {
 		const { deleteLines, insertLines } = await import('./structure')
 		const told = notices.length
 		const start = records(true)
-		const people = await pair(start, 20)
-		people.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-		people.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-		await Bun.sleep(250)
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(start, 20)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
+			await Bun.sleep(250)
+			return both
+		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
 		const before = readSheetNote(start).spreadsheet
-		const byAddress = (s: Spreadsheet) => Object.fromEntries(s.cells.map((c) => [c.cell, c.input]))
-		expect([byAddress(insertLines(before, 's1', 'row', 2, 1)), byAddress(deleteLines(before, 's1', 'row', 3, 1))]).toContainEqual(cells(people.a))
+		expect(cells(people.a)).toEqual(byAddress(insertLines(deleteLines(before, 's1', 'row', 3, 1), 's1', 'row', 2, 1)))
 		expect(cells(people.b)).toEqual(cells(people.a))
-		expect(notices.slice(told).filter((n) => n.includes('was undone'))).toHaveLength(1)
+		expect(losses(told)).toEqual([])
 	})
 
-	test('what the one whose row change is undone typed after it goes too, and they are told; the other keeps theirs', async () => {
+	test.each(orders)('what each typed right after their own row change stays beside its record, both changes applied (%s)', async (order) => {
 		const { deleteLines, insertLines } = await import('./structure')
 		const told = notices.length
-		const people = await pair(records(), 20)
-		// Each types beside name5 as their own change left it: row 6 after the insert, row 4 after the deletion.
-		people.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
-		people.a.session.type('B6', 'by Arthur')
-		people.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
-		people.b.session.type('B4', 'by Basia')
-		await Bun.sleep(250)
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(records(), 20)
+			// Each types beside name5 as their own change left it: row 6 after the insert, row 4 after the deletion.
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.a.session.type('B6', 'by Arthur')
+			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
+			both.b.session.type('C4', 'by Basia')
+			await Bun.sleep(250)
+			return both
+		})
 		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
-		const kept = Object.values(cells(people.a)).filter((input): input is string => !!input?.startsWith('by '))
-		expect(kept).toHaveLength(1)
-		expect(byRecord(people.a).name5).toEqual({ B: kept[0] })
-		expect(cells(people.b)).toEqual(cells(people.a))
-		const lost = kept[0] === 'by Arthur' ? 'by Basia' : 'by Arthur'
-		expect(notices.slice(told).filter((n) => n.includes(`wasn't saved: ${lost}`))).toHaveLength(1)
+		for (const side of [people.a, people.b]) {
+			expect(byRecord(side)).toEqual({ name1: {}, name2: {}, name3: {}, name5: { B: 'by Arthur', C: 'by Basia' }, name6: {} })
+			expect(cells(side).A3).toBeUndefined()
+		}
+		expect(losses(told)).toEqual([])
+	})
+
+	test.each(orders)('rows inserted by both at one place at the same moment: both kept, the winner’s first, typing kept (%s)', async (order) => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(records(), 20)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.a.session.type('B3', 'new by Arthur')
+			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 2))
+			both.b.session.type('B4', 'new by Basia')
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const rowsOf = (side: typeof people.a) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((row) => cells(side)[`A${row}`] ?? cells(side)[`B${row}`] ?? '')
+		const winnerFirst = order === 'first wins' ? ['new by Arthur', '', 'new by Basia'] : ['', 'new by Basia', 'new by Arthur']
+		for (const side of [people.a, people.b]) expect(rowsOf(side)).toEqual(['name1', 'name2', ...winnerFirst, 'name3', 'name4', 'name5', 'name6'])
+		expect(losses(told)).toEqual([])
+	})
+
+	test.each(orders)('a column inserted while someone inserts a row: both apply, and what each typed stays beside its record (%s)', async (order) => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(records(true), 20)
+			// Each types beside name5 as their own change left it: in the new column B, and right of v5 in row 6.
+			both.a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			both.a.session.type('B5', 'by Arthur')
+			both.b.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.b.session.type('C6', 'by Basia')
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		for (const side of [people.a, people.b]) {
+			expect(byRecord(side).name5).toEqual({ B: 'by Arthur', C: 'v5', D: 'by Basia' })
+			expect(byRecord(side).name4).toEqual({ C: 'v4' })
+		}
+		expect(losses(told)).toEqual([])
+	})
+
+	test.each(orders)("offline, a row inserted and two cells typed above it, against a column inserted right of everything: nothing is lost (%s)", async (order) => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		const start = records(true)
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(start, 5)
+			both.offline()
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 4, 1))
+			await Bun.sleep(10)
+			both.a.session.type('C1', 'c1 by Arthur')
+			await Bun.sleep(10)
+			both.a.session.type('C2', 'c2 by Arthur')
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 5, 1))
+			await Bun.sleep(10)
+			both.online()
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const before = readSheetNote(start).spreadsheet
+		const expected = { ...byAddress(insertLines(insertLines(before, 's1', 'row', 4, 1), 's1', 'col', 5, 1)), C1: 'c1 by Arthur', C2: 'c2 by Arthur' }
+		for (const side of [people.a, people.b]) expect(cells(side)).toEqual(expected)
+		expect(losses(told)).toEqual([])
+	})
+
+	test.each(orders)("a sort racing a sort of the same rows: the loser's is undone and told, and what it typed outside them stays (%s)", async (order) => {
+		const { sortRange } = await import('./sort')
+		const told = notices.length
+		const range = { start: { row: 0, col: 0 }, end: { row: 5, col: 1 } }
+		const sortBy = (col: number, descending: boolean) => (s: Spreadsheet) => sortRange(s, 's1', range, [{ col, descending }], false, (row, c) => s.cells.find((cell) => cell.cell === formatCell({ row, col: c }))?.input ?? null)
+		const start = noteText(Object.fromEntries([1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `name${n}`], [`B${n}`, String((n * 7) % 6)]])))
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(start, 20)
+			both.a.session.apply(sortBy(0, true))
+			both.a.session.type('D1', 'note by Arthur')
+			both.b.session.apply(sortBy(1, false))
+			both.b.session.type('D2', 'note by Basia')
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const before = readSheetNote(start).spreadsheet
+		const winner = order === 'first wins' ? sortBy(0, true) : sortBy(1, false)
+		for (const side of [people.a, people.b]) expect(cells(side)).toEqual({ ...byAddress(winner(before)), D1: 'note by Arthur', D2: 'note by Basia' })
+		expect(losses(told)).toEqual(['Oxidian: Someone changed the rows of Sheet 1 at the same moment, so your change to its rows was undone.'])
+	})
+
+	test.each(orders)('a cell typed just before one’s own row insert, raced by a column insert, stays beside its record (%s)', async (order) => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		const people = await idsInOrder(order, async () => {
+			const both = await pair(records(true), 20)
+			// Basia acts first here, so 'first wins' is hers.
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			both.a.session.type('C5', 'note for name5')
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		for (const side of [people.a, people.b]) expect(byRecord(side).name5).toEqual({ C: 'v5', D: 'note for name5' })
+		expect(losses(told)).toEqual([])
+	})
+
+	test("a winner's two changes sent together: the loser's is done again after both, nothing told (guard: the winner's batch is one)", async () => {
+		const { deleteLines, insertLines } = await import('./structure')
+		const told = notices.length
+		const start = records(true)
+		const people = await idsInOrder('first wins', async () => {
+			const both = await pair(start, 20)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
+			await Bun.sleep(250)
+			return both
+		})
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const before = readSheetNote(start).spreadsheet
+		const expected = byAddress(deleteLines(insertLines(insertLines(before, 's1', 'row', 2, 1), 's1', 'col', 1, 1), 's1', 'row', 4, 1))
+		for (const side of [people.a, people.b]) expect(cells(side)).toEqual(expected)
+		expect(losses(told)).toEqual([])
+	})
+
+	test("a race is settled once for all of one author's changes in it, both devices alike (guard: the first two changes decide)", async () => {
+		const { deleteLines, insertLines } = await import('./structure')
+		const told = notices.length
+		const both = await pair(records(), 20)
+		const random = Math.random
+		// Ids by the order changes are made: Arthur's, then Basia's two: hers beat his only by her second's.
+		const ids = [0.5, 0.7, 0.3]
+		let next = 0.8
+		Math.random = () => ids.shift() ?? (next += 0.001)
+		try {
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			both.b.session.apply((s) => insertLines(s, 's1', 'row', 5, 1))
+			both.b.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+			await Bun.sleep(250)
+		} finally {
+			Math.random = random
+		}
+		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+		// Arthur's insert at row 3 won: Basia's insert (before name6) and deletion (of name1) done after it.
+		for (const side of [both.a, both.b]) expect(cells(side)).toEqual({ A1: 'name2', A3: 'name3', A4: 'name4', A5: 'name5', A7: 'name6' })
+		expect(losses(told)).toEqual([])
+	})
+
+	/**
+	 * Arthur inserts a row below the last record, a change that leaves the note's text as it was (asserted: it is what
+	 * the two tests below are about), and Basia receives it; then Arthur types B5 while Basia makes `theirs`.
+	 */
+	async function rowBelowRecordsThenB5(order: Order, theirs: (s: Spreadsheet) => Spreadsheet) {
+		const { insertLines } = await import('./structure')
+		return idsInOrder(order, async () => {
+			const both = await pair(records(), 20)
+			// (A view's first send also writes the note's table of values: one made first leaves the row alone in the next.)
+			both.a.session.type('E1', 'ready')
+			await Bun.sleep(80)
+			const before = both.a.ytext.toString()
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 20, 1))
+			await Bun.sleep(80)
+			expect(both.a.ytext.toString()).toBe(before)
+			both.a.session.type('B5', 'for name5')
+			both.b.session.apply(theirs)
+			await Bun.sleep(200)
+			return both
+		})
+	}
+
+	test("a row inserted below the last record (the text left as it was) doesn't make the next edit look raced", async () => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		// (Arthur's change wins every race here: the one the edit was wrongly taken to race never got a say.)
+		const people = await rowBelowRecordsThenB5('first wins', (s) => insertLines(s, 's1', 'row', 2, 1))
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		for (const side of [people.a, people.b]) expect(byRecord(side).name5).toEqual({ B: 'for name5' })
+		expect(losses(told)).toEqual([])
+	})
+
+	test("nor makes that row change lose a race the other person's change never ran with it", async () => {
+		const { sortRange } = await import('./sort')
+		const told = notices.length
+		// (Arthur's row loses to Basia's sort, which has no exact way to compose with a row inside it: credited to B5's send, it
+		// would be undone, with a notice saying so. Basia sorted with the row already in her sheet, so nothing raced it.)
+		const range = { start: { row: 0, col: 0 }, end: { row: 25, col: 2 } }
+		const people = await rowBelowRecordsThenB5('last wins', (s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null))
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		for (const side of [people.a, people.b]) {
+			expect(cells(side).A1).toBe('name6')
+			expect(byRecord(side).name5).toEqual({ B: 'for name5' })
+		}
+		expect(notices.slice(told)).toEqual([])
 	})
 
 	test('with a device of an older version on either side, the race ends as it did before', async () => {

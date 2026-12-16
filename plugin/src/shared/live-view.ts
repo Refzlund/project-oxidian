@@ -29,13 +29,14 @@ export interface LiveLink {
 
 /**
  * Another device's structural change, as the binding hands it over (`ArrivedOp` in sync-client): the change as its
- * view made it, how many of this view's latest sends its author hadn't received, and whether some of its author's
- * earlier ones never arrived.
+ * view made it, how many of this view's latest sends its author hadn't received, whether what it raced can't be
+ * told (some of its author's earlier ones never arrived), and its author's binding (whose changes come in order).
  */
 export interface LiveArrival {
 	op: unknown
 	unseen: number
 	gap: boolean
+	author: string
 }
 
 /** What a view implements to be bound live (see `LiveTextView` in sync-client, which these feed). */
