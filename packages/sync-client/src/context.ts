@@ -5,6 +5,7 @@ import { LIMITS, utf8 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
 import type { NoteDocs } from './live-notes';
+import type { NoteMerges } from './note-merges';
 import type { Progress } from './progress';
 import type { Clock, LocalStore, VaultFs } from './ports';
 import type { Transfers } from './transfers';
@@ -58,6 +59,8 @@ export interface Ctx {
 	configAdopted: string[];
 	/** Where a plugin's new code files wait until all of them are here (see `PluginStaging`). */
 	staging?: PluginStaging;
+	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
+	merges: NoteMerges;
 }
 
 export const CONFIG_BACKUP = '.oxidian/config-backup/';

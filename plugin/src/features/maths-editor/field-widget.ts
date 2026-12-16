@@ -28,6 +28,10 @@
 	→ GOTCHA: `setValue` doesn't replace a formula that is an `align`, `gather` or `multline` environment:
 	  MathLive keeps the environment and puts the new value in its first cell (`''` leaves it empty). So
 	  after `setValue` the field is checked against what a new field holds (`runtime.fieldValue`).
+	→ GOTCHA: a field draws its formula exactly as the static drawing does, but not in the same place (inline a
+	  few pixels right and down; a display block's at the left, not centred). So a press on the drawing is carried
+	  over to the field relative to the maths (`pointInField`) before MathLive is asked for its caret there. Asked
+	  as it came, a press on a fraction's numerator put the caret at the field's start (the owner, 2026-12-16).
 */
 
 import { redo, undo } from '@codemirror/commands'
@@ -340,20 +344,73 @@ export function hostOfFormula(view: EditorView, formula: Formula): HTMLElement |
 	return null
 }
 
+/** A point in the viewport, as a press gives it (`clientX`, `clientY`). */
+type ViewportPoint = { x: number; y: number }
+
+/**
+ * @description The box of the maths MathLive draws, in a formula's static drawing or in its field: its `.ML__latex`
+ * element, the box MathLive's `getOffsetFromPoint` measures a point against.
+ * @param root - the drawing, or the field's shadow root
+ * @returns the box in the viewport, or null when there is none (a formula MathLive couldn't draw shows as text)
+ */
+function mathsBox(root: ParentNode): DOMRect | null {
+	return root.querySelector('.ML__latex')?.getBoundingClientRect() ?? null
+}
+
+/**
+ * @description Where a press on a formula's drawing falls in the field that took the drawing's place: the same spot
+ * of the maths. MathLive draws the formula alike in both, glyph for glyph, but the field's maths lies elsewhere: an
+ * inline field's own padding moves it right and its taller box moves the line down, and a display field's maths
+ * starts at the left where the drawing is centred (measured in Obsidian 1.15.1). Asked as it came, the press meant
+ * another part of the formula, or a point off it, which MathLive 0.111.4's `getOffsetFromPoint` answers with the
+ * start (left of the maths, or more than 8 px above it: the top of a full-size fraction's numerator) or the end
+ * (right of it, or more than 8 px below).
+ * @param at - the press
+ * @param drawn - the drawing's maths box as it was pressed (`mathsBox`), or null when there was none
+ * @param field - the field in its place, drawn (focusing it draws it at once: MathLive's `onFocus`)
+ * @returns the point to ask the field for; the press itself when either box is missing
+ */
+function pointInField(at: ViewportPoint, drawn: DOMRect | null, field: MathfieldElement): ViewportPoint {
+	const shown = field.shadowRoot ? mathsBox(field.shadowRoot) : null
+	if (!drawn || !shown) return at
+	return { x: shown.left + at.x - drawn.left, y: shown.top + at.y - drawn.top }
+}
+
 /**
  * @description Makes a formula's element a field (if it isn't one) and puts the focus in it; in a window
  * where fields don't work (`MathRuntime.editsIn`), shows its LaTeX for editing as text instead.
- * @param host - the widget's element
+ * @param pressed - the widget's element (as pressed: moving the note's cursor may draw the formula in a new one)
  * @param at - where the caret goes: the start, the end, an offset in the field (clamped to it), or the
- *   point pressed (viewport coordinates)
+ *   point pressed (viewport coordinates): on the drawing, the caret goes to the same spot of the maths in the
+ *   field that replaces it (`pointInField`)
  * @returns whether the formula is now being edited: a field took the focus, or its LaTeX shows with the
- *   note's cursor in it (never in a read-only note)
+ *   note's cursor in it (never in a read-only note). The field may be in a new element, not `pressed`: find it by
+ *   its focus (`fieldTarget`).
  */
-export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x: number; y: number }): boolean {
-	const state = hostStates.get(host)
-	if (!state || state.view.state.readOnly) return false
-	if (!state.context.runtime.editsIn(host.ownerDocument)) return editAsText(state.view, host, at === 'end' ? 'end' : 'start')
-	if (state.floating) return openFloatingField(host, state, typeof at === 'object' ? 'end' : at)
+export function openField(pressed: HTMLElement, at: 'start' | 'end' | number | ViewportPoint): boolean {
+	const pressedState = hostStates.get(pressed)
+	if (!pressedState || pressedState.view.state.readOnly) return false
+	const { view } = pressedState
+	if (!pressedState.context.runtime.editsIn(pressed.ownerDocument)) return editAsText(view, pressed, at === 'end' ? 'end' : 'start')
+	if (pressedState.floating) return openFloatingField(pressed, pressedState, typeof at === 'object' ? 'end' : at)
+	// A press on the drawing is measured on it before anything moves. The drawing is the element's first child
+	// (`showMaths`), before a display block's answer.
+	const drawing = !pressedState.binding && typeof at === 'object' ? pressed.firstElementChild : null
+	const drawn = drawing ? mathsBox(drawing) : null
+
+	// The note's cursor first, while the note still has the focus: the field takes it at once
+	// (`focusAtOnce`), and a transaction with the note unfocused would close a callout over its formula
+	// (Obsidian's Live Preview draws a callout as one widget then). It closes at the next change instead.
+	// → GOTCHA: moving the cursor can draw the formula anew, in a new element: one that starts its line is, when the
+	//   line becomes the active one (Obsidian's `cm-active`, CodeMirror's `highlightActiveLine`). So the field goes
+	//   into the element drawing the formula after the move. Made before it, the field went with the old element, and
+	//   a press on such a formula, the cursor on another line, opened nothing (2026-12-16).
+	const formula = formulaOfHost(view, pressed)
+	cursorToFormula(view, pressed)
+	const host = pressed.isConnected ? pressed : formula && hostOfFormula(view, formula)
+	const state = host && hostStates.get(host)
+	if (!host || !state) return false
+
 	let field = state.binding?.field
 	if (!field) {
 		const { runtime, mathsKeyboard, configureField } = state.context
@@ -363,15 +420,14 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 		showMaths(host, field)
 		state.binding = bindField(host, field)
 	}
-	// The note's cursor first, while the note still has the focus: the field takes it at once
-	// (`focusAtOnce`), and a transaction with the note unfocused would close a callout over its formula
-	// (Obsidian's Live Preview draws a callout as one widget then). It closes at the next change instead.
-	cursorToFormula(state.view, host)
 	field.focus()
 	if (at === 'start') field.position = 0
 	else if (at === 'end') field.position = field.lastOffset
 	else if (typeof at === 'number') field.position = Math.min(at, field.lastOffset)
-	else field.position = field.getOffsetFromPoint(at.x, at.y)
+	else {
+		const point = pointInField(at, drawn, field)
+		field.position = field.getOffsetFromPoint(point.x, point.y)
+	}
 	return true
 }
 
