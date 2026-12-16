@@ -1,4 +1,3 @@
-import { merge3 } from '@oxidian/content';
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { LIMITS, SyncError, toBase64, utf8, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
@@ -56,7 +55,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 }
 
 async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Text[], last: string, disk: string, current: string): Promise<void> {
-	const merged = merge3(last, disk, current);
+	const merged = ctx.merges.merge(path, last, disk, current);
 	if ('text' in merged) {
 		setSegmentsText(texts, merged.text, 'disk');
 		if (merged.text !== disk && !ctx.held.has(rec.fileId)) await ctx.fs.writeText(path, merged.text);

@@ -7,6 +7,7 @@ import { Connection } from './connection';
 import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
+import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports } from './ports';
@@ -275,6 +276,7 @@ export class SyncEngine {
 			saveConflictLog: () => ports.store.set('conflict-log', this.ctx.conflictLog),
 			refused: new Map(),
 			held: new Set(),
+			merges: ports.merges ?? new NoteMerges(),
 			again: (path) => this.again.add(path),
 			movingFrom: (path) => {
 				for (const from of this.movesFrom.keys()) if (from.endsWith('/') ? path.startsWith(from) : path === from) return true;
@@ -1090,14 +1092,13 @@ export class SyncEngine {
 		}
 
 		// Now on demand: files kept here start their quiet period now, rather than going at once.
-		const used = await this.usedTimes();
-		let touched = false;
-		for (const r of this.tree.all()) {
-			if (!within(r.path, folder) || r.placeholder || modeFor(r.path, this.modes) !== 'demand' || modeFor(r.path, before) === 'demand') continue;
-			used[r.fileId] = this.clock().now();
-			touched = true;
-		}
-		if (touched) await this.ports.store.set(USED, used);
+		const starting = this.tree.all().filter((r) => within(r.path, folder) && !r.placeholder && modeFor(r.path, this.modes) === 'demand' && modeFor(r.path, before) !== 'demand');
+		if (starting.length)
+			await this.usingUsed(async () => {
+				const used = await this.usedTimes();
+				for (const r of starting) used[r.fileId] = this.clock().now();
+				await this.ports.store.set(USED, used);
+			});
 
 		// Placeholders now kept: downloaded, now or on a later pass.
 		const wanted = this.tree.all().filter((r) => r.placeholder && within(r.path, folder) && modeFor(r.path, this.modes) === 'keep');
@@ -1267,6 +1268,25 @@ export class SyncEngine {
 		return (await this.ports.store.get<Record<string, number>>(USED)) ?? {};
 	}
 
+	/** The turn of the last task given `usingUsed`: the next one starts after it. */
+	private usedTurn: Promise<void> = Promise.resolve();
+
+	/**
+	 * Runs `task` once every task given here before it is done, so what it reads of `USED` is still true when it writes
+	 * or acts on it. Every write of `USED` goes through here: the map is read and written whole, so two writers at once
+	 * keep only one's change (a mark made while a clean-up ran was lost, and the file cleared while in use).
+	 * @returns what `task` returns; its failure is the caller's, and the next task runs all the same
+	 */
+	private usingUsed<T>(task: () => Promise<T>): Promise<T> {
+		const run = this.usedTurn.then(task);
+		// Only the order is kept here: the failure reaches the caller through `run`.
+		this.usedTurn = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run;
+	}
+
 	/** Whether the server gives notes' frontmatter (else notes can't be placeholders: they'd lose their properties). */
 	private headsServed(): boolean {
 		return !this.serverVersion || !olderVersion(this.serverVersion, NOTE_HEADS_SERVER);
@@ -1331,13 +1351,20 @@ export class SyncEngine {
 		return this.tree.all().filter((r) => r.placeholder && within(r.path, path)).map((r) => r.path);
 	}
 
-	/** The person used a file here (opened it, or opened a note embedding it): its quiet period starts again. */
-	async markUsed(path: string): Promise<void> {
-		const rec = this.tree.get(path);
-		if (!rec) return;
-		const used = await this.usedTimes();
-		used[rec.fileId] = this.clock().now();
-		await this.ports.store.set(USED, used);
+	/**
+	 * The person used a file here (opened it, or opened a note embedding it): its quiet period starts again. Marks
+	 * may be made at any time, several at once, and while a clean-up runs (`evictIdle`): none is lost. One made while
+	 * a clean-up is deciding on that very file waits for it, so it lands after: a file cleared then comes down again
+	 * when it's next needed.
+	 */
+	markUsed(path: string): Promise<void> {
+		return this.usingUsed(async () => {
+			const rec = this.tree.get(path);
+			if (!rec) return;
+			const used = await this.usedTimes();
+			used[rec.fileId] = this.clock().now();
+			await this.ports.store.set(USED, used);
+		});
 	}
 
 	/**
@@ -1484,9 +1511,15 @@ export class SyncEngine {
 		if (await this.moveWaiting(given.fileId)) await this.resendPlaceholderMoves();
 		const rec = this.tree.byFile(given.fileId);
 		if (!rec?.placeholder) return;
-		const remote = await this.api.file(rec.fileId);
+		// Named while it comes down (`current`, `file`), so a view waiting for it can tell its download from other work.
+		// A file's chunks replace `file` with their own count (`Transfers.download`); a note counts no bytes.
+		const named = this.progressOf.current;
+		const file = { path: rec.path, bytesDone: 0, bytesTotal: rec.placeholder.size };
+		this.progressOf.current = rec.path;
+		this.progressOf.file = file;
 		this.fetching.add(rec.fileId);
 		try {
+			const remote = await this.api.file(rec.fileId);
 			if (rec.kind === 'note') {
 				// The server's segments are taken as they are: this device holds none of the note, so there is
 				// nothing to move onto them (adopting from an empty document would read as a clash).
@@ -1500,6 +1533,8 @@ export class SyncEngine {
 			}
 		} finally {
 			this.fetching.delete(rec.fileId);
+			this.progressOf.current = named;
+			if (this.progressOf.file === file) this.progressOf.file = null;
 		}
 	}
 
@@ -1606,20 +1641,35 @@ export class SyncEngine {
 				try {
 					await this.ready;
 					if (this.progressOf.paused || !this.headsReady()) return resolve(0);
-					const used = await this.usedTimes();
+					// Read once to find what may be idle; each file found is read again, and cleared, in its own turn of
+					// `usingUsed`, so a mark made since (`markUsed`) keeps it.
+					const seen = await this.usedTimes();
 					const now = this.clock().now();
+					const started: string[] = [];
 					for (const rec of this.tree.all()) {
 						if (rec.placeholder || modeFor(rec.path, this.modes) !== 'demand') continue;
-						const last = used[rec.fileId];
+						const last = seen[rec.fileId];
 						// Never seen used since it went on demand (a record from before): its clock starts now.
 						if (last === undefined) {
-							used[rec.fileId] = now;
+							started.push(rec.fileId);
 							continue;
 						}
 						if (now - last < idleMs) continue;
-						if (await this.clearToPlaceholder(rec)) cleared++;
+						const done = await this.usingUsed(async () => {
+							// Any other time than the one read above is a mark made since: kept, whatever the clock says
+							// (`evictIdle(0)` would otherwise clear a file marked in the same millisecond).
+							if ((await this.usedTimes())[rec.fileId] !== last) return false;
+							return this.clearToPlaceholder(rec);
+						});
+						if (done) cleared++;
 					}
-					await this.ports.store.set(USED, used);
+					if (started.length)
+						await this.usingUsed(async () => {
+							const used = await this.usedTimes();
+							// A mark made meanwhile is the newer word.
+							for (const id of started) used[id] ??= now;
+							await this.ports.store.set(USED, used);
+						});
 				} catch (e) {
 					this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
 				} finally {
@@ -1888,6 +1938,8 @@ export class SyncEngine {
 		};
 		count(this.movesTo, to, 1);
 		count(this.movesFrom, from, 1);
+		let recorded!: () => void;
+		this.lastMove = new Promise((resolve) => (recorded = resolve));
 		this.enqueue(async () => {
 			// Not pending at `from` from here on: the move's own look at `from` (a note renamed to `.txt`) is a delete.
 			// → NOTE: kept until the end, that delete would only wait for the next pass's scan; no test tells the two apart.
@@ -1896,8 +1948,24 @@ export class SyncEngine {
 				await task();
 			} finally {
 				count(this.movesTo, to, -1);
+				recorded();
 			}
 		});
+	}
+
+	/** Settles once the last move queued so far has run (see `movesRecorded`). */
+	private lastMove: Promise<void> = Promise.resolve();
+
+	/**
+	 * Waits until every move of a file or folder queued so far (renamed in the vault, told to sync) has run, so sync's
+	 * records (`fileIdOf`, `placeholderOf`, `placeholders`) are at the moved paths. Moves queued after the call
+	 * aren't waited for. Waits behind whatever the queue holds before the last move, not after it: uploads or
+	 * downloads queued later don't hold it up. A move that failed counts as run (its file is looked at again).
+	 * → GOTCHA: a rename sync hasn't been told of yet (its vault event not delivered to sync) isn't queued, so this
+	 *   resolves without it.
+	 */
+	movesRecorded(): Promise<void> {
+		return this.lastMove;
 	}
 
 	private drainAgain(): void {

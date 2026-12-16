@@ -256,6 +256,7 @@ describe('the status bar during a long sync', () => {
 		pull: null,
 		log: { position: 0, head: 0 },
 		current: null,
+		file: null,
 		uploaded: { files: 0, bytes: 0 },
 		downloaded: { files: 0, bytes: 0 },
 		synced: 0,
