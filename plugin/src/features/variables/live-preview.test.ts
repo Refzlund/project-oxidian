@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { StateField } from '@codemirror/state'
-import type { EditorView } from '@codemirror/view'
+import { EditorState, StateField } from '@codemirror/state'
+import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 
 // Obsidian's Live Preview flag, always on. (Bun shares module mocks between test files.)
 const livePreview = StateField.define<boolean>({ create: () => true, update: (v) => v })
@@ -40,27 +40,63 @@ describe('hiding the \\ of \\$ with rendered editing', () => {
 	})
 })
 
-describe('what of the note is drawn (`isVisible`), in a viewport of 0–100 whose one visible range is 30–60', () => {
+describe('what of the note is drawn (`isVisible`): in the viewport, and hidden by no replacement from the editor’s state', () => {
+	/** A widget standing in for a replacement's drawing (a fold's marker, a callout, a formula). */
+	class Drawing extends WidgetType {
+		toDOM() {
+			return document.createElement('span')
+		}
+	}
+
 	/**
-	 * A view whose visible ranges leave out 0–30 and 60–100, as CodeMirror's leave out a replacement of 20 characters
-	 * or more (a formula drawn as maths) at the viewport's start and at its end.
+	 * The note `aaaa⏎bbbb⏎cccc⏎dddd` (lines at 0–4, 5–9, 10–14, 15–19), with replacements from its state and marks,
+	 * seen through a viewport of 0–19 unless given.
 	 */
-	const view = { viewport: { from: 0, to: 100 }, visibleRanges: [{ from: 30, to: 60 }] } as unknown as EditorView
-	const drawn = (from: number, to = from) => isVisible(view, from, to)
+	function drawnIn(replacements: [number, number][], options: { marks?: [number, number][]; viewport?: { from: number; to: number } } = {}) {
+		const ranges = [
+			...replacements.map(([from, to]) => Decoration.replace({ widget: new Drawing() }).range(from, to)),
+			...(options.marks ?? []).map(([from, to]) => Decoration.mark({ class: 'mark' }).range(from, to))
+		]
+		const decorations = StateField.define({
+			create: () => Decoration.set(ranges, true),
+			update: (value) => value,
+			provide: (field) => EditorView.decorations.from(field)
+		})
+		const state = EditorState.create({ doc: 'aaaa\nbbbb\ncccc\ndddd', extensions: [decorations] })
+		const view = { state, viewport: options.viewport ?? { from: 0, to: 19 } }
+		return (from: number, to = from) => isVisible(view, from, to)
+	}
 
-	test('a place in the visible range, or at its edge, is drawn', () => {
-		expect([drawn(45), drawn(30), drawn(60)]).toEqual([true, true, true])
+	test('the place right after a drawing on its own line is drawn, as at its start, and the drawing’s own stretch: a formula and its answer', () => {
+		const drawn = drawnIn([[5, 9]])
+		expect([drawn(9), drawn(5), drawn(5, 9)]).toEqual([true, true, true])
 	})
 
-	test('a place at an edge of the viewport is drawn, though no visible range reaches it: the answer right after a long formula ending the note', () => {
-		expect([drawn(100), drawn(0)]).toEqual([true, true])
+	test('what lies strictly inside a replacement is not', () => {
+		const drawn = drawnIn([[5, 9]])
+		expect([drawn(7), drawn(6, 8)]).toEqual([false, false])
 	})
 
-	test('a place or stretch wholly inside what the visible ranges leave out is not, nor one outside the viewport', () => {
-		expect([drawn(10), drawn(80), drawn(5, 20), drawn(70, 90), drawn(101), drawn(120, 130)]).toEqual([false, false, false, false, false, false])
+	test('the end of a replacement begun on an earlier line is not: a folded section’s or a callout’s last line, the note’s end included', () => {
+		const drawn = drawnIn([[4, 19]])
+		expect([drawn(19), drawn(14), drawn(12, 19)]).toEqual([false, false, false])
 	})
 
-	test('a stretch reaching an edge of the viewport or a visible range is: a `$$` block that is the whole note, and its answer', () => {
-		expect([drawn(0, 20), drawn(70, 100), drawn(10, 30), drawn(0, 100)]).toEqual([true, true, true, true])
+	test('the place where a replacement begins is: the end of a heading whose section is folded', () => {
+		const drawn = drawnIn([[4, 14]])
+		expect([drawn(4), drawn(15)]).toEqual([true, true])
+	})
+
+	test('a stretch ending where a drawing ends, begun after it on the drawing’s own first line, is: an indented block and its answer', () => {
+		expect(drawnIn([[10, 19]])(12, 19)).toBe(true)
+	})
+
+	test('a mark hides nothing', () => {
+		expect(drawnIn([], { marks: [[5, 9]] })(7)).toBe(true)
+	})
+
+	test('nothing outside the viewport is drawn', () => {
+		const drawn = drawnIn([], { viewport: { from: 0, to: 9 } })
+		expect([drawn(9), drawn(10), drawn(15, 19)]).toEqual([true, false, false])
 	})
 })

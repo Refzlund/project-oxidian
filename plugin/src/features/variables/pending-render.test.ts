@@ -38,8 +38,7 @@ describe('Live Preview', () => {
 	/** Enough of a view for the decorations: the whole note is visible. */
 	const viewOf = (text: string) => {
 		const state = editorState(text, [], true)
-		const whole = { from: 0, to: state.doc.length }
-		return { state, viewport: whole, visibleRanges: [whole] } as unknown as EditorView
+		return { state, viewport: { from: 0, to: state.doc.length } } as unknown as EditorView
 	}
 
 	test('puts "working…" where the answer goes, spaced as the answer would be; nothing for a quiet one', () => {

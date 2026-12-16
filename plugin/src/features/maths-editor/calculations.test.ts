@@ -13,6 +13,8 @@ useTestDom()
 // Obsidian's DOM helpers (`createSpan`), which the answer's widget is drawn with.
 await import('../../testing/obsidian-dom')
 const { StateField } = await import('@codemirror/state')
+const { Decoration, EditorView, WidgetType } = await import('@codemirror/view')
+const { codeFolding, foldEffect, foldedRanges } = await import('@codemirror/language')
 // Live Preview is on in these editors: Obsidian's field says so (the stand-in module's is a placeholder).
 const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
 const obsidian = await import('obsidian')
@@ -181,10 +183,11 @@ describe('a formula’s answer, with the formula edited in a field', () => {
 	})
 })
 
-describe('a formula of 20 characters or more asking with its own `=` at the end of the note', () => {
+describe('a formula of 20 characters or more asking with its own `=`, where no visible range reaches its answer’s place', () => {
 	/**
 	 * The owner's formula (2026-12-16), which showed no answer at the end of his note while a trailing space made it
-	 * answer: CodeMirror's visible ranges leave out a replacement this long, so none reaches the place after it.
+	 * answer: CodeMirror's visible ranges leave out a replacement from the editor's state this long, so none reaches
+	 * the place after it when nothing drawn follows.
 	 */
 	const formula = '$\\dfrac12\\cdot\\dfrac34=$'
 
@@ -221,6 +224,73 @@ describe('a formula of 20 characters or more asking with its own `=` at the end 
 		await settle()
 		expect(inVisibleRange(view, view.state.doc.toString().indexOf('\n\nAfter'))).toBe(true)
 		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+
+	test('on a heading whose section is folded: the formula and the fold right after it are left out as one stretch', async () => {
+		const view = note(`|Text\n\n# Sum ${formula}\nSome long text in the section.\n\n# Next\n\nMore`, [codeFolding()])
+		const heading = view.state.doc.line(3)
+		// Obsidian's fold of a heading's section: from the heading's line end to its last line's end (`foldService`).
+		view.dispatch({ effects: foldEffect.of({ from: heading.to, to: view.state.doc.line(4).to }) })
+		await settle()
+		expect(inVisibleRange(view, heading.to)).toBe(false)
+		expect(answerIn(view)?.textContent).toBe(' 0.375')
+	})
+})
+
+describe('an answer whose line a fold or a callout hides', () => {
+	/** A widget standing in for Obsidian 1.15.1's callout, drawn as one block. */
+	class CalloutStandIn extends WidgetType {
+		eq() {
+			return true
+		}
+		toDOM() {
+			return window.document.createElement('div') as unknown as HTMLElement
+		}
+	}
+
+	/**
+	 * Obsidian's callout in Live Preview, for a callout that ends the note: a block replacing its lines, not inclusive
+	 * at its end, as Obsidian draws one there (measured in Obsidian 1.15.1: an empty line shows below it, and an answer
+	 * placed at its end stood on that line).
+	 */
+	const callout = StateField.define({
+		create: (state) => {
+			const from = state.doc.toString().indexOf('> [!note]')
+			return Decoration.set([Decoration.replace({ widget: new CalloutStandIn(), block: true, inclusiveEnd: false }).range(from, state.doc.length)])
+		},
+		update: (value, tr) => value.map(tr.changes),
+		provide: (field) => EditorView.decorations.from(field)
+	})
+
+	/** The note's last section, `## Costs`, folded as Obsidian folds it: from the heading's line end to the note's end. */
+	function foldLastSection(view: View) {
+		const heading = view.state.doc.line(view.state.doc.toString().split('\n').indexOf('## Costs') + 1)
+		view.dispatch({ effects: foldEffect.of({ from: heading.to, to: view.state.doc.length }) })
+	}
+
+	for (const [kind, last, answer] of [
+		['a calculation', 'Total: 1200 + 300 =', ' 1500'],
+		['the owner’s formula', '$\\dfrac12\\cdot\\dfrac34=$', ' 0.375']
+	]) {
+		test(`${kind} in the note’s last section: answered, but not once the section is folded`, async () => {
+			const view = note(`|# Intro\n\nText\n\n## Costs\n\nRent 1200\n${last}`, [codeFolding()])
+			await settle()
+			expect(answerIn(view)?.textContent).toBe(answer)
+			foldLastSection(view)
+			await settle()
+			// The fold reaches the viewport's end, which an earlier fix counted as drawn.
+			expect(foldedRanges(view.state).size === 1 && view.viewport.to === view.state.doc.length).toBe(true)
+			expect(answerIn(view)).toBeNull()
+		})
+	}
+
+	test('a calculation on a callout’s last line, the callout ending the note: answered as text, but not once the callout is a widget', async () => {
+		const text = '|Text\n\n> [!note] Sum\n> 2 + 3 ='
+		expect(answerIn(note(text))?.textContent).toBe(' 5')
+		const view = note(text, [callout])
+		await settle()
+		expect(view.viewport.to).toBe(view.state.doc.length)
+		expect(answerIn(view)).toBeNull()
 	})
 })
 
@@ -410,6 +480,12 @@ describe('a display block’s answer (`$$⏎…=⏎$$`): inside the block, after
 		expect(view.visibleRanges).toEqual([])
 		expect(placed(view)).toMatchObject({ answer: ' 0.375', inside: true, inLine: false })
 	})
+	test('a block indented in a list item, drawn from its first line’s start, before the `$$` its calculation starts at', async () => {
+		const view = note('|- Item\n\n  $$\n  4 + 5 =\n  $$\n\nafter')
+		await settle()
+		expect(placed(view)).toMatchObject({ answer: ' 9', inside: true, inLine: false })
+	})
+
 	test('a block in a quote, drawn in its line after the quote’s marks', async () => {
 		const view = note('|Intro\n\n> $$\n> 4 + 5 =\n> $$\n\nafter')
 		await settle()

@@ -510,22 +510,42 @@ export function escapeDecorations(view: EditorView): { hidden: Range<Decoration>
 }
 
 /**
- * @description Whether a place, or a stretch, of the note is drawn: in the viewport, reaching one of its visible
- * ranges or one of its edges. What lies wholly inside what the visible ranges leave out (a long replacement, a long
- * line's undrawn part) isn't.
- * → GOTCHA: a visible range alone doesn't tell. CodeMirror's leave out any replacement of 20 characters or more
- *   (a formula drawn as maths), and none is empty, so the place right after a formula that long ending the viewport
- *   lies in none: `$\dfrac12\cdot\dfrac34=$` ending the note showed no answer, while a space after it (a range of
- *   its own) or a shorter formula (left in its range) did, and a `$$` block that was the whole note neither.
+ * @description Whether a place, or a stretch, of the note is drawn: in the viewport, and hidden by no replacement from
+ * the editor's state (a fold, Obsidian's callout, a formula's drawing). A replacement hides what lies strictly inside
+ * it, and what ends where it ends when the replacement began on a line before the one the place or stretch starts on:
+ * a fold or a callout swallows the lines it covers, and a widget at its end stood after the fold's marker or below the
+ * callout. A formula's own drawing begins on the line its calculation starts on (an indented block's at that line's
+ * start), so the answer right after it is drawn.
+ * → GOTCHA: not CodeMirror's `visibleRanges`, which leave out a replacement from the editor's state of 20 characters
+ *   or more, are never empty, and leave out two such replacements side by side as one stretch. The place right after a
+ *   formula that long was in none when the formula ended the note (`$\dfrac12\cdot\dfrac34=$` there showed no answer),
+ *   or when a fold followed it on a heading's line. Counting the viewport's edges as drawn as well was no better: a
+ *   folded last section and a callout ending the note end there too.
+ * → NOTE: only the state's decorations are read, as CodeMirror reads them for its layout: a view plugin's are asked of
+ *   the plugin, and this one's are being built. Folds, the maths drawings and Obsidian 1.15.1's callouts are the state's.
  * @param view - the editor
- * @param from - where the place or stretch starts
+ * @param from - where the place or stretch starts: a calculation's answer's place, a reference, a formula
  * @param to - where it ends: `from` for a place
  * (Exported for tests.)
  */
-export function isVisible(view: EditorView, from: number, to: number): boolean {
-	const { viewport, visibleRanges } = view
+export function isVisible(view: Pick<EditorView, 'state' | 'viewport'>, from: number, to: number): boolean {
+	const { viewport, state } = view
 	if (to < viewport.from || from > viewport.to) return false
-	return from <= viewport.from || to >= viewport.to || visibleRanges.some((range) => to >= range.from && from <= range.to)
+	const line = state.doc.lineAt(from).number
+	let hidden = false
+	for (const source of state.facet(EditorView.decorations)) {
+		if (typeof source === 'function') continue
+		source.between(from, to, (start, end, decoration) => {
+			// (A mark hides nothing; a widget, which takes no room, can't start before a place and reach it.)
+			if (!decoration.point || start >= from) return
+			if (to < end || (to === end && state.doc.lineAt(start).number < line)) {
+				hidden = true
+				return false
+			}
+		})
+		if (hidden) return false
+	}
+	return true
 }
 
 function referenceDecorations(
