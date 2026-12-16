@@ -60,7 +60,7 @@ async function menuOf(note: string, overrides: Partial<AnswerFacts> = {}) {
 describe('a number', () => {
 	test('a decimal that is a fraction: insert (as Tab and Alt-click do), show as a fraction, copy', async () => {
 		const menu = await menuOf('Half: 1/3 + 1/6 =')
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a fraction', 'Copy the value'])
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a fraction', 'Copy the value', "Don't calculate"])
 		expect(menu.after('insert')).toBe('Half: 1/3 + 1/6 = 0.5')
 		expect(menu.after('insert-latex')).toBe('Half: 1/3 + 1/6 = $0.5$')
 		expect(menu.after('exact')).toBe('Half: EXACTLY(1/3 + 1/6) =')
@@ -69,7 +69,7 @@ describe('a number', () => {
 
 	test('an exact fraction: insert, as LaTeX, show as a decimal', async () => {
 		const menu = await menuOf('EXACTLY(1/3 + 1/6) =')
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a decimal', 'Copy the value'])
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a decimal', 'Copy the value', "Don't calculate"])
 		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
 		expect(menu.after('exact')).toBe('1/3 + 1/6 =')
 	})
@@ -93,14 +93,14 @@ describe('a number', () => {
 
 	test('a formula: no exact edit (the command doesn’t reach formulas yet), the rest as for any answer', async () => {
 		const menu = await menuOf('=1/3')
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Copy the value'])
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Copy the value', "Don't calculate"])
 		expect(menu.after('insert')).toBe('=1/3 = 0.333333333333')
 	})
 
 	test('a LaTeX formula: inserted as text or as LaTeX', async () => {
 		const menu = await menuOf('$\\frac{1}{2} + \\frac{1}{3}$ =')
 		// "Toggle exact answer" reaches a formula, so the menu shows it as a fraction too.
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a fraction', 'Copy the value'])
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a fraction', 'Copy the value', "Don't calculate"])
 		expect(menu.after('exact')).toBe('$\\operatorname{EXACTLY}\\left(\\frac{1}{2} + \\frac{1}{3}\\right)$ =')
 		expect(menu.after('insert')).toBe('$\\frac{1}{2} + \\frac{1}{3}$ = 0.833333333333')
 		const exact = await menuOf('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ =')
@@ -184,7 +184,7 @@ describe('an answer with steps', () => {
 	test('show the steps, and write them after the paragraph, as the command does', async () => {
 		const note = 'Intro\nEXPAND(($x + 2)^2) =\nStill the paragraph\n\nAfter'
 		const menu = await menuOf(note)
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show the steps', 'Write the steps into the note', 'Copy the value'])
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show the steps', 'Write the steps into the note', 'Copy the value', "Don't calculate"])
 		const written = menu.after('write-steps')
 		expect(written.startsWith('Intro\nEXPAND(($x + 2)^2) =\nStill the paragraph\n\n> [!example]- Steps\n> $$\n')).toBe(true)
 		expect(written.endsWith('> $$\n\nAfter')).toBe(true)
@@ -209,5 +209,56 @@ describe('formulas (`latex/calculate.ts`)', () => {
 		const menu = await menuOf('$\\frac13$ + 1/6 =')
 		expect(menu.action('exact')?.label).toBe('Show as a fraction')
 		expect(menu.after('exact')).toBe('EXACTLY($\\frac13$ + 1/6) =')
+	})
+})
+
+describe('a display block (`$$` on lines of its own)', () => {
+	test('its answer is written inside it, after its own =, as LaTeX: moved out, the block would end in text', async () => {
+		const menu = await menuOf('Sum\n\n$$\n1 + 2 \\cdot 3 =\n$$\n\nafter')
+		expect(menu.labels).toEqual(['Insert the answer', 'Copy the value', "Don't calculate"])
+		expect(menu.after('insert')).toBe('Sum\n\n$$\n1 + 2 \\cdot 3 = 7\n$$\n\nafter')
+		// On one line, and an exact answer as its LaTeX.
+		const exact = await menuOf('$$\\operatorname{EXACTLY}(\\frac13 + \\frac16) =$$')
+		expect(exact.after('insert')).toBe('$$\\operatorname{EXACTLY}(\\frac13 + \\frac16) = \\frac{1}{2}$$')
+	})
+
+	test('in a quote, after the quote’s marks on its closing line', async () => {
+		const menu = await menuOf('> $$\n> 4 + 5 =\n> $$')
+		expect(menu.answer.result).toEqual({ value: 9 })
+		expect(menu.after('insert')).toBe('> $$\n> 4 + 5 = 9\n> $$')
+	})
+
+	test('followed by =, its answer goes after that = as for any formula', async () => {
+		const menu = await menuOf('$$1 + 2$$ =')
+		expect(menu.after('insert')).toBe('$$1 + 2$$ = 3')
+		expect(menu.after('insert-latex')).toBe('$$1 + 2$$ = $3$')
+	})
+})
+
+describe("Don't calculate", () => {
+	test('last in every note’s menu: the asking = written so that it asks nothing, drawn the same', async () => {
+		expect((await menuOf('$\\log_2 3$ =')).after('dont-calculate')).toBe('$\\log_2 3$ \\=')
+		expect((await menuOf('$\\log_2 3=$')).after('dont-calculate')).toBe('$\\log_2 3\\mathrel{=}$')
+		expect((await menuOf('$$\n1 + 2 \\cdot 3 =\n$$')).after('dont-calculate')).toBe('$$\n1 + 2 \\cdot 3 \\mathrel{=}\n$$')
+		expect((await menuOf('Total: 2 + 2 =')).after('dont-calculate')).toBe('Total: 2 + 2 \\=')
+		expect((await menuOf('=1/3')).after('dont-calculate')).toBe('\\=1/3')
+	})
+
+	test('not where the = is part of an assignment’s value: the mark would become what the variable holds', async () => {
+		expect((await menuOf('**$r = 1/2 =**')).action('dont-calculate')).toBeUndefined()
+		expect((await menuOf('**$r = $\\frac12$ =**')).action('dont-calculate')).toBeUndefined()
+		expect((await menuOf('$r = 1/2 =')).action('dont-calculate')).toBeUndefined()
+		// A calculation below one is its own.
+		expect((await menuOf('**$r = 2**\n\n$r * 3 =')).after('dont-calculate')).toBe('**$r = 2**\n\n$r * 3 \\=')
+	})
+
+	test('not in code, where a \\ would show; not in a drawing’s text; not where nothing can be written', async () => {
+		const note = '1/3 + 1/6 ='
+		const evaluation = await evaluated(note)
+		const answer = evaluation.answers[0]
+		const inCode = answerActions(answer, factsOf(note, evaluation, answer, { place: { text: note, query: answer.query, inCode: true } }))
+		expect(inCode.map((entry) => entry.id)).not.toContain('dont-calculate')
+		expect((await menuOf(note, { writesBlocks: false })).action('dont-calculate')).toBeUndefined()
+		expect((await menuOf(note, { place: null })).action('dont-calculate')).toBeUndefined()
 	})
 })

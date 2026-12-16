@@ -37,9 +37,12 @@ import {
 import { latexToWrite, setAnswerContent, typesetLatex } from './typeset'
 import { answerInsertChange } from './answer-actions'
 import { bindAnswerMenu, editorSite } from './answer-menu'
+import { formulaMenuOpener } from './formula-menu'
 import type { TypesetMode } from './typeset-modes'
-import { scan, type Scan } from './scan'
+import { scan, type Query, type Scan } from './scan'
 import type { VariablesService } from './service'
+import { drawnFormulas } from '../maths-editor/live-preview'
+import { afterMathsClass, mathsClass } from '../maths-editor/field-widget'
 
 /** Dispatched to every editor when values may have changed elsewhere (frontmatter, other notes, settings). */
 export const refreshVariables = StateEffect.define<null>()
@@ -272,8 +275,9 @@ export function insertAnswer(view: EditorView, answer: Answer, asLatex = false) 
 	if (change === null) return
 	view.dispatch({
 		changes: change,
-		// (After the answer: a formula's own `=` moved out makes the change start before `answerAt`.)
-		selection: { anchor: change.from + change.insert.length },
+		// After the answer, which is where its place goes: a formula's own `=` moved out makes the change start
+		// before `answerAt`, and an answer written inside display maths leaves the cursor after the block, not in it.
+		selection: { anchor: view.state.changes(change).mapPos(answerAt, 1) },
 		userEvent: 'input'
 	})
 	view.focus()
@@ -332,8 +336,58 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 			/** The note's scan and values; only recomputed when the text or outside values change, not on cursor moves. */
 			#note: { doc: EditorState['doc']; path: string; scan: Scan; evaluation: Evaluation } | null = null
 
-			constructor(view: EditorView) {
+			/** The answers drawn into display formulas' drawings (`placeDisplayAnswers`), as the last build wants them. */
+			#displayAnswers: DisplayAnswer[] = []
+
+			/** Those answers' elements as drawn, by where their formula starts. */
+			readonly #placed = new Map<number, PlacedAnswer>()
+
+			/** A placing is queued (`#placeSoon`). */
+			#placing = false
+
+			/** The editor is gone: nothing more is placed. */
+			#destroyed = false
+
+			/** A right-click on a formula: its answer's menu, or Calculate (`formula-menu.ts`). */
+			readonly #onContextMenu: (event: MouseEvent) => void
+
+			constructor(private readonly view: EditorView) {
 				this.decorations = this.build(view)
+				this.#onContextMenu = formulaMenuOpener(view, {
+					enabled: () => plugin.settings.data.math.enabled,
+					note: () => this.#note,
+					site: (answer) => answerSiteIn(view, answer)
+				})
+				// Before the formula's own listeners and Obsidian's: a formula's menu is its answer's, when it has one.
+				view.contentDOM.addEventListener('contextmenu', this.#onContextMenu, { capture: true })
+				this.#placeSoon(view)
+			}
+
+			/** CodeMirror has drawn and not yet measured: each display answer goes into its drawing now, so its height counts. */
+			docViewUpdate(view: EditorView) {
+				placeDisplayAnswers(view, this.#displayAnswers, this.#placed)
+			}
+
+			/**
+			 * The display answers placed once the editor's update is over, whether it drew anything or not: they can change
+			 * with nothing drawn (the viewport arriving after the first drawing, which has no `docViewUpdate`; answers
+			 * changed elsewhere), and by then the drawing is the state's. Measured again when that moved anything, as an
+			 * answer may make its formula taller. Not at all while every one is placed as wanted.
+			 */
+			#placeSoon(view: EditorView) {
+				if (this.#placing || !needsPlacing(this.#displayAnswers, this.#placed)) return
+				this.#placing = true
+				queueMicrotask(() => {
+					this.#placing = false
+					if (!this.#destroyed && placeDisplayAnswers(view, this.#displayAnswers, this.#placed)) view.requestMeasure()
+				})
+			}
+
+			destroy() {
+				this.#destroyed = true
+				this.view.contentDOM.removeEventListener('contextmenu', this.#onContextMenu, { capture: true })
+				for (const { element } of this.#placed.values()) element.remove()
+				this.#placed.clear()
 			}
 
 			update(update: ViewUpdate) {
@@ -355,6 +409,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 					noteChanged
 				) {
 					this.decorations = this.build(update.view)
+					this.#placeSoon(update.view)
 				}
 			}
 
@@ -370,6 +425,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				const { state } = view
 				shownAnswers.delete(view)
 				drawnEvaluations.delete(view)
+				this.#displayAnswers = []
 				this.escapes = Decoration.none
 				if (!state.field(editorLivePreviewField, false)) return Decoration.none
 				const escapes = hideEscapes ? escapeDecorations(view) : null
@@ -392,10 +448,14 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				if (showAnswers) {
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
 					shownAnswers.set(view, answers)
+					// A display formula's answer goes into its drawing: a widget after it would stand below it, or nowhere.
+					const inDrawing = new Set(evaluation.answers.filter(({ query }) => inDisplayDrawing(view, query)))
+					const inText = evaluation.answers.filter((answer) => !inDrawing.has(answer))
 					// Failures too: each shows its notice, a "?" or "no rates yet" (`answerNotice`); Tab takes only answers.
-					ranges.push(...answerDecorations(view, evaluation.answers, math.typesetAnswers))
-					ranges.push(...pendingAnswerDecorations(view, evaluation.answers))
+					ranges.push(...answerDecorations(view, inText, math.typesetAnswers))
+					ranges.push(...pendingAnswerDecorations(view, inText))
 					ranges.push(...formulaErrorDecorations(view, evaluation.answers))
+					this.#displayAnswers = displayAnswers(view, [...inDrawing], math.typesetAnswers)
 				}
 				return Decoration.set(ranges, true)
 			}
@@ -455,22 +515,39 @@ function referenceDecorations(
 	return ranges
 }
 
+/**
+ * The widget an answer is drawn as: its text or typeset maths as `mode` says (`typesetLatex`), or its notice (a
+ * "?", "no rates yet"); null when it shows nothing, or is still being worked out (`pendingWidget`).
+ */
+function answerWidget(view: EditorView, answer: Answer, mode: TypesetMode): AnswerWidget | NoticeWidget | null {
+	const text = answerText(answer)
+	const notice = text === null ? answerNotice(answer) : null
+	if (text === null && notice === null) return null
+	// The editor knows code the scanner can miss (a fence in a callout): nothing there is maths.
+	const inCode = isInsideSkippedNode(view.state, answer.query.answerAt)
+	const latex = inCode ? null : typesetLatex(answer, mode)
+	return text !== null ? new AnswerWidget(answer, text, latex, !inCode && latexToWrite(answer) !== null) : new NoticeWidget(answer, notice as string)
+}
+
+/** The widget of an answer still being worked out ("working…", `shownPending`); null for any other answer. */
+function pendingWidget(answer: Answer): PendingAnswerWidget | null {
+	const job = shownPending(answer)
+	return job && 'error' in answer.result ? new PendingAnswerWidget(job, answerSpacing(answer), answer.result.error) : null
+}
+
+/** A widget at an answer's place: at the end of the line it follows the cursor; before closing markup (`**`) it stays in front of it. */
+function widgetAt(view: EditorView, answerAt: number, widget: WidgetType): Range<Decoration> {
+	const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
+	return Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt)
+}
+
 /** Each answer's widget at its place, drawn as text or typeset maths as `mode` says (`typesetLatex`). */
 function answerDecorations(view: EditorView, answers: Answer[], mode: TypesetMode): Range<Decoration>[] {
 	const ranges: Range<Decoration>[] = []
 	for (const answer of answers) {
 		const { answerAt } = answer.query
-		if (!isVisible(view, answerAt, answerAt)) continue
-		const text = answerText(answer)
-		const notice = text === null ? answerNotice(answer) : null
-		if (text === null && notice === null) continue
-		// At the end of the line the answer follows the cursor; before closing markup (`**`) it stays in front of it.
-		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		// The editor knows code the scanner can miss (a fence in a callout): nothing there is maths.
-		const inCode = isInsideSkippedNode(view.state, answerAt)
-		const latex = inCode ? null : typesetLatex(answer, mode)
-		const widget = text !== null ? new AnswerWidget(answer, text, latex, !inCode && latexToWrite(answer) !== null) : new NoticeWidget(answer, notice as string)
-		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
+		const widget = isVisible(view, answerAt, answerAt) ? answerWidget(view, answer, mode) : null
+		if (widget) ranges.push(widgetAt(view, answerAt, widget))
 	}
 	return ranges
 }
@@ -479,14 +556,180 @@ function answerDecorations(view: EditorView, answers: Answer[], mode: TypesetMod
 export function pendingAnswerDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
 	const ranges: Range<Decoration>[] = []
 	for (const answer of answers) {
-		const job = shownPending(answer)
 		const { answerAt } = answer.query
-		if (!job || !('error' in answer.result) || !isVisible(view, answerAt, answerAt)) continue
-		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		const widget = new PendingAnswerWidget(job, answerSpacing(answer), answer.result.error)
-		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
+		const widget = isVisible(view, answerAt, answerAt) ? pendingWidget(answer) : null
+		if (widget) ranges.push(widgetAt(view, answerAt, widget))
 	}
 	return ranges
+}
+
+/**
+ * @description The answer menu's place for an answer in an editor, as its widget's own menu gives it (`editorSite`).
+ * @returns null when the editor shows no answer there any more
+ */
+function answerSiteIn(view: EditorView, answer: Answer) {
+	const inCode = isInsideSkippedNode(view.state, answer.query.answerAt)
+	return editorSite(view, answer, {
+		evaluation: drawnEvaluations.get(view),
+		inCode: !!answer.query.inCode || inCode,
+		writesLatex: !inCode && latexToWrite(answer) !== null,
+		sourcePath: notePath(view.state),
+		insert: (current, asLatex) => insertAnswer(view, current, asLatex)
+	})
+}
+
+/*
+	──────────────────────────────
+	   A display formula's answer
+	──────────────────────────────
+	`$$⏎1 + 2 \cdot 3 =⏎$$` asks for its answer at the end of the block's last line: a place the block's drawing
+	covers, the maths editor's (`maths-editor/live-preview.ts`) or Obsidian's, both inclusive at their end. A widget
+	there was drawn nowhere, except while CodeMirror drew an empty line below the block (the caret right after it,
+	`line-below-block.ts` `lineBelowOf`, or a block ending the note): then on that line, at its start, as if typed
+	there. So the answer goes into the formula's own drawing, after its maths, as an inline formula's goes after it.
+	So does the answer of display maths the maths editor draws within a line (`$$` after a quote's `> `, or after
+	text): its drawing is a box of its own, centred, and a widget after it stood below it, at the line's start.
+
+	→ KEY: a plugin's decorations can't add a block, and the block's widget comes from the maths editor's state,
+	  which holds no answers. So the answer's element is put into the drawing once CodeMirror has drawn it, before
+	  it measures (`docViewUpdate`), or once an update that drew nothing is over, and kept there while it is the
+	  same. The maths editor keeps it when it draws its maths again or opens its field (`afterMathsClass`).
+	→ GOTCHA: Obsidian's own block (the maths editor off, or a formula left to MathJax) draws its maths a promise
+	  later, emptying its element: its answer goes in after that, in a microtask queued after Obsidian's. While
+	  MathJax is still loading it shows from the next drawing on.
+*/
+
+/** An answer drawn into a display formula's drawing (`placeDisplayAnswers`). */
+interface DisplayAnswer {
+	/** Where the formula starts: its drawing is the one drawn from its line. */
+	from: number
+	/** What draws the answer, as it would be drawn in the text. */
+	widget: AnswerWidget | NoticeWidget | PendingAnswerWidget
+}
+
+/** A display answer's element as drawn, and the widget it was drawn from: kept while that is the same. */
+interface PlacedAnswer {
+	widget: DisplayAnswer['widget']
+	element: HTMLElement
+}
+
+/**
+ * @description Whether an answer goes into its formula's drawing (see the section's notes): a display formula asking
+ * with its own `=`, drawn by the maths editor (`drawnFormulas`: a block over its lines, or a box within its line),
+ * or else by Obsidian as a block over its own lines, which shows the formula's text instead while the focused
+ * editor's selection touches it. An `=` after the formula asks after its drawing, and is answered there.
+ * @param view - the editor
+ * @param query - the answer's calculation
+ */
+export function inDisplayDrawing(view: EditorView, query: Query): boolean {
+	if (query.latex !== 'display' || !query.equalsInMaths) return false
+	const { state } = view
+	const { start, end } = query
+	let drawn = false
+	state.field(drawnFormulas, false)?.between(start, end, (from, to) => {
+		if (from <= start && to >= end) drawn = true
+	})
+	if (drawn) return true
+	const first = state.doc.lineAt(start)
+	const last = state.doc.lineAt(end)
+	if (state.sliceDoc(first.from, start).trim() !== '' || state.sliceDoc(end, last.to).trim() !== '') return false
+	return !(view.hasFocus && state.selection.ranges.some((range) => range.from <= end && range.to >= start))
+}
+
+/** The widgets of the answers drawn into display formulas' drawings (`inDisplayDrawing`): those in view that show anything. */
+function displayAnswers(view: EditorView, answers: Answer[], mode: TypesetMode): DisplayAnswer[] {
+	const found: DisplayAnswer[] = []
+	for (const answer of answers) {
+		const { start, answerAt } = answer.query
+		const widget = isVisible(view, start, answerAt) ? (answerWidget(view, answer, mode) ?? pendingWidget(answer)) : null
+		if (widget) found.push({ from: start, widget })
+	}
+	return found
+}
+
+/**
+ * @description The display formulas drawn in an editor's content, by the number of the line their drawing starts on:
+ * the maths editor's (`.oxidian-maths.is-display`, a block of the content or a box in a line, never one in another
+ * editor inside it: a table cell's) and Obsidian's blocks (`.math-block`).
+ * @param view - the editor
+ */
+function displayDrawings(view: EditorView): Map<number, HTMLElement> {
+	const drawings = new Map<number, HTMLElement>()
+	const add = (element: HTMLElement) => drawings.set(view.state.doc.lineAt(view.posAtDOM(element)).number, element)
+	for (const host of view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}.is-display`)) {
+		if (host.closest('.cm-content') === view.contentDOM) add(host)
+	}
+	for (const child of view.contentDOM.children) if (child.matches('.math-block')) add(child as HTMLElement)
+	return drawings
+}
+
+/**
+ * @description Puts each display answer into its formula's drawing, after the maths, drawing it again only where its
+ * widget changed, and takes away those no longer wanted (see the section's notes). An answer whose formula isn't
+ * drawn (it shows its text, or is out of view) isn't shown. Side effects: the drawings' elements, `placed`.
+ * @param wanted - the answers, as the last build found them
+ * @param placed - the answers' elements as drawn, by their formula's start; kept up to date
+ * @returns whether any element was put in or taken out
+ */
+export function placeDisplayAnswers(view: EditorView, wanted: readonly DisplayAnswer[], placed: Map<number, PlacedAnswer>): boolean {
+	if (wanted.length === 0 && placed.size === 0) return false
+	const drawings = displayDrawings(view)
+	const kept = new Set<number>()
+	let moved = false
+	for (const { from, widget } of wanted) {
+		const drawing = drawings.get(view.state.doc.lineAt(from).number)
+		if (!drawing) continue
+		let entry = placed.get(from)
+		if (!entry || !sameWidget(widget, entry.widget)) {
+			entry?.element.remove()
+			entry = { widget, element: afterMaths(widget.toDOM(view)) }
+			placed.set(from, entry)
+		}
+		kept.add(from)
+		const { element } = entry
+		if (element.parentElement === drawing) continue
+		moved = true
+		// Obsidian's block draws its maths a promise later, emptying itself: after that (see the GOTCHA above).
+		if (drawing.classList.contains(mathsClass)) drawing.append(element)
+		else queueMicrotask(() => drawing.isConnected && drawing.append(element))
+	}
+	for (const [from, entry] of placed) {
+		if (kept.has(from)) continue
+		moved ||= entry.element.isConnected
+		entry.element.remove()
+		placed.delete(from)
+	}
+	return moved
+}
+
+/**
+ * @description Whether any display answer isn't drawn as wanted: one not drawn, drawn from another widget or taken off
+ * the page, or one drawn that is no longer wanted.
+ * @param wanted - the answers, as the last build found them
+ * @param placed - the answers' elements as drawn
+ */
+function needsPlacing(wanted: readonly DisplayAnswer[], placed: ReadonlyMap<number, PlacedAnswer>): boolean {
+	if (wanted.length !== placed.size) return true
+	return wanted.some(({ from, widget }) => {
+		const entry = placed.get(from)
+		return !entry || !entry.element.isConnected || !sameWidget(widget, entry.widget)
+	})
+}
+
+/** Whether two display answers' widgets draw the same (`eq` reads the other's own fields: only asked of one of its kind). */
+const sameWidget = (one: DisplayAnswer['widget'], other: DisplayAnswer['widget']): boolean =>
+	one.constructor === other.constructor && one.eq(other as never)
+
+/**
+ * @description An answer's element made one that sits after a display formula's maths: kept there by the maths editor
+ * (`afterMathsClass`), and a press on it its own (inserting it, its menu), never the formula's, which would open its
+ * field or show its text.
+ * @param element - the answer's element, as its widget draws it
+ */
+function afterMaths(element: HTMLElement): HTMLElement {
+	element.classList.add(afterMathsClass)
+	for (const kind of ['mousedown', 'click', 'dblclick', 'pointerdown'] as const) element.addEventListener(kind, (event) => event.stopPropagation())
+	return element
 }
 
 /** A `=` formula whose answer is an error: its text is marked, with the reason on hover. Not one still being worked out. */

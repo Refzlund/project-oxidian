@@ -132,3 +132,41 @@ describe('Reading view: answers to maths regions', () => {
 		expect(render('$2$ =', html)).toBe(`<p>${maths('2')} =<span class="oxidian-answer"> 2</span></p><div class="internal-embed">${maths('3')} =</div>`)
 	})
 })
+
+describe('Reading view: a display block’s answer (`$$⏎…=⏎$$`), inside the block after its maths', () => {
+	/** A display block as the maths editor draws it (its drawing stands in as the LaTeX), `is-loaded` once drawn. */
+	const block = (latex: string, drawn = true) => `<div class="math math-block${drawn ? ' is-loaded' : ''}">${latex}</div>`
+	const answer = (text: string) => `<span class="oxidian-answer"> ${text}</span>`
+
+	test('a block on lines of its own: on its line, not below it at the start of the next', () => {
+		expect(render('$$\n1 + 2 \\cdot 3 =\n$$', `<div class="el-div">${block('1+2·3=')}</div>`, 0, 2)).toBe(
+			`<div class="el-div"><div class="math math-block is-loaded">1+2·3=${answer('7')}</div></div>`
+		)
+	})
+
+	test('followed by a line break in its paragraph (a list item, a quote) it still goes inside, not after the break', () => {
+		const html = `<blockquote>\n<p><span class="math math-block is-loaded">4+5=</span>\n</p>\n</blockquote>`
+		expect(render('> $$\n> 4 + 5 =\n> $$', html, 0, 2)).toBe(
+			`<blockquote>\n<p><span class="math math-block is-loaded">4+5=${answer('9')}</span>\n</p>\n</blockquote>`
+		)
+	})
+
+	test('drawn later by MathJax: after it until then, inside once drawn (MathJax reads its LaTeX from what it holds)', async () => {
+		const el = doc.createElement('div')
+		el.innerHTML = block('1 + 2 =', false)
+		const ctx = { sourcePath: here.path, getSectionInfo: () => ({ text: '$$\n1 + 2 =\n$$', lineStart: 0, lineEnd: 2 }) } as unknown as MarkdownPostProcessorContext
+		service.invalidate()
+		void postProcess(el, ctx)
+		const maths = el.querySelector('.math')!
+		expect(maths.textContent).toBe('1 + 2 =')
+		expect(el.innerHTML).toBe(`${block('1 + 2 =', false)}${answer('3')}`)
+		// Obsidian's post-processor draws it and marks it loaded.
+		maths.classList.add('is-loaded')
+		await new Promise((resolve) => setTimeout(resolve, 5))
+		expect(el.innerHTML).toBe(`<div class="math math-block is-loaded">1 + 2 =${answer('3')}</div>`)
+	})
+
+	test('followed by =, its answer goes after that = as before', () => {
+		expect(render('$$1 + 2$$ =', `<p><span class="math math-block is-loaded">1+2</span> =</p>`)).toBe(`<p><span class="math math-block is-loaded">1+2</span> =${answer('3')}</p>`)
+	})
+})

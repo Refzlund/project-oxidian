@@ -116,7 +116,8 @@ describe('the answer menu in Live Preview', () => {
 			'Insert the answer · Tab',
 			'Insert the answer as LaTeX',
 			'Show as a fraction · Ctrl+Shift+E',
-			'Copy the value'
+			'Copy the value',
+			"Don't calculate"
 		])
 
 		menus[0][2].run()
