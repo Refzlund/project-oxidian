@@ -41,7 +41,7 @@ function downloading(files: number): SyncNotice {
 interface SyncLike {
 	/** Sync's state; only `offline`, `paused` and `incomplete` show a notice of their own. */
 	state: string
-	/** The number of files of a big download running now (see `bigDownload` in status-text.ts), or null. */
+	/** A big download running now, by its size as it started (see `bigDownload` in status-text.ts), or null. */
 	bigDownload?: number | null
 	/** Calls `fn` whenever the state or the big download may have changed; returns a cleanup. */
 	onChange(fn: () => void): () => unknown
@@ -61,7 +61,8 @@ export function watchSync(sync: SyncLike | undefined, fn: (notice: SyncNotice | 
 	let last: string | null = null
 	const update = () => {
 		const files = sync.state === 'off' ? null : (sync.bigDownload ?? null)
-		const key = sync.state in notices ? sync.state : files !== null ? `download:${files}` : ''
+		// Keyed on a download running, not on its size: shown once per download, however its count moves.
+		const key = sync.state in notices ? sync.state : files !== null ? 'download' : ''
 		if (key === last) return
 		last = key
 		fn(notices[key] ?? (files !== null ? downloading(files) : null))

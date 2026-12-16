@@ -32,7 +32,7 @@ export function formatAgo(at: number, now: number): string {
 export const LOTS = { files: 20, bytes: 50 * 1024 ** 2 }
 
 /**
- * From how many files a download is announced in views that hide the status bar (drawings, spreadsheets). More
+ * From how many files a download is announced where there's no status bar (drawings, spreadsheets, phones). More
  * than `LOTS`: there it's a notice over the person's work, so only for a long wait such as a first sync.
  */
 export const BIG_DOWNLOAD = 200
@@ -56,12 +56,13 @@ export interface StatusText {
 const isLots = (total: number, bytes: number) => total >= LOTS.files || bytes >= LOTS.bytes
 
 /**
- * The size of a download to announce where the status bar is hidden: its file count while one of at least
- * `BIG_DOWNLOAD` files runs whose total is known (a first sync's is from its start), else null. The count stays
- * the same for the whole download, so an announcement made from it is made once, not every second.
+ * The size of a download to announce where there's no status bar (drawings, spreadsheets, phones): its file count
+ * while one of at least `BIG_DOWNLOAD` files runs online whose total is known (a first sync's is from its
+ * start), else null. The count can still grow by a file or two made meanwhile: announce on whether there is one,
+ * not on its count.
  */
 export function bigDownload(p: SyncProgress): number | null {
-	return p.pull && !p.pull.more && p.pull.total >= BIG_DOWNLOAD ? p.pull.total : null
+	return p.state === 'syncing' && p.pull && !p.pull.more && p.pull.total >= BIG_DOWNLOAD ? p.pull.total : null
 }
 
 /** Everything the settings and the status bar say about sync, from one progress snapshot. */
@@ -83,7 +84,8 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		activity = `Sending this device's new and changed files: ${count(p.scan.done)} of ${count(p.scan.total)}${size} (${Math.floor(fraction * 100)}%)`
 		short = `Syncing: ${count(p.scan.done)} of ${count(p.scan.total)} files`
 		if (isLots(p.scan.total, p.scan.bytesTotal)) beside = short
-	} else if (p.pull) {
+	} else if (p.pull && p.state === 'syncing') {
+		// Only while syncing: offline, nothing comes down, and saying so matters more than the count.
 		const { done, total, bytesDone, bytesTotal, more } = p.pull
 		// By count: notes come with no size, so the bytes are the attachments' alone.
 		const size = bytesTotal > 0 ? `, ${formatBytes(bytesDone)} of ${formatBytes(bytesTotal)}` : ''

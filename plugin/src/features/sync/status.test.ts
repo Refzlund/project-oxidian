@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type OxidianPlugin from '../../main'
 import { doc } from '../../testing/obsidian-dom'
-import { SyncStatusBar } from './status'
+import { SyncProgressNotice, SyncStatusBar } from './status'
 
 /** The status bar item the plugin is given, on a test page with Obsidian's DOM helpers. */
 function bar() {
@@ -41,4 +41,20 @@ test('words beside the icon during a long sync, the icon alone again after, and 
 	expect(el.getAttribute('aria-label')).toBe('Offline: changes are kept and sent when back online')
 	status.show('off')
 	expect(el.style.display).toBe('none')
+})
+
+test('the progress notice: opened once, words changed only when they change, closed, opened anew for the next sync', () => {
+	const said: string[] = []
+	const notice = new SyncProgressNotice((words) => {
+		said.push(`open: ${words}`)
+		return { setMessage: (m: string) => said.push(`now: ${m}`), hide: () => said.push('closed') }
+	})
+	notice.show(null)
+	notice.show('Syncing: 1 of 300 files')
+	notice.show('Syncing: 1 of 300 files')
+	notice.show('Syncing: 2 of 300 files')
+	notice.show(null)
+	notice.show(null)
+	notice.show('Syncing: 1 of 900 files')
+	expect(said).toEqual(['open: Syncing: 1 of 300 files', 'now: Syncing: 2 of 300 files', 'closed', 'open: Syncing: 1 of 900 files'])
 })
