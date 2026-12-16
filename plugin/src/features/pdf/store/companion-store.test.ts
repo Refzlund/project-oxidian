@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
-import { findFencedBlocks, holdsOwnText, readCompanionNote, writeCompanionNote } from '../core/companion'
+import { emptyCompanion, findFencedBlocks, holdsOwnText, readCompanionNote, writeCompanionNote } from '../core/companion'
 import { recordRemap } from '../core/remap'
 import type { Annotation, Companion } from '../core/types'
 import { PageTexts, pageText } from '../render/page-text'
@@ -1747,5 +1747,100 @@ describe('a companion in parts loses nothing', () => {
 				expect(vault.text(moved)).toBe(online ? whole : standIn(whole))
 			}
 		})
+	})
+})
+
+describe('the PDF’s own page labels, kept in its note for links', () => {
+	const note = (sha256: string): Companion => ({ header: { version: 1, pageMap: 0, remaps: [], sha256, size: 100, pages: 2 }, annotations: [stroke('s1', 1)], unplaced: [], broken: [] })
+	const kept = (vault: ReturnType<typeof fakeVault>) => readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.header.pageLabels
+
+	test('a note there is gets them with the PDF they were read from, written only when they change', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, note('abc'), 'Paper.pdf'))
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		const heard: unknown[] = []
+		store.subscribe((_c, origin) => heard.push(origin))
+		store.rememberPageLabels(['i', 'ii'], 'view')
+		await store.flush()
+		expect(kept(vault)).toEqual({ sha256: 'abc', labels: ['i', 'ii'] })
+		expect(heard).toEqual(['view'])
+
+		const writes = vault.writes.length
+		store.rememberPageLabels(['i', 'ii'], 'view')
+		await store.flush()
+		expect(vault.writes).toHaveLength(writes)
+		// (Not even a change to hear.)
+		expect(heard).toEqual(['view'])
+
+		store.rememberPageLabels(null, 'view')
+		await store.flush()
+		expect(kept(vault)).toBeUndefined()
+		expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.annotations.map((a) => a.id)).toEqual(['s1'])
+		await store.close(from)
+	})
+
+	test('no note is made for them; the note the first annotation makes keeps them', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		store.rememberPageLabels(['i', 'ii'])
+		await store.flush()
+		expect(vault.writes).toEqual([])
+		store.add(stroke('s1', 1))
+		await store.flush()
+		expect(kept(vault)).toEqual({ sha256: 'abc', labels: ['i', 'ii'] })
+		await store.close(from)
+	})
+
+	test('a note that records no PDF yet (made for a comment first) gets them only as the first annotation records it', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, emptyCompanion(), 'Paper.pdf'))
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		store.rememberPageLabels(['i', 'ii'])
+		await store.flush()
+		expect(vault.writes).toEqual([])
+		store.add(stroke('s1', 1))
+		await store.flush()
+		expect(kept(vault)).toEqual({ sha256: 'abc', labels: ['i', 'ii'] })
+		await store.close(from)
+	})
+
+	test('a note deleted while the PDF is open isn’t made again for them', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const empty: Companion = { ...note('abc'), annotations: [] }
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, empty, 'Paper.pdf'))
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		vault.remove('Paper.pdf.annotations.md')
+		await settle()
+		store.rememberPageLabels(['i', 'ii'])
+		await store.flush()
+		expect(vault.paths()).toEqual(['Paper.pdf'])
+		await store.close(from)
+	})
+
+	test('a PDF the note has moved on from, or isn’t placed against: nothing kept for it', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const moved: Companion = { ...note('new'), header: { ...note('new').header, pageMap: 1, remaps: [{ id: 'r1', from: 0, to: 1, pages: [2, 1], sha256: 'new', fromSha256: 'old' }] } }
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, moved, 'Paper.pdf'))
+		const from = source('old')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.status).toBe('waiting')
+		store.rememberPageLabels(['i', 'ii'])
+		await store.flush()
+		expect(kept(vault)).toBeUndefined()
+		await store.close(from)
 	})
 })
