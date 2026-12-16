@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { combiningOperators, divideSign, symbolWords, timesSigns } from '../../math/notation-symbols'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { functionLatex } from '../calculation-words'
-import { functionRow, paletteGroups, previewOf, searchPalette } from './palette-items'
+import { functionRow, paletteGroups, pickedLatex, previewOf, searchPalette } from './palette-items'
 import type { PaletteState as State } from './palette-state.svelte'
 
 /** Every item of the palette. */
@@ -75,6 +75,15 @@ describe('the palette’s catalogue', () => {
 		expect(previewOf(items.find((entry) => entry.name === 'Fraction')!)).toBe('\\frac{a}{b}')
 		expect(previewOf(items.find((entry) => entry.name === 'nth root')!)).toBe('\\sqrt[{n}]{x}')
 		expect(previewOf(items.find((entry) => entry.name === 'Infinity')!)).toBe('\\infty')
+	})
+
+	test('a pick writes the Fraction at the size given, and every other item as it is, fractions in it too', () => {
+		const fraction = items.find((entry) => entry.name === 'Fraction')!
+		expect(pickedLatex(fraction, 'dfrac')).toBe('\\dfrac{#?}{#?}')
+		expect(pickedLatex(fraction, 'frac')).toBe('\\frac{#?}{#?}')
+		// Only the Fraction is a fraction written out; a derivative's is notation.
+		expect(items.filter((entry) => pickedLatex(entry, 'dfrac') !== entry.latex).map((entry) => entry.name)).toEqual(['Fraction'])
+		for (const entry of items) expect([entry.name, pickedLatex(entry, 'frac')]).toEqual([entry.name, entry.latex])
 	})
 
 	test('every item has a name to read out and to show on hover', () => {

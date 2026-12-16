@@ -8,6 +8,7 @@ import { conversionChange } from './convert-to'
 import { formatAnswer } from './expression'
 import { evaluateNote, type Answer, type Evaluation, type NoteContext } from './evaluate'
 import { scan } from './scan'
+import { setAnswerFractions } from './typeset'
 
 /*
 	The answer menu's entries for each kind of answer, and the text each edit leaves (`answer-actions.ts`),
@@ -70,8 +71,18 @@ describe('a number', () => {
 	test('an exact fraction: insert, as LaTeX, show as a decimal', async () => {
 		const menu = await menuOf('EXACTLY(1/3 + 1/6) =')
 		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a decimal', 'Copy the value'])
-		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+		expect(menu.after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
 		expect(menu.after('exact')).toBe('1/3 + 1/6 =')
+	})
+
+	test('"Insert the answer as LaTeX" writes its fractions at the size the settings choose for answers', async () => {
+		try {
+			setAnswerFractions('frac')
+			expect((await menuOf('EXACTLY(1/3 + 1/6) =')).after('insert-latex')).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+			expect((await menuOf('$\\operatorname{EXACTLY}(\\dfrac{1}{3})$ =')).after('insert-latex')).toBe('$\\operatorname{EXACTLY}(\\dfrac{1}{3})$ = $\\frac{1}{3}$')
+		} finally {
+			setAnswerFractions('dfrac')
+		}
 	})
 
 	test('an enormous whole number: shown exactly, every digit', async () => {
@@ -104,7 +115,7 @@ describe('a number', () => {
 		expect(menu.after('exact')).toBe('$\\operatorname{EXACTLY}\\left(\\frac{1}{2} + \\frac{1}{3}\\right)$ =')
 		expect(menu.after('insert')).toBe('$\\frac{1}{2} + \\frac{1}{3}$ = 0.833333333333')
 		const exact = await menuOf('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ =')
-		expect(exact.after('insert-latex')).toBe('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ = $\\frac{5}{6}$')
+		expect(exact.after('insert-latex')).toBe('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ = $\\dfrac{5}{6}$')
 	})
 
 	test('in code, nothing is written as LaTeX', async () => {

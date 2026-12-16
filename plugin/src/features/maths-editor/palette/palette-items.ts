@@ -14,12 +14,15 @@
 	→ KEY: a function shows as a row, not a tile: its name in full, its arguments and what it gives, from
 	  the function registry (`functionRow`). Drawn as maths, `\operatorname{INTEGRAL}(…)` was wider than any
 	  tile and showed as "TEGRAL".
+	→ KEY: the Fraction is a fraction the user writes out, as typing `/` makes one, so a pick writes it at the
+	  size the settings choose for typed fractions (`pickedLatex`: `\dfrac` by default). Its tile shows it
+	  `\frac`, the size that fits a tile. The derivatives' fractions are notation, and stay `\frac`.
 	→ NOTE: the symbols a word also types (`alpha`, `sqrt`, `>=`) come from `math/notation-symbols.ts`, so
 	  the palette and typing write the same LaTeX for them; so do `×`, `·` and `÷`, which calculations read.
 */
 
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
-import { combiningOperators, divideSign, greekLetters, symbolWords, timesSigns, type NotationSymbol, type PaperSymbol } from '../../math/notation-symbols'
+import { combiningOperators, divideSign, greekLetters, symbolWords, timesSigns, type FractionSize, type NotationSymbol, type PaperSymbol } from '../../math/notation-symbols'
 
 /** One template, symbol or function the palette offers. */
 export interface PaletteItem {
@@ -33,6 +36,8 @@ export interface PaletteItem {
 	keywords: string[]
 	/** A calculations function's name in the function registry, for its row (`functionRow`). */
 	functionName?: string
+	/** It is a fraction written out, `\frac` in `latex`: a pick writes it at the typed fractions' size (`pickedLatex`). */
+	typedFraction?: true
 }
 
 /** A group of the palette, as Maple groups them. */
@@ -76,7 +81,7 @@ export const paletteGroups: readonly PaletteGroup[] = [
 		name: 'Calculus',
 		layout: 'tiles',
 		items: [
-			template('Fraction', '\\frac{#?}{#?}', ['a', 'b'], '/', 'divide', 'over'),
+			{ ...template('Fraction', '\\frac{#?}{#?}', ['a', 'b'], '/', 'divide', 'over'), typedFraction: true },
 			template('Power', '{#?}^{#?}', ['x', 'n'], '^', 'exponent', 'superscript'),
 			template('Subscript', '{#?}_{#?}', ['x', 'n'], '_', 'index'),
 			shared('sqrt', 'Square root', ['x']),
@@ -192,6 +197,17 @@ export const paletteGroups: readonly PaletteGroup[] = [
 export function previewOf(entry: PaletteItem): string {
 	let box = 0
 	return entry.latex.replace(/#\?/g, () => entry.examples[box++] ?? '#?')
+}
+
+/**
+ * @description What a pick of an item writes: its LaTeX, a written-out fraction at the size the settings
+ * choose for typed fractions (see the file note).
+ * @param entry - the item picked
+ * @param size - the typed fractions' size
+ * @example pickedLatex(fraction, 'dfrac') // '\\dfrac{#?}{#?}'
+ */
+export function pickedLatex(entry: PaletteItem, size: FractionSize): string {
+	return entry.typedFraction ? entry.latex.replace(/^\\frac(?![a-zA-Z])/, `\\${size}`) : entry.latex
 }
 
 /** What a function's row shows besides its name. */

@@ -41,7 +41,8 @@ import { insertIntoField, insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { formulaAtCursor, sourceInsertion } from './maths-at-cursor'
 import { drawingBarClass, paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
-import { previewOf, type PaletteItem } from './palette-items'
+import { pickedLatex, previewOf, type PaletteItem } from './palette-items'
+import type { FractionSize } from '../../math/notation-symbols'
 import { setPaletteOpener, setPalettePopover } from './palette-opener'
 
 /** The class of the palette's own stylesheet in a document. */
@@ -52,6 +53,8 @@ export interface PaletteSource {
 	runtime: MathRuntime
 	/** Whether the palette setting is on. */
 	enabled: () => boolean
+	/** The size the settings choose for a fraction made in a field, which a pick of the Fraction writes (`pickedLatex`). */
+	fractionSize: () => FractionSize
 	/**
 	 * Calls `listener` whenever the settings change, so the button follows the palette setting at once.
 	 * @returns what stops it
@@ -243,7 +246,7 @@ export class PaletteControl {
 	pick(item: PaletteItem) {
 		const target = this.popover?.target ?? this.place.target()
 		this.close()
-		target.insert(item.latex)
+		target.insert(pickedLatex(item, this.source.fractionSize()))
 	}
 
 	/** Closes the popover, if open. */

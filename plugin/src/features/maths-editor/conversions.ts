@@ -7,6 +7,11 @@
 	  for powers and subscripts. MathLive's own; only `/` can be turned off (`^` and `_` are how a power
 	  and a subscript are typed at all). A `/` right after a quantity's unit is the unit's own, a plain
 	  slash (`km/h`: `calculation-words.ts`).
+	- The fraction `/` makes is full size, `\dfrac`, as the settings choose by default (Arthur, 2026-12-16:
+	  a fraction typed out in a line of text was drawn small); off, `\frac`. MathLive's own key makes it
+	  (its binding's LaTeX changed on mount), but in a power, a subscript or a bound, at any depth, it is
+	  always `\frac` (`fractionSizeAt`), made here: a full-size fraction there would stand as tall as the
+	  line (`x^{\frac23}`).
 	- `=`, `<`, `>`, `,`, `)` and `*` typed straight on in a power or a subscript leave it first (`scriptEnders`):
 	  `x^2=4` is x² = 4, `x^2*3` is x²·3 (as the note's grammar reads it), and `solve(x^2=4,x)` types
 	  straight through (`)` then closes the bracket the power is in). A power rarely holds them; to put one there, move the caret into the power (an arrow key, a
@@ -71,7 +76,7 @@
 */
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
-import { combiningOperators, symbolWords, timesSigns, type TypedTimesSign } from '../math/notation-symbols'
+import { combiningOperators, symbolWords, timesSigns, type FractionSize, type TypedTimesSign } from '../math/notation-symbols'
 import { functionLatex, keywordLatex, unitLatex, unitSlash, type TypedWord } from './calculation-words'
 import { isModifierKey, isRefocusing, isShortcut, markConversion } from './field-widget'
 import { nameBox, nameBoxOf } from './latex-edit'
@@ -437,21 +442,47 @@ function typeUnitSlash(field: MathfieldElement, typedOn: boolean): boolean {
 
 /**
  * @description Starts a fraction whose numerator is only the digits typed since a space, when a whole number stands
- * before them: `1 1/2` is one and a half, `1\frac{1}{2}`, where MathLive's `/` would take every digit before it
- * (`\frac{11}{2}`, as a space in maths leaves no trace). Side effects: the field's value, and the caret in the
+ * before them: `1 1/2` is one and a half, `1\dfrac{1}{2}`, where MathLive's `/` would take every digit before it
+ * (`\dfrac{11}{2}`, as a space in maths leaves no trace). Side effects: the field's value, and the caret in the
  * denominator's box.
  * @param field - a field, its `/` key not yet passed on to MathLive
  * @param digits - the digits typed straight on since a space, or '' when what was typed is otherwise
+ * @param size - the fraction's command (`fractionSizeAt`)
  * @returns whether the fraction was started here (the key is then taken)
  */
-function typeMixedFraction(field: MathfieldElement, digits: string): boolean {
+function typeMixedFraction(field: MathfieldElement, digits: string, size: FractionSize): boolean {
 	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed || !/^\d+$/.test(digits)) return false
 	const end = field.position
 	const start = end - digits.length
 	const wholeBefore = start > 0 && /^\d$/.test(field.getValue(start - 1, start, 'latex'))
 	if (!wholeBefore || field.getValue(start, end, 'latex') !== digits) return false
 	field.selection = { ranges: [[start, end]], direction: 'forward' }
-	field.insert(`\\frac{${digits}}{#?}`, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+	field.insert(`\\${size}{${digits}}{#?}`, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+	return true
+}
+
+/** The fraction MathLive's `/` makes, with what is before the caret as its numerator and the caret in its denominator. */
+const fractionTemplate = (size: FractionSize) => `\\${size}{#@}{#?}`
+
+/**
+ * @description The size of the fraction `/` makes at a field's caret: the settings' (`size`), but always
+ * `\frac` in a power, a subscript or a bound (see the file note).
+ * @param field - the field
+ * @param size - the size the settings choose for typed fractions
+ */
+const fractionSizeAt = (field: MathfieldElement, size: FractionSize): FractionSize => (inScript(caretAtom(field)) ? 'frac' : size)
+
+/**
+ * @description Starts a fraction of another size than the one MathLive's `/` key is bound to make (a power's:
+ * `fractionSizeAt`), as that key would: what is before the caret its numerator, the caret in its denominator.
+ * Side effects: the field's value and its caret.
+ * @param field - a field, its `/` key not yet passed on to MathLive
+ * @param size - the fraction's command
+ * @returns whether it was started here (the key is then taken): not outside maths, nor in a read-only field
+ */
+function typeFraction(field: MathfieldElement, size: FractionSize): boolean {
+	if (field.mode !== 'math' || field.readOnly) return false
+	field.executeCommand(['insert', fractionTemplate(size)])
 	return true
 }
 
@@ -489,24 +520,31 @@ export const wordOf = (run: string): string => run.replace(/^\d+/, '')
 
 /**
  * @description Sets up how typing converts in a new field (see the file note). Side effects: the field's
- * options (the style of what is typed among them) and its `/` key binding (when the fraction conversion
- * is off) on every mount, and its listeners for words, `*`, `!=` and `<-`.
+ * options (the style of what is typed among them) and its `/` key binding (a plain slash when the fraction
+ * conversion is off, a full-size fraction when that is the size) on every mount, and its listeners for words,
+ * `*`, `!=`, `<-` and `/`.
  * @param field - a field just made, not yet mounted
  * @param off - the ids of the conversions turned off, read now
  * @param names - the names of the variables assigned above the field's formula, asked when a word ends
  * @param timesSign - what `*` becomes (when its conversion is on), read now
+ * @param fraction - the size of the fraction `/` makes (when its conversion is on), read now: `dfrac` full
+ *   size, the settings' default, or `frac`; in a power `frac` either way
  */
 export function configureTyping(
 	field: MathfieldElement,
 	off: ReadonlySet<string>,
 	names: () => ReadonlySet<string> = () => noNames,
-	timesSign: TypedTimesSign = 'dot'
+	timesSign: TypedTimesSign = 'dot',
+	fraction: FractionSize = 'dfrac'
 ) {
 	const shortcuts = inlineShortcuts(off)
 	const words = new Map(symbolWords.filter((word) => !off.has(word.typed)).map((word) => [word.typed, word.latex]))
 	const notEqual = operatorLatex(off, notEqualConversion)
 	const leftArrow = operatorLatex(off, leftArrowConversion)
 	const times = off.has(timesConversion) ? null : timesSigns[timesSign].latex
+	const fractions = !off.has(fractionConversion)
+	// What MathLive's `/` key does: a plain slash, or a fraction of the size chosen; its own `\frac` as it is.
+	const slash = !fractions ? '/' : fraction === 'frac' ? null : fractionTemplate(fraction)
 
 	// These can only be set while the field is mounted, and are MathLive's own again after every mount
 	// (CodeMirror redrawing a line takes the field out and puts it back: `mathlive-runtime.ts`).
@@ -517,9 +555,9 @@ export function configureTyping(
 		field.inlineShortcuts = shortcuts
 		const own = field.onInsertStyle
 		if (own && own !== insertStyle) field.onInsertStyle = insertStyle = withoutLeakedStyle(field, own)
-		if (!off.has(fractionConversion)) return
+		if (slash === null) return
 		field.keybindings = field.keybindings.map((binding) =>
-			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', '/'] } : binding
+			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', slash] } : binding
 		)
 	})
 
@@ -618,10 +656,12 @@ export function configureTyping(
 	/**
 	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
 	 * it, Enter and Tab too (so a commit never writes `$2pi$`), anything else ends it.
+	 * @param named - whether it came as a named key, which MathLive's key bindings act on (not as the character
+	 *   an unnamed key's input brought, which MathLive types as it is: a `/` from Android's keyboard is a slash)
 	 * @returns whether the key is taken here (`*`, `!=`, or the space after a template's word): not passed on
 	 */
-	const typed = (key: string, shortcut: boolean): boolean => {
-		const taken = keyTyped(key, shortcut)
+	const typed = (key: string, shortcut: boolean, named = true): boolean => {
+		const taken = keyTyped(key, shortcut, named)
 		lastKey = field.position
 		keyActing = true
 		return taken
@@ -630,7 +670,7 @@ export function configureTyping(
 	 * What a key does to the word, before MathLive acts on it (see `typed`).
 	 * @returns whether the key is taken here
 	 */
-	const keyTyped = (key: string, shortcut: boolean): boolean => {
+	const keyTyped = (key: string, shortcut: boolean, named: boolean): boolean => {
 		clearTimeout(pause)
 		const last = previous
 		const afterBang = previous === '!' ? beforePrevious : null
@@ -682,7 +722,12 @@ export function configureTyping(
 		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
 		if (key === timesConversion && times !== null && convertTimes(field, times)) return true
 		if (key === '/' && typeUnitSlash(field, typedOn)) return true
-		if (key === '/' && !off.has(fractionConversion) && typeMixedFraction(field, numerator)) return true
+		if (key === '/' && fractions) {
+			const size = fractionSizeAt(field, fraction)
+			if (typeMixedFraction(field, numerator, size)) return true
+			// Another size than the key's (a power's), made here as the key makes its own; a slash where no key would make one.
+			if (size !== fraction && named && typeFraction(field, size)) return true
+		}
 		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
 		// behind the keyword, an arrow or a unit's slash (see the file note), isn't typed.
 		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{') || latex.startsWith('\\mathrm{'))
@@ -723,7 +768,7 @@ export function configureTyping(
 				previous = data.slice(-1)
 				return
 			}
-			const taken = typed(data, false)
+			const taken = typed(data, false, false)
 			// MathLive's own space key stops letters typed next taking the style of what is before them (its
 			// `styleBias`); a space from an input method doesn't, so `in` after `5 km` joined the unit, as
 			// `\mathrm{kmin}`. Setting no style does what the key does.

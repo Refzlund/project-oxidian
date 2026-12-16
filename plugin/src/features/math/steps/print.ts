@@ -98,7 +98,8 @@ const placeholder = (n: number): string => `\u0001${n}`
 function expressionLatex(node: SymNode): string {
 	const parts: string[] = []
 	const swapped = withStandIns(node, parts)
-	let latex = latexSyntax(swapped, style).replace(/ \\cdot (?![0-9.-]|\\frac|\\text)/g, ' ')
+	// (`\frac`: the working is display maths, `$$…$$`, which draws every fraction full size.)
+	let latex = latexSyntax(swapped, style, 'frac').replace(/ \\cdot (?![0-9.-]|\\frac|\\text)/g, ' ')
 	parts.forEach((part, n) => {
 		latex = latex.split(`\\mathrm{${placeholder(n)}}`).join(part)
 	})

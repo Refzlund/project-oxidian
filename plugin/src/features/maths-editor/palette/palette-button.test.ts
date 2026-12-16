@@ -19,8 +19,11 @@ const { undo } = await import('@codemirror/commands')
 type View = import('../test-editor').View
 type PaletteItem = import('./palette-items').PaletteItem
 
-/** The palette's setting and the editor's mode, as the stand-in host reports them. */
-const host = { enabled: true, livePreview: true }
+/**
+ * The palette's setting, the size of a typed fraction (`\frac` here unless a test says otherwise; the setting's
+ * default is `\dfrac`) and the editor's mode, as the stand-in host reports them.
+ */
+const host: { enabled: boolean; fraction: 'dfrac' | 'frac'; livePreview: boolean } = { enabled: true, fraction: 'frac', livePreview: true }
 
 /** Who follows the stand-in settings (`onSettingsChange`). */
 const settingsListeners = new Set<() => void>()
@@ -38,6 +41,7 @@ const palette = () =>
 	mathsPalette({
 		runtime,
 		enabled: () => host.enabled,
+		fractionSize: () => host.fraction,
 		onSettingsChange: (listener) => {
 			settingsListeners.add(listener)
 			return () => settingsListeners.delete(listener)
@@ -326,6 +330,38 @@ describe('a pick from the palette', () => {
 		expect(view.state.doc.toString()).toBe('Area $x\\frac{\\infty}{} % c$ now')
 		expect(view.state.selection.main.head).toBe('Area $x\\frac{\\infty'.length)
 		view.destroy()
+	})
+
+	test('the Fraction is written at the size chosen for typed fractions, read at the pick; other fractions stay `\\frac`', async () => {
+		try {
+			host.fraction = 'dfrac'
+			const source = withPalette('Area $x| % c$ now')
+			source.focus()
+			source.dispatch({})
+			press(source)
+			latest!.pick(itemNamed('Fraction'))
+			expect(source.state.doc.toString()).toBe('Area $x\\dfrac{}{} % c$ now')
+			expect(source.state.selection.main.head).toBe('Area $x\\dfrac{'.length)
+			press(source)
+			latest!.pick(itemNamed('Derivative'))
+			expect(source.state.doc.toString()).toBe('Area $x\\dfrac{\\frac{\\mathrm{d}}{\\mathrm{d}{}}{}}{} % c$ now')
+			source.destroy()
+			const view = await inFormula()
+			press(view)
+			latest!.pick(itemNamed('Fraction'))
+			await settle()
+			expect(view.state.doc.toString()).toBe('Area $x\\dfrac{}{}$ now')
+			await typeInField(fieldsOf(view)[0], '2')
+			expect(view.state.doc.toString()).toBe('Area $x\\dfrac{2}{}$ now')
+			host.fraction = 'frac'
+			press(view)
+			latest!.pick(itemNamed('Fraction'))
+			await settle()
+			expect(view.state.doc.toString()).toBe('Area $x\\dfrac{2\\frac{}{}}{}$ now')
+			view.destroy()
+		} finally {
+			host.fraction = 'frac'
+		}
 	})
 
 	test('in a formula’s LaTeX, a command picked before a letter keeps its space, and is an undo step of its own', () => {

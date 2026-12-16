@@ -19,7 +19,7 @@ import { registerSaveAgain } from './save-again'
 import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
-import { typesettingLoader } from './typeset'
+import { setAnswerFractions, typesettingLoader } from './typeset'
 import { registerHiddenRows } from '../image-properties/hidden-style-rows'
 import { onRatesChanged } from '../math/units/currency'
 
@@ -103,7 +103,10 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const typesetWhenAsked = typesettingLoader(loadMathJax, () => service.refresh.all())
 	const typesettingWanted = () => plugin.settings.data.math.enabled && plugin.settings.data.math.typesetAnswers !== 'never'
 	typesetWhenAsked(typesettingWanted())
+	// An answer's fractions are written and drawn at the size the settings choose; set before the redraw below.
+	setAnswerFractions(plugin.settings.data.math.answerFractions)
 	plugin.settings.onChange(() => {
+		setAnswerFractions(plugin.settings.data.math.answerFractions)
 		changed()
 		rerenderReadingViews(plugin)
 		typesetWhenAsked(typesettingWanted())

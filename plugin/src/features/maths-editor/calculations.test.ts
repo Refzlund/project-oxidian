@@ -253,7 +253,7 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('D'), above)
 		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
 		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('INTEGRAL'), above)
-		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
+		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\dfrac{x^{3}}{3}' })
 	}, 20_000)
 
 	// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
@@ -315,7 +315,7 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	})
 
 	test('an integral and a derivative filled in from their templates', async () => {
-		expect(await typed(['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x'])).toEqual({ note: '$\\int_0^1x^2\\,\\mathrm{d}x$ =', answer: '\\frac{1}{3}' })
+		expect(await typed(['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x'])).toEqual({ note: '$\\int_0^1x^2\\,\\mathrm{d}x$ =', answer: '\\dfrac{1}{3}' })
 		const derivative = await typed(['x', 'Tab', 'x^3'], '\\frac{\\mathrm{d}}{\\mathrm{d}{#?}}{#?}')
 		expect(derivative.note).toBe('$\\frac{\\mathrm{d}}{\\mathrm{d}x}x^3$ =')
 		expect(derivative.answer).toBe('3 \\cdot x^{2}')

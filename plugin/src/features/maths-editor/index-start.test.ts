@@ -79,7 +79,7 @@ function fakePlugin() {
 	const leaves = [{ view: new StandInMarkdownView('preview') }, { view: new StandInMarkdownView('source') }]
 	const plugin = {
 		settings: {
-			data: { math: { conversionsOff: [] as string[], timesSign: 'dot' as 'dot' | 'cross', palette: true, editor: true } },
+			data: { math: { conversionsOff: [] as string[], timesSign: 'dot' as 'dot' | 'cross', fullSizeFractions: true, palette: true, editor: true } },
 			onChange: (listener: () => void) => {
 				listeners.add(listener)
 				return () => listeners.delete(listener)
@@ -172,6 +172,20 @@ describe('starting the maths editor', () => {
 		field.focus()
 		await typeInField(field, '2*3')
 		expect(field.getValue('latex')).toBe('2\\times3')
+	})
+
+	test('a fraction typed into a note’s formula is `\\dfrac` by default, `\\frac` with the setting off, read as each field is made', async () => {
+		for (const [fullSize, command] of [
+			[true, '\\dfrac'],
+			[false, '\\frac']
+		] as const) {
+			const { plugin, extensions } = await start()
+			plugin.settings.data.math.fullSizeFractions = fullSize
+			const view = noteWith(extensions, 'Area ')
+			for (const key of '$$') typeInNote(view, key)
+			await typeInField(fieldsOf(view)[0], '1/2+x')
+			expect([fullSize, view.state.doc.toString()]).toEqual([fullSize, `Area $${command}{1}{2+x}$`])
+		}
 	})
 
 	test('the editor, `$` and the palette are given for every editor (parts 1 and 4)', async () => {
@@ -444,6 +458,11 @@ describe('the setting, followed as it changes', () => {
 		expect(palette?.enabled()).toBe(true)
 		editor.plugin.settings.data.math.palette = false
 		expect(palette?.enabled()).toBe(false)
+		// Its Fraction is made at the size typed fractions are, read at each pick.
+		expect(palette?.fractionSize()).toBe('dfrac')
+		editor.plugin.settings.data.math.fullSizeFractions = false
+		expect(palette?.fractionSize()).toBe('frac')
+		editor.plugin.settings.data.math.fullSizeFractions = true
 		const followed = mock(() => {})
 		const stop = palette!.onSettingsChange(followed)
 		for (const listener of [...editor.listeners]) listener()
