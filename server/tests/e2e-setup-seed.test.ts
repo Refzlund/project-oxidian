@@ -556,7 +556,12 @@ describe('a note opened in a second pane', () => {
 });
 
 describe('a note opened and then let go unbound', () => {
-	test("never has its document written over a save made meanwhile, even with the queue busy", async () => {
+	/**
+	 * Laptop and phone sharing `Notes/n.md`; the phone's queue busy (a read of the server's log, for another note's
+	 * change, waiting with no pass behind it) while the note is opened and let go (its editor had typing, so it isn't
+	 * bound), then `after` runs on the phone, and the log read is let through.
+	 */
+	async function letGoWithTheQueueBusy(after: (phone: Awaited<ReturnType<World['join']>>) => Promise<void>) {
 		world = new World();
 		const laptop = await world.setup('Arthur');
 		laptop.fs.put('Notes/n.md', 'one\n');
@@ -566,7 +571,6 @@ describe('a note opened and then let go unbound', () => {
 		await online(phone);
 		await world.settle();
 
-		// The queue is busy: a read of the server's log (for another note's change) waits, with no pass behind it.
 		net.holdLog();
 		const reads = () => net.requests.filter((r) => r.includes('/changes?')).length;
 		const before = reads();
@@ -575,17 +579,42 @@ describe('a note opened and then let go unbound', () => {
 		world.server.advance(31_000);
 		await until(() => reads() > before, 10_000);
 		const live = (await phone.engine.openNote('Notes/n.md'))!;
-		// The editor had typing while the note opened, so it isn't bound: the note is let go, then Obsidian saves.
 		live.release();
-		phone.fs.put('Notes/n.md', 'one\ntyped while it opened\n');
-		phone.engine.fileChanged('Notes/n.md');
+		await after(phone);
 		net.releaseLog();
 		await phone.engine.idle();
-		expect(phone.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
 		await world.settle();
 		expect(conflicts(phone)).toEqual([]);
+		return { laptop, phone };
+	}
+
+	test("never has its document written over a save made meanwhile, even with the queue busy", async () => {
+		const { laptop, phone } = await letGoWithTheQueueBusy(async (phone) => {
+			phone.fs.put('Notes/n.md', 'one\ntyped while it opened\n');
+			phone.engine.fileChanged('Notes/n.md');
+		});
 		expect(phone.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
 		expect(laptop.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
+	}, 60_000);
+
+	test('deleted meanwhile, stays deleted: here and on the other device', async () => {
+		const { laptop, phone } = await letGoWithTheQueueBusy(async (phone) => {
+			await phone.fs.remove('Notes/n.md', false);
+			phone.engine.fileDeleted('Notes/n.md');
+		});
+		expect(phone.fs.text('Notes/n.md')).toBeUndefined();
+		expect(laptop.fs.text('Notes/n.md')).toBeUndefined();
+	}, 60_000);
+
+	test('renamed meanwhile, the old name never comes back as a note of its own', async () => {
+		const { laptop, phone } = await letGoWithTheQueueBusy(async (phone) => {
+			await phone.fs.rename('Notes/n.md', 'Notes/m.md');
+			phone.engine.fileRenamed('Notes/n.md', 'Notes/m.md');
+		});
+		for (const device of [phone, laptop]) {
+			expect(device.fs.text('Notes/n.md')).toBeUndefined();
+			expect(device.fs.text('Notes/m.md')).toBe('one\n');
+		}
 	}, 60_000);
 
 	test("a note whose file can't be read in when opening isn't opened: its document would be written over that file", async () => {
@@ -609,5 +638,70 @@ describe('a note opened and then let go unbound', () => {
 		phone.engine.fileChanged('Notes/n.md');
 		await world.settle();
 		expect(laptop.fs.text('Notes/n.md')).toBe('one\nedited elsewhere on this computer\n');
+	}, 60_000);
+});
+
+describe('a bound note closed', () => {
+	test("has its document written over the file, never merged with the editor's older save", async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/n.md', 'one\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+
+		const live = (await phone.engine.openNote('Notes/n.md'))!;
+		const text = live.segments()[0];
+		// Typed into the bound editor, saved by Obsidian, then taken back before Obsidian's next save.
+		text.insert(text.length, 'abc\n');
+		phone.fs.put('Notes/n.md', 'one\nabc\n');
+		phone.engine.fileChanged('Notes/n.md');
+		await phone.engine.idle();
+		text.delete(text.length - 4, 4);
+		live.close();
+		await phone.engine.idle();
+		await world.settle();
+		expect(phone.fs.text('Notes/n.md')).toBe('one\n');
+		expect(laptop.fs.text('Notes/n.md')).toBe('one\n');
+		expect(conflicts(phone)).toEqual([]);
+	}, 60_000);
+});
+
+describe("Obsidian's own settings file, made when it opens the vault", () => {
+	/** A vault with shared settings but no `types.json`, joined through setup by someone whose Obsidian made one. */
+	async function joinedWithTypes(admin: boolean) {
+		world = new World();
+		world.adoptConfig = true;
+		const arthur = await world.setup('Arthur');
+		arthur.fs.put('Notes/a.md', 'alpha\n');
+		arthur.fs.put('.obsidian/snippets/look.css', 'body { color: teal; }\n');
+		await online(arthur);
+		await world.settle();
+		const setup = await setupProgram(await arthur.engine.api.invite('person', admin));
+		// Obsidian writes it on opening the vault, before Oxidian starts.
+		setup.fs.put('.obsidian/types.json', '{"types":{"aliases":"aliases"}}');
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs });
+		await online(basia);
+		await world.settle();
+		return { arthur, basia, fs: setup.fs };
+	}
+
+	test('is not a "differing" setting taken aside; without admin rights it just stays here, unreported', async () => {
+		const { arthur, basia, fs } = await joinedWithTypes(false);
+		expect(basia.events.filter((e) => ['config-adopted', 'refused', 'error', 'conflict'].includes(e.type))).toEqual([]);
+		expect(fs.text('.obsidian/types.json')).toBe('{"types":{"aliases":"aliases"}}');
+		expect(fs.files.has('.oxidian/config-backup/.obsidian/types.json')).toBe(false);
+		expect(arthur.fs.files.has('.obsidian/types.json')).toBe(false);
+		// A setting the person adds is theirs: its refusal is still told.
+		fs.put('.obsidian/snippets/mine.css', 'body { color: red; }\n');
+		await world.settle();
+		expect(basia.events.filter((e) => e.type === 'refused').map((e) => (e.value as { path: string }).path)).toEqual(['.obsidian/snippets/mine.css']);
+	}, 60_000);
+
+	test("with admin rights it goes up to the vault like any new file", async () => {
+		const { arthur, basia } = await joinedWithTypes(true);
+		expect(basia.events.filter((e) => ['config-adopted', 'refused', 'error', 'conflict'].includes(e.type))).toEqual([]);
+		expect(arthur.fs.text('.obsidian/types.json')).toBe('{"types":{"aliases":"aliases"}}');
 	}, 60_000);
 });
