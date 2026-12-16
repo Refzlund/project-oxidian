@@ -138,8 +138,8 @@ export class PageLayer implements DrawingBackground {
 	#annotations: readonly Annotation[] = []
 	/** The highlight, cleared areas or redaction marks selected in the view (outlined). */
 	#selected: ReadonlySet<string> = new Set()
-	/** A mark drawn in place of the stored one with its id while its ends or sides are dragged (`setStandIn`). */
-	#standIn: Annotation | null = null
+	/** Marks drawn in place of the stored ones with their ids while their ends or sides are dragged (`setStandIn`). */
+	#standIn: readonly Annotation[] = []
 	/** The cleared area whose gutter marker is hovered (outlined), or null. */
 	#hovered: string | null = null
 	/** How many notes quote each annotation, by id (`setQuoted`). */
@@ -205,13 +205,15 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
-	 * Draws a mark in place of the stored one with the same id, on the same page, until set to null: a text mark's
-	 * ends or an area's sides being dragged (`view/mark-handles.ts`, `view/rect-handles.ts`), shown as they move
-	 * before the note is changed once, on release.
+	 * Draws a mark (or several: a text mark and those on exactly its words) in place of the stored one with the
+	 * same id, on the same page, until set to null: a text mark's ends or an area's sides being dragged
+	 * (`view/mark-handles.ts`, `view/rect-handles.ts`), shown as they move before the note is changed once, on
+	 * release.
 	 */
-	setStandIn(mark: Annotation | null): void {
-		const pages = new Set([this.#standIn?.page, mark?.page])
-		this.#standIn = mark
+	setStandIn(marks: Annotation | readonly Annotation[] | null): void {
+		const next = marks === null ? [] : Array.isArray(marks) ? (marks as readonly Annotation[]) : [marks as Annotation]
+		const pages = new Set([...this.#standIn, ...next].map((mark) => mark.page))
+		this.#standIn = next
 		for (const [index, shown] of this.#shown) if (pages.has(index + 1)) this.#drawAnnotations(index, shown)
 	}
 
@@ -845,8 +847,8 @@ export class PageLayer implements DrawingBackground {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
-		const standIn = this.#standIn
-		const annotations = standIn ? this.#annotations.map((a) => (a.id === standIn.id ? standIn : a)) : this.#annotations
+		const standIns = new Map(this.#standIn.map((mark) => [mark.id, mark]))
+		const annotations = standIns.size ? this.#annotations.map((a) => standIns.get(a.id) ?? a) : this.#annotations
 		const paper = paperOf(this.options.mode, this.options.theme.dark)
 		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
 		const doc = shown.annotations.ownerDocument

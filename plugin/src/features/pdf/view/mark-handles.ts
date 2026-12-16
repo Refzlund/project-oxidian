@@ -52,6 +52,11 @@ export interface MarkHandlesHost {
 	pan(dx: number, dy: number): void
 	/** An end was dragged and let go somewhere new: the mark is to cover these words of its page, as one undo step. */
 	resize(id: string, text: PageText, stretch: Stretch): void
+	/**
+	 * The other marks on exactly the mark's words, which `resize` moves with it: drawn moving with it meanwhile.
+	 * None when not given.
+	 */
+	mates?(mark: HighlightAnnotation): readonly HighlightAnnotation[]
 }
 
 /** A page's text read for the mark selected: which PDF and page it is of. */
@@ -68,6 +73,8 @@ interface Drag {
 	pointer: number
 	/** The mark as it was when pressed: the one resized. */
 	mark: HighlightAnnotation
+	/** The other marks on exactly its words then (`MarkHandlesHost.mates`), drawn moving with it. */
+	mates: readonly HighlightAnnotation[]
 	read: ReadText
 	/** Its words when pressed, and now. */
 	from: Stretch
@@ -272,7 +279,7 @@ export class MarkHandles {
 		this.cancel()
 		handle.setPointerCapture?.(e.pointerId)
 		const middle = { x: layer.left + (foot.x + head.x) / 2, y: layer.top + (foot.y + head.y) / 2 }
-		this.#drag = { which, pointer: e.pointerId, mark, read, from, now: from, offset: { x: middle.x - e.clientX, y: middle.y - e.clientY } }
+		this.#drag = { which, pointer: e.pointerId, mark, mates: this.host.mates?.(mark) ?? [], read, from, now: from, offset: { x: middle.x - e.clientX, y: middle.y - e.clientY } }
 		this.#layer?.addClass('is-dragging')
 		this.host.dragging(true)
 		this.#draw()
@@ -298,7 +305,7 @@ export class MarkHandles {
 		const now = draggedEnd(drag.read.placed, drag.from, drag.which, boundary)
 		if (now.start === drag.now.start && now.end === drag.now.end) return
 		drag.now = now
-		drag.read.pdf.layer.setStandIn(markResized(drag.mark, drag.read.text, now))
+		drag.read.pdf.layer.setStandIn([drag.mark, ...drag.mates].flatMap((mark) => markResized(mark, drag.read.text, now) ?? []))
 		this.#draw()
 	}
 

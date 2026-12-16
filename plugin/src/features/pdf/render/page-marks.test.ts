@@ -152,3 +152,18 @@ test('areas marked for redaction: one box per rectangle, on their page only, pla
 	// They are not page-mark shapes: the thumbnails and embeds that draw those don't get them unasked.
 	expect(pageMarkShapes(annotations, 1, displayMatrix(letter)).map((m) => m.kind)).toEqual(['highlight'])
 })
+
+test('an underline, strikethrough or squiggle on highlighted words is drawn after (over) the highlight, whichever was made first', () => {
+	const quads: [number, number, number, number][] = [[72, 640, 410, 652]]
+	const annotations = [
+		highlight(1, quads, { id: 'u', style: 'underline' }),
+		highlight(1, quads, { id: 's', style: 'strike' }),
+		highlight(1, quads, { id: 'y' }),
+		highlight(1, quads, { id: 'q', style: 'squiggly' })
+	]
+	const marks = pageMarkShapes(annotations, 1, displayMatrix(letter)) as HighlightMark[]
+	// The highlight's box first, then the lines in the order they were made (the page layer's line layer comes
+	// where the first line does, so it lies over every highlight box).
+	expect(marks.map((m) => m.id)).toEqual(['y', 'u', 's', 'q'])
+	expect(marks.map((m) => !!m.line)).toEqual([false, true, true, true])
+})
