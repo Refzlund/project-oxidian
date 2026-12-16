@@ -527,6 +527,21 @@ fn dpapi(data: &[u8], entropy: &[u8], seal: bool) -> std::io::Result<zeroize::Ze
 }
 
 /**
+ * @description Renames `from` to `to` only if nothing is at `to` (MoveFileExW without MOVEFILE_REPLACE_EXISTING):
+ *   checking first and then renaming would replace a file made in between.
+ * @throws `ErrorKind::AlreadyExists` when something is at `to`
+ */
+pub fn rename_new(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/**
  * @description The bytes free for this user on the disk holding `folder` (which must exist): what
  *   `GetDiskFreeSpaceExW` says is available to the caller (quotas counted).
  */
@@ -590,6 +605,21 @@ mod tests {
         let last = damaged.len() - 1;
         damaged[last] ^= 1;
         assert!(unprotect(&damaged, b"oxidian-setup/journal/v1").is_err(), "damaged");
+    }
+
+    #[test]
+    fn a_new_name_is_never_a_replacement() {
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&a, b"new").unwrap();
+        std::fs::write(&b, b"theirs").unwrap();
+        assert_eq!(rename_new(&a, &b).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&b).unwrap(), b"theirs");
+        std::fs::remove_file(&b).unwrap();
+        rename_new(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

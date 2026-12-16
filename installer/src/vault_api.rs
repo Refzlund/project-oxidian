@@ -385,8 +385,9 @@ pub const CLAIM_TRIES: u32 = 6;
  *   again after `backoff`; anything else ends it at once.
  * @param server - the join target's origin; recorded in the pairing as it is (no trailing slash)
  * @param sleep - waits between tries (`std::thread::sleep` in setup; tests pass a recorder)
- * @returns `NoAnswer` too for a 2xx whose body can't be read: the claim may have landed, and asking again with the
- *   same key is safe (the server answers the same ids)
+ * @returns `NoAnswer` when no try gave the ids. A 2xx whose body can't be read means the claim landed: it is asked
+ *   again with the same key (a server 0.1.33+ answers the same ids), and from then on no answer is a refusal or
+ *   `InviteUsed` (it is this key that used the code)
  */
 pub fn claim(server: &str, vault: &str, request: &ClaimRequest, sleep: &mut dyn FnMut(Duration)) -> Claimed {
     let agent = crate::http::api_agent();
@@ -394,6 +395,8 @@ pub fn claim(server: &str, vault: &str, request: &ClaimRequest, sleep: &mut dyn 
     let body = Zeroizing::new(serde_json::to_vec(&body).expect("strings always serialize"));
     let url = vault_url(server, vault, "claim");
     let mut attempt = 0;
+    // A 2xx came back once: the code is used, by this key.
+    let mut landed = false;
     loop {
         let answered = agent
             .post(&url)
@@ -404,12 +407,16 @@ pub fn claim(server: &str, vault: &str, request: &ClaimRequest, sleep: &mut dyn 
             .map_err(network)
             .and_then(|response| if response.status().is_success() { Ok(read_json::<ClaimAnswer>(response, SMALL_MAX, "the claim's answer")) } else { Err(refusal(response)) });
         let error = match answered {
-            // The vault took the claim, but its answer didn't arrive whole: resumable, never a refusal.
-            Ok(Err(e)) => return Claimed::NoAnswer(e),
+            // The vault took the claim, but its answer didn't arrive whole: asked again, never a refusal.
+            Ok(Err(e)) => {
+                landed = true;
+                e
+            }
             Ok(Ok(ids)) => {
                 let server = server.trim_end_matches('/').to_string();
                 return Claimed::Joined(DeviceInfo { server, vault: vault.to_string(), person_id: ids.person_id, device_id: ids.device_id });
             }
+            Err(e) if landed && !e.is_retryable() => return Claimed::NoAnswer(e),
             Err(e) if e.is_code("invite-used") => return Claimed::InviteUsed,
             Err(e) if !e.is_retryable() => return Claimed::Refused(e),
             Err(e) => e,
@@ -1033,11 +1040,28 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_whose_answer_doesnt_arrive_whole_is_resumable() {
-        // Kills: a 2xx body that can't be read reported as a refusal (the claim may have landed).
-        let server = TestServer::start(|_| Reply::bytes(200, b"{\"personId\":".to_vec()).with("content-type", "application/json"));
+    fn a_claim_whose_answer_doesnt_arrive_whole_is_asked_again() {
+        // Kills: a 2xx body that can't be read reported as a refusal, or not asked again, or a later 409 read as
+        // someone else's use of the code (it was this key's).
+        let cut = || Reply::bytes(200, b"{\"personId\":".to_vec()).with("content-type", "application/json");
+        let whole = || Reply::json(200, serde_json::json!({ "personId": "p", "deviceId": "d" }));
+        let used = || Reply::json(409, serde_json::json!({ "error": "invite-used" }));
         let request = ClaimRequest { code: CODE, person_name: None, device_name: "PC", public_key: "PUB=" };
-        assert!(matches!(claim(&server.origin, VAULT, &request, &mut |_| panic!("not tried again")), Claimed::NoAnswer(_)));
+        type Answer = fn() -> Reply;
+        let cases: [(&str, Vec<Answer>, &str, usize); 3] = [("then whole", vec![cut, whole], "joined", 1), ("then 409", vec![cut, used], "no answer", 1), ("always cut", vec![cut; 6], "no answer", 5)];
+        for (name, answers, expected, waits) in cases {
+            let calls = Arc::new(AtomicU32::new(0));
+            let counted = calls.clone();
+            let server = TestServer::start(move |_| answers[counted.fetch_add(1, Ordering::SeqCst) as usize]());
+            let mut slept = 0;
+            let got = match claim(&server.origin, VAULT, &request, &mut |_| slept += 1) {
+                Claimed::Joined(_) => "joined",
+                Claimed::NoAnswer(_) => "no answer",
+                Claimed::InviteUsed => "used",
+                Claimed::Refused(_) => "refused",
+            };
+            assert_eq!((got, slept), (expected, waits), "{name}");
+        }
     }
 
     #[test]
