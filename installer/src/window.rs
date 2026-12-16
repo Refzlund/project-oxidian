@@ -93,6 +93,8 @@ const FIRST_ID: usize = 100;
 pub enum Update {
     /** Show a screen. `ask`: the question's number (0 for a screen that asks nothing). */
     Show { ask: u32, screen: Screen },
+    /** The steps this run shows, under the vault's name (`Ui::plan`). */
+    Plan { vault: String, steps: Vec<Step> },
     Step(Step, StepState),
     /** The close question moves on (Close Obsidian was chosen, or it didn't close): show that, and take answers again. */
     Closing(screens::CloseState),
@@ -224,6 +226,10 @@ impl Ui for Shell {
             answers.quiet_days = form.quiet_days;
         }
         Ok(Some(answers))
+    }
+
+    fn plan(&self, vault: &str, steps: &[Step]) {
+        self.post(Update::Plan { vault: vault.to_string(), steps: steps.to_vec() });
     }
 
     fn step(&self, step: Step, state: StepState) {
@@ -422,9 +428,10 @@ struct State {
     /** The number of the question on screen (0: none), and whether it was answered already. */
     ask: u32,
     answered: bool,
-    /** The vault's name (from the first question), for the steps' heading. */
+    /** The vault's name (from the first question, or the flow's plan), for the steps' heading. */
     vault: String,
-    steps: [StepState; 4],
+    /** The steps this run shows, in order, and where each is (`Ui::plan`; `Step::PLAIN` until then). */
+    steps: Vec<(Step, StepState)>,
     view: View,
     controls: Vec<Control>,
     /** The progress text shown now (its version), and whether Cancel is shown enabled. */
@@ -692,7 +699,7 @@ fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: O
         ask: 0,
         answered: false,
         vault: String::new(),
-        steps: [StepState::Done, StepState::Waiting, StepState::Waiting, StepState::Waiting],
+        steps: Step::PLAIN.iter().map(|&step| (step, if step == Step::Link { StepState::Done } else { StepState::Waiting })).collect(),
         view: View { labels: Vec::new(), buttons: Vec::new(), inputs: Vec::new(), first_field: None, shapes: Vec::new(), primary: None, escape: None, height: 0 },
         controls: Vec::new(),
         shown_text: u32::MAX,
@@ -756,11 +763,27 @@ pub fn apply(update: Update) {
             state.screen = Some(screen);
             true
         }
+        Update::Plan { vault, steps } => {
+            let was = std::mem::take(&mut state.steps);
+            let state_of = |step: Step| was.iter().find(|(s, _)| *s == step).map_or(StepState::Waiting, |(_, state)| *state);
+            state.steps = steps.into_iter().map(|step| (step, state_of(step))).collect();
+            state.vault = vault;
+            // Shown at once only when the steps are already on screen; otherwise the next step shows them.
+            match &mut state.screen {
+                Some(Screen::Working { vault, steps, .. }) => {
+                    (*vault, *steps) = (state.vault.clone(), state.steps.clone());
+                    true
+                }
+                _ => false,
+            }
+        }
         Update::Step(step, step_state) => {
-            let index = Step::ALL.iter().position(|s| *s == step).expect("every step is listed");
-            state.steps[index] = step_state;
+            // A step outside the plan isn't shown (the flow's tests check it never reports one).
+            if let Some(entry) = state.steps.iter_mut().find(|(s, _)| *s == step) {
+                entry.1 = step_state;
+            }
             let cancelling = matches!(state.screen, Some(Screen::Working { cancelling: true, .. }));
-            state.screen = Some(Screen::Working { vault: state.vault.clone(), steps: state.steps, cancelling });
+            state.screen = Some(Screen::Working { vault: state.vault.clone(), steps: state.steps.clone(), cancelling });
             state.ask = 0;
             true
         }
@@ -1119,6 +1142,17 @@ fn create_child(parent: HWND, class: &str, text: &str, style: u32, rect: Rect, i
 
 /// Follows the running step: its text, whether Cancel is allowed; and moves the spinner and bar on.
 fn tick(hwnd: HWND) {
+    // A Cancel the flow took back (the download's Skip): the button is Cancel (or Skip) again.
+    let taken_back = with(|state| match &mut state.screen {
+        Some(Screen::Working { cancelling, .. }) if *cancelling && !state.progress.cancelled() => {
+            *cancelling = false;
+            true
+        }
+        _ => false,
+    });
+    if taken_back == Some(true) {
+        rebuild_controls(hwnd, Focus::Initial);
+    }
     let Some((text, enable, animated)) = with(|state| {
         let (version, text) = state.progress.text();
         let live = state.controls.iter().find_map(|control| match control {
@@ -1917,7 +1951,7 @@ mod tests {
 
     #[test]
     fn the_steps_and_the_link_check_give_the_focus_to_the_window_not_to_cancel() {
-        let working = Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling: false };
+        let working = Screen::Working { vault: "V".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting]).collect(), cancelling: false };
         assert_eq!(focus_on(working), None);
         assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };

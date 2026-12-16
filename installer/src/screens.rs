@@ -17,7 +17,7 @@ use crate::folder_tree::{FolderTree, Node};
 use crate::join_choices::{NAME_MAX, QUIET_DAY_CHOICES, clean_name, quiet_label};
 use crate::paint::Rect;
 use crate::ui::{
-    CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, Finished, OBSIDIAN_DID_NOT_CLOSE, Offer, PLUGINS_ON, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_BOX, TRUST_CHOICE, TRUST_NOTE, TRUST_WHY,
+    CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, Finished, OBSIDIAN_DID_NOT_CLOSE, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_BOX, TRUST_CHOICE, TRUST_NOTE,
     close_obsidian_why, shown,
 };
 
@@ -66,8 +66,11 @@ pub enum Screen {
     Names(NamesForm),
     /** What this device keeps of each folder, as a tree. */
     Folders(FoldersForm),
-    /** The steps, ticking off. `cancelling`: Cancel was clicked and the running step is stopping. */
-    Working { vault: String, steps: [StepState; 4], cancelling: bool },
+    /**
+     * The steps this run shows (`Ui::plan`), ticking off. `cancelling`: Cancel was clicked and the running step is
+     * stopping (while the vault's files download, Cancel reads Skip: only the download stops).
+     */
+    Working { vault: String, steps: Vec<(Step, StepState)>, cancelling: bool },
     /** Obsidian must close first. `updating`: it must close to be updated (the screen says so). */
     CloseObsidian { closing: CloseState, updating: bool },
     Done(Finished),
@@ -441,6 +444,9 @@ pub fn step_label(step: Step, state: StepState) -> &'static str {
         (Step::Obsidian, StepState::Skipped) => "Obsidian is already installed",
         (Step::Obsidian, StepState::Updating | StepState::Updated) => "Updating Obsidian",
         (Step::Obsidian, _) => "Getting Obsidian",
+        (Step::Join, _) => "Joining the vault",
+        (Step::Files, StepState::Skipped) => "The vault's files are here already",
+        (Step::Files, _) => "Downloading the vault's files",
         (Step::List, _) => "Adding it to Obsidian",
     }
 }
@@ -655,7 +661,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let mut y = b.header(&format!("Setting up \u{ab}{vault}\u{bb}"));
             let (mark, gap) = (b.px(MARK), b.px(12.0));
             let label_x = x + mark + gap;
-            for (step, state) in Step::ALL.into_iter().zip(*steps) {
+            for &(step, state) in steps {
                 b.view.shapes.push(Shape::Mark { rect: Rect::at(x, y, mark, mark), state });
                 let running = state.is_running();
                 let (font, ink) = if running {
@@ -677,7 +683,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
                 }
                 y = bottom + b.px(16.0);
             }
-            let cancel = if *cancelling { "Cancelling\u{2026}" } else { "Cancel" };
+            let cancel = cancel_label(steps, *cancelling);
             b.footer(y - b.px(16.0), &[(Action::Cancel, cancel, false)]);
             b.view.escape = Some(Action::Cancel);
         }
@@ -700,7 +706,16 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let y = b.text(&finished.ready(), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
             let y = b.panel(y + b.px(8.0), Surface::Card, None, |b, x, y, width| b.text(&finished.folder.display().to_string(), Font::Strong, Ink::Text, Surface::Card, x, y - b.px(4.0), width, Fit::Path) - b.px(4.0));
             let mut y = y + b.px(16.0);
-            for text in [finished.unlisted_text(), finished.obsidian_text()].into_iter().flatten() {
+            if let Some(text) = finished.files_text() {
+                y = b.text(&text, Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap) + b.px(4.0);
+            }
+            if let Some(text) = finished.invalid_names_text() {
+                y = b.text(&text, Font::Small, Ink::Muted, Surface::Window, x, y, width, Fit::Wrap) + b.px(4.0);
+            }
+            if finished.synced.is_some() {
+                y += b.px(8.0);
+            }
+            for text in [finished.clock_text(), finished.unlisted_text(), finished.obsidian_text()].into_iter().flatten() {
                 y = b.panel(y, Surface::Danger, Some(Stripe::Danger), |b, x, y, width| {
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
@@ -710,11 +725,11 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             }
             let y = b.panel(y, Surface::Tint, Some(Stripe::Accent), |b, x, y, width| {
                 if finished.plugins_on {
-                    return b.text(PLUGINS_ON, Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
+                    return b.text(finished.plugins_on_text(), Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
                 }
                 let below = b.text(TRUST_ASK, Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
                 let below = b.text(TRUST_CHOICE, Font::Address, Ink::Accent, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap);
-                b.text(TRUST_WHY, Font::Small, Ink::Muted, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap)
+                b.text(finished.trust_why(), Font::Small, Ink::Muted, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap)
             });
             b.footer(y, &[(Action::Open, "Open Obsidian", true), (Action::Close, "Close", false)]);
             (b.view.primary, b.view.escape) = (Some(Action::Open), Some(Action::Close));
@@ -737,19 +752,27 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
     b.view
 }
 
+/**
+ * @description The steps screen's one button: Cancel, or Skip while the vault's files download (only the download
+ *   stops, and setup goes on: `Progress::take_cancel`), and what it says once clicked.
+ */
+pub fn cancel_label(steps: &[(Step, StepState)], cancelling: bool) -> &'static str {
+    let downloading = steps.iter().any(|&(step, state)| step == Step::Files && state.is_running());
+    match (downloading, cancelling) {
+        (true, false) => "Skip",
+        (true, true) => "Skipping\u{2026}",
+        (false, false) => "Cancel",
+        (false, true) => "Cancelling\u{2026}",
+    }
+}
+
 /** @description "12 files, 3.4 MB" (no size when it is 0: notes have none the server knows). */
 pub fn folder_facts(files: u64, bytes: u64) -> String {
     let files = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
     if bytes == 0 {
         return files;
     }
-    let (value, unit) = match bytes {
-        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
-        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
-        b => ((b as f64 / 1024.0).max(1.0), "KB"),
-    };
-    let value = if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
-    format!("{files}, {value} {unit}")
+    format!("{files}, {}", crate::ui::size(bytes))
 }
 
 /** What a click on a tree row hit. */
@@ -908,6 +931,26 @@ mod tests {
         FoldersForm { vault: "Family".into(), tree, quiet_days: 7 }
     }
 
+    /** The six steps of a run that joins the vault itself, the downloading one `files`. */
+    fn joined_steps(files: StepState) -> Vec<(Step, StepState)> {
+        let states = [StepState::Done, StepState::Done, StepState::Skipped, StepState::Done, files, StepState::Waiting];
+        Step::ALL.into_iter().zip(states).collect()
+    }
+
+    /** A joined finish with every warning it can carry. */
+    fn tallest_joined() -> Finished {
+        Finished {
+            vault: "Family".into(),
+            folder: PathBuf::from(r"C:\Docs\Family"),
+            unlisted: None,
+            old_obsidian: Some(format!("Setup couldn't update this computer's Obsidian 1.7.6 to 1.15.1. Details: {}", "x".repeat(300))),
+            plugins_on: false,
+            trust_failed: None,
+            answers_lost: None,
+            synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5678, invalid_names: 0, clock_skew_ms: None }),
+        }
+    }
+
     fn every_screen() -> Vec<Screen> {
         let long = "W".repeat(60);
         vec![
@@ -915,12 +958,12 @@ mod tests {
             Screen::AskLink { again: true },
             Screen::Welcome(offer("Family", "Arthur invited you to the Obsidian vault \u{ab}Family\u{bb}.")),
             Screen::Welcome(offer(&long, &format!("{long} made this link to add this computer for {long} to the Obsidian vault \u{ab}{long}\u{bb}."))),
-            Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Running, StepState::Waiting], cancelling: false },
+            Screen::Working { vault: "Family".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Done, StepState::Running, StepState::Waiting]).collect(), cancelling: false },
             Screen::CloseObsidian { closing: CloseState::DidNotClose, updating: false },
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None }),
             Screen::Failed { message: "Couldn't download the vault. Check the internet connection.\n\nDetails: ".to_string() + &"x".repeat(2000) },
             // Updating an older Obsidian: its step, why it must close, and both warnings at once (the tallest finish).
-            Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting], cancelling: false },
+            Screen::Working { vault: "Family".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting]).collect(), cancelling: false },
             Screen::CloseObsidian { closing: CloseState::Closing, updating: true },
             Screen::Done(Finished {
                 vault: "Family".into(),
@@ -930,6 +973,7 @@ mod tests {
                 plugins_on: false,
                 trust_failed: Some(format!("Obsidian's settings changed while setup read them. Details: {}", "y".repeat(200))),
                 answers_lost: Some("Couldn't write C:\\Docs\\Family\\.oxidian\\join.json.".into()),
+                synced: None,
             }),
             // The newcomer's questions: a person (name missing), a device, and folders over two pages with
             // one on demand (so the quiet period shows).
@@ -938,7 +982,13 @@ mod tests {
             Screen::Folders(folders_form(40, true)),
             Screen::Folders(folders_form(3, false)),
             // The plugins were turned on: no word of Obsidian's question.
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: true, trust_failed: None, answers_lost: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: true, trust_failed: None, answers_lost: None, synced: None }),
+            // Setup joins the vault itself: six steps, the files downloading (Skip), and the tallest such finish.
+            Screen::Working { vault: "Family".into(), steps: joined_steps(StepState::Running), cancelling: true },
+            Screen::Done(Finished {
+                synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, clock_skew_ms: Some(-7 * 60_000) }),
+                ..tallest_joined()
+            }),
         ]
     }
 
@@ -1004,6 +1054,8 @@ mod tests {
                 Some(Action::Continue),
                 Some(Action::SetUp),
                 Some(Action::SetUp),
+                Some(Action::Open),
+                None,
                 Some(Action::Open)
             ],
             "the link check and the steps focus no button: Enter there must never reach Cancel"
@@ -1012,7 +1064,7 @@ mod tests {
 
     #[test]
     fn cancel_on_the_steps_never_closes_the_window_and_only_asks_while_allowed() {
-        let working = |cancelling| Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling };
+        let working = |cancelling| Screen::Working { vault: "V".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting]).collect(), cancelling };
         for asked in [false, true] {
             for answered in [false, true] {
                 for cancellable in [false, true] {
@@ -1074,7 +1126,7 @@ mod tests {
         offer.folder = folder.clone();
         let screens = [
             Screen::Welcome(offer),
-            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())), plugins_on: false, trust_failed: None, answers_lost: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())), plugins_on: false, trust_failed: None, answers_lost: None, synced: None }),
             Screen::Failed { message: format!("Couldn't create the folder {}.\n\nDetails: \u{2066}x\0", folder.display()) },
         ];
         for screen in &screens {
@@ -1126,10 +1178,10 @@ mod tests {
     fn the_finish_names_the_trust_choice_unless_the_plugins_are_on_and_a_long_error_scrolls_in_its_box() {
         let done = layout(&every_screen()[6], 1.0, &Fixed(1.0));
         assert!(done.labels.iter().any(|l| l.text == TRUST_CHOICE && l.ink == Ink::Accent));
-        assert!(!done.labels.iter().any(|l| l.text == PLUGINS_ON));
+        assert!(!done.labels.iter().any(|l| l.text == crate::ui::PLUGINS_ON));
         let on = layout(&every_screen()[15], 1.0, &Fixed(1.0));
-        assert!(on.labels.iter().any(|l| l.text == PLUGINS_ON), "the plugins are on: it says so");
-        assert!(!on.labels.iter().any(|l| [TRUST_ASK, TRUST_CHOICE, TRUST_WHY].contains(&l.text.as_str())), "and nothing of Obsidian's question");
+        assert!(on.labels.iter().any(|l| l.text == crate::ui::PLUGINS_ON), "the plugins are on: it says so");
+        assert!(!on.labels.iter().any(|l| [TRUST_ASK, TRUST_CHOICE, crate::ui::TRUST_WHY].contains(&l.text.as_str())), "and nothing of Obsidian's question");
         let failed_trust = layout(&every_screen()[10], 1.0, &Fixed(1.0));
         assert!(failed_trust.labels.iter().any(|l| l.text.starts_with("Setup couldn't turn on the vault's plugins itself")));
         assert!(failed_trust.labels.iter().any(|l| l.text == TRUST_CHOICE), "it failed: what to choose in Obsidian stays");
@@ -1281,5 +1333,45 @@ mod tests {
         assert_eq!(folder_facts(12, 3_565_158), "12 files, 3.4 MB");
         assert_eq!(folder_facts(3, 200), "3 files, 1.0 KB");
         assert_eq!(folder_facts(9, 12 << 30), "9 files, 12 GB");
+    }
+
+    /// While the vault's files download, the steps screen's button is Skip (Cancel there only stops the download),
+    /// and Cancel again for every other step; the six steps are named as the design names them.
+    #[test]
+    fn the_download_step_offers_skip_and_every_other_step_cancel() {
+        assert_eq!(cancel_label(&joined_steps(StepState::Running), false), "Skip");
+        assert_eq!(cancel_label(&joined_steps(StepState::Running), true), "Skipping\u{2026}");
+        assert_eq!(cancel_label(&joined_steps(StepState::Done), false), "Cancel");
+        assert_eq!(cancel_label(&joined_steps(StepState::Waiting), true), "Cancelling\u{2026}");
+        let plain: Vec<_> = Step::PLAIN.into_iter().map(|step| (step, StepState::Running)).collect();
+        assert_eq!(cancel_label(&plain, false), "Cancel", "no download in today's flow");
+
+        let view = layout(&Screen::Working { vault: "Family".into(), steps: joined_steps(StepState::Running), cancelling: false }, 1.0, &Fixed(1.0));
+        let texts: Vec<&str> = view.labels.iter().map(|l| l.text.as_str()).collect();
+        for label in ["Joining the vault", "Downloading the vault's files", "Adding it to Obsidian", "Obsidian is already installed"] {
+            assert!(texts.contains(&label), "{label} in {texts:?}");
+        }
+        assert_eq!(view.labels.iter().filter(|l| l.live).count(), 1, "one live line: the download's");
+        assert!(view.buttons.iter().any(|b| b.label == "Skip"), "{:?}", view.buttons.iter().map(|b| &b.label).collect::<Vec<_>>());
+
+        let plain = layout(&Screen::Working { vault: "Family".into(), steps: Step::PLAIN.into_iter().map(|s| (s, StepState::Waiting)).collect(), cancelling: false }, 1.0, &Fixed(1.0));
+        assert!(!plain.labels.iter().any(|l| l.text == "Joining the vault" || l.text == "Downloading the vault's files"), "today's flow shows four steps");
+    }
+
+    /// A joined finish says how many files are here, which names Windows can't hold and that the clock is off (a
+    /// warning panel: sync waits on it), and words the trust choice for an Oxidian that is already paired.
+    #[test]
+    fn a_joined_finish_counts_the_files_and_warns_of_names_and_the_clock() {
+        let finished = Finished { synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, clock_skew_ms: Some(-7 * 60_000) }), old_obsidian: None, ..tallest_joined() };
+        let view = layout(&Screen::Done(finished.clone()), 1.0, &Fixed(1.0));
+        let label = |text: &str| view.labels.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("{text:?} not shown"));
+        assert_eq!(label("5,000 of 5,678 files are here; Oxidian downloads the rest when Obsidian opens.").ink, Ink::Text);
+        assert_eq!(label("12 files have names Windows can't use.").ink, Ink::Muted);
+        assert_eq!(label(&finished.clock_text().unwrap()).surface, Surface::Danger, "the clock is a warning");
+        assert!(view.labels.iter().any(|l| l.text == crate::ui::TRUST_WHY_JOINED));
+        assert!(!view.labels.iter().any(|l| l.text == crate::ui::TRUST_WHY));
+
+        let on = layout(&Screen::Done(Finished { plugins_on: true, ..finished }), 1.0, &Fixed(1.0));
+        assert!(on.labels.iter().any(|l| l.text == crate::ui::PLUGINS_ON_JOINED));
     }
 }
