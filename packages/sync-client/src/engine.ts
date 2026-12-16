@@ -296,6 +296,8 @@ export class SyncEngine {
 		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
 		this.wholeCount = null;
 		this.wholeListAsked = false;
+		// The store may have started over since (another folder), or been changed while stopped: read it again.
+		this.usedCache = null;
 		this.ready = (async () => {
 			await this.claimStore();
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
@@ -1658,7 +1660,7 @@ export class SyncEngine {
 					// Read once to find what may be idle; each file found is read again, and cleared, in its own turn of
 					// `usingUsed`, so a mark made since (`markUsed`) keeps it.
 					const seen = await this.usingUsed(async () => {
-						// Read afresh once per clean-up: whatever wrote the store outside these turns is seen.
+						// Read afresh once per clean-up.
 						this.usedCache = null;
 						return { ...(await this.usedTimes()) };
 					});
@@ -1976,7 +1978,8 @@ export class SyncEngine {
 
 	/**
 	 * Waits until every move of a file or folder queued so far (renamed in the vault, told to sync) has run. A
-	 * placeholder's record (`placeholderOf`, `placeholders`, `fileIdOf`) is then at its moved path, online or not. A
+	 * placeholder's record (`placeholderOf`, `placeholders`, `fileIdOf`) is then at its moved path, offline too, unless
+	 * it was renamed to another kind of file (a note to `.txt`): that one is downloaded first, which needs the server. A
 	 * whole file's record moves only once the server has the rename: offline it stays at the old path, and
 	 * `fileIdOf(newPath)` is null until a later pass sends it. Moves queued after the call
 	 * aren't waited for. Waits behind whatever the queue holds before the last move, not after it: uploads or

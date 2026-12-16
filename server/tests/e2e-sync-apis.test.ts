@@ -240,11 +240,59 @@ describe('marks of use while a clean-up runs', () => {
 		expect((await phone.store.get<Record<string, number>>('device-used'))![id]).toBeGreaterThan(1);
 	});
 
+	test('a clean-up that starts while a mark is still being written waits for it, and keeps the file', async () => {
+		await placeholdersOnPhone('Race3', { 'D.pdf': 'pdf D' });
+		expect(await phone.engine.downloadNow('Race3/D.pdf')).toBe(true);
+		const id = phone.engine.fileIdOf('Race3/D.pdf')!;
+		const times = (await phone.store.get<Record<string, number>>('device-used'))!;
+		await phone.store.set('device-used', { ...times, [id]: 1 });
+
+		// The mark's write is held; the clean-up (for files idle an hour: D's time says years) starts meanwhile.
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const set = phone.store.set.bind(phone.store);
+		phone.store.set = (async (key: string, value: unknown) => {
+			if (key === 'device-used') await held;
+			return set(key, value);
+		}) as typeof phone.store.set;
+		let cleanUp: Promise<number>;
+		try {
+			const mark = phone.engine.markUsed('Race3/D.pdf');
+			await Bun.sleep(10);
+			cleanUp = phone.engine.evictIdle(3_600_000);
+			await Bun.sleep(50);
+			release();
+			await mark;
+			await cleanUp;
+		} finally {
+			phone.store.set = set;
+			release();
+		}
+		expect(phone.engine.placeholderOf('Race3/D.pdf')).toBeNull();
+		expect((await phone.store.get<Record<string, number>>('device-used'))![id]).toBeGreaterThan(1);
+	});
+
 	test('marks made all at once are all kept', async () => {
 		await placeholdersOnPhone('Many', Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`${i}.pdf`, `pdf ${i}`])));
 		for (let i = 0; i < 6; i++) await phone.engine.downloadNow(`Many/${i}.pdf`);
 		await phone.store.set('device-used', {});
-		await Promise.all(Array.from({ length: 6 }, (_, i) => phone.engine.markUsed(`Many/${i}.pdf`)));
+		// Started again, so sync reads the times afresh from the store (as at the app's start, when the first marks
+		// come at once): each of the marks below reads them.
+		await phone.engine.stop();
+		await phone.engine.start();
+		let reads = 0;
+		const get = phone.store.get.bind(phone.store);
+		phone.store.get = (async (key: string) => {
+			if (key === 'device-used') reads++;
+			return get(key);
+		}) as typeof phone.store.get;
+		try {
+			await Promise.all(Array.from({ length: 6 }, (_, i) => phone.engine.markUsed(`Many/${i}.pdf`)));
+		} finally {
+			phone.store.get = get;
+		}
+		// Premise: the marks read the store, not a copy from before the restart.
+		expect(reads).toBeGreaterThan(0);
 		const used = (await phone.store.get<Record<string, number>>('device-used'))!;
 		for (let i = 0; i < 6; i++) expect(used[phone.engine.fileIdOf(`Many/${i}.pdf`)!]).toBeGreaterThan(0);
 	});

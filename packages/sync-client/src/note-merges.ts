@@ -56,23 +56,33 @@ export class NoteMerges {
 
 	/**
 	 * Merges a note's text three ways: by the merge registered for its path when there is one and it can, else line
-	 * by line. A registered merge that throws (its `owns` or the merge itself) is logged with its owner and stands aside: the note is merged line by
-	 * line, so a feature's bug never stops sync.
+	 * by line. A registered merge that throws is logged with its owner and stands aside: the note is merged line by
+	 * line, so a feature's bug never stops sync. An `owns` that throws is logged and counts as owning nothing.
 	 * @returns the merged text, or `conflict` when lines clash (sync keeps the disk's text as a copy)
 	 */
 	merge(path: string, base: string, disk: string, doc: string): { text: string } | { conflict: true } {
-		for (const own of this.registered) {
+		const own = this.registered.find((r) => this.owns(r, path));
+		if (own) {
 			try {
-				if (!own.owns(path)) continue;
 				const text = own.merge(base, disk, doc, path);
 				if (text !== null) return { text };
 			} catch (error) {
 				// REPORT, then RECOVER: the line merge below is what every note gets.
 				console.error(`[Oxidian] Sync: ${own.owner}'s merge of ${path} failed; merged line by line instead.`, error);
 			}
-			break;
 		}
 		const merged = merge3(base, disk, doc);
 		return 'text' in merged ? { text: merged.text } : { conflict: true };
+	}
+
+	/** Whether a registration owns a path; one whose `owns` throws is logged and owns nothing, so the next is asked. */
+	private owns(registered: Registered, path: string): boolean {
+		try {
+			return registered.owns(path);
+		} catch (error) {
+			// REPORT, then RECOVER: as owning nothing.
+			console.error(`[Oxidian] Sync: ${registered.owner} couldn't say whether it merges ${path}; asked the next.`, error);
+			return false;
+		}
 	}
 }
