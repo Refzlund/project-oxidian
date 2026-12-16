@@ -190,7 +190,7 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	const { settings, app } = plugin
 	// First: its keys come before every other step's (`latex-dropdown.ts`).
 	runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
-	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field)))
+	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field), settings.data.math.timesSign))
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
 		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)

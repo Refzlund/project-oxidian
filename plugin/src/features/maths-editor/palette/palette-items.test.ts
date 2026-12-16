@@ -25,7 +25,7 @@ describe('the palette’s catalogue', () => {
 
 	test('what typing also writes, the palette writes the same (one table)', () => {
 		const shared = new Map([...combiningOperators, ...symbolWords].map((symbol) => [symbol.typed, symbol.latex]))
-		for (const typed of ['sqrt', 'int', 'sum', 'lim', '>=', '<=>', 'elem', 'forall']) {
+		for (const typed of ['sqrt', 'int', 'sum', 'lim', '>=', '<=>', 'elem', 'forall', '+-', '-+', '<>']) {
 			const item = items.find((entry) => entry.keywords.includes(typed))
 			expect([typed, item?.latex]).toEqual([typed, shared.get(typed)])
 		}
@@ -102,6 +102,11 @@ describe('the palette’s search', () => {
 		expect(found('int')).toEqual(['Definite integral', 'Antiderivative', 'INTEGRAL', 'Intersection', 'Integers'])
 		expect(found('less eq')).toEqual(['Less or equal'])
 		expect(found('>=')).toEqual(['Greater or equal'])
+		// Each typed form that becomes ≠ or ∓ finds its item.
+		expect(found('-+')).toEqual(['Minus or plus'])
+		expect(found('∓')).toEqual(['Minus or plus'])
+		expect(found('<>')).toEqual(['Not equal'])
+		expect(found('!=')).toEqual(['Not equal'])
 		// (And the functions that take ∞ for a bound or a point, by what they give.)
 		expect(found('∞')).toEqual(['Infinity', 'LIMIT', 'SUMOF'])
 		expect(found('alpha')).toEqual(['alpha'])

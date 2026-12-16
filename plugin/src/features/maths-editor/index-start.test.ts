@@ -51,7 +51,7 @@ const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
 const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
-const { body, fieldsOf, keyInNote, obsidianMaths, testStyles, typeInNote } = await import('./test-editor')
+const { body, fieldsOf, keyInNote, obsidianMaths, testStyles, typeInField, typeInNote } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
 
 /** What a test started, taken down after it. */
@@ -79,7 +79,7 @@ function fakePlugin() {
 	const leaves = [{ view: new StandInMarkdownView('preview') }, { view: new StandInMarkdownView('source') }]
 	const plugin = {
 		settings: {
-			data: { math: { conversionsOff: [] as string[], palette: true, editor: true } },
+			data: { math: { conversionsOff: [] as string[], timesSign: 'dot' as 'dot' | 'cross', palette: true, editor: true } },
 			onChange: (listener: () => void) => {
 				listeners.add(listener)
 				return () => listeners.delete(listener)
@@ -165,7 +165,16 @@ describe('starting the maths editor', () => {
 		expect(field.inlineShortcuts['<=']).toBe('\\le')
 	})
 
-	test('the editor, `$$` and the palette are given for every editor (parts 1 and 4)', async () => {
+	test('the times sign chosen is read as each field is made', async () => {
+		const { plugin, runtime } = await start()
+		plugin.settings.data.math.timesSign = 'cross'
+		const field = await mountedField(runtime)
+		field.focus()
+		await typeInField(field, '2*3')
+		expect(field.getValue('latex')).toBe('2\\times3')
+	})
+
+	test('the editor, `$` and the palette are given for every editor (parts 1 and 4)', async () => {
 		const { extensions, listeners } = await start()
 		const view = new EditorView({ state: EditorState.create({ extensions }), parent: body() })
 		expect(view.state.facet(mathsEditorConfig)).not.toBeNull()

@@ -6,8 +6,8 @@
 	`sqrt` is `√` with a box. The maths editor converts from it as you type
 	(`features/maths-editor/conversions.ts`). Maths notation in calculations reads the same symbols from
 	this table (`variables/note-syntax/notation.ts`), so that `≥` means the same in a maths region and in a
-	calculation. It reads from here too the symbols nothing typed becomes (`×`, `∛`, `²`), which are at
-	the end.
+	calculation. It reads from here too the symbols no entry of the table becomes (`×`, `∛`, `²`), which are
+	at the end. Of those, the times signs are what `*` becomes, by a conversion of its own (`typedTimesSigns`).
 
 	→ KEY: an entry's `typed` form is its conversion's id: the settings store the ids of the conversions
 	  turned off. Renaming one turns it back on for whoever had turned it off.
@@ -27,18 +27,24 @@ export interface NotationSymbol {
 
 /**
  * Operators typed as two or three characters that are one symbol. Typed in a maths region, each becomes
- * its symbol at once; a longer one wins over a shorter one it starts with (`<=>` over `<=`).
+ * its symbol at once; a longer one wins over a shorter one it starts with (`<=>` over `<=`). Two wait for
+ * what comes around them (`conversions.ts`): `!=` and `<-`.
  */
 export const combiningOperators: readonly NotationSymbol[] = [
 	{ typed: '>=', symbol: '≥', latex: '\\ge' },
 	{ typed: '<=', symbol: '≤', latex: '\\le' },
 	// Not after a digit, letter or `)`, where `!` is a factorial: `5!=` is 5! followed by `=`.
 	{ typed: '!=', symbol: '≠', latex: '\\ne' },
+	// Sheets' not-equal, which calculations read already.
+	{ typed: '<>', symbol: '≠', latex: '\\ne' },
 	{ typed: '~=', symbol: '≈', latex: '\\approx' },
 	{ typed: '->', symbol: '→', latex: '\\to' },
+	// Only once a space follows: typed straight on, `x<-1` is x < −1.
+	{ typed: '<-', symbol: '←', latex: '\\leftarrow' },
 	{ typed: '=>', symbol: '⇒', latex: '\\Rightarrow' },
 	{ typed: '<=>', symbol: '⇔', latex: '\\Leftrightarrow' },
 	{ typed: '+-', symbol: '±', latex: '\\pm' },
+	{ typed: '-+', symbol: '∓', latex: '\\mp' },
 	{ typed: '...', symbol: '…', latex: '\\ldots' }
 ]
 
@@ -104,8 +110,10 @@ export const symbolWords: readonly NotationSymbol[] = [
 	──────────────────────────────
 	   Symbols nothing typed becomes
 	──────────────────────────────
-	Written on paper, and read by calculations, but no conversion makes them: they come from a keyboard that
-	has them, a paste or the palette. With no typed form, there is no conversion to turn off.
+	Written on paper, and read by calculations, but no entry of the table above makes them: they come from a
+	keyboard that has them, a paste or the palette, so none has a conversion of its own to turn off. The one
+	exception: `*` becomes `·` or `×` as the settings choose (`typedTimesSigns`), the maths editor's
+	conversion with the id `*` (`conversions.ts`).
 */
 
 /** A symbol nothing typed becomes. */
@@ -122,6 +130,13 @@ export const timesSigns = {
 	dot: { symbol: '·', latex: '\\cdot' },
 	dotOperator: { symbol: '⋅', latex: '\\cdot' }
 } as const satisfies Record<string, PaperSymbol>
+
+/**
+ * The times signs `*` may become as it is typed in a maths field (a setting): the middle dot, the default,
+ * or the cross. The others stay what a paste or the palette brings.
+ */
+export const typedTimesSigns = ['dot', 'cross'] as const satisfies readonly (keyof typeof timesSigns)[]
+export type TypedTimesSign = (typeof typedTimesSigns)[number]
 
 /** The division sign, read as `/`. */
 export const divideSign: PaperSymbol = { symbol: '÷', latex: '\\div' }
