@@ -523,8 +523,8 @@ export class VaultCore {
 				answer.missing.push(fileId);
 				continue;
 			}
-			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too,
-			// and is never loaded whole.
+			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too; one
+			// stored in segments is known as that before it is loaded whole (one stored as a single segment is read).
 			const text = this.segments.textUpTo(fileId, LIMITS.noteTextsNoteMax);
 			const utf8 = text === null ? null : UTF8.encode(text);
 			if (!utf8 || utf8.length > LIMITS.noteTextsNoteMax) {
