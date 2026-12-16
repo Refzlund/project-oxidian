@@ -277,7 +277,11 @@ async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void>
 	ctx.configAdopted.push(path);
 }
 
-async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
+/**
+ * @description Keeps a text file's synced content as the base the next clash is merged against (`base:<fileId>`),
+ *   when it is text and at most `BASE_TEXT_MAX`. Reads the file at `path`, which its record must already describe.
+ */
+export async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
 	const rec = ctx.tree.get(path);
 	if (!rec || !isText(classify(ctx, path), path) || rec.size > BASE_TEXT_MAX) return;
 	await ctx.store.set(`base:${fileId}`, await ctx.fs.readText(path));

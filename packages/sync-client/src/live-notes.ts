@@ -160,6 +160,19 @@ export class NoteDocs {
 		await this.store.set(`layout:${fileId}`, layout);
 	}
 
+	/**
+	 * @description Whether this device holds any of a note's Yjs state, loaded or saved. A note it has a record of but
+	 *   never synced (its file list was imported from the setup program, or kept through a folder reset) has none,
+	 *   and `texts` would read it as an EMPTY document. Loads nothing and saves nothing.
+	 */
+	async hasState(fileId: string): Promise<boolean> {
+		for (const key of (await this.layoutOf(fileId)).keys) {
+			const loaded = this.docs.get(key);
+			if (loaded ? loaded.store.clients.size > 0 : hasContent((await this.store.get<Uint8Array>(`doc:${key}`)) ?? NO_UPDATE)) return true;
+		}
+		return false;
+	}
+
 	/** A note's segments, in order. */
 	async texts(fileId: string): Promise<Y.Text[]> {
 		const layout = await this.layoutOf(fileId);
@@ -294,6 +307,9 @@ export class NoteDocs {
 	async adoptLayout(fileId: string, layout: Layout): Promise<void> {
 		const old = await this.layoutOf(fileId);
 		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return;
+		// → GOTCHA: documents this device never had state for read as empty text, which is no edit of ours: merging
+		//   that against the agreed text (seeded from the setup program's list) would delete the whole note.
+		const hadState = await this.hasState(fileId);
 		const oldText = joinTexts(await Promise.all(old.keys.map(async (k) => textOf(await this.doc(k)))));
 		const agreed = await this.store.get<string>(`text:${fileId}`);
 		for (const key of layout.keys) {
@@ -312,7 +328,7 @@ export class NoteDocs {
 		}
 		const texts = layout.keys.map((k) => textOf(this.docs.get(k)!));
 		const newText = joinTexts(texts);
-		if (oldText !== newText && agreed !== undefined && oldText !== agreed) {
+		if (hadState && oldText !== newText && agreed !== undefined && oldText !== agreed) {
 			const merged = merge3(agreed, oldText, newText);
 			if ('text' in merged) setSegmentsText(texts, merged.text, 'rebase');
 			else this.layoutConflict(fileId, oldText);
@@ -758,4 +774,5 @@ export class NoteDocs {
 }
 
 /** An update that carries nothing encodes as two zero bytes. */
+const NO_UPDATE = new Uint8Array(2);
 const hasContent = (update: Uint8Array) => !(update.length <= 2 && update.every((b) => b === 0));

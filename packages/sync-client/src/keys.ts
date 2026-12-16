@@ -51,7 +51,16 @@ export async function generateKeys(): Promise<StoredKeys> {
 		const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
 		return { publicKey: toBase64(raw), privateKey: await crypto.subtle.exportKey('jwk', pair.privateKey) };
 	}
-	const seed = ed25519.utils.randomSecretKey();
+	return keysFromSeed(ed25519.utils.randomSecretKey());
+}
+
+/**
+ * @description The stored form of the key pair a 32-byte Ed25519 seed makes, without WebCrypto: the JWK's fields in
+ *   this order. The Windows setup program writes the same JSON for the pairing it stores (its tests and
+ *   `keys.test.ts` share `device-keys.fixture.json`).
+ * @param seed - the private key's 32 bytes
+ */
+export function keysFromSeed(seed: Uint8Array): StoredKeys {
 	const pub = ed25519.getPublicKey(seed);
 	return {
 		publicKey: toBase64(pub),

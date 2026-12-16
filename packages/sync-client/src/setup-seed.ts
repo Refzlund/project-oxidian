@@ -1,0 +1,79 @@
+/*
+	──────────────────────────────
+	   The setup program's file list
+	──────────────────────────────
+	The Windows setup program can download a vault before Obsidian first opens, and lists every file it wrote in
+	`SETUP_SEED_FILE` (format and rules there). On the first start of that pairing the engine imports the list as
+	records of files already synced, so the replay of the server's log that follows treats them as its own:
+	unchanged ones are left alone (not even hashed), ones changed elsewhere meanwhile are updated in place, moved
+	ones moved, deleted ones deleted. Without the list each would be a stranger at a synced path: a note changed
+	elsewhere became a conflict copy, a deleted file came back as a new upload, a moved one was uploaded twice.
+
+	→ KEY: only into an EMPTY store (position 0, never imported before) of the very pairing the list names, and
+	  only lines the disk still proves. Anything else is ignored: the replay then does what it does without setup.
+	→ KEY: it runs before the join choices are applied, so a file the engine's own rule says this device skips is
+	  removed by that rule (never copied), whatever the setup program decided.
+	→ GOTCHA: a seeded note has a record and its agreed text, but no Yjs state: `NoteDocs.hasState` is false until
+	  its first sync, and every path that would otherwise read it as an empty document checks that first.
+*/
+import { parseSetupSeed, SETUP_SEED_FILE, type SetupSeedLine } from '@oxidian/protocol';
+import { keepBase } from './blob-sync';
+import { textHash, willSync, type Ctx } from './context';
+import type { DeviceInfo } from './ports';
+
+/** Store key: the list was imported into this store (it is never imported twice). */
+export const SETUP_SEED_DONE = 'setup-seed-done';
+
+/**
+ * @description Imports `SETUP_SEED_FILE` into a fresh store as synced records (see the file's banner), then marks
+ *   the store and deletes the list. Does nothing, and leaves the file, when the store was imported into before or
+ *   the list was made for another pairing (or can't be read). Call it only while the store's log position is 0.
+ * @param device - this engine's pairing: the list's header must name the same server, vault and device
+ * @returns how many files it recorded
+ * @throws what reading the disk or writing the store throws (the engine's start fails, and tries again next time)
+ */
+export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<number> {
+	if (await ctx.store.get<boolean>(SETUP_SEED_DONE)) return 0;
+	if (!(await ctx.fs.stat(SETUP_SEED_FILE))) return 0;
+	const seed = parseSetupSeed(await ctx.fs.readText(SETUP_SEED_FILE));
+	if (!seed || !samePairing(seed.header, device)) return 0;
+
+	let recorded = 0;
+	for (const line of seed.lines) {
+		const known = ctx.tree.get(line.path) ?? ctx.tree.byFile(line.fileId);
+		if (known || !willSync(ctx, line.path)) continue;
+		if (await recordIfProven(ctx, line)) recorded++;
+	}
+	await ctx.store.set(SETUP_SEED_DONE, true);
+	await ctx.fs.remove(SETUP_SEED_FILE, false);
+	return recorded;
+}
+
+/** @description Whether the list's header names this pairing (servers compared without a trailing `/`). */
+function samePairing(header: { server: string; vault: string; deviceId: string }, device: DeviceInfo): boolean {
+	const origin = (s: string) => s.replace(/\/+$/, '');
+	return origin(header.server) === origin(device.server) && header.vault === device.vault && header.deviceId === device.deviceId;
+}
+
+/**
+ * @description Records one line as synced when the disk proves it, exactly as a sync would have left it: a blob by
+ *   its size and modified time (then its text base, as after a download); a note by its text's hash (then its
+ *   agreed text, as `agree` keeps it).
+ * @returns whether it was recorded
+ */
+async function recordIfProven(ctx: Ctx, line: SetupSeedLine): Promise<boolean> {
+	const stat = await ctx.fs.stat(line.path);
+	if (!stat) return false;
+	const { fileId, path, version, hash } = line;
+	if (line.kind === 'blob') {
+		if (stat.size !== line.size || stat.mtime !== line.mtime) return false;
+		await ctx.tree.set({ path, fileId, kind: 'blob', version, hash, size: stat.size, mtime: stat.mtime });
+		await keepBase(ctx, path, fileId);
+		return true;
+	}
+	const text = await ctx.fs.readText(path);
+	if ((await textHash(text)) !== hash) return false;
+	await ctx.store.set(`text:${fileId}`, text);
+	await ctx.tree.set({ path, fileId, kind: 'note', version, hash, size: stat.size, mtime: stat.mtime });
+	return true;
+}

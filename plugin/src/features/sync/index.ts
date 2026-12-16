@@ -18,7 +18,7 @@ import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -304,6 +304,29 @@ export class SyncController {
 		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
+		if (welcomesSetupPairing(engine.newStore, state.joined, this.pairedHere)) void this.welcomeSetupPairing(engine, state)
+	}
+
+	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
+	private pairedHere = false
+
+	/**
+	 * The first start of a pairing the setup program made: the welcome and the recovery-link reminder the plugin's
+	 * own join gives (see `join`). Never throws.
+	 */
+	private async welcomeSetupPairing(engine: SyncEngine, state: DeviceState): Promise<void> {
+		// RECOVER: without an answer the welcome just doesn't name the person.
+		const me = await this.whoAmI().catch(() => null)
+		new Notice(setupWelcomeMessage(state.deviceName, me?.name))
+		await this.remindRecoveryLink(engine)
+	}
+
+	/** Tells the person when they have no recovery link (a recovery link works once). Never throws. */
+	private async remindRecoveryLink(engine: SyncEngine | null): Promise<void> {
+		// RECOVER: an unanswered check says nothing; the Recovery section in settings shows the same.
+		const recovery = await engine?.api.recovery().catch(() => null)
+		if (recovery && recovery.created === null)
+			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
 	}
 
 	async stop(): Promise<void> {
@@ -363,9 +386,7 @@ export class SyncController {
 		)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
-		const recovery = await this.engine?.api.recovery().catch(() => null)
-		if (recovery && recovery.created === null)
-			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
+		await this.remindRecoveryLink(this.engine)
 	}
 
 	// ── A ready vault's join file (see join-file.ts) ──
@@ -717,6 +738,7 @@ export class SyncController {
 	}
 
 	private async paired(state: DeviceState): Promise<void> {
+		this.pairedHere = true
 		saveDevice(this.plugin.app, newPairing(state))
 		await this.start()
 	}

@@ -12,6 +12,7 @@ import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports } from './ports';
 import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
+import { importSetupSeed } from './setup-seed';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
@@ -146,6 +147,11 @@ export class SyncEngine {
 	private readonly movesTo = new Map<string, number>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
+	/**
+	 * Whether this start found the store empty: no device had used it before (this pairing's very first start, or
+	 * the first since its store was lost). Set while `start` loads; false before then.
+	 */
+	newStore = false;
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
@@ -265,6 +271,10 @@ export class SyncEngine {
 			await this.tree.load();
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
+			// Files the Windows setup program downloaded before Obsidian first opened: recorded as synced before the
+			// first read of the log and before the join choices, so the replay moves, updates or deletes them rather
+			// than meeting strangers at synced paths (see setup-seed.ts).
+			if (this.position === 0) await importSetupSeed(this.ctx, this.ports.device);
 			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
 			await this.finishRemoving();
@@ -307,6 +317,7 @@ export class SyncEngine {
 	private async claimStore(): Promise<void> {
 		const owner = await this.ports.store.get<string>(STORE_DEVICE);
 		if (owner && owner !== this.ports.device.deviceId) throw new StoreOfAnotherDevice(owner);
+		this.newStore = !owner;
 		if (!owner) await this.ports.store.set(STORE_DEVICE, this.ports.device.deviceId);
 	}
 

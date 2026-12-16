@@ -33,6 +33,10 @@ export interface JoinOptions {
 	store?: MemoryStore;
 	/** Its local store chosen once its pairing is known (as the plugin names it by the pairing). Wins over `store`. */
 	storeFor?: (info: DeviceInfo) => MemoryStore;
+	/** Its vault (default: a fresh, empty `MemoryFs`), for a test that fills it before the engine starts. */
+	fs?: MemoryFs;
+	/** Its network (default: `fetch`), for a test that counts or holds requests. */
+	fetch?: typeof fetch;
 }
 
 export class World {
@@ -63,7 +67,7 @@ export class World {
 	}
 
 	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false, options: JoinOptions = {}): Promise<TestDevice> {
-		const fs = new MemoryFs(undefined, this.caseInsensitive);
+		const fs = options.fs ?? new MemoryFs(undefined, this.caseInsensitive);
 		const store = options.storeFor?.(info) ?? options.store ?? new MemoryStore();
 		const joinChoices = options.joinChoices;
 		const engine = new SyncEngine({
@@ -71,7 +75,7 @@ export class World {
 			store,
 			keys,
 			device: info,
-			fetch: fetch,
+			fetch: options.fetch ?? fetch,
 			socket: (url) => new WebSocket(url) as unknown as SocketLike,
 			presence: { name, color: '#f00' },
 			chunking: SMALL_CHUNKS,
@@ -93,6 +97,14 @@ export class World {
 		const keys = keysFrom(await generateKeys());
 		const info = await setupVault(fetch, this.server.url, this.vault, { setupKey: 'setup-key', personName: name, deviceName: `${name}'s laptop` }, keys);
 		return this.boot(name, info, keys);
+	}
+
+	/**
+	 * A device that joined outside any engine (as the Windows setup program joins), with its pairing and keys: its
+	 * engine is made as for `join`, not started.
+	 */
+	async joined(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, options?: JoinOptions): Promise<TestDevice> {
+		return this.boot(name, info, keys, true, options);
 	}
 
 	async join(code: string, name: string, deviceName: string, personName?: string, options?: JoinOptions): Promise<TestDevice> {
