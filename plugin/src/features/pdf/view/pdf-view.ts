@@ -670,7 +670,7 @@ export class PdfEditor extends Component {
 				if (this.#sidebar) this.#sidebar.source.currentPage = page
 			}
 		})
-		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)))
+		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)), (page) => layer.charEdges(page), (page) => layer.edgesIfRead(page))
 		const source: CompanionSource = {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,

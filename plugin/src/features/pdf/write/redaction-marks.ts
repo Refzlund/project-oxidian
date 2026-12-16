@@ -20,7 +20,7 @@
 
 import type { FindMatch } from '../core/find'
 import type { PageNumber, RedactionAnnotation, UserRect } from '../core/types'
-import { matchRects, type PageText } from '../render/page-text'
+import { coverRects, type PageText } from '../render/page-text'
 
 /*
 	──────────────────────────────
@@ -401,7 +401,7 @@ function leftmostLongest(steps: Step[], text: string, from: number, spend: () =>
 	──────────────────────────────
 */
 
-/** A stretch of a page's text with the rectangles it covers (one per text run: `matchRects`). */
+/** A stretch of a page's text with the rectangles that hide it (one per text run: `coverRects`). */
 export interface TextMatchRects {
 	page: PageNumber
 	rects: UserRect[]
@@ -411,7 +411,7 @@ export interface TextMatchRects {
 
 /** A match's rectangles and words, from its page's text (`render/page-text.ts`). */
 export function textMatchRects(page: PageText, match: FindMatch): TextMatchRects {
-	return { page: match.page, rects: matchRects(page, match.start, match.end), text: page.text.slice(match.start, match.end) }
+	return { page: match.page, rects: coverRects(page, match.start, match.end), text: page.text.slice(match.start, match.end) }
 }
 
 /** How much a mark reaches past its text, as a share of the line's height, by default. */
@@ -420,9 +420,10 @@ export const defaultMarkPad = 0.2
 /**
  * A rectangle grown by `pad` × its height on the left and right, and a tenth of that above and below.
  *
- * → NOTE: `matchRects` spreads a run's width evenly over its letters, so a match inside a run can start or
- *   end part of a letter away from where it is drawn. The pad covers that; the redacted copy's check then
- *   proves nothing is left under the mark, not that the mark covers every letter it was meant to.
+ * → NOTE: on a page whose characters aren't placed on their glyphs (`PageTexts.placed`; *Redact every match*
+ *   reads pages unplaced), `coverRects` spreads a run's width evenly over its letters, so a match inside a run
+ *   can start or end part of a letter away from where it is drawn. The pad covers that; the redacted copy's
+ *   check then proves nothing is left under the mark, not that the mark covers every letter it was meant to.
  */
 function padded([l, b, r, t]: UserRect, pad: number): UserRect {
 	const across = (t - b) * pad

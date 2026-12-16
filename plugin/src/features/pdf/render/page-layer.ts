@@ -9,9 +9,12 @@ import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } 
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
 import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
-import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
+import { pageEdges, runBox } from './glyph-edges'
+import type { PageEdges } from './page-text'
+import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
+import { fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -42,6 +45,8 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  readable: only a redacted copy removes it.
 	→ KEY: the text layer's spans carry Obsidian's numbering (`data-idx`: their index among PDF.js's text
 	  runs, empty runs counted though they have no span), so a selection reads as Obsidian's `selection=`.
+	→ KEY: once a page's drawing is read for where its characters sit (`charEdges`, `glyph-edges.ts`), its text
+	  layer is laid out again on those glyphs (`text-fit.ts`), so a selection covers the letters drawn.
 */
 
 /** How the pages look and how much they may cost. */
@@ -96,6 +101,12 @@ const sampleRing = 3
 /** How long a link's target flashes (ms); the CSS animation fades it over the same time. */
 const flashFor = 1600
 
+/** How long laying a text layer out on its glyphs may run before the browser draws a frame (ms, `#fitText`). */
+const fitSlice = 4
+
+/** Resolves when the browser is idle (or after a tenth of a second at most): between slices of work. */
+const idle = (view: Window) => new Promise<void>((resolve) => (view.requestIdleCallback ? view.requestIdleCallback(() => resolve(), { timeout: 100 }) : view.setTimeout(resolve, 0)))
+
 /** What's known about a page's content once it's been looked at. */
 interface PageFacts {
 	pictures: UserRect[]
@@ -140,6 +151,9 @@ export class PageLayer implements DrawingBackground {
 	#shown = new Map<number, ShownPage>()
 	#pages = new Map<number, Promise<PdfPage>>()
 	#texts = new Map<number, Promise<TextContent>>()
+	/** Where each page's characters sit (`charEdges`), read once; and those read already, by page index. */
+	#edges = new Map<number, Promise<PageEdges>>()
+	#edgesRead = new Map<number, PageEdges>()
 	#links = new Map<number, PdfLink[]>()
 	#facts = new Map<number, Promise<PageFacts>>()
 	/** Each shown page's picture mask (`picture-outline.ts`), by `index:rotation`; dropped when the page goes. */
@@ -352,6 +366,34 @@ export class PageLayer implements DrawingBackground {
 	}
 
 	/**
+	 * Where a page's characters sit along its text runs (`glyph-edges.ts`), read once from its drawing: for its
+	 * text layer, and for marks made from its text (`PageTexts.placed`).
+	 * @throws what PDF.js throws reading the page
+	 */
+	charEdges(page: number): Promise<PageEdges> {
+		const index = page - 1
+		let edges = this.#edges.get(index)
+		if (!edges) {
+			edges = this.#readEdges(index)
+			this.#edges.set(index, edges)
+			edges.catch(() => this.#edges.delete(index))
+		}
+		return edges
+	}
+
+	async #readEdges(index: number): Promise<PageEdges> {
+		const [page, content] = await Promise.all([this.#page(index), this.textContent(index + 1)])
+		const edges = await pageEdges(page, content, this.lib.OPS)
+		this.#edgesRead.set(index, edges)
+		return edges
+	}
+
+	/** Where a page's characters sit if that's been read already (`charEdges`), else null: nothing is read. */
+	edgesIfRead(page: number): PageEdges | null {
+		return this.#edgesRead.get(page - 1) ?? null
+	}
+
+	/**
 	 * Where a page's pictures are (user space, `pictures.ts`), read once with its other facts: for the *Region*
 	 * tool's *Copy image* and *Save image* (`region/`). A scan's whole-page picture is among them.
 	 * @throws what PDF.js throws reading the page
@@ -530,6 +572,41 @@ export class PageLayer implements DrawingBackground {
 		// Obsidian's numbering for `selection=`: each text run's index among PDF.js's runs (see the file's notes).
 		const divs = (task as TextLayerTask & { textDivs?: readonly HTMLElement[] }).textDivs
 		divs?.forEach((span, i) => span.setAttribute('data-idx', String(i)))
+		if (divs?.length) await this.#fitText(index, shown, content, viewport, divs)
+	}
+
+	/**
+	 * Lays a page's text layer out on its glyphs once their places are read (`text-fit.ts`). Until then, and when
+	 * they can't be read (reported), the layer keeps PDF.js's layout. Runs are laid out a slice at a time
+	 * (`fitSlice`), the browser drawing frames between: a page of dense text costs its letters' elements to lay
+	 * out, and one go would hold up scrolling for a tenth of a second.
+	 * @param divs - the layer's spans, one per text run (PDF.js's `textDivs`)
+	 */
+	async #fitText(index: number, shown: ShownPage, content: TextContent, viewport: PageViewport, divs: readonly HTMLElement[]): Promise<void> {
+		let edges: PageEdges
+		try {
+			edges = await this.charEdges(index + 1)
+		} catch (error) {
+			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s characters couldn't be placed on their glyphs; its text keeps PDF.js's layout`, error)
+			return
+		}
+		if (this.#shown.get(index) !== shown) return
+		const letters = lettersFor(shown.el.ownerDocument)
+		const { pageWidth, pageHeight, pageX, pageY } = viewport.rawDims
+		const layer = { width: pageWidth, height: pageHeight, x: pageX, y: pageY }
+		const items = content.items.filter(isTextItem)
+		const view = shown.el.ownerDocument.defaultView ?? window
+		for (let i = 0; i < divs.length; ) {
+			const until = performance.now() + fitSlice
+			for (; i < divs.length && performance.now() < until; i++) {
+				const item = items[i]
+				const found = edges[i]
+				if (item && found) fitRun(divs[i], item, found, runBox(content.styles[item.fontName]), layer, letters)
+			}
+			if (i < divs.length) await idle(view)
+			// (Gone meanwhile: what's left isn't laid out.)
+			if (this.#shown.get(index) !== shown) return
+		}
 	}
 
 	#hide(index: number): void {

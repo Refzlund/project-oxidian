@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
 import { findQuote } from '../core/anchor'
-import { pageText } from '../render/page-text'
+import { pageText, PageTexts } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
-import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText } from './text-selection'
+import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText, withCover, type PdfTextSelection } from './text-selection'
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
@@ -49,6 +49,32 @@ test('a DOM selection is numbered as Obsidian numbers it: runs, empty ones count
 	expect(rangeInLayer(range, el)).toBeNull()
 })
 
+test('a run laid out on its glyphs (a span per character) is numbered the same, wherever a boundary lands', () => {
+	const el = layer([[0, 'Hello world']])
+	const span = el.querySelector('span')!
+	// As \`render/text-fit.ts\` lays it out: the run's text, one element per character.
+	span.replaceChildren(
+		...[...'Hello world'].map((ch) => {
+			const letter = doc.createElement('span')
+			letter.className = 'oxidian-pdf-char'
+			letter.textContent = ch
+			return letter
+		})
+	)
+	const letters = [...span.querySelectorAll('.oxidian-pdf-char')]
+	const range = doc.createRange()
+	// In a letter's text, on a letter element, and on the run's span between letters.
+	range.setStart(letters[6].firstChild!, 0)
+	range.setEnd(letters[8], 1)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 6 }, end: { run: 0, offset: 9 } })
+	range.setStart(span, 2)
+	range.setEnd(letters[10].firstChild!, 1)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 2 }, end: { run: 0, offset: 11 } })
+	range.setStart(letters[4], 0)
+	range.setEnd(span, 5)
+	expect(rangeInLayer(range, el)).toEqual({ begin: { run: 0, offset: 4 }, end: { run: 0, offset: 5 } })
+})
+
 test("a selection's part: its words, Obsidian's numbers, one rectangle per line, and a quote that finds it again", () => {
 	const text = pageText({
 		items: [run('Energy is conserved in', 72, 700), run(' every closed', 204, 700, true), run('', 0, 0), run('system we have measured.', 72, 686, true)],
@@ -60,11 +86,24 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 	// Two runs on the first line make one rectangle; the second line its own.
 	expect(part.quads).toHaveLength(2)
 	expect(part.quads[0][3]).toBeGreaterThan(part.quads[1][3])
+	// What a redaction of it hides: the same lines, reaching the whole type (12 pt: 3 below, 12 above).
+	expect(part.cover!.map((line) => [line[0], line[1], line[2], line[3]])).toEqual(part.quads.map(([l, , r], i) => [l, [697, 683][i], r, [712, 698][i]]))
 	expect(part.quote).toEqual({ exact: 'conserved in every closed system', prefix: 'Energy is', suffix: 'we have measured.' })
 	expect(findQuote(part.quote, [text.text], 1)).toMatchObject({ page: 1, start: part.start, end: part.end, fuzzy: false })
 	expect(selectionText([part], [text])).toBe('conserved in every closed system')
 	// Nothing selected: no part.
 	expect(selectionPart(3, text, { run: 0, offset: 4 }, { run: 0, offset: 4 })).toBeNull()
+})
+
+test("a highlight clicked gets its whole-type lines read again from its page, by its selection= numbers", async () => {
+	const texts = new PageTexts(1, async () => pageText({ items: [run('Hello world', 100, 500)], styles: {} }))
+	const clicked: PdfTextSelection = { text: 'world', parts: [{ page: 1, selection: [0, 6, 0, 11], quads: [[136, 497.6, 166, 509.6]], quote: { exact: 'world', prefix: '', suffix: '' } }] }
+	const covered = await withCover(clicked, texts)
+	expect(covered.parts[0].cover).toEqual([[136, 497, 166, 512]])
+	// One without numbers keeps its marks' lines; with nothing to read from, nothing changes.
+	const bare: PdfTextSelection = { ...clicked, parts: [{ ...clicked.parts[0], selection: undefined }] }
+	expect((await withCover(bare, texts)).parts[0].cover).toBeUndefined()
+	expect(await withCover(clicked, null)).toBe(clicked)
 })
 
 test('a selection over a page break reads as one passage: one paragraph, a word hyphenated across it joined', () => {

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { findInPages } from '../core/find'
 import type { TextItem } from './pdfjs-types'
-import { matchRects, pageText, PageTexts, selectionRange } from './page-text'
+import { coverRects, matchRects, pageText, PageTexts, selectionRange } from './page-text'
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
@@ -16,17 +16,46 @@ test("a page's text is its runs joined, with a line break where a line ends; mar
 	])
 })
 
-test("a match's rectangles cover the part of each run it touches", () => {
-	const page = pageText({ items: [run('Hello world', 100, 500, true), run('again', 100, 480)], styles: {} })
-	// "world": characters 6–11 of the first run.
+test("a match's rectangles cover the part of each run it touches, from its font's descent to its ascent", () => {
+	const page = pageText({ items: [run('Hello world', 100, 500, true), run('again', 100, 480)], styles: { f: { ascent: 0.75, descent: -0.25 } } })
+	// "world": characters 6–11 of the first run, its width spread evenly while its edges aren't read.
 	const [rect] = matchRects(page, 6, 11)
 	expect(rect[0]).toBeCloseTo(136)
 	expect(rect[2]).toBeCloseTo(166)
 	expect(rect[1]).toBeCloseTo(497)
-	expect(rect[3]).toBeCloseTo(512)
+	expect(rect[3]).toBeCloseTo(509)
+	// A font without believable numbers gets the usual box: a fifth of its size below, four fifths above.
+	const [usual] = matchRects(pageText({ items: [run('Hello', 100, 500)], styles: {} }), 0, 5)
+	expect([usual[1], usual[3]]).toEqual([497.6, 509.6])
 	// Across the line break: one rectangle per run.
 	expect(matchRects(page, 6, 17)).toHaveLength(2)
 	expect(matchRects(page, 30, 40)).toEqual([])
+})
+
+test("what a redaction hides reaches the whole type: a quarter below the baseline to the top, or the font's box beyond that", () => {
+	// Helvetica's own box, 0.718 up and 0.207 down: an accented capital (Å, 0.93) reaches past it.
+	const helvetica = pageText({ items: [run('Åse', 100, 500)], styles: { f: { ascent: 0.718, descent: -0.207 } } })
+	const [mark] = matchRects(helvetica, 0, 3)
+	const [cover] = coverRects(helvetica, 0, 3)
+	expect(mark[3]).toBeLessThan(500 + 0.93 * 12)
+	expect([cover[1], cover[3]]).toEqual([497, 512])
+	expect([cover[0], cover[2]]).toEqual([mark[0], mark[2]])
+	// A font reaching further keeps its own.
+	const tall = pageText({ items: [run('Åse', 100, 500)], styles: { f: { ascent: 1.1, descent: -0.3 } } })
+	const [far] = coverRects(tall, 0, 3)
+	expect(far[1]).toBeCloseTo(500 - 0.3 * 12)
+	expect(far[3]).toBeCloseTo(500 + 1.1 * 12)
+})
+
+test("a run's edges place a match on its glyphs; edges of the wrong length are ignored", () => {
+	const page = pageText({ items: [run('iMi', 100, 500)], styles: {} })
+	// Drawn as a narrow, a wide and a narrow glyph: 3, 12 and 3 points.
+	page.runs[0].edges = [0, 3, 15, 18]
+	const [m] = matchRects(page, 1, 2)
+	expect([m[0], m[2]]).toEqual([103, 115])
+	page.runs[0].edges = [0, 3, 15]
+	const [even] = matchRects(page, 1, 2)
+	expect([even[0], even[2]]).toEqual([106, 112])
 })
 
 test("in a right-to-left run the first characters are at its right end, so a match's part is not mirrored", () => {
@@ -39,6 +68,10 @@ test("in a right-to-left run the first characters are at its right end, so a mat
 	const [last] = matchRects(page, 5, 9)
 	expect(last[0]).toBeCloseTo(100)
 	expect(last[2]).toBeCloseTo(124)
+	// Its edges are in drawing order, left to right: the last word's glyphs are 0 to 20 points along.
+	page.runs[0].edges = [0, 5, 10, 15, 20, 26, 34, 40, 47, 54]
+	const [placed] = matchRects(page, 5, 9)
+	expect([placed[0], placed[2]]).toEqual([100, 120])
 })
 
 test("selection= counts text runs (not markers), each offset inside its own run", () => {

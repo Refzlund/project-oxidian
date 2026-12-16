@@ -77,6 +77,8 @@ export interface PdfPage {
 	getTextContent(): Promise<TextContent>
 	getAnnotations(options?: { intent?: string }): Promise<PdfAnnotation[]>
 	getOperatorList(): Promise<OperatorList>
+	/** What the document's pages share (their fonts), by PDF.js's names: `get` calls back once one has arrived. */
+	commonObjs: { get(id: string, callback: (data: unknown) => void): unknown }
 	/** Frees the page's resources; false while it's still rendering. */
 	cleanup(): boolean
 }
@@ -88,6 +90,8 @@ export interface PageViewport {
 	scale: number
 	rotation: number
 	transform: number[]
+	/** The page's box unturned and unscaled (user space): its size and its lower left corner. */
+	rawDims: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }
 	convertToViewportPoint(x: number, y: number): number[]
 	convertToViewportRectangle(rect: number[]): number[]
 	convertToPdfPoint(x: number, y: number): number[]

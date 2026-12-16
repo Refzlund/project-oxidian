@@ -7,6 +7,7 @@ import type { Companion, CoverAnnotation, PageGeometry, RedactionAnnotation, Use
 import { clearAreaExtension } from './clear-area'
 import type { PdfViewContext } from './extensions'
 import type { PagePointerHandler } from './page-pointer'
+import { pageText, PageTexts } from '../render/page-text'
 import { redactExtension } from './redact'
 import type { PdfTextSelection } from './text-selection'
 
@@ -37,6 +38,8 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			},
 			revealCover: (id: string | null) => revealed.push(id)
 		},
+		// One run of 10 pt type at (100, 700), 6 pt a letter (as `text-selection.test.ts` lays runs out).
+		texts: new PageTexts(1, async () => pageText({ items: [{ str: 'Jane Doe', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 48, height: 10, fontName: 'f', hasEOL: false }], styles: {} })),
 		store: {
 			get companion() {
 				return companion
@@ -144,6 +147,14 @@ describe('Redact', () => {
 		void item.run(selection, ctx)
 		expect(companion().annotations).toMatchObject([{ type: 'redaction', page: 1, map: 2, text: 'Account 1234' }])
 		expect(item.when!({ text: 'x', parts: [{ ...selection.parts[0], quads: [] }] }, ctx)).toBe(false)
+	})
+
+	test("a highlight clicked is redacted over its whole type, read again from its page (its marks' lines leave accents out)", async () => {
+		const { ctx, companion } = viewWith()
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, selection: [0, 0, 0, 4], quads: [[100, 698, 124, 708]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		await redactExtension.selectionItems![0].run(selection, ctx)
+		// A quarter of 10 pt below the baseline to its full height, padded: 12.5 pt tall, 2.5 to the sides.
+		expect((companion().annotations[0] as RedactionAnnotation).rects).toEqual([[97.5, 697.25, 126.5, 710.25]])
 	})
 
 	test('a note waiting for its PDF takes no mark', () => {

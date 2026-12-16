@@ -69,6 +69,14 @@ test('an underline runs along the baseline, a strikethrough through the middle o
 	expect(strike[0][1]).toBeLessThan(152 - 2)
 	expect(strike[0][1]).toBeGreaterThan(152 - 6)
 	expect(markLine('highlight', quad, matrix)).toBeNull()
+	// A rectangle from the font's own descent to its ascent (Helvetica's): the lines land the same way.
+	const own: [number, number, number, number] = [72, 640 - 0.207 * 12, 410, 640 + 0.718 * 12]
+	const ownUnder = pointsOf(markLine('underline', own, matrix)!.d)
+	const ownStrike = pointsOf(markLine('strike', own, matrix)!.d)
+	expect(ownUnder[0][1]).toBeGreaterThan(152)
+	expect(ownUnder[0][1]).toBeLessThan(155)
+	expect(ownStrike[0][1]).toBeLessThan(152 - 2)
+	expect(ownStrike[0][1]).toBeGreaterThan(152 - 6)
 })
 
 test('a squiggle is a wave along the line: it goes both above and below it, from end to end', () => {
