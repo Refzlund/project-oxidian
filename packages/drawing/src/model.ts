@@ -154,9 +154,20 @@ export interface EmbedElement extends BoxElement {
 	header?: boolean;
 }
 
-/** Where a line's end is attached to a shape. */
+/**
+ * Where a line's end is attached: to a shape, or to another line. Without `at` (or `along`) the end sits
+ * where a line from the shape's centre towards the other end leaves its outline, and moves round it as the
+ * shapes move.
+ */
 export interface Attachment {
 	id: string;
+	/**
+	 * A fixed place on a shape's outline: fractions of its box, unturned (`[0.5, 0]` the middle of its top,
+	 * `[1, 0.45]` a little above the middle of its right side).
+	 */
+	at?: [number, number];
+	/** On a line: how far along it, 0 to 1 by length (0.5 its middle). */
+	along?: number;
 }
 
 export interface PathElement extends Base {

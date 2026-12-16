@@ -217,3 +217,32 @@ test('lines too different to diff cheaply still apply, as one replacement', () =
 	setSegmentsText(t, to, 'disk');
 	expect(joinTexts(t)).toBe(to);
 });
+
+test('changesBetween with whole lines: each changed line is replaced whole, never edited inside', () => {
+	const from = '{"id":"a","x":40}\n{"id":"b","x":1}\n';
+	expect(changesBetween(from, from.replace('40', '25'), true)).toEqual([{ at: 0, remove: 18, insert: '{"id":"a","x":25}\n' }]);
+	// Whole lines added or removed stay as they are.
+	expect(changesBetween(from, from + '{"id":"c"}\n', true)).toEqual([{ at: 35, remove: 0, insert: '{"id":"c"}\n' }]);
+	expect(changesBetween(from, '{"id":"b","x":1}\n', true)).toEqual([{ at: 0, remove: 18, insert: '' }]);
+	// The last line without a line ending.
+	expect(changesBetween('a\nb', 'a\nbc', true)).toEqual([{ at: 2, remove: 1, insert: 'bc' }]);
+	// Two lines changed far apart: two replacements, the line between untouched.
+	expect(changesBetween('a1\nb\nc1\n', 'a2\nb\nc2\n', true)).toEqual([
+		{ at: 0, remove: 3, insert: 'a2\n' },
+		{ at: 5, remove: 3, insert: 'c2\n' }
+	]);
+});
+
+test('two documents replacing the same line at once each keep a whole line, never mixed letters', () => {
+	const a = new Y.Doc();
+	a.getText('t').insert(0, 'x=40\ny=1\n');
+	const b = new Y.Doc();
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	setSegmentsText([a.getText('t')], 'x=25\ny=1\n', 'view', true);
+	setSegmentsText([b.getText('t')], 'x=70\ny=1\n', 'view', true);
+	Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	const lines = a.getText('t').toString().split('\n');
+	expect(a.getText('t').toString()).toBe(b.getText('t').toString());
+	expect(lines.filter((l) => l.startsWith('x=')).sort()).toEqual(['x=25', 'x=70']);
+});

@@ -336,12 +336,15 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 		host.replaceChildren(field)
 		state.binding = bindField(host, field)
 	}
+	// The note's cursor first, while the note still has the focus: the field takes it at once
+	// (`focusAtOnce`), and a transaction with the note unfocused would close a callout over its formula
+	// (Obsidian's Live Preview draws a callout as one widget then). It closes at the next change instead.
+	cursorToFormula(state.view, host)
 	field.focus()
 	if (at === 'start') field.position = 0
 	else if (at === 'end') field.position = field.lastOffset
 	else if (typeof at === 'number') field.position = Math.min(at, field.lastOffset)
 	else field.position = field.getOffsetFromPoint(at.x, at.y)
-	cursorToFormula(state.view, host)
 	return true
 }
 
@@ -489,6 +492,10 @@ export function followFloatingField(view: EditorView, changes: ChangeDesc) {
 	state.latex = noteLatex(view.state.doc, formula).latex
 	const { binding } = state
 	binding.field.readOnly = view.state.readOnly
+	// Only a change to the note brings a value of its own. An update that changed nothing (CodeMirror's for a
+	// focus change, 10 ms after it) found the field ahead of the note: what was just put in it (a palette pick)
+	// reaches the note with MathLive's `input`, which comes from a timer. Given the note's value then, it was lost.
+	if (changes.empty) return
 	if (writtenIn(view, binding.field.getValue('latex'), state.display) !== state.latex) giveNoteValue(popover, state, binding)
 }
 

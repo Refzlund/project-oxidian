@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { StreamLanguage } from '@codemirror/language'
 import { EditorSelection, EditorState, StateField } from '@codemirror/state'
-import type { DecorationSet, WidgetType } from '@codemirror/view'
+import { EditorView, type DecorationSet, type WidgetType } from '@codemirror/view'
 import { Tag } from '@lezer/highlight'
 import * as obsidian from 'obsidian'
 import { doc } from '../../../testing/obsidian-dom'
@@ -22,7 +22,7 @@ mock.module('obsidian', () => ({
 	editorInfoField: editorInfo,
 	Keymap: { isModEvent: (event: MouseEvent) => (event.ctrlKey ? 'tab' : false) }
 }))
-const { labels } = await import('./live-preview')
+const { labels, pdfLinkLabelExtension } = await import('./live-preview')
 
 /** The token classes the stand-in parser gives, each its own node name. */
 const tokenTable = Object.fromEntries(['formatting-link', 'hmd-internal-link', 'inline-code'].map((name) => [name, Tag.define()]))
@@ -66,13 +66,13 @@ const app = {
 } as unknown as obsidian.App
 
 /** The labels for a note's text, the cursor at `cursor` (the end by default), all of it on screen. */
-function labelled(text: string, options: { cursor?: number; livePreview?: boolean; enabled?: boolean } = {}) {
+function labelled(text: string, options: { cursor?: number; livePreview?: boolean; enabled?: boolean; pageLabels?: string[] } = {}) {
 	const state = EditorState.create({
 		doc: text,
 		selection: EditorSelection.cursor(options.cursor ?? text.length),
 		extensions: [markdown, livePreview.init(() => options.livePreview ?? true), editorInfo]
 	})
-	const decorations: DecorationSet = labels(app, { state, visibleRanges: [{ from: 0, to: text.length }] }, () => options.enabled ?? true, () => null)
+	const decorations: DecorationSet = labels(app, { state, visibleRanges: [{ from: 0, to: text.length }] }, () => options.enabled ?? true, () => null, { now: () => options.pageLabels ?? null })
 	const found: { text: string; widget: WidgetType }[] = []
 	decorations.between(0, text.length, (from, to, value) => void found.push({ text: text.slice(from, to), widget: value.spec.widget }))
 	return found
@@ -87,6 +87,13 @@ describe('which links get a label', () => {
 		expect(rest).toEqual([])
 		expect(label.text).toBe('Paper.pdf#page=3')
 		expect(read(label.widget)).toBe('Paper, p. 3')
+	})
+
+	test('a page reads as the PDF’s own label, kept in its companion note; a hostile one as one plain line', () => {
+		const [label] = labelled('See [[Paper.pdf#page=3]] here.', { pageLabels: ['i', 'ii', 'iii'] })
+		expect(read(label.widget)).toBe('Paper, p. iii')
+		const [hostile] = labelled('See [[Paper.pdf#page=1]] here.', { pageLabels: ['{{$a}}\n<img src="https://example.invalid/l.png">'] })
+		expect(read(hostile.widget)).toBe('Paper, p. \u200c{\u200c{$a}} <img src="https://example.invalid/l.png">')
 	})
 
 	test('not while the cursor is in the link, so its source can be edited', () => {
@@ -130,5 +137,45 @@ describe('a label clicked', () => {
 		// (`editable` is CodeMirror's own, not in its typings.)
 		expect((label.widget as { editable?: boolean }).editable).toBeFalsy()
 		expect(label.widget.ignoreEvent(mouse('click', {}))).toBe(true)
+	})
+})
+
+describe('labels read after a link was drawn', () => {
+	test('the link is drawn again with them; a closed editor hears no more', () => {
+		// A real editor needs the page's globals (CodeMirror reads them as it draws); put back after.
+		const window = doc.defaultView as unknown as Window & typeof globalThis
+		const globals = { window, document: doc, MutationObserver: window.MutationObserver, getComputedStyle: window.getComputedStyle.bind(window), requestAnimationFrame: (f: () => void) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout }
+		const before = Object.fromEntries(Object.keys(globals).map((key) => [key, (globalThis as Record<string, unknown>)[key]]))
+		Object.assign(globalThis, globals)
+		try {
+			let pageLabels: string[] | null = null
+			const listeners = new Set<() => void>()
+			const source = {
+				version: 0,
+				now: () => pageLabels,
+				fresh: async () => pageLabels,
+				onChange: (listener: () => void) => {
+					listeners.add(listener)
+					return () => void listeners.delete(listener)
+				}
+			}
+			const text = '[[Paper.pdf#page=3]] x'
+			const view = new EditorView({
+				state: EditorState.create({ doc: text, selection: EditorSelection.cursor(text.length), extensions: [markdown, livePreview, editorInfo, pdfLinkLabelExtension(app, () => true, () => null, source)] }),
+				parent: doc.body
+			})
+			const shown = () => view.contentDOM.querySelector('.oxidian-pdf-link-label')?.textContent
+			expect(shown()).toBe('Paper, p. 3')
+
+			pageLabels = ['i', 'ii', 'iii']
+			source.version++
+			for (const listener of [...listeners]) listener()
+			expect(shown()).toBe('Paper, p. iii')
+
+			view.destroy()
+			expect(listeners.size).toBe(0)
+		} finally {
+			Object.assign(globalThis, before)
+		}
 	})
 })

@@ -42,6 +42,8 @@ import { filterRange } from './filter'
 import { FloatingCharts } from './floating-charts.svelte'
 import { formulaInconsistency } from './formula-consistency'
 import type { TextMeasure } from './text-measure'
+import { peerMarks, type PeerMark } from './presence'
+import type { Peer } from '../../shared/live-view'
 
 /** One cell as drawn. */
 export interface CellView {
@@ -145,6 +147,8 @@ export interface GridOptions {
 	readonly?: boolean
 	/** Only these cells are shown (read as it changes); absent, the whole sheet. */
 	area?: () => CellRange | null
+	/** Everyone else in the live note (read as it changes, `peers.svelte.ts`): their places are drawn; absent, none. */
+	peers?: () => readonly Peer[]
 }
 
 /** Rows and columns to draw in a pane, as first and last index (last < first: none). */
@@ -201,6 +205,7 @@ export class GridView {
 	/** Read-only (an embed in a note): see `GridOptions`. */
 	readonly readonly: boolean
 	readonly #area: (() => CellRange | null) | null
+	readonly #peers: (() => readonly Peer[]) | null
 	/** The filter panel open for a column, below its button (in the window's coordinates). */
 	filterPanel: { col: number; x: number; y: number } | null = $state.raw(null)
 	/** The charts floating over the cells. */
@@ -211,6 +216,7 @@ export class GridView {
 		this.markdown = session.markdown
 		this.readonly = !!options.readonly
 		this.#area = options.area ?? null
+		this.#peers = options.peers ?? null
 		this.charts = new FloatingCharts(this)
 	}
 
@@ -632,6 +638,24 @@ export class GridView {
 			})
 		}
 		return out
+	})
+
+	/**
+	 * Other people on the tab shown (`presence.ts`): their frames and name tags, drawn in every pane as the
+	 * outlines are, so a place in the frozen rows or columns shows there.
+	 * → NOTE: reads the scroll position (a tag at the top of the view moves inside its cell), so with peers
+	 *   it is worked out again as the grid scrolls; without any it reads nothing.
+	 */
+	readonly peerMarks: PeerMark[] = $derived.by(() => {
+		const peers = this.#peers?.() ?? []
+		if (this.readonly || !peers.length) return []
+		const layout = this.layout
+		const scrollTop = this.scroll.top
+		return peerMarks(peers, layout.sheetId, {
+			rectOf: (range) => this.rectOf(range),
+			extentOf: (at) => this.#extentOf(at),
+			visibleTop: (row) => headerHeight + (row < layout.frozenRows ? 0 : layout.frozenHeight + scrollTop)
+		})
 	})
 
 	/** The fill handle's place: the bottom-right corner of the current range's frame (inside its borders, as the frame is). */

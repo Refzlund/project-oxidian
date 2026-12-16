@@ -128,7 +128,7 @@ describe('block format', () => {
 		expect(serializeSheet(parseSheet(saved))).toBe(saved)
 	})
 
-	test('duplicate keys keep the first; the rest are kept as broken lines', () => {
+	test('duplicate keys keep the first; repeated headers, sheets and names are kept as broken lines, repeated cells dropped', () => {
 		const source = [
 			'{"type":"oxidian-sheet","version":1}',
 			'{"type":"oxidian-sheet","version":2}',
@@ -144,7 +144,9 @@ describe('block format', () => {
 		expect(parsed.sheets.map((s) => s.name)).toEqual(['Sheet 1'])
 		expect(parsed.names.map((n) => n.range)).toEqual(['A1'])
 		expect(parsed.cells.map((c) => c.input)).toEqual(['first'])
-		expect(parsed.broken).toHaveLength(4)
+		// The second A1 (both people changed it at once, live) isn't kept: it would stay in the note for good.
+		expect(parsed.broken).toHaveLength(3)
+		expect(parsed.broken.some((l) => l.includes('second'))).toBe(false)
 	})
 
 	test('there is always a sheet, and cells of the default sheet attach to it', () => {

@@ -7,7 +7,8 @@
 	A spreadsheet is a fenced `oxidian-sheet` block of one JSON object per line: a header line, one
 	line per sheet (tab), per named range, per chart, and per cell with content or a style. A line's
 	kind follows from its keys. One cell per line keeps diffs small and lets two devices' edits to
-	different cells merge cleanly (`merge.ts`); a line that doesn't parse is kept as it is.
+	different cells merge cleanly (`merge.ts`); a line that doesn't parse is kept as it is. A second line
+	for a cell already read is dropped (the first wins), as drawings drop a repeated id.
 
 	A spreadsheet note has `oxidian-sheet: true` in its frontmatter. Its first block is the sheet;
 	after it comes a generated section between `<!-- oxidian-sheet-values -->` markers holding each
@@ -184,8 +185,10 @@ export function parseSheet(source: string): Spreadsheet {
 			const at = parseCell(value.cell as string)!
 			// (A quote cell an older build wrote with its words unescaped gets them escaped: `withEscapedQuote`.)
 			const cell = withEscapedQuote({ ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData)
+			// A later line for the same cell is dropped, not kept as broken: two people changing one cell at the
+			// same moment leave both versions as whole lines (see `LiveText`), and the first is the one every
+			// device reads; kept, the other would stay in the note for good. Drawings do the same with ids.
 			if (firstOf(seen, `cell:${cell.sheet}!${cell.cell}`)) cells.push({ line, cell })
-			else broken.push(line)
 			continue
 		}
 		if (kind === 'sheet') {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { labelOf, pageForLabel, pageLabelsOf } from './labels'
+import type { CompanionHeader } from '../core/types'
+import { keptLabelsLimit, labelOf, pageForLabel, pageLabelsOf, storedPageLabels, withPageLabels } from './labels'
 
 describe('pageLabelsOf', () => {
 	test('a book’s front matter keeps its own numbering', () => {
@@ -47,5 +48,51 @@ describe('pageForLabel', () => {
 describe("a PDF's page labels are its text", () => {
 	test('one plain line each: line breaks and control characters are spaces, direction controls go', () => {
 		expect(pageLabelsOf(['i', 'iv\r<img src="https://example.invalid/l.png">', '\u202Eii'], 3)).toEqual(['i', 'iv <img src="https://example.invalid/l.png">', 'ii'])
+	})
+})
+
+describe('the labels a companion note keeps for its PDF', () => {
+	const header = (extra: Partial<CompanionHeader> = {}): CompanionHeader => ({ version: 1, pageMap: 0, remaps: [], sha256: 'abc', pages: 3, ...extra })
+
+	test('read back for the PDF the note is placed against', () => {
+		expect(storedPageLabels(header({ pageLabels: { sha256: 'abc', labels: ['i', 'ii', '1'] } }))).toEqual(['i', 'ii', '1'])
+	})
+
+	test('another version of the PDF\u2019s, the wrong count, a broken field, or plain numbers are no labels', () => {
+		// A page tool or a new version of the PDF changed the header's PDF since they were read.
+		expect(storedPageLabels(header({ pageLabels: { sha256: 'old', labels: ['i', 'ii', '1'] } }))).toBeNull()
+		expect(storedPageLabels(header({ pageLabels: { sha256: 'abc', labels: ['i', 'ii'] } }))).toBeNull()
+		expect(storedPageLabels(header({ pageLabels: 'i, ii, 1' as never }))).toBeNull()
+		expect(storedPageLabels(header({ pageLabels: { sha256: 'abc', labels: ['1', '2', '3'] } }))).toBeNull()
+		expect(storedPageLabels(header())).toBeNull()
+		// A header that records no PDF can't say whose they are.
+		expect(storedPageLabels(header({ sha256: undefined, pageLabels: { labels: ['i', 'ii', '1'] } }))).toBeNull()
+	})
+
+	test('labels too long to keep in a note are not kept (one long prefix a PDF gives every page)', () => {
+		const long = ['x'.repeat(keptLabelsLimit / 2), 'y'.repeat(keptLabelsLimit / 2), '1']
+		expect('pageLabels' in withPageLabels(header(), long)).toBe(false)
+		expect('pageLabels' in withPageLabels(withPageLabels(header(), ['i', 'ii', '1']), long)).toBe(false)
+		const most = ['x'.repeat(keptLabelsLimit - 13), 'ii', '1']
+		expect(JSON.stringify(most).length).toBe(keptLabelsLimit)
+		expect(withPageLabels(header(), most).pageLabels?.labels).toEqual(most)
+		expect('pageLabels' in withPageLabels(header(), [`${most[0]}x`, 'ii', '1'])).toBe(false)
+	})
+
+	test('a note\u2019s labels are the PDF\u2019s text all the same (a note can be edited, or come from another device): one plain line each', () => {
+		const hostile = ['{{$a = 1}}', 'iv\r\n<img src="https://example.invalid/l.png">', '\u202Eii']
+		expect(storedPageLabels(header({ pageLabels: { sha256: 'abc', labels: hostile } }))).toEqual(['{{$a = 1}}', 'iv <img src="https://example.invalid/l.png">', 'ii'])
+	})
+
+	test('remembered with the PDF they were read from; the same labels change nothing; none clears them', () => {
+		const before = header()
+		const kept = withPageLabels(before, ['i', 'ii', '1'])
+		expect(kept.pageLabels).toEqual({ sha256: 'abc', labels: ['i', 'ii', '1'] })
+		expect(withPageLabels(kept, ['i', 'ii', '1'])).toBe(kept)
+		expect(withPageLabels(before, null)).toBe(before)
+		const cleared = withPageLabels(kept, null)
+		expect('pageLabels' in cleared).toBe(false)
+		// A new version of the PDF with the same labels: remembered again, for it.
+		expect(withPageLabels({ ...kept, sha256: 'new' }, ['i', 'ii', '1']).pageLabels).toEqual({ sha256: 'new', labels: ['i', 'ii', '1'] })
 	})
 })

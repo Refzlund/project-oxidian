@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { PdfDocument } from '../render/pdfjs-types'
-import { readOwnNotes, readPageLabels } from './read'
+import { readOwnNotes, readPageLabels, readPageLabelsFor } from './read'
 
 /** A document of `pages` pages, each with one comment, that counts the pages read. */
 function fakeDoc(pages: number, labels?: unknown) {
@@ -40,5 +40,26 @@ describe('readPageLabels', () => {
 		expect(await readPageLabels(fakeDoc(2, ['i', 'ii']).doc)).toEqual(['i', 'ii'])
 		expect(await readPageLabels(fakeDoc(2, null).doc)).toBeNull()
 		expect(await readPageLabels(fakeDoc(2).doc)).toBeNull()
+	})
+})
+
+describe('readPageLabelsFor', () => {
+	test('keeps what it read on the opened PDF and in its companion note, for links to show (mutant: not remembered)', async () => {
+		const remembered: [readonly string[] | null, unknown][] = []
+		const opened: Parameters<typeof readPageLabelsFor>[0] = {
+			doc: fakeDoc(2, ['i', 'ii']).doc,
+			store: { rememberPageLabels: (labels, origin) => void remembered.push([labels, origin]) }
+		}
+		expect(await readPageLabelsFor(opened)).toEqual(['i', 'ii'])
+		expect(opened.labels).toEqual(['i', 'ii'])
+		// (The opened PDF as the change's origin, so its view can tell the change is its own.)
+		expect(remembered).toEqual([[['i', 'ii'], opened]])
+	})
+
+	test('none worth showing is kept too, so a note keeping labels from before lets them go', async () => {
+		const remembered: (readonly string[] | null)[] = []
+		const opened: Parameters<typeof readPageLabelsFor>[0] = { doc: fakeDoc(2, null).doc, store: { rememberPageLabels: (labels) => void remembered.push(labels) } }
+		expect(await readPageLabelsFor(opened)).toBeNull()
+		expect([opened.labels, remembered]).toEqual([null, [null]])
 	})
 })

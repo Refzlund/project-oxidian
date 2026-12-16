@@ -9,12 +9,15 @@
 
 	→ KEY: undo keeps whole snapshots (spreadsheets are immutable values, so a snapshot is one
 	  reference), with the tab and selection of the moment, as drawings' History does.
+	→ KEY: a change from another device keeps the history when it only changed cells: each step taken back
+	  gets those cells as they are now (`arrived-cells.ts`), so undo never writes over someone else's work.
 	→ KEY: the workbook follows the spreadsheet by the cells that changed (`setInput`), and is loaded
 	  afresh only when sheets or named ranges change, so typing in a big sheet stays quick.
 	→ GOTCHA: `version` goes up after every recalculation; anything showing values must read it, or
 	  it shows values from before.
 */
 
+import type { LiveLink } from '../../shared/live-view'
 import type { App, Scope } from 'obsidian'
 import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
@@ -25,7 +28,8 @@ import { History } from '../drawings/edit'
 import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
-import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
+import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
+import { arrivedCells, withArrivedCells } from './arrived-cells'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText, shownValue } from './display'
@@ -43,6 +47,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
+import { cellShift, followedSelection, type SheetShift } from './line-shift'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -129,6 +134,8 @@ interface Snapshot {
 	spreadsheet: Spreadsheet
 	sheetId: string
 	selection: Selection
+	/** How many changes from other devices had arrived (`SheetSession.#arrivals`): later ones are put into it when it is gone back to. */
+	arrivals: number
 }
 
 /** The cell being typed in. */
@@ -179,6 +186,9 @@ export interface Copied {
 	cut: boolean
 }
 
+/** Shown at the top while the note may only be read (`SheetSession.notice`). */
+const readOnlyNotice: SyncNotice = { icon: 'lucide-eye', label: 'Read only', detail: 'Read only: you can look and copy, but not change this spreadsheet' }
+
 /** No rows. */
 const noRows: ReadonlySet<number> = new Set()
 
@@ -206,6 +216,20 @@ export class SheetSession {
 	historyVersion = $state(0)
 	/** Sync needs attention, or runs a big download: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
+	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
+	live: LiveLink | null = $state.raw(null)
+	/**
+	 * This person may only read the note (its live link says so): every change is refused where they all pass
+	 * (`apply`, undo and redo), and no cell editor opens (`startEdit`), so nothing typed vanishes unsaved.
+	 * Selecting, scrolling, copying and their place for others go on. Reactive.
+	 */
+	get readOnly(): boolean {
+		return !!this.live?.readOnly
+	}
+	/** What shows at the top middle: sync's notice while it needs attention, else "Read only" while the note is. */
+	get notice(): SyncNotice | null {
+		return this.syncNotice ?? (this.readOnly ? readOnlyNotice : null)
+	}
 	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
 	copied: Copied | null = $state.raw(null)
 	/** A scroll position to go to once the grid is there (from this device's saved view). */
@@ -232,6 +256,10 @@ export class SheetSession {
 
 	readonly workbook: Workbook
 	readonly history = new History<Snapshot>()
+	/** Changes from other devices taken in while there was history to keep, counted (`Snapshot.arrivals`). */
+	#arrivals = 0
+	/** The cells those changes touched, by `cellKey`, each as it is now and the count when it last changed. */
+	#arrived = new Map<string, { cell: CellData | null; at: number }>()
 
 	/**
 	 * The comments host while comments are on (the setting, `options.comments`), else undefined: the toolbar's
@@ -299,13 +327,18 @@ export class SheetSession {
 	/**
 	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
 	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
-	 * view is kept and the history is cleared, as drawings do: undo must never write an older sheet
-	 * over work that arrived from another device.
+	 * view is kept: the tab; the selection (with no draft open, following its cells best effort where rows or
+	 * columns were inserted, deleted or moved; with one open, judged on the edit's own tab whichever tab is shown,
+	 * a multi-cell selection kept only when all of it stayed, else collapsed: `followedSelection`), kept inside
+	 * the grid and round whole merges; and the cell
+	 * being typed in with what was typed, written when the edit is committed only if it is certainly still its
+	 * own cell (see `#editFollowing`). The history is kept
+	 * past a change of cells only (see `#keepHistory`), else cleared, as drawings do: undo must never write
+	 * an older sheet over work that arrived from another device.
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
 		if (fresh) {
-			this.history.clear()
-			this.historyVersion++
+			this.#clearHistory()
 			this.editing = null
 			this.copied = null
 			this.#setSpreadsheet(spreadsheet, true)
@@ -313,22 +346,114 @@ export class SheetSession {
 			return
 		}
 		if (spreadsheet === this.spreadsheet) return
+		const before = this.spreadsheet
+		this.#keepHistory(before, spreadsheet)
+		this.#setSpreadsheet(spreadsheet, false)
+		// Where cells went (`line-shift.ts`), worked out once per sheet: the edit's is usually the tab shown.
+		const editing = this.editing
+		const shown = this.sheetId
+		const shifts = new Map<string, SheetShift>()
+		const shiftOn = (sheetId: string) => {
+			let shift = shifts.get(sheetId)
+			if (!shift) shifts.set(sheetId, (shift = cellShift(before, spreadsheet, sheetId)))
+			return shift
+		}
+		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
+		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
+			this.sheetId = sortedSheets(spreadsheet)[0].sheet
+			this.selection = selectionAtA1()
+			if (editing) this.#selectionElsewhere = this.sheetId !== editing.sheetId
+		} else {
+			// (Typing, the selection Ctrl+Enter fills is on the edit's tab, whichever tab picking shows: judged there,
+			// strictly. Otherwise, on the tab shown, best effort.)
+			const strict = !!editing && !this.#selectionElsewhere && spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)
+			const on = strict ? editing.sheetId : shown
+			const followed = followedSelection(this.selection, shiftOn(on), strict)
+			// (A selection that had to collapse can't take Ctrl+Enter: `commitToSelection`.)
+			if (strict && followed.collapsed) this.#selectionLost = true
+			this.selection = keepSelection(followed.selection, this.gridInfo(on))
+		}
+		if (!editing) return
+		if (!spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) {
+			this.editing = null
+			this.#notSaved(editing, 'The sheet you were typing in was deleted elsewhere')
+		} else this.editing = this.#editFollowing(editing, shiftOn(editing.sheetId))
+	}
+
+	/**
+	 * @description The cell being typed in, once another device's change has come in: on its own cell for
+	 * certain (`line-shift.ts`, rule v5: it stays, or follows a line found once before and once after), or the
+	 * edit ends. Never written onto a cell that may be another record's.
+	 * @param editing - the edit going on
+	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)
+	 * @returns the edit to go on with, or null to end it (what was typed, if anything, then shows in a notice)
+	 * @sideeffect may tell the person, through the host, what was typed and not saved
+	 */
+	#editFollowing(editing: EditState, shift: SheetShift): EditState | null {
+		const followed = shift.cell({ row: editing.row, col: editing.col })
+		if (!('at' in followed)) {
+			this.#notSaved(editing, `The sheet changed around the cell you were typing in (${formatCell(editing)})`)
+			return null
+		}
+		const { at } = followed
+		if (at.row === editing.row && at.col === editing.col) return editing
+		// (Moved: picking cells for a formula starts again from there.)
+		return { ...editing, ...at, point: null }
+	}
+
+	/**
+	 * Typing, a change arrived that the multi-cell selection couldn't STAY through (`followedSelection`), so
+	 * Ctrl+Enter refuses rather than fill cells of other records. Reset by `startEdit`.
+	 */
+	#selectionLost = false
+
+	/**
+	 * Typing, another tab was shown without picking a cell, so the selection is that tab's (from its A1), not the
+	 * edit's: Ctrl+Enter refuses rather than fill the edit's tab at those places. Reset by `startEdit`.
+	 */
+	#selectionElsewhere = false
+
+	/** An edit ended without being written: what was typed (if anything), shown, so it can be typed again. */
+	#notSaved(editing: EditState, what: string) {
+		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
+		if (typed) this.host.notify(`${what}, so your text wasn't saved: ${editing.text}`)
+	}
+
+	/**
+	 * Another device's change, from `before` to `after`, is being taken in. When it changed cells only, the
+	 * history is kept and those cells are noted, to be put into any step gone back to (`#travel`); otherwise
+	 * the history is cleared.
+	 */
+	#keepHistory(before: Spreadsheet, after: Spreadsheet) {
+		// (Nothing to undo: nothing to note, and nothing to compare.)
+		if (!this.history.canUndo && !this.history.canRedo) {
+			this.#arrived.clear()
+			return
+		}
+		const changed = arrivedCells(before, after)
+		if (!changed) return this.#clearHistory()
+		if (!changed.size) return
+		this.#arrivals++
+		for (const [key, cell] of changed) this.#arrived.set(key, { cell, at: this.#arrivals })
+	}
+
+	#clearHistory() {
 		this.history.clear()
 		this.historyVersion++
-		this.#setSpreadsheet(spreadsheet, false)
-		if (!spreadsheet.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(spreadsheet)[0].sheet
-		if (this.editing && !spreadsheet.sheets.some((s) => s.sheet === this.editing!.sheetId)) this.editing = null
+		this.#arrived.clear()
 	}
 
 	/**
 	 * Makes a change: `change` gets the spreadsheet and returns the next one. Records an undo step,
 	 * recalculates, and tells the host. Optionally moves to a tab or selection afterwards (kept with the
 	 * undo step, so undo goes back to where the change was made). The copied range is forgotten unless
-	 * `keepCopied` (a paste of it).
+	 * `keepCopied` (a paste of it). While the note is read only (`readOnly`), nothing happens at all.
 	 *
 	 * @returns Whether anything changed.
 	 */
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}): boolean {
+		// (Every command's change passes here: refusing it here refuses them all, menus and keys alike.)
+		if (this.readOnly) return false
 		const before = this.spreadsheet
 		const next = change(before)
 		// As in Sheets, the copied range's outline goes with any change but pasting it again.
@@ -379,9 +504,15 @@ export class SheetSession {
 	}
 
 	#travel(step: (current: Snapshot) => Snapshot | null) {
+		// (Undo writes the note as any change does.)
+		if (this.readOnly) return
 		this.editing = null
-		const target = step(this.#snapshot())
-		if (!target) return
+		const stepped = step(this.#snapshot())
+		if (!stepped) return
+		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`).
+		const since = new Map<string, CellData | null>()
+		for (const [key, { cell, at }] of this.#arrived) if (at > stepped.arrivals) since.set(key, cell)
+		const target = { ...stepped, spreadsheet: withArrivedCells(stepped.spreadsheet, since, this.spreadsheet) }
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		this.historyVersion++
@@ -393,7 +524,7 @@ export class SheetSession {
 	}
 
 	#snapshot(): Snapshot {
-		return { spreadsheet: this.spreadsheet, sheetId: this.sheetId, selection: this.selection }
+		return { spreadsheet: this.spreadsheet, sheetId: this.sheetId, selection: this.selection, arrivals: this.#arrivals }
 	}
 
 	/** Replaces the spreadsheet and brings the workbook up to date with it. */
@@ -556,7 +687,9 @@ export class SheetSession {
 	showSheet(sheetId: string) {
 		if (sheetId === this.sheetId) return
 		this.sheetId = sheetId
-		if (!this.editing || !this.isPointing()) this.selection = selectionAtA1()
+		if (this.editing && this.isPointing()) return
+		this.selection = selectionAtA1()
+		if (this.editing) this.#selectionElsewhere = sheetId !== this.editing.sheetId
 	}
 
 	/** Selects one cell. */
@@ -589,9 +722,11 @@ export class SheetSession {
 	/**
 	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
 	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `pick`: a
-	 * maths palette pick the edit starts with (nothing passes one now: `cellPalette`).
+	 * maths palette pick the edit starts with (nothing passes one now: `cellPalette`). Refused while the note
+	 * is read only: what was typed could never be saved.
 	 */
 	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string } = {}) {
+		if (this.readOnly) return
 		const { row, col } = this.selection.active
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
 		const shown = this.inputText(row, col)
@@ -599,6 +734,8 @@ export class SheetSession {
 		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
 		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
+		this.#selectionLost = false
+		this.#selectionElsewhere = false
 		this.editing = {
 			sheetId: this.sheetId,
 			row,
@@ -725,6 +862,8 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
+		if (this.#selectionLost) return this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
+		if (this.#selectionElsewhere) return this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined

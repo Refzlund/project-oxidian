@@ -69,8 +69,9 @@
 	// Leaving the sheet altogether (not just moving between the cell and the formula bar) finishes typing.
 	// → GOTCHA: only while the textarea is still on the page. Chrome (Obsidian's) also sends a blur to a
 	//   focused element as it is taken off the page, as this one is when the edit goes on in a maths field
-	//   (`MathCellEditor.svelte`). The focus is then nowhere for a while: MathLive moves it into its field
-	//   60 ms after being asked (0.111.4, `onFocus`). Read as leaving the sheet, that committed the edit as
+	//   (`MathCellEditor.svelte`). The focus is then nowhere until the field takes it: at once with the maths
+	//   runtime's fields (`focusAtOnce`), 60 ms later with MathLive's own `focus()` (0.111.4, `onFocus`), which
+	//   is what this was found with. Read as leaving the sheet, that committed the edit as
 	//   the cell opened, and the field flickered.
 	function onblur() {
 		const left = textarea
@@ -100,6 +101,7 @@
 		autocomplete="off"
 		autocapitalize="off"
 		enterkeyhint="done"
+		readonly={session.readOnly}
 		oninput={sync}
 		onkeyup={sync}
 		onpointerup={sync}

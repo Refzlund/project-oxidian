@@ -1,0 +1,328 @@
+import { describe, expect, test } from 'bun:test'
+import { History, moveBy } from './edit'
+import type { BoxElement, DrawingElement, StrokeElement } from './model'
+import { mergeDrawings } from './merge'
+import { rebased, remoteChange, sameJson, takeRemote, type RebaseOptions, type RemoteChange } from './remote-rebase'
+
+/*
+	A change from elsewhere arriving while this person is in the middle of something (`remote-rebase.ts`), played
+	out as `Drawing.svelte` does: the gesture's next step is worked out from its (rebased) start, as a drag's is
+	on every pointer move, and its end is committed on top of what's shown.
+*/
+
+const rect = (id: string, x = 0, y = 0, over: Partial<BoxElement> = {}): BoxElement => ({ id, type: 'rectangle', x, y, w: 100, h: 50, ...over })
+const stroke = (id: string): StrokeElement => ({ id, type: 'stroke', x: 0, y: 0, w: 10, h: 10, points: [[0, 0, 0.5], [10, 10, 0.5]] }) as StrokeElement
+const byId = (list: readonly DrawingElement[]) => new Map(list.map((el) => [el.id, el]))
+const ids = (list: readonly DrawingElement[]) => list.map((el) => el.id)
+const nothingHeld = { pinned: new Set<string>(), editing: null }
+
+describe('a drag in progress when a change arrives from elsewhere', () => {
+	const saved = [rect('a'), rect('b', 300)]
+
+	test('carries on, and its end keeps both the drag and the other side’s change', () => {
+		// Dragging A 50 to the right; meanwhile someone moves B down and draws C.
+		const before = saved
+		const shown = moveBy(before, new Set(['a']), 50, 0)
+		const incoming = [rect('a'), rect('b', 300, 100), stroke('c')]
+		const held = takeRemote({ elements: shown, gestureBefore: before, editBefore: null }, new History(), saved, incoming, { pinned: new Set(['a']), editing: null })
+
+		// What's shown at once: the drag where it was, their change in.
+		expect(byId(held.elements).get('a')!.x).toBe(50)
+		expect(byId(held.elements).get('b')!.y).toBe(100)
+		expect(byId(held.elements).has('c')).toBe(true)
+
+		// The next pointer move, from the gesture's start, and the drop.
+		const dropped = moveBy(held.gestureBefore!, new Set(['a']), 60, 0)
+		expect(byId(dropped).get('a')!.x).toBe(60)
+		expect(byId(dropped).get('b')!.y).toBe(100)
+		expect(ids(dropped)).toEqual(['a', 'b', 'c'])
+	})
+
+	test('when the other side moved the very shape being dragged, the drag wins', () => {
+		const shown = moveBy(saved, new Set(['a']), 50, 0)
+		const incoming = [rect('a', 0, 200), rect('b', 300, 100)]
+		const held = takeRemote({ elements: shown, gestureBefore: saved, editBefore: null }, new History(), saved, incoming, { pinned: new Set(['a']), editing: null })
+		// It doesn't jump mid-drag, and the drag is worked out from where this person picked it up.
+		expect(byId(held.elements).get('a')).toMatchObject({ x: 50, y: 0 })
+		expect(byId(held.gestureBefore!).get('a')).toMatchObject({ x: 0, y: 0 })
+		expect(byId(moveBy(held.gestureBefore!, new Set(['a']), 60, 0)).get('a')).toMatchObject({ x: 60, y: 0 })
+		// Their change to the other shape still lands.
+		expect(byId(held.gestureBefore!).get('b')!.y).toBe(100)
+	})
+
+	test('when the other side deleted the very shape being dragged, the drag brings it back', () => {
+		const shown = moveBy(saved, new Set(['a']), 50, 0)
+		const held = takeRemote({ elements: shown, gestureBefore: saved, editBefore: null }, new History(), saved, [rect('b', 300)], { pinned: new Set(['a']), editing: null })
+		expect(byId(held.elements).get('a')!.x).toBe(50)
+		expect(byId(held.gestureBefore!).has('a')).toBe(true)
+	})
+})
+
+describe('other gestures and texts in hand', () => {
+	const saved = [rect('a'), rect('b', 300)]
+
+	test('a shape being drawn (not saved yet) stays, beside what was added elsewhere', () => {
+		const drawing = rect('new', 500, 500, { w: 30, h: 20 })
+		const shown = [...saved, drawing]
+		const held = takeRemote({ elements: shown, gestureBefore: saved, editBefore: null }, new History(), saved, [...saved, stroke('c')], { pinned: new Set(['new']), editing: null })
+		expect(ids(held.elements).sort()).toEqual(['a', 'b', 'c', 'new'])
+		// (Its start has no such shape: undoing it, or a click too short, takes it away again.)
+		expect(ids(held.gestureBefore!).sort()).toEqual(['a', 'b', 'c'])
+	})
+
+	test('a stroke being drawn ends on top of what arrived meanwhile', () => {
+		// (A stroke in progress isn't among the elements until the pen lifts: it's added to what's shown then.)
+		const held = takeRemote({ elements: saved, gestureBefore: null, editBefore: null }, new History(), saved, [rect('a', 0, 40), rect('b', 300), stroke('c')], nothingHeld)
+		const committed = [...held.elements, stroke('mine')]
+		expect(ids(committed)).toEqual(['a', 'b', 'c', 'mine'])
+		expect(byId(committed).get('a')!.y).toBe(40)
+	})
+
+	test('a text being typed in stays when the other side deletes its shape, and takes their other changes', () => {
+		const held = takeRemote({ elements: saved, gestureBefore: null, editBefore: saved }, new History(), saved, [rect('b', 300, 0, { stroke: 'red' })], { pinned: new Set(), editing: 'a' })
+		expect(byId(held.elements).has('a')).toBe(true)
+		expect(byId(held.elements).get('b')!.stroke).toBe('red')
+		// (Its undo step, which isn't being typed in, follows the deletion.)
+		expect(byId(held.editBefore!).has('a')).toBe(false)
+	})
+
+	test('a shape the other side deleted, untouched here, goes', () => {
+		const held = takeRemote({ elements: [...saved, rect('new')], gestureBefore: null, editBefore: null }, new History(), saved, [rect('b', 300)], nothingHeld)
+		expect(ids(held.elements)).toEqual(['b', 'new'])
+	})
+
+	test('a gesture that has changed nothing yet still shows its start, so it ends without a save', () => {
+		// (`Drawing.svelte` saves a resize, turn or point drag only when what's shown is no longer its start.)
+		const held = takeRemote({ elements: saved, gestureBefore: saved, editBefore: null }, new History(), saved, [...saved, stroke('c')], { pinned: new Set(['a']), editing: null })
+		expect(held.elements).toBe(held.gestureBefore!)
+		expect(ids(held.elements)).toEqual(['a', 'b', 'c'])
+	})
+
+	test('nothing changed in the elements: everything stays as it is', () => {
+		const shown = moveBy(saved, new Set(['a']), 5, 5)
+		const held = { elements: shown, gestureBefore: saved, editBefore: null }
+		expect(takeRemote(held, new History(), saved, saved.map((el) => ({ ...el })), nothingHeld)).toBe(held)
+	})
+})
+
+describe('undo across a change from elsewhere', () => {
+	test('takes back this person’s step and keeps the other side’s work', () => {
+		// This person added B (one undo step: before it, only A); then someone drew C and recoloured A.
+		const history = new History<DrawingElement[]>()
+		history.push([rect('a')])
+		const saved = [rect('a'), rect('b', 300)]
+		takeRemote({ elements: saved, gestureBefore: null, editBefore: null }, history, saved, [rect('a', 0, 0, { stroke: 'red' }), rect('b', 300), stroke('c')], nothingHeld)
+		const undone = history.undo(saved)!
+		expect(ids(undone)).toEqual(['a', 'c'])
+		expect(byId(undone).get('a')!.stroke).toBe('red')
+	})
+
+	test('a step from before this person made a shape the other side then changed gets it: their change wins over undoing it', () => {
+		const change = remoteChange([rect('a'), rect('b')], [rect('a'), rect('b', 0, 30)])!
+		expect(ids(rebased([rect('a')], change, { order: 'list' }))).toEqual(['a', 'b'])
+	})
+
+	test('a step holding nothing the other side deleted stays the very same list', () => {
+		const step = [rect('a')]
+		expect(rebased(step, remoteChange([rect('a'), rect('b')], [rect('a')])!, { order: 'list' })).toBe(step)
+	})
+
+	test('an undo step keeps its own order; what is shown takes the other side’s', () => {
+		const step = [rect('a'), rect('b')]
+		const change = remoteChange(step, [rect('b'), rect('a', 10)])!
+		expect(ids(rebased(step, change, { order: 'list' }))).toEqual(['a', 'b'])
+		expect(ids(rebased(step, change, { order: 'incoming' }))).toEqual(['b', 'a'])
+	})
+
+	test('a field this person changed since the step stays theirs; the other side’s other fields land', () => {
+		// The step has A as it was before this person turned it red; the other side then moved A.
+		const step = [rect('a')]
+		const saved = [rect('a', 0, 0, { stroke: 'red' })]
+		const change = remoteChange(saved, [rect('a', 0, 80, { stroke: 'red' })])!
+		expect(rebased(step, change, { order: 'list' })[0]).toMatchObject({ y: 80 })
+		expect(rebased(step, change, { order: 'list' })[0].stroke).toBeUndefined()
+	})
+})
+
+/*
+	The cheap ways a change is worked out and taken through undo steps (`sameJson`, `inListOrder`) against the
+	way they replaced: writing both elements as JSON, and `rebased` as it was before, with a lookup of the whole
+	list for every step (copied here from the commit that replaced it, so it can't drift with the code it grades).
+*/
+
+/** `rebased` before undo steps were taken through without a lookup: the oracle. */
+function rebasedBefore(list: readonly DrawingElement[], change: RemoteChange, options: RebaseOptions): DrawingElement[] {
+	const same = (a: DrawingElement, b: DrawingElement) => a === b || JSON.stringify(a) === JSON.stringify(b)
+	if (!change.arrives && !list.some((el) => change.touched.has(el.id))) return list as DrawingElement[]
+	const pinned = options.pinned ?? new Set<string>()
+	const kept = options.kept ?? new Set<string>()
+	const listById = new Map(list.map((el) => [el.id, el]))
+	const decide = (id: string): DrawingElement | null => {
+		const o = listById.get(id) ?? null
+		if (pinned.has(id) || !change.touched.has(id)) return o
+		const b = change.saved.get(id)
+		const t = change.incoming.get(id)
+		if (!b) return o ?? t ?? null
+		if (!t) return o && (kept.has(id) || !same(o, b)) ? o : null
+		if (!o) return t
+		if (same(o, b)) return t
+		return mergeDrawings({ version: 1, elements: [b] }, { version: 1, elements: [o] }, { version: 1, elements: [t] }).drawing.elements[0] ?? o
+	}
+	const [primary, secondary] = options.order === 'incoming' ? [change.order, list] : [list, change.order]
+	const result: DrawingElement[] = []
+	const seen = new Set<string>()
+	for (const el of primary) {
+		if (seen.has(el.id)) continue
+		seen.add(el.id)
+		const out = decide(el.id)
+		if (out) result.push(out)
+	}
+	secondary.forEach((el, index) => {
+		if (seen.has(el.id)) return
+		seen.add(el.id)
+		const out = decide(el.id)
+		if (!out) return
+		let at = -1
+		for (let i = index - 1; i >= 0 && at === -1; i--) {
+			const before = secondary[i].id
+			at = result.findIndex((x) => x.id === before)
+		}
+		result.splice(at + 1, 0, out)
+	})
+	return result
+}
+
+/** A seeded random number in [0, 1) (mulberry32), so a failing case can be run again. */
+function seeded(seed: number): () => number {
+	return () => {
+		seed = (seed + 0x6d2b79f5) | 0
+		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+}
+
+/** A list changed at random: some elements moved or recoloured, some taken out, some added, some swapped in order. */
+function shuffled(list: readonly DrawingElement[], random: () => number, prefix: string): DrawingElement[] {
+	const out: DrawingElement[] = []
+	for (const el of list) {
+		const roll = random()
+		if (roll < 0.1) continue
+		if (roll < 0.2) out.push({ ...el, x: el.x + 1 })
+		else if (roll < 0.25) out.push({ ...el, stroke: 'red' } as DrawingElement)
+		else out.push(el)
+		if (random() < 0.08) out.push(rect(`${prefix}${out.length}-${Math.floor(random() * 1e6)}`, random() * 100))
+	}
+	for (let i = 0; i + 1 < out.length; i++) if (random() < 0.05) [out[i], out[i + 1]] = [out[i + 1], out[i]]
+	return out
+}
+
+describe('taking undo steps through a change, cheaply', () => {
+	test('gives what the lookup of the whole list gave, for random steps and changes', () => {
+		for (let seed = 1; seed <= 300; seed++) {
+			const random = seeded(seed)
+			const saved = Array.from({ length: 30 }, (_, i) => rect(`e${i}`, i * 10))
+			// A step from before this person's last changes, and a change from elsewhere on what they saved.
+			const step = shuffled(saved, random, 'mine')
+			const incoming = shuffled(saved, random, 'theirs')
+			const change = remoteChange(saved, incoming)
+			if (!change) continue
+			const pinned = random() < 0.3 ? new Set([saved[Math.floor(random() * 30)].id]) : undefined
+			for (const order of ['list', 'incoming'] as const) {
+				const options = { order, pinned }
+				expect({ seed, order, ids: ids(rebased(step, change, options)) }).toEqual({ seed, order, ids: ids(rebasedBefore(step, change, options)) })
+				expect(rebased(step, change, options)).toEqual(rebasedBefore(step, change, options))
+			}
+		}
+	})
+
+	test('a step holding an id twice is taken through as before (the first place, each id once)', () => {
+		const step = [rect('a'), rect('b'), rect('a', 5)]
+		const change = remoteChange([rect('a'), rect('b')], [rect('a'), rect('b'), rect('c')])!
+		expect(rebased(step, change, { order: 'list' })).toEqual(rebasedBefore(step, change, { order: 'list' }))
+	})
+
+	test('builds no lookup per undo step: the work of a change stays the same with 200 steps as with none', () => {
+		const saved = Array.from({ length: 2000 }, (_, i) => rect(`e${i}`, i))
+		const steps = (count: number) => {
+			const history = new History<DrawingElement[]>()
+			for (let s = 0; s < count; s++) history.push(saved.map((el, i) => (i === s ? { ...el, y: 1 } : el)))
+			return history
+		}
+		/** How many `Map`s taking one change in builds (each a lookup of a whole list). */
+		const mapsBuilt = (history: History<DrawingElement[]>) => {
+			// (Taken through one change first: a step is checked for repeated ids once, the first time.)
+			takeRemote({ elements: saved, gestureBefore: null, editBefore: null }, history, saved, [...saved.map((el): DrawingElement => ({ ...el })), stroke('first')], nothingHeld)
+			const incoming = [...saved, stroke('first'), stroke('second')]
+			const real = globalThis.Map
+			let built = 0
+			globalThis.Map = class extends real<unknown, unknown> {
+				constructor(entries?: Iterable<readonly [unknown, unknown]> | null) {
+					super(entries)
+					built++
+				}
+			} as MapConstructor
+			try {
+				takeRemote({ elements: incoming, gestureBefore: null, editBefore: null }, history, [...saved, stroke('first')], incoming, nothingHeld)
+			} finally {
+				globalThis.Map = real
+			}
+			return built
+		}
+		expect(mapsBuilt(steps(200))).toBe(mapsBuilt(steps(0)))
+	})
+
+	test('a change is found without writing any element as JSON', () => {
+		const saved = Array.from({ length: 200 }, (_, i) => rect(`e${i}`, i))
+		const incoming = saved.map((el) => ({ ...el }))
+		incoming[7] = rect('e7', 7, 40)
+		const real = JSON.stringify
+		let written = 0
+		JSON.stringify = ((...args: Parameters<typeof real>) => {
+			written++
+			return real(...args)
+		}) as typeof JSON.stringify
+		let change: RemoteChange | null
+		try {
+			change = remoteChange(saved, incoming)
+		} finally {
+			JSON.stringify = real
+		}
+		expect([...change!.touched]).toEqual(['e7'])
+		expect(written).toBe(0)
+	})
+})
+
+describe('sameJson: whether two values write the same JSON', () => {
+	const cases: [unknown, unknown][] = [
+		[{ a: 1, b: [1, 2] }, { a: 1, b: [1, 2] }],
+		[{ a: 1, b: 2 }, { b: 2, a: 1 }],
+		[{ a: 1, b: undefined }, { a: 1 }],
+		[{ a: 1, f: () => 1 }, { a: 1 }],
+		[{ a: undefined, b: 1 }, { b: 1, c: undefined }],
+		[[1, undefined], [1, null]],
+		[[1, () => 1], [1, null]],
+		[{ a: NaN }, { a: null }],
+		[{ a: Infinity }, { a: -Infinity }],
+		[{ a: 0 }, { a: -0 }],
+		[{ a: 1 }, { a: '1' }],
+		[{ a: null }, { a: undefined }],
+		[{ a: [] }, { a: {} }],
+		[{ a: [1, 2] }, { a: [1, 2, 3] }],
+		[{ a: { b: { c: [1, [2, 3]] } } }, { a: { b: { c: [1, [2, 4]] } } }],
+		[{ a: new Date(0) }, { a: '1970-01-01T00:00:00.000Z' }],
+		[{ a: true }, { a: 1 }],
+		[{ a: new Number(1) }, { a: 1 }],
+		[{ a: new Map([[1, 2]]) }, { a: {} }],
+		[{ a: 'x' }, { a: 'x' }],
+		[{ points: [[0, 0, 0.5], [1, 1, 0.5]] }, { points: [[0, 0, 0.5], [1, 1, 0.5]] }],
+		[{ points: [[0, 0, 0.5], [1, 1, 0.5]] }, { points: [[0, 0, 0.5], [1, 1, 0.25]] }]
+	]
+	for (const [a, b] of cases) {
+		const expected = JSON.stringify(a) === JSON.stringify(b)
+		test(`${JSON.stringify(a)} vs ${JSON.stringify(b)}: ${expected ? 'same' : 'different'}`, () => {
+			expect(sameJson(a, b)).toBe(expected)
+			expect(sameJson(b, a)).toBe(expected)
+		})
+	}
+})

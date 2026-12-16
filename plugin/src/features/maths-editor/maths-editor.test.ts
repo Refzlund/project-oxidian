@@ -49,7 +49,39 @@ const obsidianLivePreview = (precedence: (e: Extension) => Extension) =>
 		)
 	)
 
+/** What has the page's focus: a field (its keyboard sink, in its shadow root), the note, or something else. */
+function focusIn(view: View): 'field' | 'note' | 'elsewhere' {
+	const active = window.document.activeElement as unknown as Element | null
+	if (active?.localName === 'math-field') {
+		const field = active as unknown as Field
+		return (field.shadowRoot?.activeElement as unknown) === sinkOf(field) ? 'field' : 'elsewhere'
+	}
+	return active === (view.contentDOM as unknown as Element) ? 'note' : 'elsewhere'
+}
+
+/** Types `text` where the page's focus is, as a browser sends keys: into a focused field, or into the note. */
+async function typeWhereFocused(view: View, text: string) {
+	for (const key of text) {
+		const active = window.document.activeElement as unknown as Element | null
+		if (active?.localName === 'math-field') await typeInField(active as unknown as Field, key)
+		else typeInNote(view, key)
+	}
+}
+
 describe('MathLive in this runtime', () => {
+	test('a field takes the page’s focus as it is asked, not 60 ms later as MathLive would (its keyboard sink)', async () => {
+		const field = await looseField()
+		field.focus()
+		// No waiting: MathLive 0.111.4 moves the focus in from a 60 ms timer (`onFocus`).
+		expect((field.shadowRoot!.activeElement as unknown) === sinkOf(field)).toBe(true)
+		expect((window.document.activeElement as unknown) === field).toBe(true)
+		// And MathLive's own timer, finding it there, keeps it.
+		await settle(100)
+		expect([field.hasFocus(), (field.shadowRoot!.activeElement as unknown) === sinkOf(field)]).toEqual([true, true])
+		field.blur()
+		field.remove()
+	})
+
 	test('a field mounts; a placeholder is drawn as a box, but an empty group as nothing', async () => {
 		const field = await looseField()
 		field.setValue('\\frac{\\placeholder{}}{x}')
@@ -1060,6 +1092,19 @@ describe('starting a formula', () => {
 		expect(field.hasFocus()).toBe(true)
 		await typeInField(field, 'x')
 		expect(view.state.doc.toString()).toBe('Area $x$')
+		view.destroy()
+	})
+
+	test('the field has the page’s focus at once: what is typed straight after `$$` goes into it, never into the note', async () => {
+		const view = editor('Area |')
+		view.focus()
+		typeInNote(view, '$')
+		typeInNote(view, '$')
+		// No waiting (the owner's keys came within MathLive's 60 ms): the next key goes where the focus is.
+		expect(focusIn(view)).toBe('field')
+		await typeWhereFocused(view, '123')
+		expect(view.state.doc.toString()).toBe('Area $123$')
+		expect(fieldsOf(view).map((field) => field.getValue('latex'))).toEqual(['123'])
 		view.destroy()
 	})
 

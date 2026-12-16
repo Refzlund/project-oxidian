@@ -185,7 +185,8 @@ test('an edit over a segment boundary goes to the server as one message, and the
 	const sent: number[] = [];
 	const send = conn.send.bind(conn);
 	conn.send = (d: unknown) => {
-		if (d instanceof Uint8Array) sent.push(d[0]);
+		// Edits only: cursors (the device answers the other's arrival with its own) aren't what's counted.
+		if (d instanceof Uint8Array && d[0] !== FRAME.awareness) sent.push(d[0]);
 		return send(d);
 	};
 	const segs = a.segments();
@@ -242,7 +243,8 @@ test('the server says its version in "welcome"; with a server that does not (bef
 	const sent: number[] = [];
 	const send = notes.conn.send.bind(notes.conn);
 	notes.conn.send = (d: unknown) => {
-		if (d instanceof Uint8Array) sent.push(d[0]);
+		// Edits only: cursors (the device answers the other's arrival with its own) aren't what's counted.
+		if (d instanceof Uint8Array && d[0] !== FRAME.awareness) sent.push(d[0]);
 		return send(d);
 	};
 	const segs = a.segments();

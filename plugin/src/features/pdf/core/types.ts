@@ -64,6 +64,14 @@ export interface PageRemap {
 	replaced?: true
 }
 
+/** A PDF's own page labels as its companion note keeps them (`CompanionHeader.pageLabels`). */
+export interface StoredPageLabels {
+	/** SHA-256 (hex) of the PDF they were read from. */
+	sha256?: string
+	/** One per page (index 0 = page 1); `''` for a page without one. */
+	labels: string[]
+}
+
 /** The first line of an `oxidian-pdf` block. */
 export interface CompanionHeader {
 	version: 1
@@ -81,6 +89,12 @@ export interface CompanionHeader {
 	crops?: Record<string, UserRect>
 	/** *Room to write*: extra margin right of each page as displayed, as a share of the page width (0, 0.5, 1). */
 	roomToWrite?: number
+	/**
+	 * The PDF's own page labels (`own/labels.ts`), as a view read them, so links show them without opening the
+	 * PDF; absent when it has none. Valid only while `sha256` is the header's own: read from another PDF, they
+	 * say nothing about this one. Written only when they change; read from the note, so untrusted.
+	 */
+	pageLabels?: StoredPageLabels
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }

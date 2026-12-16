@@ -1,0 +1,208 @@
+import { expect, test } from 'bun:test'
+import * as Y from 'yjs'
+import { Awareness } from 'y-protocols/awareness'
+import type { LiveHost, LiveLink } from '../../shared/live-view'
+import { ViewBindings } from './view-binding'
+
+/*
+	`ViewBindings` against a stand-in workspace (its leaves' views) and engine (`openNote`), with views that
+	record what they're given. The live documents are plain Yjs documents: what matters here is which view is
+	bound to which note, and when.
+*/
+
+/** A note opened live: its document, and whether it was let go. */
+function liveNote(text: string) {
+	const doc = new Y.Doc()
+	const ytext = doc.getText('content')
+	ytext.insert(0, text)
+	const note = {
+		fileId: text,
+		doc,
+		text: ytext,
+		segments: () => [ytext],
+		keys: () => [text],
+		onLayout() {},
+		awareness: new Awareness(new Y.Doc()),
+		level: 'edit' as 'edit' | 'read',
+		closedFns: [] as ((reason: string) => void)[],
+		levelFns: [] as (() => void)[],
+		onLevel(fn: () => void) {
+			this.levelFns.push(fn)
+		},
+		onClosed(fn: (reason: string) => void) {
+			this.closedFns.push(fn)
+		},
+		closed: false,
+		close() {
+			this.closed = true
+		}
+	}
+	return note
+}
+
+/** A view that shows one note's text as is; `show` loads another note into it (as a pane switching notes). */
+class TextHost implements LiveHost {
+	link: LiveLink | null = null
+	attached: (LiveLink | null)[] = []
+	constructor(
+		public path: string | null,
+		public text: string
+	) {}
+	liveFile() {
+		return this.path
+	}
+	liveText() {
+		return this.text
+	}
+	liveIncoming(text: string) {
+		this.text = text
+		return false
+	}
+	liveSent(_text: string) {}
+	liveAttach(link: LiveLink | null) {
+		this.link = link
+		this.attached.push(link)
+	}
+	/** A local edit. */
+	type(text: string) {
+		this.text = text
+		this.link?.changed()
+	}
+}
+
+/** Bindings over `hosts`, with an engine whose notes are made on first open. */
+function setup(hosts: TextHost[], texts: Record<string, string>, wait: Record<string, number> = {}) {
+	const notes = new Map<string, ReturnType<typeof liveNote>>()
+	const opened: string[] = []
+	const engine = {
+		openNote: async (path: string) => {
+			opened.push(path)
+			// As the server's "opened" takes a moment to come back.
+			if (wait[path]) await Bun.sleep(wait[path])
+			if (!(path in texts)) return null
+			const note = liveNote(texts[path])
+			notes.set(path, note)
+			return note
+		}
+	}
+	const app = { workspace: { iterateAllLeaves: (fn: (leaf: { view: unknown }) => void) => hosts.forEach((view) => fn({ view })) } }
+	const bindings = new ViewBindings(app as never, () => engine as never)
+	return { bindings, notes, opened }
+}
+
+test('a spreadsheet or drawing view that loaded a note is bound to it, and its edits reach the live document', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = await (async () => {
+		const s = setup([host], { 'Budget.md': 'a\n' })
+		await s.bindings.refresh()
+		return s
+	})()
+	expect(host.link).not.toBeNull()
+	host.type('a\nb\n')
+	await Bun.sleep(0)
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nb\n')
+	bindings.unbindAll()
+	expect(host.link).toBeNull()
+	expect(notes.get('Budget.md')!.closed).toBe(true)
+})
+
+test('a view not showing a note yet (still reading it) is left alone', async () => {
+	const host = new TextHost(null, '')
+	const { bindings, opened } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	expect(opened).toEqual([])
+	expect(host.link).toBeNull()
+})
+
+test("a pane switching to another note lets the first go, and never writes the second note's text into the first", async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n', 'Two.md': 'two\n' })
+	await bindings.refresh()
+	const one = notes.get('One.md')!
+	// The pane now shows Two (its text loaded), before sync looked again; a change was still queued for One.
+	host.link?.changed()
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	await Bun.sleep(0)
+	expect(one.text.toString()).toBe('one\n')
+	await bindings.refresh()
+	expect(one.closed).toBe(true)
+	expect(one.text.toString()).toBe('one\n')
+	expect(notes.get('Two.md')!.closed).toBe(false)
+	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test('a view closed (no longer among the leaves) is let go, its last edit sent first', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.text = 'a\nlast\n'
+	hosts.length = 0
+	await bindings.refresh()
+	expect(notes.get('Budget.md')!.text.toString()).toBe('a\nlast\n')
+	expect(notes.get('Budget.md')!.closed).toBe(true)
+})
+
+test('the server closing the note (access lost, deleted) lets the view go back to the disk', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
+	expect(host.link).toBeNull()
+})
+
+test('a pane that moved to another note while the first was being opened ends up bound to the second', async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n', 'Two.md': 'two\n' })
+	const first = bindings.refresh()
+	// Before the server answered for One, the pane shows Two, and its load asks for a refresh.
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	void bindings.refresh()
+	await first
+	expect(notes.get('One.md')!.closed).toBe(true)
+	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test('two refreshes at once never let go of a view the other just bound', async () => {
+	const one = new TextHost('One.md', 'one\n')
+	const two = new TextHost(null, '')
+	// Two's pane comes first: the first refresh passes it while it's still loading, then waits on One.
+	const hosts = [two, one]
+	const { bindings, notes } = setup(hosts, { 'One.md': 'one\n', 'Two.md': 'two\n' }, { 'One.md': 20 })
+	// The second refresh, asked for when Two loaded, binds it while the first still waits.
+	const first = bindings.refresh()
+	two.path = 'Two.md'
+	two.text = 'two\n'
+	const second = bindings.refresh()
+	await Promise.all([first, second])
+	expect(one.link).not.toBeNull()
+	expect(two.link).not.toBeNull()
+	expect(notes.get('Two.md')!.closed).toBe(false)
+})
+
+test("a note closed by the server after the pane moved on doesn't unbind the pane's new note", async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n', 'Two.md': 'two\n' })
+	await bindings.refresh()
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	await bindings.refresh()
+	for (const fn of notes.get('One.md')!.closedFns) fn('hidden')
+	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test("a level that arrives after binding (opened offline) reaches the view: a reader's view turns read-only", async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	expect(host.link?.readOnly).toBe(false)
+	const note = notes.get('Budget.md')!
+	note.level = 'read'
+	for (const fn of note.levelFns) fn()
+	expect(host.link?.readOnly).toBe(true)
+	// A new link object, so a view watching its link (a Svelte `$derived` over it) sees the change.
+	expect(host.attached.length).toBe(2)
+	expect(host.attached[1]).not.toBe(host.attached[0])
+})

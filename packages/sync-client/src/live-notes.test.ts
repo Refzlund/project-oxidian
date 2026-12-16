@@ -126,3 +126,57 @@ describe('edits over HTTP, with no socket', () => {
 		expect((await s.store.get<[string, number][]>(EDITED_NOTES))?.map(([id]) => id)).toEqual(['n2']);
 	});
 });
+
+describe("an opening's callbacks", () => {
+	/** The server's answer to opening `fileId` in one segment, with the person's `level`. */
+	const opened = (fileId: string, level: 'read' | 'edit') =>
+		({ t: 'opened', file: fileId, keys: [fileId], layout: 0, level, update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) }) as never
+
+	test('go with it when it ends: another opening of the note still gets them, the ended one never again', async () => {
+		const { notes } = overHttp();
+		const first = await notes.open('n1');
+		const second = await notes.open('n1');
+		const heard: string[] = [];
+		first.onLevel?.(() => heard.push('first level'));
+		first.onLayout(() => heard.push('first layout'));
+		first.onClosed(() => heard.push('first closed'));
+		second.onLevel?.(() => heard.push('second level'));
+		second.onClosed(() => heard.push('second closed'));
+		first.release();
+		notes.handle(opened('n1', 'read'));
+		notes.handle({ t: 'closed', file: 'n1', reason: 'deleted' } as never);
+		expect(heard).toEqual(['second level', 'second closed']);
+	});
+
+	test('a note started again from the server calls only the openings still open', async () => {
+		const { notes } = overHttp();
+		const first = await notes.open('n1');
+		const second = await notes.open('n1');
+		const heard: string[] = [];
+		first.onLayout(() => heard.push('first'));
+		second.onLayout(() => heard.push('second'));
+		first.release();
+		await notes.reset('n1');
+		expect(heard).toEqual(['second']);
+	});
+
+	test('a callback that ends its own opening leaves the next one still called (closed, dropped, a new level)', async () => {
+		for (const event of ['closed', 'dropped', 'level'] as const) {
+			const { notes } = overHttp();
+			const first = await notes.open('n1');
+			const second = await notes.open('n1');
+			const heard: string[] = [];
+			for (const [name, opening] of [['first', first], ['second', second]] as const) {
+				const letGo = () => {
+					heard.push(name);
+					opening.release();
+				};
+				if (event === 'level') opening.onLevel?.(letGo);
+				else opening.onClosed(letGo);
+			}
+			if (event === 'dropped') await notes.drop('n1');
+			else notes.handle(event === 'closed' ? ({ t: 'closed', file: 'n1', reason: 'deleted' } as never) : opened('n1', 'read'));
+			expect(heard).toEqual(['first', 'second']);
+		}
+	});
+});

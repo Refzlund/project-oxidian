@@ -21,7 +21,8 @@ import type { PdfTarget, UserRect } from '../core/types'
 import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
-import { readOwnNotes, readPageLabels } from '../own/read'
+import { readOwnNotes, readPageLabelsFor } from '../own/read'
+import { showWhileDownloading } from './download-status'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination, TooManyPdfsOpen } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
@@ -499,8 +500,13 @@ export class PdfEditor extends Component {
 		const engine = this.plugin.sync?.engine
 		const placeholder = engine?.placeholderOf(file.path)
 		if (engine && placeholder) {
-			this.#showStatus(`Downloading… (${megabytes(placeholder.size)})`)
-			if (!(await engine.downloadNow(file.path))) {
+			// Its size, and what sync does first while the download waits for it (sync reports no progress of a
+			// download itself: `download-status.ts`).
+			const show = (text: string) => {
+				if (current()) this.#showStatus(text)
+			}
+			const progress = () => this.plugin.sync?.progress ?? null
+			if (!(await showWhileDownloading(show, file.path, placeholder.size, progress, engine.downloadNow(file.path)))) {
 				if (current()) this.#showStatus('This PDF isn’t on this device yet, and it couldn’t be downloaded. It downloads when you’re online again.', [['Try again', () => void this.#load(file)]])
 				return
 			}
@@ -703,7 +709,8 @@ export class PdfEditor extends Component {
 
 	/**
 	 * The PDF's own page labels and comments (`own/`), read in the background once it's open: the page field,
-	 * the sidebar and source labels show the labels; the Notes tab lists the comments under *From the PDF*.
+	 * the sidebar and source labels show the labels, and its companion note keeps them for links
+	 * (`readPageLabelsFor`); the Notes tab lists the comments under *From the PDF*.
 	 */
 	#readOwn(opened: OpenedPdf): void {
 		const current = () => this.#opened.current === opened
@@ -714,9 +721,9 @@ export class PdfEditor extends Component {
 			sidebar.labels = null
 			sidebar.ownNotes = []
 		}
-		void readPageLabels(opened.doc).then(
+		// (Kept in the PDF's note, when it has one, so links show them without opening the PDF.)
+		void readPageLabelsFor(opened).then(
 			(labels) => {
-				opened.labels = labels
 				if (!current()) return
 				this.#controls.labels = labels
 				if (sidebar) sidebar.labels = labels
@@ -1215,9 +1222,4 @@ export function mountPdfEditor(plugin: OxidianPlugin, service: VariablesService,
 			}
 		}
 	}
-}
-
-/** A byte count as megabytes, for the download message. */
-function megabytes(bytes: number): string {
-	return `${(bytes / 1_048_576).toFixed(bytes < 10_485_760 ? 1 : 0)} MB`
 }

@@ -8,6 +8,7 @@ import {
 	isCompanionPath,
 	parseCompanion,
 	pdfPathForCompanion,
+	readCompanionHeader,
 	readCompanionNote,
 	serializeCompanion,
 	writeCompanionNote
@@ -359,6 +360,17 @@ describe('the text section', () => {
 
 describe('the note', () => {
 	const c = parseCompanion(designBlock)
+
+	test('its header alone: the one the whole read finds, or none without a block or a header', () => {
+		const note = writeCompanionNote(null, c, 'Paper.pdf')
+		expect(readCompanionHeader(note)).toEqual(readCompanionNote(note).companion.header)
+		// A broken line first, then annotations: the header line after them is still the header.
+		const late = note.replace(designBlock, ['not json', ...designBlock.split('\n').slice(1), designBlock.split('\n')[0]].join('\n'))
+		expect(readCompanionHeader(late)).toEqual(readCompanionNote(late).companion.header)
+		expect(readCompanionHeader(late)?.sha256).toBe('9f1c')
+		expect(readCompanionHeader('---\noxidian-pdf: "[[Paper.pdf]]"\n---\n')).toBeNull()
+		expect(readCompanionHeader(note.replace(designBlock, designBlock.split('\n').slice(1).join('\n')))).toBeNull()
+	})
 
 	test('a new note: frontmatter, block, text section', () => {
 		const note = writeCompanionNote(null, c, 'Paper.pdf')

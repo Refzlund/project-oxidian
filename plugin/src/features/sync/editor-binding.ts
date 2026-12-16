@@ -273,6 +273,16 @@ export class EditorBindings {
 					this.unbind(cm, false)
 				}
 			})
+			// The level can arrive after binding (opened offline, or before the socket connected): a reader's editor
+			// turns read-only then, rather than taking typing the server refuses.
+			live.onLevel?.(() => {
+				if (this.bound.get(cm) !== binding) return
+				try {
+					this.configure(cm, binding)
+				} catch {
+					this.unbind(cm, false)
+				}
+			})
 			live.onClosed((reason) => {
 				// Its pane moved on to another note meanwhile: that note isn't the one closed.
 				if (this.bound.get(cm) !== binding) return
