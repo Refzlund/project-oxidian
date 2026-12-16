@@ -804,10 +804,14 @@ export class PdfEditor extends Component {
 
 	/* ── Layout and look ─────────────────────────────────────────────────── */
 
-	/** The pages' look: the PDF's own (its companion note's, else this device's), else the settings' for the theme. */
+	/** The pages' look: the PDF's own (`#ownMode`), else the settings' for the theme. */
 	#mode(): PdfThemeMode {
-		const header = this.#opened.current?.store.companion.header
-		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), chosenLook(header, this.#memory))
+		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#ownMode())
+	}
+
+	/** The PDF's own look: its companion note's, else this device's; undefined when it follows the setting. */
+	#ownMode(): PdfThemeMode | undefined {
+		return chosenLook(this.#opened.current?.store.companion.header, this.#memory)
 	}
 
 	/** Shows the pages in the PDF's look again when it changed: the note was read, or another device chose one. */
@@ -815,10 +819,22 @@ export class PdfEditor extends Component {
 		if (this.#opened.current === opened && opened.layer.mode !== this.#mode()) this.#applyLook()
 	}
 
-	/** The page look chosen in the display menu: kept in the companion note once there is one, else on this device. */
-	#setMode(mode: PdfThemeMode): void {
+	/**
+	 * The page look chosen in the display menu: kept in the companion note once there is one, else on this device.
+	 * @param mode - null follows the setting again: the note's look and this device's are both dropped
+	 */
+	#setMode(mode: PdfThemeMode | null): void {
 		const opened = this.#opened.current
-		if (opened?.store.exists) {
+		if (mode === null) {
+			if (opened?.store.exists && opened.store.companion.header.look !== undefined) {
+				const dropped = opened.store.change((c) => {
+					const { look: _dropped, ...header } = c.header
+					return { ...c, header }
+				}, opened)
+				if (!dropped) return
+			}
+			if (this.#memory?.mode !== undefined) this.#set({ mode: undefined })
+		} else if (opened?.store.exists) {
 			if (!opened.store.change((c) => ({ ...c, header: { ...c.header, look: mode } }), opened)) return
 		} else this.#set({ mode })
 		this.#applyLook()
@@ -1053,7 +1069,8 @@ export class PdfEditor extends Component {
 				this.#set({ fit })
 				this.#nav.applyFit()
 			},
-			mode: () => this.#mode(),
+			ownMode: () => this.#ownMode(),
+			settingMode: () => pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), undefined),
 			setMode: (mode) => this.#setMode(mode),
 			room: () => this.#roomToWrite(),
 			setRoom: (room) => this.#setRoom(room),

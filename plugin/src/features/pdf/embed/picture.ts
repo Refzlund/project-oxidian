@@ -6,6 +6,7 @@ import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib, PdfPage, RenderTask } from '../render/pdfjs-types'
 import { isScannedPage } from '../core/paper'
 import { pictureRects, sizeOf } from '../render/pictures'
+import { keepPictureOutlines } from '../render/picture-outline'
 import type { PageMarks } from './layers'
 import { paperCss, paperOfLook, type EmbedLook } from './look'
 import { drawMarks } from './overlay'
@@ -177,7 +178,10 @@ export class PagePicture {
 		this.setLook(look)
 	}
 
-	/** The page's photos drawn again over it, shown in Theme mode only (CSS); null for a scan or no photos. */
+	/**
+	 * The page's photos drawn again over it, shown in Theme mode only (CSS), the paper in their boxes cleared
+	 * (`render/picture-outline.ts`); null for a scan or no photos.
+	 */
 	async #photosOver(page: PdfPage, canvas: HTMLCanvasElement, plan: CanvasPlan): Promise<HTMLCanvasElement | null> {
 		const facts = await factsOf(this.lib, page).catch((error: unknown) => {
 			// (Recovered: without the facts the page is filtered whole, photos too.)
@@ -193,13 +197,16 @@ export class PagePicture {
 		if (!context) return null
 		const viewport = page.getViewport({ scale: plan.scale })
 		const [, , , , dx, dy] = plan.transform
-		context.beginPath()
-		for (const rect of facts.pictures) {
+		const boxes = facts.pictures.map((rect) => {
 			const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect)
-			context.rect(Math.min(x1, x2) + dx, Math.min(y1, y2) + dy, Math.abs(x2 - x1), Math.abs(y2 - y1))
-		}
+			return { x: Math.min(x1, x2) + dx, y: Math.min(y1, y2) + dy, w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) }
+		})
+		context.beginPath()
+		for (const box of boxes) context.rect(box.x, box.y, box.w, box.h)
 		context.clip()
 		context.drawImage(canvas, 0, 0)
+		// Only the pictures, not the paper around them in their boxes (`picture-outline.ts`).
+		keepPictureOutlines(context, boxes)
 		return photos
 	}
 

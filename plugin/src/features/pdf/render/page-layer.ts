@@ -10,6 +10,7 @@ import { pageMarkShapes, quoteBadges, quoteMarks, redactionMarks } from './page-
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
+import { keepPictureOutlines } from './picture-outline'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -608,7 +609,8 @@ export class PageLayer implements DrawingBackground {
 	/**
 	 * The page's pictures drawn again over it, shown only in Theme mode (CSS) so they keep their colours; null
 	 * when there are none, or the page is a scan (then the whole page takes the theme). Made in every mode, so
-	 * switching to Theme mode needs no new drawing.
+	 * switching to Theme mode needs no new drawing. Only the pictures: the paper in their boxes is cleared
+	 * (`picture-outline.ts`).
 	 */
 	async #pictureOverlay(page: PdfPage, job: Job, viewport: PageViewport, canvas: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
 		if (!this.options.keepPictures) return null
@@ -621,13 +623,16 @@ export class PageLayer implements DrawingBackground {
 		if (!context) return null
 		const dx = job.tile ? -job.tile.x : 0
 		const dy = job.tile ? -job.tile.y : 0
-		context.beginPath()
-		for (const rect of facts.pictures) {
+		const boxes = facts.pictures.map((rect) => {
 			const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect)
-			context.rect(Math.min(x1, x2) + dx, Math.min(y1, y2) + dy, Math.abs(x2 - x1), Math.abs(y2 - y1))
-		}
+			return { x: Math.min(x1, x2) + dx, y: Math.min(y1, y2) + dy, w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) }
+		})
+		context.beginPath()
+		for (const box of boxes) context.rect(box.x, box.y, box.w, box.h)
 		context.clip()
 		context.drawImage(canvas, 0, 0)
+		// Only the pictures, not the paper around them in their boxes (`picture-outline.ts`).
+		keepPictureOutlines(context, boxes)
 		overlay.className = 'oxidian-pdf-pictures'
 		place(overlay, job)
 		return overlay

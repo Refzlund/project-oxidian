@@ -15,8 +15,12 @@ export interface DisplayMenuHost {
 	setLayout(layout: PdfLayout): void
 	fit(): PdfFit
 	setFit(fit: PdfFit): void
-	mode(): PdfThemeMode
-	setMode(mode: PdfThemeMode): void
+	/** The look chosen for this PDF (`chosenLook`); undefined when it follows the setting. */
+	ownMode(): PdfThemeMode | undefined
+	/** The setting's look for the theme in use: what the PDF shows without a look of its own. */
+	settingMode(): PdfThemeMode
+	/** Chooses the PDF's own look; null drops it, so the PDF follows the setting again. */
+	setMode(mode: PdfThemeMode | null): void
 	/** *Room to write*: 0, 0.5 or 1 of a page's width. */
 	room(): number
 	setRoom(room: number): void
@@ -56,6 +60,18 @@ const rooms: [number, string][] = [
 	[1, 'Room to write: a page']
 ]
 
+/**
+ * The page look: the setting (naming the look it gives now), or a look of the PDF's own. The one in use is
+ * checked: the setting while the PDF has none of its own.
+ */
+export function addLookItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenuHost, 'ownMode' | 'settingMode' | 'setMode'>): void {
+	const own = host.ownMode()
+	const name = modes.find(([mode]) => mode === host.settingMode())?.[1] ?? host.settingMode()
+	const option = (title: string, checked: boolean, run: () => void) => menu.addItem((item) => item.setSection('look').setTitle(title).setChecked(checked).onClick(run))
+	option(`Use the setting (${name})`, own === undefined, () => host.setMode(null))
+	for (const [mode, title] of modes) option(title, own === mode, () => host.setMode(mode))
+}
+
 /** Adds extensions' menu items (shared with the more menu). */
 export function addExtensionItems(menu: Menu, items: readonly PdfMenuItem[], ctx: PdfViewContext): void {
 	for (const extra of items)
@@ -89,7 +105,7 @@ export function showDisplayMenu(e: MouseEvent, host: DisplayMenuHost): void {
 	const option = (section: string, title: string, checked: boolean, run: () => void) => menu.addItem((item) => item.setSection(section).setTitle(title).setChecked(checked).onClick(run))
 	for (const [layout, title] of layouts) option('layout', title, host.layout() === layout, () => host.setLayout(layout))
 	for (const [fit, title] of fitChoices) option('fit', title, host.fit() === fit, () => host.setFit(fit))
-	for (const [mode, title] of modes) option('look', title, host.mode() === mode, () => host.setMode(mode))
+	addLookItems(menu, host)
 	for (const [room, title] of rooms) option('room', title, host.room() === room, () => host.setRoom(room))
 	addTurnItems(menu, host)
 	addExtensionItems(menu, menuItemsFor('displayMenu', host.context), host.context)
