@@ -1,4 +1,4 @@
-import type { Modifier, Scope } from 'obsidian'
+import type { Modifier, PaneType, Scope } from 'obsidian'
 import type { LiveLink } from '../../shared/live-view'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
@@ -69,8 +69,11 @@ export interface DrawingHost {
 	draggedImages?(): string[]
 	/** The notes being dragged in from Obsidian's file list, as links (as inside `[[…]]`); empty when none are. */
 	draggedNotes?(): string[]
-	/** Opens a link from a text (`[[Note]]` or a web address). */
-	openLink(href: string, newTab: boolean): void
+	/**
+	 * Opens a link from a text (`[[Note]]` or a web address): here (`false`), or in a new tab, split or window
+	 * (`Keymap.isModEvent` of the click, so Obsidian's own modifier rules hold as in a note).
+	 */
+	openLink(href: string, newTab: PaneType | boolean): void
 	/** `![[Photo.png]]` for a vault file, written the way this vault writes links (for copies pasted into notes). */
 	embedLink?(path: string): string
 	/** Shows Obsidian's page preview for an internal link being hovered (with Ctrl/Cmd, by default). */

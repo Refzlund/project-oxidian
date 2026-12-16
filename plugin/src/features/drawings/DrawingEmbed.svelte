@@ -12,6 +12,7 @@
 		  clicking a video plays it without selecting the embed: its title bar (or, hidden, the grip that
 		  shows on hover) is how it's picked up.
 	*/
+	import { Keymap, type PaneType } from 'obsidian'
 	import { untrack } from 'svelte'
 	import type { EmbedElement } from './model'
 	import { embedTitle, isSafeVaultLink, isWebSrc, zoomOf } from './embed'
@@ -26,7 +27,7 @@
 		/** Draws a vault embed into an element; returns its cleanup. Missing where vault embeds can't be drawn. */
 		renderEmbed?: (el: HTMLElement, link: string) => () => void
 		/** Opens what it shows (the note, or the site in the browser). */
-		open: (src: string, newTab: boolean) => void
+		open: (src: string, newTab: PaneType | boolean) => void
 		/** A press in its content: selects the embed (added to the selection with Shift). */
 		select: (additive: boolean) => void
 		/** Escape in its content: the keyboard goes back to the drawing. */
@@ -91,11 +92,11 @@
 		return false
 	}
 
-	/** The title bar's button: opens what it shows, in a new tab with Ctrl/Cmd. */
+	/** The title bar's button: opens what it shows, here or where Obsidian's modifiers say (a tab, a split, a window). */
 	function onOpen(e: MouseEvent) {
 		e.preventDefault()
 		e.stopPropagation()
-		open(web?.page ?? src, e.ctrlKey || e.metaKey)
+		open(web?.page ?? src, Keymap.isModEvent(e))
 	}
 </script>
 

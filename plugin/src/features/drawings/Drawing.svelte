@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { Menu, Notice, Platform, setIcon } from 'obsidian'
+	import { Keymap, Menu, Notice, Platform, setIcon, type PaneType } from 'obsidian'
 	import { flushSync, onDestroy, tick, untrack } from 'svelte'
 	import type { EditorView } from '@codemirror/view'
 	import { formatItems, formatState, type FormatItem } from '../formatting/format-bar'
@@ -2098,7 +2098,7 @@
 			// A PDF part opens its PDF at the region or passage it shows.
 			if (isPdfPart(hit)) {
 				const target = pdfPartTarget(hit.link)
-				if (target) host.openLink(target, e.ctrlKey || e.metaKey)
+				if (target) host.openLink(target, Keymap.isModEvent(e))
 				return
 			}
 			// An embed: its content is already live (`DrawingEmbed.svelte`); a double-click on its title bar
@@ -2170,7 +2170,7 @@
 		e.preventDefault()
 		e.stopPropagation()
 		const href = link.getAttribute('data-href') ?? link.getAttribute('href') ?? ''
-		if (href) session.host.openLink(href, e.ctrlKey || e.metaKey)
+		if (href) session.host.openLink(href, Keymap.isModEvent(e))
 	}
 
 	/** A link pressed in drawn text: where it goes, and where the press was (a click must end near it). */
@@ -2200,9 +2200,9 @@
 	/** The platform's own modifier held: Cmd on a Mac (where Ctrl+click is a right-click), Ctrl elsewhere. */
 	const isMod = (e: MouseEvent) => (Platform.isMacOS ? e.metaKey : e.ctrlKey)
 
-	/** Follows a clicked link, as a note does: here, or in a new tab with Ctrl/Cmd. */
+	/** Follows a clicked link, as a note does: here, or where Obsidian's modifiers say (a tab, a split, a window). */
 	function followLink(link: PressedLink, e: PointerEvent) {
-		session.host.openLink(link.href, isMod(e))
+		session.host.openLink(link.href, Keymap.isModEvent(e))
 	}
 
 	/**
@@ -4051,7 +4051,7 @@
 	}
 
 	/** Opens what an embed shows: its note (at its heading or block), or the site in the browser. */
-	function openEmbedSource(src: string, newTab: boolean) {
+	function openEmbedSource(src: string, newTab: PaneType | boolean) {
 		session.host.openLink(src, newTab)
 	}
 
