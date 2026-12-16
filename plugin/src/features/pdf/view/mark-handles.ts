@@ -216,7 +216,8 @@ export class MarkHandles {
 		if (this.#unread.get(pdf)?.has(page)) return null
 		const reading = { pdf, page }
 		this.#reading = reading
-		pdf.texts.text(page).then(
+		// The glyph-placed text (`placed`), so a handle snaps to the characters as drawn, as a fresh selection does.
+		pdf.texts.placed(page).then(
 			(text) => {
 				if (this.#reading !== reading) return
 				this.#reading = null
