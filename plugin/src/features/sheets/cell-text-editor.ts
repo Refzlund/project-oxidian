@@ -23,14 +23,21 @@
 	  editor's own: `field-widget.ts`, `runNoteHistory`). Changes the session makes (a picked cell, a chosen
 	  function, Ctrl+B) come in as one step each (`show`), so Ctrl+Z takes them back too, which the textarea
 	  could not (setting its value wiped its history).
-	→ GOTCHA: nothing is dispatched into the editor while an input method composes (`view.composing`): a change
-	  under a composition breaks it. What the session changed meanwhile is shown once it ends.
+	→ GOTCHA: the session's text is not shown while an input method composes (`view.composing`): a change under a
+	  composition breaks it. A change the session made meanwhile is lost to the composition's text when it ends
+	  (nothing the sheet does to the text runs while typing is composed, but a press picking a cell could).
+	  The sheet's own changes (`apply`: a pick from a list, the phone row's `=`) go in at once, as the textarea's
+	  did: they are the user's own act, made between a composition's keys.
+	→ GOTCHA: CodeMirror holds every line break as `\n`: a cell whose text came with `\r\n` (a CSV from Windows)
+	  would hold more characters than the editor, and every offset past the first break would point elsewhere
+	  (or outside the text: CodeMirror throws). The session takes such a cell's text with `\n` as its edit begins
+	  (`SheetSession.startEdit`); the editor shows any other text the same way (`withLineFeeds`).
 	→ NOTE: drawing maths needs the maths editor to take a cell's formulas from `cellMathsSpans` rather than from
 	  a note's parser (`cellMathsExtension`). Until then the editor shows the text alone, as the textarea did.
 */
 
-import { history, historyKeymap, standardKeymap, undoDepth } from '@codemirror/commands'
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, type Extension } from '@codemirror/state'
+import { history, historyKeymap, redoDepth, standardKeymap, undoDepth } from '@codemirror/commands'
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { commitField } from '../maths-editor/field-widget'
@@ -70,31 +77,61 @@ export interface CellTextHost {
 
 /** A cell's editor, on the page. */
 export interface CellTextEditor {
+	/** The CodeMirror editor itself (its element, its state). */
 	readonly view: EditorView
 	/** One change to the text as typing would make it (an undo step of its own), the selection where it says. */
 	apply(edit: BraceEdit): void
 	/**
 	 * Shows the session's text and selection (`caret` to `caretEnd`, either way round), when they differ from the
-	 * editor's. Where the edit is typed (`typing`) the change is an undo step; anywhere else (the formula bar
-	 * following the active cell, or the place the edit isn't in) the editor starts afresh, with no history to undo
-	 * into, even when it already shows that text.
+	 * editor's. Where the edit is typed (`typing`) the change is an undo step. Anywhere else (the formula bar
+	 * following the active cell, or the place the edit isn't in) it is no step: the editor's history is
+	 * forgotten first, once, so nothing there undoes into another edit.
 	 */
 	show(text: string, caret: number, caretEnd: number, typing: boolean): void
+	/** Whether the sheet may be changed: read-only, the text takes no typing and raises no phone keyboard. */
 	setReadOnly(on: boolean): void
+	/** What a screen reader calls the editor now (the cell being typed in may move: rows inserted elsewhere). */
+	setLabel(label: string): void
+	/** Gives the editor's text the focus. */
 	focus(): void
+	/** Takes the editor and its listeners off the page. */
 	destroy(): void
 }
 
 /** How a cell's editor is made. */
 export interface CellTextOptions {
+	/** What it holds at first (the caret at its end). */
 	text: string
 	/** What a screen reader calls it (`Edit B2`, the formula bar's label). */
 	label: string
+	/** Whether the sheet is read-only (`setReadOnly`). */
 	readOnly: boolean
+	/** Whom it tells what happens in it. */
 	host: CellTextHost
 	/** The maths the editor draws (`cellMathsExtension`); none for text alone. */
 	maths?: Extension
 }
+
+/**
+ * @description Text as the editor holds it: every line break `\n`, as CodeMirror splits lines (see the file note).
+ * @param text - a cell's text
+ */
+const withLineFeeds = (text: string): string => text.replace(/\r\n?/g, '\n')
+
+/**
+ * @description What the editor's read-only state is: no typing, and no `contenteditable` either, so a press
+ * raises no phone keyboard for text that can't change.
+ * @param on - whether the sheet is read-only
+ */
+const readOnlyState = (on: boolean): Extension => [EditorState.readOnly.of(on), EditorView.editable.of(!on)]
+
+/**
+ * @description The editor's content attributes: its label and what a phone keyboard should do (no capitals,
+ * no corrections, a Done key), as the textarea had them.
+ * @param label - what a screen reader calls it
+ */
+const contentAttributes = (label: string): Extension =>
+	EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', enterkeyhint: 'done' })
 
 /** Marks a change the session made (`show`): it is the session's already, so it isn't told back to it. */
 const fromSession = Annotation.define<boolean>()
@@ -120,18 +157,20 @@ export function cellMathsExtension(editor: StartedMathsEditor | null): Extension
 export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): CellTextEditor {
 	const { host } = options
 	const readOnly = new Compartment()
+	const labelled = new Compartment()
 	let readOnlyNow = options.readOnly
+	let labelNow = options.label
 	const extensions: Extension[] = [
 		// (A key the sheet took, `preventDefault` called, goes no further: CodeMirror stops at a prevented event.)
 		Prec.highest(EditorView.domEventHandlers({ keydown: (event) => host.key(event) })),
 		Prec.highest(keymap.of([{ key: 'Backspace', run: (view) => braceKey(view, host, 'Backspace') }])),
-		// (Not while an input method composes: its text isn't typed yet.)
+		// (It gets the text typed, whatever keys made it: AltGr's `{` on a Danish keyboard, a phone's. Not while an
+		// input method composes: its text isn't typed yet.)
 		EditorView.inputHandler.of((view, _from, _to, text) => (text === '{' || text === '}') && !view.composing && braceKey(view, host, text)),
 		options.maths ?? [],
 		history(),
 		keymap.of([...historyKeymap, ...standardKeymap]),
 		EditorView.lineWrapping,
-		EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', enterkeyhint: 'done' }),
 		referenceColours,
 		EditorView.updateListener.of((update) => {
 			const own = update.transactions.filter((tr) => !tr.annotation(fromSession))
@@ -142,35 +181,42 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 			host.edited(update.state.doc.toString(), from, to, change)
 		})
 	]
-	// (Read-only as the sheet is now: a state made afresh by `show` keeps it.)
+	// (Read-only and labelled as now: a state made afresh by `show` keeps both.)
 	const stateOf = (text: string, selection: EditorSelection) =>
-		EditorState.create({ doc: text, selection, extensions: [extensions, readOnly.of(EditorState.readOnly.of(readOnlyNow))] })
-	const view = new EditorView({ state: stateOf(options.text, EditorSelection.single(options.text.length)), parent })
+		EditorState.create({ doc: text, selection, extensions: [extensions, readOnly.of(readOnlyState(readOnlyNow)), labelled.of(contentAttributes(labelNow))] })
+	const first = withLineFeeds(options.text)
+	const view = new EditorView({ state: stateOf(first, EditorSelection.single(first.length)), parent })
 	const stopFields = listenToFields(view, host)
 	const stopFocus = listenToFocus(view, host)
 
 	return {
 		view,
 		apply: (edit) => applyEdit(view, edit, 'input.complete'),
-		show(text, caret, caretEnd, typing) {
+		show(given, caret, caretEnd, typing) {
 			if (view.composing) return
+			const text = withLineFeeds(given)
 			const selection = EditorSelection.single(Math.min(caret, text.length), Math.min(caretEnd, text.length))
 			const before = view.state.doc.toString()
 			const { main } = view.state.selection
 			// (The session keeps no direction: a selection made backwards, Shift+←, is the same one.)
 			const shown = before === text && main.from === selection.main.from && main.to === selection.main.to
-			if (!typing) {
-				if (!shown || undoDepth(view.state) > 0) view.setState(stateOf(text, shown ? EditorSelection.create([main]) : selection))
-				return
-			}
+			// Where nothing is typed, the history is forgotten once (a state made afresh), and after that the text
+			// follows as no undo step, so drawn maths isn't made anew at every key typed in the other place.
+			if (!typing && undoDepth(view.state) + redoDepth(view.state) > 0) return view.setState(stateOf(text, shown ? EditorSelection.create([main]) : selection))
 			if (shown) return
 			const { from, to, insert } = textChange(before, text, caret)
-			view.dispatch({ changes: before === text ? [] : { from, to, insert }, selection, annotations: fromSession.of(true), userEvent: 'input.complete' })
+			const annotations = typing ? fromSession.of(true) : [fromSession.of(true), Transaction.addToHistory.of(false)]
+			view.dispatch({ changes: before === text ? [] : { from, to, insert }, selection, annotations, userEvent: 'input.complete' })
 		},
 		setReadOnly(on) {
 			if (on === readOnlyNow) return
 			readOnlyNow = on
-			view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(on)) })
+			view.dispatch({ effects: readOnly.reconfigure(readOnlyState(on)) })
+		},
+		setLabel(label) {
+			if (label === labelNow) return
+			labelNow = label
+			view.dispatch({ effects: labelled.reconfigure(contentAttributes(label)) })
 		},
 		focus: () => view.focus(),
 		destroy() {
@@ -205,6 +251,8 @@ export function textChange(before: string, after: string, caret: number): BraceE
  * @returns whether the key made a change (it is then handled)
  */
 function braceKey(view: EditorView, host: CellTextHost, key: string): boolean {
+	// (CodeMirror refuses typing in a read-only editor, but not a change dispatched for a key, as this one is.)
+	if (view.state.readOnly) return false
 	const { from, to } = view.state.selection.main
 	const edit = host.brace(view.state.doc.toString(), from, to, key)
 	if (!edit) return false

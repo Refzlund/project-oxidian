@@ -751,8 +751,10 @@ export class SheetSession {
 	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string; press?: PressPoint } = {}) {
 		if (this.readOnly) return
 		const { row, col } = this.selection.active
-		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
-		const shown = this.inputText(row, col)
+		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.) Its line breaks as
+		// `\n`, as the cell's editor holds them (a CSV from Windows brings `\r\n`: `cell-text-editor.ts`); the cell
+		// keeps its own unless the text is changed, since `original` is read the same way.
+		const shown = this.inputText(row, col).replace(/\r\n?/g, '\n')
 		const text = options.text ?? shown
 		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.

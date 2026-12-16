@@ -164,3 +164,21 @@ describe('keys and braces', () => {
 		expect(host.brace("'a {", 4, 4, '{')).toBeNull()
 	})
 })
+
+describe('a cell whose text holds `\\r\\n` (a CSV from Windows)', () => {
+	test('is typed with `\\n`, as the editor holds it; left unchanged, the cell keeps its own', () => {
+		const { session } = hosted({ B2: 'a\r\nb' })
+		session.startEdit()
+		expect([session.editing?.text, session.editing?.original]).toEqual(['a\nb', 'a\nb'])
+		session.commitEdit(null)
+		expect(session.inputText(1, 1)).toBe('a\r\nb')
+	})
+
+	test('changed, it is written as typed', () => {
+		const { session, host } = hosted({ B2: 'a\r\nb' })
+		session.startEdit()
+		host.edited('a\nbc', 4, 4, 'typed')
+		session.commitEdit(null)
+		expect(session.inputText(1, 1)).toBe('a\nbc')
+	})
+})

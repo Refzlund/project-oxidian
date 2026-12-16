@@ -10,7 +10,7 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 
 useTestDom()
 const { EditorView } = await import('@codemirror/view')
-const { undo } = await import('@codemirror/commands')
+const { redo, undo } = await import('@codemirror/commands')
 const { cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
 const { cellBraceKey } = await import('./cell-braces')
 const { runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
@@ -122,11 +122,33 @@ describe('the text', () => {
 		expect(view.contentDOM.querySelectorAll('.oxidian-sheet-ref-text').length).toBe(0)
 	})
 
-	test('read-only follows the sheet', () => {
+	test('read-only follows the sheet: no typing, and nothing a phone would raise its keyboard for', () => {
 		const { editor, view } = editorWith('x')
-		expect(view.state.readOnly).toBe(false)
+		expect([view.state.readOnly, view.contentDOM.getAttribute('contenteditable')]).toEqual([false, 'true'])
 		editor.setReadOnly(true)
-		expect(view.state.readOnly).toBe(true)
+		expect([view.state.readOnly, view.contentDOM.getAttribute('contenteditable')]).toEqual([true, 'false'])
+	})
+
+	test('read-only, Backspace in an empty `{{|}}` changes nothing (CodeMirror stops typing, not a key’s own change)', () => {
+		const { editor, view } = editorWith('a {{}}')
+		view.dispatch({ selection: { anchor: 4 } })
+		editor.setReadOnly(true)
+		key(view, 'Backspace')
+		expect(shown(view)).toBe('a {{|}}')
+	})
+
+	test('the screen reader’s label follows the cell being typed in', () => {
+		const { editor, view } = editorWith('x')
+		editor.setLabel('Edit C3')
+		expect(view.contentDOM.getAttribute('aria-label')).toBe('Edit C3')
+	})
+
+	// (A CSV from Windows keeps `\r\n` in a cell; CodeMirror holds every line break as `\n`.)
+	test('a cell’s `\r\n` line breaks are held as `\n`, its caret within the text', () => {
+		const { editor, view } = editorWith('a\r\nb')
+		expect(shown(view)).toBe('a\nb|')
+		editor.show('c\r\nd\re', 6, 6, false)
+		expect(shown(view)).toBe('c\nd\ne|')
 	})
 })
 
@@ -168,7 +190,6 @@ describe('braces, as a cell pairs them', () => {
 		expect(shown(view)).toBe('a |')
 	})
 
-	// (Typed with AltGr, as `{` is on a Danish keyboard, the editor still gets `{`: it reads the text typed, never the keys.)
 	test('`}` steps over the `}` ahead', () => {
 		const { view } = editorWith('{{$x}}')
 		view.dispatch({ selection: { anchor: 4 } })
@@ -250,11 +271,32 @@ describe('changes from the session', () => {
 		expect(undo(view)).toBe(false)
 	})
 
+	test('`show` with no edit open forgets a redo left too', () => {
+		const { editor, view } = editorWith('ab')
+		type(view, 'c')
+		undo(view)
+		editor.show('ab', 2, 2, false)
+		expect(redo(view)).toBe(false)
+		expect(shown(view)).toBe('ab|')
+	})
+
+	// (Drawn maths in the bar would be made anew at every key typed in the cell otherwise.)
+	test('`show` where nothing is typed, its history forgotten already: the text follows as a change, the rest kept', () => {
+		const { editor, view } = editorWith('a\nb')
+		const firstLine = view.contentDOM.querySelector('.cm-line')
+		editor.show('a\nbc', 4, 4, false)
+		expect(shown(view)).toBe('a\nbc|')
+		expect(view.contentDOM.querySelector('.cm-line') === firstLine).toBe(true)
+		expect(undo(view)).toBe(false)
+	})
+
+	// (Typed first, so the editor is made afresh: the history it had is forgotten.)
 	test('`show` with no edit open keeps the editor read-only when the sheet is', () => {
 		const { editor, view } = editorWith('a')
+		type(view, 'b')
 		editor.setReadOnly(true)
-		editor.show('b', 1, 1, false)
-		expect(view.state.readOnly).toBe(true)
+		editor.show('c', 1, 1, false)
+		expect([shown(view), view.state.readOnly, view.contentDOM.getAttribute('contenteditable')]).toEqual(['c|', true, 'false'])
 	})
 
 	test('nothing is shown while an input method composes', () => {

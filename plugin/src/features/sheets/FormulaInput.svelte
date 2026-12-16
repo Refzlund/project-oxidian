@@ -80,8 +80,16 @@
 	})
 
 	$effect(() => {
+		const shown = editor
 		const readOnly = session.readOnly
-		untrack(() => editor?.setReadOnly(readOnly))
+		if (shown) untrack(() => shown.setReadOnly(readOnly))
+	})
+
+	// (The cell typed in may move while it is: rows inserted elsewhere, on another device.)
+	$effect(() => {
+		const shown = editor
+		const now = label
+		if (shown) untrack(() => shown.setLabel(now))
 	})
 </script>
 

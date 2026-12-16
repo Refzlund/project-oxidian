@@ -8,8 +8,8 @@
 
 	→ KEY: what the editor reports is the user's own doing: the session's changes come back to the editor
 	  (`CellTextEditor.show`) and are never told again. So a report is taken as it comes, whichever place the
-	  edit is in: a press in the formula bar moves the session's caret (CodeMirror places it as the press goes
-	  down) before the focus arrives there and moves the edit with it (`focused`).
+	  edit is in. A press in the formula bar gives it the focus first (`focused`: the edit starts there, or moves
+	  there), and CodeMirror then places the caret where the press landed, which comes as a report.
 	→ GOTCHA: leaving is decided once the focus has landed (the editor tells it so), and is no leaving while the
 	  focus is still the sheet's (the other place, the grid while cells are picked) or in the maths palette's
 	  popover, whose pick goes into the edit's field.

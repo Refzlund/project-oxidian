@@ -106,7 +106,7 @@ function sheetWith(b2: string, hint: unknown = null) {
 		screenRect: () => ({ x: 0, y: 0, width: 80, height: 20 }),
 		viewport: { width: 800, height: 600 },
 		scroller: null as { ownerDocument: Document } | null,
-		addressOf: () => 'B2',
+		addressOf: (row: number, col: number) => `${String.fromCharCode(65 + col)}${row + 1}`,
 		reveal: (at: unknown) => reveals.push(at)
 	}
 	const assist = { autoComplete() {}, suggestions: [], hint, chosen: 0, links: [], chosenLink: 0, braces: [], chosenBrace: 0, entries: [], chosenEntry: 0, highlight: () => [] }
@@ -661,4 +661,28 @@ test('the phone’s row of keys types its `=` through the grid’s input, into t
 	expect(typed).toEqual(['='])
 	unmount()
 	target.remove()
+})
+
+describe('the editor follows the sheet', () => {
+	test('read-only: the bar takes no typing', () => {
+		const sheet = sheetWith('x')
+		svelte.flush()
+		expect(sheet.barText()?.view.state.readOnly).toBe(false)
+		sheet.session.live = { readOnly: true } as never
+		svelte.flush()
+		expect(sheet.barText()?.view.state.readOnly).toBe(true)
+		sheet.session.live = null
+		sheet.close()
+	})
+
+	test('the cell typed in moving (rows inserted elsewhere), its editor is called by its new address', () => {
+		const sheet = sheetWith('x')
+		sheet.session.startEdit()
+		svelte.flush()
+		expect(sheet.cellText()?.view.contentDOM.getAttribute('aria-label')).toBe('Edit B2')
+		sheet.session.editing = { ...sheet.session.editing!, row: 2 }
+		svelte.flush()
+		expect(sheet.cellText()?.view.contentDOM.getAttribute('aria-label')).toBe('Edit B3')
+		sheet.close()
+	})
 })
