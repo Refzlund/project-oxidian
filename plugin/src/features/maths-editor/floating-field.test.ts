@@ -362,6 +362,7 @@ describe('a callout being edited', () => {
 		const palette = mathsPalette({
 			runtime,
 			enabled: () => true,
+			fractionSize: () => 'dfrac',
 			onSettingsChange: () => () => {},
 			isLivePreview: () => true,
 			openPopover: (_target, picked) => {

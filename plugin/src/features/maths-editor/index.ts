@@ -19,6 +19,8 @@ import { setAnswerDrawer, type AnswerDrawer } from '../variables/typeset'
 import { namesAssignedBefore } from '../variables/live-preview'
 import { functionsStartingWith } from '../sheets/engine/functions/registry'
 import { fieldPlace } from './field-widget'
+import type { FractionSize } from '../math/notation-symbols'
+import type { MathSettings } from '../../settings/settings'
 
 /*
 	──────────────────────────────
@@ -190,10 +192,13 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	const { settings, app } = plugin
 	// First: its keys come before every other step's (`latex-dropdown.ts`).
 	runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
-	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field), settings.data.math.timesSign))
+	runtime.configureField((field) => {
+		const { conversionsOff, timesSign } = settings.data.math
+		configureTyping(field, new Set(conversionsOff), () => namesAbove(field), timesSign, typedFractionSize(settings.data.math))
+	})
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
-		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
+		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document, () => typedFractionSize(settings.data.math))
 		plugin.register(() => keyboard.dispose())
 		runtime.configureField(keyboard.configure)
 	}
@@ -227,6 +232,12 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 }
 
 /**
+ * @description The size of a fraction made in a field, by `/` or the palette's Fraction, as the settings choose it.
+ * @param math - the maths settings
+ */
+const typedFractionSize = (math: MathSettings): FractionSize => (math.fullSizeFractions ? 'dfrac' : 'frac')
+
+/**
  * @description The maths palette as notes, drawings and sheets show it: opt-in ("Maths palette"), followed
  * as the settings change.
  * @param plugin - the plugin, whose setting `math.palette` it reads
@@ -235,7 +246,13 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
  */
 function paletteSource(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): PaletteSource {
 	const { settings } = plugin
-	return { runtime, enabled: () => settings.data.math.palette, onSettingsChange: (listener) => settings.onChange(listener), openPopover }
+	return {
+		runtime,
+		enabled: () => settings.data.math.palette,
+		fractionSize: () => typedFractionSize(settings.data.math),
+		onSettingsChange: (listener) => settings.onChange(listener),
+		openPopover
+	}
 }
 
 /**

@@ -18,6 +18,7 @@
 	  sides of `-` and `/` matter (`a - (b - c)`), and `-$x^2` is `-($x^2)`, so `(-$x)^2` keeps its brackets.
 */
 
+import type { FractionSize } from '../notation-symbols'
 import type { TextStyle } from '../text-style'
 import type { SymNode } from './node'
 
@@ -166,6 +167,8 @@ export function markdownSyntax(node: SymNode, style: TextStyle): string {
 	──────────────────────────────
 	           LaTeX
 	──────────────────────────────
+	A fraction is written at the size asked for (`\dfrac` or `\frac`: an answer's, as the settings choose),
+	but always `\frac` in a power, where a full-size one would stand as tall as the line.
 */
 
 /** A LaTeX part and how tightly it binds; `fraction` parts need brackets as a power's base. */
@@ -199,57 +202,61 @@ const latexFunctions: Record<string, string> = {
  * A tree as LaTeX for rendered maths: `x^{3} + 6 \cdot x^{2}`, `\frac{1}{3}`, `\sqrt{x}`. A one-letter
  * unknown is its letter; a longer name is `\mathrm{rate}` (Math Q3).
  * @param style - writes the constants that aren't plain or exact numbers (`5 + 1i`), shown as `\text{…}`
+ * @param fraction - the size its fractions are written at (`\frac` in a power whatever it is: see the section note)
  */
-export function latexSyntax(node: SymNode, style: TextStyle): string {
-	return latexOf(node, style).text
+export function latexSyntax(node: SymNode, style: TextStyle, fraction: FractionSize): string {
+	return latexOf(node, style, fraction).text
 }
 
 /** A part bracketed as `\left(…\right)` when it binds less tightly than its place. */
-function latexPlaced(node: SymNode, style: TextStyle, context: number): string {
-	const part = latexOf(node, style)
+function latexPlaced(node: SymNode, style: TextStyle, fraction: FractionSize, context: number): string {
+	const part = latexOf(node, style, fraction)
 	return part.binds < context ? `\\left(${part.text}\\right)` : part.text
 }
 
-/** A node as LaTeX. */
-function latexOf(node: SymNode, style: TextStyle): Latex {
+/** A node as LaTeX, its fractions at the size given. */
+function latexOf(node: SymNode, style: TextStyle, fraction: FractionSize): Latex {
 	switch (node.type) {
 		case 'value':
-			return latexValue(node.value, style)
+			return latexValue(node.value, style, fraction)
 		case 'symbol':
 			return { text: latexName(node.name), binds: atomPrecedence }
 		case 'unary':
-			return { text: `-${latexPlaced(node.operand, style, unaryPrecedence)}`, binds: unaryPrecedence }
+			return { text: `-${latexPlaced(node.operand, style, fraction, unaryPrecedence)}`, binds: unaryPrecedence }
 		case 'call':
-			return latexCall(node, style)
+			return latexCall(node, style, fraction)
 		case 'binary':
 			switch (node.op) {
 				case '+':
 				case '-':
-					return { text: `${latexPlaced(node.left, style, 1)} ${node.op} ${latexPlaced(node.right, style, 1.5)}`, binds: 1 }
+					return { text: `${latexPlaced(node.left, style, fraction, 1)} ${node.op} ${latexPlaced(node.right, style, fraction, 1.5)}`, binds: 1 }
 				case '*':
-					return { text: `${latexPlaced(node.left, style, 2)} \\cdot ${latexPlaced(node.right, style, 2.5)}`, binds: 2 }
-				case '/':
-					return { text: `\\frac{${latexSyntax(node.left, style)}}{${latexSyntax(node.right, style)}}`, binds: atomPrecedence, fraction: true }
+					return { text: `${latexPlaced(node.left, style, fraction, 2)} \\cdot ${latexPlaced(node.right, style, fraction, 2.5)}`, binds: 2 }
+				case '/': {
+					const [over, under] = [latexSyntax(node.left, style, fraction), latexSyntax(node.right, style, fraction)]
+					return { text: `\\${fraction}{${over}}{${under}}`, binds: atomPrecedence, fraction: true }
+				}
 				case '^': {
-					const base = latexOf(node.left, style)
+					const base = latexOf(node.left, style, fraction)
 					const bracketed = base.binds < atomPrecedence || base.fraction ? `\\left(${base.text}\\right)` : base.text
-					return { text: `${bracketed}^{${latexSyntax(node.right, style)}}`, binds: precedence['^'] }
+					// (The power's own fractions are the line's size: see the section note.)
+					return { text: `${bracketed}^{${latexSyntax(node.right, style, 'frac')}}`, binds: precedence['^'] }
 				}
 			}
 	}
 }
 
 /** A function call: its own operator (`\sin`), `\sqrt{…}`, `\left|…\right|`, or `\operatorname{…}`. */
-function latexCall(node: Extract<SymNode, { type: 'call' }>, style: TextStyle): Latex {
-	const args = node.args.map((arg) => latexSyntax(arg, style))
+function latexCall(node: Extract<SymNode, { type: 'call' }>, style: TextStyle, fraction: FractionSize): Latex {
+	const args = node.args.map((arg) => latexSyntax(arg, style, fraction))
 	if (node.name === 'SQRT' && args.length === 1) return { text: `\\sqrt{${args[0]}}`, binds: atomPrecedence }
 	if (node.name === 'ABS' && args.length === 1) return { text: `\\left|${args[0]}\\right|`, binds: atomPrecedence }
 	const operator = latexFunctions[node.name] ?? `\\operatorname{${node.name}}`
 	return { text: `${operator}\\left(${args.join(', ')}\\right)`, binds: atomPrecedence }
 }
 
-/** A constant as LaTeX: a number (E notation as `\times 10^{n}`), an exact fraction, else its text. */
-function latexValue(value: unknown, style: TextStyle): Latex {
+/** A constant as LaTeX: a number (E notation as `\times 10^{n}`), an exact fraction at the size given, else its text. */
+function latexValue(value: unknown, style: TextStyle, fraction: FractionSize): Latex {
 	if (typeof value === 'number') {
 		const [mantissa, exponent] = style.number(Math.abs(value)).split(/e/i)
 		const digits = exponent === undefined ? mantissa : `${mantissa} \\times 10^{${Number(exponent)}}`
@@ -259,7 +266,7 @@ function latexValue(value: unknown, style: TextStyle): Latex {
 	if (isExactShape(value)) {
 		const negative = value.num < 0n
 		const num = negative ? -value.num : value.num
-		const text = value.den === 1n ? `${num}` : `\\frac{${num}}{${value.den}}`
+		const text = value.den === 1n ? `${num}` : `\\${fraction}{${num}}{${value.den}}`
 		return negative ? { text: `-${text}`, binds: unaryPrecedence } : { text, binds: atomPrecedence }
 	}
 	const text = style.scalar(value as Parameters<TextStyle['scalar']>[0])

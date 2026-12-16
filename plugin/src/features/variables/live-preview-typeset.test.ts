@@ -40,6 +40,7 @@ mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePrevie
 
 const { evaluateNote } = await import('./evaluate')
 const { insertAnswerAsLatex, refreshVariables, variablesLivePreview } = await import('./live-preview')
+const { setAnswerFractions } = await import('./typeset')
 // MathJax stands in loaded (its global set), and is gone again after these tests.
 ;(globalThis as { MathJax?: unknown }).MathJax = { tex2chtml: () => null }
 afterAll(() => {
@@ -73,7 +74,7 @@ const answerIn = (view: InstanceType<typeof EditorView>) => view.contentDOM.quer
 describe('Live Preview: typeset answers', () => {
 	test('a fraction is drawn as maths after its spacing; a plain number stays text', () => {
 		const half = editor('EXACTLY(1/3 + 1/6) =')
-		expect(answerIn(half)?.innerHTML).toBe(' <span class="math math-inline">\\frac{1}{2}</span>')
+		expect(answerIn(half)?.innerHTML).toBe(' <span class="math math-inline">\\dfrac{1}{2}</span>')
 		const four = editor('2 + 2 =')
 		expect(answerIn(four)?.innerHTML).toBe(' 4')
 		expect(answerIn(editor('EXACTLY(1/3 + 1/6) =', 'never'))?.innerHTML).toBe(' 1/2')
@@ -85,7 +86,7 @@ describe('Live Preview: typeset answers', () => {
 		expect(answerIn(view)?.innerHTML).toBe(' 1/2')
 		settings.typesetAnswers = 'needed'
 		view.dispatch({ effects: refreshVariables.of(null) })
-		expect(answerIn(view)?.innerHTML).toBe(' <span class="math math-inline">\\frac{1}{2}</span>')
+		expect(answerIn(view)?.innerHTML).toBe(' <span class="math math-inline">\\dfrac{1}{2}</span>')
 	})
 
 	test('a click writes the note’s own text, an Alt-click writes LaTeX', () => {
@@ -94,7 +95,23 @@ describe('Live Preview: typeset answers', () => {
 		expect(clicked.state.doc.toString()).toBe('EXACTLY(1/3 + 1/6) = 1/2')
 		const altClicked = editor('EXACTLY(1/3 + 1/6) =')
 		answerIn(altClicked)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, altKey: true }) as unknown as Event)
-		expect(altClicked.state.doc.toString()).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+		expect(altClicked.state.doc.toString()).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
+	})
+
+	test('drawn and written as LaTeX at the size the settings choose for answers, drawn again as it changes', () => {
+		try {
+			const view = editor('EXACTLY(1/3 + 1/6) =')
+			setAnswerFractions('frac')
+			view.dispatch({ effects: refreshVariables.of(null) })
+			expect(answerIn(view)?.innerHTML).toBe(' <span class="math math-inline">\\frac{1}{2}</span>')
+			answerIn(view)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, altKey: true }) as unknown as Event)
+			expect(view.state.doc.toString()).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+			const command = editor('EXACTLY(1/4) =')
+			expect(insertAnswerAsLatex(command, false)).toBe(true)
+			expect(command.state.doc.toString()).toBe('EXACTLY(1/4) = $\\frac{1}{4}$')
+		} finally {
+			setAnswerFractions('dfrac')
+		}
 	})
 
 	test('"Insert answer as LaTeX" writes the answer after the cursor’s =, and is offered only there', () => {

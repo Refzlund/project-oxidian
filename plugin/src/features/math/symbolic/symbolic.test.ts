@@ -206,7 +206,13 @@ describe('printing', () => {
 	})
 
 	test('LaTeX', () => {
-		const latex = (node: SymNode) => latexSyntax(node, plain)
+		const latex = (node: SymNode) => latexSyntax(node, plain, 'frac')
+		// Full size where asked, in the fraction's parts too; a power's fractions are the line's size whatever is asked.
+		const full = (node: SymNode) => latexSyntax(node, plain, 'dfrac')
+		expect(full(bin('/', bin('/', num(1), x), num(exact(2n, 3n))))).toBe('\\dfrac{\\dfrac{1}{x}}{\\dfrac{2}{3}}')
+		expect(full(bin('^', bin('/', num(1), x), bin('/', num(1), num(2))))).toBe('\\left(\\dfrac{1}{x}\\right)^{\\frac{1}{2}}')
+		expect(full(bin('^', x, num(exact(1n, 3n))))).toBe('x^{\\frac{1}{3}}')
+		expect(full({ type: 'call', name: 'SQRT', args: [bin('/', x, num(2))] })).toBe('\\sqrt{\\dfrac{x}{2}}')
 		expect(latex(cubic)).toBe('x^{3} + 6 \\cdot x^{2}')
 		expect(latex(bin('/', bin('+', x, num(1)), num(2)))).toBe('\\frac{x + 1}{2}')
 		expect(latex(bin('^', bin('/', num(1), x), num(2)))).toBe('\\left(\\frac{1}{x}\\right)^{2}')

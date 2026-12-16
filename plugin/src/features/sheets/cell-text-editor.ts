@@ -46,6 +46,7 @@ import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { Platform } from 'obsidian'
+import { keepFractionsLineSize } from '../maths-editor/conversions'
 import { hostOfFormula, openField } from '../maths-editor/field-widget'
 import { formulaSource, formulasOf, type FormulaSource } from '../maths-editor/formula-state'
 import { startInlineFormula } from '../maths-editor/insert-maths'
@@ -170,7 +171,8 @@ const dollarStartsFormula = EditorView.inputHandler.of(
 /**
  * @description The maths a cell's editor draws, while the maths editor may make fields in its window (see the
  * file note): the maths editor's own, its formulas the sheet's, ← and → entering them, and `$$` starting one.
- * The editor holds no note (`editsNote`): no line below a block, and `$` typed into a new formula makes none.
+ * The editor holds no note (`editsNote`): no line below a block, and `$` typed into a new formula makes none. Its
+ * fields are a line high: every fraction made in them is `\frac` (`keepFractionsLineSize`).
  * @param editor - the maths editor as started (`cellMathsEditor`), or null where it makes no fields
  * @returns the extension; none (the text alone) without the maths editor
  */
@@ -179,7 +181,14 @@ export function cellMathsExtension(editor: StartedMathsEditor | null): Extension
 	return [
 		formulaSource.of(cellFormulas),
 		editsNote.of(false),
-		mathsEditorExtension({ runtime: editor.runtime, mathsKeyboard: () => editor.mathsKeyboard(), mac: Platform.isMacOS, isLivePreview: () => true }),
+		// (A cell is a line high: a full-size fraction, `\dfrac`, would be cut off at its top.)
+		mathsEditorExtension({
+			runtime: editor.runtime,
+			mathsKeyboard: () => editor.mathsKeyboard(),
+			mac: Platform.isMacOS,
+			isLivePreview: () => true,
+			configureField: keepFractionsLineSize
+		}),
 		dollarStartsFormula
 	]
 }

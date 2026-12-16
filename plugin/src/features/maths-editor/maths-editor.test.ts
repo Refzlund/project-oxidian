@@ -282,6 +282,8 @@ describe('MathLive in this runtime', () => {
 			return field.getValue('latex')
 		}
 		expect(edited('x^2 + \\frac12')).toBe('x^2+\\frac121')
+		// A full-size fraction stays one (typing `/` makes them by default).
+		expect(edited('\\dfrac12 + \\dfrac{x}{y+1}')).toBe('\\dfrac12+\\dfrac{x}{y+1}1')
 		expect(edited('x^2 % note')).toBe('x^21')
 		expect(edited('\\newcommand{\\R}{\\mathbb{R}} \\R')).toBe('\\newcommand{\\mathbb{R}}\\R1')
 		expect(edited('\\color{red}{x}')).toBe('{x}1')
@@ -322,6 +324,8 @@ describe('MathLive in this runtime', () => {
 			'\\int_{}^{}{}\\,\\mathrm{d}{}',
 			'x \\leq y',
 			'\\frac{}{x}',
+			'\\dfrac{1}{2}',
+			'1\\dfrac{}{}',
 			'\\{\\{Budget\\$total\\}\\}',
 			'\\mathit{budget}\\cdot 2',
 			'5\\,\\mathrm{kg}',
@@ -374,6 +378,10 @@ describe('MathLive in this runtime', () => {
 		expect(runtime.mathlive.convertLatexToMarkup(sum, { defaultMode: 'inline-math' })).toBe(markup(`\\displaystyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, false).innerHTML).toBe(markup(`\\textstyle ${sum}`))
 		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
+		// So a `\frac` in a sentence is drawn small, and a `\dfrac` there full size, as display maths draws a `\frac`.
+		const inLine = (latex: string) => runtime.renderStatic(doc, latex, false).innerHTML
+		expect(inLine('\\dfrac{1}{2}')).not.toBe(inLine('\\frac{1}{2}'))
+		expect(inLine('\\dfrac{1}{2}')).toBe(markup('\\textstyle \\displaystyle\\frac{1}{2}'))
 	})
 
 	test('a name’s box is drawn as the field draws it, and the scratch field reads it as a field does', () => {
@@ -1408,6 +1416,38 @@ describe('what a screen reader hears of a drawn formula', () => {
 			console.error = consoleError
 			failing.dispose()
 		}
+	})
+})
+
+describe('an editor’s own step in the making of its fields (`MathsWidgetContext.configureField`)', () => {
+	test('runs on each field it opens, as the field is made: before its value, and before it is on the page (where it mounts)', async () => {
+		const steps: [string, boolean][] = []
+		const view = editor('Area $x$| and $y$ now', { configureField: (field) => steps.push([field.value, field.isConnected]) })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		await focusLeaves(view, fieldsOf(view)[0])
+		view.dispatch({ selection: { anchor: 16 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		expect(steps).toEqual([
+			['', false],
+			['', false]
+		])
+		view.destroy()
+	})
+
+	test('and on a field made anew for the note’s value (an align environment undone)', async () => {
+		let steps = 0
+		const view = editor('Before\n$$\nq\n$$\n|After', { configureField: () => steps++ })
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		field.insert('\\begin{align} a &= b \\\\ c &= d \\end{align}')
+		await settle()
+		await keyInField(field, 'z', { ctrlKey: true })
+		// (Premise: the note's value took a new field.)
+		expect(fieldsOf(view)[0] === field).toBe(false)
+		expect(steps).toBe(2)
+		view.destroy()
 	})
 })
 

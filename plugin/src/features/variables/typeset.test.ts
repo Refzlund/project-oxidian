@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import type { App, MarkdownPostProcessorContext } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { doc } from '../../testing/obsidian-dom'
@@ -7,7 +7,7 @@ import { evaluateNote, type Answer } from './evaluate'
 import { variablesReadingView } from './reading-view'
 import { scan } from './scan'
 import { VariablesService } from './service'
-import { answerLatex, latexToWrite, setAnswerContent, setAnswerDrawer, typesetLatex, typesettingLoader } from './typeset'
+import { answerLatex, latexToWrite, setAnswerContent, setAnswerDrawer, setAnswerFractions, typesetLatex, typesettingLoader } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 
 // MathJax stands in loaded (its global set): the test page's `renderMath` draws a `.math` span holding the LaTeX.
@@ -25,13 +25,13 @@ const answersOf = (note: string): Answer[] => evaluateNote(scan(note), { externa
 
 describe('a value as LaTeX, and whether it needs typesetting', () => {
 	test('fractions need it; whole numbers and plain numbers don’t', () => {
-		expect(answerLatex(exact(1n, 2n))).toEqual({ latex: '\\frac{1}{2}', needed: true })
-		expect(answerLatex(exact(-5n, 6n))).toEqual({ latex: '-\\frac{5}{6}', needed: true })
-		expect(answerLatex(exact(12n, 1n))).toEqual({ latex: '12', needed: false })
+		expect(answerLatex(exact(1n, 2n), 'dfrac')).toEqual({ latex: '\\dfrac{1}{2}', needed: true })
+		expect(answerLatex(exact(-5n, 6n), 'dfrac')).toEqual({ latex: '-\\dfrac{5}{6}', needed: true })
+		expect(answerLatex(exact(12n, 1n), 'dfrac')).toEqual({ latex: '12', needed: false })
 		// E notation reads as a power of ten typeset, but a number stays as a note shows it unless always (Math Q5).
-		expect(answerLatex(2 ** 100)).toEqual({ latex: '1.26765060023 \\times 10^{30}', needed: false })
-		expect(answerLatex(0.1 + 0.2)).toEqual({ latex: '0.3', needed: false })
-		expect(answerLatex(Number.POSITIVE_INFINITY)).toEqual({ latex: '\\infty', needed: false })
+		expect(answerLatex(2 ** 100, 'dfrac')).toEqual({ latex: '1.26765060023 \\times 10^{30}', needed: false })
+		expect(answerLatex(0.1 + 0.2, 'dfrac')).toEqual({ latex: '0.3', needed: false })
+		expect(answerLatex(Number.POSITIVE_INFINITY, 'dfrac')).toEqual({ latex: '\\infty', needed: false })
 	})
 
 	test('a matrix in brackets; a row of answers as a list', () => {
@@ -39,21 +39,21 @@ describe('a value as LaTeX, and whether it needs typesetting', () => {
 			answerLatex([
 				[1, 2],
 				[3, 4]
-			])
+			], 'dfrac')
 		).toEqual({ latex: '\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}', needed: true })
-		expect(answerLatex([[4, 2]])).toEqual({ latex: '4,\\ 2', needed: false })
-		expect(answerLatex([[exact(1n, 2n), 2]])).toEqual({ latex: '\\frac{1}{2},\\ 2', needed: true })
+		expect(answerLatex([[4, 2]], 'dfrac')).toEqual({ latex: '4,\\ 2', needed: false })
+		expect(answerLatex([[exact(1n, 2n), 2]], 'dfrac')).toEqual({ latex: '\\dfrac{1}{2},\\ 2', needed: true })
 		// Nothing to show is no LaTeX: written, empty LaTeX would be `$$`, which opens display maths.
-		expect(answerLatex([])).toBeNull()
-		expect(answerLatex(solutions([]))).toBeNull()
+		expect(answerLatex([], 'dfrac')).toBeNull()
+		expect(answerLatex(solutions([]), 'dfrac')).toBeNull()
 	})
 
 	test('units upright, a power raised; text in \\text with its specials escaped', () => {
-		expect(answerLatex(quantity(5, 'm^2'))).toEqual({ latex: '5\\,\\mathrm{m}^{2}', needed: true })
-		expect(answerLatex(quantity(2, 'km/h'))).toEqual({ latex: '2\\,\\mathrm{km}/\\mathrm{h}', needed: false })
-		expect(answerLatex(quantity(1e30, 'm^2'))).toEqual({ latex: '1 \\times 10^{30}\\,\\mathrm{m}^{2}', needed: true })
-		expect(answerLatex('50% & $5_off')).toEqual({ latex: '\\text{50\\% \\& \\$5\\_off}', needed: false })
-		expect(answerLatex(true)).toEqual({ latex: '\\text{TRUE}', needed: false })
+		expect(answerLatex(quantity(5, 'm^2'), 'dfrac')).toEqual({ latex: '5\\,\\mathrm{m}^{2}', needed: true })
+		expect(answerLatex(quantity(2, 'km/h'), 'dfrac')).toEqual({ latex: '2\\,\\mathrm{km}/\\mathrm{h}', needed: false })
+		expect(answerLatex(quantity(1e30, 'm^2'), 'dfrac')).toEqual({ latex: '1 \\times 10^{30}\\,\\mathrm{m}^{2}', needed: true })
+		expect(answerLatex('50% & $5_off', 'dfrac')).toEqual({ latex: '\\text{50\\% \\& \\$5\\_off}', needed: false })
+		expect(answerLatex(true, 'dfrac')).toEqual({ latex: '\\text{TRUE}', needed: false })
 	})
 
 	test('expressions by the symbolic printer; solutions, complex numbers and intervals', () => {
@@ -63,11 +63,77 @@ describe('a value as LaTeX, and whether it needs typesetting', () => {
 			left: { type: 'binary', op: '^', left: { type: 'symbol', name: 'x' }, right: { type: 'value', value: 2 } },
 			right: { type: 'value', value: 1 }
 		})
-		expect(answerLatex(square)).toEqual({ latex: 'x^{2} + 1', needed: true })
-		expect(answerLatex(expression({ type: 'symbol', name: 'rate' }))).toEqual({ latex: '\\mathrm{rate}', needed: true })
-		expect(answerLatex(solutions([-7, 7]))).toEqual({ latex: '-7,\\ 7', needed: false })
-		expect(answerLatex(complex(5, -1))).toEqual({ latex: '5 - 1i', needed: false })
-		expect(answerLatex(interval(-2, 2, true, false))).toEqual({ latex: '\\left(-2, 2\\right]', needed: true })
+		expect(answerLatex(square, 'dfrac')).toEqual({ latex: 'x^{2} + 1', needed: true })
+		expect(answerLatex(expression({ type: 'symbol', name: 'rate' }), 'dfrac')).toEqual({ latex: '\\mathrm{rate}', needed: true })
+		expect(answerLatex(solutions([-7, 7]), 'dfrac')).toEqual({ latex: '-7,\\ 7', needed: false })
+		expect(answerLatex(complex(5, -1), 'dfrac')).toEqual({ latex: '5 - 1i', needed: false })
+		expect(answerLatex(interval(-2, 2, true, false), 'dfrac')).toEqual({ latex: '\\left(-2, 2\\right]', needed: true })
+	})
+
+	test('every fraction at the size given: exact values, expressions, lists, matrices and intervals; a power’s always \\frac', () => {
+		const x = { type: 'symbol', name: 'x' } as const
+		const half = exact(1n, 2n)
+		const halfX = expression({ type: 'binary', op: '/', left: x, right: { type: 'value', value: 2 } })
+		const rootX = expression({ type: 'binary', op: '^', left: x, right: { type: 'value', value: half } })
+		const thirdOverX = expression({ type: 'binary', op: '+', left: { type: 'value', value: exact(1n, 3n) }, right: { type: 'binary', op: '/', left: { type: 'value', value: 1 }, right: x } })
+		for (const size of ['dfrac', 'frac'] as const) {
+			const of = (value: unknown) => [size, answerLatex(value, size)?.latex]
+			expect(of(half)).toEqual([size, `\\${size}{1}{2}`])
+			expect(of(exact(-5n, 6n))).toEqual([size, `-\\${size}{5}{6}`])
+			expect(of(halfX)).toEqual([size, `\\${size}{x}{2}`])
+			expect(of(thirdOverX)).toEqual([size, `\\${size}{1}{3} + \\${size}{1}{x}`])
+			expect(of(rootX)).toEqual([size, 'x^{\\frac{1}{2}}'])
+			expect(of(solutions([half, 2]))).toEqual([size, `\\${size}{1}{2},\\ 2`])
+			expect(of([[half, 1], [2, exact(3n, 4n)]])).toEqual([size, `\\begin{bmatrix} \\${size}{1}{2} & 1 \\\\ 2 & \\${size}{3}{4} \\end{bmatrix}`])
+			expect(of(interval(half, 2, false, true))).toEqual([size, `\\left[\\${size}{1}{2}, 2\\right)`])
+		}
+	})
+})
+
+describe('an answer’s fractions follow the setting, drawn and written alike', () => {
+	afterEach(() => setAnswerFractions('dfrac'))
+
+	test('\\dfrac until the settings say otherwise; drawn and written as Tab’s LaTeX and the menu would write it', () => {
+		const [half] = answersOf('EXACTLY(1/3 + 1/6) =')
+		expect([typesetLatex(half, 'needed'), latexToWrite(half)]).toEqual(['\\dfrac{1}{2}', ' $\\dfrac{1}{2}$'])
+		setAnswerFractions('frac')
+		expect([typesetLatex(half, 'needed'), latexToWrite(half)]).toEqual(['\\frac{1}{2}', ' $\\frac{1}{2}$'])
+		setAnswerFractions('dfrac')
+		expect([typesetLatex(half, 'needed'), latexToWrite(half)]).toEqual(['\\dfrac{1}{2}', ' $\\dfrac{1}{2}$'])
+	})
+
+	test('the plugin follows the setting from the start and as it changes, before the redraw a change asks for', async () => {
+		const { followAnswerFractions } = await import('./index')
+		const listeners: (() => void)[] = []
+		const settings = {
+			data: { math: { answerFractions: 'frac' as 'dfrac' | 'frac' } },
+			onChange: (listener: () => void) => {
+				listeners.push(listener)
+				return () => {}
+			}
+		}
+		const [half] = answersOf('EXACTLY(1/3 + 1/6) =')
+		followAnswerFractions(settings as never)
+		expect(latexToWrite(half)).toBe(' $\\frac{1}{2}$')
+		// A redraw registered after it (as `registerVariables` registers its own) draws at the new size.
+		const redrawn: (string | null)[] = []
+		settings.onChange(() => redrawn.push(typesetLatex(half, 'needed')))
+		settings.data.math.answerFractions = 'dfrac'
+		for (const listener of listeners) listener()
+		expect([redrawn, latexToWrite(half)]).toEqual([['\\dfrac{1}{2}'], ' $\\dfrac{1}{2}$'])
+		settings.data.math.answerFractions = 'frac'
+		for (const listener of listeners) listener()
+		expect(redrawn.at(-1)).toBe('\\frac{1}{2}')
+	})
+
+	test('what is written at either size reads back as the same value', () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			setAnswerFractions(size)
+			const note = 'EXACTLY(1/3 + 1/6) ='
+			const written = note + latexToWrite(answersOf(note)[0])
+			const [again] = answersOf(`${written.slice(note.length + 1)} =`)
+			expect([size, 'value' in again.result ? again.result.value : again.result.error]).toEqual([size, 0.5])
+		}
 	})
 })
 
@@ -76,7 +142,7 @@ describe('which answers are typeset', () => {
 
 	test('the setting decides: when it reads better, always, never', () => {
 		const modes: (TypesetMode | undefined)[] = ['needed', 'always', 'never', undefined]
-		expect(modes.map((mode) => typesetLatex(half, mode))).toEqual(['\\frac{1}{2}', '\\frac{1}{2}', null, null])
+		expect(modes.map((mode) => typesetLatex(half, mode))).toEqual(['\\dfrac{1}{2}', '\\dfrac{1}{2}', null, null])
 		expect(modes.map((mode) => typesetLatex(four, mode))).toEqual([null, '4', null, null])
 	})
 
@@ -86,7 +152,7 @@ describe('which answers are typeset', () => {
 		withMathJax.MathJax = { tex: {}, startup: { typeset: false } }
 		expect(typesetLatex(half, 'always')).toBeNull()
 		withMathJax.MathJax = loadedMathJax
-		expect(typesetLatex(half, 'always')).toBe('\\frac{1}{2}')
+		expect(typesetLatex(half, 'always')).toBe('\\dfrac{1}{2}')
 	})
 
 	test('a number in E notation is typeset only when always', () => {
@@ -145,7 +211,7 @@ describe('which answers are typeset', () => {
 describe('writing an answer as LaTeX', () => {
 	test('`$…$` after its spacing; nothing for an error or in code', () => {
 		const [half, error] = answersOf('EXACTLY(1/3 + 1/6) =\n$nothing + 1 =')
-		expect(latexToWrite(half)).toBe(' $\\frac{1}{2}$')
+		expect(latexToWrite(half)).toBe(' $\\dfrac{1}{2}$')
 		expect(latexToWrite(error)).toBeNull()
 		const [inCode] = answersOf('```\n2 + 2 =\n```')
 		expect(latexToWrite(inCode)).toBeNull()
@@ -155,9 +221,9 @@ describe('writing an answer as LaTeX', () => {
 		const note = 'EXACTLY(1/3 + 1/6) ='
 		const [half] = answersOf(note)
 		const written = note + latexToWrite(half)
-		expect(written).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+		expect(written).toBe('EXACTLY(1/3 + 1/6) = $\\dfrac{1}{2}$')
 		expect(scan(written).queries).toEqual([])
-		expect(scan(written).maths?.map((region) => region.latex)).toEqual(['\\frac{1}{2}'])
+		expect(scan(written).maths?.map((region) => region.latex)).toEqual(['\\dfrac{1}{2}'])
 	})
 })
 
@@ -185,20 +251,31 @@ describe('Reading view draws typeset answers', () => {
 
 	test('a fraction typeset, a plain number as text, as the default setting says', () => {
 		expect(render('EXACTLY(1/3 + 1/6) =', '<p>EXACTLY(1/3 + 1/6) =</p>', 'needed')).toBe(
-			'<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{2}</span></span></p>'
+			'<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\dfrac{1}{2}</span></span></p>'
 		)
 		expect(render('2 + 2 =', '<p>2 + 2 =</p>', 'needed')).toBe('<p>2 + 2 =<span class="oxidian-answer"> 4</span></p>')
 		expect(render('2 + 2 =', '<p>2 + 2 =</p>', 'always')).toBe('<p>2 + 2 =<span class="oxidian-answer"> <span class="math math-inline">4</span></span></p>')
 		expect(render('EXACTLY(1/3 + 1/6) =', '<p>EXACTLY(1/3 + 1/6) =</p>', 'never')).toBe('<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> 1/2</span></p>')
 	})
 
+	test('a fraction at the size the settings choose for answers', () => {
+		try {
+			setAnswerFractions('frac')
+			expect(render('EXACTLY(1/3 + 1/6) =', '<p>EXACTLY(1/3 + 1/6) =</p>', 'needed')).toBe(
+				'<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{2}</span></span></p>'
+			)
+		} finally {
+			setAnswerFractions('dfrac')
+		}
+	})
+
 	test('a formula’s answer after its ` = `, and a maths region’s after its `=`', () => {
 		expect(render('=EXACTLY(1/4)', '<p>=EXACTLY(1/4)</p>', 'needed')).toBe(
-			'<p>=EXACTLY(1/4)<span class="oxidian-answer"> = <span class="math math-inline">\\frac{1}{4}</span></span></p>'
+			'<p>=EXACTLY(1/4)<span class="oxidian-answer"> = <span class="math math-inline">\\dfrac{1}{4}</span></span></p>'
 		)
 		const maths = '<span class="math math-inline is-loaded">x</span>'
 		expect(render('$\\operatorname{EXACTLY}(\\frac13)$ =', `<p>${maths} =</p>`, 'needed')).toBe(
-			`<p>${maths} =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{3}</span></span></p>`
+			`<p>${maths} =<span class="oxidian-answer"> <span class="math math-inline">\\dfrac{1}{3}</span></span></p>`
 		)
 	})
 })

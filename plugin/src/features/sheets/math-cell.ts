@@ -19,6 +19,8 @@
 */
 
 import type { EditorView } from '@codemirror/view'
+import type { MathfieldElement } from 'mathlive'
+import { fractionSizeAt } from '../maths-editor/conversions'
 import { fieldTarget, openField } from '../maths-editor/field-widget'
 import { insertLatex } from '../maths-editor/insert-maths'
 import { PaletteControl, underNoteButton } from '../maths-editor/palette/palette-button'
@@ -64,7 +66,10 @@ export function cellPalette(editor: StartedMathsEditor | null, view: EditorView)
 		host: () => (control.popover || fieldTarget(view) ? sheet : null),
 		target: () => {
 			const target = fieldTarget(view)
+			const field = target?.host.querySelector<MathfieldElement>('math-field')
 			return {
+				// (A cell's field is a line high: its fractions are `\frac`, whatever the settings choose.)
+				fractionSize: (chosen) => (field ? fractionSizeAt(field, chosen) : chosen),
 				insert: (latex) => insertLatex(view, latex, target),
 				refocus: () => {
 					if (target?.host.isConnected) openField(target.host, target.position)

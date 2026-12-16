@@ -94,6 +94,16 @@ describe('symbols and identifiers', () => {
 describe('layout', () => {
 	test('fractions and roots', () => {
 		expect(latexOf('<mfrac><mi>a</mi><mn>2</mn></mfrac>')).toBe('\\frac{a}{2}')
+		// A full-size fraction as MathJax writes `\dfrac`, a display style of its own around it, stays full size.
+		expect(latexOf('<mstyle displaystyle="true" scriptlevel="0"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle>')).toBe('\\dfrac{1}{2}')
+		expect(latexOf('<mi>x</mi><mo>+</mo><mstyle displaystyle="true"><mfrac><mi>a</mi><mrow><mi>b</mi><mo>+</mo><mn>1</mn></mrow></mfrac></mstyle>')).toBe(
+			'x+\\dfrac{a}{b+1}'
+		)
+		// Any other style is the note's to choose: its content as it is.
+		expect(latexOf('<mstyle displaystyle="false"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle>')).toBe('\\frac{1}{2}')
+		expect(latexOf('<mstyle displaystyle="true"><mi>x</mi><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle>')).toBe('x\\frac{1}{2}')
+		// The author's own LaTeX keeps its `\dfrac`.
+		expect(latexOf('<semantics><mi>q</mi><annotation encoding="application/x-tex">\\dfrac{1}{2}</annotation></semantics>')).toBe('\\dfrac{1}{2}')
 		expect(latexOf('<msqrt><mn>2</mn><mi>x</mi></msqrt>')).toBe('\\sqrt{2x}')
 		expect(latexOf('<mroot><mi>x</mi><mn>3</mn></mroot>')).toBe('\\sqrt[3]{x}')
 	})

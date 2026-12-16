@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
-import { combiningOperators, symbolWords, type TypedTimesSign } from '../math/notation-symbols'
+import { combiningOperators, symbolWords, type FractionSize, type TypedTimesSign } from '../math/notation-symbols'
 import { settle, useTestDom, window } from './test-dom'
 
 /*
@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { configureTyping, conversionChoices, conversionsListed, fractionConversion, inlineShortcuts, switchConversion, timesConversion, wordPause } = await import(
+const { configureTyping, conversionChoices, conversionsListed, fractionConversion, inlineShortcuts, keepFractionsLineSize, switchConversion, timesConversion, wordPause } = await import(
 	'./conversions'
 )
 const { calculateLatex } = await import('../variables/latex/calculate')
@@ -22,11 +22,11 @@ type Resolver = import('../variables/expression').Resolver
 
 /**
  * A field on its own, made as the editor makes its fields (names' boxes and all), with typing set up as the
- * settings say (`off`: the conversions turned off; `times`: what `*` becomes).
+ * settings say (`off`: the conversions turned off; `times`: what `*` becomes; `fraction`: the size `/` makes).
  */
-async function fieldWith(off: string[] = [], names: string[] = [], times?: TypedTimesSign): Promise<Field> {
+async function fieldWith(off: string[] = [], names: string[] = [], times?: TypedTimesSign, fraction?: FractionSize): Promise<Field> {
 	const field = runtime.createField(window.document as unknown as Document, { display: true, phone: false })
-	configureTyping(field, new Set(off), () => new Set(names), times)
+	configureTyping(field, new Set(off), () => new Set(names), times, fraction)
 	body().appendChild(field)
 	await settle()
 	field.focus()
@@ -43,8 +43,8 @@ function pressAt(field: Field, at: number) {
 }
 
 /** What typing `text` into a new field gives (its LaTeX), the variables named `names` assigned above it. */
-async function typed(text: string, off: string[] = [], names: string[] = [], times?: TypedTimesSign): Promise<string> {
-	const field = await fieldWith(off, names, times)
+async function typed(text: string, off: string[] = [], names: string[] = [], times?: TypedTimesSign, fraction?: FractionSize): Promise<string> {
+	const field = await fieldWith(off, names, times, fraction)
 	await typeInField(field, text)
 	const latex = field.getValue('latex')
 	field.remove()
@@ -214,17 +214,92 @@ describe('typing in a field', () => {
 	})
 
 	test('`/` takes what is before it as the numerator, a bracketed group whole; `^` keeps the caret up', async () => {
-		expect(await typed('a/b')).toBe('\\frac{a}{b}')
+		expect(await typed('a/b')).toBe('\\dfrac{a}{b}')
 		// A whole number, a space, then a fraction is a mixed number: the space ends the numerator, which MathLive
 		// can't tell, as a space in maths leaves no trace.
-		expect(await typed('1 1/2')).toBe('1\\frac12')
-		expect(await typed('2 13/4')).toBe('2\\frac{13}{4}')
-		expect(await typed('11/2')).toBe('\\frac{11}{2}')
+		expect(await typed('1 1/2')).toBe('1\\dfrac12')
+		expect(await typed('2 13/4')).toBe('2\\dfrac{13}{4}')
+		expect(await typed('11/2')).toBe('\\dfrac{11}{2}')
 		expect(await typed('1 1/2', [fractionConversion])).toBe('11/2')
-		expect(await typed('x+(a+b)/c')).toBe('x+\\frac{\\left(a+b\\right)}{c}')
+		expect(await typed('x+(a+b)/c')).toBe('x+\\dfrac{\\left(a+b\\right)}{c}')
 		expect(await typed('x^2+1')).toBe('x^{2+1}')
 		expect(await typed('(a+b)^2')).toBe('\\left(a+b\\right)^2')
 		expect(await typed('x_1')).toBe('x_1')
+	})
+
+	test('`/` makes a full-size fraction, `\\dfrac`, or `\\frac` as the setting chooses; the caret goes on in its denominator', async () => {
+		const sizes = [
+			['dfrac', '\\dfrac'],
+			['frac', '\\frac']
+		] as const
+		for (const [size, command] of sizes) {
+			const made = async (text: string) => [size, text, await typed(text, [], [], undefined, size)]
+			expect(await made('1/2')).toEqual([size, '1/2', `${command}12`])
+			// What is typed after it goes on in the denominator.
+			expect(await made('1/2+x')).toEqual([size, '1/2+x', `${command}{1}{2+x}`])
+			expect(await made('(a+b)/c')).toEqual([size, '(a+b)/c', `${command}{\\left(a+b\\right)}{c}`])
+			expect(await made('1 1/2')).toEqual([size, '1 1/2', `1${command}12`])
+			// Off, `/` is a slash whatever the size.
+			expect([size, await typed('a/b', [fractionConversion], [], undefined, size)]).toEqual([size, 'a/b'])
+		}
+	})
+
+	test('a fraction typed in a power, a subscript or a bound is always `\\frac`, the full size standing as tall as the line', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			const made = async (text: string) => [size, text, await typed(text, [], [], undefined, size)]
+			expect(await made('x^2/3')).toEqual([size, 'x^2/3', 'x^{\\frac23}'])
+			expect(await made('x_1/2')).toEqual([size, 'x_1/2', 'x_{\\frac12}'])
+			// At any depth; and with nothing before it the caret is in the numerator, as MathLive's own `/` has it.
+			expect(await made('x^(1/2')).toEqual([size, 'x^(1/2', 'x^{\\left(\\frac12\\right)}'])
+			expect(await made('e^/2')).toEqual([size, 'e^/2', 'e^{\\frac{2}{\\placeholder{}}}'])
+			// Left by typing on, the next fraction is the line's again.
+			expect(await made('x^2=1/2')).toEqual([size, 'x^2=1/2', `x^2=\\${size}12`])
+			// A root's index is set small too; its radicand isn't.
+			for (const [box, latex] of [
+				[0, '\\sqrt[\\frac12]{\\placeholder{}}'],
+				[1, `\\sqrt[\\placeholder{}]{\\${size}12}`]
+			] as const) {
+				const field = await fieldWith([], [], undefined, size)
+				field.value = '\\sqrt[\\placeholder{}]{\\placeholder{}}'
+				const boxes = [...Array(field.lastOffset + 1).keys()].filter((at) => at > 0 && field.getValue(at - 1, at, 'latex') === '\\placeholder{}')
+				pressAt(field, boxes[box])
+				await typeInField(field, '1/2')
+				expect([size, box, field.getValue('latex')]).toEqual([size, box, latex])
+				field.remove()
+			}
+		}
+	})
+
+	test('a field a line high (a spreadsheet cell’s) makes every fraction `\\frac`, typed or mixed, whatever the setting', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			for (const [text, latex] of [
+				['1/2', '\\frac12'],
+				['1 1/2', '1\\frac12'],
+				['x^2/3', 'x^{\\frac23}']
+			]) {
+				const field = runtime.createField(window.document as unknown as Document, { display: false, phone: false })
+				configureTyping(field, new Set(), () => new Set(), 'dot', size)
+				keepFractionsLineSize(field)
+				body().appendChild(field)
+				await settle()
+				field.focus()
+				await typeInField(field, text)
+				expect([size, text, field.getValue('latex')]).toEqual([size, text, latex])
+				field.remove()
+			}
+		}
+	})
+
+	test('the number pad’s `/` makes the fraction of the size chosen too', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			const field = await fieldWith([], [], undefined, size)
+			await typeInField(field, '1')
+			const down = new window.KeyboardEvent('keydown', { key: '/', code: 'NumpadDivide', bubbles: true, composed: true, cancelable: true })
+			sinkOf(field).dispatchEvent(down as unknown as Event)
+			await typeInField(field, '2')
+			expect([size, field.getValue('latex')]).toEqual([size, `\\${size}12`])
+			field.remove()
+		}
 	})
 
 	test('`=`, `<`, `>`, `,` and `)` typed straight on in a power or a subscript leave it first; other keys stay in it', async () => {
@@ -590,8 +665,8 @@ describe('typing in a field', () => {
 		expect(left.getValue('latex')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
 		left.remove()
 		// After anything but a unit, `/` is MathLive's fraction; after a unit, what isn't one stays letters.
-		expect(await typed('1/2')).toBe('\\frac12')
-		expect(await typed('x/2')).toBe('\\frac{x}{2}')
+		expect(await typed('1/2')).toBe('\\dfrac12')
+		expect(await typed('x/2')).toBe('\\dfrac{x}{2}')
 		expect(await typed('5 km/2')).toBe('5\\,\\mathrm{km}/2')
 		expect(await typed('5 km/x+')).toBe('5\\,\\mathrm{km}/x+')
 	})
@@ -740,7 +815,7 @@ describe('typing in a field', () => {
 	test('a space that leaves a box (a power, a fraction, a root) is the space before the next word', async () => {
 		// MathLive's space moves the caret out of the box and adds nothing: a key's move, not a press.
 		expect(await typed('2^3 m+')).toBe('2^3\\,\\mathrm{m}+')
-		expect(await typed('1/2 m+')).toBe('\\frac12\\,\\mathrm{m}+')
+		expect(await typed('1/2 m+')).toBe('\\dfrac12\\,\\mathrm{m}+')
 		expect(await typed('sqrt 4 m+')).toBe('\\sqrt4\\,\\mathrm{m}+')
 		expect(await typed('5 km^2 in m^2 ')).toBe('5\\,\\mathrm{km}^2\\text{ in }\\mathrm{m}^2')
 	})
@@ -866,6 +941,20 @@ describe('a keyboard that names no key (Android’s: `Unidentified`, an IME’s:
 			await typedUnnamed(field, '2pi+x', key)
 			expect([key, field.getValue('latex')]).toEqual([key, '2\\pi+x'])
 			field.remove()
+		}
+	})
+
+	test('its `/` is the slash MathLive types, in a power too, whatever size typed fractions are', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			for (const [text, latex] of [
+				['1/2', '1/2'],
+				['x^2/3', 'x^{2/3}']
+			]) {
+				const field = await fieldWith([], [], undefined, size)
+				await typedUnnamed(field, text)
+				expect([size, field.getValue('latex')]).toEqual([size, latex])
+				field.remove()
+			}
 		}
 	})
 

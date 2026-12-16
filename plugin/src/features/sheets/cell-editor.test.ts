@@ -314,7 +314,7 @@ describe('a maths cell opened (F2, a double-click, Enter)', () => {
 })
 
 test('the maths palette’s button stands on the sheet while a cell’s formula is in its field (opt-in)', async () => {
-	const palette = { runtime, enabled: () => true, onSettingsChange: () => () => {}, openPopover: () => () => {} }
+	const palette = { runtime, enabled: () => true, fractionSize: () => 'dfrac' as const, onSettingsChange: () => () => {}, openPopover: () => () => {} }
 	setStartedMathsEditor({ runtime, mathsKeyboard: () => false, palette })
 	try {
 		const sheet = sheetWith('$x$')
@@ -327,6 +327,37 @@ test('the maths palette’s button stands on the sheet while a cell’s formula 
 		sheet.close()
 	} finally {
 		setStartedMathsEditor({ runtime, mathsKeyboard: () => false })
+	}
+})
+
+test('a fraction typed in a formula’s field, in the cell and in the formula bar, is `\\frac` though typed ones are full size: a cell is a line high (mutant: the fields unmarked)', async () => {
+	const { configureTyping } = await import('../maths-editor/conversions')
+	// The plugin's typing on every field, as `startMathsEditor` gives it: `/` makes a full-size fraction by default.
+	const stop = runtime.configureField((field) => configureTyping(field, new Set()))
+	try {
+		// (Premise: a field of no cell makes `\dfrac`.)
+		const loose = runtime.createField(doc, { display: false, phone: false }) as Field
+		doc.body.appendChild(loose)
+		await settle()
+		loose.focus()
+		await typeInField(loose, '1/2')
+		expect(loose.getValue('latex')).toBe('\\dfrac12')
+		loose.remove()
+
+		const sheet = sheetWith('$x$')
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		await typeInField(sheet.cellField()!, '+1/2')
+		expect(sheet.session.editing?.text).toBe('$x+\\frac12$')
+		sheet.session.cancelEdit()
+		svelte.flush()
+		press(sheet.barFormula())
+		await settleUntil(sheet.session, () => focused(sheet.barField()))
+		await typeInField(sheet.barField()!, '+1/2')
+		expect([sheet.session.editing?.place, sheet.session.editing?.text]).toEqual(['bar', '$x+\\frac12$'])
+		sheet.close()
+	} finally {
+		stop()
 	}
 })
 

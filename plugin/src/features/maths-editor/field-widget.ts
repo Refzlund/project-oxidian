@@ -59,6 +59,12 @@ export interface MathsWidgetContext {
 	mac: boolean
 	/** Holds Obsidian's hotkeys that would change the note while a field has the focus (`field-scope.ts`). */
 	scope?: FieldScope
+	/**
+	 * A step of this editor's own in the making of each of its fields, after the runtime's
+	 * (`MathRuntime.configureField`), before the field mounts: a spreadsheet cell's editor keeps its fractions a
+	 * line high (`keepFractionsLineSize`). None in a note.
+	 */
+	configureField?: (field: MathfieldElement) => void
 }
 
 /** The user event of a field's edits: joinable like typing (`input.type`), so a run of typing is one undo step. */
@@ -277,6 +283,7 @@ function giveNoteValue(host: HTMLElement, state: HostState, binding: FieldBindin
 	if (field.getValue('latex') !== state.context.runtime.fieldValue(value)) {
 		const focused = field.hasFocus()
 		field = state.context.runtime.createField(host.ownerDocument, { display: state.display, phone: state.context.mathsKeyboard(), readOnly: field.readOnly })
+		state.context.configureField?.(field)
 		field.value = value
 		state.binding = bindField(host, field)
 		host.replaceChildren(field)
@@ -331,8 +338,9 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 	if (state.floating) return openFloatingField(host, state, typeof at === 'object' ? 'end' : at)
 	let field = state.binding?.field
 	if (!field) {
-		const { runtime, mathsKeyboard } = state.context
+		const { runtime, mathsKeyboard, configureField } = state.context
 		field = runtime.createField(host.ownerDocument, { display: state.display, phone: mathsKeyboard(), readOnly: false })
+		configureField?.(field)
 		field.value = fieldLatex(state.latex)
 		host.replaceChildren(field)
 		state.binding = bindField(host, field)

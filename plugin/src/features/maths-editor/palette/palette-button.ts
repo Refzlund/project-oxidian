@@ -36,6 +36,7 @@
 
 import { setIcon } from 'obsidian'
 import { EditorView, ViewPlugin, type PluginValue } from '@codemirror/view'
+import { fractionSizeAt } from '../conversions'
 import { fieldTarget } from '../field-widget'
 import type { MathfieldElement } from 'mathlive'
 import { isTableCell, tableCellLatex } from '../contexts'
@@ -43,7 +44,8 @@ import { insertIntoField, insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { formulaAtCursor, sourceInsertion } from './maths-at-cursor'
 import { drawingBarClass, paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
-import { previewOf, type PaletteItem } from './palette-items'
+import { pickedLatex, previewOf, type PaletteItem } from './palette-items'
+import type { FractionSize } from '../../math/notation-symbols'
 import { setPaletteOpener, setPalettePopover } from './palette-opener'
 
 /** The class of the palette's own stylesheet in a document. */
@@ -54,6 +56,8 @@ export interface PaletteSource {
 	runtime: MathRuntime
 	/** Whether the palette setting is on. */
 	enabled: () => boolean
+	/** The size the settings choose for a fraction made in a field, which a pick of the Fraction writes (`pickedLatex`). */
+	fractionSize: () => FractionSize
 	/**
 	 * Calls `listener` whenever the settings change, so the button follows the palette setting at once.
 	 * @returns what stops it
@@ -76,6 +80,12 @@ export interface PaletteConfig extends PaletteSource {
 export interface PaletteTarget {
 	/** Puts a picked item's LaTeX there. */
 	insert(latex: string): void
+	/**
+	 * The size a Fraction picked there is made at, given the one the settings choose: a field's, at its caret, as
+	 * typing `/` there makes it (`fractionSizeAt`: `\frac` in a power or a spreadsheet cell); LaTeX's, as chosen.
+	 * @param chosen - the size the settings choose for typed fractions
+	 */
+	fractionSize(chosen: FractionSize): FractionSize
 	/**
 	 * Escape closed the popover: gives the focus back where a pick would have gone.
 	 * @param fromPopover - whether the popover had the focus (its search), which went with it
@@ -246,7 +256,7 @@ export class PaletteControl {
 	pick(item: PaletteItem) {
 		const target = this.popover?.target ?? this.place.target()
 		this.close()
-		target.insert(item.latex)
+		target.insert(pickedLatex(item, target.fractionSize(this.source.fractionSize())))
 	}
 
 	/** Closes the popover, if open. */
@@ -373,7 +383,9 @@ class PaletteButton implements PluginValue {
 		const source = !target && !field && inSource(editor)
 		// (A drawing's text: the popover isn't in the editor, so Escape from its search would leave the text unfocused.)
 		const inDrawing = this.control.host !== this.view.dom
+		const pickedInto = field ?? target?.host.querySelector<MathfieldElement>('math-field') ?? null
 		return {
+			fractionSize: (chosen) => (pickedInto ? fractionSizeAt(pickedInto, chosen) : chosen),
 			insert: (latex) => {
 				if (field?.isConnected) insertIntoField(field, latex)
 				else if (source) {
