@@ -262,6 +262,17 @@ describe('two assignment lines in a row both declare, as Live Preview shows them
 		const text = lines('$a = 1 {{z}}', '$b = 2')
 		expect(names(text)).toEqual(['a=1 {{z}}@plain', 'b=2@plain'])
 		expect(scan(text).references.map((r) => !!r.hidden)).toEqual([true])
+		// Its page too: a footnote referred to only inside that formula is listed nowhere, nor is its `{{…}}`.
+		const footnote = scan(lines('Rent $500 [^n]', '$rent = 650', '', '[^n]: costs {{y}}'))
+		expect(footnote.references.map((r) => [!!r.hidden, r.footnote ?? null])).toEqual([[true, null]])
+	})
+
+	test('bold and links on the line before read as Live Preview shows them', () => {
+		// Reading view draws `500 **\$x = 3**⏎` as maths; Live Preview shows bold, so it assigns.
+		expect(names(lines('Rent $500 **\\$x = 3**', '$rent = 650'))).toEqual(['x=3@bold', 'rent=650@plain'])
+		// Live Preview shows a link there, and a statement in its destination is shown nowhere (as `page.ts` reads it).
+		// (One literal: the note-syntax differential reads every literal as a note, and its old copy predates that rule.)
+		expect(names('Rent $500 [t](**\\$x=3**)\n$rent = 650')).toEqual(['rent=650@plain'])
 	})
 
 	test('maths within one line is read as before', () => {

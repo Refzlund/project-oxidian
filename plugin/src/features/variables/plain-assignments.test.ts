@@ -119,6 +119,15 @@ describe('plain assignments', () => {
 		// Bold declares there as it always did, with the same answer.
 		expect(evaluateNote(scan('**$a = 2**\n$a^2+2=$\n'), context).answers.map((a) => a.result)).toEqual([{ value: 6 }])
 	})
+
+	test('maths in the paragraphs before such lines is read as before', () => {
+		// The paragraphs before the first one read apart are the same in both readings, and kept in both.
+		const note = '$\\frac12$ =\n\nsee `$c = 3` and **$d = 4**\n\n$a = 1\n$b = 2\n'
+		const noteScan = scan(note)
+		expect(names(note)).toEqual(['c=3@code', 'd=4@bold', 'a=1@plain', 'b=2@plain'])
+		expect(evaluateNote(noteScan, context).answers.map((a) => a.result)).toEqual([{ value: 0.5 }])
+		expect(noteScan.maths?.map((m) => m.latex)).toEqual(['\\frac12'])
+	})
 })
 
 describe('what stays prose', () => {

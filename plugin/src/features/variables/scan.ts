@@ -138,9 +138,16 @@ export interface Scan {
 	escaped?: Reference[]
 	/**
 	 * The maths regions outside code and comments (`$…$` read as Obsidian reads it, and `$$…$$`), in order;
-	 * absent when there are none. Reading view pairs them with the maths it draws ([[Calculate LaTeX formulas]]).
+	 * absent when there are none. What asks for an answer ([[Calculate LaTeX formulas]]).
 	 */
 	maths?: MathsRegion[]
+	/**
+	 * The maths regions Reading view draws, where they differ from `maths`: in a paragraph where it pairs a plain
+	 * assignment line's `$` with a `$` on another line (`Rent was $500⏎$rent = 650`), it draws one formula across
+	 * them, while `maths` reads the line as Live Preview does (see `inlineMathsAndCode`). Absent when they are
+	 * `maths`. Reading view pairs the maths it draws with these, by place and count (`drawnMathsRegions`).
+	 */
+	drawnMaths?: MathsRegion[]
 	/** `oxidian-drawing` blocks and their texts (see `drawingScans`). */
 	drawings?: DrawingScan[]
 	/**
@@ -283,6 +290,15 @@ export { parseEquation }
 const isValue = (formula: string) => isFormulaValue(formula) || refusedValue(formula) !== null
 
 
+/**
+ * The maths regions Reading view draws in a scanned note, in order (`Scan.drawnMaths`, else `Scan.maths`): what
+ * its drawn `.math` elements are paired with. An answer whose region isn't one of these (the maths after a plain
+ * assignment line Reading view draws into one formula with it) has no drawn maths to go beside.
+ */
+export function drawnMathsRegions(noteScan: Scan): MathsRegion[] {
+	return noteScan.drawnMaths ?? noteScan.maths ?? []
+}
+
 /** Finds assignments, equations, `{{...}}` references and `... =` calculations in a Markdown note, in order. */
 export function scan(text: string): Scan {
 	const assignments: Assignment[] = []
@@ -368,9 +384,13 @@ export function scan(text: string): Scan {
 	// link's title, an HTML tag; see page.ts) is none, as no `{{…}}` calculation there is below: a file name in
 	// every link to it (`[[Report__$total + 1 = 3__.pdf]]`, a PDF's name being the downloader's choice) assigns
 	// nothing. By its `=`, not its whole span: a value holding a tag (`$x = <expression>`) still assigns. Worked
-	// out only when there is a statement to judge.
-	let layout: PageLayout | null = null
-	const layoutOf = () => (layout ??= pageLayout(text, paragraphs, reading.at))
+	// out only when there is a statement to judge. A statement is judged on the page as `inline` reads it, as
+	// it is judged everywhere else: a link that Reading view draws inside a formula across lines
+	// (`Rent $500 [t](**\$x = 3**)⏎$rent = 650`) is a link there, and its destination assigns nothing.
+	let drawnLayout: PageLayout | null = null
+	let liveLayout: PageLayout | null = null
+	const drawnLayoutOf = () => (drawnLayout ??= pageLayout(text, paragraphs, reading.at))
+	const layoutOf = () => (inline === reading ? drawnLayoutOf() : (liveLayout ??= pageLayout(text, paragraphs, inline.at)))
 	const equalsShownNowhere = ({ start, end }: { start: number; end: number }) => {
 		const equals = text.indexOf('=', start)
 		return equals !== -1 && equals < end && layoutOf().hidden[equals] === 1
@@ -396,13 +416,14 @@ export function scan(text: string): Scan {
 	assignments.push(...plainAssignments(text, isTaken, inline).filter((assignment) => !equalsShownNowhere(assignment)))
 
 	// A `{{…}}` calculation touching inline maths or code read across a paragraph's lines, as Reading view
-	// reads them (`reading`: the page's `{{…}}` are paired with these in order), is shown as that, so it assigns nothing:
+	// reads them (`reading`, and its page layout: the page's `{{…}}` are paired with these in order), is shown
+	// as that, so it assigns nothing:
 	// `{{$a = 3}} and {{$b = 4}}` unescaped is maths from the first `$` to the second. And so does one the
 	// page shows nowhere (a link's title, an HTML attribute, an image's alt text, a footnote nothing refers
 	// to; see page.ts): what the page doesn't show assigns nothing, as in a raw HTML block. A reference there
 	// keeps showing where Live Preview shows it (it doesn't read maths across lines); Reading view hides it.
 	const braces = findBraces(text)
-	const bracesLayout = braces.length ? layoutOf() : null
+	const bracesLayout = braces.length ? drawnLayoutOf() : null
 	const references: Reference[] = []
 	const escaped: Reference[] = []
 	for (const { raw, from, to } of braces) {
@@ -444,7 +465,8 @@ export function scan(text: string): Scan {
 
 	// Maths regions, and those followed by `=`. No plain calculation ever takes the same `=`: what comes
 	// before it ends with the maths' closing `$`, which note maths never reads (`latex/calculate.test.ts`).
-	const maths = [...inline.maths.filter(({ from, to }) => !isSkipped(from, to)), ...displayMaths].sort((a, b) => a.from - b.from)
+	const mathsOf = (cover: InlineCover) => [...cover.maths.filter(({ from, to }) => !isSkipped(from, to)), ...displayMaths].sort((a, b) => a.from - b.from)
+	const maths = mathsOf(inline)
 	queries.push(...latexQueries(text, maths))
 
 	// Calculations ending a line with `=`, and `=` formulas, outside code. A calculation may hold inline formulas.
@@ -531,6 +553,7 @@ export function scan(text: string): Scan {
 	const result: Scan = { assignments, equations, references, queries }
 	if (escaped.length) result.escaped = escaped
 	if (maths.length) result.maths = maths
+	if (inline !== reading) result.drawnMaths = mathsOf(reading)
 	if (drawings.length) result.drawings = drawings
 	if (text.includes(sheetLanguage)) {
 		const sheets = findSheetBlocks(text).map((block) => ({ start: block.from, end: block.to, source: block.source }))
@@ -718,9 +741,10 @@ interface InlineCover {
  * paragraph (`$a = 2⏎$a^2+2=$`): Reading view draws that as one formula, while Live Preview, where notes are
  * written, reads maths within a line and shows an assignment and then maths. Arthur's rule (2026-12-16): any
  * `$a = 2` line declares, so what a line IS follows Live Preview there.
- * @returns `reading`, for where Reading view draws things (whether a `{{…}}` shows, the page's layout), and
- *   `live`, for what each line is (an assignment, maths that asks, code). The same cover when no paragraph
- *   pairs such a `$` across a line break.
+ * @returns `reading`, for where Reading view draws things (whether a `{{…}}` shows, and the formulas it draws,
+ *   `Scan.drawnMaths`, that answers go beside), and `live`, for what each line is (an assignment, a statement in
+ *   a link's destination, maths that asks, code). The same cover when no paragraph pairs such a `$` across a
+ *   line break.
  */
 function inlineMathsAndCode(text: string, paragraphs: Span[][]): { reading: InlineCover; live: InlineCover } {
 	const reading = new CoverBuilder(text.length)
@@ -750,6 +774,8 @@ function withAssignmentLinesApart(joined: string, spans: Span[]): Span[] {
 	const crossesLine = spans.some(({ from, to }) => joined[from] === '$' && joined.slice(from, to).includes('\n'))
 	if (!crossesLine) return spans
 
+	// By each line's text alone, on purpose: a line written as an assignment that doesn't assign in the end (one
+	// holding code, `plainAssignments`) still pairs no `$` across lines, as Live Preview never does.
 	const assignmentDollars = new Set<number>()
 	let lineStart = 0
 	for (const line of joined.split('\n')) {

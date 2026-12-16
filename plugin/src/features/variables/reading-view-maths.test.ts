@@ -89,13 +89,17 @@ describe('Reading view: answers to maths regions', () => {
 	test("a plain assignment line before maths: Reading view's one formula across both lines gets no answer", () => {
 		// The scanner reads `$a = 2` as an assignment and the next line's maths as asking (as Live Preview shows
 		// them, plain-assignments.test.ts), where Reading view draws the first `$` to the second as one formula.
-		// Its count matches the scanner's maths, so only the text after it keeps the answer from the wrong place.
+		// That formula is paired with the region Reading view draws (`Scan.drawnMaths`), which no answer asks for.
 		const own = '$a = 2\n$a^2+2=$'
 		const ownHtml = `<p>${maths('a = 2')}a^2+2=$</p>`
 		expect(render(own, ownHtml, 0, 1)).toBe(ownHtml)
 		const after = '$a = 2\n$a^2$ ='
 		const afterHtml = `<p>${maths('a = 2')}a^2$ =</p>`
 		expect(render(after, afterHtml, 0, 1)).toBe(afterHtml)
+		// Other maths in that paragraph keep their answers: the formulas drawn and the regions paired with them agree.
+		const rent = 'Rent was $500 last year\n$rent = 650\n$\\frac12$ ='
+		const rentHtml = `<p>Rent was ${maths('500 last year')}rent = 650<br>${maths('½')} =</p>`
+		expect(render(rent, rentHtml, 0, 2)).toBe(`<p>Rent was ${maths('500 last year')}rent = 650<br>${maths('½')} =<span class="oxidian-answer"> 0.5</span></p>`)
 	})
 
 	test('maths with more text after its = on its line is passed by, so the next one still gets its answer', () => {
