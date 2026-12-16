@@ -594,6 +594,24 @@ describe('two people in one spreadsheet, live', () => {
 
 	const cells = (s: { session: SessionStandIn }) => Object.fromEntries(s.session.spreadsheet.cells.map((c) => [c.cell, c.input]))
 
+	test("a cell committed while someone inserts a row above it stays with its record, on both sides", async () => {
+		const names = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`A${n}`, `name${n}`]))
+		const { a, b } = await pair(noteText(names), 20)
+		const { insertLines } = await import('./structure')
+		// At the same moment: Arthur inserts a row at row 3; Basia sets name5's B cell.
+		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		b.session.type('B5', 'for name5')
+		await Bun.sleep(150)
+		expect(a.ytext.toString()).toBe(b.ytext.toString())
+		for (const side of [a, b]) {
+			const byCell = cells(side)
+			// name5 moved to row 6: Basia's value is beside it, and nothing was lost.
+			expect(byCell.A6).toBe("name5")
+			expect(byCell.B6).toBe('for name5')
+			expect(Object.values(byCell)).toContain('for name5')
+		}
+	})
+
 	test("one person's cell shows in the other's sheet at once, before any save", async () => {
 		const { a, b } = await pair(noteText({ A1: '1' }))
 		a.session.type('A2', 'from Arthur')
