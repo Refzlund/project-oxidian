@@ -1,20 +1,22 @@
 <!--
-	The Schedule in the right sidebar: a Deadlines section (Bars or Rings, the plugin setting), then the
-	coming days. A deadline is selected by a click and opened by a second one; a day's entry opens at once.
+	The Schedule in the right sidebar: which calendar it follows (a base's view, or every event note), a
+	Deadlines section (Bars or Rings, the plugin setting), then the coming days. A deadline is selected by a click and opened by a second one; a day's entry opens at once.
 -->
 <script lang="ts">
 	import type { DeadlineState, Occurrence } from '@oxidian/calendar'
 	import type { AgendaDeadline } from './agenda'
 	import { clockText, shortDate, timeText } from './format'
-	import { BARS_SHOWN, type ScheduleSidebarState } from './schedule-sidebar.svelte'
+	import { BARS_SHOWN, EVERY_NOTE, type ScheduleSidebarState } from './schedule-sidebar.svelte'
 
 	interface Props {
 		state: ScheduleSidebarState
 		/** Opens a note (a modifier click in a new tab). */
 		open: (path: string, e: MouseEvent | KeyboardEvent) => void
+		/** Follows another calendar (`path.base#View`, or `EVERY_NOTE`); saved in the plugin's settings. */
+		follow: (source: string) => void
 	}
 
-	let { state, open }: Props = $props()
+	let { state, open, follow }: Props = $props()
 
 	/** The urgency colour, or the muted text colour while it's far off. */
 	const urgency = (d: DeadlineState) => d.color ?? 'var(--text-muted)'
@@ -49,6 +51,16 @@
 {/snippet}
 
 <div class="oxs-root">
+	<label class="oxs-source">
+		<span class="oxs-source-label">Calendar</span>
+		<select class="dropdown" value={state.source} onchange={(e) => follow(e.currentTarget.value)}>
+			<option value={EVERY_NOTE}>Every event note</option>
+			{#each state.sources as source (source.value)}<option value={source.value}>{source.label}</option>{/each}
+			{#if state.source !== EVERY_NOTE && !state.sources.some((s) => s.value === state.source)}<option value={state.source}>{state.source} (not found)</option>{/if}
+		</select>
+	</label>
+	{#if state.problem}<div class="oxs-problem">{state.problem}</div>{/if}
+
 	{#if state.agenda.deadlines.length}
 		<section class="oxs-section" aria-label="Deadlines">
 			<h4 class="oxs-heading">Deadlines</h4>
@@ -136,6 +148,26 @@
 	.oxs-root {
 		padding: var(--size-4-2) var(--size-4-3);
 		font-size: var(--font-ui-small);
+	}
+	.oxs-source {
+		display: flex;
+		align-items: center;
+		gap: var(--size-4-2);
+		margin-bottom: var(--size-4-3);
+	}
+	.oxs-source-label {
+		flex: none;
+		color: var(--text-muted);
+		font-size: var(--font-ui-smaller);
+	}
+	.oxs-source select {
+		flex: 1;
+		min-width: 0;
+	}
+	.oxs-problem {
+		margin-bottom: var(--size-4-3);
+		color: var(--text-warning);
+		font-size: var(--font-ui-smaller);
 	}
 	.oxs-section {
 		margin-bottom: var(--size-4-4);

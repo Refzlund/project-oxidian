@@ -13,6 +13,8 @@
 	import type { CalendarModel } from './model.svelte'
 	import type { Shown } from './occurrences'
 	import { remindersText, repeatText, whenText } from './format'
+	import { deadlineWords, taskCount } from './deadlines'
+	import { markDone } from '../editor/mark-done'
 
 	interface Props {
 		model: CalendarModel
@@ -36,7 +38,23 @@
 	// The calendar it was brought in from, and whether its repeating comes from that calendar.
 	const source = $derived(shown.entry.from ? `From ${shown.entry.from}` : null)
 
+	// The deadline this occurrence is due for, and how the pop-up words it (Arthur's design, 2026-12-16).
+	const deadline = $derived(model.deadlineOf(shown))
+	const words = $derived(deadline && deadlineWords(deadline, model.zone, Number(model.today.slice(0, 4))))
+	const urgency = $derived(deadline?.color ?? 'var(--text-muted)')
+	const tasks = $derived(deadline ? taskCount(model.app.metadataCache.getFileCache(shown.entry.file)?.listItems) : null)
+	/** The ring's circumference (r = 15). */
+	const CIRCLE = 2 * Math.PI * 15
+
 	const close = () => (model.popover = null)
+	// Only a one-off can be marked done here: `Done` on a repeating note would end every later repetition's
+	// deadline too, and there's nowhere to mark one repetition done (review, 2026-12-16).
+	const canMarkDone = $derived(!!deadline && event.rule === null && !shown.entry.pattern)
+	const done = () => {
+		const { entry } = shown
+		close()
+		void markDone(model.app, entry.file, entry.names, entry.event.title)
+	}
 	// → GOTCHA: read `shown` BEFORE closing. The parent passes it as a getter over `model.popover`, so
 	//   after `close()` it throws, and Edit and Delete did nothing (found in Obsidian, not by the tests).
 	const edit = () => {
@@ -58,6 +76,27 @@
 		{#if !readOnly}<button class="oxc-preview-delete" onclick={remove}><span {@attach icon('lucide-trash-2')}></span>Delete</button>{/if}
 		<button class="clickable-icon" aria-label="Close" onclick={close} {@attach icon('lucide-x')}></button>
 	</div>
+
+	{#if deadline && words}
+		<div class="oxc-preview-deadline">
+			<div class="oxc-preview-due">
+				{#if deadline.stage === 'overdue'}<span class="oxc-preview-late">{words.line}</span>{:else}<span style:color={urgency}>{words.line}</span>{/if}
+			</div>
+			<svg class="oxc-preview-ring" viewBox="0 0 36 36" width="44" height="44" aria-hidden="true">
+				<circle cx="18" cy="18" r="15" class="oxc-ring-track" />
+				<circle cx="18" cy="18" r="15" class="oxc-ring-arc" stroke={urgency} stroke-dasharray="{deadline.progress * CIRCLE} {CIRCLE}" />
+				<text x="18" y="18" dominant-baseline="central" text-anchor="middle" class="oxc-ring-text" fill={urgency}>{words.ring}</text>
+			</svg>
+		</div>
+		<div class="oxc-preview-leadup">
+			<span>{words.leadUp}</span>
+			<span>{words.used}</span>
+		</div>
+		<div class="oxc-preview-track"><span style:width="{Math.round(deadline.progress * 100)}%" style:background={urgency}></span></div>
+		{#if tasks}
+			<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-square-check')}></span>{tasks.done} of {tasks.total} tasks</div>
+		{/if}
+	{/if}
 
 	<div class="oxc-preview-line">{whenText(shown.occurrence, model.options.hour12)}</div>
 	{#if repeat}
@@ -93,6 +132,7 @@
 
 	<div class="oxc-preview-actions">
 		<button onclick={(e) => model.openNote(shown.entry.file, e)}><span {@attach icon('lucide-file-text')}></span>Open note<KeyHint /></button>
+		{#if canMarkDone}<button onclick={done}><span {@attach icon('lucide-check')}></span>Mark done</button>{/if}
 		{#if !readOnly}<button onclick={edit}><span {@attach icon('lucide-pencil')}></span>Edit</button>{/if}
 	</div>
 </div>
@@ -190,6 +230,60 @@
 		gap: var(--size-4-2);
 		align-items: center;
 		color: var(--text-warning);
+	}
+	/* The deadline: its countdown line in the urgency colour and its ring, the lead-up and how much is used. */
+	.oxc-preview-deadline {
+		display: flex;
+		align-items: center;
+		gap: var(--size-4-2);
+	}
+	.oxc-preview-due {
+		flex: 1;
+		font-weight: var(--font-semibold);
+	}
+	/* Overdue: only this solid pill is red; the entry keeps its own colour. */
+	.oxc-preview-late {
+		display: inline-block;
+		padding: 1px 8px;
+		border-radius: 10px;
+		background: #ff4d5e;
+		color: #ffffff;
+	}
+	.oxc-preview-ring {
+		flex: none;
+	}
+	.oxc-ring-track {
+		fill: none;
+		stroke: color-mix(in srgb, var(--text-muted) 25%, transparent);
+		stroke-width: 3.5;
+	}
+	.oxc-ring-arc {
+		fill: none;
+		stroke-width: 3.5;
+		stroke-linecap: round;
+		transform: rotate(-90deg);
+		transform-origin: 18px 18px;
+	}
+	.oxc-ring-text {
+		font-size: 9px;
+		font-weight: 700;
+	}
+	.oxc-preview-leadup {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--size-4-2);
+		color: var(--text-muted);
+		font-size: var(--font-ui-smaller);
+	}
+	.oxc-preview-track {
+		height: 4px;
+		border-radius: 2px;
+		background: color-mix(in srgb, var(--text-muted) 25%, transparent);
+		overflow: hidden;
+	}
+	.oxc-preview-track span {
+		display: block;
+		height: 100%;
 	}
 	.oxc-preview-actions {
 		display: flex;

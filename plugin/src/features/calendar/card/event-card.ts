@@ -18,7 +18,7 @@
 
 import { MarkdownView, moment, type TFile } from 'obsidian'
 import { mount, unmount } from 'svelte'
-import { doneValueFor, noteKey, PROP, propertyNames } from '@oxidian/calendar'
+import { noteKey, propertyNames } from '@oxidian/calendar'
 import type OxidianPlugin from '../../../main'
 import { inFolders } from '../editor/calendars-note'
 import { firstOccurrence } from '../editor/occurrence'
@@ -27,8 +27,7 @@ import { readEntry } from '../entry'
 import type { CalendarEntry, CalendarHost } from '../host'
 import { placeOfEvent, showOnMap } from '../views/map-link'
 import { cardSummary, overdueBanner } from './card-summary'
-import { patchNote, reportFailure } from '../editor/apply'
-import { undoNotice } from '../editor/history'
+import { markDone } from '../editor/mark-done'
 import EventCard from './EventCard.svelte'
 
 /** A card drawn into one Properties box. */
@@ -105,24 +104,13 @@ export function registerEventCards(plugin: OxidianPlugin, host: CalendarHost): v
 				onmap: (where) => void showOnMap(plugin, where),
 				overdue,
 				// Written where the note keeps it (`Done`, or the property its lists name, such as `Status`).
-				ondone: () => void markDone(file)
+				ondone: () => {
+					const fresh = entryOf(file)
+					if (fresh) void markDone(app, file, fresh.names, fresh.event.title)
+				}
 			}
 		})
 		drawn.set(box, { el, component, key })
-	}
-
-	/** Marks a deadline note done, with an Undo notice; a failed write is reported. */
-	const markDone = async (file: TFile) => {
-		const fresh = entryOf(file)
-		if (!fresh) return
-		// A vault that reads done from another property (a `Status`) gets the word there, not a tick.
-		const textual = fresh.names.done[0].toLowerCase() !== PROP.done.toLowerCase()
-		const undo = await reportFailure('mark it done', () =>
-			patchNote(app, file, { set: {}, remove: [], add: {}, drop: {} }, fresh.names, (properties) => {
-				properties[PROP.done] = doneValueFor(properties[PROP.done], textual)
-			})
-		)
-		if (undo) undoNotice(`Marked ${fresh.event.title.trim() || '(No title)'} done.`, undo)
 	}
 
 	const drawAll = () => {

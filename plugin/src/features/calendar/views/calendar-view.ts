@@ -27,7 +27,7 @@ import { readEntry } from '../entry'
 import { calendarHost, type CalendarEntry } from '../host'
 import CalendarRoot from './CalendarRoot.svelte'
 import { filterWarning } from './filter-warning'
-import { feedOf, IncludedCalendar, type Feed } from './include'
+import { feedOf, feedWantsIncludes, IncludedCalendar, type Feed } from './include'
 import { CalendarModel } from './model.svelte'
 import { includeText, OPTION, readOptions, sameOptions, type CalendarKind, type Include } from './options'
 import { FLAG_FONT } from './flag-font'
@@ -67,6 +67,8 @@ export class CalendarBasesView extends BasesView {
 	#controller: QueryController
 	/** Where to hand the entries when this view is run for another calendar; null for an ordinary view. */
 	#feed: Feed | null = null
+	/** Fed, and also running its brought-in calendars (the Schedule sidebar's view). */
+	#feedIncludes = false
 	/** The calendar brought in, its entries so far, and why it couldn't be, if so. */
 	#included = new Map<string, { runner: IncludedCalendar; entries: CalendarEntry[]; problem: string | null }>()
 	/** The warning about this view's own filters and lists, kept apart from a brought-in calendar's problem. */
@@ -112,6 +114,7 @@ export class CalendarBasesView extends BasesView {
 		this.#started = true
 		const model = this.#model
 		this.#feed = feedOf(this.#el)
+		this.#feedIncludes = feedWantsIncludes(this.#el)
 		try {
 			const host = calendarHost()
 			model.settings = host.settings()
@@ -198,10 +201,6 @@ export class CalendarBasesView extends BasesView {
 			const ruleReminders = reminderRules.length ? remindersFor(reminderRules, read) : []
 			entries.push(withPattern({ ...entry, colorValue: this.#colorValue(result, properties), style, ruleReminders }, this.#model.options.pattern, properties))
 		}
-		if (this.#feed) {
-			this.#feed(entries)
-			return
-		}
 		// The brought-in calendars' notes, after this view's own, in the list's order; a note shown twice is
 		// shown once, as the first to show it reads it.
 		const shown = new Set(entries.map((e) => e.file.path))
@@ -212,6 +211,11 @@ export class CalendarBasesView extends BasesView {
 				entries.push(entry)
 			}
 		}
+		// A fed view hands them over instead of drawing; it has brought-in entries only when asked (`#bringIn`).
+		if (this.#feed) {
+			this.#feed(entries)
+			return
+		}
 		// A saved new event's note left out once the cache has read it is one this view's filters exclude.
 		this.#model.receive(entries, (path) => !!this.app.metadataCache.getCache(path)?.frontmatter)
 	}
@@ -221,7 +225,7 @@ export class CalendarBasesView extends BasesView {
 	 * those newly listed start, the rest keep running. In the list's order, which is the order they show in.
 	 */
 	#bringIn(): void {
-		const wanted = this.#feed ? [] : this.#model.options.includes
+		const wanted = this.#feed && !this.#feedIncludes ? [] : this.#model.options.includes
 		const keys = wanted.map(includeText)
 		for (const [key, { runner }] of this.#included) {
 			if (keys.includes(key)) continue

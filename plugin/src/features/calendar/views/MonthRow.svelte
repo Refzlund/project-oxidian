@@ -71,8 +71,7 @@
 			}
 		}
 		followPress(e, {
-			// A deadline's tag opens its note straight away (the design's "click a tag to open the note").
-			onTap: (p) => (model.deadlineOf(s) ? model.openNote(s.entry.file, p) : model.activate(s, p, root)),
+			onTap: (p) => model.activate(s, p, root),
 			onDrag: s.entry.pattern ? undefined : ghostAt,
 			onDrop: (p) => {
 				const target = valueUnder(doc, p.clientX, p.clientY, 'data-oxc-day')
@@ -113,8 +112,6 @@
 		e.preventDefault()
 		const root = origin()
 		if (!root) return
-		// A deadline's tag opens its note from the keyboard too, as a click does.
-		if (model.deadlineOf(s)) return model.openNote(s.entry.file, e)
 		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
 		model.activate(s, new MouseEvent('click', { clientX: rect.left, clientY: rect.bottom, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), root)
 	}

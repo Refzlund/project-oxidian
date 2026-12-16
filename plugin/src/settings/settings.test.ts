@@ -157,12 +157,12 @@ describe('how PDF pages look', () => {
 
 describe('calendar settings', () => {
 	test('both devices ring by default, snooze is 5 minutes, the clock follows the language', () => {
-		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars' })
+		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars', scheduleSource: '' })
 	})
 
 	test('saved choices are kept; anything else falls back to the default', () => {
-		expect(withDefaults({ calendar: { remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h', deadlineStyle: 'rings' } }).calendar).toEqual({ remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h', deadlineStyle: 'rings' })
-		expect(withDefaults({ calendar: { remindOnThisDevice: 'sometimes', snoozeMinutes: 0, clock: 12, deadlineStyle: 'lanes' } }).calendar).toEqual(defaultSettings.calendar)
+		expect(withDefaults({ calendar: { remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h', deadlineStyle: 'rings', scheduleSource: 'Cal.base#Month' } }).calendar).toEqual({ remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h', deadlineStyle: 'rings', scheduleSource: 'Cal.base#Month' })
+		expect(withDefaults({ calendar: { remindOnThisDevice: 'sometimes', snoozeMinutes: 0, clock: 12, deadlineStyle: 'lanes', scheduleSource: 3 } }).calendar).toEqual(defaultSettings.calendar)
 	})
 })
 

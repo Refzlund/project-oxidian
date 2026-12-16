@@ -315,6 +315,8 @@ export interface CalendarPluginSettings {
 	clock: ClockMode
 	/** The Schedule sidebar's Deadlines section; Obsidian's own, apart from the phone widget's. */
 	deadlineStyle: DeadlineStyle
+	/** The calendar view the Schedule sidebar shows, as `path.base#View`; '' for every event note in the Calendar Folders. */
+	scheduleSource: string
 }
 
 export interface OxidianSettings {
@@ -475,7 +477,7 @@ export const defaultSettings: OxidianSettings = {
 		notebookNavigator: true
 	},
 	// Both the phone and the computer ring by default (Arthur: the app notifies "as well").
-	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars' }
+	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars', scheduleSource: '' }
 }
 
 /**
@@ -539,7 +541,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			remindOnThisDevice: oneOf(remindModes),
 			snoozeMinutes: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 240,
 			clock: oneOf(clockModes),
-			deadlineStyle: oneOf(deadlineStyles)
+			deadlineStyle: oneOf(deadlineStyles),
+			scheduleSource: (v) => typeof v === 'string'
 		}),
 		updates: section(data.updates, defaultSettings.updates, {
 			// The public release repository is never the user's own server; an earlier search could have saved it.

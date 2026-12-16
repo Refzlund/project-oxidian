@@ -34,6 +34,7 @@ import {
 	type PropertyPatch
 } from '@oxidian/calendar'
 import { locationText } from '../../locations/note-locations'
+import { deadlineValue } from './deadline-choices'
 
 /** The editor's fields. Times are minutes after midnight, in the event's own wall clock. */
 export interface EventForm {
@@ -67,6 +68,8 @@ export interface EventForm {
 	zone: string | null
 	/** A new event's note text (an existing note's text is edited in the note). */
 	notes: string
+	/** `Deadline` as written: the lead-up before the start ('7', '2 weeks'); '' when it isn't a deadline. */
+	deadline: string
 }
 
 /** Where a new event starts, as the views and commands ask for it (`NewEventDraft` without the folder). */
@@ -115,8 +118,18 @@ export function formFromDraft(draft: FormDraft): EventForm {
 		pauses: [],
 		changes: [],
 		zone: null,
-		notes: ''
+		notes: '',
+		deadline: ''
 	}
+}
+
+/**
+ * `Deadline` as the field shows it: its text, or any other value as written (`true`), so an unreadable
+ * one shows as an error that can be cleared rather than as "Not a deadline".
+ */
+function deadlineText(value: unknown): string {
+	if (value === null || value === undefined) return ''
+	return textOf(value) || String(value)
 }
 
 /** A property's value as one line of text ('' when it has none). */
@@ -152,7 +165,8 @@ export function formFromEvent(event: CalEvent, properties: Record<string, unknow
 		pauses: listOf(prop(properties, PROP.pauses)),
 		changes: listOf(prop(properties, PROP.changes)),
 		zone: event.allDay ? null : (textOf(prop(properties, PROP.zone)) || null),
-		notes: ''
+		notes: '',
+		deadline: deadlineText(prop(properties, PROP.deadline))
 	}
 }
 
@@ -248,6 +262,10 @@ export function fieldPatch(before: EventForm, after: EventForm): PropertyPatch {
 	text(PROP.repeat, before.repeat.trim(), after.repeat.trim())
 	text(PROP.until, before.until, after.until)
 	text(PROP.zone, before.allDay ? null : before.zone, after.allDay ? null : after.zone)
+	if (before.deadline.trim() !== after.deadline.trim()) {
+		if (after.deadline.trim()) patch.set[PROP.deadline] = deadlineValue(after.deadline)
+		else patch.remove.push(PROP.deadline)
+	}
 	if (typeof after.coordinates === 'string') patch.set[`${PROP.location} Coordinates`] = after.coordinates
 	else if (after.coordinates === null) patch.remove.push(`${PROP.location} Coordinates`)
 	if (!sameList(before.reminders, after.reminders)) {
@@ -288,7 +306,7 @@ export function timesPatch(form: EventForm): PropertyPatch {
  * @param form - the saved form
  * @param title - `Title`'s value from `nameForEvent` (null when the note's name is the title)
  */
-export function newNoteProperties(form: EventForm, title: string | null): Record<string, string | string[]> {
+export function newNoteProperties(form: EventForm, title: string | null): Record<string, string | number | string[]> {
 	const t = formTimes(form)
 	const props = newEventProperties({
 		start: t.start,
@@ -307,7 +325,9 @@ export function newNoteProperties(form: EventForm, title: string | null): Record
 	if (form.location.trim() && form.coordinates) props[`${PROP.location} Coordinates`] = form.coordinates
 	if (form.color) props[PROP.color] = form.color
 	if (!form.allDay && form.zone) props[PROP.zone] = form.zone
-	return props
+	const withDeadline: Record<string, string | number | string[]> = props
+	if (form.deadline.trim()) withDeadline[PROP.deadline] = deadlineValue(form.deadline)
+	return withDeadline
 }
 
 /** The event the form describes, as the engine reads it (for "no longer used" and the default reminders). */

@@ -32,6 +32,8 @@
 	import ReminderAdder from './ReminderAdder.svelte'
 	import { isReminderText } from './reminder-choices'
 	import RepeatBuilder from './RepeatBuilder.svelte'
+	import { CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, deadlineHint, NO_DEADLINE } from './deadline-choices'
+	import { parseDeadline } from '@oxidian/calendar'
 	import { choiceFor, CUSTOM, followStart, modelFromRule, repeatChoices, repeatPresets, ruleFromModel } from './repeat-model'
 
 	interface Props {
@@ -91,6 +93,23 @@
 	const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 	const problem = $derived(timesProblem(form))
 	const color = $derived(form.color ? colorCss(form.color) : automaticColor)
+	// The Deadline field: a preset lead-up, or "Custom…" with a text field (kept open once chosen).
+	let customDeadline = $state(untrack(() => deadlineChoice(initial.deadline) === CUSTOM_DEADLINE))
+	const deadlineSelected = $derived(customDeadline ? CUSTOM_DEADLINE : deadlineChoice(form.deadline))
+	// An unreadable Deadline the note already had blocks nothing: it's never written unless edited.
+	const deadlineValid = $derived(!form.deadline.trim() || form.deadline.trim() === initial.deadline.trim() || parseDeadline(form.deadline.trim()) !== null)
+	const deadlineReadable = $derived(!form.deadline.trim() || parseDeadline(form.deadline.trim()) !== null)
+	const deadlineLine = $derived(deadlineHint(form.deadline, form.startDay, form.allDay ? null : form.startMinutes))
+
+	function pickDeadline(value: string) {
+		customDeadline = value === CUSTOM_DEADLINE
+		if (value === CUSTOM_DEADLINE) {
+			if (!form.deadline.trim()) form.deadline = '7'
+			return
+		}
+		form.deadline = value === NO_DEADLINE ? '' : value
+	}
+
 	const repeating = $derived(!!form.repeat.trim())
 	const repeatValid = $derived(!repeating || !!parseRule(form.repeat))
 	const choices = $derived(repeatChoices(form.startDay, form.repeat))
@@ -130,7 +149,7 @@
 
 	/** Saves the form; with `open`, the note opens once it is saved (Save and open, new events only). */
 	async function save(open = false) {
-		if (saving || problem || !repeatValid || zoneProblem) return
+		if (saving || problem || !repeatValid || !deadlineValid || zoneProblem) return
 		saving = true
 		try {
 			await onsave($state.snapshot(form) as EventForm, open)
@@ -309,6 +328,25 @@
 	</div>
 
 	<div class="oxc-section oxc-grid">
+		<span class="oxc-label oxc-top">Deadline</span>
+		<div class="oxc-control oxc-field">
+			<select class={['dropdown', { 'is-invalid': !deadlineReadable }]} aria-label="Deadline" value={deadlineSelected} onchange={(event) => pickDeadline(event.currentTarget.value)}>
+				<option value={NO_DEADLINE}>Not a deadline</option>
+				{#each DEADLINE_PRESETS as preset (preset.value)}<option value={preset.value}>{preset.label}</option>{/each}
+				<option value={CUSTOM_DEADLINE}>Custom…</option>
+			</select>
+			{#if customDeadline}
+				<input type="text" aria-label="Deadline lead-up" placeholder="7, 2 weeks, 3 hours" bind:value={form.deadline} />
+			{/if}
+			{#if !deadlineReadable}
+				<div class="oxc-error">"{form.deadline}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours"{deadlineValid ? '; it is kept as written' : '; it can\'t be saved as it is'}.</div>
+			{:else if deadlineLine}
+				<div class="oxc-hint">{deadlineLine}</div>
+			{/if}
+		</div>
+	</div>
+
+	<div class="oxc-section oxc-grid">
 		<span class="oxc-label oxc-top">Repeat</span>
 		<div class="oxc-control oxc-field">
 			<select class={['dropdown', { 'is-invalid': !repeatValid }]} aria-label="Repeat" value={selected} onchange={(event) => pickRepeat(event.currentTarget.value)}>
@@ -385,9 +423,9 @@
 		{/if}
 		<button type="button" onclick={oncancel}>Cancel</button>
 		{#if isNew}
-			<button type="button" class="oxc-save-open" disabled={saving || !!problem || !repeatValid || !!zoneProblem} onclick={() => save(true)}>Save and open<KeyHint mod /></button>
+			<button type="button" class="oxc-save-open" disabled={saving || !!problem || !repeatValid || !deadlineValid || !!zoneProblem} onclick={() => save(true)}>Save and open<KeyHint mod /></button>
 		{/if}
-		<button type="button" class="mod-cta" disabled={saving || !!problem || !repeatValid || !!zoneProblem} onclick={() => save()}>Save<KeyHint /></button>
+		<button type="button" class="mod-cta" disabled={saving || !!problem || !repeatValid || !deadlineValid || !!zoneProblem} onclick={() => save()}>Save<KeyHint /></button>
 	</div>
 </div>
 

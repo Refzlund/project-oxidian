@@ -16,8 +16,8 @@ import { formatRule } from './repeat';
 
 /** Edits to one note's properties. Lists are changed item by item, so two devices adding items both keep theirs. */
 export interface PropertyPatch {
-	/** Properties to set (replacing their value). */
-	set: Record<string, string | string[]>;
+	/** Properties to set (replacing their value); a number stays a number (`Deadline: 7`). */
+	set: Record<string, string | number | string[]>;
 	/** Properties to remove. */
 	remove: string[];
 	/** Items to add to list properties. */

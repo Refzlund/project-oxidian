@@ -2,16 +2,21 @@
 	──────────────────────────────
 	   The Schedule sidebar's list
 	──────────────────────────────
-	What the Schedule sidebar shows, worked out from the vault's event notes: the deadlines present now
+	What the Schedule sidebar shows, worked out from the entries of the calendar it follows: the deadlines present now
 	(overdue first, then by due date), then the coming days with their entries, each deadline also on its
 	due day with its countdown. Pure: the sidebar (schedule-sidebar.ts) supplies the notes and the clock.
 */
 
-import { addDays, colorOf, expand, presentDeadlines, toInstant, type CalEvent, type Day, type DeadlineState, type Occurrence } from '@oxidian/calendar'
+import { addDays, expand, presentDeadlines, toInstant, type CalEvent, type Day, type DeadlineState, type Occurrence } from '@oxidian/calendar'
 import { compareShown, lastDayOf, type Shown } from './occurrences'
 
-/** An event note, as the reminder service reads them (`ReminderService.notes`). */
-export type AgendaNote = CalEvent & { path: string }
+/** An entry the sidebar lists: its note, its event, and the colour its calendar draws it in. */
+export interface AgendaNote {
+	path: string
+	event: CalEvent
+	/** As its calendar view colours it (its own Color, a Style rule, Colour by, else the default). */
+	color: string
+}
 
 /** A present deadline in the Deadlines section. */
 export interface AgendaDeadline {
@@ -53,28 +58,26 @@ export interface Agenda {
  * @param nowMinutes - minutes after midnight now
  * @param zone - the viewer's IANA zone
  * @param dayCount - how many days from today to list
- * @param defaultColor - the Calendars note's default colour, for notes without their own
  * @returns today always (empty or not), then each later day that has something
  */
-export function agendaFor(notes: readonly AgendaNote[], today: Day, nowMinutes: number, zone: string, dayCount: number, defaultColor: string): Agenda {
+export function agendaFor(notes: readonly AgendaNote[], today: Day, nowMinutes: number, zone: string, dayCount: number): Agenda {
 	const now = toInstant(today, nowMinutes, zone)
-	const colorOfNote = (note: AgendaNote) => colorOf(note.color, null, defaultColor)
-	const titleOf = (note: AgendaNote) => note.title.trim() || '(No title)'
+	const titleOf = (note: AgendaNote) => note.event.title.trim() || '(No title)'
 
-	const present = presentDeadlines(notes.map((note) => ({ item: note, event: note })), now, zone)
-	const deadlines = present.map(({ item, state }) => ({ path: item.path, title: titleOf(item), color: colorOfNote(item), state }))
+	const present = presentDeadlines(notes.map((note) => ({ item: note, event: note.event })), now, zone)
+	const deadlines = present.map(({ item, state }) => ({ path: item.path, title: titleOf(item), color: item.color, state }))
 	const dueByPath = new Map(present.map(({ item, state }) => [item.path, state]))
 
 	const last = addDays(today, dayCount - 1)
 	const byDay = new Map<Day, AgendaItem[]>()
 	for (const note of notes) {
-		for (const occurrence of expand(note, today, last, zone)) {
+		for (const occurrence of expand(note.event, today, last, zone)) {
 			const due = dueByPath.get(note.path)
 			const item: AgendaItem = {
 				key: `${note.path}|${occurrence.original}`,
 				path: note.path,
 				title: titleOf(note),
-				color: colorOfNote(note),
+				color: note.color,
 				occurrence,
 				deadline: due && due.occurrence.original === occurrence.original ? due : null
 			}

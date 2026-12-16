@@ -21,7 +21,8 @@
 	→ GOTCHA: if Obsidian changes those internals, the calendar says it couldn't bring the other one in,
 	  and shows its own entries as before.
 	→ One level only: a view that is brought in doesn't bring in its own "Bring in a calendar", so two
-	  calendars that bring in each other can't loop.
+	  calendars that bring in each other can't loop. A view run for the Schedule sidebar is the one
+	  exception (`withIncludes`): it brings in its calendars, and those, being fed, bring in none.
 */
 
 import { Component, type App, type QueryController, type TFile } from 'obsidian'
@@ -31,8 +32,8 @@ import type { Include } from './options'
 /** What a view run for another calendar hands over: its entries, read with its own options. */
 export type Feed = (entries: CalendarEntry[]) => void
 
-/** The elements other calendars are run in, and where each hands its entries. */
-const FEEDS = new WeakMap<Element, Feed>()
+/** The elements other calendars are run in, where each hands its entries, and whether with its brought-in ones. */
+const FEEDS = new WeakMap<Element, { feed: Feed; withIncludes: boolean }>()
 
 /** The marker class of the element another calendar is run in. */
 const FEED_CLASS = 'oxc-feed'
@@ -42,12 +43,13 @@ const FEED_CLASS = 'oxc-feed'
  * only scans while it is; see the GOTCHA), taking no room and never seen or clicked. The calendar view
  * run inside it hands its entries to `feed` instead of drawing.
  * @param parent - where it goes (a view's element, or the document's body)
+ * @param withIncludes - the view also runs the calendars it brings in and hands their entries over too
  * @returns the element and how to remove it
  */
-export function feedRoot(parent: HTMLElement, feed: Feed): { root: HTMLElement; remove: () => void } {
+export function feedRoot(parent: HTMLElement, feed: Feed, withIncludes = false): { root: HTMLElement; remove: () => void } {
 	const root = parent.createDiv({ cls: FEED_CLASS, attr: { 'aria-hidden': 'true' } })
 	root.setCssStyles({ position: 'absolute', width: '0', height: '0', overflow: 'hidden', visibility: 'hidden', pointerEvents: 'none' })
-	FEEDS.set(root, feed)
+	FEEDS.set(root, { feed, withIncludes })
 	return {
 		root,
 		remove: () => {
@@ -63,6 +65,15 @@ export function feedRoot(parent: HTMLElement, feed: Feed): { root: HTMLElement; 
  * @param el - the view's own container element
  */
 export function feedOf(el: HTMLElement): Feed | null {
+	return feedEntryOf(el)?.feed ?? null
+}
+
+/** Whether a fed view should also run the calendars it brings in (see `feedRoot`). */
+export function feedWantsIncludes(el: HTMLElement): boolean {
+	return feedEntryOf(el)?.withIncludes ?? false
+}
+
+function feedEntryOf(el: HTMLElement): { feed: Feed; withIncludes: boolean } | null {
 	const root = el.closest(`.${FEED_CLASS}`)
 	return root ? (FEEDS.get(root) ?? null) : null
 }
@@ -188,7 +199,8 @@ export class IncludedCalendar extends Component {
 			this.report({ problem: `Couldn't bring in ${file.basename} › ${name}: only a Month, Week and day or Schedule view can be brought in.` })
 			return
 		}
-		if (this.#root) FEEDS.set(this.#root, (entries) => this.report({ entries, name: file.basename }))
+		// A brought-in calendar never brings in its own (one level only; see the section note).
+		if (this.#root) FEEDS.set(this.#root, { feed: (entries) => this.report({ entries, name: file.basename }), withIncludes: false })
 		controller.setQueryAndView(parsed, name)
 	}
 
