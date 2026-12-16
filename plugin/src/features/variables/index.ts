@@ -103,10 +103,9 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const typesetWhenAsked = typesettingLoader(loadMathJax, () => service.refresh.all())
 	const typesettingWanted = () => plugin.settings.data.math.enabled && plugin.settings.data.math.typesetAnswers !== 'never'
 	typesetWhenAsked(typesettingWanted())
-	// An answer's fractions are written and drawn at the size the settings choose; set before the redraw below.
-	setAnswerFractions(plugin.settings.data.math.answerFractions)
+	// Before the listener below, so a change of the setting redraws answers at the new size.
+	followAnswerFractions(plugin.settings)
 	plugin.settings.onChange(() => {
-		setAnswerFractions(plugin.settings.data.math.answerFractions)
 		changed()
 		rerenderReadingViews(plugin)
 		typesetWhenAsked(typesettingWanted())
@@ -116,6 +115,18 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.register(onRatesChanged(() => service.refresh.all()))
 
 	return service
+}
+
+/**
+ * @description Writes and draws answers' fractions (`setAnswerFractions`) at the size the settings choose ("Answers
+ * as fractions"), now and whenever the settings change. Side effects: the size answers are written at, and a
+ * listener on the settings (called in the order listeners were added: add it before one that redraws answers).
+ * @param settings - the plugin's settings
+ */
+export function followAnswerFractions(settings: Pick<OxidianPlugin['settings'], 'data' | 'onChange'>) {
+	const follow = () => setAnswerFractions(settings.data.math.answerFractions)
+	follow()
+	settings.onChange(follow)
 }
 
 /**

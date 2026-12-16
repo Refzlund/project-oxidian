@@ -198,7 +198,7 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	})
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
-		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
+		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document, () => typedFractionSize(settings.data.math))
 		plugin.register(() => keyboard.dispose())
 		runtime.configureField(keyboard.configure)
 	}

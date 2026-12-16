@@ -359,6 +359,17 @@ describe('a pick from the palette', () => {
 			await settle()
 			expect(view.state.doc.toString()).toBe('Area $x\\dfrac{2\\frac{}{}}{}$ now')
 			view.destroy()
+			// In a power the Fraction is `\frac`, as `/` typed there makes it, whatever the setting.
+			host.fraction = 'dfrac'
+			const powered = await inFormula('Area $x^{3}$| now')
+			// The caret after the 3, in the power (a press there).
+			const inPower = fieldsOf(powered)[0]
+			inPower.position = [...Array(inPower.lastOffset + 1).keys()].find((at) => at > 0 && inPower.getValue(at - 1, at, 'latex') === '3')!
+			press(powered)
+			latest!.pick(itemNamed('Fraction'))
+			await settle()
+			expect(powered.state.doc.toString()).toBe('Area $x^{3\\frac{}{}}$ now')
+			powered.destroy()
 		} finally {
 			host.fraction = 'frac'
 		}

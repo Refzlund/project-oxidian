@@ -102,6 +102,30 @@ describe('an answer’s fractions follow the setting, drawn and written alike', 
 		expect([typesetLatex(half, 'needed'), latexToWrite(half)]).toEqual(['\\dfrac{1}{2}', ' $\\dfrac{1}{2}$'])
 	})
 
+	test('the plugin follows the setting from the start and as it changes, before the redraw a change asks for', async () => {
+		const { followAnswerFractions } = await import('./index')
+		const listeners: (() => void)[] = []
+		const settings = {
+			data: { math: { answerFractions: 'frac' as 'dfrac' | 'frac' } },
+			onChange: (listener: () => void) => {
+				listeners.push(listener)
+				return () => {}
+			}
+		}
+		const [half] = answersOf('EXACTLY(1/3 + 1/6) =')
+		followAnswerFractions(settings as never)
+		expect(latexToWrite(half)).toBe(' $\\frac{1}{2}$')
+		// A redraw registered after it (as `registerVariables` registers its own) draws at the new size.
+		const redrawn: (string | null)[] = []
+		settings.onChange(() => redrawn.push(typesetLatex(half, 'needed')))
+		settings.data.math.answerFractions = 'dfrac'
+		for (const listener of listeners) listener()
+		expect([redrawn, latexToWrite(half)]).toEqual([['\\dfrac{1}{2}'], ' $\\dfrac{1}{2}$'])
+		settings.data.math.answerFractions = 'frac'
+		for (const listener of listeners) listener()
+		expect(redrawn.at(-1)).toBe('\\frac{1}{2}')
+	})
+
 	test('what is written at either size reads back as the same value', () => {
 		for (const size of ['dfrac', 'frac'] as const) {
 			setAnswerFractions(size)

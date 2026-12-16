@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { configureTyping, conversionChoices, conversionsListed, fractionConversion, inlineShortcuts, switchConversion, timesConversion, wordPause } = await import(
+const { configureTyping, conversionChoices, conversionsListed, fractionConversion, inlineShortcuts, keepFractionsLineSize, switchConversion, timesConversion, wordPause } = await import(
 	'./conversions'
 )
 const { calculateLatex } = await import('../variables/latex/calculate')
@@ -254,6 +254,39 @@ describe('typing in a field', () => {
 			expect(await made('e^/2')).toEqual([size, 'e^/2', 'e^{\\frac{2}{\\placeholder{}}}'])
 			// Left by typing on, the next fraction is the line's again.
 			expect(await made('x^2=1/2')).toEqual([size, 'x^2=1/2', `x^2=\\${size}12`])
+			// A root's index is set small too; its radicand isn't.
+			for (const [box, latex] of [
+				[0, '\\sqrt[\\frac12]{\\placeholder{}}'],
+				[1, `\\sqrt[\\placeholder{}]{\\${size}12}`]
+			] as const) {
+				const field = await fieldWith([], [], undefined, size)
+				field.value = '\\sqrt[\\placeholder{}]{\\placeholder{}}'
+				const boxes = [...Array(field.lastOffset + 1).keys()].filter((at) => at > 0 && field.getValue(at - 1, at, 'latex') === '\\placeholder{}')
+				pressAt(field, boxes[box])
+				await typeInField(field, '1/2')
+				expect([size, box, field.getValue('latex')]).toEqual([size, box, latex])
+				field.remove()
+			}
+		}
+	})
+
+	test('a field a line high (a spreadsheet cell’s) makes every fraction `\\frac`, typed or mixed, whatever the setting', async () => {
+		for (const size of ['dfrac', 'frac'] as const) {
+			for (const [text, latex] of [
+				['1/2', '\\frac12'],
+				['1 1/2', '1\\frac12'],
+				['x^2/3', 'x^{\\frac23}']
+			]) {
+				const field = runtime.createField(window.document as unknown as Document, { display: false, phone: false })
+				configureTyping(field, new Set(), () => new Set(), 'dot', size)
+				keepFractionsLineSize(field)
+				body().appendChild(field)
+				await settle()
+				field.focus()
+				await typeInField(field, text)
+				expect([size, text, field.getValue('latex')]).toEqual([size, text, latex])
+				field.remove()
+			}
 		}
 	})
 

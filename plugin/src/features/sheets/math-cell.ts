@@ -59,6 +59,7 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
+import { keepFractionsLineSize } from '../maths-editor/conversions'
 import { emptyInline, fieldLatex, nameBoxNames, writtenLatex } from '../maths-editor/latex-edit'
 import { insertIntoField } from '../maths-editor/insert-maths'
 import { spokenNames } from '../maths-editor/name-speech'
@@ -423,6 +424,8 @@ export function cellFieldKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ct
  */
 export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: string, callbacks: MathCellCallbacks, press: PressPoint | null = null): MathfieldElement {
 	const field = editor.runtime.createField(doc, { display: false, phone: editor.mathsKeyboard(), readOnly: false })
+	// A cell is a line high: a full-size fraction (`\dfrac`, the setting's default for typed ones) would be cut off.
+	keepFractionsLineSize(field)
 	// Presses reach MathLive, under Obsidian's `body { user-select: none }` (see the file note). Before the field
 	// goes on the page: MathLive decides there whether to listen for them at all.
 	field.style.userSelect = 'text'

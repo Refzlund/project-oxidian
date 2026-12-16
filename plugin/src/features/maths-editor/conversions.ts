@@ -9,9 +9,10 @@
 	  slash (`km/h`: `calculation-words.ts`).
 	- The fraction `/` makes is full size, `\dfrac`, as the settings choose by default (Arthur, 2026-12-16:
 	  a fraction typed out in a line of text was drawn small); off, `\frac`. MathLive's own key makes it
-	  (its binding's LaTeX changed on mount), but in a power, a subscript or a bound, at any depth, it is
-	  always `\frac` (`fractionSizeAt`), made here: a full-size fraction there would stand as tall as the
-	  line (`x^{\frac23}`).
+	  (its binding's LaTeX changed on mount), but in a power, a subscript, a bound or a root's index, at any
+	  depth, it is always `\frac` (`fractionSizeAt`), made here: a full-size fraction there would stand as
+	  tall as the line (`x^{\frac23}`). So is every fraction in a field a line high, a spreadsheet cell's
+	  (`keepFractionsLineSize`), which would cut a full-size one off. A palette pick asks the same.
 	- `=`, `<`, `>`, `,`, `)` and `*` typed straight on in a power or a subscript leave it first (`scriptEnders`):
 	  `x^2=4` is x² = 4, `x^2*3` is x²·3 (as the note's grammar reads it), and `solve(x^2=4,x)` types
 	  straight through (`)` then closes the bracket the power is in). A power rarely holds them; to put one there, move the caret into the power (an arrow key, a
@@ -464,13 +465,49 @@ function typeMixedFraction(field: MathfieldElement, digits: string, size: Fracti
 /** The fraction MathLive's `/` makes, with what is before the caret as its numerator and the caret in its denominator. */
 const fractionTemplate = (size: FractionSize) => `\\${size}{#@}{#?}`
 
+/** The fields a line high (a spreadsheet cell's, `keepFractionsLineSize`), whose fractions are always `\frac`. */
+const lineHighFields = new WeakSet<MathfieldElement>()
+
 /**
- * @description The size of the fraction `/` makes at a field's caret: the settings' (`size`), but always
- * `\frac` in a power, a subscript or a bound (see the file note).
+ * @description Makes every fraction made in a field `\frac`, whatever size the settings choose: the field is a
+ * line high (a spreadsheet cell's and its formula bar's, `sheets/math-cell.ts`), and a full-size fraction would
+ * be cut off at its top. Side effect: how `/` and a palette pick make a fraction there, from its next mount.
+ * @param field - a field just made, not yet mounted
+ */
+export function keepFractionsLineSize(field: MathfieldElement) {
+	lineHighFields.add(field)
+}
+
+/**
+ * @description Whether the caret is where maths is set small, at any depth: a power or a subscript (a big
+ * operator's bounds among them), or a root's index (MathLive's `above` of a `surd`, `\sqrt[3]{x}`).
+ * @param atom - the atom before the caret (`caretAtom`)
+ */
+function inSmallMaths(atom: ModelAtom | undefined): boolean {
+	for (let at = atom; at; at = at.parent) {
+		if (at.parentBranch === 'above' && at.parent?.type === 'surd') return true
+	}
+	return inScript(atom)
+}
+
+/**
+ * @description The size of a fraction a field's own fractions are made at, before the caret's place is asked:
+ * the settings' (`size`), but `\frac` in a field a line high (`keepFractionsLineSize`).
  * @param field - the field
  * @param size - the size the settings choose for typed fractions
  */
-const fractionSizeAt = (field: MathfieldElement, size: FractionSize): FractionSize => (inScript(caretAtom(field)) ? 'frac' : size)
+export const fieldFractionSize = (field: MathfieldElement, size: FractionSize): FractionSize => (lineHighFields.has(field) ? 'frac' : size)
+
+/**
+ * @description The size of a fraction made at a field's caret, by `/` or a palette pick (see the file note): the
+ * settings' (`size`), but always `\frac` in a field a line high, and in a power, a subscript, a bound or a root's
+ * index, where a full-size fraction would stand as tall as the line.
+ * @param field - the field
+ * @param size - the size the settings choose for typed fractions
+ * @example fractionSizeAt(field, 'dfrac') // 'frac' with the caret in `x^{2}`, 'dfrac' after it
+ */
+export const fractionSizeAt = (field: MathfieldElement, size: FractionSize): FractionSize =>
+	inSmallMaths(caretAtom(field)) ? 'frac' : fieldFractionSize(field, size)
 
 /**
  * @description Starts a fraction of another size than the one MathLive's `/` key is bound to make (a power's:
@@ -543,8 +580,15 @@ export function configureTyping(
 	const leftArrow = operatorLatex(off, leftArrowConversion)
 	const times = off.has(timesConversion) ? null : timesSigns[timesSign].latex
 	const fractions = !off.has(fractionConversion)
-	// What MathLive's `/` key does: a plain slash, or a fraction of the size chosen; its own `\frac` as it is.
-	const slash = !fractions ? '/' : fraction === 'frac' ? null : fractionTemplate(fraction)
+	/**
+	 * What MathLive's `/` key does in this field: a plain slash, or a fraction of the field's size; null for its own
+	 * `\frac`. Asked at mount: a field a line high is marked as such once made (`keepFractionsLineSize`).
+	 */
+	const slash = (): string | null => {
+		if (!fractions) return '/'
+		const size = fieldFractionSize(field, fraction)
+		return size === 'frac' ? null : fractionTemplate(size)
+	}
 
 	// These can only be set while the field is mounted, and are MathLive's own again after every mount
 	// (CodeMirror redrawing a line takes the field out and puts it back: `mathlive-runtime.ts`).
@@ -555,9 +599,10 @@ export function configureTyping(
 		field.inlineShortcuts = shortcuts
 		const own = field.onInsertStyle
 		if (own && own !== insertStyle) field.onInsertStyle = insertStyle = withoutLeakedStyle(field, own)
-		if (slash === null) return
+		const command = slash()
+		if (command === null) return
 		field.keybindings = field.keybindings.map((binding) =>
-			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', slash] } : binding
+			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', command] } : binding
 		)
 	})
 
@@ -726,7 +771,7 @@ export function configureTyping(
 			const size = fractionSizeAt(field, fraction)
 			if (typeMixedFraction(field, numerator, size)) return true
 			// Another size than the key's (a power's), made here as the key makes its own; a slash where no key would make one.
-			if (size !== fraction && named && typeFraction(field, size)) return true
+			if (size !== fieldFractionSize(field, fraction) && named && typeFraction(field, size)) return true
 		}
 		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
 		// behind the keyword, an arrow or a unit's slash (see the file note), isn't typed.

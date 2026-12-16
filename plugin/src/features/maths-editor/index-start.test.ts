@@ -188,6 +188,31 @@ describe('starting the maths editor', () => {
 		}
 	})
 
+	test('a fraction typed into a spreadsheet cell’s formula is `\\frac` whatever the setting: a cell is a line high', async () => {
+		const { mathCellField } = await import('../sheets/math-cell')
+		for (const fullSize of [true, false]) {
+			const { plugin, runtime } = await start()
+			plugin.settings.data.math.fullSizeFractions = fullSize
+			const field = mathCellField({ runtime, mathsKeyboard: () => false }, window.document as unknown as Document, '', {
+				update: () => {},
+				commit: () => {},
+				cancel: () => {},
+				blur: () => {}
+			})
+			body().appendChild(field)
+			started.push({ dispose: () => field.remove() })
+			await settle()
+			await typeInField(field, '1/2+x^1/2')
+			expect([fullSize, field.getValue('latex')]).toEqual([fullSize, '\\frac{1}{2+x^{\\frac12}}'])
+		}
+		// A note's field beside it still makes the setting's size.
+		const { runtime } = await start()
+		const note = await mountedField(runtime)
+		note.focus()
+		await typeInField(note, '1/2')
+		expect(note.getValue('latex')).toBe('\\dfrac12')
+	})
+
 	test('the editor, `$` and the palette are given for every editor (parts 1 and 4)', async () => {
 		const { extensions, listeners } = await start()
 		const view = new EditorView({ state: EditorState.create({ extensions }), parent: body() })
@@ -314,7 +339,7 @@ describe('starting the maths editor', () => {
 	test('the maths keyboard is set up only where it may show, and taken down on unload (part 5)', async () => {
 		// The test window's, as `startMathsEditor` reads it (`window` is the test DOM's global).
 		const keyboard = (globalThis.window as Window).mathVirtualKeyboard
-		const ourId = keyboardLayouts().flatMap((layout) => (typeof layout === 'string' ? [] : [layout.id ?? '']))[0]
+		const ourId = keyboardLayouts('dfrac').flatMap((layout) => (typeof layout === 'string' ? [] : [layout.id ?? '']))[0]
 		/** Whether the keyboard has our layouts (MathLive spells its own `default` out as it reads them back). */
 		const ours = () => JSON.stringify(keyboard.layouts).includes(ourId)
 		keyboard.layouts = ['default']

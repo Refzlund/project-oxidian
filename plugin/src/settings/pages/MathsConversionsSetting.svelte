@@ -63,7 +63,7 @@
 
 <SettingItem
 	name="Full-size fractions"
-	description="A fraction you make in a maths field, by typing / or with the palette's Fraction, is written \dfrac: as big in a line of text as in a maths block. Off: \frac, which a line of text draws smaller. In a power it is \frac either way. Takes effect in the next field you open."
+	description="A fraction you make in a maths field, by typing / or with the palette's Fraction, is written \dfrac: as big in a line of text as in a maths block. Off: \frac, which a line of text draws smaller. In a power, a root's index or a spreadsheet cell it is \frac either way. On the phone's maths keyboard the Fraction key follows this but can't tell a power apart, and the ÷ key always writes \frac. Takes effect in the next field you open."
 >
 	<Toggle label="Full-size fractions" checked={settings.data.math.fullSizeFractions} onchange={setFullSizeFractions} />
 </SettingItem>
