@@ -151,6 +151,8 @@ export class SyncEngine {
 	private readonly retryRemote = new Map<string, string>();
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
 	private readonly movesTo = new Map<string, number>();
+	/** Moves queued and not started yet, per source (a folder's ends in `/`): see `Ctx.movingFrom`. */
+	private readonly movesFrom = new Map<string, number>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
 	/**
@@ -258,7 +260,11 @@ export class SyncEngine {
 			saveConflictLog: () => ports.store.set('conflict-log', this.ctx.conflictLog),
 			refused: new Map(),
 			held: new Set(),
-			again: (path) => this.again.add(path)
+			again: (path) => this.again.add(path),
+			movingFrom: (path) => {
+				for (const from of this.movesFrom.keys()) if (from.endsWith('/') ? path.startsWith(from) : path === from) return true;
+				return false;
+			}
 		};
 		this.ctx.staging = new PluginStaging(this.ctx);
 	}
@@ -541,7 +547,7 @@ export class SyncEngine {
 	 * anything at the new place, so the files there arrive already covered by their mark.
 	 */
 	folderRenamed(from: string, to: string): void {
-		this.enqueueMove(`${to}/`, async () => {
+		this.enqueueMove(`${from}/`, `${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
 			// `rec` null: a file this device doesn't keep, renamed on the server only.
@@ -627,7 +633,7 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
-		this.enqueueMove(to, async () => {
+		this.enqueueMove(from, to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
@@ -1810,16 +1816,28 @@ export class SyncEngine {
 			});
 	}
 
-	/** Queues a move to `to` (a folder's ends in `/`), listed as pending there until it has run (`placeholderMayChange`). */
-	private enqueueMove(to: string, task: () => Promise<void>): void {
-		this.movesTo.set(to, (this.movesTo.get(to) ?? 0) + 1);
+	/**
+	 * Queues a move from `from` to `to` (a folder's both end in `/`). Listed as pending at `to` until it has run
+	 * (`placeholderMayChange`), and at `from` until it starts (`Ctx.movingFrom`): work ahead of it in the queue (a
+	 * read of the server's log, a pass) finds the file gone from `from`, and must neither delete it nor write it back
+	 * there. The move's own change, read back from the server's log, writes the note's document where it now is.
+	 */
+	private enqueueMove(from: string, to: string, task: () => Promise<void>): void {
+		const count = (moves: Map<string, number>, key: string, by: number) => {
+			const n = (moves.get(key) ?? 0) + by;
+			if (n > 0) moves.set(key, n);
+			else moves.delete(key);
+		};
+		count(this.movesTo, to, 1);
+		count(this.movesFrom, from, 1);
 		this.enqueue(async () => {
+			// Not pending at `from` from here on: the move's own look at `from` (a note renamed to `.txt`) is a delete.
+			// → NOTE: kept until the end, that delete would only wait for the next pass's scan; no test tells the two apart.
+			count(this.movesFrom, from, -1);
 			try {
 				await task();
 			} finally {
-				const left = (this.movesTo.get(to) ?? 1) - 1;
-				if (left > 0) this.movesTo.set(to, left);
-				else this.movesTo.delete(to);
+				count(this.movesTo, to, -1);
 			}
 		});
 	}

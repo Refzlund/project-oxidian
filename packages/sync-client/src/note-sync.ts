@@ -26,7 +26,9 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	const rec = ctx.tree.get(path);
 	const stat = await ctx.fs.stat(path);
 	if (!stat) {
-		if (rec) await deleteNote(ctx, path, rec);
+		// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
+		// without the note's id and history, nor any edit from elsewhere since. The move decides.
+		if (rec && !ctx.movingFrom(path)) await deleteNote(ctx, path, rec);
 		return;
 	}
 	if (!byContent && unchanged(rec, stat)) return;
@@ -214,6 +216,9 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 	const stat = await ctx.fs.stat(path);
 	// An editor letting go of a note whose file was deleted or moved meanwhile mustn't bring the file back.
 	if (!stat && leaving) return;
+	// Nor one whose file was moved in the vault, with the move queued behind this: written back here, it would stay
+	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
+	if (!stat && rec && ctx.movingFrom(path)) return;
 	const disk = stat ? await ctx.fs.readText(path) : null;
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
