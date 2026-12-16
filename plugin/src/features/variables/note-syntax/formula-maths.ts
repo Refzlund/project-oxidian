@@ -16,14 +16,19 @@
 	  past the closing `$` keeps that reading, so `$A$1`, `A$1`, `$A1:$B1`, `$tax*$rate`, `$5*$ 2` (money), `"$5"`
 	  and a sheet called `'X$'` are never maths; one whose reading stopped at or before it was `#ERROR!` before.
 	  Half 1 alone would read `=$A1+$B1` as the maths `A1+`.
-	→ KEY: the sheet's editing tokenizer (`sheets/engine/tokens.ts`) reads the same spans (`formulaMathsAt`), so
-	  shifting references when rows move never rewrites a letter inside the maths (`=$\frac{A1}{2}$` stays so).
+	→ KEY: the sheet's editing tokenizer (`sheets/engine/tokens.ts`) never decides this itself: it takes the spans
+	  from one reading of the expression by the grammar (`notations.ts` `formulaMathsSpans`), with everything read
+	  before each `$` as context (an array's `{` makes its `}` a token, so `{$A1}*$b` reads through its `$`). So
+	  shifting references when rows move never rewrites a letter inside the maths (`=$\frac{A1}{2}$` stays so),
+	  nor treats a reference as maths.
+	→ NOTE: linear: half 1 reads only up to the next `$` (`inlineMathsClose`), and half 2 reads the formula only up
+	  to the closing `$` (`readTokens`' `until`), so checking every `$` of a formula reads it about twice.
 	→ NOTE: only a spreadsheet has this notation (`notations.ts`): in a note `$…$` is maths already.
 	→ NOTE: the maths reads no variables and no cells, as typed maths reads none: `=$x^2$` is no value of `$x`.
 */
 
 import type { PrefixRule, Notation } from './grammar'
-import { inlineSpans } from '../inline'
+import { inlineMathsClose } from '../inline'
 import { readTokens, type Token, type TokenReader } from './tokens'
 
 /** A formula's maths found at a `$`: where it ends (just after its closing `$`) and its LaTeX. */
@@ -50,10 +55,9 @@ export function mathsSpanAt(text: string, at: number): MathsSpan | null {
 		const display = displayMaths.exec(text)
 		return display ? { end: at + display[0].length, latex: display[1] } : null
 	}
-	// (From `at` on, so nothing before the `$`, emphasis or code, changes how the note's rule reads it.)
-	const first = inlineSpans(text.slice(at))[0]
-	if (!first || first.from !== 0) return null
-	return { end: at + first.to, latex: text.slice(at + 1, at + first.to - 1) }
+	// (As a text starting at `at` reads it, so nothing before the `$`, emphasis or code, changes it.)
+	const close = inlineMathsClose(text, at)
+	return close === -1 ? null : { end: close + 1, latex: text.slice(at + 1, close) }
 }
 
 /**
@@ -64,8 +68,9 @@ export function mathsSpanAt(text: string, at: number): MathsSpan | null {
 export function formulaMathsAt(text: string, at: number, plainReaders: readonly TokenReader[], before: readonly Token[] = []): MathsSpan | null {
 	const span = mathsSpanAt(text, at)
 	if (!span) return null
-	const { stoppedAt } = readTokens(text, plainReaders, at, before)
-	// (The closing `$` is at `span.end - 1`: a reading that stopped there or before never got past it.)
+	// (Read only until a token reaches past the closing `$`, at `span.end - 1`: a reading that stopped there or
+	// before never got past it.)
+	const { stoppedAt } = readTokens(text, plainReaders, at, before, span.end)
 	return stoppedAt !== null && stoppedAt < span.end ? span : null
 }
 

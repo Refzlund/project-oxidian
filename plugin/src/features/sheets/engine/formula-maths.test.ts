@@ -7,11 +7,18 @@
 
 import { describe, expect, test } from 'bun:test'
 import { drawnAsMarkdown, shownText } from '../display'
-import { excelExpression } from '../excel-formula'
+import { cellAt } from '../edit'
+import { readXlsx } from '../xlsx-read'
+import { writeXlsx } from '../xlsx-write'
+import { formulaMathsAt } from '../../variables/note-syntax/formula-maths'
+import { formulaMathsSpans } from '../../variables/note-syntax/notations'
+import type { Token as NoteToken } from '../../variables/note-syntax/tokens'
+import { splitInput } from './input'
 import { childNodes, parseFormula, type Node } from './parse'
 import { shiftFormula } from './refs'
 import { tokenize } from './tokens'
-import { valueOf, workbookWith } from './workbook-fixture'
+import { Workbook } from './workbook'
+import { spreadsheetWith, valueOf, workbookWith } from './workbook-fixture'
 
 /** Every `maths` node of a tree, in written order, as `[latex, start, end]`. */
 function mathsNodes(node: Node): [string, number, number][] {
@@ -71,21 +78,56 @@ describe('a $…$ formula is an operand of a = formula', () => {
 		'=LEN("$x$")',
 		"=$a+'X$'!A1",
 		"=$a+'X$ Y'!A1",
-		'=$a*{{$b}}'
+		'=$a*{{$b}}',
+		// An array's `}` is read only inside the array: the `$` after it is no closing `$`.
+		'=SUM({$A1,$B1})+$C1',
+		'=MMULT({1,$a},{2;3})*$A$1',
+		'={1,$a}*A1*$b'
 	])('%s keeps its reading: no maths in it', (formula) => {
 		expect(parsedMaths(formula)).toEqual([])
 		expect(tokenMaths(formula)).toEqual([])
 	})
 
-	test('Excel has no formula for it: such a formula goes out as its value', () => {
-		const parsed = parseFormula('=$\\frac12$*2')
-		if (!parsed.ok) throw new Error('did not parse')
-		expect(excelExpression(parsed.node, '=$\\frac12$*2')).toBeNull()
+	test('Excel has no formula for it: the xlsx holds its value, and a formula reading it stays a formula', () => {
+		const spreadsheet = spreadsheetWith({ A1: '=$\\frac12$*2', B1: '=A1+1' })
+		const back = readXlsx(writeXlsx(spreadsheet, new Workbook(spreadsheet)).bytes).spreadsheet
+		expect(cellAt(back, 's1', { row: 0, col: 0 })?.input).toBe('1')
+		expect(cellAt(back, 's1', { row: 0, col: 1 })?.input).toBe('=A1+1')
 	})
 
 	test('a reference inside the maths is no reference: moving rows leaves it as written', () => {
 		expect(shiftFormula('=$\\frac{A1}{2}$+A1', 1, 0)).toBe('=$\\frac{A1}{2}$+A2')
 		expect(shiftFormula('=$A1+$B1', 1, 0)).toBe('=$A2+$B2')
+	})
+
+	test('references after an array move as they did: the array is read before any $ is judged', () => {
+		expect(shiftFormula('=SUM({$A1,$B1})+$C1', 1, 0)).toBe('=SUM({$A2,$B2})+$C2')
+		expect(shiftFormula('=MMULT({1,$a},{2;3})*$A$1', 0, 1)).toBe('=MMULT({1,$a},{2;3})*$A$1')
+		expect(shiftFormula('={1,$a}*A1*$b', 1, 0)).toBe('={1,$a}*A2*$b')
+	})
+
+	test('the editing tokenizer finds the maths the grammar reads, in every formula that parses', () => {
+		// (Seeded, so a failing formula can be found again.)
+		let state = 20261216
+		const random = () => {
+			state = (state * 1103515245 + 12345) % 2147483648
+			return state / 2147483648
+		}
+		const pieces = ['$A1', '$B$1', 'A$1', '$a', '$x', '$', '{', '}', ',', ';', '1', '2', '+', '*', '(', ')', '"$"', '$5', '\\frac12', '^2', 'SUM(', 'x', ' ', "'X$'!A1"]
+		let parsed = 0
+		let withMaths = 0
+		for (let n = 0; n < 12000; n++) {
+			const length = 2 + Math.floor(random() * 9)
+			const formula = `=${Array.from({ length }, () => pieces[Math.floor(random() * pieces.length)]).join('')}`
+			if (!parseFormula(formula).ok) continue
+			parsed++
+			const maths = parsedMaths(formula)
+			if (maths.length) withMaths++
+			expect([formula, tokenMaths(formula)]).toEqual([formula, maths])
+		}
+		// (Enough of them parse, and hold maths, for this to say something.)
+		expect(parsed).toBeGreaterThan(300)
+		expect(withMaths).toBeGreaterThan(30)
 	})
 })
 
@@ -121,5 +163,42 @@ describe('the value of a $…$ formula in a = formula', () => {
 		expect(valueOf(book, 'C3')).toMatchObject({ kind: 'quantity', value: 10, unit: 'USD' })
 		expect(valueOf(book, 'C4')).toBe(3)
 		expect(valueOf(book, 'C5')).toBe('3$')
+	})
+})
+
+describe('how much reading it costs', () => {
+	/** A reader that reads any one character but `$`, counting how often it is asked. */
+	function countingReader() {
+		const reader = {
+			asked: 0,
+			order: 0,
+			read({ text }: { text: string }, at: number): NoteToken | null {
+				reader.asked++
+				return text[at] === '$' ? null : { kind: 'operator', op: text[at], start: at, end: at + 1 }
+			}
+		}
+		return reader
+	}
+
+	test('deciding a $ reads only up to its closing $, however long the formula goes on after it', () => {
+		const reader = countingReader()
+		const tail = '+1'.repeat(50_000)
+		expect(formulaMathsAt(`=$1+1$${tail}`, 1, [reader])).toEqual({ end: 6, latex: '1+1' })
+		// `$`, `1`, `+`, `1` and the closing `$`: never the 100,000 characters after it.
+		expect(reader.asked).toBeLessThanOrEqual(5)
+	})
+
+	test('the editing tokenizer reads a formula with the grammar once, however often it is tokenized', () => {
+		const text = '=$\\frac12$*2+$A1'
+		expect(formulaMathsSpans(text, 1)).toBe(formulaMathsSpans(text, 1))
+		expect(formulaMathsSpans('=1+2', 1).size).toBe(0)
+	})
+
+	test('long cells with many $ stay quick: a calculation of 800 characters, a formula of 6,000', () => {
+		const started = performance.now()
+		for (const input of [`${'$x$+'.repeat(200)}1 =`, `${'$a+'.repeat(267)} =`, `${'$1+'.repeat(267)}1 =`]) splitInput(input)
+		workbookWith({ A1: `=${'$A1+'.repeat(1500)}1`, A2: `=${'$x$+'.repeat(1500)}1` })
+		// (About 0.3 s here; reading the rest of the text at every `$` took 2.6 s for one 800-character cell.)
+		expect(performance.now() - started).toBeLessThan(2000)
 	})
 })

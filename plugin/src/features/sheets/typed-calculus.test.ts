@@ -104,6 +104,17 @@ describe('calculus typed into a cell, worked out by the engine', () => {
 		expect(book.waiting).toBe(false)
 	})
 
+	test('maths inside a = formula waits for its job as the cell, and the cells reading it wait too; then its number', async () => {
+		const book = workbookWith({ A1: '=$\\int_0^1 x^3\\,dx$*4', B1: '=A1+1' })
+		expect(isBusy(valueOf(book, 'A1'))).toBe(true)
+		expect(isBusy(valueOf(book, 'B1'))).toBe(true)
+		expect(book.waiting).toBe(true)
+		await settled(book, ['A1', 'B1'])
+		expect(valueOf(book, 'A1') as number).toBeCloseTo(1, 12)
+		expect(valueOf(book, 'B1') as number).toBeCloseTo(2, 12)
+		expect(book.waiting).toBe(false)
+	})
+
 	test('sums, products, limits and derivatives with a number for an answer; one answering an expression stays text', async () => {
 		const cells = {
 			A1: '$\\sum_{k=1}^{4} k$',
@@ -283,6 +294,13 @@ describe('a typed cell waiting for a job, against an engine answered by hand', (
 		expect(conditionMatches(condition, '$\\int_0^1 x\\,dx$', '$\\int_0^1 x\\,dx$')).toBe(true)
 		expect(isBusy(parseTypedInput(condition.value).value)).toBe(true)
 		expect(engine.jobs.size).toBe(0)
+	})
+
+	test('RAND in the maths of a = formula is the cell’s own draw, as RAND in the formula is', () => {
+		const volatileAt = (place: string) => ({ random: () => (place === 's1!0:0 0' ? 0.25 : 0.75), now: () => new Date(0) })
+		expect(valueOf(workbookWith({ A1: '=$\\operatorname{RAND}()$' }, { volatileAt }), 'A1')).toBe(0.25)
+		// The maths draws the cell's first number and the formula's RAND its second, by their places in one sequence.
+		expect(valueOf(workbookWith({ A1: '=$\\operatorname{RAND}()$+RAND()' }, { volatileAt }), 'A1')).toBe(1)
 	})
 
 	test('typed RAND that needs no job is seeded by place too: the same number on every load', () => {

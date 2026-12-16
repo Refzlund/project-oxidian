@@ -19,7 +19,7 @@ import { constants } from './constants'
 import { commaInNumber, core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
-import { formulaMaths, formulaMathsAt, type MathsSpan } from './formula-maths'
+import { formulaMaths, type MathsSpan } from './formula-maths'
 import { fractions } from './fractions'
 import { imaginary } from './imaginary'
 import { notation } from './notation'
@@ -62,14 +62,30 @@ function tablesOf(place: MathsPlace | 'plain sheet'): Grammar {
 /** A spreadsheet's token readers without maths written in a formula (`formula-maths.ts`, half 2 of its rule). */
 const plainSheetReaders = () => tablesOf('plain sheet').readers
 
+/** Spans already read (`formulaMathsSpans`), by `from` and text; emptied when it grows past `spansKept`. */
+const spansRead = new Map<string, ReadonlyMap<number, MathsSpan>>()
+const spansKept = 2000
+const noSpans: ReadonlyMap<number, MathsSpan> = new Map()
+
 /**
- * @description The `$…$` or `$$…$$` maths a spreadsheet formula holds at `at` (`formula-maths.ts`), for the
- * spreadsheet's editing tokenizer, which must split a formula where the grammar does. Null when none starts there.
- * @param text - the formula's text
- * @param at - where a token starts
+ * @description The `$…$` and `$$…$$` maths a spreadsheet expression holds, by where each starts, from ONE reading
+ * of it by the spreadsheet's grammar (`formula-maths.ts`), for the editing tokenizer (`sheets/engine/tokens.ts`),
+ * which must split the text where the grammar does. Each `$` is decided with everything read before it, as the
+ * grammar decides it; an expression the grammar stops reading has no maths after that place. Remembered per text,
+ * as the editing tools tokenize the same formula over and over.
+ * @param text - the text the expression is in
+ * @param from - where the expression starts (after a formula's `=`)
  */
-export function formulaMathsIn(text: string, at: number): MathsSpan | null {
-	return formulaMathsAt(text, at, plainSheetReaders())
+export function formulaMathsSpans(text: string, from: number): ReadonlyMap<number, MathsSpan> {
+	if (!text.includes('$', from)) return noSpans
+	const key = `${from}\u0000${text}`
+	let spans = spansRead.get(key)
+	if (spans) return spans
+	const { tokens } = readTokens(text, tablesOf('sheet').readers, from)
+	spans = new Map(tokens.flatMap((token) => (token.kind === 'maths' ? [[token.start, { end: token.end, latex: token.latex }] as const] : [])))
+	if (spansRead.size >= spansKept) spansRead.clear()
+	spansRead.set(key, spans)
+	return spans
 }
 
 /** The tokens of maths in a note, or null when some stretch of `text` is no token. */

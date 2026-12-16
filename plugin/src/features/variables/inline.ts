@@ -103,6 +103,17 @@ function mathsClose(text: string, open: number, emphasis?: OpenEmphasis): number
 }
 
 /**
+ * @description Where the `$` closing the inline maths opened by the `$` at `open` is, by `inlineSpans`' rule as it
+ * reads a text starting at `open` (no emphasis open before it); -1 when that `$` opens none. Reads only as far as
+ * the next unescaped `$`, so a reader asking at every `$` of a text reads it once in all.
+ * @example inlineMathsClose('$1+1$*2', 0) // 4
+ * @example inlineMathsClose('$A$1', 0) // -1: a digit follows the second `$`
+ */
+export function inlineMathsClose(text: string, open: number): number {
+	return mathsClose(text, open)
+}
+
+/**
  * Whether Obsidian reads the `$` starting `line` as opening inline maths (`$E = mc^2$`), so the line shows
  * as maths and isn't an assignment: `$total = $a + $b` and `$x = 3$5` are no maths (see `inlineSpans`).
  * → GOTCHA: a `$` after a bracket or operator closes it: `$y = ROUND($a, 2)` is maths up to `($`.

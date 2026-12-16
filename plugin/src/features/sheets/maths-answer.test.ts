@@ -78,6 +78,19 @@ describe('how maths asking for its answer is shown', () => {
 		expect(drawnAsMarkdown('$x = $1+1$ =', 2, named)).toBe(false)
 	})
 
+	test.each([
+		['$tax*$rate =', 6],
+		['$a+$b =', 5],
+		['$A$1+$B$1 =', 3],
+		['SUM($A$1:$B$1) =', 3],
+		// Maths and variables together: Markdown would pair `$a+$` into maths the grammar never read.
+		['$a+$b + $\\frac12$ =', 5.5]
+	])('%s holds variables or references, not maths: shown as written text, never typeset', (input, value) => {
+		const shown = shownText(input, value, undefined)
+		expect(shown).toEqual({ text: input, answer: String(value), written: true })
+		expect(drawnAsMarkdown(input, value, shown)).toBe(false)
+	})
+
 	test('copied as text and in CSV it is its answer, as a calculation is; typed maths alone stays the formula', () => {
 		expect(shownValue('$1+1=$', 2, undefined).text).toBe('2')
 		expect(shownValue('$1+1$ =', 2, undefined).text).toBe('2')

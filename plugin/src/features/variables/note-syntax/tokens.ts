@@ -119,17 +119,20 @@ export function tokenize(text: string, readers: readonly TokenReader[], from = 0
  * @param from - where to start (see `tokenize`)
  * @param before - tokens already read before `from`, which the readers see as what came before (a reader reading
  *   on from the middle of a text, `formula-maths.ts`); they lead the tokens returned
+ * @param until - where to stop: once a token ends at or past it, the rest is not read (`stoppedAt` null), for a
+ *   reader that only asks whether the text reads through some place (`formula-maths.ts`)
  */
 export function readTokens(
 	text: string,
 	readers: readonly TokenReader[],
 	from = 0,
-	before: readonly Token[] = []
+	before: readonly Token[] = [],
+	until = text.length
 ): { tokens: Token[]; stoppedAt: number | null } {
 	const tokens: Token[] = [...before]
 	const source = sourceOf(text)
 	let at = from
-	while (at < text.length) {
+	while (at < until) {
 		// Plain spaces by hand, as most gaps are one; any other whitespace through the regex.
 		let start = at
 		while (text.charCodeAt(start) === 32) start++

@@ -28,8 +28,9 @@
 
 import { fillCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
-import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
+import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis, type InputShape } from './engine/input'
 import { wholeMaths } from '../variables/inline'
+import { formulaMathsSpans } from '../variables/note-syntax/notations'
 import { tokenize } from './engine/tokens'
 import { asksTypedAnswer, isTypedFormula } from './engine/typed-maths'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
@@ -133,8 +134,23 @@ export function shownText(input: string | undefined, value: CellValue, format: N
 	// (`\$test =` is escaped against a note's inline maths; the `\` is no more shown than the emphasis.)
 	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
 	if (!shape.asks) return { text, written: true }
-	// A calculation holding maths (`$1+1$ =`) draws it typeset; a named cell's written input never: `$x =` would read as a note's assignment.
-	return shape.query && holdsMaths(text) ? { text, answer: answer(), written: true, maths: true } : { text, answer: answer(), written: true }
+	return shape.query && drawsAsReadMaths(input, shape, start, end) ? { text, answer: answer(), written: true, maths: true } : { text, answer: answer(), written: true }
+}
+
+/**
+ * @description Whether a calculation's written text is drawn as Markdown, its maths typeset (`ShownText.maths`): when
+ * the grammar reads maths in it (`formulaMathsSpans`) and every `$…$` Markdown would draw is one of those. Never one
+ * whose `$`s are variables or references (`$a+$b =`, `$A$1+$B$1 =`, `$a+$b + $\frac12$ =`), which Markdown would
+ * pair into garbled maths. (A named cell's written input is never drawn so: `$x =` would read as an assignment.)
+ * @param start - where the written text starts in the input (inside any emphasis)
+ * @param end - where it ends
+ */
+function drawsAsReadMaths(input: string, shape: Extract<InputShape, { kind: 'formula' }>, start: number, end: number): boolean {
+	const read = formulaMathsSpans(expressionText(input, shape), shape.start)
+	if (read.size === 0) return false
+	const written = input.slice(start, end)
+	const drawn = inlineSpans(written).filter((span) => written[span.from] === '$')
+	return drawn.every((span) => read.get(start + span.from)?.end === start + span.to)
 }
 
 /**

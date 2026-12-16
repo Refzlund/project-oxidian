@@ -15,12 +15,14 @@
 	→ GOTCHA: `$Q1` is a cell and `$tax` a variable ("One formula language", point 4): a `$`
 	  word is a reference whenever it reads as one, otherwise a variable.
 	→ KEY: a `$…$` the grammar reads as maths (`=$\frac12$*2`, `note-syntax/formula-maths.ts`) is one `maths`
-	  token, found by the grammar's own rule, so nothing edits a letter inside it as a reference.
+	  token, and which ones are is never decided here: the spans come from one reading of the text by the grammar
+	  (`formulaMathsSpans`), where each `$` is decided with all that came before it. So nothing edits a letter
+	  inside maths as a reference, and no reference (`{$A1}*$b`) is taken for maths.
 */
 
 import { columnIndex, maxCols, maxRows } from '../address'
 import type { CellError } from '../model'
-import { formulaMathsIn } from '../../variables/note-syntax/notations'
+import { formulaMathsSpans } from '../../variables/note-syntax/notations'
 import { variableNameSource } from '../../variables/reference'
 import type { ReferencePart, ReferenceText } from './reference-text'
 
@@ -79,17 +81,20 @@ const whitespace = /\s/
 
 /**
  * Splits formula text into tokens, from `from` on (the character after a formula's `=`).
- * Whitespace between tokens is skipped; positions are offsets into `text`.
+ * Whitespace between tokens is skipped; positions are offsets into `text`. Maths is where the grammar reads it
+ * (`formulaMathsSpans`; see the header).
  */
 export function tokenize(text: string, from = 0): Token[] {
 	const tokens: Token[] = []
+	const maths = formulaMathsSpans(text, from)
 	let i = from
 	while (i < text.length) {
 		if (whitespace.test(text[i])) {
 			i++
 			continue
 		}
-		const token = readToken(text, i)
+		const span = maths.get(i)
+		const token: Token = span ? { start: i, end: span.end, text: text.slice(i, span.end), kind: 'maths', latex: span.latex } : readToken(text, i)
 		tokens.push(token)
 		i = token.end
 	}
@@ -114,12 +119,6 @@ function readToken(text: string, i: number): Token {
 		return { ...span(i + number[0].length), kind: 'number', value: Number(number[0]) }
 	}
 
-	if (char === '$') {
-		// Maths before a reference or variable, by the grammar's own rule (`note-syntax/formula-maths.ts`), which
-		// takes only a `$…$` no reading of the formula got past: `$A$1` and `$tax*$rate` stay as they were.
-		const maths = formulaMathsIn(text, i)
-		if (maths) return { ...span(maths.end), kind: 'maths', latex: maths.latex }
-	}
 	if (char === '$' || (char === '\\' && next === '$')) {
 		const at = char === '\\' ? i + 1 : i
 		const reference = matchReference(text, at)
