@@ -473,6 +473,23 @@
 	opacity: 0.6;
 }
 
+/* A display formula's answer, inside its drawing after the maths (`$$…=$$`): on the formula's line. MathJax's
+   drawing (the maths editor off, or a formula left to MathJax) is a block of its own, which would put it below. */
+.math-block:has(> .oxidian-answer):has(> mjx-container[display="true"]) {
+	text-align: center;
+}
+
+.math-block:has(> .oxidian-answer) > mjx-container[display="true"] {
+	display: inline-block;
+}
+
+/* Live Preview's MathJax drawing scrolls sideways, which puts an inline block's baseline at its bottom (below its
+   padding): the answer is centred on it instead. */
+.markdown-source-view .math-block:has(> .oxidian-answer) > mjx-container[display="true"],
+.markdown-source-view .math-block > .oxidian-answer {
+	vertical-align: middle;
+}
+
 .oxidian-try-again {
 	display: inline;
 	height: auto;

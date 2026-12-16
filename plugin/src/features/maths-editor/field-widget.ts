@@ -47,6 +47,24 @@ import { spokenLatex } from './name-speech'
 /** The class of a formula's element in the editor. */
 export const mathsClass = 'oxidian-maths'
 
+/**
+ * The class of what another feature draws inside a formula's element after its maths: a display block's
+ * answer (`variables/live-preview.ts`), which no widget in the text could show, as the block covers its lines.
+ * The element keeps it when it draws its maths again or becomes a field (`showMaths`).
+ */
+export const afterMathsClass = 'oxidian-maths-after'
+
+/**
+ * @description Puts what shows a formula's maths (its static drawing, or its field) into its element, in place of
+ * the one before, keeping what is drawn after the maths (`afterMathsClass`). Side effect: the element's children.
+ * @param host - the widget's element
+ * @param maths - the drawing or the field
+ */
+function showMaths(host: HTMLElement, maths: HTMLElement) {
+	const after = [...host.children].filter((child) => child.classList.contains(afterMathsClass))
+	host.replaceChildren(maths, ...after)
+}
+
 /** What every maths widget in an editor shares. */
 export interface MathsWidgetContext {
 	runtime: MathRuntime
@@ -238,7 +256,7 @@ export class MathsWidget extends WidgetType {
 			binding.field.readOnly = this.readOnly
 			if (writtenIn(view, binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
 		} else if (changed) {
-			dom.replaceChildren(drawnStatic(this.context.runtime, dom.ownerDocument, this.latex, this.display))
+			showMaths(dom, drawnStatic(this.context.runtime, dom.ownerDocument, this.latex, this.display))
 		}
 		return true
 	}
@@ -286,7 +304,7 @@ function giveNoteValue(host: HTMLElement, state: HostState, binding: FieldBindin
 		state.context.configureField?.(field)
 		field.value = value
 		state.binding = bindField(host, field)
-		host.replaceChildren(field)
+		showMaths(host, field)
 		// Not now: focusing puts the note's cursor at the formula (a transaction), and this runs inside the
 		// editor's own update, where a transaction isn't allowed.
 		if (focused) queueMicrotask(() => field.isConnected && field.focus())
@@ -342,7 +360,7 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 		field = runtime.createField(host.ownerDocument, { display: state.display, phone: mathsKeyboard(), readOnly: false })
 		configureField?.(field)
 		field.value = fieldLatex(state.latex)
-		host.replaceChildren(field)
+		showMaths(host, field)
 		state.binding = bindField(host, field)
 	}
 	// The note's cursor first, while the note still has the focus: the field takes it at once
@@ -530,7 +548,7 @@ function closeField(host: HTMLElement) {
 	if (!state?.binding || !host.isConnected || host.contains(host.ownerDocument.activeElement)) return
 	if (state.anchor !== null) return closeFloatingField(state.view)
 	state.binding = null
-	host.replaceChildren(drawnStatic(state.context.runtime, host.ownerDocument, state.latex, state.display))
+	showMaths(host, drawnStatic(state.context.runtime, host.ownerDocument, state.latex, state.display))
 }
 
 /**

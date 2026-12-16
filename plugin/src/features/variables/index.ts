@@ -9,6 +9,7 @@ import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
 import { registerStepsCommand } from './steps-command'
 import { registerAnswerMenu } from './answer-menu'
+import { registerCalculateInEditorMenu } from './formula-menu'
 import { registerExamplesNote } from './examples-note'
 import { registerInsertFunction } from './insert-function'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
@@ -47,6 +48,8 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	registerStepsCommand(plugin, service)
 	// What maths can do, where it's needed: on an answer, by searching what functions do, and in a note of examples.
 	registerAnswerMenu(plugin, service)
+	// And the way back from its "Don't calculate", for a calculation with no formula to right-click.
+	registerCalculateInEditorMenu(plugin)
 	registerInsertFunction(plugin)
 	registerExamplesNote(plugin)
 	plugin.addCommand({
