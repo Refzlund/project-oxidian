@@ -533,3 +533,12 @@ describe('two people in one drawing, live', () => {
 		expect(Object.keys(shapes(b)).sort()).toEqual(['hers', 'mine', 'r1'])
 	})
 })
+
+test('a drawing renamed while open still names its note to sync, so it stays bound live', async () => {
+	const { vault, view } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+	const file = vault.file('Sketch') as unknown as { path: string; basename: string }
+	file.path = 'Sketch 2.md'
+	file.basename = 'Sketch 2'
+	await view.onRename(file as unknown as TFile)
+	expect(view.liveFile()).toBe('Sketch 2.md')
+})

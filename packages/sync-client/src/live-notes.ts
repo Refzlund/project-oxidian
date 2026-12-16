@@ -19,6 +19,11 @@ export interface LiveNote {
 	segments(): Y.Text[];
 	/** The segments' keys, in the same order. */
 	keys(): string[];
+	/**
+	 * Whether every segment's document is here. Not while the note is being started again from the server
+	 * (`reset`): `segments()` would then fail, and `onLayout` follows once it's whole again.
+	 */
+	ready?(): boolean;
 	/** Called after the note's segments changed (split or joined): an editor binds again. */
 	onLayout(fn: () => void): void;
 	awareness: Awareness;
@@ -381,13 +386,15 @@ export class NoteDocs {
 		const typed = replace.map((k) => textOf(this.docs.get(k)!).toString()).join('');
 		const fresh = result.keys.slice(at, at + docs.length);
 		fresh.forEach((k, i) => this.adopt(k, docs[i]));
+		// The new layout first, then the old segments go: in between, a view reading the note's segments (an
+		// update for another segment arriving) must find every one it lists.
+		await this.setLayout(fileId, result);
 		for (const k of replace) {
 			this.docs.get(k)?.destroy();
 			this.docs.delete(k);
 			await this.saving;
 			await this.store.delete(`doc:${k}`);
 		}
-		await this.setLayout(fileId, result);
 		if (typed !== before) setSegmentsText(docs.map((d) => textOf(d)), typed, 'rebase');
 		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
 	}
@@ -467,6 +474,7 @@ export class NoteDocs {
 				return textOf(first());
 			},
 			segments: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.map((k) => textOf(this.docs.get(k)!)),
+			ready: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.every((k) => this.docs.has(k)),
 			keys: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys,
 			onLayout: (fn) => entry.layoutChanged.push(fn),
 			awareness: entry.awareness,

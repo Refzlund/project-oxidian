@@ -15,56 +15,85 @@ interface Bound {
  */
 export class ViewBindings {
 	private readonly bound = new Map<LiveHost, Bound>()
-	private readonly pending = new Set<LiveHost>()
 	private readonly retries = new Map<string, number>()
+	/** The refresh under way, if any: refreshes run one at a time. */
+	private running: Promise<void> | null = null
+	/** Something asked for a refresh while one was under way (or a view moved on mid-bind): run once more. */
+	private again = false
 
 	constructor(
 		private readonly app: App,
 		private readonly engine: () => SyncEngine | null
 	) {}
 
-	/** Matches bindings to what's open now: binds views that loaded a note, lets go of ones that left it. */
-	async refresh(): Promise<void> {
-		const engine = this.engine()
-		const seen = new Set<LiveHost>()
+	/**
+	 * Matches bindings to what's open now: binds views that loaded a note, lets go of ones that left it.
+	 *
+	 * → GOTCHA: binding waits for the server ("opened", up to a few seconds). Two refreshes overlapping then
+	 *   each act on what they saw before the wait: one let go of a view the other had just bound, or a view
+	 *   that moved to another note mid-bind stayed unbound. So refreshes run one at a time, and one asked for
+	 *   meanwhile runs again after, against what's open then.
+	 */
+	refresh(): Promise<void> {
+		if (this.running) {
+			this.again = true
+			return this.running
+		}
+		const run = async () => {
+			try {
+				do {
+					this.again = false
+					await this.pass()
+				} while (this.again)
+			} finally {
+				this.running = null
+			}
+		}
+		this.running = run()
+		return this.running
+	}
+
+	/** Every open view that can be bound live, in any window. */
+	private hosts(): LiveHost[] {
 		const hosts: LiveHost[] = []
 		this.app.workspace.iterateAllLeaves((leaf) => {
 			const view: View = leaf.view
 			if (isLiveHost(view)) hosts.push(view)
 		})
-		for (const host of hosts) {
+		return hosts
+	}
+
+	/** One look at what's open: binds, then (after the waits, from what's open then) lets go. */
+	private async pass(): Promise<void> {
+		const engine = this.engine()
+		for (const host of this.hosts()) {
 			const path = host.liveFile()
-			if (!path) continue
-			seen.add(host)
 			const current = this.bound.get(host)
-			if (current?.path === path) continue
-			if (current) this.unbind(host)
-			if (engine && !this.pending.has(host)) await this.bind(engine, host, path)
+			if (current && current.path !== path) this.unbind(host)
+			if (!path || current?.path === path || !engine) continue
+			await this.bind(engine, host, path)
 		}
-		for (const host of [...this.bound.keys()]) if (!seen.has(host)) this.unbind(host)
+		const open = new Set(this.hosts())
+		for (const [host, bound] of [...this.bound]) if (!open.has(host) || host.liveFile() !== bound.path) this.unbind(host)
 	}
 
 	private async bind(engine: SyncEngine, host: LiveHost, path: string): Promise<void> {
-		this.pending.add(host)
-		try {
-			const note = await engine.openNote(path)
-			if (!note) {
-				// Not synced yet (a brand-new spreadsheet, a rename still queued): look again shortly, a few times.
-				const tries = (this.retries.get(path) ?? 0) + 1
-				this.retries.set(path, tries)
-				if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
-				return
-			}
-			// The view moved to another note (or closed) while this one was being opened.
-			if (host.liveFile() !== path) {
-				note.close()
-				return
-			}
-			this.retries.delete(path)
-			this.attach(host, path, note)
-		} finally {
-			this.pending.delete(host)
+		const note = await engine.openNote(path)
+		if (!note) {
+			// Not synced yet (a brand-new spreadsheet, a rename still queued): look again shortly, a few times.
+			const tries = (this.retries.get(path) ?? 0) + 1
+			this.retries.set(path, tries)
+			if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
+			return
 		}
+		// The view moved to another note (or closed) while this one was being opened: that one is bound next.
+		if (host.liveFile() !== path) {
+			note.close()
+			this.again = true
+			return
+		}
+		this.retries.delete(path)
+		this.attach(host, path, note)
 	}
 
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
@@ -85,7 +114,10 @@ export class ViewBindings {
 			valid: () => host.liveFile() === path
 		})
 		this.bound.set(host, { path, live })
-		note.onClosed(() => this.unbind(host))
+		// (The note's own list: still called after this view moved on, while another pane keeps the note open.)
+		note.onClosed(() => {
+			if (this.bound.get(host)?.live === live) this.unbind(host)
+		})
 	}
 
 	private unbind(host: LiveHost): void {

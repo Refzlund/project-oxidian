@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
+import { joinTexts } from '@oxidian/notes';
 import { LiveText, type LiveTextView } from '@oxidian/sync-client';
 import { online, until, World, type TestDevice } from './harness';
 
@@ -21,7 +22,8 @@ class RecordView implements LiveTextView {
 		const m = new Map<string, string>();
 		for (const line of text.split('\n')) {
 			const at = line.indexOf('=');
-			if (at > 0) m.set(line.slice(0, at), line.slice(at + 1));
+			// The first line for a key wins, as the real formats read it (a repeated cell or id is dropped).
+			if (at > 0 && !m.has(line.slice(0, at))) m.set(line.slice(0, at), line.slice(at + 1));
 		}
 		return m;
 	}
@@ -127,13 +129,16 @@ describe('views bound live (spreadsheets, drawings)', () => {
 		const { a, b, close } = await bothOpen('Same.md', 'x=40\ny=1\n');
 		a.set('x', '25');
 		b.set('x', '70');
-		await until(() => a.text() === b.text(), 3000);
-		// Letters of both never mix (`4025`, `2570`): one version, as written.
-		expect(['25', '70']).toContain(a.model.get('x')!);
+		const shared = () => joinTexts(a.live!.note.segments());
+		await until(() => a.text() === b.text() && shared() === joinTexts(b.live!.note.segments()) && shared().split('\n').filter((l) => l.startsWith('x=')).length === 2, 3000);
+		// Both versions are in the note as whole lines, letters never mixed (`4025`, `2570`)...
+		expect(shared().split('\n').filter((l) => l.startsWith('x=')).sort()).toEqual(['x=25', 'x=70']);
+		// ...and both people read the same one: the first.
+		expect(a.model.get('x')).toBe(shared().split('\n').find((l) => l.startsWith('x='))!.slice(2));
 		expect(a.model.get('y')).toBe('1');
-		// The note's text has each record once: no line left over from the other version.
-		const text = laptop.engine.fileIdOf('Same.md') ? a.text() : '';
-		expect(text.split('\n').filter((l) => l.startsWith('x=')).length).toBe(1);
+		// The next edit writes the note from the model: one line for x again.
+		a.set('z', '3');
+		await until(() => shared().split('\n').filter((l) => l.startsWith('x=')).length === 1, 3000);
 		close();
 	});
 

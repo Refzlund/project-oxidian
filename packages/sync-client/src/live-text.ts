@@ -88,6 +88,8 @@ export class LiveText {
 	 * @returns whether the view then holds changes the document lacks
 	 */
 	private take(): boolean {
+		// Mid-swap (the note started again from the server): nothing to read yet; `onLayout` brings us back.
+		if (this.note.ready?.() === false) return false;
 		const now = joinTexts(this.note.segments());
 		if (now === this.base) return false;
 		this.base = now;
@@ -104,6 +106,7 @@ export class LiveText {
 
 	/** Writes the view's text into the document (its base is the document's text: see the GOTCHA above). */
 	private push(): void {
+		if (this.note.ready?.() === false) return;
 		const text = this.view.text();
 		if (this.readOnly || text === this.base) return;
 		setSegmentsText(this.note.segments(), text, this.origin, true);
@@ -122,6 +125,7 @@ export class LiveText {
 	private watch(): void {
 		for (const stop of this.stops) stop();
 		this.stops = [];
+		if (this.note.ready?.() === false) return;
 		const docs = new Set(this.note.segments().map((t) => t.doc!));
 		for (const doc of docs) {
 			const fn = (_update: Uint8Array, origin: unknown) => {

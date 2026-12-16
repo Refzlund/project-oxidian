@@ -185,6 +185,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// Same drawing (undo history kept); only what shows its properties follows the new name.
 		// Obsidian calls this for every rename in the vault.
 		if (file !== this.file) return
+		// `file` too: sync binds the view by it (`liveFile`), and a stale one let the drawing stop being live.
+		this.#session.file = file.path
 		this.#session.path = file.path
 		// Its comments are the renamed note's (`comment-host.ts`).
 		this.#textChanged()

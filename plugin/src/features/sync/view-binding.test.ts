@@ -67,12 +67,14 @@ class TextHost implements LiveHost {
 }
 
 /** Bindings over `hosts`, with an engine whose notes are made on first open. */
-function setup(hosts: TextHost[], texts: Record<string, string>) {
+function setup(hosts: TextHost[], texts: Record<string, string>, wait: Record<string, number> = {}) {
 	const notes = new Map<string, ReturnType<typeof liveNote>>()
 	const opened: string[] = []
 	const engine = {
 		openNote: async (path: string) => {
 			opened.push(path)
+			// As the server's "opened" takes a moment to come back.
+			if (wait[path]) await Bun.sleep(wait[path])
 			if (!(path in texts)) return null
 			const note = liveNote(texts[path])
 			notes.set(path, note)
@@ -144,4 +146,45 @@ test('the server closing the note (access lost, deleted) lets the view go back t
 	await bindings.refresh()
 	for (const fn of notes.get('Budget.md')!.closedFns) fn('hidden')
 	expect(host.link).toBeNull()
+})
+
+test('a pane that moved to another note while the first was being opened ends up bound to the second', async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n', 'Two.md': 'two\n' })
+	const first = bindings.refresh()
+	// Before the server answered for One, the pane shows Two, and its load asks for a refresh.
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	void bindings.refresh()
+	await first
+	expect(notes.get('One.md')!.closed).toBe(true)
+	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test('two refreshes at once never let go of a view the other just bound', async () => {
+	const one = new TextHost('One.md', 'one\n')
+	const two = new TextHost(null, '')
+	// Two's pane comes first: the first refresh passes it while it's still loading, then waits on One.
+	const hosts = [two, one]
+	const { bindings, notes } = setup(hosts, { 'One.md': 'one\n', 'Two.md': 'two\n' }, { 'One.md': 20 })
+	// The second refresh, asked for when Two loaded, binds it while the first still waits.
+	const first = bindings.refresh()
+	two.path = 'Two.md'
+	two.text = 'two\n'
+	const second = bindings.refresh()
+	await Promise.all([first, second])
+	expect(one.link).not.toBeNull()
+	expect(two.link).not.toBeNull()
+	expect(notes.get('Two.md')!.closed).toBe(false)
+})
+
+test("a note closed by the server after the pane moved on doesn't unbind the pane's new note", async () => {
+	const host = new TextHost('One.md', 'one\n')
+	const { bindings, notes } = setup([host], { 'One.md': 'one\n', 'Two.md': 'two\n' })
+	await bindings.refresh()
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	await bindings.refresh()
+	for (const fn of notes.get('One.md')!.closedFns) fn('hidden')
+	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
 })
