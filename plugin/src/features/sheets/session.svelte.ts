@@ -328,8 +328,9 @@ export class SheetSession {
 	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
 	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
 	 * view is kept: the tab; the selection (with no draft open, following its cells best effort where rows or
-	 * columns were inserted, deleted or moved; with one open, a multi-cell selection kept only when all of it
-	 * stayed, else collapsed: `followedSelection`), kept inside the grid and round whole merges; and the cell
+	 * columns were inserted, deleted or moved; with one open, judged on the edit's own tab whichever tab is shown,
+	 * a multi-cell selection kept only when all of it stayed, else collapsed: `followedSelection`), kept inside
+	 * the grid and round whole merges; and the cell
 	 * being typed in with what was typed, written when the edit is committed only if it is certainly still its
 	 * own cell (see `#editFollowing`). The history is kept
 	 * past a change of cells only (see `#keepHistory`), else cleared, as drawings do: undo must never write
@@ -361,11 +362,16 @@ export class SheetSession {
 		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
 			this.selection = selectionAtA1()
+			if (editing) this.#selectionElsewhere = this.sheetId !== editing.sheetId
 		} else {
-			const followed = followedSelection(this.selection, shiftOn(shown), !!editing)
-			// (Typing, a selection that had to collapse can't take Ctrl+Enter: `commitToSelection`.)
-			if (editing && followed.collapsed) this.#selectionLost = true
-			this.selection = keepSelection(followed.selection, this.gridInfo())
+			// (Typing, the selection Ctrl+Enter fills is on the edit's tab, whichever tab picking shows: judged there,
+			// strictly. Otherwise, on the tab shown, best effort.)
+			const strict = !!editing && !this.#selectionElsewhere && spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)
+			const on = strict ? editing.sheetId : shown
+			const followed = followedSelection(this.selection, shiftOn(on), strict)
+			// (A selection that had to collapse can't take Ctrl+Enter: `commitToSelection`.)
+			if (strict && followed.collapsed) this.#selectionLost = true
+			this.selection = keepSelection(followed.selection, this.gridInfo(on))
 		}
 		if (!editing) return
 		if (!spreadsheet.sheets.some((s) => s.sheet === editing.sheetId)) {
@@ -400,6 +406,12 @@ export class SheetSession {
 	 * Ctrl+Enter refuses rather than fill cells of other records. Reset by `startEdit`.
 	 */
 	#selectionLost = false
+
+	/**
+	 * Typing, another tab was shown without picking a cell, so the selection is that tab's (from its A1), not the
+	 * edit's: Ctrl+Enter refuses rather than fill the edit's tab at those places. Reset by `startEdit`.
+	 */
+	#selectionElsewhere = false
 
 	/** An edit ended without being written: what was typed (if anything), shown, so it can be typed again. */
 	#notSaved(editing: EditState, what: string) {
@@ -675,7 +687,9 @@ export class SheetSession {
 	showSheet(sheetId: string) {
 		if (sheetId === this.sheetId) return
 		this.sheetId = sheetId
-		if (!this.editing || !this.isPointing()) this.selection = selectionAtA1()
+		if (this.editing && this.isPointing()) return
+		this.selection = selectionAtA1()
+		if (this.editing) this.#selectionElsewhere = sheetId !== this.editing.sheetId
 	}
 
 	/** Selects one cell. */
@@ -721,6 +735,7 @@ export class SheetSession {
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
 		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
 		this.#selectionLost = false
+		this.#selectionElsewhere = false
 		this.editing = {
 			sheetId: this.sheetId,
 			row,
@@ -848,6 +863,7 @@ export class SheetSession {
 		if (!editing) return
 		this.editing = null
 		if (this.#selectionLost) return this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
+		if (this.#selectionElsewhere) return this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined

@@ -11,8 +11,11 @@
 	  edit ends, a notice shows what was typed, and nothing is written. Losing a draft visibly is acceptable;
 	  writing it onto another record never is.
 	→ KEY: inputs only (style, number formats and comments never decide). A formula's references to its own
-	  sheet are read relative to its cell (`relativeFormula`), so a row moved with its formulas is the same row;
-	  references to other sheets and `{{…}}` are kept as written, as they don't move with this sheet's lines.
+	  sheet are read relative to its cell (`relativeFormula`), so a row moved with its formulas is the same row.
+	  References to other sheets are read TWO ways, as the operations treat them two ways: as written (inserting,
+	  deleting or moving lines leaves `=Data!B4` alone) and relative (a sort shifts it with its row). Whether a
+	  line's content moved is asked under both, and either says so; a row is followed only where no reading
+	  disagrees or finds it more than once. `{{…}}` is kept as written either way.
 	→ KEY: rule v4, for the cell (r, c). A row's signature is its cells' inputs by column, leaving out column c;
 	  a column's, by row, leaving out row r. "Unchanged" compares the same index before and after. The counts are
 	  the last filled row and column, leaving out row r and column c (others typing beside this cell change none).
@@ -22,16 +25,20 @@
 	      it came from; one at an index another column left is new, so a row that gained or lost a cell changed,
 	      except for the one column found nowhere when there is one filled column fewer and the others were seen
 	      to shift (a column deleted): rows are compared leaving it out.
-	  STAY on row r, in column c's place, when the row count is equal and: (1) row r is unchanged; or (2) one cell
-	      of row r changed, its nearest filled rows above and below are unchanged, and what row r held is nowhere
-	      new (someone typed in another cell of it). Column c's place is where it was found; or (3), when it wasn't
+	  STAY on row r, in column c's place, when the row count is equal, row r (or column c), holding something
+	      besides this cell, isn't left holding nothing (deleted as the last line), and: (1) row r is unchanged; or
+	      (2) one cell of row r changed, its nearest filled rows above and below are unchanged, and what row r held
+	      is nowhere new, exactly or but for one cell (someone typed in another cell of it; not a record sorted
+	      away, its running total turned #REF!, and one alike come in). Column c's place is where it was found; or
+	      (3), when it wasn't
 	      found, column c itself if it changed where it stands and row r is unchanged (an empty row r: its
 	      nearest filled rows unchanged too, leaving out column c, as an empty row is unchanged by anything): the
 	      column count equal, what column c held nowhere new, and column c and its nearest filled columns each
 	      unchanged or changed where they stand, no other column having come to or gone from their index (a
 	      paste, a clear, a replace across columns).
 	  FOLLOW, when STAY fails: to the row whose signature (leaving out column c) was row r's, found exactly once
-	      before and once after, in column c's place (or column c itself when no column visibly moved: rows moving
+	      before and once after (under the relative reading only when no other row is seen moved as written: a
+	      sort), in column c's place (or column c itself when no column visibly moved: rows moving
 	      change every column), that column still holding what it held but for at most one cell; an empty row r
 	      goes the same distance as its nearest filled rows, onto an empty row.
 	  END in every other case.
@@ -40,6 +47,8 @@
 	  - after a structural change, an exact twin of this row (identical inputs in every other column) taking its
 	    index, or, this record deleted, standing elsewhere (a move, as far as two snapshots tell); and the same for
 	    its column: a copy of it inserted beside it (which of the two was the original, two snapshots can't tell);
+	  - a sort reordering records the same but for references to other sheets (which it rewrites to the row) and
+	    formulas it breaks into #REF!: an edit to one and the sort then read exactly as an edit to this one;
 	  - this record replaced in place by a different one, gone from the sheet, while both its neighbours stay put;
 	  - the same for its column: deleted, another put at its index, the columns beside it where they were. That
 	    reads exactly as a paste or a clear over the whole column, which must write.
@@ -73,8 +82,11 @@ interface Grid {
 	cols: Map<number, Map<number, string>>
 }
 
-/** One sheet's cells holding an input, by row and by column. */
-function gridOf(spreadsheet: Spreadsheet, sheetId: string): Grid {
+/**
+ * @description One sheet's cells holding an input, by row and by column.
+ * @param otherSheets - references to other sheets read relative too (`relativeFormula`): as a sort moves them
+ */
+function gridOf(spreadsheet: Spreadsheet, sheetId: string, otherSheets: boolean): Grid {
 	const rows = new Map<number, Map<number, string>>()
 	const cols = new Map<number, Map<number, string>>()
 	const put = (lines: Map<number, Map<number, string>>, line: number, place: number, input: string) => {
@@ -86,7 +98,7 @@ function gridOf(spreadsheet: Spreadsheet, sheetId: string): Grid {
 		if (cell.sheet !== sheetId || !cell.input) continue
 		const at = parseCell(cell.cell)
 		if (!at) continue
-		const input = relativeFormula(cell.input, at.row, at.col)
+		const input = relativeFormula(cell.input, at.row, at.col, otherSheets)
 		put(rows, at.row, at.col, input)
 		put(cols, at.col, at.row, input)
 	}
@@ -201,6 +213,72 @@ function contentMoved(was: Map<number, string>, now: Map<number, string>, line: 
 	return false
 }
 
+/** A line kind's signatures before and after, as written and with other sheets' references relative too. */
+interface LineReadings {
+	was: Map<number, string>
+	now: Map<number, string>
+	/** The same with references to other sheets read relative (equal to the above when there are none). */
+	all: { was: Map<number, string>; now: Map<number, string> }
+}
+
+/**
+ * @description Where line `line` went, by its signature, for certain: found exactly once before (at `line`) and
+ * once after under some reading, no reading finding it elsewhere or more than once after. A reading that finds
+ * it nowhere doesn't count against (its references were rewritten the other way); one that finds several lines
+ * alike before does only when the first reading does (rows alike but for references to other sheets are told
+ * apart by those).
+ * The relative reading alone is trusted only when the arrival moved rows the way a sort does: no other row seen,
+ * as written, at a new index (inserting, deleting or moving lines leaves rows as written; a sort rewrites their
+ * references to other sheets). Rows alike but for those references, a record deleted or moved can read relative
+ * exactly as a sorted one would.
+ * @returns its index after, or undefined: no telling
+ */
+function followedRow(line: number, was: Map<number, string>, now: Map<number, string>, wasAll: Map<number, string>, nowAll: Map<number, string>): number | undefined {
+	/** One reading's answer: the index after, 'none' (not found), or 'unsure' (alike lines, or found twice). */
+	const find = (before: Map<number, string>, after: Map<number, string>): number | 'none' | 'unsure' => {
+		const sig = before.get(line)
+		if (!sig) return 'none'
+		const there = onlyIndexes(after).get(sig)
+		if (there === undefined) return 'none'
+		if (there < 0 || onlyIndexes(before).get(sig) !== line) return 'unsure'
+		return there
+	}
+	const asWritten = find(was, now)
+	if (asWritten === 'unsure') return undefined
+	if (wasAll === was) return asWritten === 'none' ? undefined : asWritten
+	const relative = find(wasAll, nowAll)
+	if (typeof asWritten === 'number') return relative === 'none' || relative === 'unsure' || relative === asWritten ? asWritten : undefined
+	if (typeof relative !== 'number') return undefined
+	return movedAsWritten(was, now, line) ? undefined : relative
+}
+
+/**
+ * @description Whether a line's old content stands, but for at most one cell, at another index that didn't hold
+ * it so nearly before: the line moved and a cell of it changed in moving (a running total a sort turned `#REF!`).
+ * @param skipWas - the place left out of the line before; `skipNow`, after (named back by `name`)
+ */
+function nearlyElsewhere(was: Map<number, Map<number, string>>, now: Map<number, Map<number, string>>, line: number, skipWas: number, skipNow: number, name: (place: number) => string): boolean {
+	const own = was.get(line)
+	if (!own) return false
+	for (const [index, cells] of now) {
+		if (index === line || placesChanged(own, skipWas, cells, skipNow, name).length > 1) continue
+		if (placesChanged(own, skipWas, was.get(index), skipWas, String).length > 1) return true
+	}
+	return false
+}
+
+/** Whether some line other than `line`, found once before and once after as written, is at a new index. */
+function movedAsWritten(was: Map<number, string>, now: Map<number, string>, line: number): boolean {
+	const onceWas = onlyIndexes(was)
+	const onceNow = onlyIndexes(now)
+	for (const [index, sig] of was) {
+		if (index === line || onceWas.get(sig) !== index) continue
+		const there = onceNow.get(sig)
+		if (there !== undefined && there >= 0 && there !== index) return true
+	}
+	return false
+}
+
 /**
  * @description What one arrival did to a sheet's cells, by rule v4 (see the section notes). Worked out per cell
  * asked about; building costs one pass over each version's cells.
@@ -210,13 +288,20 @@ function contentMoved(was: Map<number, string>, now: Map<number, string>, line: 
  * @example cellShift(before, withRowInsertedAbove, 's1').cell({ row: 4, col: 1 }) // → { at: { row: 5, col: 1 } } if its row is unique
  */
 export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: string): SheetShift {
-	const was = gridOf(before, sheetId)
-	const now = gridOf(after, sheetId)
+	const was = gridOf(before, sheetId, false)
+	const now = gridOf(after, sheetId, false)
+	// (The second reading, built only when some formula refers to another sheet: else it equals the first.)
+	const refersOut = (spreadsheet: Spreadsheet) => spreadsheet.cells.some((cell) => cell.sheet === sheetId && cell.input?.startsWith('=') && cell.input.includes('!'))
+	const both = refersOut(before) || refersOut(after)
+	const wasAll = both ? gridOf(before, sheetId, true) : was
+	const nowAll = both ? gridOf(after, sheetId, true) : now
 
 	/** Where each column went, judged leaving out row `r`. */
 	const columnsFor = (r: number) => {
 		const colsWas = signatures(was.cols, r)
 		const colsNow = signatures(now.cols, r)
+		// (Columns are read as written only: no operation moves a column while shifting its other-sheet references.)
+		const colMoved = (j: number) => contentMoved(colsWas, colsNow, j)
 		const onceWas = onlyIndexes(colsWas)
 		const onceNow = onlyIndexes(colsNow)
 		const to = new Map<number, number>()
@@ -251,7 +336,7 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 		const deleted = lost.length === 1 && moved && colsNow.size === colsWas.size - 1 ? lost[0] : undefined
 		/** A column before named as itself; the one deleted, left out. */
 		const nameWas = (col: number) => (col === deleted ? null : String(col))
-		return { colsWas, colsNow, moved, target, taken, placeOf, nameNow, nameWas }
+		return { colsWas, colsNow, colMoved, moved, target, taken, placeOf, nameNow, nameWas }
 	}
 
 	/** The judgement for one cell. */
@@ -261,6 +346,10 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 		const skipNow = place ?? c
 		const rowsWas = signatures(was.rows, c, columns.nameWas)
 		const rowsNow = signatures(now.rows, skipNow, columns.nameNow)
+		const rowsWasAll = both ? signatures(wasAll.rows, c, columns.nameWas) : rowsWas
+		const rowsNowAll = both ? signatures(nowAll.rows, skipNow, columns.nameNow) : rowsNow
+		/** Whether a row's old content turned up somewhere it wasn't, under either reading. */
+		const rowMoved = (i: number) => contentMoved(rowsWas, rowsNow, i) || contentMoved(rowsWasAll, rowsNowAll, i)
 		const sameRows = lastFilled(was.rows, r, c) === lastFilled(now.rows, r, skipNow)
 		const rowKept = (i: number) => (rowsWas.get(i) ?? '') === (rowsNow.get(i) ?? '')
 		const rowSame = rowKept(r)
@@ -268,34 +357,41 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 
 		// Column c's place: found, or (3) changed where it stands.
 		const { colsWas, colsNow } = columns
-		const inPlace = (j: number) => !columns.taken(j) && (colsWas.get(j) === colsNow.get(j) || (columns.target(j) === undefined && !contentMoved(colsWas, colsNow, j)))
-		const changedInPlace = place === undefined && lastFilled(was.cols, c, r) === lastFilled(now.cols, c, r) && inPlace(c) && !contentMoved(colsWas, colsNow, c) && neighbours(colsWas.keys(), c).every(inPlace)
+		const inPlace = (j: number) => !columns.taken(j) && (colsWas.get(j) === colsNow.get(j) || (columns.target(j) === undefined && !columns.colMoved(j)))
+		const changedInPlace = place === undefined && lastFilled(was.cols, c, r) === lastFilled(now.cols, c, r) && inPlace(c) && !columns.colMoved(c) && neighbours(colsWas.keys(), c).every(inPlace)
+		// (Its row, holding something besides this cell, now holding nothing: deleted, or moved away. Its column the
+		// same, and this cell's own input gone with it: a column cleared around it, which must write, leaves that.)
+		const ownGone = !!was.rows.get(r)?.has(c) && !now.rows.get(r)?.has(skipNow)
+		const emptied = (rowsWas.has(r) && !rowsNow.has(r)) || (colsWas.has(c) && !colsNow.has(skipNow) && ownGone)
 		// Row r: (1) unchanged, or (2) changed where it stands, its column found; (3) unchanged, its column changed in place.
 		// (Never both changed: rows moving change every column "in place", so one axis must vouch for the other.)
-		// ((2) is one cell of the row edited: a record moved in, its formulas rewritten past recognising, differs in more.)
+		// ((2) is one cell of the row edited, between unchanged neighbours: a record moved in, its formulas rewritten
+		// past recognising, differs in more. Letting a neighbour edited in one cell vouch here too was measured to
+		// let a record deleted and another put in its place, a neighbour's running total turned #REF!, read as kept.)
 		const oneCellEdited = placesChanged(was.rows.get(r), c, now.rows.get(r), skipNow, columns.nameNow).length <= 1
-		const rowInPlace = rowSame || (oneCellEdited && neighbours(filledRows, r).every(rowKept) && !contentMoved(rowsWas, rowsNow, r))
-		if (sameRows && place !== undefined && rowInPlace) return { at: { row: r, col: place } }
+		// (Its content nearly elsewhere, under either reading: moved, a cell of it changed in moving, and a record
+		// alike but for a cell come in its place.)
+		const nearlyMoved = () => nearlyElsewhere(was.rows, now.rows, r, c, skipNow, columns.nameNow) || (both && nearlyElsewhere(wasAll.rows, nowAll.rows, r, c, skipNow, columns.nameNow))
+		const rowInPlace = rowSame || (oneCellEdited && neighbours(filledRows, r).every(rowKept) && !rowMoved(r) && !nearlyMoved())
+		if (sameRows && !emptied && place !== undefined && rowInPlace) return { at: { row: r, col: place } }
 		// (An empty row r is unchanged by anything, rows sorted included: its nearest filled rows vouch instead, each
-		// unchanged or one cell of it edited (a paste over two columns), in a column still holding another cell of
+		// unchanged or with one cell of it edited (a paste over two columns) in a column still holding another cell of
 		// its own where it was, if it held any: a column replaced whole beside column c says nothing for row r.)
 		const rowEdited = (i: number) => {
 			const changed = placesChanged(was.rows.get(i), c, now.rows.get(i), skipNow, columns.nameNow)
 			const j = Number(changed[0])
-			return changed.length === 1 && !contentMoved(rowsWas, rowsNow, i) && !columns.taken(j) && keepsACell(was.cols.get(j), now.cols.get(j), [r, i])
+			return changed.length === 1 && !rowMoved(i) && !columns.taken(j) && keepsACell(was.cols.get(j), now.cols.get(j), [r, i])
 		}
 		const rowVouches = rowsWas.has(r) ? rowSame : rowSame && neighbours(filledRows, r).every((i) => rowKept(i) || rowEdited(i))
-		if (sameRows && changedInPlace && rowVouches) return { at: { row: r, col: c } }
+		if (sameRows && !emptied && changedInPlace && rowVouches) return { at: { row: r, col: c } }
 
 		// FOLLOW its row: in column c's place, or (rows moving change every column, so none is found anywhere)
 		// column c itself when no column visibly moved, checked below to still hold what it held.
 		const column = place ?? (columns.moved ? undefined : c)
 		if (column === undefined) return { ended: true }
-		const sig = rowsWas.get(r)
-		if (sig) {
-			const onceWas = onlyIndexes(rowsWas)
-			const there = onlyIndexes(rowsNow).get(sig)
-			if (onceWas.get(sig) !== r || there === undefined || there < 0) return { ended: true }
+		if (rowsWas.has(r)) {
+			const there = followedRow(r, rowsWas, rowsNow, rowsWasAll, rowsNowAll)
+			if (there === undefined) return { ended: true }
 			return nearlySame(was.cols.get(c), r, now.cols.get(column), there) ? { at: { row: there, col: column } } : { ended: true }
 		}
 		// An empty row: the same distance as its nearest filled rows (each followed for certain), onto an empty row.
@@ -312,23 +408,37 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 		return { at: { row: there, col: column } }
 	}
 
+	// (Judged once per cell and per arrival: a selection's corners and ranges ask again.)
+	const judged = new Map<string, CellFollowed>()
+	/** Whole-line signatures for `rangeStays`, built on first use. */
+	let whole: { rows: LineReadings; cols: LineReadings } | undefined
+	const lines = (wasLines: Map<number, Map<number, string>>, nowLines: Map<number, Map<number, string>>, wasAllLines: Map<number, Map<number, string>>, nowAllLines: Map<number, Map<number, string>>): LineReadings => {
+		const asWritten = { was: signatures(wasLines, -1), now: signatures(nowLines, -1) }
+		return { ...asWritten, all: both ? { was: signatures(wasAllLines, -1), now: signatures(nowAllLines, -1) } : asWritten }
+	}
 	return {
-		cell: judge,
+		cell: (at) => {
+			const key = `${at.row},${at.col}`
+			let followed = judged.get(key)
+			if (!followed) judged.set(key, (followed = judge(at)))
+			return followed
+		},
 		rangeStays: (range) => {
 			if (range.end.row - range.start.row >= maxRangeLines || range.end.col - range.start.col >= maxRangeLines) return false
-			const rowsWas = signatures(was.rows, -1)
-			const rowsNow = signatures(now.rows, -1)
-			const colsWas = signatures(was.cols, -1)
-			const colsNow = signatures(now.cols, -1)
+			whole ??= { rows: lines(was.rows, now.rows, wasAll.rows, nowAll.rows), cols: lines(was.cols, now.cols, wasAll.cols, nowAll.cols) }
 			const lastRow = (sigs: Map<number, string>) => Math.max(-1, ...sigs.keys())
-			if (lastRow(rowsWas) !== lastRow(rowsNow) || lastRow(colsWas) !== lastRow(colsNow)) return false
-			const stays = (wasSigs: Map<number, string>, nowSigs: Map<number, string>, line: number) => {
+			if (lastRow(whole.rows.was) !== lastRow(whole.rows.now) || lastRow(whole.cols.was) !== lastRow(whole.cols.now)) return false
+			// (A line stays unchanged, or with one cell of it edited between unchanged neighbours, and its old content
+			// nowhere new under either reading: a record sorted or dragged away leaves its content elsewhere.)
+			const stays = ({ was: wasSigs, now: nowSigs, all }: LineReadings, wasLines: Map<number, Map<number, string>>, nowLines: Map<number, Map<number, string>>, line: number) => {
+				if (contentMoved(wasSigs, nowSigs, line) || contentMoved(all.was, all.now, line)) return false
 				const kept = (i: number) => (wasSigs.get(i) ?? '') === (nowSigs.get(i) ?? '')
-				if (kept(line)) return !contentMoved(wasSigs, nowSigs, line)
-				return neighbours([...wasSigs.keys()].filter((i) => i !== line), line).every(kept) && !contentMoved(wasSigs, nowSigs, line)
+				if (kept(line)) return true
+				const oneCell = placesChanged(wasLines.get(line), -1, nowLines.get(line), -1, String).length <= 1
+				return oneCell && neighbours([...wasSigs.keys()].filter((i) => i !== line), line).every(kept)
 			}
-			for (let row = range.start.row; row <= range.end.row; row++) if (!stays(rowsWas, rowsNow, row)) return false
-			for (let col = range.start.col; col <= range.end.col; col++) if (!stays(colsWas, colsNow, col)) return false
+			for (let row = range.start.row; row <= range.end.row; row++) if (!stays(whole.rows, was.rows, now.rows, row)) return false
+			for (let col = range.start.col; col <= range.end.col; col++) if (!stays(whole.cols, was.cols, now.cols, col)) return false
 			return true
 		}
 	}
