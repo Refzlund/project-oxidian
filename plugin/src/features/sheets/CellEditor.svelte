@@ -60,7 +60,7 @@
 				}}
 			/>
 		{:else if drawn !== null && maths}
-			<DrawnFormula {maths} latex={drawn} label={`Edit ${view.addressOf(editing.row, editing.col)}`} onopen={() => typeMathsIn(session, 'cell', maths)} />
+			<DrawnFormula {maths} latex={drawn} label={`Edit ${view.addressOf(editing.row, editing.col)}`} onopen={(press) => typeMathsIn(session, 'cell', maths, press)} />
 		{:else}
 			<FormulaInput {session} place="cell" label={`Edit ${view.addressOf(editing.row, editing.col)}`} onkeydown={(e) => input.onEditorKeyDown(e)} onbeforeinput={(e) => input.onEditorBeforeInput(e)} />
 			{#if editing.place === 'cell'}

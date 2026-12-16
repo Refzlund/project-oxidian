@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
+const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavesForText, leavingCommits, mathCellField, mathsEditStart, pressBeside, pressBesideField, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
 const { paletteBarClass, palettePopoverClass } = await import('../maths-editor/palette/palette-css')
 const { paletteGroups } = await import('../maths-editor/palette/palette-items')
 type PaletteItem = import('../maths-editor/palette/palette-items').PaletteItem
@@ -81,6 +81,13 @@ describe('which edit is in a maths field', () => {
 		expect(mathsEditStart(edit('$x^2$', { place: 'bar' }), editor)).toBe('$x^2$')
 		// Already in one.
 		expect(mathsEditStart(edit('$x^2$', { maths: true }), editor)).toBeNull()
+	})
+
+	test('never one whose caret left its field for text, though its text is still one formula (mutant: only `maths: true` counts)', () => {
+		expect(mathsEditStart(edit('$x^2$', { maths: false }), editor)).toBeNull()
+		expect(mathsEditStart(edit('$$', { original: '', maths: false }), editor)).toBeNull()
+		expect(showsMathsField(edit('$x^2$', { maths: false }), editor)).toBe(false)
+		expect(drawnFormula('bar', edit('$x^2$', { maths: false }), '$x^2$', editor)).toBeNull()
 	})
 
 	test('`$$` typed at the start of an empty cell, or over a cell: with nothing yet', () => {
@@ -170,25 +177,26 @@ describe('the formula drawn as maths where its field isn’t', () => {
 		expect(spokenFormula(editor, 'a\\quad b')).not.toMatch(/[<>]/)
 	})
 
-	test('a press on it moves the typing there, into a maths field at once (no textarea first)', () => {
-		/** A stand-in session on A1 holding `input`, editing as given, and the edits it went through. */
-		function standIn(editing: EditState | null, input = '$x^2$') {
-			const seen: EditState[] = []
-			const session = {
-				editing,
-				startEdit(options: { place?: 'cell' | 'bar' }) {
-					session.editing = edit(input, { place: options.place })
-					seen.push(session.editing)
-				},
-				editIn(place: 'cell' | 'bar') {
-					if (session.editing && session.editing.place !== place) session.editing = { ...session.editing, place }
-				},
-				editAsMaths(text: string) {
-					if (session.editing) session.editing = { ...session.editing, maths: true, text }
-				}
+	/** A stand-in session on A1 holding `input`, editing as given, and the edits it went through. */
+	function standIn(editing: EditState | null, input = '$x^2$') {
+		const seen: EditState[] = []
+		const session = {
+			editing,
+			startEdit(options: { place?: 'cell' | 'bar'; press?: { x: number; y: number } }) {
+				session.editing = { ...edit(input, { place: options.place }), ...(options.press && { press: options.press }) }
+				seen.push(session.editing)
+			},
+			editIn(place: 'cell' | 'bar', press?: { x: number; y: number }) {
+				if (session.editing && session.editing.place !== place) session.editing = { ...session.editing, place, ...(press && { press }) }
+			},
+			editAsMaths(text: string) {
+				if (session.editing) session.editing = { ...session.editing, maths: true, text }
 			}
-			return { session, seen }
 		}
+		return { session, seen }
+	}
+
+	test('a press on it moves the typing there, into a maths field at once (no textarea first)', () => {
 		// Nothing edited: the cell's edit starts in the formula bar's field.
 		const fresh = standIn(null)
 		typeMathsIn(fresh.session, 'bar', editor)
@@ -200,6 +208,18 @@ describe('the formula drawn as maths where its field isn’t', () => {
 		typeMathsIn(typed.session, 'cell', editor)
 		expect(typed.session.editing).toMatchObject({ place: 'cell', maths: true, text: '$x^3$' })
 		expect(typed.seen).toEqual([])
+	})
+
+	test('where it was pressed goes with the typing, for the field’s caret; a key passes none (mutant: the press dropped)', () => {
+		const fresh = standIn(null)
+		typeMathsIn(fresh.session, 'bar', editor, { x: 40, y: 12 })
+		expect(fresh.session.editing?.press).toEqual({ x: 40, y: 12 })
+		const typed = standIn(edit('$x^3$', { original: '$x^2$', maths: true }))
+		typeMathsIn(typed.session, 'bar', editor, { x: 7, y: 3 })
+		expect(typed.session.editing?.press).toEqual({ x: 7, y: 3 })
+		const byKey = standIn(null)
+		typeMathsIn(byKey.session, 'cell', editor, null)
+		expect(byKey.session.editing && 'press' in byKey.session.editing).toBe(false)
 	})
 })
 
@@ -227,7 +247,26 @@ describe('what a key does in a cell’s field', () => {
 		for (const key of [press('Enter'), press('Escape'), press('z', { ctrlKey: true })]) expect(cellFieldKey(key, 'latex')).toBeNull()
 	})
 
-	test('leaving the formula commits for Tab, and for the maths keyboard’s arrows (which send no key); an arrow key stays', () => {
+	test('Right past the formula’s end and Left past its start leave it for text; with Shift, Up, Down, Tab and the maths keyboard, not', () => {
+		expect(leavesForText(press('ArrowRight'), 'forward')).toBe('end')
+		expect(leavesForText(press('ArrowLeft'), 'backward')).toBe('start')
+		expect(leavesForText(press('ArrowRight', { shiftKey: true }), 'forward')).toBeNull()
+		expect(leavesForText(press('ArrowLeft', { shiftKey: true }), 'backward')).toBeNull()
+		expect(leavesForText(press('ArrowUp'), 'upward')).toBeNull()
+		expect(leavesForText(press('ArrowDown'), 'downward')).toBeNull()
+		expect(leavesForText(press('Tab'), 'forward')).toBeNull()
+		expect(leavesForText(null, 'forward')).toBeNull()
+		expect(leavesForText(null, 'backward')).toBeNull()
+	})
+
+	test('a press beside the field leaves the formula on that side; within its width, it stays in it', () => {
+		const field = { left: 100, right: 160 }
+		expect(pressBeside(field, 99)).toBe('start')
+		expect(pressBeside(field, 161)).toBe('end')
+		for (const x of [100, 130, 160]) expect(pressBeside(field, x)).toBeNull()
+	})
+
+	test('leaving the formula commits for Tab, and for the maths keyboard’s arrows (which send no key); an arrow key doesn’t', () => {
 		expect(leavingCommits(press('Tab'), 'forward')).toBe('tab')
 		expect(leavingCommits(press('Tab', { shiftKey: true }), 'backward')).toBe('shift-tab')
 		expect(leavingCommits(press('ArrowRight'), 'forward')).toBeNull()
@@ -249,7 +288,8 @@ describe('losing the focus, as the session hears it', () => {
 				hasFocus: () => hasFocus,
 				updateEdit: (text: string) => void told.push(`update ${text}`),
 				cancelEdit: () => void told.push('cancel'),
-				commitEdit: (then: unknown) => void told.push(`commit ${String(then)}`)
+				commitEdit: (then: unknown) => void told.push(`commit ${String(then)}`),
+				editAsText: (caret: number) => void told.push(`as text, caret ${caret}`)
 			} as unknown as import('./math-cell').CellEditSession
 		}
 	}
@@ -324,6 +364,14 @@ describe('losing the focus, as the session hears it', () => {
 		expect(told).toEqual(['update $x+1$', 'cancel'])
 		expect(commits).toEqual(['tab'])
 	})
+
+	test('the caret leaving the formula goes on as text, before or after the whole input (`$x$`)', () => {
+		const { session: open, told } = session()
+		const callbacks = sessionCallbacks(open, () => {}, doc)
+		callbacks.leave?.('end')
+		callbacks.leave?.('start')
+		expect(told).toEqual(['as text, caret 3', 'as text, caret 0'])
+	})
 })
 
 describe('a cell’s maths field', () => {
@@ -333,15 +381,33 @@ describe('a cell’s maths field', () => {
 		for (const field of made.splice(0)) field.remove()
 	})
 
-	/** A cell's field holding `latex`, on the page, and what it told the cell editor. */
-	async function cellField(latex: string, options: { mathsKeyboard?: boolean } = {}) {
-		const told: { inputs: string[]; commits: string[]; cancels: number; blurs: number } = { inputs: [], commits: [], cancels: 0, blurs: 0 }
-		const field = mathCellField({ runtime, mathsKeyboard: () => !!options.mathsKeyboard }, window.document as unknown as Document, latex, {
-			update: (input) => told.inputs.push(input),
-			commit: (then) => told.commits.push(then),
-			cancel: () => told.cancels++,
-			blur: () => told.blurs++
-		}) as Field
+	/**
+	 * A cell's field holding `latex`, on the page, opened by a press at `press` (none unless given), and what
+	 * it told the cell editor, in `told` and in order (`events`). `offsetAt`: MathLive's answer to where a
+	 * point falls in the formula, which happy-dom can't lay out to give (`getOffsetFromPoint`).
+	 */
+	async function cellField(latex: string, options: { mathsKeyboard?: boolean; press?: { x: number; y: number }; offsetAt?: (x: number, y: number) => number } = {}) {
+		const told: { inputs: string[]; commits: string[]; cancels: number; blurs: number; leaves: string[]; events: string[] } = { inputs: [], commits: [], cancels: 0, blurs: 0, leaves: [], events: [] }
+		const field = mathCellField(
+			{ runtime, mathsKeyboard: () => !!options.mathsKeyboard },
+			window.document as unknown as Document,
+			latex,
+			{
+				update: (input) => {
+					told.inputs.push(input)
+					told.events.push(`update ${input}`)
+				},
+				commit: (then) => told.commits.push(then),
+				cancel: () => told.cancels++,
+				leave: (side) => {
+					told.leaves.push(side)
+					told.events.push(`leave ${side}`)
+				},
+				blur: () => told.blurs++
+			},
+			options.press ?? null
+		) as Field
+		if (options.offsetAt) field.getOffsetFromPoint = options.offsetAt
 		body().appendChild(field)
 		made.push(field)
 		await settle()
@@ -355,6 +421,28 @@ describe('a cell’s maths field', () => {
 		expect(field.hasFocus()).toBe(true)
 		await typeInField(field, '+1')
 		expect(told.inputs.at(-1)).toBe('$x^2+1$')
+	})
+
+	test('opened by a press, the caret goes where it landed in the formula, as MathLive finds it (mutant: the press ignored)', async () => {
+		const asked: number[] = []
+		const { field } = await cellField('x+1+y', {
+			press: { x: 42, y: 300 },
+			offsetAt: (x) => {
+				asked.push(x)
+				return 2
+			}
+		})
+		expect(field.lastOffset).toBe(5)
+		expect(field.position).toBe(2)
+		// (Asked on the field's own line: a cell's drawn text sat lower than the field, at the cell's foot.)
+		expect(asked).toEqual([42])
+		expect(field.hasFocus()).toBe(true)
+	})
+
+	test('takes presses under Obsidian’s `body { user-select: none }`: MathLive takes none where its field can’t be selected (mutant: no `user-select` of its own)', async () => {
+		const { field } = await cellField('x')
+		// What MathLive reads, as it goes on the page and on every press (`userSelect`, 0.111.4).
+		expect(window.getComputedStyle(field as never).getPropertyValue('user-select')).toBe('text')
 	})
 
 	test('Enter commits (Shift+Enter going up); Escape drops the edit', async () => {
@@ -390,13 +478,58 @@ describe('a cell’s maths field', () => {
 		expect(back.told.commits).toEqual(['shift-tab'])
 	})
 
-	test('an arrow at the formula’s edge stays in the field', async () => {
+	test('Right past the formula’s end and Left past its start take the caret out of it, what it holds told first; nothing commits (mutant: arrows at the edge stay)', async () => {
 		const { field, told } = await cellField('x')
 		await keyInField(field, 'ArrowRight')
 		field.position = 0
 		await keyInField(field, 'ArrowLeft')
+		expect(told.events).toEqual(['update $x$', 'leave end', 'update $x$', 'leave start'])
 		expect(told.commits).toEqual([])
 		expect(told.cancels).toBe(0)
+	})
+
+	test('within the formula, and with Shift or Up and Down at its edge, the arrows stay in it', async () => {
+		const { field, told } = await cellField('x+1')
+		field.position = 1
+		await keyInField(field, 'ArrowRight')
+		await keyInField(field, 'ArrowLeft')
+		field.position = field.lastOffset
+		await keyInField(field, 'ArrowRight', { shiftKey: true })
+		await keyInField(field, 'ArrowUp')
+		await keyInField(field, 'ArrowDown')
+		expect([told.leaves, told.commits]).toEqual([[], []])
+	})
+
+	test('a press beside it, in its box, keeps the focus: out of the formula on that side, or into it at the press (mutant: the press not cancelled)', async () => {
+		const { field, told } = await cellField('x+1', {
+			offsetAt: (x) => (x >= 0 ? 1 : -1)
+		})
+		const doc = window.document as unknown as Document
+		const box = doc.createElement('div')
+		body().appendChild(box as never)
+		box.appendChild(field)
+		field.getBoundingClientRect = () => ({ left: 100, right: 160, top: 0, bottom: 20, width: 60, height: 20, x: 100, y: 0, toJSON() {} }) as DOMRect
+		/** A press of `button` at `clientX` on `target`, through `pressBesideField`; whether it was cancelled. */
+		const pressAt = (target: Element, clientX: number, button = 0) => {
+			const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true, button, clientX, clientY: 10 })
+			Object.defineProperty(event, 'target', { value: target })
+			pressBesideField(field, event as unknown as MouseEvent, {
+				update: (input) => told.events.push(`update ${input}`),
+				leave: (side) => told.events.push(`leave ${side}`)
+			})
+			return event.defaultPrevented
+		}
+		expect(pressAt(box, 170)).toBe(true)
+		expect(pressAt(box, 90)).toBe(true)
+		expect(told.events).toEqual(['update $x+1$', 'leave end', 'update $x+1$', 'leave start'])
+		// Below the formula, within its width: into it, where MathLive finds the press.
+		field.position = 0
+		expect(pressAt(box, 130)).toBe(true)
+		expect(field.position).toBe(1)
+		// On the field: MathLive's own. Another button: nothing.
+		expect([pressAt(field, 170), pressAt(box, 170, 2)]).toEqual([false, false])
+		expect(told.events).toHaveLength(4)
+		box.remove()
 	})
 
 	test('leaving the formula never moves the focus on (MathLive would, to the next thing on the page)', async () => {

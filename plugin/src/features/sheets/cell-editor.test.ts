@@ -152,11 +152,27 @@ async function settleUntil(session: Session, done: () => boolean) {
 	for (let wait = 0; wait < 200 && session.editing && !done(); wait++) await settle()
 }
 
-/** Presses on a drawn formula, as the mouse does. */
-function press(drawing: HTMLElement | null) {
+/** Presses on a drawn formula (or anything), as the mouse does, at `clientX` if given; whether it was cancelled. */
+function press(drawing: Element | null, clientX = 0): boolean {
 	if (!drawing) throw new Error('nothing drawn to press')
-	drawing.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true }) as unknown as Event)
+	const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX, clientY: 8 })
+	drawing.dispatchEvent(event as unknown as Event)
 	svelte.flush()
+	return event.defaultPrevented
+}
+
+/**
+ * @description A field step answering where a point falls in a field's formula, which happy-dom can't lay out
+ * to tell (MathLive's `getOffsetFromPoint`): offset 1, every `x` asked kept in `asked`.
+ * @param asked - where the `x`s asked go
+ */
+function offsetOne(asked: number[]) {
+	return (field: Field) => {
+		field.getOffsetFromPoint = (x: number) => {
+			asked.push(x)
+			return 1
+		}
+	}
 }
 
 describe('the emulation of Chrome', () => {
@@ -331,6 +347,131 @@ describe('the formula bar', () => {
 		svelte.flush()
 		expect(sheet.session.editing).toBeNull()
 		expect(sheet.session.inputText(1, 1)).toBe('$x+1$')
+		sheet.close()
+	})
+})
+
+describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
+	test('opened by a press, the field’s caret goes where it landed: a double-click on the cell, a press on the bar’s drawing (mutant: the press not passed on)', async () => {
+		const asked: number[] = []
+		const stopOffsets = runtime.configureField(offsetOne(asked))
+		try {
+			const sheet = sheetWith('$x+1$')
+			// (As `GridInput.onDoubleClick` starts it.)
+			sheet.session.startEdit({ press: { x: 33, y: 9 } })
+			await settleUntil(sheet.session, () => focused(sheet.cellField()) && asked.length > 0)
+			expect([sheet.cellField()?.position, asked]).toEqual([1, [33]])
+			// Taken: a field opening later for this edit doesn't go back there.
+			expect(sheet.session.editing && 'press' in sheet.session.editing).toBe(false)
+			sheet.session.cancelEdit()
+			svelte.flush()
+
+			press(sheet.barDrawing(), 21)
+			await settleUntil(sheet.session, () => focused(sheet.barField()) && asked.length > 1)
+			expect([sheet.barField()?.position, asked]).toEqual([1, [33, 21]])
+			sheet.close()
+		} finally {
+			stopOffsets()
+		}
+	})
+
+	test('Right past the formula’s end goes on as text in the cell, the caret after it; what is typed there stays (mutant: arrows at the edge stay)', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		await typeInField(sheet.cellField()!, '+1')
+		await keyInField(sheet.cellField()!, 'ArrowRight')
+		svelte.flush()
+		expect(sheet.session.editing).toMatchObject({ maths: false, mode: 'edit', text: '$x+1$', caret: 5, caretEnd: 5 })
+		expect([!!sheet.cellField(), focused(sheet.cellText()), sheet.cellText()?.value, sheet.cellText()?.selectionStart]).toEqual([false, true, '$x+1$', 5])
+		// The bar shows the text too: no field or drawing anywhere.
+		expect([!!sheet.barField(), !!sheet.barDrawing(), sheet.barText()?.value]).toEqual([false, false, '$x+1$'])
+		// Still one formula, yet it stays text until the edit ends.
+		await settle(20)
+		expect(sheet.session.editing?.maths).toBe(false)
+
+		const textarea = sheet.cellText()!
+		textarea.value = '$x+1$ apples'
+		textarea.setSelectionRange(12, 12)
+		textarea.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
+		sheet.session.commitEdit('enter')
+		svelte.flush()
+		expect(sheet.session.inputText(1, 1)).toBe('$x+1$ apples')
+		sheet.close()
+	})
+
+	test('in a cell typed over (`$$`), the arrows then move the caret through the text, as after F2: they brought it out (mutant: still finishing the cell)', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.select(parseRange('E5')!.start)
+		sheet.session.startEdit({ text: '$$' })
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		expect(sheet.session.editing).toMatchObject({ maths: true, mode: 'enter' })
+		await typeInField(sheet.cellField()!, 'y')
+		await keyInField(sheet.cellField()!, 'ArrowRight')
+		svelte.flush()
+		expect(sheet.session.editing).toMatchObject({ maths: false, mode: 'edit', text: '$y$', caret: 3 })
+		sheet.close()
+	})
+
+	test('Left past its start goes on as text with the caret before it; opened again, the cell is maths again', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		sheet.cellField()!.position = 0
+		await keyInField(sheet.cellField()!, 'ArrowLeft')
+		svelte.flush()
+		expect(sheet.session.editing).toMatchObject({ maths: false, text: '$x$', caret: 0 })
+		expect([focused(sheet.cellText()), sheet.cellText()?.selectionStart]).toEqual([true, 0])
+		sheet.session.cancelEdit()
+		svelte.flush()
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		expect(sheet.session.editing?.maths).toBe(true)
+		sheet.close()
+	})
+
+	test('a press beside the formula in the bar’s box keeps the edit, going on as text there, the caret on that side (mutant: no answer to it)', async () => {
+		const sheet = sheetWith('$x$')
+		press(sheet.barDrawing())
+		await settleUntil(sheet.session, () => focused(sheet.barField()))
+		const box = sheet.barField()!.closest('.oxidian-sheet-input-box')!
+		// (happy-dom lays nothing out: the field's box is at 0, so a press at 30 is right of it.)
+		expect(press(box, 30)).toBe(true)
+		await settle()
+		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: false, text: '$x$', caret: 3 })
+		expect([!!sheet.barField(), focused(sheet.barText()), sheet.barText()?.selectionStart]).toEqual([false, true, 3])
+		sheet.close()
+	})
+
+	test('a press anywhere in the bar’s box round its drawing (its padding) moves the typing there, never ending the edit (mutant: heard on the drawing only)', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		const box = sheet.barDrawing()!.parentElement!
+		expect(press(box, 2)).toBe(true)
+		await settleUntil(sheet.session, () => focused(sheet.barField()))
+		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: true, text: '$x$' })
+		expect(focused(sheet.barField())).toBe(true)
+		// Another button: nothing (the menu's).
+		sheet.session.editIn('cell')
+		svelte.flush()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		const right = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })
+		sheet.barDrawing()!.dispatchEvent(right as unknown as Event)
+		svelte.flush()
+		expect(sheet.session.editing?.place).toBe('cell')
+		sheet.close()
+	})
+
+	test('and in the cell’s editor, anywhere in it beside the field', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		const editor = sheet.grid.querySelector('.oxidian-sheet-editor')!
+		expect(press(editor, -10)).toBe(true)
+		await settle()
+		expect(sheet.session.editing).toMatchObject({ place: 'cell', maths: false, caret: 0 })
+		expect(focused(sheet.cellText())).toBe(true)
 		sheet.close()
 	})
 })

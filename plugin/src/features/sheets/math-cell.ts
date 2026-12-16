@@ -9,9 +9,28 @@
 
 	→ KEY: keys in the field. Enter commits (Shift+Enter goes up); Tab moves through the formula's boxes and,
 	  from the last, commits and goes right (Shift+Tab: back, then left); Escape drops the edit. In LaTeX
-	  entry (after `\`), Enter and Escape are MathLive's, which end the entry. Arrow keys stay in the field.
+	  entry (after `\`), Enter and Escape are MathLive's, which end the entry. Up and Down stay in the field.
 	  The maths keyboard on a phone sends no keys: its ⏎ commits (MathLive's `change`), and its arrows past
 	  either end commit and go right or left, as Tab does (it has no Tab key).
+	→ KEY: the caret leaves the formula (the owner, 2026-12-16: "allow the user to move the caret OUTSIDE it").
+	  A cell's field holds the whole input, so outside the formula is only text: Right past its end, Left past
+	  its start, or a press beside it (left or right of it, in the cell's editor or the formula bar's box) goes
+	  on with the edit as text, in the textarea, the caret after or before the formula's `$…$`
+	  (`leavesForText`, `pressBesideField`). The edit stays text until it ends, so text typed beside the formula
+	  stays (a cell holding more than one formula is text, as before); opened again, a cell still holding one
+	  formula is maths again.
+	→ KEY: presses. One on the formula is MathLive's, which puts the caret there; one that opens the edit or
+	  moves it (a double-click on the cell, a press on the formula drawn in the other place) puts the new field's
+	  caret where it landed, or at the nearest end (`EditState.press`, MathLive's `getOffsetFromPoint`). A
+	  press in the box around the field never takes the focus from it: the box isn't focusable, so the focus
+	  went to the grid (the field left unfocused, the keys going nowhere) or out of the sheet from the bar
+	  (which ended the edit: "it simply unfocuses it").
+	→ GOTCHA: a field takes no presses where `user-select` is `none`: MathLive reads it as it goes on the page
+	  and on every press (0.111.4, `connectedCallback`, `userSelect`), and Chrome inherits it, from Obsidian's
+	  `body { user-select: none }` (app.css 1.15.1) here. A note's fields are inside CodeMirror's
+	  `contenteditable`, which Obsidian turns it back on for; a cell's and the bar's aren't, so a press on the
+	  formula placed no caret ("I cannot click on the math expression to place the caret inside it"). So a
+	  cell's field turns it back on itself (`mathCellField`). Measured in Chromium's headless shell 159.
 	→ KEY: a field takes a cell only on LaTeX it keeps as written (`runtime.carries`), as in a note, and only
 	  in the window MathLive was loaded in (`runtime.editsIn`): elsewhere the cell keeps its textarea.
 	→ NOTE: undo while typing is the field's own (MathLive's history), as the textarea's is its own; the
@@ -24,6 +43,8 @@
 	  field of its own: the edit's field is wherever the typing is (`showsMathsField`), the other place draws
 	  the same formula as it is typed (`drawnFormula`), and a press on that drawing moves the typing there
 	  (`typeMathsIn`). Plain text and `=` formulas keep the bar's textarea.
+	→ NOTE: a cell's maths drawn in the grid is Markdown's (`attachments.ts`, `cellText`), whose drawing must
+	  stay put under a press for a double-click on it to start the edit.
 	→ GOTCHA: a field (or textarea) taken off the page while focused gets a blur in Chrome, and the focus is
 	  nowhere until the new field takes it (at once with the runtime's fields, `focusAtOnce`; 60 ms later with
 	  MathLive's own `focus()`): that blur is never the user leaving the sheet (`sessionCallbacks`,
@@ -42,7 +63,7 @@ import { fieldPalette, underNoteButton } from '../maths-editor/palette/palette-b
 import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import { inlineSpans } from '../variables/inline'
-import type { EditState, SheetSession } from './session.svelte'
+import type { EditState, PressPoint, SheetSession } from './session.svelte'
 import type { CommitKey } from './selection'
 
 /**
@@ -88,13 +109,14 @@ function fieldTakes(editor: StartedMathsEditor, text: string): boolean {
  * @description Whether an edit now goes on in a maths field, and with what text: it was opened on a cell
  * holding one formula and the text still is one that a field keeps as written (its text), or `$$` was
  * typed at the start of an empty cell (nothing yet). In the cell's editor or in the formula bar, wherever
- * the edit is (`showsMathsField`).
+ * the edit is (`showsMathsField`). Never an edit that has left its field for the textarea (`editAsText`),
+ * though its text may still be one formula: the caret was taken out of it.
  * @param editing - the edit, not yet in a maths field
  * @param editor - the maths editor the cell may use (`cellMathsEditor`)
  * @returns the text the edit goes on with, or null when it stays in the textarea
  */
 export function mathsEditStart(editing: EditState, editor: StartedMathsEditor): string | null {
-	if (editing.maths) return null
+	if (editing.maths !== undefined) return null
 	const openedOnFormula = editing.original !== null && cellFormula(editing.original) !== null
 	if (openedOnFormula && fieldTakes(editor, editing.text)) return editing.text
 	if (editing.text === '$$' && (editing.original === null || editing.original === '')) return ''
@@ -149,10 +171,13 @@ export function spokenFormula(editor: StartedMathsEditor, latex: string): string
  * @param session - the sheet's session
  * @param place - the cell's editor or the formula bar
  * @param editor - the maths editor the cell may use (`cellMathsEditor`)
+ * @param press - where the press landed, for the field's caret (`EditState.press`); null for a key (Enter,
+ *   Space), which leaves the caret at the formula's end
  */
-export function typeMathsIn(session: Pick<SheetSession, 'editing' | 'startEdit' | 'editIn' | 'editAsMaths'>, place: 'cell' | 'bar', editor: StartedMathsEditor) {
-	if (session.editing) session.editIn(place)
-	else session.startEdit({ place })
+export function typeMathsIn(session: Pick<SheetSession, 'editing' | 'startEdit' | 'editIn' | 'editAsMaths'>, place: 'cell' | 'bar', editor: StartedMathsEditor, press: PressPoint | null = null) {
+	const pressed = press ?? undefined
+	if (session.editing) session.editIn(place, pressed)
+	else session.startEdit({ place, press: pressed })
 	const start = session.editing ? mathsEditStart(session.editing, editor) : null
 	if (start !== null) session.editAsMaths(start)
 }
@@ -178,19 +203,30 @@ export interface MathCellCallbacks {
 	/** Escape: what was typed is dropped. */
 	cancel(): void
 	/**
+	 * The caret left the formula (Right past its end, Left past its start, a press beside it): the edit goes
+	 * on as text (`update` has told what the field holds first). Without it, the caret stays at the formula's
+	 * edge, as it did before there was one (a field made for a test of something else).
+	 * @param side - which end of the formula the caret went out by
+	 */
+	leave?(side: FormulaEnd): void
+	/**
 	 * The field lost the focus (the cell editor decides, once it has landed, whether typing ended).
 	 * @param field - the field, which may be leaving the page (its edit moving between the cell and the bar)
 	 */
 	blur(field: MathfieldElement): void
 }
 
+/** An end of a cell's formula: its start (before the opening `$`) or its end (after the closing one). */
+export type FormulaEnd = 'start' | 'end'
+
 /** What of the session a cell's maths field acts on. */
-export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updateEdit' | 'cancelEdit' | 'commitEdit'>
+export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updateEdit' | 'cancelEdit' | 'commitEdit' | 'editAsText'>
 
 /**
  * @description What a cell's maths field tells the session (`MathCellEditor.svelte` passes these). Losing
  * the focus ends the typing, as the textarea's does, once the focus has landed outside the sheet; the
- * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field.
+ * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field. The caret
+ * leaving the formula goes on as text, the caret before or after the cell's whole input (`editAsText`).
  * → GOTCHA: not a field taken off the page (the edit moving between the cell and the bar, or ending):
  *   Chrome sends it a blur as it goes, and the focus is nowhere until the field that replaced it has it
  *   (see the file note). Read as leaving the sheet, that ended the edit (`FormulaInput.svelte` has the same
@@ -205,6 +241,7 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
 		update: (input) => session.updateEdit(input, input.length),
 		commit: oncommit,
 		cancel: () => session.cancelEdit(),
+		leave: (side) => session.editAsText(side === 'start' ? 0 : (session.editing?.text.length ?? 0)),
 		blur: (field) =>
 			win.setTimeout(() => {
 				if (!field.isConnected) return
@@ -237,10 +274,10 @@ export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement,
 }
 
 /**
- * @description Which way leaving the formula (MathLive's `move-out`) commits, or null when the field keeps
- * the caret. Tab out of the last box commits and goes right (Shift+Tab, out of the first, left); an arrow
- * key at an edge stays. The maths keyboard on screen sends no keys, and has no Tab: its arrow past either
- * end commits, as Tab would.
+ * @description Which way leaving the formula (MathLive's `move-out`) commits, or null when it doesn't. Tab out
+ * of the last box commits and goes right (Shift+Tab, out of the first, left); an arrow key at an edge is
+ * `leavesForText`'s. The maths keyboard on screen sends no keys, and has no Tab: its arrow past either end
+ * commits, as Tab would.
  * @param key - the key MathLive is acting on, or null for none (the maths keyboard)
  * @param direction - the way out, as MathLive tells it (`forward`, `backward`, `upward`, `downward`)
  */
@@ -248,6 +285,80 @@ export function leavingCommits(key: Pick<KeyboardEvent, 'key' | 'shiftKey'> | nu
 	if (key === null) return direction === 'forward' ? 'tab' : direction === 'backward' ? 'shift-tab' : null
 	if (key.key !== 'Tab') return null
 	return key.shiftKey ? 'shift-tab' : 'tab'
+}
+
+/**
+ * @description Which end of the formula the caret leaves it by for text (MathLive's `move-out`; see the file
+ * note), or null when it stays: Right past the formula's end, Left past its start. Not with Shift, which
+ * stretches a selection in the formula; nor Up and Down; nor the maths keyboard's arrows, which send no key
+ * and commit as Tab would (`leavingCommits`).
+ * @param key - the key MathLive is acting on, or null for none (the maths keyboard)
+ * @param direction - the way out, as MathLive tells it (`forward`, `backward`, `upward`, `downward`)
+ */
+export function leavesForText(key: Pick<KeyboardEvent, 'key' | 'shiftKey'> | null, direction: string | undefined): FormulaEnd | null {
+	if (key === null || key.shiftKey) return null
+	if (key.key === 'ArrowRight' && direction === 'forward') return 'end'
+	if (key.key === 'ArrowLeft' && direction === 'backward') return 'start'
+	return null
+}
+
+/**
+ * @description Where a press beside a cell's field (in the box it sits in) puts the caret: left of the field,
+ * out of the formula by its start; right of it, by its end; within its width (above or below it), in it.
+ * @param field - the field's box on the screen (`getBoundingClientRect`)
+ * @param x - the press's `clientX`
+ * @returns the end the caret leaves the formula by, or null for a caret in the formula
+ */
+export function pressBeside(field: Pick<DOMRect, 'left' | 'right'>, x: number): FormulaEnd | null {
+	if (x < field.left) return 'start'
+	if (x > field.right) return 'end'
+	return null
+}
+
+/**
+ * @description Answers a press in the box a cell's field sits in (the cell's editor, the formula bar's box),
+ * beside the field: a press on the field is MathLive's own. The press is cancelled, since the box can't take
+ * the focus and the browser would move it away from the field (see the file note), and the caret goes where
+ * it landed: out of the formula beside it (`pressBeside`), or into it above or below it. Only the main button.
+ * @param field - the cell's field, on the page
+ * @param event - a `mousedown` anywhere in the box
+ * @param callbacks - what the field tells the cell editor (`update`, then `leave`, when the caret leaves)
+ */
+export function pressBesideField(field: MathfieldElement, event: MouseEvent, callbacks: Pick<MathCellCallbacks, 'update' | 'leave'>) {
+	if (event.button !== 0 || field.contains(event.target as Node | null)) return
+	event.preventDefault()
+	const side = pressBeside(field.getBoundingClientRect(), event.clientX)
+	if (side) return leaveFormula(field, callbacks, side)
+	if (!field.hasFocus()) field.focus()
+	caretToX(field, event.clientX)
+}
+
+/**
+ * @description Puts a field's caret where `x` falls in its formula, or at the nearer end beside it (MathLive's
+ * `getOffsetFromPoint`), asked on the field's middle line: the press it follows may have been on a drawing
+ * higher or lower than the field (a cell's text sits at its foot unless aligned otherwise), and MathLive puts
+ * a point well above or below the formula at its start or end whatever its `x`. So only `x` places the caret:
+ * in a fraction or a matrix, the middle line picks the part (the bar, the middle row), not the press.
+ * @param field - the field, its formula drawn
+ * @param x - the press's `clientX`
+ */
+function caretToX(field: MathfieldElement, x: number) {
+	const box = field.getBoundingClientRect()
+	const at = field.getOffsetFromPoint(x, box.top + box.height / 2)
+	if (at >= 0) field.position = at
+}
+
+/**
+ * @description The caret leaves the formula by `side`: what the field holds is told first, since MathLive sends
+ * its `input` a moment after a key (from a timer), and the cell's text may not have caught up yet.
+ * @param field - the cell's field
+ * @param callbacks - what the field tells the cell editor
+ * @param side - the end the caret leaves by
+ */
+function leaveFormula(field: MathfieldElement, callbacks: Pick<MathCellCallbacks, 'update' | 'leave'>, side: FormulaEnd) {
+	if (!callbacks.leave) return
+	callbacks.update(cellInput(field.getValue('latex')))
+	callbacks.leave(side)
 }
 
 /** What a key does in a cell's field before MathLive has it; null leaves it to MathLive. */
@@ -272,21 +383,30 @@ export function cellFieldKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ct
 
 /**
  * @description Makes the maths field for a cell holding `latex`, wired to the cell editor (see the file
- * note). Once on the page, it shows `latex` and takes the focus, the caret at the end (where MathLive's
- * `setValue` leaves it).
+ * note). Once on the page, it shows `latex` and takes the focus, the caret where `press` landed in the
+ * formula, or at its end (where MathLive's `setValue` leaves it).
  * @param editor - the maths editor, started
  * @param doc - the document of the window the sheet is in
  * @param latex - the formula, as between the cell's dollars
  * @param callbacks - what the field tells the cell editor
+ * @param press - the press that opened the field (`SheetSession.takePress`), or null
  * @returns the field, to be put on the page (and taken off when the edit ends)
  */
-export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: string, callbacks: MathCellCallbacks): MathfieldElement {
+export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: string, callbacks: MathCellCallbacks, press: PressPoint | null = null): MathfieldElement {
 	const field = editor.runtime.createField(doc, { display: false, phone: editor.mathsKeyboard(), readOnly: false })
+	// Presses reach MathLive, under Obsidian's `body { user-select: none }` (see the file note). Before the field
+	// goes on the page: MathLive decides there whether to listen for them at all.
+	field.style.userSelect = 'text'
 	field.addEventListener(
 		'mount',
 		() => {
 			field.setValue(fieldLatex(latex), { silenceNotifications: true, mode: 'math' })
 			field.focus()
+			if (!press) return
+			// Measured on the formula as drawn: MathLive draws a value set with `setValue` at its next frame
+			// (`requestUpdate`), and a frame asked for after that runs after its drawing.
+			const win = doc.defaultView ?? window
+			win.requestAnimationFrame(() => caretToX(field, press.x))
 		},
 		{ once: true }
 	)
@@ -304,8 +424,11 @@ export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: 
 	field.addEventListener('move-out', (event) => {
 		// (MathLive would move the focus on, to the next thing on the page.)
 		event.preventDefault()
-		const leaving = leavingCommits(key, (event as CustomEvent<{ direction?: string }>).detail?.direction)
-		if (leaving) commit(leaving)
+		const direction = (event as CustomEvent<{ direction?: string }>).detail?.direction
+		const leaving = leavingCommits(key, direction)
+		if (leaving) return commit(leaving)
+		const side = leavesForText(key, direction)
+		if (side) leaveFormula(field, callbacks, side)
 	})
 	// The maths keyboard's ⏎ runs MathLive's `commit`, told as `change`. (MathLive also sends one when the
 	// field loses the focus with its value changed: that is the blur's to decide.)
