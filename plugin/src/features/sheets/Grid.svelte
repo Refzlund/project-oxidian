@@ -127,6 +127,7 @@
 		ondblclick={(e) => input.onDoubleClick(e)}
 		oncontextmenu={(e) => input.onContextMenu(e)}
 		onclick={(e) => input.onClick(e)}
+		onauxclick={(e) => input.onAuxClick(e)}
 		onmouseover={(e) => input.onMouseOver(e)}
 		{@attach longPressMenu()}
 	>

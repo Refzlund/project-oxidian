@@ -20,9 +20,14 @@
 	  edits it, only because the press that selects the cell leaves the drawing under the pointer
 	  (`attachments.ts`, `cellText`): Chrome sends no `click` or `dblclick` once the element pressed has left
 	  the page. Until 2026-12-16 every press drew each Markdown cell afresh, so neither came from the mouse.
+	→ GOTCHA: that `click` is not sent to the link. A mouse press captures the pointer on the scroller
+	  (`#begin`), and Chrome then sends the `click` to the scroller, so `e.target` is never inside the link.
+	  `onClick` remembers the link pressed and looks under the pointer instead (`#clickedLink`).
+	→ NOTE: where a link opens follows `Keymap.isModEvent`, as in a note: Ctrl/Cmd a new tab, Ctrl/Cmd+Alt a
+	  split, Ctrl/Cmd+Alt+Shift a window, a middle click (`onAuxClick`) a new tab.
 */
 
-import { Platform } from 'obsidian'
+import { Keymap, Platform } from 'obsidian'
 import { inRange, rangeOf, type CellPosition, type CellRange } from './address'
 import {
 	clearSelection,
@@ -80,10 +85,17 @@ type Drag =
 /** The arrow keys' directions. */
 const arrows: Record<string, Direction> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }
 
+/** Where a link drawn in a cell points: Obsidian's `data-href` (a note) or the plain `href` (an address). */
+function linkHref(link: Element): string {
+	return link.getAttribute('data-href') ?? link.getAttribute('href') ?? ''
+}
+
 /** Answers the grid's input events; owned by the grid component. */
 export class GridInput {
 	#drag: Drag | null = null
 	#pointer: { x: number; y: number } | null = null
+	/** Where the link the last mouse press began on points (`linkHref`); null when it began elsewhere. */
+	#pressedLink: string | null = null
 	#autoScroll = 0
 	/** The next paste event pastes values only (Ctrl/Cmd+Shift+V). */
 	#pasteMode: PasteMode = 'all'
@@ -131,6 +143,8 @@ export class GridInput {
 
 	/** A mouse press while typing keeps the editor's focus (picking cells into a formula, or finishing first). */
 	onMouseDown(e: MouseEvent) {
+		// A middle press on a link is a click to open it (`onAuxClick`), not the browser's scrolling by mouse.
+		if (e.button === 1 && (e.target as Element | null)?.closest('a')) e.preventDefault()
 		if (this.view.readonly) return
 		if (this.session.editing && e.button === 0) e.preventDefault()
 	}
@@ -142,6 +156,8 @@ export class GridInput {
 		if (!point || !scroller || point.x > scroller.clientWidth || point.y > scroller.clientHeight) return
 		this.view.touch = e.pointerType === 'touch'
 		const target = e.target as Element | null
+		const pressedLink = target?.closest('a')
+		this.#pressedLink = pressedLink ? linkHref(pressedLink) : null
 
 		// The Comment tool (or "Place again") is armed: this press places a comment where it lands.
 		if (this.session.commentTool && (e.button === 0 || e.pointerType === 'touch')) {
@@ -517,14 +533,44 @@ export class GridInput {
 		cellMenu(this.session, this.clipboard, { at: { row, col }, inCell: null }).showAtPosition({ x: box.left + rect.x + rect.width / 2, y: box.top + rect.y + rect.height }, scroller.ownerDocument)
 	}
 
-	/** Clicks on rendered links in cells open them (Ctrl/Cmd: in a new tab). */
+	/** A click on a link drawn in a cell opens it, where `Keymap.isModEvent` says (a new tab with Ctrl/Cmd). */
 	onClick(e: MouseEvent) {
-		const link = (e.target as Element | null)?.closest('a')
+		const link = this.#clickedLink(e)
 		if (!link || this.#drag) return
 		e.preventDefault()
-		const href = link.getAttribute('data-href') ?? link.getAttribute('href') ?? ''
+		this.#follow(link, e)
+	}
+
+	/** A middle click on a link drawn in a cell opens it in a new tab, as in a note. */
+	onAuxClick(e: MouseEvent) {
+		if (e.button !== 1) return
+		const link = (e.target as Element | null)?.closest('a')
+		if (!link) return
+		e.preventDefault()
+		this.#follow(link, e)
+	}
+
+	/**
+	 * The link a click opens: the one clicked on or, when the press captured the pointer and the `click`
+	 * came to the scroller, the link under the pointer, if the press began on a link to the same place
+	 * (a press dragged from one link to another opens neither). Forgets the press either way.
+	 */
+	#clickedLink(e: MouseEvent): HTMLAnchorElement | null {
+		const pressed = this.#pressedLink
+		this.#pressedLink = null
+		const target = e.target as Element | null
+		const onTarget = target?.closest('a')
+		if (onTarget) return onTarget
+		if (pressed === null || !target) return null
+		const under = target.ownerDocument.elementFromPoint(e.clientX, e.clientY)?.closest('a')
+		return under && linkHref(under) === pressed ? under : null
+	}
+
+	/** Opens a link from a cell: a tag searches for it, anything else opens where the click asks. */
+	#follow(link: HTMLAnchorElement, e: MouseEvent) {
+		const href = linkHref(link)
 		if (link.classList.contains('tag')) this.session.host.openLink(link.textContent?.trim() ?? href, false)
-		else if (href) this.session.host.openLink(href, e.ctrlKey || e.metaKey)
+		else if (href) this.session.host.openLink(href, Keymap.isModEvent(e))
 	}
 
 	/** Hovering an internal link shows Obsidian's page preview. */

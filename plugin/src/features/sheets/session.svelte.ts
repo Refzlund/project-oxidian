@@ -18,7 +18,7 @@
 */
 
 import type { LiveLink } from '../../shared/live-view'
-import type { App, Scope } from 'obsidian'
+import type { App, PaneType, Scope } from 'obsidian'
 import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
 import { editQuote, isQuoteCell, storeQuote } from './quote-words'
@@ -64,7 +64,7 @@ export interface SheetHost {
 	/** Renders a cell's text as Markdown (links, tags, bold, `{{…}}`); missing, text shows as it is. */
 	renderMarkdown?(text: string): RenderedMarkdown
 	/** Opens a link from a cell (`[[Note]]` or a web address). */
-	openLink(href: string, newTab: boolean): void
+	openLink(href: string, newTab: PaneType | boolean): void
 	/** Shows Obsidian's page preview for an internal link being hovered. */
 	hoverLink?(event: MouseEvent, target: HTMLElement, linktext: string): void
 	/** Opens Obsidian's properties panel for the note. */
