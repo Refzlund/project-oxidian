@@ -91,3 +91,53 @@ describe('Ctrl+Z after the selection pop-up', () => {
 		expect(history.canUndo).toBe(false)
 	})
 })
+
+describe('a lit style button takes the style off (a toggle), as one undo step', () => {
+	test('Underline lit on underlined text: clicking it removes the underline, never stacks a second; Ctrl+Z brings it back', () => {
+		const { highlighter, history, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('underline')
+		open(contrast)
+		expect(highlighter.popup.style).toBe('underline')
+		highlighter.popup.actions.pickStyle('underline')
+		expect(marks()).toEqual([])
+		expect(history.undo('ink')).toBe('ink')
+		expect(marks()).toMatchObject([{ style: 'underline' }])
+		// (The underline's own step is still there behind it.)
+		history.undo('ink')
+		expect(marks()).toEqual([])
+	})
+
+	test('on a highlight clicked, its lit style deletes it', () => {
+		const { highlighter, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('strike')
+		open({ ...contrast, highlight: marks()[0] })
+		highlighter.popup.actions.pickStyle('strike')
+		expect(marks()).toEqual([])
+	})
+
+	test('a style that isn’t lit still changes the mark: Underline on highlighted text restyles it', () => {
+		const { highlighter, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickColour('yellow')
+		open(contrast)
+		expect(highlighter.popup.style).toBe('highlight')
+		highlighter.popup.actions.pickStyle('underline')
+		expect(marks()).toMatchObject([{ style: 'underline', color: 'yellow' }])
+		expect(marks()).toHaveLength(1)
+	})
+
+	test('a word inside an underlined sentence: the sentence’s underline goes whole (a mark is never cut)', () => {
+		const { highlighter, open, marks } = setUp()
+		const sentence: PdfTextSelection = { ...contrast, parts: [{ ...contrast.parts[0], selection: [3, 5, 6, 2] }] }
+		open(sentence)
+		highlighter.popup.actions.pickStyle('underline')
+		open(sentence)
+		highlighter.popup.actions.pickColour('red')
+		open(contrast)
+		expect([highlighter.popup.colour, highlighter.popup.style]).toEqual(['red', 'underline'])
+		highlighter.popup.actions.pickStyle('underline')
+		expect(marks()).toEqual([])
+	})
+})

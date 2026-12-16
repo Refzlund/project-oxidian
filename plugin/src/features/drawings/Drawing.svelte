@@ -200,6 +200,7 @@
 	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
 	import CommentButton from '../comments/components/CommentButton.svelte'
+	import ToolsToggle from './ToolsToggle.svelte'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -293,6 +294,19 @@
 		doc.addEventListener('pointerdown', away, true)
 		return () => doc.removeEventListener('pointerdown', away, true)
 	})
+
+	/** The tool in use as the collapsed toolbar shows it. */
+	const collapsedTool = $derived.by(() => {
+		const t = toolById.get(tool) ?? toolById.get('select')!
+		return { title: toolTitle(t), icon: t.icon }
+	})
+
+	/** The collapsed toolbar's toggle (`ToolsToggle.svelte`): opens the tools, or collapses them again. */
+	function toggleTools(viaKeyboard: boolean) {
+		if (!toolsOpen) return openTools(viaKeyboard)
+		toolsOpen = false
+		root?.focus({ preventScroll: true })
+	}
 
 	/** Opens the collapsed toolbar; from the keyboard, the focus goes to the tool in use, as a menu's does. */
 	function openTools(viaKeyboard: boolean) {
@@ -6319,19 +6333,7 @@
 		<div class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]} bind:this={toolbarEl} role="toolbar" aria-labelledby={`${uid}-tools`}>
 			{#if toolsCollapsed}
 				<!-- Collapsed (`DrawingOptions.collapseTools`): the tool in use, which opens every tool when clicked. -->
-				{@const t = toolById.get(tool) ?? toolById.get('select')!}
-				<div class="oxidian-drawing-tool-group">
-					<button
-						type="button"
-						class="clickable-icon oxidian-drawing-tool is-active"
-						aria-label={`${toolTitle(t)}: show every tool`}
-						aria-expanded="false"
-						data-tooltip-position="top"
-						onclick={(e) => openTools(e.detail === 0)}
-						{@attach icon(t.icon)}
-					></button>
-					<button type="button" class="clickable-icon oxidian-drawing-tool-caret" aria-label="Show every tool" aria-expanded="false" data-tooltip-position="top" onclick={(e) => openTools(e.detail === 0)} {@attach icon('lucide-chevron-right')}></button>
-				</div>
+				<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />
 			{:else}
 				{#each toolbar as slot ('group' in slot ? slot.group : slot.tool)}
 					{#if 'group' in slot}
@@ -6381,6 +6383,10 @@
 						onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
 						onpanel={() => host.comments?.openPanel()}
 					/>
+				{/if}
+				{#if session.options.collapseTools}
+					<!-- Opened: an arrow at the end collapses the tools again. -->
+					<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />
 				{/if}
 			{/if}
 		</div>

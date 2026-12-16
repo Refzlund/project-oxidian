@@ -71,24 +71,33 @@ const atOrBefore = (span: number, offset: number, span2: number, offset2: number
 const holds = (outer: readonly number[], inner: readonly number[]) => atOrBefore(outer[0], outer[1], inner[0], inner[1]) && atOrBefore(inner[2], inner[3], outer[2], outer[3])
 
 /**
- * @description The look selected text has now, which the selection pop-up shows picked: the colour and style of
- *   the marks that cover all of it (on each page it touches, the topmost highlight whose `selection=` range holds
- *   the part). Null for either when some of the text has no mark, or its marks differ in it. Only what is on the
- *   pages counts: a deleted mark, or one the view hides, lights nothing.
+ * @description The marks that cover all of selected text now: on each page it touches, the topmost shown highlight
+ *   whose `selection=` range holds the part. Null when some of the text has no mark. A deleted mark, or one the
+ *   view hides, covers nothing.
  * @param annotations - the companion's annotations the person can see now (a comment's own highlight never counts)
  */
-export function litLook(annotations: readonly Annotation[], selection: PdfTextSelection): { colour: string | null; style: TextMarkStyle | null } {
-	const none = { colour: null, style: null }
+export function coveringMarks(annotations: readonly Annotation[], selection: PdfTextSelection): HighlightAnnotation[] | null {
 	const covering: HighlightAnnotation[] = []
 	for (const part of selection.parts) {
 		const numbers = part.selection
-		if (!numbers) return none
+		if (!numbers) return null
 		// (The topmost: the last drawn.)
 		const mark = [...annotations].reverse().find((a): a is HighlightAnnotation => isShownHighlight(a) && !a.unplaced && a.page === part.page && !!a.selection && holds(a.selection, numbers))
-		if (!mark) return none
+		if (!mark) return null
 		covering.push(mark)
 	}
-	if (!covering.length) return none
+	return covering.length ? covering : null
+}
+
+/**
+ * @description The look selected text has now, which the selection pop-up shows picked: the colour and style of
+ *   the marks covering it (`coveringMarks`). Null for either when some of the text has no mark, or its marks
+ *   differ in it.
+ * @param annotations - the companion's annotations the person can see now
+ */
+export function litLook(annotations: readonly Annotation[], selection: PdfTextSelection): { colour: string | null; style: TextMarkStyle | null } {
+	const covering = coveringMarks(annotations, selection)
+	if (!covering) return { colour: null, style: null }
 	const colours = new Set(covering.map((m) => m.color))
 	const styles = new Set(covering.map((m) => m.style ?? 'highlight'))
 	return { colour: colours.size === 1 ? covering[0].color : null, style: styles.size === 1 ? (covering[0].style ?? 'highlight') : null }
