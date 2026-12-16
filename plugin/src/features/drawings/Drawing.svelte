@@ -47,7 +47,8 @@
 		sendToBack,
 		ungroup,
 		update as updateElements,
-		type AttachTargets
+		type AttachTargets,
+		type HostStep
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
@@ -200,6 +201,7 @@
 	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
 	import CommentButton from '../comments/components/CommentButton.svelte'
+	import ToolsToggle from './ToolsToggle.svelte'
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -274,8 +276,50 @@
 		}
 	}
 
+	/**
+	 * The collapsed toolbar is open (`DrawingOptions.collapseTools`): every tool shows until one is picked, a press
+	 * lands elsewhere, or Escape.
+	 */
+	let toolsOpen = $state(false)
+	/** The toolbar shows only the tool in use (`DrawingOptions.collapseTools`, while not opened). */
+	const toolsCollapsed = $derived(!!session.options.collapseTools && !toolsOpen)
+	// A press anywhere but the toolbar and its pop-ups closes the opened toolbar again.
+	$effect(() => {
+		if (!toolsOpen || !root) return
+		const doc = root.ownerDocument
+		const away = (e: PointerEvent) => {
+			const at = e.target as Node | null
+			if (at && (toolbarEl?.contains(at) || toolMenuEl?.contains(at))) return
+			toolsOpen = false
+		}
+		doc.addEventListener('pointerdown', away, true)
+		return () => doc.removeEventListener('pointerdown', away, true)
+	})
+
+	/** The tool in use as the collapsed toolbar shows it. */
+	const collapsedTool = $derived.by(() => {
+		const t = toolById.get(tool) ?? toolById.get('select')!
+		return { title: toolTitle(t), icon: t.icon }
+	})
+
+	/** The collapsed toolbar's toggle (`ToolsToggle.svelte`): opens the tools, or collapses them again. */
+	function toggleTools(viaKeyboard: boolean) {
+		if (!toolsOpen) return openTools(viaKeyboard)
+		toolsOpen = false
+		root?.focus({ preventScroll: true })
+	}
+
+	/** Opens the collapsed toolbar; from the keyboard, the focus goes to the tool in use, as a menu's does. */
+	function openTools(viaKeyboard: boolean) {
+		toolsOpen = true
+		// (The button pressed goes as the bar opens: the focus stays in the editor, so Escape and the keys still reach it.)
+		if (viaKeyboard) tick().then(() => toolbarEl?.querySelector<HTMLElement>('.oxidian-drawing-tool[aria-pressed="true"]')?.focus())
+		else root?.focus({ preventScroll: true })
+	}
+
 	function pickTool(next: string) {
 		toolMenu = null
+		toolsOpen = false
 		if (readOnly && !looksOnly(next)) return
 		root?.focus({ preventScroll: true })
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
@@ -712,8 +756,10 @@
 		if (!previous) return
 		// (The chart editor's next change is a step of its own.)
 		chartEditRemembered = false
-		elements = previous
 		historyVersion++
+		// (The host's own step was taken back (`DrawingSession.recordStep`): the elements are as they were.)
+		if (previous === elements) return
+		elements = previous
 		selected = new Set([...selected].filter((id) => previous.some((el) => el.id === id)))
 		save()
 	}
@@ -723,9 +769,18 @@
 		const next = history.redo(elements)
 		if (!next) return
 		chartEditRemembered = false
-		elements = next
 		historyVersion++
+		if (next === elements) return
+		elements = next
 		save()
+	}
+
+	/** `DrawingSession.recordStep`: the host's change joins the undo history, after everything before it. */
+	function hostRecordStep(step: HostStep) {
+		if (readOnly) return
+		chartEditRemembered = false
+		history.pushStep(step)
+		historyVersion++
 	}
 
 	// What's shown: settings driven by values worked out. Never comment pins (`canvasElements`): this is what
@@ -939,6 +994,7 @@
 		session.select = hostSelect
 		session.relocate = hostRelocate
 		session.insert = hostInsert
+		session.recordStep = hostRecordStep
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
@@ -946,6 +1002,7 @@
 			if (session.select === hostSelect) session.select = null
 			if (session.relocate === hostRelocate) session.relocate = null
 			if (session.insert === hostInsert) session.insert = null
+			if (session.recordStep === hostRecordStep) session.recordStep = null
 		}
 	})
 
@@ -3358,6 +3415,11 @@
 				e.stopPropagation()
 				return
 			}
+			if (toolsOpen) {
+				toolsOpen = false
+				e.stopPropagation()
+				return
+			}
 			// Cropping ends first (the image stays selected).
 			if (cropping) {
 				endCrop()
@@ -5426,7 +5488,7 @@
 	}
 	$effect.pre(() => {
 		// Decided again when the options change, the bar opens, or the editor is resized.
-		void [styleOpen, anyChanged, size.w, size.h, selected, tool, styleItemsEl, showFill]
+		void [styleOpen, anyChanged, size.w, size.h, selected, tool, styleItemsEl, showFill, toolsCollapsed]
 		tick().then(placeStyleItems)
 	})
 
@@ -6272,55 +6334,64 @@
 			{/if}
 		</div>
 
-		<div class="oxidian-drawing-toolbar" bind:this={toolbarEl} role="toolbar" aria-labelledby={`${uid}-tools`}>
-			{#each toolbar as slot ('group' in slot ? slot.group : slot.tool)}
-				{#if 'group' in slot}
-					{@const shownTool = slot.tools.includes(tool) ? tool : slot.tools[0]}
-					{@const t = toolById.get(shownTool)!}
-					<div class="oxidian-drawing-tool-group">
+		<div class={['oxidian-drawing-toolbar', { 'is-collapsed': toolsCollapsed }]} bind:this={toolbarEl} role="toolbar" aria-labelledby={`${uid}-tools`}>
+			{#if toolsCollapsed}
+				<!-- Collapsed (`DrawingOptions.collapseTools`): the tool in use, which opens every tool when clicked. -->
+				<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />
+			{:else}
+				{#each toolbar as slot ('group' in slot ? slot.group : slot.tool)}
+					{#if 'group' in slot}
+						{@const shownTool = slot.tools.includes(tool) ? tool : slot.tools[0]}
+						{@const t = toolById.get(shownTool)!}
+						<div class="oxidian-drawing-tool-group">
+							<button
+								type="button"
+								class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === shownTool }]}
+								aria-label={toolTitle(t)}
+								aria-pressed={tool === shownTool}
+								data-tooltip-position="top"
+								onclick={() => pickTool(shownTool)}
+								{@attach icon(t.icon)}
+							></button>
+							<button
+								type="button"
+								class={['clickable-icon', 'oxidian-drawing-tool-caret', { 'is-open': toolMenu?.group === slot.group }]}
+								aria-label={`${slot.label}: more tools`}
+								aria-haspopup="menu"
+								aria-expanded={toolMenu?.group === slot.group}
+								data-tooltip-position="top"
+								onclick={(e) => openToolMenu(slot.group, e.currentTarget, e.detail === 0)}
+								{@attach icon('lucide-chevron-up')}
+							></button>
+						</div>
+					{:else}
+						{@const t = toolById.get(slot.tool)!}
 						<button
 							type="button"
-							class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === shownTool }]}
+							class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === t.id }]}
 							aria-label={toolTitle(t)}
-							aria-pressed={tool === shownTool}
+							aria-pressed={tool === t.id}
 							data-tooltip-position="top"
-							onclick={() => pickTool(shownTool)}
+							onclick={() => pickTool(t.id)}
 							{@attach icon(t.icon)}
 						></button>
-						<button
-							type="button"
-							class={['clickable-icon', 'oxidian-drawing-tool-caret', { 'is-open': toolMenu?.group === slot.group }]}
-							aria-label={`${slot.label}: more tools`}
-							aria-haspopup="menu"
-							aria-expanded={toolMenu?.group === slot.group}
-							data-tooltip-position="top"
-							onclick={(e) => openToolMenu(slot.group, e.currentTarget, e.detail === 0)}
-							{@attach icon('lucide-chevron-up')}
-						></button>
-					</div>
-				{:else}
-					{@const t = toolById.get(slot.tool)!}
-					<button
-						type="button"
-						class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === t.id }]}
-						aria-label={toolTitle(t)}
-						aria-pressed={tool === t.id}
-						data-tooltip-position="top"
-						onclick={() => pickTool(t.id)}
-						{@attach icon(t.icon)}
-					></button>
+					{/if}
+				{/each}
+				{#if commenting && !readOnly}
+					<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
+					<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
+					<CommentButton
+						look="bar"
+						does={toolTitle({ ...toolById.get('comment')!, label: 'Add comment' })}
+						active={tool === 'comment'}
+						onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
+						onpanel={() => host.comments?.openPanel()}
+					/>
 				{/if}
-			{/each}
-			{#if commenting && !readOnly}
-				<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
-				<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
-				<CommentButton
-					look="bar"
-					does={toolTitle({ ...toolById.get('comment')!, label: 'Add comment' })}
-					active={tool === 'comment'}
-					onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
-					onpanel={() => host.comments?.openPanel()}
-				/>
+				{#if session.options.collapseTools}
+					<!-- Opened: an arrow at the end collapses the tools again. -->
+					<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />
+				{/if}
 			{/if}
 		</div>
 

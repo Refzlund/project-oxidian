@@ -217,9 +217,10 @@ function tidy(annotation: Annotation): Record<string, unknown> {
  * One annotation's line: `id`, `type`, `page`, `map` first so the file reads well, then the rest in order.
  * Written by `noteJson`: `<!--` inside strings is `\u003c!--` (the same JSON value), so a text box quoting the
  * text section's markers can't make the note's section be found inside the block, and a quote's `<%` is
- * `\u003c%`, which Templater can't run when the note is created.
+ * `\u003c%`, which Templater can't run when the note is created. Two annotations with the same line are the
+ * same as far as the note is concerned (one read back from the note has the other's line: what undo compares).
  */
-function annotationLine(annotation: Annotation): string {
+export function annotationLine(annotation: Annotation): string {
 	const { id, type, page, map, ...rest } = tidy(annotation)
 	return noteJson({ id, type, page, map, ...rest })
 }

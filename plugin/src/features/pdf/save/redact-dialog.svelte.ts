@@ -1,5 +1,6 @@
 import { Notice } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
+import type { Companion } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { marksFor, previewLine, searchPages, type RedactSearch, type RedactSearchResult } from './redact-search'
 import type { SaveContext } from './save-context'
@@ -102,7 +103,9 @@ export class RedactDialogModel {
 		if (this.blocked || !this.pages) return
 		const { store } = this.ctx
 		const marks = marksFor(this.result.matches, this.pages, store.companion.annotations, { map: store.companion.header.pageMap, newId, color: this.color, label: this.label.trim() || undefined })
-		if (marks.length && !store.change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {
+		// (One undo step in the pane, when it has one.)
+		const change = this.ctx.changeMarks ?? ((edit: (companion: Companion) => Companion) => store.change(edit))
+		if (marks.length && !change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {
 			this.problem = 'The annotations can’t be changed right now.'
 			return
 		}

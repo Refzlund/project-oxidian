@@ -88,6 +88,15 @@ describe('mind map defaults', () => {
 	})
 })
 
+describe('collapsing the PDF view’s tools', () => {
+	test('on by default, and when saved settings lack it or hold anything else; kept off when turned off', () => {
+		expect(defaultSettings.pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { layout: 'grid' } }).pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { collapseTools: 'no' } }).pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { collapseTools: false } }).pdf.collapseTools).toBe(false)
+	})
+})
+
 describe('snapping the highlighter to text lines (PDFs)', () => {
 	test('on by default, and when saved settings lack it or hold anything else', () => {
 		expect(defaultSettings.pdf.snapToLines).toBe(true)
