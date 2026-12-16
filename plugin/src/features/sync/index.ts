@@ -17,6 +17,7 @@ import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
+import { ViewBindings } from './view-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
@@ -54,6 +55,8 @@ export class SyncController {
 	private readonly listeners = new Set<() => void>()
 	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
 	readonly bindings: EditorBindings
+	/** Spreadsheet and drawing views bound to their notes' live documents. */
+	readonly views: ViewBindings
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
 	private pluginSync: PluginSync | null = null
@@ -71,7 +74,13 @@ export class SyncController {
 		}
 	) {
 		this.bindings = new EditorBindings(plugin.app, () => this.engine)
+		this.views = new ViewBindings(plugin.app, () => this.engine)
 		this.status = new SyncStatusBar(plugin)
+	}
+
+	/** Looks again at which spreadsheet and drawing views show which note (one loaded or let go of a note). */
+	refreshViews(): void {
+		void this.views.refresh()
 	}
 
 	get device(): DeviceState | null {
@@ -125,7 +134,10 @@ export class SyncController {
 				)
 			})
 		)
-		const refresh = () => void this.bindings.refresh()
+		const refresh = () => {
+			void this.bindings.refresh()
+			this.refreshViews()
+		}
 		plugin.registerEvent(app.workspace.on('file-open', refresh))
 		plugin.registerEvent(app.workspace.on('layout-change', refresh))
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
@@ -278,7 +290,10 @@ export class SyncController {
 			),
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
-			engine.on('note-created', () => void this.bindings.refresh()),
+			engine.on('note-created', () => {
+				void this.bindings.refresh()
+				this.refreshViews()
+			}),
 			engine.on('folder-reset', (reset) => {
 				console.warn('Oxidian: sync started over for this folder', reset)
 				new Notice(startedOverText(reset))
@@ -303,6 +318,7 @@ export class SyncController {
 		}
 		await shared?.close()
 		await this.bindings.refresh()
+		await this.views.refresh()
 		this.emit()
 	}
 
@@ -312,6 +328,7 @@ export class SyncController {
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
 		this.localPluginTimer = null
 		this.bindings.unbindAll()
+		this.views.unbindAll()
 		for (const off of this.offEngine) off()
 		this.offEngine = []
 		await this.engine?.stop()

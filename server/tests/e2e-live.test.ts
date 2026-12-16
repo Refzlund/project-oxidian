@@ -74,6 +74,19 @@ describe('live notes', () => {
 		b.close();
 	});
 
+	test('someone who opens the note later sees the cursors already there, without anyone moving', async () => {
+		const a = (await laptop.engine.openNote('Live.md'))!;
+		a.awareness.setLocalStateField('cursor', { anchor: 2, head: 2 });
+		await Bun.sleep(100);
+		// Basia opens it after Arthur placed his cursor; he doesn't move it again.
+		const b = (await basia.engine.openNote('Live.md'))!;
+		await until(() => [...b.awareness.getStates().values()].some((s) => s.user?.name === 'Arthur' && s.cursor?.anchor === 2), 1500);
+		// And Arthur sees her, though she never moved either.
+		await until(() => [...a.awareness.getStates().values()].some((s) => s.user?.name === 'Basia'), 1500);
+		a.close();
+		b.close();
+	});
+
 	test('a read-only peer is told so', async () => {
 		laptop.fs.put('.obsidian/snippets/wide.css', 'body{}');
 		await world.settle();

@@ -15,6 +15,7 @@
 	  it shows values from before.
 */
 
+import type { LiveLink } from '../../shared/live-view'
 import type { App, Scope } from 'obsidian'
 import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput, updateCells } from './edit'
@@ -206,6 +207,8 @@ export class SheetSession {
 	historyVersion = $state(0)
 	/** Sync needs attention: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
+	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
+	live: LiveLink | null = $state.raw(null)
 	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
 	copied: Copied | null = $state.raw(null)
 	/** A scroll position to go to once the grid is there (from this device's saved view). */

@@ -1,4 +1,5 @@
 import type { Modifier, Scope } from 'obsidian'
+import type { LiveLink } from '../../shared/live-view'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
@@ -405,6 +406,8 @@ export class DrawingSession {
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
+	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
+	live: LiveLink | null = $state.raw(null)
 	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] })
 
 	/**

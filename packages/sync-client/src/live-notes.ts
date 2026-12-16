@@ -70,8 +70,8 @@ export class NoteDocs {
 	private readonly layoutChecks = new Map<string, () => void>();
 	/**
 	 * Each open note's edits not sent yet, sent together (one edit over a segment boundary: one message). The first
-	 * edit after a quiet second goes at once; later ones wait for the rest of that second: typing sends about one
-	 * message a second per note, which keeps to the server's request budget.
+	 * edit after a quiet spell goes at once; later ones wait for the rest of `batchMs`, so a burst (a paste, a
+	 * drag in a drawing) goes as a few messages, while typing still reaches everyone as it happens.
 	 */
 	private readonly outgoing = new Map<string, [string, Uint8Array][]>();
 	private readonly lastSent = new Map<string, number>();
@@ -413,7 +413,13 @@ export class NoteDocs {
 				if (this.live.get(fileId)?.opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload }));
 			};
 			awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
-				if (origin === REMOTE) return;
+				if (origin === REMOTE) {
+					// Someone new in the note (or back after a gap): they can't see us until we say where we are,
+					// since the server keeps no cursors. Answered at once; they already know us after that, so
+					// this never goes back and forth.
+					if (added.some((id) => id !== awareness.clientID) && awareness.getLocalState() !== null) sendAware([awareness.clientID]);
+					return;
+				}
 				const changed = [...added, ...updated, ...removed];
 				const wait = lastAware + this.awarenessMs - this.clock.now();
 				if (removed.length || wait <= 0) {

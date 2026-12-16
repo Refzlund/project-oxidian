@@ -12,8 +12,13 @@
 	  (`mergeSheets`) against the text last read or written, so neither side's work is lost.
 	→ KEY: saves and outside changes take turns (`#serial`): a save never writes over a change being
 	  read in, and a change landing during a save is looked at once the save is done.
-	→ NOTE: the note's text is only written out when Obsidian saves (`getViewData`), not on every
-	  change: building the values section of a big sheet on each keystroke would be wasted.
+	→ NOTE: without sync, the note's text is only written out when Obsidian saves (`getViewData`), not on
+	  every change: building the values section of a big sheet on each keystroke would be wasted. Bound live
+	  (`LiveHost`, by sync), it is written on every change (each committed edit), since that's what goes to
+	  everyone else with the note open.
+	→ KEY: bound live, the live document is the base for merging (`#onDisk` holds its text), and Obsidian's
+	  own saves coming back as `modify` are ignored (`#diskChange`); only a real edit of the file from
+	  elsewhere (the properties sidebar) is merged in, against the text last read or written on disk.
 	→ KEY: comment threads live in the note's comments section and are written by `writeComments`, in turn
 	  with saves (`#serial`): unsaved cell changes go out in their own save first, so a reply is never held
 	  back by them; only a thread's anchor (created or deleted) is saved together with its lines.
@@ -24,6 +29,8 @@ import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
+import { refreshLiveViews, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
@@ -61,12 +68,20 @@ export interface SheetViewModes {
 const valuesNoticeKey = 'oxidian-sheet-values-notice'
 
 /** A spreadsheet note, shown as its sheet. */
-export class SheetView extends TextFileView {
+export class SheetView extends TextFileView implements LiveHost {
 	#session: SheetSession
 	#unmount: (() => void) | null = null
-	/** The note's text as last read from or written to disk: the base for merging outside changes. */
+	/**
+	 * The base for merging outside changes: the note's text as last read from or written to disk, or while
+	 * bound live, as last agreed with the live document.
+	 */
 	#onDisk = ''
+	/** Changes not yet saved to disk, or while bound live, not yet sent to the live document. */
 	#pending = false
+	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
+	#diskText = ''
+	/** Bound to the note's live document by sync, or null. */
+	#live: LiveLink | null = null
 	/** The spreadsheet changed since `data` was last written from it. */
 	#dirty = false
 	/** A link's subpath that arrived before its note was read (`setEphemeralState`), with that note's path (null: not known yet). */
@@ -170,6 +185,7 @@ export class SheetView extends TextFileView {
 	setViewData(data: string, clear: boolean): void {
 		this.data = data
 		this.#onDisk = data
+		this.#diskText = data
 		this.#pending = false
 		this.#dirty = false
 		const path = this.file?.path ?? null
@@ -182,6 +198,7 @@ export class SheetView extends TextFileView {
 		// (Only for the note the link opened: never carried over to the next note shown here.)
 		if (pending && (pending.path === null || pending.path === path)) this.#goTo(pending.subpath)
 		this.#comments?.textChanged()
+		refreshLiveViews(this.plugin)
 	}
 
 	async onRename(file: TFile) {
@@ -201,6 +218,7 @@ export class SheetView extends TextFileView {
 		this.#session.file = null
 		this.#session.path = null
 		this.#comments?.textChanged()
+		refreshLiveViews(this.plugin)
 	}
 
 	async save(clear?: boolean) {
@@ -212,9 +230,17 @@ export class SheetView extends TextFileView {
 		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
+		// Bound live, text written straight into `data` (comments) goes to the live document too.
+		if (this.#live && written !== this.#onDisk) {
+			this.#pending = true
+			this.#live.changed()
+		}
 		await super.save(clear)
-		this.#onDisk = written
-		this.#pending = this.#dirty || this.data !== written
+		this.#diskText = written
+		if (!this.#live) {
+			this.#onDisk = written
+			this.#pending = this.#dirty || this.data !== written
+		}
 		this.#comments?.textChanged()
 	}
 
@@ -358,6 +384,48 @@ export class SheetView extends TextFileView {
 		this.#dirty = true
 		this.#pending = true
 		this.requestSave()
+		this.#live?.changed()
+	}
+
+	// ── Bound live (LiveHost) ──
+
+	liveFile(): string | null {
+		return this.file && this.#session.file === this.file.path ? this.file.path : null
+	}
+
+	liveText(): string {
+		this.#writeData()
+		return this.data
+	}
+
+	liveIncoming(text: string): boolean {
+		this.#writeData()
+		if (text === this.data) {
+			this.#onDisk = text
+			this.#pending = false
+			return false
+		}
+		if (text !== this.#onDisk) {
+			this.#takeIn(text)
+			// The disk follows (other notes read its values), though nothing here changed.
+			this.requestSave()
+		}
+		return this.#pending
+	}
+
+	liveSent(text: string): void {
+		this.#onDisk = text
+		this.#pending = this.#dirty
+	}
+
+	liveAttach(link: LiveLink | null): void {
+		this.#live = link
+		this.#session.live = link
+		if (link) return
+		// Back to the disk as the base: whatever differs from it is saved.
+		this.#onDisk = this.#diskText
+		this.#pending = this.#dirty || this.data !== this.#diskText
+		if (this.#pending) this.requestSave()
 	}
 
 	/** Writes the spreadsheet (and its values section, made afresh) into the note's text, when it changed. */
@@ -377,6 +445,10 @@ export class SheetView extends TextFileView {
 	 */
 	onModify(file: TFile) {
 		if (!this.file || file.path !== this.file.path) return
+		if (this.#live) {
+			this.#serial(() => this.#diskChange(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path} after it changed`, error))
+			return
+		}
 		// Also our own save's write, and a change landing while we save: looked at once the save is done
 		// (our own then matches `#onDisk`), where skipping them during a save lost the other device's change.
 		this.#serial(() => this.#outsideChange(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path} after it changed`, error))
@@ -390,6 +462,47 @@ export class SheetView extends TextFileView {
 		this.#writeData()
 		if (text === this.data || text === this.#onDisk) return
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		this.#diskText = text
+		this.#takeIn(text)
+	}
+
+	/**
+	 * Bound live, the file changed on disk. Mostly Obsidian's own save coming back (possibly older than what
+	 * arrived live since): ignored. A real edit from elsewhere (the properties sidebar, another app) is merged
+	 * against the disk's previous text and sent on, as a local change.
+	 */
+	async #diskChange(file: TFile) {
+		const text = await this.app.vault.read(file)
+		const live = this.#live
+		if (!live || this.file?.path !== file.path) return
+		this.#writeData()
+		if (text === this.#diskText || text === this.data || text === this.#onDisk) return
+		const base = this.#diskText
+		this.#diskText = text
+		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		const merged = merge3(base, this.data, text)
+		if ('text' in merged) {
+			const next = readSheetNote(merged.text).spreadsheet
+			this.data = merged.text
+			if (serializeSheet(next) !== serializeSheet(this.#session.spreadsheet)) this.#session.load(next, false)
+		} else {
+			// Lines changed on both sides: the sheet merged cell by cell, the rest of the note as the disk has it.
+			const sheet = mergeSheets(readSheetNote(base).spreadsheet, this.#session.spreadsheet, readSheetNote(text).spreadsheet)
+			this.data = text
+			this.#session.load(sheet.spreadsheet, false)
+			this.#dirty = true
+			this.#writeData()
+		}
+		this.#pending = true
+		this.#comments?.textChanged()
+		live.changed()
+	}
+
+	/**
+	 * Takes in another version of the note (`text`, read from disk or arrived live), merging it cell by cell
+	 * with changes here not saved (or sent) yet; `text` becomes the base. Call with `data` written.
+	 */
+	#takeIn(text: string) {
 		this.#noticeHandEditedValues(text)
 		const session = this.#session
 		const ours = session.spreadsheet
@@ -400,7 +513,7 @@ export class SheetView extends TextFileView {
 			this.data = text
 		} else {
 			const merged = mergeSheets(readSheetNote(this.#onDisk).spreadsheet, ours, theirs)
-			if (merged.conflicts.length) console.warn(`[Oxidian] ${file.path}: kept this device's version of ${merged.conflicts.length} cell(s) or sheet(s) also changed elsewhere`)
+			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} cell(s) or sheet(s) also changed elsewhere`)
 			next = merged.spreadsheet
 			this.data = text
 			this.#dirty = true

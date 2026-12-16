@@ -1,9 +1,13 @@
 /** Constants both ends read. Change one here and the plugin, the server and the tests all follow. */
 export const LIMITS = {
-	/** A device gathers an open note's edits this long before sending them (the first after a pause goes at once). */
-	liveBatchMs: 1500,
+	/**
+	 * A device gathers an open note's edits this long before sending them (the first after a pause goes at once).
+	 * → KEY: short on purpose: two people in one note must see each other type live. 1.5 s (until 2026-12-16)
+	 *   kept to a 1,000-request hour but made collaboration feel seconds behind; see Sync (design) → Staying cheap.
+	 */
+	liveBatchMs: 50,
 	/** A device's cursor goes out at most this often while it moves (the latest position). */
-	awarenessMs: 750,
+	awarenessMs: 50,
 	/** While typing, a device tells the server how far its edits got at most this often (sooner when a new file waits). */
 	markEveryMs: 30_000,
 	/**
