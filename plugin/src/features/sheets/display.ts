@@ -155,10 +155,11 @@ function drawsAsReadMaths(input: string, shape: Extract<InputShape, { kind: 'for
 
 /**
  * Typed maths asking for its answer with an `=` of its own (`$1+1=$`, `asksTypedAnswer`) as written, while it has
- * one: its number, or a job working it out. Null otherwise (`$f(x)=$` has no number: it is text, shown as such).
+ * one: its number, a job working it out, or the error it makes (shown as its answer, as a named cell's error is).
+ * Null otherwise (`$f(x)=$` is no calculation: it is text, shown as such).
  */
 function askingMaths(input: string | undefined, value: CellValue): string | null {
-	if (typeof value !== 'number' && !isBusy(value)) return null
+	if (typeof value !== 'number' && !isBusy(value) && !isCellError(value)) return null
 	return asksTypedAnswer(input) ? typedMaths(input) : null
 }
 

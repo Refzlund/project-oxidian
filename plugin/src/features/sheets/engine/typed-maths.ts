@@ -44,8 +44,9 @@
 	  (`equalsInMaths`): the cell is the number the formula before that `=` works out to, shown as written with
 	  the answer after it (`display.ts`). It reads the sheet's `$variables` (`calculateTypedValue` with the
 	  workbook's `read`), and the workbook records them (`mathsVariables`), so `$x^2=$` follows the named cell `$x`.
-	  One with no number (`$f(x)=$`, how a definition starts, or a letter nothing assigns) stays text, as a note
-	  shows no answer for it. (`$1+1$ =`, with the `=` after the maths, is a calculation: `input.ts` reads it
+	  One that is no calculation (`$f(x)=$`, how a definition starts: a letter nothing assigns, LaTeX that can't be
+	  read, an answer with no plain number) stays text, as a note shows no answer for it; an error it makes
+	  (`$\frac10=$`, a `$x` holding one) is the cell's error, as a note shows it (`askedAnswer`). (`$1+1$ =`, with the `=` after the maths, is a calculation: `input.ts` reads it
 	  with `findQuery`, its `$…$` read by `note-syntax/formula-maths.ts`.)
 	→ GOTCHA: so a text cell holding exactly such a formula with a number loads as that number too.
 	→ KEY: a `$…$` inside a `=` formula (`=$1+1$`, `=$\frac12$*2`; `note-syntax/formula-maths.ts` finds it) is
@@ -102,16 +103,29 @@ export function calculateTypedInput(input: string | undefined): Literal {
  */
 export function calculateTypedValue(input: string | undefined, read?: CellVariables): Value {
 	const asked = read ? askedLatex(input) : null
-	if (asked !== null && read) {
-		// Maths asking for its answer reads the sheet's variables, as a note's does; with no number it is its text.
-		const { result, watch } = answerIn(asked, cellResolver(read))
-		return plainAnswer(result, watch, asked) ?? readLiteral(input).value
-	}
+	if (asked !== null && read) return askedAnswer(asked, readLiteral(input).value, read)
 	if (!input || !isTypedFormula(input)) return calculateTypedInput(input).value
 	const { start, end } = unwrapEmphasis(input)
 	const latex = wholeMaths(input.slice(start, end).trim())
 	if (latex === null) return calculateTypedInput(input).value
 	return toEngineValue(calculateLatex(latex, unknownsToRead))
+}
+
+/**
+ * @description The value of maths asking for its answer with an `=` of its own (`$x^2=$`), as a note shows its
+ * answer (`calculateQuery`): its number; the error it makes (`$\frac10=$`, or `$x` holding one) shown as the
+ * cell's error; and its text when it is no calculation at all, as typeset maths ending in `=` is in a note: LaTeX
+ * that can't be read, a letter nothing assigns (`$f(x)=$`), or an answer with no plain number.
+ * @param asked - the LaTeX before its `=` (`askedLatex`)
+ * @param text - the cell's text, which it is when it asks nothing
+ * @param read - the cell's variables
+ */
+function askedAnswer(asked: string, text: Value, read: CellVariables): Value {
+	const { result, watch } = answerIn(asked, cellResolver(read))
+	const answer = plainAnswer(result, watch, asked)
+	if (answer !== null || !('error' in result)) return answer ?? text
+	const typesetText = 'error' in readLatex(asked) || mathsVariables(asked).some((name) => read.isUnknown?.(name) ?? false)
+	return typesetText ? text : toEngineValue(result)
 }
 
 /**

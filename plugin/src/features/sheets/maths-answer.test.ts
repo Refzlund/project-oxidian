@@ -28,11 +28,15 @@ describe('maths asking for its answer is the answer', () => {
 		expect([1, 2, 3, 4].map((row) => valueOf(book, `B${row}`))).toEqual([20, 20, 20, 20])
 	})
 
-	test('as a note: a formula with no number for its answer before its own = stays text; one after the maths says why', () => {
-		const book = workbookWith({ A1: '$f(x)=$', A2: '$\\frac10=$', A3: '$\\frac10$ =' })
+	test('as a note: a formula that is no calculation before its own = stays text; an error it makes shows', () => {
+		const book = workbookWith({ A1: '$f(x)=$', A2: '$\\frac10=$', A3: '$\\frac10$ =', A4: '$x = 1/0', A5: '$x^2=$' })
 		expect(valueOf(book, 'A1')).toBe('$f(x)=$')
-		expect(valueOf(book, 'A2')).toBe('$\\frac10=$')
+		expect(valueOf(book, 'A2')).toMatchObject({ error: '#DIV/0!' })
 		expect(valueOf(book, 'A3')).toMatchObject({ error: '#DIV/0!' })
+		// A $x holding an error passes it on, as a note's $x does.
+		expect(valueOf(book, 'A5')).toMatchObject({ error: '#DIV/0!' })
+		// Shown as the formula with the error's code for its answer, as a named cell's error is.
+		expect(shownText('$\\frac10=$', valueOf(book, 'A2'), undefined)).toEqual({ text: '$\\frac10=$', answer: '#DIV/0!', written: true, maths: true })
 	})
 
 	test.each([
@@ -118,12 +122,12 @@ describe('text cells ending in = that now ask (they were text before)', () => {
 
 describe('maths in a cell reads the sheet’s $variables, as a note’s maths reads the note’s', () => {
 	test('=$x^2$, $x$ = and $x^2=$ read the named cell $x, and follow it when it changes', () => {
-		const book = workbookWith({ A1: '$x = 3', A2: '=$x^2$', A3: '$x$ =', A4: '$x^2=$', A5: '=$\\frac{x}{2}$+1', B4: '=A4+1' })
+		const book = workbookWith({ A1: '$x = 3', A2: '=$x^2$', A3: '$x$ =', A4: '$x^2=$', A5: '=$\\frac{x}{2}$+1', B4: '=A4+1', C1: '7', C2: '=C1*2' })
 		expect(['A2', 'A3', 'A4', 'A5', 'B4'].map((cell) => valueOf(book, cell))).toEqual([9, 3, 9, 2.5, 10])
 		const changed = book.setInput('s1', 'A1', '$x = 4')
 		expect(['A2', 'A3', 'A4', 'A5', 'B4'].map((cell) => valueOf(book, cell))).toEqual([16, 4, 16, 3, 17])
-		// Each was worked out again because it reads $x, not because everything was.
-		expect([...changed].sort()).toEqual(expect.arrayContaining(['s1!A2', 's1!A3', 's1!A4', 's1!A5', 's1!B4']))
+		// Exactly $x's cell, the cells reading $x and the cell reading one of them: C2 reads neither.
+		expect([...changed].sort()).toEqual(['s1!A1', 's1!A2', 's1!A3', 's1!A4', 's1!A5', 's1!B4'])
 	})
 
 	test('and the note’s variables above an inline sheet, as a cell’s =$r does', () => {
