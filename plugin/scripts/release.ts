@@ -46,7 +46,9 @@ try {
 	await Bun.write(versionsPath, JSON.stringify(versions, null, '\t') + '\n');
 	await Bun.write(
 		join(dir, 'README.md'),
-		`# Project Oxidian
+		`<img src="app/src-tauri/icons/icon-source.svg" alt="Project Oxidian logo" width="128" align="right" />
+
+# Project Oxidian
 
 An Obsidian plugin. This repository holds its releases: each one has \`main.js\`, \`manifest.json\` and \`styles.css\`.
 
