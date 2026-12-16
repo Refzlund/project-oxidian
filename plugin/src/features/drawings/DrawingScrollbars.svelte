@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import type { DrawingCamera } from './session.svelte'
-	import { cameraAt, pagedViewStart, scrollState, viewStartAt, type ScrollAxis, type WorldBox } from './scrollbars'
+	import { cameraAt, pagedViewStart, scrollState, thumbOf, viewStartAt, type ScrollAxis, type ThumbPlace, type WorldBox } from './scrollbars'
 
 	interface Props {
 		camera: DrawingCamera
@@ -21,21 +21,29 @@
 
 	let { camera, size, bounds, move, onwheel }: Props = $props()
 
+	/** Each bar's size as laid out (CSS pixels; 0 until measured): a thumb's length along it has a minimum. */
+	const tracks = $state({ vertical: { w: 0, h: 0 }, horizontal: { w: 0, h: 0 } })
+
 	const bars = $derived(scrollState(camera, size, bounds))
 	const axes = $derived(
 		(['vertical', 'horizontal'] as const).flatMap((name) => {
 			const axis = bars[name]
-			return axis ? [{ name, axis }] : []
+			if (!axis) return []
+			const track = name === 'vertical' ? tracks.vertical.h : tracks.horizontal.w
+			return [{ name, axis, thumb: thumbOf(axis, track) }]
 		})
 	)
 
-	/** A thumb being dragged: the axis as it began (its range held), and where the pointer and thumb started. */
-	let drag: { name: 'horizontal' | 'vertical'; axis: ScrollAxis; from: number; track: number } | null = null
+	/**
+	 * A thumb being dragged: the axis as it began (its range held), the thumb as it was drawn then, and where
+	 * the pointer started.
+	 */
+	let drag: { name: 'horizontal' | 'vertical'; axis: ScrollAxis; thumb: ThumbPlace; from: number; track: number } | null = null
 
 	/** The pointer's position along a bar's axis. */
 	const along = (name: 'horizontal' | 'vertical', e: PointerEvent) => (name === 'horizontal' ? e.clientX : e.clientY)
 
-	function onTrackDown(e: PointerEvent, name: 'horizontal' | 'vertical', axis: ScrollAxis) {
+	function onTrackDown(e: PointerEvent, name: 'horizontal' | 'vertical', axis: ScrollAxis, thumb: ThumbPlace) {
 		if (e.button !== 0) return
 		e.preventDefault()
 		const track = e.currentTarget as HTMLElement
@@ -45,16 +53,16 @@
 		const at = (along(name, e) - (name === 'horizontal' ? box.left : box.top)) / length
 		if ((e.target as HTMLElement).closest('.oxidian-drawing-scroll-thumb')) {
 			track.setPointerCapture(e.pointerId)
-			drag = { name, axis, from: along(name, e), track: length }
+			drag = { name, axis, thumb, from: along(name, e), track: length }
 		} else {
-			move(cameraAt(camera, name, pagedViewStart(axis, at)))
+			move(cameraAt(camera, name, pagedViewStart(axis, at, thumb.start)))
 		}
 	}
 
 	function onTrackMove(e: PointerEvent) {
 		if (!drag) return
-		const start = drag.axis.start + (along(drag.name, e) - drag.from) / drag.track
-		move(cameraAt(camera, drag.name, viewStartAt(drag.axis, start)))
+		const start = drag.thumb.start + (along(drag.name, e) - drag.from) / drag.track
+		move(cameraAt(camera, drag.name, viewStartAt(drag.axis, start, drag.thumb.size)))
 	}
 
 	function onTrackUp() {
@@ -62,11 +70,13 @@
 	}
 </script>
 
-{#each axes as { name, axis } (name)}
+{#each axes as { name, axis, thumb } (name)}
 	<div
 		class={['oxidian-drawing-scrollbar', `is-${name}`, { 'has-both': axes.length === 2 }]}
 		role="presentation"
-		onpointerdown={(e) => onTrackDown(e, name, axis)}
+		bind:clientWidth={tracks[name].w}
+		bind:clientHeight={tracks[name].h}
+		onpointerdown={(e) => onTrackDown(e, name, axis, thumb)}
 		onpointermove={onTrackMove}
 		onpointerup={onTrackUp}
 		onpointercancel={onTrackUp}
@@ -75,10 +85,10 @@
 	>
 		<div
 			class="oxidian-drawing-scroll-thumb"
-			style:top={name === 'vertical' ? `${axis.start * 100}%` : undefined}
-			style:height={name === 'vertical' ? `${axis.size * 100}%` : undefined}
-			style:left={name === 'horizontal' ? `${axis.start * 100}%` : undefined}
-			style:width={name === 'horizontal' ? `${axis.size * 100}%` : undefined}
+			style:top={name === 'vertical' ? `${thumb.start * 100}%` : undefined}
+			style:height={name === 'vertical' ? `${thumb.size * 100}%` : undefined}
+			style:left={name === 'horizontal' ? `${thumb.start * 100}%` : undefined}
+			style:width={name === 'horizontal' ? `${thumb.size * 100}%` : undefined}
 		></div>
 	</div>
 {/each}

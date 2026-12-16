@@ -1,10 +1,10 @@
 import type { App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfSettings, type PdfThemeMode } from '../../../settings/settings'
+import { pdfLayouts, pdfScrollings, pdfThemeModes, type PdfLayout, type PdfScrolling, type PdfSettings, type PdfThemeMode } from '../../../settings/settings'
 
 /*
 	Where each device last looked in a PDF, and how it showed it: the point at the middle of the view, the zoom,
-	the layout, the fit, the page look and the view's turn (of every page, and of pages turned on their own:
+	the layout, the fit, how it scrolls, the page look and the view's turn (of every page, and of pages turned on their own:
 	design → The canvas, "Rotate view per page or for all pages"; view only, the PDF is never changed). Kept in Obsidian's local storage (this vault, this
 	device), not synced: everyone comes back to their own view, as with drawings (`camera-store.ts`). A link with
 	`#page=` (or any target, `core/link.ts`) overrides it. The page look chosen here (only while the PDF has no
@@ -24,6 +24,8 @@ export interface PdfViewMemory {
 	zoom: number
 	layout?: PdfLayout
 	fit?: PdfFit
+	/** How the view scrolls over the pages (the display menu, `page-scroll.ts`); the settings' when missing. */
+	scrolling?: PdfScrolling
 	/**
 	 * The page look chosen for this PDF while it has no companion note; the note's `look` wins once there is
 	 * one (`chosenLook`), and the settings' default for the theme when neither has one.
@@ -48,11 +50,12 @@ const prefix = 'oxidian-pdf-view:'
 /** Reads a stored memory, dropping anything malformed (older versions, hand edits). */
 export function readMemory(value: unknown): PdfViewMemory | null {
 	if (!value || typeof value !== 'object') return null
-	const { cx, cy, zoom, layout, fit, mode, rotation, pageTurns, roomToWrite } = value as Record<string, unknown>
+	const { cx, cy, zoom, layout, fit, scrolling, mode, rotation, pageTurns, roomToWrite } = value as Record<string, unknown>
 	if (![cx, cy, zoom].every((n) => typeof n === 'number' && Number.isFinite(n)) || (zoom as number) <= 0) return null
 	const memory: PdfViewMemory = { cx: cx as number, cy: cy as number, zoom: zoom as number }
 	if (pdfLayouts.includes(layout as PdfLayout)) memory.layout = layout as PdfLayout
 	if (pdfFits.includes(fit as PdfFit)) memory.fit = fit as PdfFit
+	if (pdfScrollings.includes(scrolling as PdfScrolling)) memory.scrolling = scrolling as PdfScrolling
 	if (pdfThemeModes.includes(mode as PdfThemeMode)) memory.mode = mode as PdfThemeMode
 	if (rotation === 0 || rotation === 90 || rotation === 180 || rotation === 270) memory.rotation = rotation
 	const turns = readPageTurns(pageTurns)

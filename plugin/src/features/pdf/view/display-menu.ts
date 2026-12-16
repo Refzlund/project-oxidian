@@ -1,12 +1,12 @@
 import { Menu } from 'obsidian'
-import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
+import type { PdfLayout, PdfScrolling, PdfThemeMode } from '../../../settings/settings'
 import { fitChoices } from './camera-nav'
 import { menuItemsFor, type PdfMenuItem, type PdfViewContext } from './extensions'
 import type { PdfFit } from './view-memory'
 
 /*
-	The display menu (top right, design → The controls): layout, fit, the page look, *Room to write*, the view's
-	turn, opening the PDF elsewhere, and what extensions add (`PdfViewExtension.displayMenu`).
+	The display menu (top right, design → The controls): layout, fit, how it scrolls, the page look, *Room to
+	write*, the view's turn, opening the PDF elsewhere, and what extensions add (`PdfViewExtension.displayMenu`).
 */
 
 /** What the display menu reads and changes. */
@@ -15,6 +15,9 @@ export interface DisplayMenuHost {
 	setLayout(layout: PdfLayout): void
 	fit(): PdfFit
 	setFit(fit: PdfFit): void
+	/** How the view scrolls over the pages (`page-scroll.ts`): kept centred on them, or freely. */
+	scrolling(): PdfScrolling
+	setScrolling(scrolling: PdfScrolling): void
 	/** The look chosen for this PDF (`chosenLook`); undefined when it follows the setting. */
 	ownMode(): PdfThemeMode | undefined
 	/** The setting's look for the theme in use: what the PDF shows without a look of its own. */
@@ -46,6 +49,12 @@ const layouts: [PdfLayout, string][] = [
 	['spread-cover', 'Two pages, cover alone'],
 	['row', 'One row'],
 	['grid', 'Grid']
+]
+
+/** The ways to scroll, as the display menu names them. */
+export const scrollingChoices: readonly [PdfScrolling, string][] = [
+	['center', 'Keep pages centred'],
+	['free', 'Move freely']
 ]
 
 const modes: [PdfThemeMode, string][] = [
@@ -99,12 +108,19 @@ export function addTurnItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenu
 	if (host.turned()) turn('Turn every page back upright', 'lucide-undo-2', () => host.turnUpright())
 }
 
+/** How the view scrolls (`page-scroll.ts`): the pages kept centred, or free to move, the one in use checked. */
+export function addScrollingItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenuHost, 'scrolling' | 'setScrolling'>): void {
+	const now = host.scrolling()
+	for (const [scrolling, title] of scrollingChoices) menu.addItem((item) => item.setSection('scroll').setTitle(title).setChecked(now === scrolling).onClick(() => host.setScrolling(scrolling)))
+}
+
 /** Opens the display menu at a click. */
 export function showDisplayMenu(e: MouseEvent, host: DisplayMenuHost): void {
 	const menu = new Menu()
 	const option = (section: string, title: string, checked: boolean, run: () => void) => menu.addItem((item) => item.setSection(section).setTitle(title).setChecked(checked).onClick(run))
 	for (const [layout, title] of layouts) option('layout', title, host.layout() === layout, () => host.setLayout(layout))
 	for (const [fit, title] of fitChoices) option('fit', title, host.fit() === fit, () => host.setFit(fit))
+	addScrollingItems(menu, host)
 	addLookItems(menu, host)
 	for (const [room, title] of rooms) option('room', title, host.room() === room, () => host.setRoom(room))
 	addTurnItems(menu, host)

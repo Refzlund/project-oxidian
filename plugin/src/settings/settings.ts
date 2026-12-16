@@ -155,6 +155,12 @@ export const pdfThemeModes = ['theme', 'original', 'sepia'] as const
 export type PdfThemeMode = (typeof pdfThemeModes)[number]
 export const pdfLayouts = ['column', 'spread', 'spread-cover', 'row', 'grid'] as const
 export type PdfLayout = (typeof pdfLayouts)[number]
+/** How the PDF view's camera moves over the pages (`features/pdf/view/page-scroll.ts`): kept centred on them, or anywhere. */
+export const pdfScrollings = ['center', 'free'] as const
+export type PdfScrolling = (typeof pdfScrollings)[number]
+
+/** The range the PDF wheel step may be set in (screen pixels a notch), and the settings slider's step. */
+export const wheelSteps = { min: 20, max: 400, step: 10 } as const
 
 /** PDFs open in Oxidian's own view (`features/pdf`; see `Docs/PDFs (design).md`). */
 export interface PdfSettings {
@@ -174,6 +180,10 @@ export interface PdfSettings {
 	keepPictures: boolean
 	/** The layout a PDF opens in when this device has none saved for it. */
 	layout: PdfLayout
+	/** How a PDF scrolls when none was chosen for it on this device (the display menu). */
+	scrolling: PdfScrolling
+	/** How far one notch of a mouse wheel scrolls a PDF, in screen pixels (a touchpad scrolls as far as it's moved). */
+	wheelStep: number
 	/**
 	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer, and in Notebook Navigator while
 	 * its integration is on (`features/pdf/store/navigator.ts`).
@@ -409,6 +419,9 @@ export const defaultSettings: OxidianSettings = {
 		originalByDefault: true,
 		keepPictures: true,
 		layout: 'column',
+		scrolling: 'center',
+		// (Chromium's own notch at Windows' default of three lines.)
+		wheelStep: 100,
 		hideCompanions: true,
 		coreBookmarks: true,
 		snapToLines: true,
@@ -482,6 +495,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
 			layout: oneOf(pdfLayouts),
+			scrolling: oneOf(pdfScrollings),
+			wheelStep: (v) => typeof v === 'number' && Number.isFinite(v) && v >= wheelSteps.min && v <= wheelSteps.max,
 			snippetsSharing: isSharingRecords,
 			redactColour: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 		}),

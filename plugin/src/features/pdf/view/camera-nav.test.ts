@@ -2,9 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import type { DrawingCamera, DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox } from '../core/coords'
 import { layoutPages } from '../core/layout'
-import { CameraNav, clampCamera, fitPadding, type CameraNavHost } from './camera-nav'
+import { actualSize, CameraNav, clampCamera, fitPadding, type CameraNavHost } from './camera-nav'
 import type { PdfControls } from './controls.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
+import type { PdfViewMemory } from './view-memory'
 
 const size = { width: 800, height: 400 }
 
@@ -107,4 +108,199 @@ test('a camera put back on the edge is not moved again, however its numbers roun
 	}
 	// The one seen in Obsidian: the middle at x = 306.0000000001 at 10%.
 	expect(clampCamera({ x: 270.4, y: 24, zoom: 0.1 }, { width: 602, height: 388 }, bounds)).toBeNull()
+})
+
+/**
+ * A camera nav as the PDF view has it (not an embed's): what this device remembers (`memory`, kept as `set`
+ * changes it) and how it scrolls, over three letter pages in a column.
+ */
+function viewNav(options: { memory?: PdfViewMemory | null; scrolling?: () => 'center' | 'free' } = {}) {
+	const slots = layoutPages(
+		Array.from({ length: 3 }, () => ({ w: 612, h: 792 })),
+		{ mode: 'column', gap: 16 }
+	)
+	const opened = {
+		arrangement: { slots, matrices: [] },
+		geometries: slots.map(() => ({})),
+		store: { companion: { annotations: [] } },
+		layer: { view: () => {}, worldPoint: () => null, flash: () => {} }
+	} as unknown as OpenedPdf
+	const moves: DrawingCamera[] = []
+	// As the editor does: a camera set is reported back a moment later (its effects run after the task), at
+	// the size it was last reported with.
+	let lastSize = { width: 0, height: 0 }
+	const session = {
+		setCamera: (next: DrawingCamera) => {
+			moves.push(next)
+			queueMicrotask(() => camera.cameraMoved(next, lastSize))
+		}
+	} as unknown as DrawingSession
+	let memory = options.memory ?? null
+	const camera = new CameraNav({
+		opened: () => opened,
+		session,
+		controls: { page: 1, zoom: 1 } as PdfControls,
+		memory: () => memory,
+		set: (change) => (memory = { ...(memory ?? { cx: 0, cy: 0, zoom: 1 }), ...change }),
+		backgroundEl: () => null,
+		scrolling: options.scrolling ?? (() => 'center'),
+		opensAsReader: true
+	})
+	/** The editor's report of its camera (`cameraMoved`), at a size later moves are reported with too. */
+	const report = (at: DrawingCamera, size: { width: number; height: number }) => {
+		lastSize = size
+		camera.cameraMoved(at, size)
+	}
+	/** Another PDF loaded in the pane: this device's view of it (null: never shown here). */
+	const remember = (next: PdfViewMemory | null) => (memory = next)
+	return { camera, moves, opened, slots, memory: () => memory, report, remember }
+}
+
+/** Where the pages' (the column's) left and right edges and top are on screen for a camera. */
+const pageEdges = (camera: DrawingCamera) => ({ left: -306 * camera.zoom + camera.x, right: 306 * camera.zoom + camera.x, top: camera.y })
+
+describe('the view', () => {
+	test('a PDF this device hasn’t shown opens at actual size at most, first page’s top at the top, keeping no fit', async () => {
+		const wide = { width: 1200, height: 700 }
+		const { camera, moves, opened, memory, report } = viewNav()
+		camera.shown(opened)
+		report({ x: 0, y: 0, zoom: 1 }, wide)
+		await settled()
+		const first = moves.at(-1)!
+		expect(first.zoom).toBe(actualSize)
+		expect(pageEdges(first).top).toBe(fitPadding)
+		expect((pageEdges(first).left + pageEdges(first).right) / 2).toBeCloseTo(wide.width / 2)
+		// Remembered at once, with no fit: a resize leaves the zoom where it opened.
+		expect(memory()).toMatchObject({ fit: 'free', zoom: actualSize })
+	})
+
+	test('the first view is worked out again for the pages’ real sizes, unless the view was moved meanwhile', async () => {
+		const wide = { width: 1200, height: 700 }
+		// (Until the sizes are read, every page stands in with the first's.)
+		const real = layoutPages(
+			[
+				{ w: 612, h: 792 },
+				{ w: 1584, h: 612 },
+				{ w: 612, h: 792 }
+			],
+			{ mode: 'column', gap: 16 }
+		)
+		const untouched = viewNav()
+		untouched.camera.shown(untouched.opened)
+		untouched.report({ x: 0, y: 0, zoom: 1 }, wide)
+		await settled()
+		expect(untouched.moves.at(-1)!.zoom).toBe(actualSize)
+		untouched.opened.arrangement.slots = real
+		untouched.camera.pagesPlaced()
+		expect(untouched.moves.at(-1)!.zoom).toBeCloseTo((wide.width - 2 * fitPadding) / 1584)
+		expect(untouched.memory()?.zoom).toBeCloseTo((wide.width - 2 * fitPadding) / 1584)
+
+		const moved = viewNav()
+		moved.camera.shown(moved.opened)
+		moved.report({ x: 0, y: 0, zoom: 1 }, wide)
+		await settled()
+		moved.camera.scrollBy(0, 300)
+		await settled()
+		moved.opened.arrangement.slots = real
+		moved.camera.pagesPlaced()
+		expect(moved.moves.at(-1)!.zoom).toBe(actualSize)
+	})
+
+	test('in a view too narrow for actual size, the widest page fits across', async () => {
+		const { camera, moves, opened, report } = viewNav()
+		camera.shown(opened)
+		report({ x: 0, y: 0, zoom: 1 }, size)
+		await settled()
+		expect(moves.at(-1)!.zoom).toBeCloseTo((size.width - 2 * fitPadding) / 612)
+	})
+
+	test('one it has shown opens where it was, at the zoom of the fit it keeps', async () => {
+		const { camera, report } = viewNav({ memory: { cx: 0, cy: 2000, zoom: 0.5, fit: 'width' } })
+		// (The editor has its size from a PDF shown before in this pane.)
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		expect(camera.savedView()).toEqual({ cx: 0, cy: 2000, zoom: (size.width - 2 * fitPadding) / 612 })
+	})
+
+	test('a resize keeps a fit with the line at the top of the view where it was', async () => {
+		const { moves, report } = viewNav({ memory: { cx: 0, cy: 2000, zoom: 0.5, fit: 'width' } })
+		report({ x: 400, y: fitPadding - 1500 * 0.5, zoom: 0.5 }, size)
+		await settled()
+		const fitted = moves.at(-1)!
+		expect(fitted.zoom).toBeCloseTo((size.width - 2 * fitPadding) / 612)
+		// World line 1500 stays at the top of the view.
+		expect((fitPadding - fitted.y) / fitted.zoom).toBeCloseTo(1500)
+	})
+
+	test('kept centred, a move past the pages is put back just after; free, it isn’t', async () => {
+		const centred = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' } })
+		centred.report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		const before = centred.moves.length
+		centred.report({ x: 4000, y: -300, zoom: 1 }, size)
+		expect(centred.moves.length).toBe(before)
+		await settled()
+		const kept = centred.moves.at(-1)!
+		expect((pageEdges(kept).left + pageEdges(kept).right) / 2).toBeCloseTo(size.width / 2)
+		expect(kept.y).toBe(-300)
+
+		const free = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' }, scrolling: () => 'free' })
+		free.report({ x: 4000, y: -300, zoom: 1 }, size)
+		await settled()
+		expect(free.moves).toEqual([])
+		expect(free.camera.camera.x).toBe(4000)
+	})
+
+	test('chosen centred while past the pages, it comes back at once', async () => {
+		let scrolling: 'center' | 'free' = 'free'
+		const { camera, moves, report } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' }, scrolling: () => scrolling })
+		report({ x: 4000, y: 9000, zoom: 1 }, size)
+		await settled()
+		camera.keepOnPages()
+		expect(moves).toEqual([])
+		scrolling = 'center'
+		camera.keepOnPages()
+		expect(pageEdges(moves.at(-1)!).top).toBe(fitPadding)
+	})
+
+	test('scrolled by screen pixels, as an element is; across only once the pages are wider than the view', async () => {
+		const { camera, moves, report } = viewNav({ memory: { cx: 0, cy: 0, zoom: 1, fit: 'free' } })
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		camera.scrollBy(10, 100)
+		expect(moves.at(-1)).toEqual({ x: 390, y: -400, zoom: 1 })
+		// (A second scroll before the editor reports the first adds to it.)
+		camera.scrollBy(0, 50)
+		expect(moves.at(-1)).toEqual({ x: 390, y: -450, zoom: 1 })
+		await settled()
+		expect(camera.scrollAxes()).toEqual({ x: false, y: true })
+		report({ x: 400, y: -300, zoom: 3 }, size)
+		expect(camera.scrollAxes()).toEqual({ x: true, y: true })
+	})
+
+	test('a link’s place gone to on opening is kept through the editor’s restore, which comes a frame later', async () => {
+		const { camera, opened, report } = viewNav({ memory: { cx: 0, cy: 100, zoom: 1, fit: 'free' } })
+		report({ x: 400, y: -300, zoom: 1 }, size)
+		await settled()
+		camera.shown(opened)
+		camera.goToTarget({ page: 3 })
+		await settled()
+		// Page 3's top (y = 2 × 808) at the top of the view, not the remembered place.
+		expect(camera.savedView()?.cy).toBeCloseTo(2 * 808 + (size.height / 2 - fitPadding))
+	})
+
+	test('a link on a PDF’s first open, in a pane that has its size, goes there at the first view’s zoom', async () => {
+		// (The PDF shown before was at 250%.)
+		const { camera, opened, moves, report, remember } = viewNav({ memory: { cx: 0, cy: 0, zoom: 2.5, fit: 'free' } })
+		report({ x: 0, y: 0, zoom: 2.5 }, size)
+		await settled()
+		expect(camera.camera.zoom).toBe(2.5)
+		remember(null)
+		camera.shown(opened)
+		camera.goToTarget({ page: 3 })
+		await settled()
+		const first = (size.width - 2 * fitPadding) / 612
+		expect(moves.at(-1)!.zoom).toBeCloseTo(first)
+		expect(camera.camera.zoom).toBeCloseTo(first)
+	})
 })

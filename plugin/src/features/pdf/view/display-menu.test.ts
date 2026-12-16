@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Menu, MenuItem } from 'obsidian'
 import type { PdfThemeMode } from '../../../settings/settings'
-import { addLookItems, addTurnItems } from './display-menu'
+import { addLookItems, addScrollingItems, addTurnItems } from './display-menu'
 
 /** A menu that records its items: their title, icon, section and what a click does. */
 function recordingMenu() {
@@ -68,4 +68,17 @@ test("the page look: the setting, named by the look it gives, or the PDF's own; 
 	const themed = recordingMenu()
 	addLookItems(themed.menu, { ...host, settingMode: () => 'theme' })
 	expect(themed.items[0].title).toBe('Use the setting (Theme colours)')
+})
+
+test('how the view scrolls: the pages kept centred, or free, the one in use checked', () => {
+	const chosen: string[] = []
+	const { menu, items } = recordingMenu()
+	addScrollingItems(menu, { scrolling: () => 'center', setScrolling: (s) => chosen.push(s) })
+	expect(items.map((i) => [i.title, i.checked])).toEqual([
+		['Keep pages centred', true],
+		['Move freely', false]
+	])
+	expect(new Set(items.map((i) => i.section))).toEqual(new Set(['scroll']))
+	for (const item of items) item.click()
+	expect(chosen).toEqual(['center', 'free'])
 })

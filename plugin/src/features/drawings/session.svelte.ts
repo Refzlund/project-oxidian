@@ -111,6 +111,12 @@ export interface DrawingHost {
 	 * moves the bars when it changes. Without it there are no scrollbars.
 	 */
 	scrollBounds?(): { x: number; y: number; w: number; h: number } | null
+	/**
+	 * The wheel over the canvas (or its background or scrollbars) that would pan the view: not with Ctrl/Cmd,
+	 * which zooms. A host that scrolls by it itself (a PDF's smooth scrolling, `setCamera`) returns true, and
+	 * the editor leaves it; false, or without it, the editor pans by the wheel's pixels as always.
+	 */
+	scrollWheel?(e: WheelEvent): boolean
 	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
 	hostTools?: HostTool[]
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */

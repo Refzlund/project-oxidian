@@ -7,6 +7,7 @@
 	import type { App, TFile } from 'obsidian'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import Slider from '../../ui/Slider.svelte'
 	import TextArea from '../../ui/TextArea.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
@@ -18,7 +19,7 @@
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
-	import type { PdfLayout, PdfSettings, PdfThemeMode } from '../settings'
+	import { wheelSteps, type PdfLayout, type PdfScrolling, type PdfSettings, type PdfThemeMode } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
 	interface Props {
@@ -48,6 +49,11 @@
 		{ value: 'spread-cover', label: 'Two pages, cover alone' },
 		{ value: 'row', label: 'One row' },
 		{ value: 'grid', label: 'Grid' }
+	]
+
+	const scrollingOptions: { value: PdfScrolling; label: string }[] = [
+		{ value: 'center', label: 'Keep pages centred' },
+		{ value: 'free', label: 'Move freely' }
 	]
 
 	/** The source label's example, from a made-up book, as the setting reads now. */
@@ -118,6 +124,17 @@
 
 	<SettingItem name="Page layout" description="How a PDF opens when this device hasn't shown it before. Each PDF remembers its own.">
 		<Dropdown label="Page layout" value={pdf.layout} options={layoutOptions} onchange={(v) => setPdf('layout', v)} />
+	</SettingItem>
+
+	<SettingItem
+		name="Scrolling"
+		description="How a PDF scrolls when you haven't chosen for it in its display menu. Keep pages centred: the pages stay in the middle while they fit across, and scrolling stops at the first and last page. Move freely: the view goes anywhere, as on a drawing."
+	>
+		<Dropdown label="Scrolling" value={pdf.scrolling} options={scrollingOptions} onchange={(v) => setPdf('scrolling', v)} />
+	</SettingItem>
+
+	<SettingItem name="Wheel step" description="How far one notch of the mouse wheel scrolls a PDF, gliding there. A touchpad scrolls as far as you move.">
+		<Slider label="Wheel step" min={wheelSteps.min} max={wheelSteps.max} step={wheelSteps.step} value={pdf.wheelStep} format={(v) => `${v} px`} onchange={(v) => setPdf('wheelStep', v)} />
 	</SettingItem>
 
 	<SettingItem

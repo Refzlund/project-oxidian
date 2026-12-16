@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { AutoScroll } from './controller'
-import { cursorFor, deadZone, handlesMiddleClickItself, scrollTargetFrom, speed } from './scroll'
+import { cursorFor, deadZone, handlesMiddleClickItself, holdDelay, scrollTargetFrom, speed } from './scroll'
+import { registerScrollSurface } from './surfaces'
 
 /** A note in an editor: `.cm-scroller` scrolls up and down, a code block in it scrolls sideways. */
 function setup({ tall = true, enabled = true } = {}) {
@@ -289,5 +290,118 @@ describe('auto-scroll', () => {
 		ctx.reached.length = 0
 		press(ctx, ctx.el('line'))
 		expect(ctx.reached).toEqual(['pointerdown:1', 'mousedown:1'])
+	})
+})
+
+describe('a surface that scrolls by a camera (a PDF’s pages)', () => {
+	/** A surface around some text, a button of its own and a drawing canvas, recording how far it was scrolled. */
+	function surfaceSetup(options?: Parameters<typeof setup>[0]) {
+		const ctx = make(options)
+		const el = ctx.doc.createElement('div')
+		el.innerHTML = `<span id="words">Words</span><button id="own-button">B</button><svg class="oxidian-drawing-canvas" id="canvas"></svg>`
+		ctx.doc.body.append(el)
+		const scrolled = { x: 0, y: 0 }
+		const off = registerScrollSurface(el, {
+			takes: (e) => !e.altKey && !(e.target as Element).closest('button'),
+			axes: () => ({ x: false, y: true }),
+			scrollBy: (dx, dy) => {
+				scrolled.x += dx
+				scrolled.y += dy
+			}
+		})
+		return { ...ctx, surface: el, scrolled, off }
+	}
+
+	test('a drag pans it from the press, over text or the canvas, and nothing under it hears the press', () => {
+		for (const id of ['words', 'canvas']) {
+			const ctx = surfaceSetup()
+			const down = press(ctx, ctx.el(id))
+			expect(down.defaultPrevented).toBe(true)
+			expect(ctx.autoScroll.phase).toBe('wait')
+			move(ctx, 102, 102)
+			expect(ctx.scrolled).toEqual({ x: 0, y: 0 })
+			move(ctx, 110, 160)
+			expect(ctx.autoScroll.phase).toBe('pan')
+			// The pages follow the pointer: dragged 60 px down, they show 60 px further up; none of it is lost.
+			expect(ctx.scrolled).toEqual({ x: -10, y: -60 })
+			expect((ctx.doc.querySelector('.oxidian-autoscroll') as HTMLElement).style.cursor).toBe('grabbing')
+			expect(ctx.doc.querySelector('.oxidian-autoscroll-origin')).toBeNull()
+			release(ctx, ctx.doc.querySelector('.oxidian-autoscroll')!, 1, { clientX: 110, clientY: 160 })
+			expect(ctx.autoScroll.phase).toBeNull()
+			expect(ctx.doc.querySelector('.oxidian-autoscroll')).toBeNull()
+			expect(ctx.reached).toEqual([])
+			ctx.off()
+			ctx.detach()
+		}
+	})
+
+	test('a click turns auto-scroll on, with the mark, until the next click', async () => {
+		const ctx = surfaceSetup()
+		press(ctx, ctx.el('words'))
+		release(ctx, ctx.el('words'))
+		expect(ctx.autoScroll.phase).toBe('sticky')
+		expect(ctx.doc.querySelector('.oxidian-autoscroll .oxidian-autoscroll-origin')).not.toBeNull()
+		move(ctx, 100, 300, 0)
+		await frames(120)
+		expect(ctx.scrolled.y).toBeGreaterThan(0)
+		// (Up and down only: the surface said nothing scrolls sideways.)
+		expect(ctx.scrolled.x).toBe(0)
+		const overlay = ctx.doc.querySelector('.oxidian-autoscroll')!
+		press(ctx, overlay)
+		release(ctx, overlay)
+		expect(ctx.autoScroll.phase).toBeNull()
+		expect(ctx.reached).toEqual([])
+	})
+
+	test('a press held still auto-scrolls while it is held', async () => {
+		const ctx = surfaceSetup()
+		press(ctx, ctx.el('words'))
+		await frames(holdDelay + 40)
+		expect(ctx.autoScroll.phase).toBe('press')
+		expect(ctx.doc.querySelector('.oxidian-autoscroll-origin')).not.toBeNull()
+		move(ctx, 100, 300)
+		expect(ctx.autoScroll.phase).toBe('drag')
+		await frames(120)
+		const scrolled = ctx.scrolled.y
+		expect(scrolled).toBeGreaterThan(0)
+		release(ctx, ctx.doc.querySelector('.oxidian-autoscroll')!, 1, { clientX: 100, clientY: 300 })
+		expect(ctx.autoScroll.phase).toBeNull()
+		await frames(60)
+		expect(ctx.scrolled.y).toBe(scrolled)
+	})
+
+	test('auto-scroll turned off: a drag still pans, a click or a hold does nothing', async () => {
+		const ctx = surfaceSetup({ enabled: false })
+		press(ctx, ctx.el('words'))
+		move(ctx, 100, 150)
+		expect(ctx.scrolled.y).toBe(-50)
+		release(ctx, ctx.doc.querySelector('.oxidian-autoscroll')!, 1, { clientX: 100, clientY: 150 })
+
+		press(ctx, ctx.el('words'))
+		await frames(holdDelay + 40)
+		expect(ctx.autoScroll.phase).toBe('wait')
+		release(ctx, ctx.el('words'))
+		expect(ctx.autoScroll.phase).toBeNull()
+		expect(ctx.doc.querySelector('.oxidian-autoscroll')).toBeNull()
+		expect(ctx.reached).toEqual([])
+	})
+
+	test('what the surface leaves (its own buttons, Alt for the canvas’s zoom) is left alone', () => {
+		const ctx = surfaceSetup()
+		press(ctx, ctx.el('own-button'))
+		release(ctx, ctx.el('own-button'))
+		mouse(ctx, 'pointerdown', ctx.el('canvas'), { button: 1, buttons: 4, altKey: true })
+		mouse(ctx, 'mousedown', ctx.el('canvas'), { button: 1, buttons: 4, altKey: true })
+		expect(ctx.autoScroll.phase).toBeNull()
+		expect(ctx.reached).toEqual(['pointerdown:1', 'mousedown:1', 'pointerup:1', 'mouseup:1', 'auxclick:1', 'pointerdown:1', 'mousedown:1'])
+	})
+
+	test('taken back, it is an element like any other again', () => {
+		const ctx = surfaceSetup()
+		ctx.off()
+		press(ctx, ctx.el('canvas'))
+		release(ctx, ctx.el('canvas'))
+		expect(ctx.autoScroll.phase).toBeNull()
+		expect(ctx.reached).toEqual(['pointerdown:1', 'mousedown:1', 'pointerup:1', 'mouseup:1', 'auxclick:1'])
 	})
 })
