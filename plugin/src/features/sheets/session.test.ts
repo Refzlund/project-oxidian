@@ -420,8 +420,11 @@ describe('undo and redo of a structural change (the real session)', () => {
 		session.load(parseSheet(serializeSheet({ ...session.spreadsheet, cells: session.spreadsheet.cells.map((c) => (c.cell === 'B3' ? { ...c, input: 'theirs' } : c)) })), false)
 		session.undo()
 		expect([inputAt(session, 'A2'), inputAt(session, 'B2'), inputAt(session, 'B3')]).toEqual(['name2', 'theirs', 'v3'])
+		const undone = session.spreadsheet
 		session.redo()
 		expect([inputAt(session, 'A3'), inputAt(session, 'B3'), inputAt(session, 'B4')]).toEqual(['name2', 'theirs', 'v3'])
+		// (Redone onto a version read back from the note, which no change tagged: the step itself knows the change.)
+		expect(lineOpBetween(undone, session.spreadsheet)).toEqual({ kind: 'lines', sheet: 's1', axis: 'row', at: 0, count: 1 })
 	})
 })
 

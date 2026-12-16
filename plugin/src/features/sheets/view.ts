@@ -108,13 +108,10 @@ interface Held {
 	timer: ReturnType<typeof setTimeout>
 }
 
-/** The cells `theirs` had that a merge kept this device's version of (`SheetMergeResult.conflicts`), as lines that lost. */
-function lostCells(conflicts: readonly string[], theirs: Spreadsheet): LostLine[] {
+/** The cells `theirs` had that a merge kept this device's version of (`SheetMergeResult.conflicts`): their lines, which lost. */
+function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] {
 	const lines = new Map(theirs.cells.map((cell) => [`cell ${cell.sheet}!${cell.cell}`, cellLine(cell)]))
-	return conflicts.flatMap((conflict) => {
-		const line = lines.get(conflict)
-		return line ? [{ kind: 'lost' as const, line }] : []
-	})
+	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
 }
 
 /** This device's structural change, agreed with the others before it is made (`barrier.ts`). */
@@ -170,7 +167,7 @@ export class SheetView extends TextFileView implements LiveHost {
 	/** Stops listening to the note's awareness. */
 	#unwatchPeers: (() => void) | null = null
 	/** Others' lines this device took out or wrote over, values that lost, to go out beside the text (`LostLine`). */
-	#lost: LostLine[] = []
+	#lost: string[] = []
 	/** Lines others said lost, to tell the person of once what came with them is taken in (`#tellLost`). */
 	#lostIn: string[] = []
 
@@ -491,7 +488,7 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean {
 		this.#agreed = text
-		for (const one of arrived ?? []) if (isLostLine(one.op)) this.#lostIn.push(one.op.line)
+		for (const one of arrived ?? []) if (isLostLine(one.op)) this.#lostIn.push(...one.op.lines)
 		const step = this.#barrier?.arrived((arrived ?? []).map((one) => one.op)) ?? null
 		for (const one of arrived ?? []) if (this.#waiting && isSheetOp(one.op)) this.#waiting.landed.push(one.op)
 		if (step?.released) this.#clearHoldTimer()
@@ -592,7 +589,7 @@ export class SheetView extends TextFileView implements LiveHost {
 	liveOps(): (SheetOp | RaceAnswer | BarrierEntry | LostLine)[] {
 		// (A change made once agreed goes out with the `done` that ends the others' holding, in one transaction. A line
 		// named lost goes with the text that takes it out, never ahead of it: held back while the text is.)
-		const lost = this.#barrier?.holding ? [] : this.#lost.splice(0)
+		const lost: LostLine[] = this.#lost.length && !this.#barrier?.holding ? [{ kind: 'lost', lines: this.#lost.splice(0) }] : []
 		return [...this.#own.take(), ...(this.#barrier?.take() ?? []), ...lost]
 	}
 
@@ -761,7 +758,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#dirty = false
 		// (Their authors are told: the entries go with the next send, this one's text being taken already.)
 		if (live.dropped.length) {
-			this.#lost.push(...live.dropped.map((line): LostLine => ({ kind: 'lost', line })))
+			this.#lost.push(...live.dropped)
 			this.#live?.changed()
 		}
 		if (!live.reread) return

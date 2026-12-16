@@ -95,19 +95,22 @@ export function isRaceAnswer(value: unknown): value is RaceAnswer {
 }
 
 /**
- * A line another device's value lost to, carried beside the text like a change: two people wrote one cell at the
- * same moment, and the device that sends this took the other's line out (one the parser read second: `writtenLive`)
- * or wrote its own over it (`mergeSheets`, which keeps this device's). Its author, whose own edit that line is,
- * tells the person; everyone else passes it over (`OwnChanges.lostOwn`).
+ * Lines whose values lost, carried beside the text like a change: two people wrote one cell at the same moment, and
+ * the device that sends this took the other's line out (one the parser read second: `writtenLive`) or wrote its own
+ * over it (`mergeSheets`, which keeps this device's). Each line's author, whose own edit it is, tells the person;
+ * everyone else passes it over (`OwnChanges.lostOwn`).
+ * → GOTCHA: one entry per send, however many lines. The live-ops array keeps a device's last ten entries, pruned in
+ *   the same transaction (`KEPT_OWN`, `live-text.ts`): sixteen entries for a race's leftover lines once pushed out
+ *   the race's answer, sent in the same send, before anyone saw it.
  */
 export type LostLine = {
 	kind: 'lost'
-	/** The line as the text had it. */
-	line: string
+	/** The lines as the text had them. */
+	lines: string[]
 }
 
-/** Whether a value another device sent names a line that lost (`LostLine`). */
+/** Whether a value another device sent names lines that lost (`LostLine`). */
 export function isLostLine(value: unknown): value is LostLine {
 	const lost = value as Partial<Record<string, unknown>> | null
-	return typeof lost === 'object' && lost !== null && lost.kind === 'lost' && typeof lost.line === 'string'
+	return typeof lost === 'object' && lost !== null && lost.kind === 'lost' && Array.isArray(lost.lines) && lost.lines.every((line) => typeof line === 'string')
 }

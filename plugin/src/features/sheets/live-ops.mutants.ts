@@ -28,7 +28,9 @@ const tests = {
 	own: { cwd: 'plugin', file: 'src/features/sheets/own-changes.test.ts' },
 	transform: { cwd: 'plugin', file: 'src/features/sheets/line-transform.test.ts' },
 	server: { cwd: 'plugin', file: 'src/features/sheets/live-ops-server.test.ts' },
-	format: { cwd: 'plugin', file: 'src/features/sheets/format.test.ts' }
+	format: { cwd: 'plugin', file: 'src/features/sheets/format.test.ts' },
+	barrier: { cwd: 'plugin', file: 'src/features/sheets/barrier.test.ts' },
+	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' }
 } as const
 
 /** One guard broken: in `file` (from the repository), `find` (found exactly once) becomes `replace`. */
@@ -51,6 +53,8 @@ const rebase = 'plugin/src/features/sheets/op-rebase.ts'
 const view = 'plugin/src/features/sheets/view.ts'
 const sheetOps = 'plugin/src/features/sheets/sheet-ops.ts'
 const format = 'plugin/src/features/sheets/format.ts'
+const barrier = 'plugin/src/features/sheets/barrier.ts'
+const session = 'plugin/src/features/sheets/session.svelte.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -158,10 +162,56 @@ const mutants: Mutant[] = [
 	{ name: "format: a line passed over kept though it isn't this device's own", file: format, find: 'const now = line === first ? null : ownNow(line)', replace: 'const now = line === first ? null : (ownNow(line) ?? line)', test: 'format' },
 	{ name: 'format: a broken line taken for a second line', file: format, find: '? lineKey(line) : null', replace: '? quickLineKey(line) : null', test: 'format' },
 
+	// ── structural changes agreed first (barrier.ts, and the view's side) ──
+	{ name: 'barrier: the lower client id never goes first', file: barrier, find: 'this.client < entry.client || ', replace: '', test: 'barrier' },
+	{ name: 'barrier: one that answered ours first answered back at once', file: barrier, find: ' || !this.#mine.waiting.has(entry.client)', replace: '', test: 'barrier' },
+	{ name: "barrier: an answer to another's intent counted as ours", file: barrier, find: 'if (this.#mine?.id === entry.to) this.#mine.waiting.delete(entry.client)', replace: 'if (this.#mine) this.#mine.waiting.delete(entry.client)', test: 'barrier' },
+	{ name: 'barrier: DONE never ends the holding', file: barrier, find: `${T3}this.#holding.delete(entry.to)\n`, replace: '', test: 'barrier' },
+	{ name: 'barrier: an intent withdrawn before its answer answered later', file: barrier, find: `${T3}this.#deferred = this.#deferred.filter((deferred) => deferred.kind !== 'intent' || deferred.id !== entry.to)\n`, replace: '', test: 'barrier' },
+	{ name: 'barrier: holding from the answer on, before the send that carries it', file: barrier, find: `${T2}return this.#holding.size > 0\n`, replace: `${T2}return this.#holding.size > 0 || this.#answering.size > 0\n`, test: 'barrier' },
+	{ name: 'barrier: an answer not sent yet binds nothing', file: barrier, find: 'return this.#holding.size > 0 || this.#answering.size > 0', replace: 'return this.#holding.size > 0', test: 'barrier' },
+	{ name: 'barrier: one that left still waited for', file: barrier, find: 'if (!present.includes(client)) mine.waiting.delete(client)', replace: 'void present', test: 'barrier' },
+	{ name: 'barrier: a reader taken to race unknowingly', file: barrier, find: 'if (live?.barrier === 1) {', replace: 'if (live?.barrier === 1 && live.writes) {', test: 'barrier' },
+	{ name: 'barrier: intents left for later never answered', file: barrier, find: "for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client)", replace: 'this.#deferred.splice(0)', test: 'barrier' },
+	{ name: 'view: a change asked for while holding for another (three can wait in a ring)', file: view, find: 'if (!barrier.answered) this.#ask()', replace: 'this.#ask()', test: 'view' },
+	{ name: 'view: a change waiting to be asked never asked once released', file: view, find: 'if (step?.released) this.#proceed()', replace: 'if (false) this.#proceed()', test: 'view' },
+	{ name: 'view: the agreed change made while holding for another', file: view, find: 'else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()', replace: 'else if (step?.ready) this.#makeAgreed()', test: 'view' },
+	{ name: 'view: holding, its text still sent', file: view, find: `${T2}if (this.#barrier?.holding) return this.#agreed\n`, replace: '', test: 'view' },
+	{ name: 'view: an entries-only send while holding marks edits sent', file: view, find: 'const carried = !this.#barrier?.holding', replace: 'const carried = true', test: 'view' },
+	{ name: 'view: a send that held the text back clears what is pending', file: view, find: 'this.#pending = this.#dirty || this.data !== text', replace: 'this.#pending = this.#dirty', test: 'view' },
+	{ name: 'view: an answer waits for the next send', file: view, find: ' || !!this.#barrier?.outgoing', replace: '', test: 'view' },
+	{ name: 'view: one of an earlier version present not refused', file: view, find: 'if (!peers.unable.length) return false', replace: 'return false', test: 'view' },
+	{ name: 'view: an intent never given up', file: view, find: `${T3}waiting.timer = setTimeout(() => this.#giveUp(), intentWait)\n`, replace: '', test: 'view' },
+	{ name: "view: a change made where it was asked, not through others' that landed", file: view, find: 'const again = through?.[0].length === 1 ? through[0][0] : null', replace: 'const again = waiting.op', test: 'view' },
+	{ name: "view: a change others' moved made as asked", file: view, find: 'const asAsked = !waiting.landed.length || (!!again && sameLineOp(again, waiting.op))', replace: 'const asAsked = true', test: 'view' },
+	{ name: "view: an undo made again through others' changes", file: view, find: '!waiting.travel && !!again', replace: '!!again', test: 'view' },
+	{ name: 'view: a change not made, unsaid', file: view, find: `${T2}if (!made) new Notice('Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn\\'t made. Try again.')\n`, replace: '', test: 'view' },
+
+	// ── a value that lost to one typed at the same moment, told ──
+	{ name: 'view: a line passed over and dropped by a write not named', file: view, find: 'if (live.dropped.length) {', replace: 'if (false) {', test: 'view' },
+	{ name: "view: a merge's lost cells not named", file: view, find: `${T3}if (this.#live) this.#lost.push(...lostCells(merged.conflicts, theirs))\n`, replace: '', test: 'view' },
+	{ name: 'view: one entry per lost line (a race answer pushed out of the array)', file: view, find: "const lost: LostLine[] = this.#lost.length && !this.#barrier?.holding ? [{ kind: 'lost', lines: this.#lost.splice(0) }] : []", replace: "const lost: LostLine[] = this.#barrier?.holding ? [] : this.#lost.splice(0).map((line) => ({ kind: 'lost', lines: [line] }))", test: 'view' },
+	{ name: 'view: a lost line sent ahead of the text that takes it out', file: view, find: 'this.#lost.length && !this.#barrier?.holding ?', replace: 'this.#lost.length ?', test: 'view' },
+	{ name: 'OwnChanges: told of a lost value still in the text', file: own, find: `${T2}if (holds) return null\n`, replace: '', test: 'view' },
+	{ name: 'OwnChanges: own typed text not known', file: own, find: `${T2}for (const { sheet, value } of changes) if (value?.input) this.#typed.push({ sheet, input: value.input })\n`, replace: '', test: 'view' },
+	{ name: "format: others' passed-over lines dropped unnamed", file: format, find: 'else if (now === null && line !== first) others.push(line)', replace: '', test: 'format' },
+	{ name: 'format: the line read that an own carried line replaced unnamed', file: format, find: `${T2}if (line !== own) others.push(line)\n`, replace: '', test: 'format' },
+	{ name: 'format: a passed-over line written again named lost', file: format, find: 'const dropped = kept.passed.filter((line) => !written!.has(line))', replace: 'const dropped = kept.passed', test: 'format' },
+
+	// ── undo and redo over a structural change; a newer format ──
+	{ name: 'session: an undo not told as a structural change', file: session, find: 'spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }', replace: 'spreadsheet }', test: 'session' },
+	{ name: 'session: an undo not asked at the gate', file: session, find: 'if (op && gated && this.gate && ', replace: 'if (false && this.gate && ', test: 'session' },
+	{ name: 'session: a held undo loses its step', file: session, find: `${T3}if (back) this.history.redo(stepped)\n${T3}else this.history.undo(stepped)\n`, replace: '', test: 'session' },
+	{ name: 'session: cells changed elsewhere not followed through a structural step', file: session, find: 'const arrived = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived', replace: 'const arrived = this.#arrived', test: 'session' },
+	{ name: 'session: redo forgets the change', file: session, find: `${T2}current.op = stepped.op\n`, replace: '', test: 'session' },
+	{ name: 'session: a structural change not kept with its step', file: session, find: 'op: lineOpBetween(before, next) ?? undefined', replace: 'op: undefined', test: 'session' },
+	{ name: 'session: a newer format editable', file: session, find: 'return !!this.live?.readOnly || this.newerFormat', replace: 'return !!this.live?.readOnly', test: 'session' },
+	{ name: "format: today's version taken as newer", file: format, find: '> sheetFormatVersion', replace: '>= sheetFormatVersion', test: 'session' },
+
 	// ── the view's holding ──
 	{ name: 'view: never holds what arrives after a race won', file: view, find: 'if (won && !this.#held) this.#held =', replace: 'if (false) this.#held =', test: 'view' },
 	{ name: "view: held, shown before the loser's answer", file: view, find: 'return this.#own.answered(arrived ?? []) ? this.#release(held) : false', replace: 'return this.#release(held)', test: 'view' },
-	{ name: 'view: not written out once the answer is in', file: view, find: `${T2}if (this.data !== held.text) this.#pending = true\n`, replace: '', test: 'view' }
+	{ name: 'view: not written out once the answer is in', file: view, find: `${T2}if (this.data !== held.text) this.#pending = true\n`, replace: '', test: 'view', equivalent: 'the write-out that takes out a line the parser passed over asks for a send itself (the lost entry naming it), so the text goes out anyway: no fault moves in fallback seeds 1 to 1500' }
 ]
 
 /** What one mutant did to its tests. */

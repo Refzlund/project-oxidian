@@ -1334,7 +1334,8 @@ describe('two people in one spreadsheet, live', () => {
 		sends a batch), each in a task of its own; how long all stay offline (with the others
 		present, updates still wait: a slow link, not an absent one); the ids and the Yjs client ids. So a seed always
 		plays the same, and a failing one can be replayed (`LIVE_PROBE_STEPPED=1 LIVE_PROBE_SEED=<seed>
-		LIVE_PROBE_DEBUG=1`, and `LIVE_PROBE_BARRIER=0` without the others present).
+		LIVE_PROBE_DEBUG=1`, `LIVE_PROBE_BARRIER=0` without the others present, and `LIVE_PROBE_ARMS=two` with two people and
+		no cell cleared, as the fallback slice runs).
 		Every column carries a label in row 10, below the records, so each value typed is graded by its record AND its
 		column; a column one inserts is labelled in the same change (`Na1`…). People type side by side in the same
 		columns (L7, L8 and L9: H, I and J before any change), in columns that may be moved or deleted (L2 and L3), and
@@ -1601,12 +1602,12 @@ describe('two people in one spreadsheet, live', () => {
 	 * One person's steps in a trial, in order: their change, then the cells they type (`cellsToType`), in a third of
 	 * trials a value cleared, and in a third of trials a second change after the first, anywhere among the rest.
 	 */
-	async function stepsOf(pick: (n: number) => number, person: Person, who: Who, first: Change, same: string | null, typed: Typed[], cleared: string[], log: (line: string) => void) {
+	async function stepsOf(pick: (n: number) => number, person: Person, who: Who, first: Change, same: string | null, typed: Typed[], cleared: string[], log: (line: string) => void, clears = true) {
 		const second = pick(3) === 0 ? await randomChange(pick) : null
 		const changes = [labelling(first, `N${who}1`), ...(second ? [labelling(second, `N${who}2`)] : [])]
 		const change = (made: Change) => () => (log(`${who}: ${made.label}`), person.session.apply(made.change))
 		const steps = [change(changes[0]), ...cellsToType(pick, same, first.inserted === undefined ? null : `N${who}1`).map((cell, i) => () => typeInto(person, who, cell, i, typed, log))]
-		if (pick(3) === 0) {
+		if (clears && pick(3) === 0) {
 			const value = `v${1 + pick(6)}`
 			steps.splice(1 + pick(steps.length), 0, () => clearIn(person, who, value, cleared, log))
 		}
@@ -1623,15 +1624,27 @@ describe('two people in one spreadsheet, live', () => {
 		changes: { asked: number; refused: number }
 	}
 
+	/**
+	 * Which of the probe's arms a run uses (all, by default). With nobody present, three people and cleared cells
+	 * meet the races of races the fallback doesn't settle exactly (see `own-changes.ts`): the fallback slice leaves
+	 * them out, to grade the rest of it at none.
+	 */
+	interface Arms {
+		/** Three people in a quarter of trials. */
+		three: boolean
+		/** A value cleared in a third of each person's trials. */
+		clears: boolean
+	}
+
 	/** One stepped trial (see above): with `present`, everyone sees the others in the note's awareness. */
-	async function steppedTrial(seed: number, present: boolean): Promise<Stepped> {
+	async function steppedTrial(seed: number, present: boolean, arms: Arms = { three: true, clears: true }): Promise<Stepped> {
 		const pick = seeded(seed)
 		const ids = seeded(seed ^ 0x5bd1e995)
 		const random = Math.random
 		Math.random = () => ids(2 ** 30) / 2 ** 30
 		const log = (line: string) => void (Bun.env.LIVE_PROBE_DEBUG && console.log(`  ${line}`))
 		try {
-			const count = pick(4) === 0 ? 3 : 2
+			const count = pick(4) === 0 && arms.three ? 3 : 2
 			const clients: number[] = []
 			while (clients.length < count) {
 				const client = 1 + pick(2000)
@@ -1646,7 +1659,7 @@ describe('two people in one spreadsheet, live', () => {
 			const cleared: string[] = []
 			const same = pick(4) === 0 ? `name${1 + pick(6)}` : null
 			const plans: Partial<Record<Who, Awaited<ReturnType<typeof stepsOf>>>> = {}
-			for (const [i, who] of group.names.entries()) plans[who] = await stepsOf(pick, group.people[who], who, firsts[i], same, typed, cleared, log)
+			for (const [i, who] of group.names.entries()) plans[who] = await stepsOf(pick, group.people[who], who, firsts[i], same, typed, cleared, log, arms.clears)
 			const steps = Object.fromEntries(group.names.map((who) => [who, plans[who]!.steps])) as Record<Who, (() => unknown)[]>
 			// Offline: nothing is delivered until everyone has done all they will.
 			const pending = () => group.names.some((who) => steps[who].length)
@@ -1682,12 +1695,12 @@ describe('two people in one spreadsheet, live', () => {
 	}
 
 	/** Runs `trials` stepped trials from seed `first`: the clean count, those that weren't, and the same-cell conflicts. */
-	async function steppedRun(first: number, trials: number, present: boolean) {
+	async function steppedRun(first: number, trials: number, present: boolean, arms?: Arms) {
 		const dirty: string[] = []
 		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		const changes = { asked: 0, refused: 0 }
 		for (let seed = first; seed < first + trials; seed++) {
-			const trial = await steppedTrial(seed, present)
+			const trial = await steppedTrial(seed, present, arms)
 			changes.asked += trial.changes.asked
 			changes.refused += trial.changes.refused
 			if (trial.faults.length) dirty.push(`seed ${seed} (${trial.label}): ${trial.faults.join('; ')}`)
@@ -1707,12 +1720,28 @@ describe('two people in one spreadsheet, live', () => {
 		120_000
 	)
 
+	/*
+		The fallback, graded: with nobody present a change is made at once and races are settled after the fact
+		(`own-changes.ts`). Its faults in this slice are known, and pinned, so a new one shows: a race's loser whose
+		inserted column is done again without the label made in the same change (338, 368: what that change wrote
+		beside its lines isn't redone, only the lines), and two own changes racing one in a batch (428, the GOTCHA there).
+	*/
+	test(
+		'a stepped slice with nobody present (seeds 300 to 499, two people, no cell cleared): the fallback, with only its known faults',
+		async () => {
+			const { dirty, conflicts } = await steppedRun(300, 200, false, { three: false, clears: false })
+			expect(dirty.map((fault) => Number(/^seed (\d+)/.exec(fault)![1]))).toEqual([338, 368, 428])
+			expect(conflicts['both lost']).toBe(0)
+		},
+		120_000
+	)
+
 	test.skipIf(!Bun.env.LIVE_PROBE_STEPPED)(
 		'probe, stepped: random races in an order the seed decides, graded from the records',
 		async () => {
 			const trials = Number(Bun.env.LIVE_PROBE_STEPPED)
 			const present = Bun.env.LIVE_PROBE_BARRIER !== '0'
-			const { clean, dirty, conflicts, changes } = await steppedRun(Number(Bun.env.LIVE_PROBE_SEED ?? 1), trials, present)
+			const { clean, dirty, conflicts, changes } = await steppedRun(Number(Bun.env.LIVE_PROBE_SEED ?? 1), trials, present, Bun.env.LIVE_PROBE_ARMS === 'two' ? { three: false, clears: false } : undefined)
 			console.log(`\nstepped probe (${present ? 'others present: changes agreed first' : 'nobody present: changes moved after the fact'}): ${clean} of ${trials} clean; ${changes.refused} of ${changes.asked} changes of rows or columns refused with a notice; same-cell conflicts: ${JSON.stringify(conflicts)}${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
 		},
 		3_600_000
@@ -1907,6 +1936,28 @@ describe('two people in one spreadsheet, live', () => {
 				expect(cells(side).A5).toBe('name4')
 			}
 			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
+		})
+
+		test("answered while its own waited, and its author gone: it still holds for that change rather than going first", async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			// Basia (7) asks to insert a column, Arthur (2) a row: his goes first, and she answers it and holds.
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// He goes away: she waits for his answer no more, but his change may still come, and goes first.
+			both.awareness[0].setLocalState(null)
+			await settle()
+			both.a.session.type('D1', 'sent before he went')
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			expect(cells(both.b).B1).toBe('v1')
+			expect(both.b.view.liveAgreeing).toBe(true)
+			// (Let go: no timer of theirs runs into the next test.)
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
 		test('refused, with a notice, while someone that may write has it open without taking part (an earlier version)', async () => {
