@@ -7,6 +7,7 @@ import { readFacts } from '@oxidian/metadata';
 import examples from '../examples/examples.json';
 import { readCalendarSettings } from './calendars';
 import { dayTime, fromInstant, parseWhen, toInstant } from './dates';
+import { deadlineState, parseDeadline } from './deadline';
 import { readEvent } from './event';
 import { expand, unusedExceptions, type Occurrence } from './expand';
 import { formatChange } from './exceptions';
@@ -117,4 +118,20 @@ test('examples.props.json, the input of the Kotlin port, matches examples.json',
 	const { buildSidecar } = await import('../scripts/props-sidecar');
 	const onDisk = await Bun.file(new URL('../examples/examples.props.json', import.meta.url)).json();
 	expect(onDisk).toEqual(await buildSidecar());
+});
+
+describe('deadlines', () => {
+	for (const ex of examples.deadlines) {
+		test(ex.name, () => {
+			const event = readEvent(properties(ex.frontmatter), 'Example')!;
+			expect(event.problems.map((p) => p.prop)).toEqual(('problems' in ex ? ex.problems : []) as string[]);
+			const state = deadlineState(event, instantOf(ex.now, ex.zone), ex.zone);
+			const seen = state && { due: state.occurrence.start, stage: state.stage, daysLeft: state.daysLeft, countdown: state.countdown, progress: Math.round(state.progress * 100) / 100 };
+			expect(seen).toEqual(ex.expect);
+		});
+	}
+});
+
+describe('deadline texts', () => {
+	for (const ex of examples.deadlineTexts) test(ex.text, () => expect(parseDeadline(ex.text)).toBe(ex.minutes));
 });

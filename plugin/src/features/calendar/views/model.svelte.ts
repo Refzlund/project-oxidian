@@ -12,12 +12,13 @@
 	→ Every change to a note goes through the calendar host; nothing here writes a file.
 */
 
-import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarSettings, type Day, type NewTimes } from '@oxidian/calendar'
+import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarSettings, type Day, type DeadlineState, type NewTimes } from '@oxidian/calendar'
 import { Keymap, type App, type Plugin, type TFile } from 'obsidian'
 import { SvelteMap } from 'svelte/reactivity'
 import { eventDraft, type EventDraft } from '../editor/draft.svelte'
 import { calendarHost, type CalendarEntry, type CalendarHost, type InkPreview, type NewEventDraft } from '../host'
 import { type Click, clickAction, draftEntry, followClick, settlesDraft, visibleDraft } from './draft-view'
+import { deadlineOfShown, deadlinesByEntry } from './deadlines'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
 import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
@@ -87,6 +88,14 @@ export class CalendarModel {
 
 	/** The expanded occurrences, cached in blocks; replaced only when what they come from changes. */
 	readonly index = $derived(new OccurrenceIndex(this.entries, this.settings, this.zone))
+	/** The entries that are present deadlines now, with their state; recomputed each minute (views/deadlines.ts). */
+	readonly deadlines = $derived(deadlinesByEntry(this.entries, this.today, this.nowMinutes, this.zone))
+
+	/** The deadline `shown` is the due occurrence of, drawn as a tag; null for anything else. */
+	deadlineOf(shown: Shown): DeadlineState | null {
+		return deadlineOfShown(this.deadlines, shown)
+	}
+
 	/** True when the view is too narrow for the full layout (phones held upright, thin panes). */
 	readonly narrow = $derived(this.width > 0 && this.width < 500)
 	/**

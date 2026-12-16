@@ -6,6 +6,7 @@
 <script lang="ts">
 	import { addDays, daysBetween, parts, type Day } from '@oxidian/calendar'
 	import { clockText, shortMonth, timeText } from './format'
+	import DeadlineTag from './DeadlineTag.svelte'
 	import EntryTitle from './EntryTitle.svelte'
 	import { icon } from './icon'
 	import InkPicture from './InkPicture.svelte'
@@ -70,7 +71,8 @@
 			}
 		}
 		followPress(e, {
-			onTap: (p) => model.activate(s, p, root),
+			// A deadline's tag opens its note straight away (the design's "click a tag to open the note").
+			onTap: (p) => (model.deadlineOf(s) ? model.openNote(s.entry.file, p) : model.activate(s, p, root)),
 			onDrag: s.entry.pattern ? undefined : ghostAt,
 			onDrop: (p) => {
 				const target = valueUnder(doc, p.clientX, p.clientY, 'data-oxc-day')
@@ -111,6 +113,8 @@
 		e.preventDefault()
 		const root = origin()
 		if (!root) return
+		// A deadline's tag opens its note from the keyboard too, as a click does.
+		if (model.deadlineOf(s)) return model.openNote(s.entry.file, e)
 		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
 		model.activate(s, new MouseEvent('click', { clientX: rect.left, clientY: rect.bottom, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), root)
 	}
@@ -162,8 +166,10 @@
 		<div class="oxc-mrow-events">
 			{#each layout.bars as bar (bar.shown.key + bar.startCol)}
 				{@const o = bar.shown.occurrence}
+				{@const dl = model.deadlineOf(bar.shown)}
 				<div
 					class="oxc-bar"
+					class:oxc-deadline={dl && !narrow}
 					class:oxc-draft={bar.shown.draft}
 					class:is-open-left={bar.continuesBefore}
 					class:is-open-right={bar.continuesAfter}
@@ -171,16 +177,19 @@
 					style:left={leftOf(bar.startCol)}
 					style:width={widthOf(bar.startCol, bar.endCol)}
 					style:top="{laneTop(bar.lane)}px"
-					style:background={bar.shown.color}
-					style:color={textOn(bar.shown.color)}
+					style:background={dl && !narrow ? null : bar.shown.color}
+					style:color={dl && !narrow ? null : textOn(bar.shown.color)}
+					style:--oxc-color={bar.shown.color}
 					role="button"
 					tabindex={bar.shown.draft ? -1 : 0}
 					aria-hidden={bar.shown.draft ? 'true' : undefined}
 					onpointerdown={(e) => pressEvent(e, bar.shown)}
 					onkeydown={(e) => keyOpen(e, bar.shown)}
 				>
-					<span class="oxc-sr-only">{bar.shown.entry.event.title}, {timeText(o, model.options.hour12)}</span>
-					{#if !narrow}
+					<span class="oxc-sr-only">{bar.shown.entry.event.title}, {timeText(o, model.options.hour12)}{dl ? `, deadline: ${dl.countdown}` : ''}</span>
+					{#if dl && !narrow}
+						<DeadlineTag deadline={dl} title={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} time={!o.allDay && !bar.continuesBefore && o.startMinutes !== null ? clockText(o.startMinutes, model.options.hour12) : null} />
+					{:else if !narrow}
 						{#if !o.allDay && !bar.continuesBefore && o.startMinutes !== null}<span class="oxc-time">{clockText(o.startMinutes, model.options.hour12)}</span>{/if}
 						<span class="oxc-title"><EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} /></span>
 					{/if}
@@ -188,8 +197,10 @@
 			{/each}
 			{#each layout.items as item (item.shown.key)}
 				{@const o = item.shown.occurrence}
+				{@const dl = model.deadlineOf(item.shown)}
 				<div
 					class="oxc-item"
+					class:oxc-deadline={dl && !narrow}
 					class:oxc-draft={item.shown.draft}
 					class:is-dragged={model.ghost?.key === item.shown.key}
 					style:left={leftOf(item.col)}
@@ -202,8 +213,10 @@
 					onpointerdown={(e) => pressEvent(e, item.shown)}
 					onkeydown={(e) => keyOpen(e, item.shown)}
 				>
-					<span class="oxc-sr-only">{item.shown.entry.event.title}, {timeText(o, model.options.hour12)}</span>
-					{#if !narrow}
+					<span class="oxc-sr-only">{item.shown.entry.event.title}, {timeText(o, model.options.hour12)}{dl ? `, deadline: ${dl.countdown}` : ''}</span>
+					{#if dl && !narrow}
+						<DeadlineTag deadline={dl} title={item.shown.entry.event.title || '(No title)'} style={item.shown.entry.style} time={o.startMinutes === null ? null : clockText(o.startMinutes, model.options.hour12)} />
+					{:else if !narrow}
 						<span class="oxc-dot"></span>
 						<span class="oxc-time">{o.startMinutes === null ? '' : clockText(o.startMinutes, model.options.hour12)}</span>
 						<span class="oxc-title"><EntryTitle text={item.shown.entry.event.title || '(No title)'} style={item.shown.entry.style} /></span>
@@ -379,6 +392,19 @@
 		padding: 0 4px;
 		border-radius: var(--radius-s);
 		color: var(--text-normal);
+	}
+	/* A deadline's tag: the entry's colour as a stripe and a light wash, the text in the theme's colour,
+	   so the countdown's urgency colour reads on it. */
+	.oxc-bar.oxc-deadline,
+	.oxc-item.oxc-deadline {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0 4px 0 6px;
+		border-left: 3px solid var(--oxc-color);
+		background: color-mix(in srgb, var(--oxc-color) 16%, var(--background-primary));
+		color: var(--text-normal);
+		font-weight: var(--font-medium);
 	}
 	.oxc-item:hover,
 	.oxc-bar:hover {

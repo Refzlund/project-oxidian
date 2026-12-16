@@ -327,5 +327,127 @@
 		"Reminders": [
 			"4 weeks before at 09:00"
 		]
+	},
+	"Start: 2026-12-30\nDeadline: 14": {
+		"Start": "2026-12-30",
+		"Deadline": 14
+	},
+	"Start: 2026-12-31\nDeadline: 14": {
+		"Start": "2026-12-31",
+		"Deadline": 14
+	},
+	"Start: 2026-12-18\nDeadline: 14": {
+		"Start": "2026-12-18",
+		"Deadline": 14
+	},
+	"Start: 2026-12-19\nDeadline: 14": {
+		"Start": "2026-12-19",
+		"Deadline": 14
+	},
+	"Start: 2026-12-23\nDeadline: 14": {
+		"Start": "2026-12-23",
+		"Deadline": 14
+	},
+	"Start: 2026-12-24\nDeadline: 14": {
+		"Start": "2026-12-24",
+		"Deadline": 14
+	},
+	"Start: 2026-12-21\nDeadline: 7": {
+		"Start": "2026-12-21",
+		"Deadline": 7
+	},
+	"Start: 2026-12-17T09:00\nDeadline: 2 weeks": {
+		"Start": "2026-12-17T09:00",
+		"Deadline": "2 weeks"
+	},
+	"Start: 2026-12-16T09:00\nDeadline: 3": {
+		"Start": "2026-12-16T09:00",
+		"Deadline": 3
+	},
+	"Start: 2026-12-16T15:00\nDeadline: 3 hours": {
+		"Start": "2026-12-16T15:00",
+		"Deadline": "3 hours"
+	},
+	"Start: 2026-12-16\nDeadline: 0": {
+		"Start": "2026-12-16",
+		"Deadline": 0
+	},
+	"Start: 2026-12-14\nDeadline: 7": {
+		"Start": "2026-12-14",
+		"Deadline": 7
+	},
+	"Start: 2026-12-14\nDeadline: 7\nDone: true": {
+		"Start": "2026-12-14",
+		"Deadline": 7,
+		"Done": true
+	},
+	"Start: 2026-12-14\nDeadline: 7\nDone: Completed": {
+		"Start": "2026-12-14",
+		"Deadline": 7,
+		"Done": "Completed"
+	},
+	"Start: 2026-12-14\nDeadline: 7\nDone: In progress": {
+		"Start": "2026-12-14",
+		"Deadline": 7,
+		"Done": "In progress"
+	},
+	"Start: 2026-12-15\nEnd: 2026-12-18\nDeadline: 30": {
+		"Start": "2026-12-15",
+		"End": "2026-12-18",
+		"Deadline": 30
+	},
+	"Start: 2026-12-10\nEnd: 2026-12-12\nDeadline: 30": {
+		"Start": "2026-12-10",
+		"End": "2026-12-12",
+		"Deadline": 30
+	},
+	"Start: 2000-12-20\nRepeat: Every year\nDeadline: 7": {
+		"Start": "2000-12-20",
+		"Repeat": "Every year",
+		"Deadline": 7
+	},
+	"Start: 2000-12-15\nRepeat: Every year\nDeadline: 7": {
+		"Start": "2000-12-15",
+		"Repeat": "Every year",
+		"Deadline": 7
+	},
+	"Start: 2026-12-20\nDeadline: soon": {
+		"Start": "2026-12-20",
+		"Deadline": "soon"
+	},
+	"Start: 2026-12-14T09:00\nEnd: 2026-12-14T10:00\nDeadline: 3": {
+		"Start": "2026-12-14T09:00",
+		"End": "2026-12-14T10:00",
+		"Deadline": 3
+	},
+	"Start: 2026-12-16T11:00\nEnd: 2026-12-16T13:00\nDeadline: 2": {
+		"Start": "2026-12-16T11:00",
+		"End": "2026-12-16T13:00",
+		"Deadline": 2
+	},
+	"Start: 2026-12-16T09:00\nEnd: 2026-12-16T10:00\nDeadline: 2": {
+		"Start": "2026-12-16T09:00",
+		"End": "2026-12-16T10:00",
+		"Deadline": 2
+	},
+	"Start: 2026-12-14\nEnd: 2026-12-16\nDeadline: 7": {
+		"Start": "2026-12-14",
+		"End": "2026-12-16",
+		"Deadline": 7
+	},
+	"Start: 2026-12-14T20:00\nEnd: 2026-12-15T08:00\nDeadline: 3": {
+		"Start": "2026-12-14T20:00",
+		"End": "2026-12-15T08:00",
+		"Deadline": 3
+	},
+	"Start: 2000-12-16\nRepeat: Every year\nDeadline: 7": {
+		"Start": "2000-12-16",
+		"Repeat": "Every year",
+		"Deadline": 7
+	},
+	"Start: 2026-12-01T06:00\nTime Zone: Asia/Tokyo\nDeadline: 3": {
+		"Start": "2026-12-01T06:00",
+		"Time Zone": "Asia/Tokyo",
+		"Deadline": 3
 	}
 }

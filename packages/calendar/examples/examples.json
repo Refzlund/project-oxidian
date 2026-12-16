@@ -1,5 +1,5 @@
 {
-	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone.",
+	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone. Deadlines: `progress` is rounded to two decimals; `expect` null means the entry isn't a present deadline at `now`.",
 	"events": [
 		{
 			"name": "single timed event",
@@ -1105,6 +1105,362 @@
 				"name": "Event 2026-12-16 10.00",
 				"title": "..."
 			}
+		}
+	],
+	"deadlines": [
+		{
+			"name": "a number is days: two weeks ahead and present since midnight",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-30\nDeadline: 14",
+			"expect": {
+				"due": "2026-12-30",
+				"stage": "far",
+				"daysLeft": 14,
+				"countdown": "14d",
+				"progress": 0.04
+			}
+		},
+		{
+			"name": "before the lead-up begins it is not a deadline yet",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-31\nDeadline: 14",
+			"expect": null
+		},
+		{
+			"name": "two days left is still near",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-18\nDeadline: 14",
+			"expect": {
+				"due": "2026-12-18",
+				"stage": "near",
+				"daysLeft": 2,
+				"countdown": "2d",
+				"progress": 0.89
+			}
+		},
+		{
+			"name": "three days left is soon",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-19\nDeadline: 14",
+			"expect": {
+				"due": "2026-12-19",
+				"stage": "soon",
+				"daysLeft": 3,
+				"countdown": "3d",
+				"progress": 0.82
+			}
+		},
+		{
+			"name": "seven days left is still soon",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-23\nDeadline: 14",
+			"expect": {
+				"due": "2026-12-23",
+				"stage": "soon",
+				"daysLeft": 7,
+				"countdown": "7d",
+				"progress": 0.54
+			}
+		},
+		{
+			"name": "eight days left is far",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-24\nDeadline: 14",
+			"expect": {
+				"due": "2026-12-24",
+				"stage": "far",
+				"daysLeft": 8,
+				"countdown": "8d",
+				"progress": 0.46
+			}
+		},
+		{
+			"name": "three to seven days left is soon",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-21\nDeadline: 7",
+			"expect": {
+				"due": "2026-12-21",
+				"stage": "soon",
+				"daysLeft": 5,
+				"countdown": "5d",
+				"progress": 0.36
+			}
+		},
+		{
+			"name": "one day left reads Tomorrow; text with a unit is read",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-17T09:00\nDeadline: 2 weeks",
+			"expect": {
+				"due": "2026-12-17",
+				"stage": "near",
+				"daysLeft": 1,
+				"countdown": "Tomorrow",
+				"progress": 0.94
+			}
+		},
+		{
+			"name": "without an End it stays Today for the rest of its day",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-16T09:00\nDeadline: 3",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "today",
+				"daysLeft": 0,
+				"countdown": "Today",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a lead-up in hours begins that many hours before the start",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-16T15:00\nDeadline: 3 hours",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "today",
+				"daysLeft": 0,
+				"countdown": "Today",
+				"progress": 0
+			}
+		},
+		{
+			"name": "a zero lead-up is present on its day only",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-16\nDeadline: 0",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "today",
+				"daysLeft": 0,
+				"countdown": "Today",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a one-day entry past its day and not done is overdue",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14\nDeadline: 7",
+			"expect": {
+				"due": "2026-12-14",
+				"stage": "overdue",
+				"daysLeft": -2,
+				"countdown": "2d late",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a done deadline is gone",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14\nDeadline: 7\nDone: true",
+			"expect": null
+		},
+		{
+			"name": "done can be text, such as a status",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14\nDeadline: 7\nDone: Completed",
+			"expect": null
+		},
+		{
+			"name": "not done text keeps it",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14\nDeadline: 7\nDone: In progress",
+			"expect": {
+				"due": "2026-12-14",
+				"stage": "overdue",
+				"daysLeft": -2,
+				"countdown": "2d late",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a longer entry is Now while it runs",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-15\nEnd: 2026-12-18\nDeadline: 30",
+			"expect": {
+				"due": "2026-12-15",
+				"stage": "now",
+				"daysLeft": -1,
+				"countdown": "Now",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a longer entry leaves once it has ended",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-10\nEnd: 2026-12-12\nDeadline: 30",
+			"expect": null
+		},
+		{
+			"name": "a repeating entry counts down to its next repetition",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2000-12-20\nRepeat: Every year\nDeadline: 7",
+			"expect": {
+				"due": "2026-12-20",
+				"stage": "soon",
+				"daysLeft": 4,
+				"countdown": "4d",
+				"progress": 0.5
+			}
+		},
+		{
+			"name": "a past repetition is never overdue",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2000-12-15\nRepeat: Every year\nDeadline: 7",
+			"expect": null
+		},
+		{
+			"name": "an unreadable Deadline is a problem and no deadline",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-20\nDeadline: soon",
+			"expect": null,
+			"problems": [
+				"Deadline"
+			]
+		},
+		{
+			"name": "a one-day entry with an End (as the editor writes it) is overdue too",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14T09:00\nEnd: 2026-12-14T10:00\nDeadline: 3",
+			"expect": {
+				"due": "2026-12-14",
+				"stage": "overdue",
+				"daysLeft": -2,
+				"countdown": "2d late",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a one-day timed entry is Now while it runs",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-16T11:00\nEnd: 2026-12-16T13:00\nDeadline: 2",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "now",
+				"daysLeft": 0,
+				"countdown": "Now",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a one-day timed entry is Today after it ends, for the rest of its day",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-16T09:00\nEnd: 2026-12-16T10:00\nDeadline: 2",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "today",
+				"daysLeft": 0,
+				"countdown": "Today",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a longer all-day entry is Now on its last day",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14\nEnd: 2026-12-16\nDeadline: 7",
+			"expect": {
+				"due": "2026-12-14",
+				"stage": "now",
+				"daysLeft": -2,
+				"countdown": "Now",
+				"progress": 1
+			}
+		},
+		{
+			"name": "a timed entry over midnight leaves once it has ended",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-14T20:00\nEnd: 2026-12-15T08:00\nDeadline: 3",
+			"expect": null
+		},
+		{
+			"name": "a repetition is Today on its day",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2000-12-16\nRepeat: Every year\nDeadline: 7",
+			"expect": {
+				"due": "2026-12-16",
+				"stage": "today",
+				"daysLeft": 0,
+				"countdown": "Today",
+				"progress": 1
+			}
+		},
+		{
+			"name": "an overdue entry in another zone stays overdue, due on its day here",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T12:00",
+			"frontmatter": "Start: 2026-12-01T06:00\nTime Zone: Asia/Tokyo\nDeadline: 3",
+			"expect": {
+				"due": "2026-11-30",
+				"stage": "overdue",
+				"daysLeft": -16,
+				"countdown": "16d late",
+				"progress": 1
+			}
+		}
+	],
+	"deadlineTexts": [
+		{
+			"text": "7",
+			"minutes": 10080
+		},
+		{
+			"text": "2 weeks",
+			"minutes": 20160
+		},
+		{
+			"text": "1 week",
+			"minutes": 10080
+		},
+		{
+			"text": "3 hours",
+			"minutes": 180
+		},
+		{
+			"text": "30 min",
+			"minutes": 30
+		},
+		{
+			"text": "5d",
+			"minutes": 7200
+		},
+		{
+			"text": "1.5 days",
+			"minutes": 2160
+		},
+		{
+			"text": "1 month",
+			"minutes": 43200
+		},
+		{
+			"text": "soon",
+			"minutes": null
+		},
+		{
+			"text": "-1",
+			"minutes": null
 		}
 	]
 }

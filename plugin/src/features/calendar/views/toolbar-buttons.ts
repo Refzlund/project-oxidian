@@ -4,6 +4,7 @@
 	──────────────────────────────
 	Puts "Style" and "Reminders" buttons in the Bases toolbar of a calendar view, after Filter, each
 	opening its panel under it as Filter opens its own: StylePanel.svelte and RemindersPanel.svelte.
+	Month and week views also get "Schedule", which opens the Schedule in the right sidebar.
 
 	→ GOTCHA: Bases has no public way to add a toolbar button. The buttons copy the markup of Bases' own
 	  (Obsidian 1.15.1 app.js: a `.bases-toolbar-item` holding a `.text-icon-button` with a
@@ -36,6 +37,8 @@ export interface ToolbarHost {
 	hour12(): boolean
 	/** Whether the view's reminder rules can ring (it is in a `.base` file, not a note's code block). */
 	rulesRing(): boolean
+	/** Opens the Schedule in the right sidebar; absent where the view is a schedule itself (no button). */
+	openSchedule?: () => void
 }
 
 /** How long typing in a panel may pause before it is saved (each save rewrites the base). */
@@ -56,9 +59,27 @@ export function addToolbarButtons(owner: Component, viewEl: HTMLElement, host: T
 	const style = addButton(owner, toolbar, toolbar.querySelector(':scope .bases-toolbar-filter-menu'), 'lucide-paintbrush', 'Style', (panel) =>
 		mountSaving<StyleRule[], ComponentProps<typeof StylePanel>>(panel, StylePanel, (onchange) => ({ app: host.app, rules: host.styleRules(), properties: host.properties(), onchange }), (rules: StyleRule[]) => host.saveStyleRules(rules))
 	)
-	addButton(owner, toolbar, style, 'lucide-bell', 'Reminders', (panel) =>
+	const reminders = addButton(owner, toolbar, style, 'lucide-bell', 'Reminders', (panel) =>
 		mountSaving<ReminderRule[], ComponentProps<typeof RemindersPanel>>(panel, RemindersPanel, (onchange) => ({ app: host.app, rules: host.reminderRules(), properties: host.properties(), hour12: host.hour12(), rulesRing: host.rulesRing(), onchange }), (rules: ReminderRule[]) => host.saveReminderRules(rules))
 	)
+	const openSchedule = host.openSchedule
+	if (openSchedule) addActionButton(owner, reminders, 'lucide-calendar-clock', 'Schedule', openSchedule)
+}
+
+/** Adds a toolbar button that does `action` (no panel), after `after`, for as long as `owner` is loaded. */
+function addActionButton(owner: Component, after: Element, icon: string, label: string, action: () => void): void {
+	const item = createDiv({ cls: 'bases-toolbar-item oxc-toolbar-item' })
+	const button = item.createDiv({ cls: 'text-icon-button tappable', attr: { tabindex: '0', role: 'button' } })
+	setIcon(button.createSpan('text-button-icon'), icon)
+	button.createSpan({ cls: 'text-button-label', text: label })
+	after.after(item)
+	button.addEventListener('click', action)
+	button.addEventListener('keydown', (e) => {
+		if (e.key !== 'Enter' && e.key !== ' ') return
+		e.preventDefault()
+		action()
+	})
+	owner.register(() => item.remove())
 }
 
 /**
