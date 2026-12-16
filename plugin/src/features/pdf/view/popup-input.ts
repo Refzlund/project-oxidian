@@ -45,5 +45,8 @@ export function popupKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 
 	return null
 }
 
-/** Whether a press that ended on `target` may have ended a text selection (not one that ended on the pop-up). */
-export const pressEndsSelection = (target: EventTarget | null): boolean => !(target as Element | null)?.closest?.('.oxidian-pdf-popup')
+/**
+ * Whether a press that ended on `target` may have ended a text selection: not one on the pop-up, nor on a mark's
+ * handles (`mark-handles.ts`, `rect-handles.ts`), which drag what's selected rather than let go of it.
+ */
+export const pressEndsSelection = (target: EventTarget | null): boolean => !(target as Element | null)?.closest?.('.oxidian-pdf-popup, .oxidian-pdf-handles')

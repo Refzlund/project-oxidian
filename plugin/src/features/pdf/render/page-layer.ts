@@ -138,6 +138,8 @@ export class PageLayer implements DrawingBackground {
 	#annotations: readonly Annotation[] = []
 	/** The highlight, cleared areas or redaction marks selected in the view (outlined). */
 	#selected: ReadonlySet<string> = new Set()
+	/** A mark drawn in place of the stored one with its id while its ends or sides are dragged (`setStandIn`). */
+	#standIn: Annotation | null = null
 	/** The cleared area whose gutter marker is hovered (outlined), or null. */
 	#hovered: string | null = null
 	/** How many notes quote each annotation, by id (`setQuoted`). */
@@ -200,6 +202,17 @@ export class PageLayer implements DrawingBackground {
 	setAnnotations(annotations: readonly Annotation[]): void {
 		this.#annotations = annotations
 		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/**
+	 * Draws a mark in place of the stored one with the same id, on the same page, until set to null: a text mark's
+	 * ends or an area's sides being dragged (`view/mark-handles.ts`, `view/rect-handles.ts`), shown as they move
+	 * before the note is changed once, on release.
+	 */
+	setStandIn(mark: Annotation | null): void {
+		const pages = new Set([this.#standIn?.page, mark?.page])
+		this.#standIn = mark
+		for (const [index, shown] of this.#shown) if (pages.has(index + 1)) this.#drawAnnotations(index, shown)
 	}
 
 	/** Outlines a highlight, cleared area or redaction mark (selected in the view), several cleared areas, or none. */
@@ -817,6 +830,8 @@ export class PageLayer implements DrawingBackground {
 		shown.annotations.empty()
 		const matrix = this.matrixOf(index + 1)
 		if (!matrix) return
+		const standIn = this.#standIn
+		const annotations = standIn ? this.#annotations.map((a) => (a.id === standIn.id ? standIn : a)) : this.#annotations
 		const paper = paperOf(this.options.mode, this.options.theme.dark)
 		const highlightPaper = highlightPaperOf(this.options.mode, this.options.theme.dark)
 		const doc = shown.annotations.ownerDocument
@@ -837,7 +852,7 @@ export class PageLayer implements DrawingBackground {
 			path.style.strokeWidth = String(width)
 			lines.appendChild(path)
 		}
-		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
+		for (const mark of pageMarkShapes(annotations, index + 1, matrix)) {
 			if (mark.kind === 'cover') {
 				const cls = ['oxidian-pdf-cover', ...(this.#selected.has(mark.id) ? ['is-selected'] : []), ...(mark.id === this.#hovered ? ['is-hovered'] : []), ...(mark.id === this.#revealed ? ['is-revealed'] : [])]
 				at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
@@ -850,13 +865,13 @@ export class PageLayer implements DrawingBackground {
 			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, highlightPaper) : strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
 		}
-		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {
+		for (const mark of redactionMarks(annotations, index + 1, matrix)) {
 			at(shown.annotations.createDiv({ cls: ['oxidian-pdf-redaction', ...(this.#selected.has(mark.id) ? ['is-selected'] : [])], attr: { 'data-id': mark.id } }), mark.box)
 		}
 		const slot = this.#slots[index]
 		if (!slot || !this.#quoted.size) return
-		for (const mark of quoteMarks(this.#annotations, index + 1, matrix, this.#quoted)) line(mark.line.d, mark.line.width, 'var(--text-faint)', 'is-quote')
-		for (const badge of quoteBadges(this.#annotations, index + 1, matrix, slot.w, this.#quoted)) {
+		for (const mark of quoteMarks(annotations, index + 1, matrix, this.#quoted)) line(mark.line.d, mark.line.width, 'var(--text-faint)', 'is-quote')
+		for (const badge of quoteBadges(annotations, index + 1, matrix, slot.w, this.#quoted)) {
 			const label = `Quoted in ${badge.count} ${badge.count === 1 ? 'note' : 'notes'}`
 			const el = at(shown.annotations.createDiv({ cls: 'oxidian-pdf-badge', attr: { 'data-id': badge.id, 'aria-label': label } }), badge.box)
 			el.setText(String(badge.count))

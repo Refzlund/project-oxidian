@@ -31,7 +31,7 @@ export interface PagePointerHandler {
 }
 
 /** The editor's chrome, which keeps its own presses. */
-const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .menu'
+const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .oxidian-pdf-handle, .menu'
 
 /** How far a press may move and still end in a click, or be held still (screen pixels). */
 const clickSlop = 4
