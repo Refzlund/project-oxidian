@@ -100,14 +100,19 @@
 		const active = list?.ownerDocument.activeElement
 		const id = active && list?.contains(active) ? active.closest<HTMLElement>('.oxidian-sheet-tab')?.dataset.sheet : undefined
 		if (!id) return false
-		renaming = id
+		rename(id)
 		return true
+	}
+
+	/** Opens a tab's rename field; never while the note is read only (the new name couldn't be kept). */
+	function rename(id: string) {
+		if (!session.readOnly) renaming = id
 	}
 
 	function onmenu(e: MouseEvent, id: string) {
 		e.preventDefault()
 		rememberMenuPosition(e.clientX, e.clientY)
-		tabMenu(session, id, () => (renaming = id)).showAtMouseEvent(e)
+		tabMenu(session, id, () => rename(id)).showAtMouseEvent(e)
 	}
 
 	/** The rename field takes the focus with its text selected. */
@@ -159,7 +164,7 @@
 					style:--oxidian-sheet-tab-color={sheet.color ? strokeCss(sheet.color) : undefined}
 					onmousedown={(e) => session.editing && e.preventDefault()}
 					onclick={() => onclick(sheet.sheet)}
-					ondblclick={() => (renaming = sheet.sheet)}
+					ondblclick={() => rename(sheet.sheet)}
 					oncontextmenu={(e) => onmenu(e, sheet.sheet)}
 					onkeydown={(e) => onkeydown(e, i, sheet.sheet)}
 					onpointerdown={(e) => onpointerdown(e, sheet.sheet, i)}

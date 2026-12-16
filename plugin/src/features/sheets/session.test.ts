@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { parseRange } from './address'
-import { copySelection, fillTyped } from './commands'
+import { clearSelection, copySelection, deleteSelectedLines, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
 import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
+import { deleteLines, insertLines } from './structure'
+import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
 
 /*
@@ -285,5 +287,147 @@ describe('a change from another device arriving while working (the real session)
 		session.load(arriving(session, {}, (s) => ({ ...s, sheets: [{ ...s.sheets[0], merges: ['B2:C3'] }] })), false)
 		expect(session.selection.active).toEqual({ row: 1, col: 1 })
 		expect(session.selection.ranges).toEqual([parseRange('B2:C3')!])
+	})
+})
+
+/*
+	A note this person may only read (its live link says so): every way of changing it is refused, and no
+	cell editor opens, while selecting and copying go on.
+*/
+describe('a note bound live read only (the real session)', () => {
+	/** A session on `cells`, bound to a live link that is read only, counting the changes it hands on. */
+	function readOnlySession(cells: Record<string, string>) {
+		let saved = 0
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof Session>[0], () => saved++)
+		session.load(spreadsheetWith(cells), true)
+		session.live = { readOnly: true, changed() {}, awareness: {} } as unknown as LiveLink
+		return { session, saved: () => saved }
+	}
+
+	test('typing on the grid, F2 and the formula bar open no editor', () => {
+		const { session } = readOnlySession({ A1: 'theirs' })
+		session.startEdit({ text: 'x' })
+		session.startEdit()
+		session.startEdit({ place: 'bar' })
+		expect(session.editing).toBeNull()
+	})
+
+	test('Delete, inserting and deleting rows, pasting, filling, renaming a tab and undo change nothing', () => {
+		const { session, saved } = readOnlySession({ A1: '1', A2: '2' })
+		const before = session.spreadsheet
+		session.select(parseRange('A1')!.start)
+		clearSelection(session)
+		insertRows(session, 'above')
+		deleteSelectedLines(session, 'row')
+		pasteData(session, { text: '9', html: null })
+		session.extendSelection(parseRange('A2')!.start)
+		fillSelection(session, 'down')
+		expect(renameTab(session, 's1', 'Renamed')).toBe(true)
+		session.undo()
+		expect(session.spreadsheet).toBe(before)
+		expect(saved()).toBe(0)
+	})
+
+	test('undo and redo of edits made before it became read only change nothing either', () => {
+		const { session, saved } = readOnlySession({})
+		session.live = null
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.live = { readOnly: true, changed() {}, awareness: {} } as unknown as LiveLink
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'A1'), saved()]).toEqual(['5', 1])
+	})
+
+	test('selecting and copying go on, and "Read only" shows at the top unless sync has something to say', () => {
+		const { session } = readOnlySession({ A1: 'theirs' })
+		session.select(parseRange('B2')!.start)
+		expect(session.selection.active).toEqual({ row: 1, col: 1 })
+		session.select(parseRange('A1')!.start)
+		expect(copySelection(session, false).text).toBe('theirs')
+		expect(session.notice?.label).toBe('Read only')
+		session.syncNotice = { icon: 'lucide-cloud-off', label: 'Offline', detail: 'Offline' }
+		expect(session.notice?.label).toBe('Offline')
+	})
+
+	test('allowed to write again, the same edits go through (the gate is the live link, nothing else)', () => {
+		const { session, saved } = readOnlySession({ A1: '1' })
+		session.live = { readOnly: false, changed() {}, awareness: {} } as unknown as LiveLink
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		clearSelection(session)
+		expect([inputAt(session, 'A1'), saved(), session.notice]).toEqual([undefined, 2, null])
+	})
+})
+
+/*
+	Rows or columns inserted or deleted elsewhere while this person types: the edit stays on the cell it was
+	typed in (`line-shift.ts`), so Enter writes into that cell wherever it went, never into the one that took
+	its address.
+*/
+describe('rows and columns inserted or deleted elsewhere while typing (the real session)', () => {
+	// (Each row with a formula reading it, which an insertion or deletion above rewrites: `=B5*2` → `=B6*2`.)
+	const words = ['one', 'two', 'three', 'four', 'five', 'six']
+	const column = Object.fromEntries(words.flatMap((word, i) => [[`B${i + 1}`, word], [`C${i + 1}`, `=B${i + 1}*2`]]))
+	/** The spreadsheet as another device sends it after `change`: written to text and read back. */
+	const arriving = (session: Session, change: (s: Spreadsheet) => Spreadsheet) => parseSheet(serializeSheet(change(session.spreadsheet)))
+
+	/** A session typing `mine` over B5. */
+	function typingInB5(notify: (message: string) => void = () => {}): Session {
+		const session = new SheetSession({ openLink() {}, notify } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(column), true)
+		session.select(parseRange('B5')!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('a row inserted above: the edit and the selection go down with the cell, and Enter writes there', () => {
+		const session = typingInB5()
+		session.load(arriving(session, (s) => insertLines(s, 's1', 'row', 2, 1)), false)
+		expect([session.editing?.row, session.editing?.col, session.selection.active]).toEqual([5, 1, { row: 5, col: 1 }])
+		session.commitEdit(null)
+		expect([inputAt(session, 'B5'), inputAt(session, 'B6'), inputAt(session, 'C6')]).toEqual(['four', 'mine', '=B6*2'])
+	})
+
+	test('a row deleted above: the edit goes up with the cell', () => {
+		const session = typingInB5()
+		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 1, 1)), false)
+		session.commitEdit(null)
+		expect([inputAt(session, 'B3'), inputAt(session, 'B4'), inputAt(session, 'B5')]).toEqual(['four', 'mine', 'six'])
+	})
+
+	test('a column inserted to the left: the edit goes right with the cell', () => {
+		const session = typingInB5()
+		session.load(arriving(session, (s) => insertLines(s, 's1', 'col', 0, 1)), false)
+		session.commitEdit(null)
+		expect([inputAt(session, 'B5'), inputAt(session, 'C5'), inputAt(session, 'C6')]).toEqual([undefined, 'mine', 'six'])
+	})
+
+	test('an edit elsewhere, above it: nothing moves', () => {
+		const session = typingInB5()
+		const selection = session.selection
+		session.load(arriving(session, (s) => ({ ...s, cells: s.cells.map((cell) => (cell.cell === 'B2' ? { ...cell, input: 'TWO' } : cell)) })), false)
+		expect([session.editing?.row, session.selection]).toEqual([4, selection])
+		session.commitEdit(null)
+		expect([inputAt(session, 'B2'), inputAt(session, 'B5'), inputAt(session, 'B6')]).toEqual(['TWO', 'mine', 'six'])
+	})
+
+	test('its own row deleted: the edit ends, what was typed is told and not written over the cell that moved up', () => {
+		const told: string[] = []
+		const session = typingInB5((message) => told.push(message))
+		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 4, 1)), false)
+		expect(session.editing).toBeNull()
+		expect(inputAt(session, 'B5')).toBe('six')
+		expect(told).toEqual(["Someone deleted the cell you were typing in, so this wasn't saved: mine"])
+	})
+
+	test('its own row deleted, an empty row taking its place: typing goes on there, writing over nothing', () => {
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ B1: 'one', B2: 'two', B3: 'three', B5: 'five' }), true)
+		session.select(parseRange('B3')!.start)
+		session.startEdit({ text: 'mine' })
+		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 2, 1)), false)
+		session.commitEdit(null)
+		expect([inputAt(session, 'B2'), inputAt(session, 'B3'), inputAt(session, 'B4')]).toEqual(['two', 'mine', 'five'])
 	})
 })

@@ -100,6 +100,7 @@
 		autocomplete="off"
 		autocapitalize="off"
 		enterkeyhint="done"
+		readonly={session.readOnly}
 		oninput={sync}
 		onkeyup={sync}
 		onpointerup={sync}
