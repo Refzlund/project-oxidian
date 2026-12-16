@@ -115,7 +115,7 @@ export const paletteGroups: readonly PaletteGroup[] = [
 			paper(divideSign, 'Divided by'),
 			paper(timesSigns.dot, 'Dot', 'multiply'),
 			shared('+-', 'Plus or minus'),
-			item('Minus or plus', '\\mp', '∓'),
+			shared('-+', 'Minus or plus'),
 			item('Compose', '\\circ', '∘'),
 			item('Nabla', '\\nabla', '∇', 'gradient', 'del'),
 			item('Partial', '\\partial', '∂'),
@@ -128,7 +128,8 @@ export const paletteGroups: readonly PaletteGroup[] = [
 		layout: 'tiles',
 		items: [
 			item('Equals', '=', '='),
-			shared('!=', 'Not equal'),
+			// `<>` too, which typing makes ≠ as well (Sheets' not-equal).
+			shared('!=', 'Not equal', [], '<>'),
 			shared('<=', 'Less or equal'),
 			shared('>=', 'Greater or equal'),
 			shared('~=', 'Approximately'),

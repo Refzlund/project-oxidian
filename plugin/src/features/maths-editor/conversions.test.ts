@@ -824,8 +824,9 @@ describe('what the calculations make of the new signs', () => {
 		expect(calculateLatex(await typed('3<>2'), resolver)).toEqual({ value: true })
 		const plusMinus = calculateLatex(await typed('1+-2'), resolver)
 		const minusPlus = calculateLatex(await typed('1-+2'), resolver)
-		expect('value' in minusPlus).toBe(true)
-		expect(JSON.stringify(minusPlus)).not.toBe(JSON.stringify(plusMinus))
+		// Both answers, the minus first: 1 − 2 and 1 + 2.
+		expect(minusPlus).toEqual({ value: [[-1, 3]] })
+		expect(plusMinus).toEqual({ value: [[3, -1]] })
 	})
 
 	test('the arrow `<-` makes is refused, as `=>`’s is; `x<-1` stays a comparison', async () => {

@@ -49,7 +49,7 @@
 {#if !off.includes(timesConversion)}
 	<SettingItem
 		name="Times sign"
-		description="What * becomes in a maths field. In a power or a subscript, * stays as it is (z^*). Takes effect in the next field you open."
+		description="What * becomes in a maths field. In an empty power (z^*), * stays as it is. Takes effect in the next field you open."
 	>
 		<Dropdown label="Times sign" options={timesChoices} value={settings.data.math.timesSign} onchange={setTimesSign} />
 	</SettingItem>

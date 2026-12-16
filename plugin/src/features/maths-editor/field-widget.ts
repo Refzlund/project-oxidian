@@ -399,8 +399,11 @@ export function fieldTarget(view: EditorView): FieldTarget | null {
 /**
  * @description Marks a conversion of `conversions.ts`'s own in a field as one (a word's, and `*`, `!=` and
  * `<-`), so Backspace right after it undoes it, as after MathLive's own: a word the pause converts has no
- * key to tell it apart by, and the key that made the others may be up by the time MathLive reports the
- * insertion. It counts once MathLive reports inserting `latex` (its `input`, sent later).
+ * key to tell it apart by. The others' keys do reach `lastKey` (this file's keydown listener is a capture
+ * listener on the widget's element, so it runs before the conversions' own on the field), but only until
+ * that key's `keyup` task (`keyDone`); MathLive reports the insertion in a task of its own, and when keys
+ * come fast the `keyup` can run first. It did for the arrow's space, so Backspace deleted the arrow. The
+ * mark doesn't depend on that order. It counts once MathLive reports inserting `latex` (its `input`, sent later).
  * @param field - the field (a field outside a note has nothing to mark)
  * @param latex - what the conversion inserted, as given to `insert`
  */
