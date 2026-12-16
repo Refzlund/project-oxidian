@@ -7,7 +7,8 @@
 	A spreadsheet is a fenced `oxidian-sheet` block of one JSON object per line: a header line, one
 	line per sheet (tab), per named range, per chart, and per cell with content or a style. A line's
 	kind follows from its keys. One cell per line keeps diffs small and lets two devices' edits to
-	different cells merge cleanly (`merge.ts`); a line that doesn't parse is kept as it is.
+	different cells merge cleanly (`merge.ts`); a line that doesn't parse is kept as it is. A second line
+	for a cell already read is dropped (the first wins), as drawings drop a repeated id.
 
 	A spreadsheet note has `oxidian-sheet: true` in its frontmatter. Its first block is the sheet;
 	after it comes a generated section between `<!-- oxidian-sheet-values -->` markers holding each
@@ -23,9 +24,12 @@
 */
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
-import { escapeTableCell } from './clipboard'
-import { chartDefinitionOf, emptySpreadsheet, isSheetPlot, plotDefinition, withoutEmptyComments, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { noteJson } from '../pdf/core/markdown-escape'
+import { escapeTableCell, escapeTextCell } from './clipboard'
+import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, withoutEmptyComments, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
+import { linkLabel } from '../drawings/pdf-element'
+import { withEscapedQuote } from './quote-words'
 
 export const sheetLanguage = 'oxidian-sheet'
 export const sheetProperty = 'oxidian-sheet'
@@ -134,7 +138,7 @@ export function replaceSheetBlock(text: string, block: Pick<SheetBlock, 'from' |
 type Json = Record<string, unknown>
 
 /** What a block line holds, decided by its keys. */
-type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart' | 'plot'
+type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart' | 'plot' | 'pdfPart'
 
 /** Whether a value is a plain JSON object. */
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -145,7 +149,7 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  * written back unchanged.
  *
  * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
- * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
+ * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`), with `pdfPart` a PDF part (held as a chart too, `isSheetPdfPart`; see `pdfPartLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
  *   `name` + `range`, a named range.
  * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
  *   (case-insensitively, as formulas read them), charts by id.
@@ -179,9 +183,12 @@ export function parseSheet(source: string): Spreadsheet {
 		}
 		if (kind === 'cell') {
 			const at = parseCell(value.cell as string)!
-			const cell = { ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData
+			// (A quote cell an older build wrote with its words unescaped gets them escaped: `withEscapedQuote`.)
+			const cell = withEscapedQuote({ ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData)
+			// A later line for the same cell is dropped, not kept as broken: two people changing one cell at the
+			// same moment leave both versions as whole lines (see `LiveText`), and the first is the one every
+			// device reads; kept, the other would stay in the note for good. Drawings do the same with ids.
 			if (firstOf(seen, `cell:${cell.sheet}!${cell.cell}`)) cells.push({ line, cell })
-			else broken.push(line)
 			continue
 		}
 		if (kind === 'sheet') {
@@ -201,6 +208,14 @@ export function parseSheet(source: string): Spreadsheet {
 			const { plot, source, on, ...rest } = value
 			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
 			if (!clashes && firstOf(seen, `chart:${plot}`)) charts.push({ line, chart: { ...rest, chart: plot as string, sheet: on as string, definition: plotDefinition(source as string) } as SheetChartData })
+			else broken.push(line)
+			continue
+		}
+		if (kind === 'pdfPart') {
+			// A PDF part is held as a chart too, read and kept whole on a clash as a plot is.
+			const { pdfPart, link, on, ...rest } = value
+			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
+			if (!clashes && firstOf(seen, `chart:${pdfPart}`)) charts.push({ line, chart: { ...rest, chart: pdfPart as string, sheet: on as string, definition: pdfPartDefinition(link as string) } as SheetChartData })
 			else broken.push(line)
 			continue
 		}
@@ -244,7 +259,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 	for (const name of names) lines.push(line(name, nameKeys))
 
 	const charts = [...spreadsheet.charts].sort((a, b) => sheetRank(a.sheet) - sheetRank(b.sheet) || compareText(a.sheet, b.sheet) || compareText(a.chart, b.chart))
-	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : line(chart, chartKeys))
+	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : isSheetPdfPart(chart) ? pdfPartLine(chart) : line(chart, chartKeys))
 
 	const cells = spreadsheet.cells
 		.map(withoutEmptyComments)
@@ -260,7 +275,9 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 		)
 	for (const { cell } of cells) lines.push(line(cell, cellKeys))
 
-	lines.push(...spreadsheet.broken)
+	// (Kept as they were but for a `<%`, as `noteJson` writes it: a newer version's line could hold one, and a
+	// note made from this sheet would hand it to Templater.)
+	lines.push(...spreadsheet.broken.map((broken) => broken.replace(/<%/g, '\\u003c%')))
 	return lines.join('\n')
 }
 
@@ -283,15 +300,25 @@ function plotLine(chart: SheetChartData & { definition: SheetPlotDefinition }): 
 	const { chart: id, sheet, definition, ...rest } = chart
 	return line({ plot: id, on: sheet, ...rest, source: definition.plot }, plotKeys)
 }
+const pdfPartKeys = ['pdfPart', 'on', 'anchor', 'link']
+
+/** A PDF part's line: its own kind, `{"pdfPart": id, "on": sheet, "anchor", "link"}`, for the reasons `plotLine` gives. */
+function pdfPartLine(chart: SheetChartData & { definition: SheetPdfDefinition }): string {
+	const { chart: id, sheet, definition, ...rest } = chart
+	return line({ pdfPart: id, on: sheet, ...rest, link: definition.link }, pdfPartKeys)
+}
 const cellKeys = ['sheet', 'cell', 'input', 'format', 'style', 'comments']
 
-/** One block line: the object as JSON with its known keys first, in `keys` order. */
+/**
+ * One block line: the object as JSON with its known keys first, in `keys` order, written as JSON in a note is
+ * (`noteJson`: no `<!--` or Templater `<%`, which a quote from a PDF can hold; it reads back the same).
+ */
 function line(value: object, keys: readonly string[]): string {
 	const record = value as Json
 	const ordered: Json = {}
 	for (const key of keys) if (key in record) ordered[key] = record[key]
 	for (const key of Object.keys(record)) if (!(key in ordered)) ordered[key] = record[key]
-	return JSON.stringify(ordered)
+	return noteJson(ordered)
 }
 
 /** JSON of one line, or undefined when it isn't JSON (the line is then kept as broken). */
@@ -310,6 +337,7 @@ function lineKind(value: unknown): LineKind | null {
 	if (value.type === 'oxidian-sheet') return 'header'
 	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
 	if (typeof value.plot === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
+	if (typeof value.pdfPart === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.link === 'string' ? 'pdfPart' : null
 	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
 	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
@@ -356,6 +384,12 @@ export type UsedRange = (sheetId: string) => CellRange | null
 export interface ValuesSectionOptions {
 	/** Past this many cells in all used areas together, only cells with text are listed. Default 5000. */
 	maxCells?: number
+	/**
+	 * Whether a cell's text was read from another note and could fetch or run as Markdown
+	 * (`Workbook.readsOutsideText`): written escaped as words (`escapeTextCell`), not as the Markdown a cell's
+	 * text otherwise is. None, by default.
+	 */
+	outsideText?(sheetId: string, row: number, col: number): boolean
 }
 
 /** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
@@ -385,7 +419,11 @@ export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, us
 	for (const sheet of sheets) {
 		blocks.push(`**${escapeName(sheet.name)}**`)
 		const range = ranges.get(sheet.sheet) ?? null
-		const body = tables ? (range ? sheetTable(sheet.sheet, range, display) : '') : cellList(spreadsheet, sheet.sheet, display)
+		const cellText = (row: number, col: number) => {
+			const text = display(sheet.sheet, row, col)
+			return options.outsideText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
+		}
+		const body = tables ? (range ? sheetTable(range, cellText) : '') : cellList(spreadsheet, sheet.sheet, display, cellText)
 		if (body) blocks.push(body)
 		const charts = spreadsheet.charts.filter((chart) => chart.sheet === sheet.sheet).sort((a, b) => compareText(a.chart, b.chart))
 		if (charts.length) blocks.push(charts.map(chartLine).join('\n'))
@@ -398,19 +436,25 @@ function areaOf(range: CellRange): number {
 	return (range.end.row - range.start.row + 1) * (range.end.col - range.start.col + 1)
 }
 
-/** A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column. */
-function sheetTable(sheetId: string, range: CellRange, display: DisplayText): string {
+/**
+ * A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column.
+ * @param cellText - a cell's text as a table cell, escaped
+ */
+function sheetTable(range: CellRange, cellText: (row: number, col: number) => string): string {
 	const cols: number[] = []
 	for (let col = range.start.col; col <= range.end.col; col++) cols.push(col)
 	const lines = [`| | ${cols.map(columnName).join(' | ')} |`, `| --- | ${cols.map(() => '---').join(' | ')} |`]
 	for (let row = range.start.row; row <= range.end.row; row++) {
-		lines.push(`| ${row + 1} | ${cols.map((col) => escapeTableCell(display(sheetId, row, col))).join(' | ')} |`)
+		lines.push(`| ${row + 1} | ${cols.map((col) => cellText(row, col)).join(' | ')} |`)
 	}
 	return lines.join('\n')
 }
 
-/** A sheet's stored cells worth listing, as `B3: text` lines in row then column order. */
-function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText): string {
+/**
+ * A sheet's stored cells worth listing, as `B3: text` lines in row then column order.
+ * @param cellText - a cell's text as a table cell, escaped
+ */
+function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText, cellText: (row: number, col: number) => string): string {
 	return spreadsheet.cells
 		.filter((cell) => cell.sheet === sheetId)
 		.map((cell) => parseCell(cell.cell))
@@ -418,7 +462,7 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
 		.sort((a, b) => a.row - b.row || a.col - b.col)
 		.map((at) => ({ at, text: display(sheetId, at.row, at.col) }))
 		.filter(({ text }) => worthListing(text))
-		.map(({ at, text }) => `${formatCell(at)}: ${escapeTableCell(text)}`)
+		.map(({ at }) => `${formatCell(at)}: ${cellText(at.row, at.col)}`)
 		.join('\n')
 }
 
@@ -427,6 +471,8 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
  * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
  */
 function chartLine(chart: SheetChartData): string {
+	// (A link's alias is a PDF title as the PDF has it, raw: written as words, as text read from outside is.)
+	if (isSheetPdfPart(chart)) return `PDF part: ${escapeTextCell(linkLabel(chart.definition.link))}`
 	if (isSheetPlot(chart)) {
 		const name = chart.name?.trim()
 		return `Plot: ${escapeTableCell(name || 'Untitled')}`

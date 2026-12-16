@@ -1,12 +1,27 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { MarkdownView, type App } from 'obsidian'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import type { LiveNote, SyncEngine } from '@oxidian/sync-client'
-import { EditorBindings, type BindingTimings } from './editor-binding'
+import type { BindingTimings } from './editor-binding'
 
-// The bindings look again on Obsidian's window timers.
-;(globalThis as { window?: unknown }).window ??= globalThis
+// A real editor needs a DOM: happy-dom's, as globals, before CodeMirror's view is loaded (the bindings load it; the
+// level tests run a real editor). The bindings look again on this window's timers.
+const window = new Window()
+Object.assign(globalThis, {
+	window,
+	document: window.document,
+	navigator: window.navigator,
+	MutationObserver: window.MutationObserver,
+	getComputedStyle: window.getComputedStyle.bind(window),
+	requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+	cancelAnimationFrame: clearTimeout
+})
+const { EditorView } = await import('@codemirror/view')
+const { EditorState } = await import('@codemirror/state')
+const { EditorBindings } = await import('./editor-binding')
+type EditorBindings = InstanceType<typeof EditorBindings>
 
 /*
 	The binding's rule: it never writes the editor's text into the note's document. An editor binds only while it
@@ -45,6 +60,7 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 	/** What each release merges against (`undefined`: the agreed text). */
 	const bases: (string | undefined)[] = []
 	const closedFns: ((reason: string) => void)[] = []
+	const levelFns: (() => void)[] = []
 	let segments = [doc.getText('text')]
 	const layoutFns: (() => void)[] = []
 	let watchers = 0
@@ -72,6 +88,7 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 		level: 'edit' as const,
 		onLayout: (fn: () => void) => void layoutFns.push(fn),
 		onClosed: (fn: (reason: string) => void) => void closedFns.push(fn),
+		onLevel: (fn: () => void) => void levelFns.push(fn),
 		close: () => void closed.push(fileId),
 		release: (base?: string) => {
 			released.push(fileId)
@@ -93,6 +110,8 @@ function liveNote(fileId: string, text: string, doc = new Y.Doc()) {
 		bases,
 		/** The server closes the note for this device (deleted, or hidden from this person). */
 		serverCloses: (reason = 'deleted') => closedFns.forEach((fn) => fn(reason)),
+		/** The server's answer gives a new level. */
+		levelChanges: () => levelFns.forEach((fn) => fn()),
 		doc,
 		relayout,
 		segments: () => segments,
@@ -344,6 +363,21 @@ describe('binding an editor to its note', () => {
 		}
 		expect(t.opened).toHaveLength(4)
 		expect(t.bindings.waiting).toBe(true)
+	})
+
+	test('a bound note whose new level the editor can no longer take is let go, the editor staying on it', async () => {
+		const t = tab('N.md', 'one\n')
+		const binding = t.bindings.refresh()
+		await settle()
+		const n = liveNote('N', 'one\n')
+		t.opened[0].answer(n.live)
+		await binding
+		t.ed.cm.dispatch = () => {
+			throw new Error('editor gone')
+		}
+		n.levelChanges()
+		expect(n.released).toEqual(['N'])
+		expect(n.closed).toEqual([])
 	})
 
 	test('a bound note whose new segments the editor can no longer take is let go, the editor staying on it', async () => {
@@ -715,7 +749,7 @@ function handTimers() {
 		timers.set(next, { at: ms, fn })
 		return next++
 	}) as unknown as typeof window.setTimeout
-	window.clearTimeout = ((id: number) => void timers.delete(id)) as typeof window.clearTimeout
+	window.clearTimeout = ((id: number) => void timers.delete(id)) as unknown as typeof window.clearTimeout
 	return {
 		pending: () => timers.size,
 		set: () => set,
@@ -1019,5 +1053,114 @@ describe('a note the server closes', () => {
 		n.serverCloses()
 		expect(n.released).toEqual(['N'])
 		expect(n.closed).toEqual([])
+	})
+})
+
+describe("the note's level", () => {
+	/**
+	 * A live note in one segment, whose level can change after it was opened (`setLevel`). Its `onLevel` callbacks
+	 * stay registered (the engine's own note drops an ended opening's: live-notes.test.ts), so a binding let go is
+	 * still called: it must do nothing.
+	 */
+	function levelNote(text: string, level: 'edit' | 'read' = 'edit') {
+		const doc = new Y.Doc()
+		const ytext = doc.getText('content')
+		ytext.insert(0, text)
+		const levelFns: (() => void)[] = []
+		const released: string[] = []
+		const note = {
+			fileId: 'f',
+			doc,
+			text: ytext,
+			segments: () => [ytext],
+			keys: () => ['f'],
+			onLayout() {},
+			onClosed() {},
+			onLevel: (fn: () => void) => levelFns.push(fn),
+			awareness: new Awareness(new Y.Doc()),
+			level,
+			close() {},
+			release: () => void released.push('f')
+		}
+		return {
+			note,
+			released,
+			setLevel(level: 'edit' | 'read') {
+				note.level = level
+				for (const fn of levelFns) fn()
+			}
+		}
+	}
+
+	/** A real editor showing `text` in a Markdown tab on Note.md (its file holds the same), with its bindings. */
+	function realTab(text: string, live: ReturnType<typeof levelNote>) {
+		const engine = { openNote: async () => live.note }
+		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Note.md' }, mode: 'source' }) as MarkdownView & {
+			mode: 'source' | 'preview'
+		}
+		view.getMode = () => view.mode
+		const app = { workspace: { getLeavesOfType: () => [{ view }] }, vault: { adapter: { read: async () => text } } }
+		const bindings = new EditorBindings(app as never, () => engine as never)
+		made.push(bindings)
+		const cm = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindings.extension()] }), parent: window.document.body as unknown as HTMLElement })
+		;(view as unknown as { editor: unknown }).editor = { cm }
+		return { bindings, cm, view }
+	}
+
+	test("a reader who opened a note offline gets a read-only editor once the server's level arrives", async () => {
+		const live = levelNote('Hello\n')
+		const { bindings, cm } = realTab('Hello\n', live)
+		await bindings.refresh()
+		expect(cm.state.readOnly).toBe(false)
+		live.setLevel('read')
+		expect(cm.state.readOnly).toBe(true)
+		// Still bound to the note (not unbound and not bound twice): a change in it reaches the editor.
+		live.note.text.insert(0, 'Hi. ')
+		expect(cm.state.doc.toString()).toBe('Hi. Hello\n')
+		live.setLevel('edit')
+		expect(cm.state.readOnly).toBe(false)
+		bindings.unbindAll()
+		cm.destroy()
+	})
+
+	test('a pane bound once the level is known is read-only from the start', async () => {
+		const live = levelNote('Hello\n', 'read')
+		const { bindings, cm } = realTab('Hello\n', live)
+		await bindings.refresh()
+		expect(cm.state.readOnly).toBe(true)
+		cm.destroy()
+	})
+
+	test('let go (switched to Reading) and bound again: the level as it is then; a change while let go reaches nothing', async () => {
+		const live = levelNote('Hello\n')
+		const { bindings, cm, view } = realTab('Hello\n', live)
+		await bindings.refresh()
+		view.mode = 'preview'
+		await bindings.refresh()
+		expect(live.released).toEqual(['f'])
+		expect(cm.state.readOnly).toBe(false)
+		// The level changes while the pane is in Reading: its old binding's callback does nothing.
+		live.setLevel('read')
+		expect(cm.state.readOnly).toBe(false)
+		view.mode = 'source'
+		await bindings.refresh()
+		expect(cm.state.readOnly).toBe(true)
+		// Bound once, not twice: one more level change, one reconfiguration, and the note's text still arrives.
+		live.setLevel('edit')
+		expect(cm.state.readOnly).toBe(false)
+		live.note.text.insert(0, 'Hi. ')
+		expect(cm.state.doc.toString()).toBe('Hi. Hello\n')
+		cm.destroy()
+	})
+
+	test('a level change for a pane that moved on to another note reaches nothing', async () => {
+		const live = levelNote('Hello\n')
+		const { bindings, cm, view } = realTab('Hello\n', live)
+		await bindings.refresh()
+		bindings.unbindAll()
+		view.file = { path: 'Other.md' } as MarkdownView['file']
+		live.setLevel('read')
+		expect(cm.state.readOnly).toBe(false)
+		cm.destroy()
 	})
 })

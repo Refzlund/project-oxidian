@@ -4,6 +4,8 @@ import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
+import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
+import { embedKinds, type EmbedLayerDefaults } from '../features/pdf/core/types'
 
 export interface ImagePropertiesSettings {
 	enabled: boolean
@@ -166,21 +168,43 @@ export interface PdfSettings {
 	keepPictures: boolean
 	/** The layout a PDF opens in when this device has none saved for it. */
 	layout: PdfLayout
-	/** Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer and Notebook Navigator. */
+	/**
+	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer. Notebook Navigator (3.6.1) has no
+	 * way for another plugin to hide a file; its own "Hide notes with properties" set to `oxidian-pdf` does it.
+	 */
 	hideCompanions: boolean
 	/** Bookmarks are also added to Obsidian's core Bookmarks. */
 	coreBookmarks: boolean
+	/** A highlighter stroke held straight over a line of text snaps to the line's height. */
+	snapToLines: boolean
 	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
 	sourceLabel: string
 	/** Extra copy formats for the selection pop-up: one per line, `Name: template` (`{text}`, `{link}`, `{source}`). */
 	copyFormats: string
 	/** The folder holding snippets (signatures, stamps). */
 	snippetsFolder: string
-	/** The layers `![[x.pdf…]]` embeds show by default: a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`. */
-	embedLayers: string
+	/** The snippet *Sign* places (a note path); empty for the snippet named "Signature". */
+	signatureSnippet: string
+	/** The snippets folders made Private, per sync account, so it's done once per folder (`snippets/sharing.ts`). */
+	snippetsSharing: SharingRecords
+	/**
+	 * The layers `![[x.pdf…]]` embeds show by default, per kind of embed (a region, one page, a range or list of
+	 * pages, the whole PDF): each a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`.
+	 * Saved as one list before 2026-12-13, which became every kind's.
+	 */
+	embedLayers: EmbedLayerDefaults
 	/** OCR languages (Tesseract codes), comma-separated. */
 	ocrLanguages: string
+	/** The box colour (`#rrggbb`) new redaction marks get in a redacted copy; each mark keeps the colour it was made with. */
+	redactColour: string
+	/** The label new redaction marks get, drawn in their box; empty for plain boxes. */
+	redactLabel: string
+	/** The newest-than-tested PDF.js version last named in a notice, so it is named once (`render/pdfjs.ts`). */
+	pdfjsNoticed: string
 }
+
+/** Every layer an embed can show, as the `embedLayers` setting writes them: what each kind shows by default. */
+const allEmbedLayers = 'highlights,ink,shapes,text,comments,bookmarks,covers'
 
 /** Which side of a note's text the comments gutter is on. */
 export const commentSides = ['right', 'left'] as const
@@ -377,11 +401,18 @@ export const defaultSettings: OxidianSettings = {
 		layout: 'column',
 		hideCompanions: true,
 		coreBookmarks: true,
-		sourceLabel: '{author}, *{title}*, p. {page}',
+		snapToLines: true,
+		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
-		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
-		ocrLanguages: 'dan,eng'
+		signatureSnippet: '',
+		snippetsSharing: {},
+		embedLayers: { region: allEmbedLayers, page: allEmbedLayers, range: allEmbedLayers, whole: allEmbedLayers },
+		ocrLanguages: 'dan,eng',
+		pdfjsNoticed: '',
+		// Black boxes, as the design has it ("or a chosen colour, with an optional label").
+		redactColour: '#000000',
+		redactLabel: ''
 	},
 	comments: { enabled: true, side: 'right', highlight: true, showResolved: false },
 	integrations: {
@@ -434,10 +465,13 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
-		pdf: section(data.pdf, defaultSettings.pdf, {
+		pdf: section(withEmbedLayerKinds(data.pdf), defaultSettings.pdf, {
+			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
-			layout: oneOf(pdfLayouts)
+			layout: oneOf(pdfLayouts),
+			snippetsSharing: isSharingRecords,
+			redactColour: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 		}),
 		comments: section(data.comments, defaultSettings.comments, { side: oneOf(commentSides) }),
 		integrations: section(data.integrations, defaultSettings.integrations),
@@ -473,6 +507,21 @@ function section<T extends object>(
 		if (value !== undefined && check(value)) result[key] = value as T[typeof key]
 	}
 	return result
+}
+
+/**
+ * Saved PDF settings with the embed layers per kind of embed: one list saved before they were per kind becomes
+ * every kind's, and a kind missing from a saved record gets the default.
+ */
+function withEmbedLayerKinds(saved: unknown): unknown {
+	if (!isRecord(saved) || saved.embedLayers === undefined) return saved
+	const layers = saved.embedLayers
+	const layersOf = (kind: string) => {
+		if (typeof layers === 'string') return layers
+		const kept = isRecord(layers) ? layers[kind] : undefined
+		return typeof kept === 'string' ? kept : allEmbedLayers
+	}
+	return { ...saved, embedLayers: Object.fromEntries(embedKinds.map((kind) => [kind, layersOf(kind)])) }
 }
 
 /** A check that a saved value is one of a list's. */

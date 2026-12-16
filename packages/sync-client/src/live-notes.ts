@@ -26,13 +26,26 @@ export interface LiveNote {
 	segments(): Y.Text[];
 	/** The segments' keys, in the same order. */
 	keys(): string[];
+	/**
+	 * Whether every segment's document is here. Not while the note is being started again from the server
+	 * (`reset`): `segments()` would then fail, and `onLayout` follows once it's whole again.
+	 */
+	ready?(): boolean;
 	/** Called after the note's segments changed (split or joined): an editor binds again. */
 	onLayout(fn: () => void): void;
 	awareness: Awareness;
 	level: 'read' | 'edit';
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
-	/** The editor is done with the note it was bound to: the document is written over the file. */
+	/**
+	 * Called when `level` changes: the server's answer to opening can come after the note was bound (opened
+	 * offline, or before the socket connected), or say otherwise after a reconnect.
+	 */
+	onLevel?(fn: () => void): void;
+	/**
+	 * The editor is done with the note it was bound to: the document is written over the file. This opening's
+	 * `onLayout`, `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 */
 	close(): void;
 	/**
 	 * Lets the note go while its editor stays on it (it was opened, then not bound; or a bound editor was let go):
@@ -51,6 +64,7 @@ interface Live {
 	opened: boolean;
 	closed: ((reason: string) => void)[];
 	layoutChanged: (() => void)[];
+	levelChanged: (() => void)[];
 	refs: number;
 	/** Resolves once the server said "opened" (with this person's level), or after a short wait offline. */
 	ready: Promise<void>;
@@ -85,8 +99,8 @@ export class NoteDocs {
 	private readonly layoutChecks = new Map<string, () => void>();
 	/**
 	 * Each open note's edits not sent yet, sent together (one edit over a segment boundary: one message). The first
-	 * edit after a quiet second goes at once; later ones wait for the rest of that second: typing sends about one
-	 * message a second per note, which keeps to the server's request budget.
+	 * edit after a quiet spell goes at once; later ones wait for the rest of `batchMs`, so a burst (a paste, a
+	 * drag in a drawing) goes as a few messages, while typing still reaches everyone as it happens.
 	 */
 	private readonly outgoing = new Map<string, [string, Uint8Array][]>();
 	private readonly lastSent = new Map<string, number>();
@@ -104,7 +118,7 @@ export class NoteDocs {
 		private readonly conn: Connection,
 		private readonly clock: Clock,
 		private readonly onRemoteChange: (fileId: string) => void,
-		private readonly presence: { name: string; color: string }
+		private presence: { name: string; color: string }
 	) {}
 
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
@@ -380,7 +394,7 @@ export class NoteDocs {
 			if ('text' in merged) setSegmentsText(texts, merged.text, 'rebase');
 			else this.layoutConflict(fileId, oldText);
 		}
-		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
 		return { received, changed: newText !== oldText };
 	}
 
@@ -445,15 +459,28 @@ export class NoteDocs {
 		const typed = replace.map((k) => textOf(this.docs.get(k)!).toString()).join('');
 		const fresh = result.keys.slice(at, at + docs.length);
 		fresh.forEach((k, i) => this.adopt(k, docs[i]));
+		// The new layout first, then the old segments go: in between, a view reading the note's segments (an
+		// update for another segment arriving) must find every one it lists.
+		await this.setLayout(fileId, result);
 		for (const k of replace) {
 			this.docs.get(k)?.destroy();
 			this.docs.delete(k);
 			await this.saving;
 			await this.store.delete(`doc:${k}`);
 		}
-		await this.setLayout(fileId, result);
 		if (typed !== before) setSegmentsText(docs.map((d) => textOf(d)), typed, 'rebase');
-		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
+	}
+
+	/** The name and colour this device's cursors carry. */
+	get presenceNow(): { name: string; color: string } {
+		return this.presence;
+	}
+
+	/** The person's name or cursor colour changed: everyone with one of their notes open sees it at once. */
+	setPresence(presence: { name: string; color: string }): void {
+		this.presence = presence;
+		for (const live of this.live.values()) live.awareness.setLocalStateField('user', presence);
 	}
 
 	isLive(fileId: string): boolean {
@@ -477,7 +504,13 @@ export class NoteDocs {
 				if (this.live.get(fileId)?.opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload }));
 			};
 			awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
-				if (origin === REMOTE) return;
+				if (origin === REMOTE) {
+					// Someone new in the note (or back after a gap): they can't see us until we say where we are,
+					// since the server keeps no cursors. Answered at once; they already know us after that, so
+					// this never goes back and forth.
+					if (added.some((id) => id !== awareness.clientID) && awareness.getLocalState() !== null) sendAware([awareness.clientID]);
+					return;
+				}
 				const changed = [...added, ...updated, ...removed];
 				const wait = lastAware + this.awarenessMs - this.clock.now();
 				if (removed.length || wait <= 0) {
@@ -493,7 +526,7 @@ export class NoteDocs {
 			});
 			let settle = () => {};
 			const ready = new Promise<void>((resolve) => (settle = resolve));
-			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], refs: 0, ready, settle };
+			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, ready, settle };
 			this.live.set(fileId, live);
 			this.sendOpen(fileId);
 			const cancel = this.clock.after(3000, settle);
@@ -505,9 +538,21 @@ export class NoteDocs {
 		const entry = live;
 		let closed = false;
 		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
+		// This opening's callbacks: taken off the note when it ends, since another opening may keep the note live
+		// (a pane bound again, after a split or a switch to Reading and back, would otherwise leave its old ones).
+		// → GOTCHA: a callback can end its opening (an editor let go), so the lists are run over copies.
+		const offs: (() => void)[] = [];
+		const listen = <F>(list: F[], fn: F) => {
+			list.push(fn);
+			offs.push(() => {
+				const at = list.indexOf(fn);
+				if (at >= 0) list.splice(at, 1);
+			});
+		};
 		const end = () => {
 			if (closed) return;
 			closed = true;
+			for (const off of offs) off();
 			if (--entry.refs > 0) return;
 			// Its last edits go before the server is told it closed.
 			this.sendNow(fileId);
@@ -528,13 +573,15 @@ export class NoteDocs {
 				return textOf(first());
 			},
 			segments: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.map((k) => textOf(this.docs.get(k)!)),
+			ready: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.every((k) => this.docs.has(k)),
 			keys: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys,
-			onLayout: (fn) => entry.layoutChanged.push(fn),
+			onLayout: (fn) => listen(entry.layoutChanged, fn),
 			awareness: entry.awareness,
 			get level() {
 				return entry.level;
 			},
-			onClosed: (fn) => entry.closed.push(fn),
+			onClosed: (fn) => listen(entry.closed, fn),
+			onLevel: (fn) => listen(entry.levelChanged, fn),
 			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
 			close: end,
 			release: end
@@ -594,8 +641,10 @@ export class NoteDocs {
 					if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
 				}
 			}
+			const levelWas = live.level;
 			live.level = msg.level;
 			live.opened = true;
+			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
 			live.settle();
 			this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();
@@ -605,7 +654,7 @@ export class NoteDocs {
 			const live = this.live.get(msg.file);
 			if (!live) return;
 			live.opened = false;
-			for (const fn of live.closed) fn(msg.reason);
+			for (const fn of [...live.closed]) fn(msg.reason);
 		} else if (msg.t === 'error' && msg.file && this.live.has(msg.file)) {
 			// The server refused an edit to an open note. Edits it can never take (no edit access, too large) are
 			// kept aside and the note goes back to the server's text; anything else is sent again by catching up.
@@ -684,14 +733,14 @@ export class NoteDocs {
 		if (live) {
 			live.opened = false;
 			this.sendOpen(fileId);
-			for (const fn of live.layoutChanged) fn();
+			for (const fn of [...live.layoutChanged]) fn();
 		}
 	}
 
 	/** Forgets a note entirely: it was deleted, or this person lost access. */
 	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
 		const live = this.live.get(fileId);
-		if (live) for (const fn of live.closed) fn(reason);
+		if (live) for (const fn of [...live.closed]) fn(reason);
 		this.live.delete(fileId);
 		const layout = await this.layoutOf(fileId);
 		for (const key of layout.keys) {

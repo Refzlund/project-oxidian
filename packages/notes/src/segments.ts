@@ -184,7 +184,32 @@ const MAX_LINE_EDITS = 1000;
  * → KEY: a whole-file writer that changed two distant places must not replace everything between them, or a
  *   concurrent edit by another device in that stretch is lost or duplicated when the updates meet.
  */
-export function changesBetween(from: string, to: string): TextChange[] {
+export function changesBetween(from: string, to: string, wholeLines = false): TextChange[] {
+	const changes = lineChanges(from, to);
+	return wholeLines ? changes.map((c) => toWholeLines(from, c)) : changes;
+}
+
+/**
+ * Widens a change to the whole lines of `from` it touches: the lines it changes are replaced, never edited inside.
+ *
+ * → KEY: for text where each line is one record (a spreadsheet's cells, a drawing's shapes, one JSON object a
+ *   line). Two devices changing the same record at once then each replace the line whole, so the merged text
+ *   holds both versions as two complete lines, never the letters of both mixed into one (`"x":40` and `"x":25`
+ *   making `"x":4025`).
+ */
+function toWholeLines(from: string, c: TextChange): TextChange {
+	const end = c.at + c.remove;
+	const start = c.at === 0 ? 0 : from.lastIndexOf('\n', c.at - 1) + 1;
+	// Whole lines already (an insert or removal of complete lines at a line start): nothing to widen.
+	const endsLine = end === from.length || (end > start && from[end - 1] === '\n') || (c.remove === 0 && c.insert.endsWith('\n'));
+	if (start === c.at && endsLine) return c;
+	const next = from.indexOf('\n', end);
+	const stop = end > c.at && from[end - 1] === '\n' ? end : next === -1 ? from.length : next + 1;
+	return { at: start, remove: stop - start, insert: from.slice(start, c.at) + c.insert + from.slice(end, stop) };
+}
+
+/** `changesBetween` without widening: each change trimmed to the characters that differ. */
+function lineChanges(from: string, to: string): TextChange[] {
 	const whole = changeBetween(from, to);
 	if (!whole) return [];
 
@@ -227,10 +252,11 @@ export function changesBetween(from: string, to: string): TextChange[] {
 
 /**
  * Applies a whole-text change (from the disk, say) to a note's segments as small edits: one per changed run of
- * lines, all in one transaction per segment document, with `origin`.
+ * lines, all in one transaction per segment document, with `origin`. With `wholeLines`, each changed line is
+ * replaced whole (see `toWholeLines`).
  */
-export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown): void {
-	const changes = changesBetween(joinTexts(texts), to);
+export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines = false): void {
+	const changes = changesBetween(joinTexts(texts), to, wholeLines);
 	if (!changes.length) return;
 	// Last first, so each change's offsets still hold when it applies.
 	const applyAll = () => {

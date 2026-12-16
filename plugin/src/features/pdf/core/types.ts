@@ -1,4 +1,4 @@
-import type { DrawingElement } from '@oxidian/drawing/model'
+import type { CommentElement, DrawingElement } from '@oxidian/drawing/model'
 
 /*
 	──────────────────────────────
@@ -52,6 +52,24 @@ export interface PageRemap {
 	pages: (PageNumber | null)[]
 	/** SHA-256 (hex) of the PDF this remap produced. */
 	sha256: string
+	/**
+	 * SHA-256 (hex) of the PDF it was applied to, when known. A device still holding that PDF (the note synced
+	 * first) then waits for the new one instead of taking it for a changed PDF and re-placing by quote.
+	 */
+	fromSha256?: string
+	/**
+	 * Set when no page tool made it: the PDF itself changed and annotations were re-placed by their quotes, the
+	 * table being the page shift they revealed. Recorded so every device knows the old PDF is behind.
+	 */
+	replaced?: true
+}
+
+/** A PDF's own page labels as its companion note keeps them (`CompanionHeader.pageLabels`). */
+export interface StoredPageLabels {
+	/** SHA-256 (hex) of the PDF they were read from. */
+	sha256?: string
+	/** One per page (index 0 = page 1); `''` for a page without one. */
+	labels: string[]
 }
 
 /** The first line of an `oxidian-pdf` block. */
@@ -71,9 +89,21 @@ export interface CompanionHeader {
 	crops?: Record<string, UserRect>
 	/** *Room to write*: extra margin right of each page as displayed, as a share of the page width (0, 0.5, 1). */
 	roomToWrite?: number
+	/**
+	 * The PDF's own page labels (`own/labels.ts`), as a view read them, so links show them without opening the
+	 * PDF; absent when it has none. Valid only while `sha256` is the header's own: read from another PDF, they
+	 * say nothing about this one. Written only when they change; read from the note, so untrusted.
+	 */
+	pageLabels?: StoredPageLabels
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }
+
+/**
+ * Why an annotation couldn't be placed on a page: its page was deleted by a page tool (`page-deleted`), or its
+ * quote wasn't found again in a changed PDF (`not-found`). Listed under *Couldn't place*; never drawn on a page.
+ */
+export type UnplacedReason = 'page-deleted' | 'not-found'
 
 /** What every stored annotation has. */
 export interface AnnotationBase {
@@ -82,6 +112,11 @@ export interface AnnotationBase {
 	page: PageNumber
 	/** The `pageMap` version `page` is counted in. `page` and `map` always merge as one field. */
 	map: number
+	/**
+	 * Set when it couldn't be placed. `page` and `map` then stay as they were when it was last placed, and the
+	 * annotation lives in `Companion.unplaced`, not `Companion.annotations`. (Drawing elements carry it too.)
+	 */
+	unplaced?: UnplacedReason
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }
@@ -108,6 +143,11 @@ export interface HighlightAnnotation extends AnnotationBase {
 	selection?: [number, number, number, number]
 	/** Set when it was re-placed by fuzzy matching and needs a look (*Check this*). */
 	unverified?: boolean
+	/**
+	 * Set on a highlight made to hold a comment (`color: 'none'`): the thread it was made for. Every page of a
+	 * comment on text across pages has one, so all of them go with the comment (`isCommentMark`).
+	 */
+	comment?: string
 }
 
 /** A passage someone copied as a quote: invisible unless quoted passages are shown. */
@@ -117,21 +157,11 @@ export interface QuoteAnnotation extends AnnotationBase {
 	quote: TextQuote
 	selection?: [number, number, number, number]
 	unverified?: boolean
-}
-
-/** A comment card in the gutter, with its replies. */
-export interface CommentAnnotation extends AnnotationBase {
-	type: 'comment'
-	/** What it is about: a highlight's or element's id; missing for a point on the page. */
-	anchor?: string
-	/** Where it points when it has no anchor (user space). */
-	at?: UserPoint
-	/** Markdown. */
-	text: string
-	/** ISO time it was written. */
-	time: string
-	replies?: { text: string; time: string }[]
-	resolved?: boolean
+	/**
+	 * For a passage running over pages, on its later pages' anchors: the id of the anchor on its first page,
+	 * which links point at (so these show as quoted when that one is).
+	 */
+	continues?: string
 }
 
 /** A bookmark at a height on a page. */
@@ -173,30 +203,59 @@ export interface FieldAnnotation extends AnnotationBase {
 }
 
 /** A drawing-engine element (stroke, shape, line, text box, image) pinned to a page, in user space. */
-export type InkAnnotation = DrawingElement & { page: PageNumber; map: number }
+export type InkAnnotation = Exclude<DrawingElement, CommentElement> & { page: PageNumber; map: number }
+
+/**
+ * A comment's pin (the drawing `comment` element) on a page: `x`/`y` in that page's user space, `w`/`h` 0, the
+ * thread's id, and `on` naming what it's on (a highlight, a shape, a text box) with where on it. The thread's
+ * messages live in the shared comments system's `<!-- oxidian-comments -->` section of the note, never here
+ * (`features/comments/hosts/pdf-pins.ts`). A PDF kind, so nothing reads it as ink.
+ */
+export type CommentAnnotation = CommentElement & { page: PageNumber; map: number }
 
 /** Every kind of stored annotation. */
 export type Annotation =
 	| HighlightAnnotation
 	| QuoteAnnotation
-	| CommentAnnotation
 	| BookmarkAnnotation
 	| CoverAnnotation
 	| RedactionAnnotation
 	| FieldAnnotation
+	| CommentAnnotation
 	| InkAnnotation
 
-/** The annotation kinds that are the PDF feature's own (everything else is a drawing element). */
-export const pdfKinds = ['highlight', 'quote', 'comment', 'bookmark', 'cover', 'redaction', 'field'] as const
+/**
+ * The annotation kinds that are the PDF feature's own (everything else is a drawing element).
+ * → NOTE: a comment's THREAD isn't stored here: it belongs to the shared comments system, which keeps its own
+ *   `<!-- oxidian-comments -->` section in the note. Only its pin is (`comment`, with a `thread`); a `comment`
+ *   line left from before comments moved (no `thread`) doesn't pass its kind's check, so it is kept as a broken line.
+ */
+export const pdfKinds = ['highlight', 'quote', 'bookmark', 'cover', 'redaction', 'field', 'comment'] as const
 export type PdfKind = (typeof pdfKinds)[number]
 
 /** Whether an annotation is one of the PDF feature's own kinds rather than a drawing element. */
 export const isPdfKind = (a: { type: unknown }): a is Exclude<Annotation, InkAnnotation> => (pdfKinds as readonly unknown[]).includes(a.type)
 
+/**
+ * Whether a highlight only holds a comment's place: text commented on, made a highlight with no colour
+ * (`color: 'none'`). The comments layer alone draws it (a faint tint); every other reader leaves it out: the
+ * page, thumbnails, embeds, the Notes tab, the text section, *PDF to Markdown*, arrows and copies.
+ */
+export const isCommentMark = (a: { type: unknown; color?: unknown }): boolean => a.type === 'highlight' && a.color === 'none'
+
+/** A highlight as people see it: any but a comment's (`isCommentMark`). */
+export const isShownHighlight = (a: Annotation): a is HighlightAnnotation => a.type === 'highlight' && !isCommentMark(a)
+
 /** A parsed companion note block. */
 export interface Companion {
 	header: CompanionHeader
+	/** The annotations placed on pages: everything the view draws. */
 	annotations: Annotation[]
+	/**
+	 * *Couldn't place*: annotations whose page was deleted or whose quote is gone, each with `unplaced` set.
+	 * Kept in the note (one line each, like the rest) so nothing is ever dropped; the Notes tab lists them.
+	 */
+	unplaced?: Annotation[]
 	/** Lines that didn't parse, written back as they were. */
 	broken: string[]
 }
@@ -204,6 +263,13 @@ export interface Companion {
 /** The kinds an embed can show (`&annotations=`). */
 export const embedLayers = ['highlights', 'ink', 'shapes', 'text', 'comments', 'bookmarks', 'covers'] as const
 export type EmbedLayer = (typeof embedLayers)[number]
+
+/** The kinds of embed, each with its own default layers (design → Rectangles, pages and page ranges). */
+export const embedKinds = ['region', 'page', 'range', 'whole'] as const
+export type EmbedKind = (typeof embedKinds)[number]
+
+/** The layers each kind of embed shows when its link doesn't say: a comma list of layers, or `none`. */
+export type EmbedLayerDefaults = Record<EmbedKind, string>
 
 /** What a link to a PDF says (its subpath, parsed). Every field is optional; unknown parameters are kept. */
 export interface PdfTarget {

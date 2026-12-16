@@ -2,7 +2,8 @@
 	The tabs along the bottom: one per sheet, with + to add one. Click shows a sheet, double-click renames
 	it, dragging reorders, and right-click (or long-press) opens its menu (rename, duplicate, colour,
 	move, delete). Draws and passes events on only. At the right end, the selection's sum, average and
-	count, as Sheets shows them there (in a spreadsheet's own view, not in an embed edited in place).
+	count, as Sheets shows them there (in a spreadsheet's own view, not in an embed edited in place). In a live
+	note, a dot in each person's colour on the tab they are on, when it isn't the one shown (`presence.ts`).
 -->
 <script lang="ts">
 	import { addTab, moveTab, renameTab } from './commands'
@@ -12,10 +13,14 @@
 	import { icon, uniqueId } from './attachments'
 	import { strokeCss } from '../../shared/colors'
 	import { longPressMenu } from '../../shared/long-press'
+	import type { Peer } from '../../shared/live-view'
+	import { tabPeers } from './presence'
 
-	let { session }: { session: SheetSession } = $props()
+	let { session, peers = [] }: { session: SheetSession; peers?: readonly Peer[] } = $props()
 
 	const sheets = $derived(sortedSheets(session.spreadsheet))
+	// Who is on each tab other than the one shown (the one shown draws them on the grid).
+	const away = $derived(tabPeers(peers, session.sheetId))
 	const sum = $derived.by(() => {
 		void session.version
 		return session.host.showsSum ? session.selectionStatus() : null
@@ -95,14 +100,19 @@
 		const active = list?.ownerDocument.activeElement
 		const id = active && list?.contains(active) ? active.closest<HTMLElement>('.oxidian-sheet-tab')?.dataset.sheet : undefined
 		if (!id) return false
-		renaming = id
+		rename(id)
 		return true
+	}
+
+	/** Opens a tab's rename field; never while the note is read only (the new name couldn't be kept). */
+	function rename(id: string) {
+		if (!session.readOnly) renaming = id
 	}
 
 	function onmenu(e: MouseEvent, id: string) {
 		e.preventDefault()
 		rememberMenuPosition(e.clientX, e.clientY)
-		tabMenu(session, id, () => (renaming = id)).showAtMouseEvent(e)
+		tabMenu(session, id, () => rename(id)).showAtMouseEvent(e)
 	}
 
 	/** The rename field takes the focus with its text selected. */
@@ -154,7 +164,7 @@
 					style:--oxidian-sheet-tab-color={sheet.color ? strokeCss(sheet.color) : undefined}
 					onmousedown={(e) => session.editing && e.preventDefault()}
 					onclick={() => onclick(sheet.sheet)}
-					ondblclick={() => (renaming = sheet.sheet)}
+					ondblclick={() => rename(sheet.sheet)}
 					oncontextmenu={(e) => onmenu(e, sheet.sheet)}
 					onkeydown={(e) => onkeydown(e, i, sheet.sheet)}
 					onpointerdown={(e) => onpointerdown(e, sheet.sheet, i)}
@@ -164,6 +174,10 @@
 					{@attach longPressMenu()}
 				>
 					{sheet.name}
+					{#each away.get(sheet.sheet) ?? [] as peer (peer.key)}
+						<!-- (Named, so a screen reader hears who is there, and the name shows on hover.) -->
+						<span class="oxidian-sheet-tab-peer" role="img" aria-label={`${peer.name} is on this sheet`} data-tooltip-position="top" style:background={peer.color}></span>
+					{/each}
 				</button>
 			{/if}
 		{/each}
@@ -173,3 +187,15 @@
 		<div class="oxidian-sheet-sum" aria-live="polite">{sum ?? ''}</div>
 	{/if}
 </div>
+
+<style>
+	.oxidian-sheet-tab-peer {
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		margin-inline-start: 4px;
+		border-radius: 50%;
+		vertical-align: middle;
+		box-shadow: 0 0 0 1px var(--background-primary);
+	}
+</style>

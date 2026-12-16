@@ -184,9 +184,29 @@ export interface SheetChartData {
 	 * What to draw: a chart, whose `data` is a range of this spreadsheet (`A1:C12` or `'Sheet 2'!A1:C12`),
 	 * or a function plot (`isSheetPlot`).
 	 */
-	definition: ChartDefinition | SheetPlotDefinition
+	definition: ChartDefinition | SheetPlotDefinition | SheetPdfDefinition
 	[key: string]: unknown
 }
+
+/**
+ * A region or page of a PDF floating on a sheet (`pdf-parts.ts`): held as one of `Spreadsheet.charts`, so it
+ * moves, sizes and merges as a chart does, and written as its own kind of line,
+ * `{"pdfPart": id, "on": sheet, "anchor", "link"}` (`format.ts`).
+ */
+export interface SheetPdfDefinition {
+	type: 'pdf'
+	/** The embed's link, `[[Paper.pdf#page=3&rect=…]]`. */
+	link: string
+	/** Never set: a PDF part has no title. (Here so code reading a chart's title reads all three.) */
+	title?: undefined
+}
+
+/** A PDF part's definition with this link. */
+export const pdfPartDefinition = (link: string): SheetPdfDefinition => ({ type: 'pdf', link })
+
+/** Whether a sheet chart is a floating PDF part. */
+export const isSheetPdfPart = (chart: Pick<SheetChartData, 'definition'>): chart is SheetChartData & { definition: SheetPdfDefinition } =>
+	(chart.definition as { type?: unknown }).type === 'pdf'
 
 /**
  * A function plot floating on a sheet: the text of an `oxidian-plot` block, whose `{{B2}}` read this
@@ -204,8 +224,9 @@ export interface SheetPlotDefinition {
 /** A plot's definition with these lines. */
 export const plotDefinition = (plot: string): SheetPlotDefinition => ({ type: 'plot', plot })
 
-/** A sheet chart's chart definition, or null when it is a function plot. */
-export const chartDefinitionOf = (chart: Pick<SheetChartData, 'definition'>): ChartDefinition | null => (chart.definition.type === 'plot' ? null : chart.definition)
+/** A sheet chart's chart definition, or null when it is a function plot or a PDF part. */
+export const chartDefinitionOf = (chart: Pick<SheetChartData, 'definition'>): ChartDefinition | null =>
+	chart.definition.type === 'plot' || chart.definition.type === 'pdf' ? null : chart.definition
 
 /** Whether a sheet chart is a function plot. */
 export const isSheetPlot = (chart: Pick<SheetChartData, 'definition'>): chart is SheetChartData & { definition: SheetPlotDefinition } =>

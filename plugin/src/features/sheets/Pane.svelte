@@ -1,6 +1,6 @@
 <!--
 	One of the grid's four panes (see `grid-view.svelte.ts`): its gridlines, rows and cells, headers,
-	outlines and the filter's buttons, all placed by the grid's view. Draws only.
+	outlines, other people's places and the filter's buttons, all placed by the grid's view. Draws only.
 -->
 <script lang="ts">
 	import type { GridView, PaneName } from './grid-view.svelte'
@@ -14,6 +14,7 @@
 	import { openFillMenu } from './fill-menu'
 	import type { JobRef } from '../math/jobs'
 	import { tryAgainButton } from '../variables/render'
+	import PeerPlaces from './PeerPlaces.svelte'
 
 	let { view, pane }: { view: GridView; pane: PaneName } = $props()
 
@@ -109,6 +110,10 @@
 									>{/if}{/if}{/snippet}
 						<span class="oxidian-sheet-text">{@render emphasized(emphasisLayers(cell.emphasis), 0, written)}</span>
 					{/if}
+					{#if cell.source}
+						<!-- A quote cell's source (`pdf-parts.ts`): small in the corner, named on hover, opened by a click (`GridInput.onClick`). -->
+						<a class="internal-link oxidian-sheet-quote-source" data-href={cell.source.href} href={cell.source.href} aria-label={cell.source.label} data-tooltip-position="top">{cell.source.label}</a>
+					{/if}
 					{#if cell.inconsistent}
 						<!-- Excel's green corner mark for a formula breaking its neighbours' pattern; the reason shows on hover. -->
 						<span
@@ -162,6 +167,9 @@
 			style:height={`${outline.rect.height}px`}
 		></div>
 	{/each}
+
+	<!-- Other people in the live note: where they are on this tab (`peers.svelte.ts`). -->
+	<PeerPlaces marks={view.peerMarks} />
 
 	{#each filterButtons as button (button.col)}
 		<!-- (Reached from the cell menu by keyboard: "Filter column …".) -->

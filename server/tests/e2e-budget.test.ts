@@ -4,7 +4,10 @@ import { online, until, World, type TestDevice } from './harness';
 
 /**
  * The request budget (Sync architecture → Budgets): each person's hour of typing in a shared note stays under
- * 1,000 Durable Object requests and 4,000 rows written. The server's meter counts rows as Cloudflare bills them
+ * 3,500 Durable Object requests and 30,000 rows written. Raised on 2026-12-16 from 1,000 and 4,000, when edits and
+ * cursors started going out as they happen (`LIMITS.liveBatchMs`) instead of every 1.5 s: measured then, about
+ * 2,700 and 23,000. Workers Paid includes 1M requests and 50M rows a month, so that is still about 370 hours of
+ * steady typing a month before anything is billed beyond the plan. The server's meter counts rows as Cloudflare bills them
  * (deletes included). Typing in real time is measured over more than one 30-second log cycle and scaled to an
  * hour. Added on top, from the statements seen: what the local database doesn't count but Cloudflare does (index
  * rows of the log and of the note's last source, the log's sequence row) and the alarm that writes each delayed log
@@ -28,6 +31,9 @@ beforeAll(async () => {
 	await world.settle();
 });
 afterAll(() => world.stop());
+
+/** One person's hour of typing: Durable Object requests (socket messages count 1/20) and rows written. */
+const BUDGET = { requests: 3500, writes: 30_000 };
 
 const SECONDS = 34;
 const KEYS_PER_SECOND = 6;
@@ -88,16 +94,16 @@ async function measure(typists: number) {
 test('one person typing for an hour stays within the budget, the log cycle included', async () => {
 	const r = await measure(1);
 	expect(r.seen.logInserts).toBeGreaterThanOrEqual(1);
-	expect(r.requests).toBeLessThan(1000);
-	expect(r.writes).toBeLessThan(4000);
+	expect(r.requests).toBeLessThan(BUDGET.requests);
+	expect(r.writes).toBeLessThan(BUDGET.writes);
 	// Every device has the text once its log entry was due.
 	await until(() => phone.fs.text('Typing.md') === laptop.fs.text('Typing.md'), 5000);
 }, 90_000);
 
 test("two people typing together for an hour stay within each person's budget", async () => {
 	const r = await measure(2);
-	expect(r.requests).toBeLessThan(2 * 1000);
-	expect(r.writes).toBeLessThan(2 * 4000);
+	expect(r.requests).toBeLessThan(2 * BUDGET.requests);
+	expect(r.writes).toBeLessThan(2 * BUDGET.writes);
 	// The note's last source is stored at most every half minute, not each batch.
 	expect(r.seen.sources).toBeLessThanOrEqual(3);
 }, 90_000);

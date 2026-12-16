@@ -1,5 +1,5 @@
-import { absolutePoints, boundsOf, center, type Point, type Rect } from './geometry'
-import { isAttachable, type DrawingElement, type PathElement } from './model'
+import { absolutePoints, boundsOf, center, fixedAt, outwardAt, type Point, type Rect } from './geometry'
+import { isAttachable, isPath, type DrawingElement, type PathElement } from './model'
 
 /** A line as drawn: an SVG path, and points along it (for hit tests, bounds and its ends' direction). */
 export interface RoutedLine {
@@ -252,7 +252,13 @@ const unit = (p: Point): Point => {
  * Where an elbow line leaves (or enters) a shape: the middle of the side facing `toward`, a little out, and
  * the way out of that side. A turned shape, or no shape, keeps `at` and goes along the larger distance.
  */
-function port(shape: DrawingElement | undefined, toward: Point, at: Point): { p: Point; dir: Point } {
+function port(shape: DrawingElement | undefined, toward: Point, at: Point, fixed?: [number, number] | null): { p: Point; dir: Point } {
+	// An end fixed on a side leaves from where it is, straight out of that side (the nearer of across and
+	// along, for a slanted outline: routes here go in right angles).
+	if (shape && !shape.angle && fixed) {
+		const out = outwardAt(shape, fixed)
+		return { p: at, dir: Math.abs(out.x) >= Math.abs(out.y) ? { x: Math.sign(out.x) || 1, y: 0 } : { x: 0, y: Math.sign(out.y) || 1 } }
+	}
 	if (!shape || shape.angle) {
 		const dx = toward.x - at.x
 		const dy = toward.y - at.y
@@ -294,15 +300,22 @@ export function routeLine(el: PathElement, all: readonly DrawingElement[], byId:
 	const pts = absolutePoints(el)
 	if (pts.length < 2) return { d: polyD(pts), points: pts }
 	const route = el.route ?? 'straight'
-	const startShape = el.start ? byId(el.start.id) : undefined
-	const endShape = el.end ? byId(el.end.id) : undefined
+	// (An end on another line has no shape to leave from: it starts where it is.)
+	const shapeOf = (end: PathElement['start']) => {
+		const target = end ? byId(end.id) : undefined
+		return target && !isPath(target) ? target : undefined
+	}
+	const startShape = shapeOf(el.start)
+	const endShape = shapeOf(el.end)
+	const startAt = el.start ? fixedAt(el.start) : null
+	const endAt = el.end ? fixedAt(el.end) : null
 	const a = pts[0]
 	const b = pts[pts.length - 1]
 	const obstacles = el.avoid ? obstaclesFor(el, all, a, b, [startShape?.id, endShape?.id]) : []
 
 	if (route === 'elbow') {
-		const from = port(startShape, endShape ? center(endShape) : b, a)
-		const to = port(endShape, startShape ? center(startShape) : a, b)
+		const from = port(startShape, endShape ? center(endShape) : b, a, startAt)
+		const to = port(endShape, startShape ? center(startShape) : a, b, endAt)
 		const out = { x: from.p.x + from.dir.x * lead, y: from.p.y + from.dir.y * lead }
 		const into = { x: to.p.x + to.dir.x * lead, y: to.p.y + to.dir.y * lead }
 		const arrive = { x: -to.dir.x, y: -to.dir.y }
@@ -316,8 +329,8 @@ export function routeLine(el: PathElement, all: readonly DrawingElement[], byId:
 	if (route === 'smooth') {
 		// Out of the side of each shape it joins, facing the next point, and in a curve through the bends.
 		const middle = el.avoid ? [] : pts.slice(1, -1)
-		const from = port(startShape, middle[0] ?? (endShape ? center(endShape) : b), a)
-		const to = port(endShape, middle[middle.length - 1] ?? (startShape ? center(startShape) : a), b)
+		const from = port(startShape, middle[0] ?? (endShape ? center(endShape) : b), a, startAt)
+		const to = port(endShape, middle[middle.length - 1] ?? (startShape ? center(startShape) : a), b, endAt)
 		const s = from?.p ?? a
 		const e = to?.p ?? b
 		let through = [s, ...middle, e]
@@ -448,7 +461,7 @@ function zigzagLine(a: Point, b: Point, startShape: DrawingElement | undefined, 
 export function routeKey(el: PathElement, all: readonly DrawingElement[], byId: (id: string) => DrawingElement | undefined): string {
 	const box = (o: DrawingElement | undefined) => (o ? [o.x, o.y, o.w, o.h, o.angle ?? 0] : null)
 	const pts = absolutePoints(el)
-	const parts: unknown[] = [pts, el.route, el.avoid, box(el.start && byId(el.start.id)), box(el.end && byId(el.end.id))]
+	const parts: unknown[] = [pts, el.route, el.avoid, box(el.start && byId(el.start.id)), box(el.end && byId(el.end.id)), el.start?.at, el.end?.at]
 	if (el.avoid && pts.length >= 2) parts.push(obstaclesFor(el, all, pts[0], pts[pts.length - 1], [el.start?.id, el.end?.id]))
 	return JSON.stringify(parts)
 }

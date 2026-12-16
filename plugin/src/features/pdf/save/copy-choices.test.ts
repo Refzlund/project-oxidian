@@ -1,0 +1,112 @@
+import { describe, expect, test } from 'bun:test'
+import type { RedactionCheck } from '../write/redact-check'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, passwordProblem } from './copy-choices'
+
+describe('defaults', () => {
+	test('a copy includes everything but comments, as the design says', () => {
+		const include = defaultInclude()
+		expect(Object.entries(include).filter(([, on]) => !on).map(([key]) => key)).toEqual(['comments'])
+		// One row per CopyInclude key, in the dialog's order.
+		expect(includeChoices.map((c): string => c.key).sort()).toEqual(Object.keys(include).sort())
+	})
+
+	test('a redacted copy applies the marks only; a print never redacts (it writes no file to check)', () => {
+		expect(Object.entries(defaultInclude('redacted')).filter(([, on]) => on).map(([key]) => key)).toEqual(['redactions'])
+		const print = defaultInclude('print')
+		expect([print.redactions, print.highlights, print.comments]).toEqual([false, true, false])
+	})
+
+	test('each dialog opens editable, growing pages, painting cleared areas, keeping the password', () => {
+		expect(defaultChoices('annotated', 'Paper.pdf', 'pw')).toEqual({
+			include: defaultInclude(),
+			mode: 'editable',
+			outside: 'grow',
+			covers: 'paint',
+			password: { keep: true, open: 'pw', owner: '' },
+			fileName: 'Paper (annotated).pdf'
+		})
+		expect(defaultChoices('redacted', 'Paper.pdf').fileName).toBe('Paper (redacted).pdf')
+		expect(defaultChoices('print', 'Paper.pdf')).toMatchObject({ mode: 'flatten', fileName: '' })
+	})
+})
+
+describe('choices as buildCopy options', () => {
+	const choices = defaultChoices('annotated', 'Paper.pdf', 'open-me')
+	const comments = [{ id: 'c', page: 1, text: 'Hi', time: '2026-12-13T00:00:00Z' }]
+
+	test('a protected original keeps its password, with the owner password when typed; or drops it', () => {
+		expect(copyOptions('annotated', choices, true).password).toEqual({ keep: { user: 'open-me' } })
+		expect(copyOptions('annotated', { ...choices, password: { keep: true, open: 'open-me', owner: 'boss' } }, true).password).toEqual({ keep: { user: 'open-me', owner: 'boss' } })
+		expect(copyOptions('annotated', { ...choices, password: { keep: false, open: 'open-me', owner: 'boss' } }, true).password).toEqual({ drop: true, open: 'open-me' })
+		expect(copyOptions('annotated', choices, false).password).toBeUndefined()
+	})
+
+	test('the choices pass through; the include set is a copy, not the dialog’s own', () => {
+		const options = copyOptions('annotated', { ...choices, mode: 'flatten', outside: 'leave', covers: 'redact' }, false, comments)
+		expect(options).toEqual({ include: choices.include, mode: 'flatten', outside: 'leave', covers: 'redact', password: undefined, comments })
+		expect(options.include).not.toBe(choices.include)
+	})
+
+	test('written open, the owner password may open the original when the open one isn’t known', () => {
+		expect(copyOptions('annotated', { ...choices, password: { keep: false, open: '', owner: 'boss' } }, true).password).toEqual({ drop: true, open: 'boss' })
+	})
+
+	test('the passwords do once there is one to open with, and an open password for a protected copy', () => {
+		const typed = (open: string, owner: string, keep = true) => ({ keep, open, owner })
+		expect(passwordProblem('annotated', false, typed('', ''))).toBeNull()
+		expect(passwordProblem('annotated', true, typed('', ''))).toBe('Type the PDF’s password.')
+		expect(passwordProblem('print', true, typed('', ''))).toBe('Type the PDF’s password.')
+		expect(passwordProblem('annotated', true, typed('', 'boss'))).toContain('Type the password it opens with')
+		expect(passwordProblem('annotated', true, typed('', 'boss', false))).toBeNull()
+		expect(passwordProblem('print', true, typed('', 'boss'))).toBeNull()
+		expect(passwordProblem('annotated', true, typed('open-me', ''))).toBeNull()
+	})
+
+	test('a print is flattened, grows its pages and never keeps the password, whatever was chosen', () => {
+		const options = copyOptions('print', { ...choices, mode: 'editable', outside: 'leave' }, true)
+		expect(options).toMatchObject({ mode: 'flatten', outside: 'grow', password: { drop: true, open: 'open-me' } })
+	})
+})
+
+describe('the file name', () => {
+	test('the default names', () => {
+		expect(copyName('Paper.pdf', 'annotated')).toBe('Paper (annotated).pdf')
+		expect(copyName('Scan.PDF', 'redacted')).toBe('Scan (redacted).pdf')
+	})
+
+	test('a typed name is made safe, and gets .pdf', () => {
+		expect(cleanFileName('  My: report/final  ')).toBe('My report final.pdf')
+		expect(cleanFileName('Paper (annotated).PDF')).toBe('Paper (annotated).pdf')
+		expect(cleanFileName('[[link]]#^x')).toBe('link x.pdf')
+		expect(cleanFileName('...hidden')).toBe('hidden.pdf')
+		expect(cleanFileName(' / ')).toBe('')
+	})
+
+	test('a name that is taken gets the first free number', () => {
+		const taken = new Set(['Papers/Paper (annotated).pdf', 'Papers/Paper (annotated) 2.pdf'])
+		expect(freePath('Papers', 'Paper (annotated).pdf', (p) => taken.has(p))).toBe('Papers/Paper (annotated) 3.pdf')
+		expect(freePath('Papers', 'New.pdf', (p) => taken.has(p))).toBe('Papers/New.pdf')
+		// The vault's root has no folder prefix.
+		expect(freePath('/', 'Paper.pdf', () => false)).toBe('Paper.pdf')
+		expect(freePath('', 'Paper.pdf', (p) => p === 'Paper.pdf')).toBe('Paper 2.pdf')
+	})
+})
+
+test('the check report: only the parts that passed are listed as done; the rest with why', () => {
+	const check: RedactionCheck = {
+		passed: false,
+		notes: [],
+		checks: [
+			{ name: 'nothing-visible', status: 'passed', problems: [] },
+			{ name: 'nothing-hidden', status: 'failed', problems: ['Page 1: text is still under the mark'] },
+			{ name: 'nothing-left-behind', status: 'not-run', problems: ['No renderer'] }
+		]
+	}
+	expect(checkSummary(check)).toEqual({
+		passed: ['Nothing visible under a mark'],
+		failed: [
+			{ title: 'Nothing hidden under a mark', problems: ['Page 1: text is still under the mark'] },
+			{ title: 'Nothing left behind in the file', problems: ['It couldn’t run.', 'No renderer'] }
+		]
+	})
+})

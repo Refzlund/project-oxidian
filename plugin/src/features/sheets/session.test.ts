@@ -3,11 +3,16 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
-import { parseRange } from './address'
-import { copySelection, fillTyped } from './commands'
+import { formatCell, parseRange, type CellPosition } from './address'
+import { clearSelection, copySelection, deleteSelectedLines, fillSelection, fillTyped, insertRows, pasteData, renameTab } from './commands'
 import { cellAt } from './edit'
+import { relativeFormula } from './engine/refs'
 import { spreadsheetWith } from './engine/workbook-fixture'
+import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
+import { sortRange } from './sort'
+import { deleteLines, insertLines, moveLines } from './structure'
+import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
 
 /*
@@ -181,5 +186,992 @@ describe('the Comment tool and the Comments setting', () => {
 		expect(session.commentTool).toBe(false)
 		session.commentTool = true
 		expect(session.commentTool).toBe(false)
+	})
+})
+
+/*
+	Another device's change arriving while this person works (`SheetView.#takeIn` → `load(next, false)`): the
+	spreadsheet as read from the note's text, so every cell is a fresh object, also those this device wrote.
+*/
+describe('a change from another device arriving while working (the real session)', () => {
+	/**
+	 * The spreadsheet as another device sends it: this one's, written to text and read back, with `cells` set
+	 * (an input, or null to empty it).
+	 */
+	function arriving(session: Session, cells: Record<string, string | null>, change: (s: Spreadsheet) => Spreadsheet = (s) => s): Spreadsheet {
+		const read = parseSheet(serializeSheet(change(session.spreadsheet)))
+		const keys = new Set(Object.keys(cells))
+		const kept = read.cells.filter((cell) => !keys.has(cell.cell))
+		const added = Object.entries(cells).flatMap(([cell, input]) => (input === null ? [] : [{ sheet: 's1', cell, input }]))
+		return { ...read, cells: [...kept, ...added] }
+	}
+
+	test('typed over: the draft stays while their change comes in, and wins on its cell when committed', () => {
+		// (A row their change leaves alone: with every filled row changed there'd be no telling whether rows moved.)
+		const session = sessionOn(spreadsheetWith({ A1: 'title', B2: 'old', C3: '1' }), 'B2')
+		session.startEdit({ text: 'mine' })
+		session.load(arriving(session, { B2: 'theirs', C3: '2' }), false)
+		expect(session.editing?.text).toBe('mine')
+		expect([inputAt(session, 'B2'), inputAt(session, 'C3')]).toEqual(['theirs', '2'])
+		session.commitEdit(null)
+		expect([inputAt(session, 'B2'), inputAt(session, 'C3')]).toEqual(['mine', '2'])
+	})
+
+	test('opened on the cell (F2) and changed: the draft wins over their change to it; left unchanged, theirs stays', () => {
+		const session = sessionOn(spreadsheetWith({ B2: '5', B3: '5' }), 'B2')
+		session.startEdit()
+		session.updateEdit('6', 1)
+		session.load(arriving(session, { B2: '7' }), false)
+		session.commitEdit(null)
+		expect(inputAt(session, 'B2')).toBe('6')
+
+		// (Nothing typed: nothing of this person's to keep, and writing the old text would undo theirs.)
+		session.select(parseRange('B3')!.start)
+		session.startEdit()
+		session.load(arriving(session, { B3: '8' }), false)
+		session.commitEdit(null)
+		expect(inputAt(session, 'B3')).toBe('8')
+	})
+
+	test('undo and redo still step through this person\'s own changes, keeping theirs', () => {
+		const session = sessionOn(spreadsheetWith({ C1: '1' }), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		// (A1 comes back from the note's text too, a fresh object: still this person's change, still undone.)
+		session.load(arriving(session, { B1: 'theirs', C1: '2' }), false)
+		expect(session.history.canUndo).toBe(true)
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B1'), inputAt(session, 'C1')]).toEqual([undefined, 'theirs', '2'])
+		session.redo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B1'), inputAt(session, 'C1')]).toEqual(['5', 'theirs', '2'])
+	})
+
+	test('undo never writes over a cell someone else changed since, even one this person had changed', () => {
+		const session = sessionOn(spreadsheetWith({}), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.select(parseRange('A2')!.start)
+		session.startEdit({ text: '6' })
+		session.commitEdit(null)
+		session.load(arriving(session, { A1: '7' }), false)
+		session.undo()
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'A2')]).toEqual(['7', undefined])
+	})
+
+	test('a change to more than cells (a tab renamed elsewhere) clears the history, as before', () => {
+		const session = sessionOn(spreadsheetWith({}), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: s.sheets.map((sheet) => ({ ...sheet, name: 'Renamed' })) })), false)
+		expect(session.history.canUndo).toBe(false)
+	})
+
+	test('the selection stays on the same cells: kept inside a grid that shrank, and the tab gone elsewhere goes to A1', () => {
+		const session = sessionOn(spreadsheetWith({ A3000: 'far' }, ['Other']), 'B3050')
+		const before = session.selection
+		session.load(arriving(session, { C1: 'x' }), false)
+		// (Same cells: the very same selection, so nothing following it is told of a change.)
+		expect(session.selection).toBe(before)
+
+		// The far cell emptied: the grid is 1,000 rows again, and the selection its last row.
+		session.load(arriving(session, { A3000: null }), false)
+		expect(session.selection.active).toEqual({ row: 999, col: 1 })
+		expect(session.selection.ranges).toEqual([{ start: { row: 999, col: 1 }, end: { row: 999, col: 1 } }])
+
+		session.showSheet('s2')
+		session.select(parseRange('D4')!.start)
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: s.sheets.filter((sheet) => sheet.sheet !== 's2') })), false)
+		expect([session.sheetId, session.selection.active]).toEqual(['s1', { row: 0, col: 0 }])
+	})
+
+	test('cells merged elsewhere round the active cell: the selection takes in the merge, on its top-left cell', () => {
+		const session = sessionOn(spreadsheetWith({}), 'C3')
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: [{ ...s.sheets[0], merges: ['B2:C3'] }] })), false)
+		expect(session.selection.active).toEqual({ row: 1, col: 1 })
+		expect(session.selection.ranges).toEqual([parseRange('B2:C3')!])
+	})
+})
+
+/*
+	A note this person may only read (its live link says so): every way of changing it is refused, and no
+	cell editor opens, while selecting and copying go on.
+*/
+describe('a note bound live read only (the real session)', () => {
+	/** A session on `cells`, bound to a live link that is read only, counting the changes it hands on. */
+	function readOnlySession(cells: Record<string, string>) {
+		let saved = 0
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof Session>[0], () => saved++)
+		session.load(spreadsheetWith(cells), true)
+		session.live = { readOnly: true, changed() {}, awareness: {} } as unknown as LiveLink
+		return { session, saved: () => saved }
+	}
+
+	test('typing on the grid, F2 and the formula bar open no editor', () => {
+		const { session } = readOnlySession({ A1: 'theirs' })
+		session.startEdit({ text: 'x' })
+		session.startEdit()
+		session.startEdit({ place: 'bar' })
+		expect(session.editing).toBeNull()
+	})
+
+	test('Delete, inserting and deleting rows, pasting, filling, renaming a tab and undo change nothing', () => {
+		const { session, saved } = readOnlySession({ A1: '1', A2: '2' })
+		const before = session.spreadsheet
+		session.select(parseRange('A1')!.start)
+		clearSelection(session)
+		insertRows(session, 'above')
+		deleteSelectedLines(session, 'row')
+		pasteData(session, { text: '9', html: null })
+		session.extendSelection(parseRange('A2')!.start)
+		fillSelection(session, 'down')
+		expect(renameTab(session, 's1', 'Renamed')).toBe(true)
+		session.undo()
+		expect(session.spreadsheet).toBe(before)
+		expect(saved()).toBe(0)
+	})
+
+	test('undo and redo of edits made before it became read only change nothing either', () => {
+		const { session, saved } = readOnlySession({})
+		session.live = null
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.live = { readOnly: true, changed() {}, awareness: {} } as unknown as LiveLink
+		session.undo()
+		session.redo()
+		expect([inputAt(session, 'A1'), saved()]).toEqual(['5', 1])
+	})
+
+	test('selecting and copying go on, and "Read only" shows at the top unless sync has something to say', () => {
+		const { session } = readOnlySession({ A1: 'theirs' })
+		session.select(parseRange('B2')!.start)
+		expect(session.selection.active).toEqual({ row: 1, col: 1 })
+		session.select(parseRange('A1')!.start)
+		expect(copySelection(session, false).text).toBe('theirs')
+		expect(session.notice?.label).toBe('Read only')
+		session.syncNotice = { icon: 'lucide-cloud-off', label: 'Offline', detail: 'Offline' }
+		expect(session.notice?.label).toBe('Offline')
+	})
+
+	test('allowed to write again, the same edits go through (the gate is the live link, nothing else)', () => {
+		const { session, saved } = readOnlySession({ A1: '1' })
+		session.live = { readOnly: false, changed() {}, awareness: {} } as unknown as LiveLink
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		clearSelection(session)
+		expect([inputAt(session, 'A1'), saved(), session.notice]).toEqual([undefined, 2, null])
+	})
+})
+
+/*
+	Changes arriving while this person types (`line-shift.ts`, rule v5, `SheetSession.load`): the draft is written
+	only on a cell certain to be its own; otherwise the edit ends, the notice shows what was typed, and nothing is
+	written. Never onto another record.
+*/
+describe('typing while the sheet changes elsewhere (the real session)', () => {
+	const arriving = (session: Session, change: (s: Spreadsheet) => Spreadsheet) => parseSheet(serializeSheet(change(session.spreadsheet)))
+	/** `change` to the cell at `address` (added if missing), as another device's arrival would carry it. */
+	const touching = (address: string, change: Record<string, unknown>) => (s: Spreadsheet) =>
+		s.cells.some((cell) => cell.cell === address) ? { ...s, cells: s.cells.map((cell) => (cell.cell === address ? { ...cell, ...change } : cell)) } : { ...s, cells: [...s.cells, { sheet: 's1', cell: address, ...change }] }
+	/** Several cells set (or cleared, with '') in one arrival, as a paste, a clear or a Find & Replace sends them. */
+	const touchingAll = (inputs: Record<string, string>) => (s: Spreadsheet) =>
+		Object.entries(inputs).reduce((next, [address, input]) => touching(address, { input: input || undefined })(next), s)
+	const drafts = (session: Session) => session.spreadsheet.cells.filter((cell) => cell.input === 'mine').map((cell) => cell.cell)
+	const ended = (cell: string) => `The sheet changed around the cell you were typing in (${cell}), so your text wasn't saved: mine`
+
+	/** A session typing `mine` over `cell`, telling into `told`. */
+	function typingIn(cells: Record<string, string>, cell: string, told: string[] = []): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(cells), true)
+		session.select(parseRange(cell)!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+	/** Arrivals in turn, then Enter: the cells holding the draft, and what was told. */
+	function afterArrivals(cells: Record<string, string>, cell: string, ...changes: ((s: Spreadsheet) => Spreadsheet)[]) {
+		const told: string[] = []
+		const session = typingIn(cells, cell, told)
+		for (const change of changes) session.load(arriving(session, change), false)
+		session.commitEdit(null)
+		return { session, written: drafts(session), told }
+	}
+
+	test('a row deleted above and Fuel typed into the row below, in one arrival (a running total): ended, nothing written', () => {
+		const ledger = { A1: 'What', B1: 'Amount', C1: 'Running', A2: 'Rent', B2: '900', C2: '=B2', A3: 'Food', B3: '40', C3: '=C2+B3' }
+		const fuel = (s: Spreadsheet) => touching('A3', { input: 'Fuel' })(touching('B3', { input: '60' })(touching('C3', { input: '=C2+B3' })(deleteLines(s, 's1', 'row', 1, 1))))
+		const { written, told } = afterArrivals(ledger, 'D3', fuel)
+		expect([written, told]).toEqual([[], [ended('D3')]])
+	})
+
+	// (A title, a header in row 3 and three records.)
+	const expenses = {
+		A1: 'Expenses',
+		...Object.fromEntries(['Date', 'What', 'Who', 'Amount', 'Notes', 'Paid'].map((name, i) => [`${String.fromCharCode(65 + i)}3`, name])),
+		...Object.fromEntries([4, 5, 6].flatMap((row, k) => [[`A${row}`, `1/${k + 1}`], [`B${row}`, ['bread', 'fuel', 'rent'][k]], [`C${row}`, ['ann', 'bob', 'ann'][k]], [`D${row}`, String(10 * (k + 1))], [`E${row}`, ['shop', 'car', 'flat'][k]], [`F${row}`, 'yes']]))
+	}
+
+	test('a filled column deleted under a title row: the draft follows its Amount column, Notes untouched', () => {
+		const { session, written, told } = afterArrivals(expenses, 'D5', (s) => deleteLines(s, 's1', 'col', 2, 1))
+		expect([written, inputAt(session, 'D5'), told]).toEqual([['C5'], 'car', []])
+	})
+
+	test('a filled column deleted with no title row: the same', () => {
+		const { A1: _title, ...plain } = expenses
+		const { session, written } = afterArrivals(plain, 'D5', (s) => deleteLines(s, 's1', 'col', 2, 1))
+		expect([written, inputAt(session, 'D5')]).toEqual([['C5'], 'car'])
+	})
+
+	test('a column moved: the draft follows its column', () => {
+		const { written } = afterArrivals(expenses, 'D5', (s) => moveLines(s, 's1', 'col', 3, 1, 0))
+		expect(written).toEqual(['A5'])
+	})
+
+	test('a row deleted above and one inserted below (the counts kept): the draft follows its unique row', () => {
+		const { session, written } = afterArrivals(expenses, 'D5', (s) => insertLines(deleteLines(s, 's1', 'row', 3, 1), 's1', 'row', 5, 1))
+		expect([written, inputAt(session, 'B4')]).toEqual([['D4'], 'fuel'])
+	})
+
+	test('its row and both neighbours rewritten: ended', () => {
+		const rewrite = (s: Spreadsheet) => [4, 5, 6].reduce((sheet, row) => touching(`B${row}`, { input: `new${row}` })(sheet), s)
+		const { written, told } = afterArrivals(expenses, 'D5', rewrite)
+		expect([written, told]).toEqual([[], [ended('D5')]])
+	})
+
+	test('rows inserted or deleted above or below, its row unique: it follows (or stays)', () => {
+		const list = { A1: 'Name', A2: 'ann', A3: 'bob', A4: 'cat' }
+		expect(afterArrivals(list, 'B3', (s) => insertLines(s, 's1', 'row', 1, 1)).written).toEqual(['B4'])
+		expect(afterArrivals(list, 'B3', (s) => deleteLines(s, 's1', 'row', 1, 1)).written).toEqual(['B2'])
+		expect(afterArrivals(list, 'B3', (s) => insertLines(s, 's1', 'row', 3, 1)).written).toEqual(['B3'])
+		expect(afterArrivals(list, 'B3', (s) => deleteLines(s, 's1', 'row', 3, 1)).written).toEqual(['B3'])
+	})
+
+	test('everyday changes elsewhere never cost the draft', () => {
+		const people = { A1: 'Name', B1: 'Age', A2: 'ann', B2: '30', A3: 'bob', B3: '40', A4: 'cat', B4: '50' }
+		const cases: [string, Record<string, string>, string, ((s: Spreadsheet) => Spreadsheet)[]][] = [
+			['a number format on its column', people, 'B3', [touching('B2', { format: { kind: 'number', decimals: 2 } })]],
+			['its row made bold', people, 'B3', [touching('A3', { style: { bold: true } })]],
+			['two other cells of its row edited, in two arrivals', { ...people, C3: 'oslo' }, 'B3', [touching('A3', { input: 'robert' }), touching('C3', { input: 'rome' })]],
+			['the item renamed in a two-column list', people, 'B3', [touching('A3', { input: 'bobby' })]],
+			['an item renamed in a one-column list', { A1: 'milk', A2: 'eggs', A3: 'bread' }, 'B2', [touching('A2', { input: 'free-range eggs' })]],
+			['a single-row sheet, its other cell edited', { A1: 'title', B1: 'x' }, 'C1', [touching('B1', { input: 'y' })]]
+		]
+		for (const [name, cells, cell, changes] of cases) {
+			const { written, told } = afterArrivals(cells, cell, ...changes)
+			expect([name, written, told]).toEqual([name, [cell], []])
+		}
+	})
+
+	test('every single-row move in a 10-row list: the draft follows its own record or ends, never elsewhere', () => {
+		const list = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`A${i + 1}`, `item ${i}`]))
+		const wrong: string[] = []
+		for (let from = 0; from < 10; from++) {
+			for (let to = 0; to < 10; to++) {
+				if (to === from) continue
+				for (let row = 0; row < 10; row++) {
+					const { session, written, told } = afterArrivals(list, `B${row + 1}`, (s) => moveLines(s, 's1', 'row', from, 1, to))
+					const record = written.map((cell) => inputAt(session, `A${cell.slice(1)}`))
+					if (written.length ? record[0] !== `item ${row}` : told.length !== 1) wrong.push(`${from}→${to}, row ${row}: ${written} ${record}`)
+				}
+			}
+		}
+		expect(wrong).toEqual([])
+	})
+
+	test('a column deleted left of it and one filled in at the end (the counts kept): it follows its column, not the one that slid in', () => {
+		const sheet = { A1: 'Name', B1: 'Note', C1: 'Amount', D1: 'Paid', A2: 'ann', B2: 'n1', C2: '10', D2: 'yes', A3: 'bob', A4: 'cat', B4: 'n3', C4: '30', D4: 'no' }
+		const refill = (s: Spreadsheet) => [['D1', 'Due'], ['D2', 'mon'], ['D4', 'tue']].reduce((next, [cell, input]) => touching(cell, { input })(next), deleteLines(s, 's1', 'col', 1, 1))
+		const { written } = afterArrivals(sheet, 'C3', refill)
+		expect(written).toEqual(['B3'])
+	})
+
+	test('rows alike, a row deleted above: the counts changed and the row isn\'t unique, so ended', () => {
+		const { written, told } = afterArrivals({ A1: 'h', A2: 'x', A3: 'x', A4: 'x' }, 'B3', (s) => deleteLines(s, 's1', 'row', 0, 1))
+		expect([written, told]).toEqual([[], [ended('B3')]])
+	})
+
+	test('of two rows alike, one deleted: no telling which was its own, so ended', () => {
+		const { written, told } = afterArrivals({ A1: 'x', B1: '1', A2: 'x', B2: '1', A3: 'y', B3: '2' }, 'C1', (s) => deleteLines(s, 's1', 'row', 1, 1))
+		expect([written, told]).toEqual([[], [ended('C1')]])
+	})
+
+	test('of two columns alike, one deleted: no telling which was its own, so ended', () => {
+		for (const deleted of [0, 1]) {
+			const { written, told } = afterArrivals({ A1: 'p', A2: 'q', B1: 'p', B2: 'q', C1: 'r' }, 'B3', (s) => deleteLines(s, 's1', 'col', deleted, 1))
+			expect([deleted, written, told]).toEqual([deleted, [], [ended('B3')]])
+		}
+	})
+
+	test('of two columns alike, its own deleted, a longer column right of them: ended, not written into the twin', () => {
+		const sheet = { A1: 'p', A2: 'q', B1: 'p', B2: 'q', C1: 'c1', C2: 'c2', C3: 'c3', C4: 'c4' }
+		const { written, told } = afterArrivals(sheet, 'B3', (s) => deleteLines(s, 's1', 'col', 1, 1))
+		expect([written, told]).toEqual([[], [ended('B3')]])
+	})
+
+	test('its column replaced by a new one while the two beside it swapped: ended, not written into the new column', () => {
+		const sheet = { A1: 'Name', B1: 'Age', C1: 'City', D1: 'Pet', A2: 'ann', B2: '30', C2: 'oslo', D2: 'cat', A3: 'bob', C3: 'rome', D3: 'dog', A4: 'cy', B4: '50', C4: 'nice', D4: 'eel' }
+		const replaced = (s: Spreadsheet) => {
+			const swapped = moveLines(insertLines(deleteLines(s, 's1', 'col', 1, 1), 's1', 'col', 1, 1), 's1', 'col', 3, 1, 2)
+			return touchingAll({ B1: 'Tag', B2: 't1', B3: 't2', B4: 't3' })(swapped)
+		}
+		const { written, told } = afterArrivals(sheet, 'B3', replaced)
+		expect([written, told]).toEqual([[], [ended('B3')]])
+	})
+
+	test('its row swapped with a row differing from it in one cell, its neighbours unchanged: it follows its row', () => {
+		const sheet = { ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`C${i + 1}`, 'x']]).flat()), B1: 'h' }
+		const { session, written } = afterArrivals(sheet, 'B3', touchingAll({ A3: 'p8', A8: 'p3' }))
+		expect([written, inputAt(session, 'A8')]).toEqual([['B8'], 'p3'])
+	})
+
+	test('two cells of its own row changed in one arrival, its neighbours unchanged: ended (a record put in its place)', () => {
+		const sheet = { ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`C${i + 1}`, `c${i + 1}`]]).flat()), B1: 'h' }
+		const { written, told } = afterArrivals(sheet, 'B3', touchingAll({ A3: 'other', C3: 'record' }))
+		expect([written, told]).toEqual([[], [ended('B3')]])
+	})
+
+	test('typing in a blank row while its column is edited and the column beside it rewritten whole: ended', () => {
+		const sheet = { A1: 'ann', B1: '30', C1: 'oslo', A3: 'bob', B3: '40', C3: 'rome', A4: 'cy', B4: '50', C4: 'nice' }
+		const { written, told } = afterArrivals(sheet, 'B2', touchingAll({ B1: '31', C1: 'x', C3: 'y', C4: 'z' }))
+		expect([written, told]).toEqual([[], [ended('B2')]])
+	})
+
+	test('its row moved while its column swapped with another (its row empty there): ended, not written into the other column', () => {
+		const sheet = { A1: 'Name', B1: 'Age', C1: 'City', A2: 'ann', B2: '30', C2: 'oslo', A3: 'bob', A4: 'cat', B4: '50', C4: 'nice' }
+		const swapped = (s: Spreadsheet) => moveLines(moveLines(s, 's1', 'col', 2, 1, 1), 's1', 'row', 2, 1, 3)
+		const { written, told } = afterArrivals(sheet, 'B3', swapped)
+		expect([written, told]).toEqual([[], [ended('B3')]])
+	})
+
+	test('its row moved past a near-twin (row and column follow both possible, the column kept): it follows its row', () => {
+		const sheet = { A1: 'Name', B1: 'Price', C1: 'Qty', A2: 'bob', C2: '1', A3: 'bob', A4: 'cat', C4: '3' }
+		const { session, written } = afterArrivals(sheet, 'B2', (s) => moveLines(s, 's1', 'row', 1, 1, 2))
+		expect([written, inputAt(session, 'C3')]).toEqual([['B3'], '1'])
+	})
+
+	test('the mirror: its column moved past a near-twin column: it follows its column', () => {
+		const sheet = { A1: 'Name', A2: 'Price', A3: 'Qty', B1: 'bob', B3: '1', C1: 'bob', D1: 'cat', D3: '3' }
+		const { session, written } = afterArrivals(sheet, 'B2', (s) => moveLines(s, 's1', 'col', 1, 1, 2))
+		expect([written, inputAt(session, 'C3')]).toEqual([['C2'], '1'])
+	})
+
+	test('its row moved and a column moved elsewhere in one arrival: it follows its row, its column kept', () => {
+		const sheet = { A1: 'Name', B1: 'Age', D1: 'x', E1: 'y', A2: 'ann', B2: '30', A3: 'bob', A4: 'cat' }
+		const both = (s: Spreadsheet) => moveLines(moveLines(s, 's1', 'col', 4, 1, 3), 's1', 'row', 2, 1, 3)
+		const { session, written } = afterArrivals(sheet, 'B3', both)
+		expect([written, inputAt(session, 'A4')]).toEqual([['B4'], 'bob'])
+	})
+
+	test('Ctrl+Enter into B2:B3 after any row of it moved: nothing written, notice shown; next edit goes through', () => {
+		const list = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`A${i + 1}`, `p${i + 1}`]))
+		for (const change of [(s: Spreadsheet) => moveLines(s, 's1', 'row', 2, 1, 9), (s: Spreadsheet) => insertLines(s, 's1', 'row', 0, 1)]) {
+			const told: string[] = []
+			const session = typingIn(list, 'B2', told)
+			session.extendSelection(parseRange('B3')!.start)
+			session.load(arriving(session, change), false)
+			session.commitToSelection(fillTyped)
+			expect([drafts(session), told]).toEqual([[], ["The sheet changed around the cells you were typing into, so your text wasn't saved: mine"]])
+			session.select(parseRange('C1')!.start)
+			session.extendSelection(parseRange('C2')!.start)
+			session.startEdit({ text: 'mine' })
+			session.commitToSelection(fillTyped)
+			expect(drafts(session)).toEqual(['C1', 'C2'])
+		}
+	})
+
+	test('Ctrl+Enter into D2:D3, rows moved below it and a cell of row 3 edited in the same arrival: refuses', () => {
+		// (Rows reordered anywhere: every row of the range must be found exactly where it was, and row 3 changed.)
+		const told: string[] = []
+		const session = typingIn(records, 'D2', told)
+		session.extendSelection(parseRange('D3')!.start)
+		session.load(arriving(session, (s) => moveLines(touching('A3', { input: 'renamed' })(s), 's1', 'row', 6, 1, 9)), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told.length]).toEqual([[], 1])
+	})
+
+	test('Ctrl+Enter into a range whose rows and columns all stayed: it fills the range', () => {
+		const list = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`A${i + 1}`, `p${i + 1}`]))
+		const session = typingIn(list, 'B2')
+		session.extendSelection(parseRange('B3')!.start)
+		session.load(arriving(session, touching('A9', { input: 'renamed' })), false)
+		session.commitToSelection(fillTyped)
+		expect(drafts(session)).toEqual(['B2', 'B3'])
+	})
+	// (Ten records sorted by amount but for rows 3 and 8, which a sort by amount swaps; the same with a name
+	// shared by rows 4 and 8, which the sort swaps, and a pull from another sheet in column D.)
+	const sortable = Object.fromEntries([1, 2, 8, 4, 5, 6, 7, 3, 9, 10].flatMap((amount, i) => [[`A${i + 1}`, `p${i + 1}`], [`B${i + 1}`, String(amount)]]))
+	const pulling = Object.fromEntries([1, 2, 3, 8, 5, 6, 7, 4, 9, 10].flatMap((amount, i) => [[`A${i + 1}`, i === 3 || i === 7 ? 'same' : `p${i + 1}`], [`B${i + 1}`, String(amount)], [`D${i + 1}`, `=Data!B${i + 1}`]]))
+	/** The real sort of A1:D10 by column B's numbers, as `sortRange` does it (references shifted with their rows). */
+	const byAmount = (s: Spreadsheet) =>
+		sortRange(s, 's1', parseRange('A1:D10')!, [{ col: 1 }], false, (row, col) => Number(cellAt(s, 's1', { row, col })?.input ?? ''))
+
+	// (Ten records: a name, an amount and a city; the cells one types beside are empty columns D on.)
+	const records = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`B${i + 1}`, String(i % 3)], [`C${i + 1}`, ['oslo', 'rome'][i % 2]]]).flat())
+
+	test('a row dragged whose only difference is a reference to another sheet: ended (read relative, every row is alike)', () => {
+		const sheet = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`A${i + 1}`, `=Data!A${i + 1}`]))
+		const { session, written, told } = afterArrivals(sheet, 'B5', (s) => moveLines(s, 's1', 'row', 4, 1, 1))
+		expect([inputAt(session, 'A2'), written, told]).toEqual(['=Data!A5', [], [ended('B5')]])
+	})
+
+	test('a row dragged that tells itself apart as written and read relative: it follows its row', () => {
+		const sheet = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [[`A${i + 1}`, `=Data!A${i + 1}`], [`C${i + 1}`, `n${i + 1}`]]).flat())
+		const { session, written, told } = afterArrivals(sheet, 'B5', (s) => moveLines(s, 's1', 'row', 4, 1, 1))
+		expect([inputAt(session, 'A2'), written, told]).toEqual(['=Data!A5', ['B2'], []])
+	})
+
+	test('a row dragged whose only difference is a `{{…}}` value: it follows its row', () => {
+		const sheet = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`A${i + 1}`, `={{Budget:A${i + 1}}}*2`]))
+		const { session, written } = afterArrivals(sheet, 'B5', (s) => moveLines(s, 's1', 'row', 4, 1, 1))
+		expect([written, inputAt(session, 'A2')]).toEqual([['B2'], '={{Budget:A5}}*2'])
+	})
+
+	test('blank rows around a record and its empty cell typed into: the record dragged up a row, the draft goes with it', () => {
+		const sheet = { A1: 'Name', B1: 'Age', A2: 'ann', B2: '30', A5: 'X', B5: '1', A7: 'cat', B7: '3' }
+		const { session, written } = afterArrivals(sheet, 'C5', (s) => moveLines(s, 's1', 'row', 4, 1, 3))
+		expect([written, inputAt(session, 'A4')]).toEqual([['C4'], 'X'])
+	})
+
+	test('a sort swapping its row with another, the rows between unchanged: it follows its row, not stays', () => {
+		const { session, written } = afterArrivals(sortable, 'D3', byAmount)
+		expect([written, inputAt(session, 'A8')]).toEqual([['D8'], 'p3'])
+	})
+
+	test('a sort swapping two records alike but for the amount, beside a pull from another sheet: ended, nothing written', () => {
+		// (The sort rewrote the pull with the row, so as written its record is found nowhere: no exact match.)
+		const { session, written, told } = afterArrivals(pulling, 'E4', byAmount)
+		expect([inputAt(session, 'B8'), inputAt(session, 'D8'), written, told]).toEqual(['8', '=Data!B8', [], [ended('E4')]])
+	})
+
+	test('the same sort with two pulls per record (its content as written then differs in two cells): ended, nothing written', () => {
+		const twoPulls = { ...pulling, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`F${i + 1}`, `=Data!C${i + 1}`])) }
+		const byAmountWide = (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:F10')!, [{ col: 1 }], false, (row, col) => Number(cellAt(s, 's1', { row, col })?.input ?? ''))
+		const { session, written, told } = afterArrivals(twoPulls, 'E4', byAmountWide)
+		expect([inputAt(session, 'F8'), written, told]).toEqual(['=Data!C8', [], [ended('E4')]])
+	})
+
+	test('its columns swapped while rows moved, the two columns sharing a header: ended, not written into the other', () => {
+		// (Row 3 holds its name alone, so it is found wherever it goes: only the column can tell it wrong.)
+		const sheet = { A1: 'p1', B1: 'x', C1: 'x', A2: 'p2', B2: 'b2', C2: 'c2', A3: 'p3', A4: 'p4', B4: 'b4', C4: 'c4' }
+		const swappedAndMoved = (s: Spreadsheet) => moveLines(moveLines(s, 's1', 'col', 2, 1, 1), 's1', 'row', 3, 1, 1)
+		const { session, written, told } = afterArrivals(sheet, 'B3', swappedAndMoved)
+		expect([inputAt(session, 'B2'), written, told]).toEqual(['c4', [], [ended('B3')]])
+	})
+
+	test('Ctrl+Enter into B3:B4 beside a twin of row 4 edited and sorted past it: refuses', () => {
+		const twins = { A1: 'same', B1: '1', C1: '=Data!B1', A2: 'same', B2: '2', C2: '=Data!B2', A3: 'same', B3: '3', C3: '=Data!B3', A4: 'same', B4: '3', C4: '=Data!B4' }
+		const retypedAndSorted = (s: Spreadsheet) => {
+			const retyped = touching('B3', { input: '5' })(s)
+			return sortRange(retyped, 's1', parseRange('A1:C4')!, [{ col: 1 }], false, (row, col) => Number(cellAt(retyped, 's1', { row, col })?.input ?? ''))
+		}
+		const told: string[] = []
+		const session = typingIn(twins, 'D3', told)
+		session.extendSelection(parseRange('D4')!.start)
+		session.load(arriving(session, retypedAndSorted), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told.length]).toEqual([[], 1])
+	})
+
+	test('Ctrl+Enter into B3:B4 while its record, alike the rest but for the amount, is sorted to the top: refuses', () => {
+		const alike = { A1: 'same', B1: 'same', C1: '3', D1: '=C1', E1: '=Data!B1', A2: 'same', B2: 'same', C2: '4', D2: '=D1+C2', E2: '=Data!B2', A3: 'same', B3: 'same', C3: '4', D3: '=D2+C3', E3: '=Data!B3', A4: 'same', B4: 'same', C4: '1', D4: '=D3+C4', E4: '=Data!B4' }
+		const byC = (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:E4')!, [{ col: 2 }], false, (row, col) => Number(cellAt(s, 's1', { row, col })?.input ?? ''))
+		const told: string[] = []
+		const session = typingIn(alike, 'F3', told)
+		session.extendSelection(parseRange('F4')!.start)
+		session.load(arriving(session, byC), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told.length]).toEqual([[], 1])
+	})
+
+	test('its names column replaced by a new one and a record typed in above, in one arrival: ended, not written into the new column', () => {
+		// (Its row is found, moved down by one; its column holds, at every row found so, something else now.)
+		const before = { A5: 'open', B5: 'ann', C5: '4', E5: '=Data!B5', D5: '=C5', A3: 'done', B3: 'cat', C3: '2', E3: '=Data!B3', D3: '=D2+C3', A4: 'done', B4: 'bob', C4: '3', E4: '=Data!B4', D4: '=D3+C4', A6: 'done', B6: 'ann', C6: '4', E6: '=Data!B6', D6: '=D5+C6', A1: 'done', B1: 'cat', C1: '1', E1: '=Data!B1', D1: '=#REF!+C1', A2: 'open', B2: 'ann', C2: '1', E2: '=Data!B2', D2: '=D1+C2' }
+		const after = { A6: 'open', C6: '4', E6: '=Data!B5', D6: '=C6', A4: 'done', C4: '2', E4: '=Data!B3', D4: '=D3+C4', A5: 'done', C5: '3', E5: '=Data!B4', D5: '=D4+C5', A7: 'done', C7: '4', E7: '=Data!B6', D7: '=D6+C7', A2: 'done', C2: '1', E2: '=Data!B1', D2: '=#REF!+C2', A3: 'open', C3: '1', E3: '=Data!B2', D3: '=D2+C3', A1: 'open', C1: '2', E1: '=Data!B1', B1: 'y', B2: 'x', B3: 'x', B4: 'x', B5: 'x', B6: 'x', B7: 'y' }
+		const { written, told } = afterArrivals(before, 'B1', () => spreadsheetWith(after))
+		expect([written, told]).toEqual([[], [ended('B1')]])
+	})
+
+	test('a twin of its column next to it edited and swapped with it (reads as its own column edited): ended', () => {
+		const twins = { A1: 'same', B1: 'same', C1: '1', A2: 'same', B2: 'same', C2: '2', A3: 'same', B3: 'same', C3: '3', A4: 'same', B4: 'same', C4: '4' }
+		const editedAndSwapped = (s: Spreadsheet) => moveLines(touching('A1', { input: 'edited' })(s), 's1', 'col', 1, 1, 0)
+		const { session, written, told } = afterArrivals(twins, 'B4', editedAndSwapped)
+		expect([inputAt(session, 'B1'), written, told]).toEqual(['edited', [], [ended('B4')]])
+	})
+
+	test('a twin of its record next to it edited and sorted past it (reads as its own row edited): ended', () => {
+		// (Rows 3 and 4 alike in every input read relative; row 3's amount retyped to 5 and sorted below row 4: the
+		// note now reads exactly as if C4 had been retyped. It must not write into the record that moved in.)
+		const twins = { A1: 'same', B1: '1', C1: '=Data!B1', A2: 'same', B2: '2', C2: '=Data!B2', A3: 'same', B3: '3', C3: '=Data!B3', A4: 'same', B4: '3', C4: '=Data!B4' }
+		const retypedAndSorted = (s: Spreadsheet) => {
+			const retyped = touching('B3', { input: '5' })(s)
+			return sortRange(retyped, 's1', parseRange('A1:C4')!, [{ col: 1 }], false, (row, col) => Number(cellAt(retyped, 's1', { row, col })?.input ?? ''))
+		}
+		const { session, written, told } = afterArrivals(twins, 'D4', retypedAndSorted)
+		expect([inputAt(session, 'B4'), inputAt(session, 'C4'), written, told]).toEqual(['5', '=Data!B4', [], [ended('D4')]])
+	})
+
+	test('records alike but for the amount, its own sorted to the top (its running total turned #REF!): ended', () => {
+		// (Row 4 then differs from before in the amount alone, between unchanged neighbours, and its own record, a
+		// cell changed in moving, is found nowhere exactly: only nearly, at the top.)
+		const alike = { A1: 'same', B1: 'same', C1: '3', D1: '=C1', E1: '=Data!B1', A2: 'same', B2: 'same', C2: '4', D2: '=D1+C2', E2: '=Data!B2', A3: 'same', B3: 'same', C3: '4', D3: '=D2+C3', E3: '=Data!B3', A4: 'same', B4: 'same', C4: '1', D4: '=D3+C4', E4: '=Data!B4' }
+		const byC = (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:E4')!, [{ col: 2 }], false, (row, col) => Number(cellAt(s, 's1', { row, col })?.input ?? ''))
+		const { session, written, told } = afterArrivals(alike, 'B4', byC)
+		expect([inputAt(session, 'D1'), written, told]).toEqual(['=#REF!+C1', [], [ended('B4')]])
+	})
+
+	test('Ctrl+Enter into E3:E4 while that sort swaps row 4 away: nothing written, notice shown', () => {
+		const told: string[] = []
+		const session = typingIn(pulling, 'E3', told)
+		session.extendSelection(parseRange('E4')!.start)
+		session.load(arriving(session, byAmount), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told]).toEqual([[], ["The sheet changed around the cells you were typing into, so your text wasn't saved: mine"]])
+	})
+
+	test('its record moved and edited while a record alike but for its pull moved to where the pulls read alike: ended', () => {
+		// (Moved lines keep `=Data!B4` as written, so read relative the second record reads as the first did.)
+		const sheet = { A1: 'p1', B1: '1', C1: '=Data!B1', A2: 'p2', B2: '2', C2: '=Data!B2', A3: 'p3', B3: '3', C3: '=Data!B3', A4: 'p4', B4: '4', C4: '=Data!B4', A5: 'same', B5: '5', C5: '=Data!B4', A6: 'same', B6: '5', C6: '=Data!B1', A7: 'p7', B7: '7', C7: '=Data!B7', A8: 'p8', B8: '8', C8: '=Data!B8' }
+		const moves = (s: Spreadsheet) => {
+			const xMoved = moveLines(s, 's1', 'row', 4, 1, 7)
+			const yMoved = moveLines(xMoved, 's1', 'row', 4, 1, 1)
+			return touching('B8', { input: '6' })(yMoved)
+		}
+		const { session, written, told } = afterArrivals(sheet, 'D5', moves)
+		expect([inputAt(session, 'C2'), inputAt(session, 'C8'), written, told]).toEqual(['=Data!B1', '=Data!B4', [], [ended('D5')]])
+	})
+
+	test('typing in an empty cell of a column whose every other cell is cleared: it writes (a clear, not a deletion)', () => {
+		const sheet = { A1: 'p1', A2: 'p2', A3: 'p3', A4: 'p4', C1: 'x', C2: 'y' }
+		const { written, told } = afterArrivals(sheet, 'C3', touchingAll({ C1: '', C2: '' }))
+		expect([written, told]).toEqual([['C3'], []])
+	})
+
+	test('Ctrl+Enter into D2:D3 while row 3 is replaced by another record in place (two cells changed): refuses', () => {
+		const told: string[] = []
+		const session = typingIn(records, 'D2', told)
+		session.extendSelection(parseRange('D3')!.start)
+		session.load(arriving(session, touchingAll({ A3: 'other', B3: '9' })), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told.length]).toEqual([[], 1])
+	})
+
+	test('its row, holding something else, deleted as the last row: ended, not kept where the row was', () => {
+		const list = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`B${i + 1}`, String(i)]]).flat())
+		const { written, told } = afterArrivals(list, 'B6', (s) => deleteLines(s, 's1', 'row', 5, 1))
+		expect([written, told]).toEqual([[], [ended('B6')]])
+	})
+
+	test('its cell, holding something, deleted with the last column: ended, not kept where the column was', () => {
+		const list = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`B${i + 1}`, String(i)], [`C${i + 1}`, `c${i}`]]).flat())
+		const { written, told } = afterArrivals(list, 'C3', (s) => deleteLines(s, 's1', 'col', 2, 1))
+		expect([written, told]).toEqual([[], [ended('C3')]])
+	})
+
+	test('Ctrl+Enter into D2:D3 while a sort swaps row 3 with row 8: nothing written, notice shown', () => {
+		const told: string[] = []
+		const session = typingIn(records, 'D2', told)
+		session.extendSelection(parseRange('D3')!.start)
+		session.load(arriving(session, touchingAll({ A3: 'p8', B3: '1', C3: 'rome', A8: 'p3', B8: '2', C8: 'oslo' })), false)
+		session.commitToSelection(fillTyped)
+		expect([drafts(session), told]).toEqual([[], ["The sheet changed around the cells you were typing into, so your text wasn't saved: mine"]])
+	})
+
+	test('everyday arrivals the draft must survive, each in one arrival', () => {
+		const cases: [string, string, (s: Spreadsheet) => Spreadsheet, string][] = [
+			['two people filling the first empty column', 'D5', touchingAll({ D2: 'theirs' }), 'D5'],
+			['both filling the new row below the list', 'B11', touchingAll({ A11: 'p11' }), 'B11'],
+			['a header typed into the empty column it types in', 'D5', touchingAll({ D1: 'Notes' }), 'D5'],
+			['a column inserted left of the empty column it types in', 'D5', (s) => insertLines(s, 's1', 'col', 1, 1), 'E5'],
+			['a column inserted right of the empty column it types in', 'D5', (s) => insertLines(s, 's1', 'col', 5, 1), 'D5'],
+			['a block pasted into its column above it', 'B5', touchingAll({ B2: 'x', B3: 'y', B4: 'z', C2: 'x', C3: 'y', C4: 'z' }), 'B5'],
+			['a block cleared in its column below it', 'B5', touchingAll({ B6: '', B7: '', B8: '', C6: '', C7: '', C8: '' }), 'B5'],
+			['Find & Replace across its column', 'C5', touchingAll({ C1: 'lisbon', C3: 'lisbon', C7: 'lisbon', C9: 'lisbon' }), 'C5'],
+			['a block pasted beside its empty cell in a blank row', 'B12', touchingAll({ A11: 'q', B11: 'r', A13: 's', B13: 't' }), 'B12'],
+			['two cells of another row edited', 'B5', touchingAll({ A3: 'renamed', C3: 'paris' }), 'B5']
+		]
+		for (const [name, cell, change, landing] of cases) {
+			const sheet = name.includes('blank row') ? { ...records, A11: 'p11', B11: '1', A13: 'p13', B13: '2' } : records
+			const { written, told } = afterArrivals(sheet, cell, change)
+			expect([name, written, told]).toEqual([name, [landing], []])
+		}
+	})
+})
+
+/*
+	Typing on one tab while another is shown (picking a cell for a formula, or just looking): the selection
+	Ctrl+Enter fills is the edit's tab's, so a change on the tab shown must not move it, and a change on the edit's
+	tab must judge it there.
+*/
+describe('typing on one tab, another shown (the real session)', () => {
+	const told: string[] = []
+	/** A session on Sheet 1 and Data, typing `text` into `cell` of Sheet 1 with `range` selected, Data then shown. */
+	function typingThenData(text: string, cell: string, range = cell) {
+		told.length = 0
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		const cells = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [[`A${i + 1}`, `p${i + 1}`], [`Data!B${i + 1}`, String(i)]]).flat())
+		session.load(spreadsheetWith(cells, ['Data']), true)
+		session.select(parseRange(cell)!.start)
+		session.startEdit({ text })
+		session.extendSelection(parseRange(range)!.end)
+		session.showSheet('s2')
+		return session
+	}
+	const arrive = (session: Session, change: (s: Spreadsheet) => Spreadsheet) => session.load(parseSheet(serializeSheet(change(session.spreadsheet))), false)
+	const written = (session: Session, text: string) => session.spreadsheet.cells.filter((cell) => cell.sheet === 's1' && cell.input?.startsWith(text)).map((cell) => cell.cell)
+
+	test('picking on Data, a row inserted on Data: Ctrl+Enter fills its own cell, not the one below', () => {
+		const session = typingThenData('=SUM(', 'D2')
+		session.pick(parseRange('B4')!.start)
+		arrive(session, (s) => insertLines(s, 's2', 'row', 0, 1))
+		session.commitToSelection(fillTyped)
+		expect([written(session, '=SUM('), told]).toEqual([['D2'], []])
+	})
+
+	test('picking on Data with D2:D3 selected, a row inserted on Sheet 1: Ctrl+Enter refuses, nothing written', () => {
+		const session = typingThenData('=SUM(', 'D2', 'D3')
+		session.pick(parseRange('B1')!.start)
+		arrive(session, (s) => insertLines(s, 's1', 'row', 0, 1))
+		session.commitToSelection(fillTyped)
+		expect([written(session, '=SUM('), told.length]).toEqual([[], 1])
+	})
+
+	test('Data shown without picking (its selection from A1): Ctrl+Enter refuses rather than fill Sheet 1 there', () => {
+		const session = typingThenData('mine', 'D2')
+		session.commitToSelection(fillTyped)
+		expect([written(session, 'mine'), told]).toEqual([[], ["The selected cells are on another tab than the cell you were typing in, so your text wasn't saved: mine"]])
+	})
+})
+
+/*
+	Selections of people NOT typing: nothing can be written through them, so they follow best effort; only one a
+	draft is to fill (Ctrl+Enter) must stay exactly or collapse.
+*/
+describe('a selection while the sheet changes elsewhere, no draft open (the real session)', () => {
+	const list = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`A${i + 1}`, `p${i + 1}`]))
+	/** A session showing `list` with B2:B3 selected and nothing being typed. */
+	function selecting() {
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(list), true)
+		session.select(parseRange('B2')!.start)
+		session.extendSelection(parseRange('B3')!.start)
+		return session
+	}
+	const shown = (session: Session) => session.selection.ranges.map((range) => `${formatCell(range.start)}:${formatCell(range.end)}`)
+
+	test('a row inserted above: the range moves down with its rows', () => {
+		const session = selecting()
+		session.load(parseSheet(serializeSheet(insertLines(session.spreadsheet, 's1', 'row', 0, 1))), false)
+		expect(shown(session)).toEqual(['B3:B4'])
+	})
+
+	test('a row appended below the list: the range stays', () => {
+		const session = selecting()
+		session.load(parseSheet(serializeSheet(spreadsheetWith({ ...list, A11: 'p11' }))), false)
+		expect(shown(session)).toEqual(['B2:B3'])
+	})
+})
+
+/*
+	Random tables of records (status, name, amount, a running total `=D4+C5`, a pull `=Data!B5` from another sheet),
+	blank separator rows and an empty column, changed by random arrivals of one to three REAL operations: rows
+	inserted (a record typed in, or blank), deleted, moved (`moveLines`) and sorted (`sortRange`); columns deleted,
+	moved and inserted filled (half of them copies of another column); cells edited and styled; blocks pasted and
+	cleared. Formulas are never drawn again: they are what the operations made of them. Every cell carries a hidden
+	tag, its record and its column, which the operations carry along and the session never sees (it loads the
+	note's text). A draft must land in its own record's own column, or nowhere with a notice; only the accepted
+	blind spots (`line-shift.ts`) are excused, each narrowly. Run alone:
+	`bun test src/features/sheets/session.test.ts -t "random arrivals"`.
+*/
+describe('random arrivals (the real session)', () => {
+	/** A cell's hidden identity: the record (row) and the column it was made for. */
+	interface Tag {
+		record: number
+		column: number
+	}
+	type Cell = Spreadsheet['cells'][number]
+	const tagOf = (cell: Cell): Tag | undefined => (cell as Cell & { tag?: Tag }).tag
+	const at = (cell: Cell) => parseRange(cell.cell)!.start
+	const mine = (sheet: Spreadsheet) => sheet.cells.filter((cell) => cell.sheet === 's1')
+	/** The first tag among the cells at places passing `test`. */
+	const firstTag = (sheet: Spreadsheet, test: (place: CellPosition) => boolean) => {
+		for (const cell of mine(sheet)) if (test(at(cell))) return tagOf(cell)
+		return undefined
+	}
+	/** The record a row holds now, and the column a column is, by their cells' tags (undefined: blank, empty). */
+	const record = (sheet: Spreadsheet, row: number) => firstTag(sheet, (place) => place.row === row)?.record
+	const column = (sheet: Spreadsheet, col: number) => firstTag(sheet, (place) => place.col === col)?.column
+	/** A row's inputs by column as the rule reads them as written (`relativeFormula`), leaving out one column. */
+	const positional = (sheet: Spreadsheet, row: number, skip: number) =>
+		mine(sheet)
+			.filter((cell) => at(cell).row === row && at(cell).col !== skip && cell.input)
+			.map((cell) => `${at(cell).col}:${relativeFormula(cell.input!, at(cell).row, at(cell).col)}`)
+			.sort()
+			.join('|')
+	/** A column's inputs by row, leaving out one row. */
+	const columnInputs = (sheet: Spreadsheet, col: number, skip: number) =>
+		mine(sheet)
+			.filter((cell) => at(cell).col === col && at(cell).row !== skip && cell.input)
+			.map((cell) => `${at(cell).row}:${relativeFormula(cell.input!, at(cell).row, at(cell).col)}`)
+			.sort()
+			.join('|')
+	/** A row's every input, every reference read relative (other sheets' too), by column. */
+	const rowAll = (sheet: Spreadsheet, row: number) =>
+		mine(sheet)
+			.filter((cell) => at(cell).row === row && cell.input)
+			.map((cell) => `${at(cell).col}:${relativeFormula(cell.input!, at(cell).row, at(cell).col, true)}`)
+			.sort()
+			.join('|')
+	/** Whether a row's nearest filled row above or below holds exactly what it holds, read relative. */
+	const twinNextDoor = (sheet: Spreadsheet, row: number) => {
+		const own = rowAll(sheet, row)
+		const filled = filledRows(sheet).filter((r) => r !== row)
+		return !!own && [filled.filter((r) => r < row).at(-1), filled.find((r) => r > row)].some((r) => r !== undefined && rowAll(sheet, r) === own)
+	}
+	const lastFilled = (sheet: Spreadsheet, axis: 'row' | 'col') => Math.max(-1, ...mine(sheet).map((cell) => at(cell)[axis]))
+	const filledRows = (sheet: Spreadsheet) => [...new Set(mine(sheet).map((cell) => at(cell).row))].sort((a, b) => a - b)
+	const filledCols = (sheet: Spreadsheet) => [...new Set(mine(sheet).map((cell) => at(cell).col))].sort((a, b) => a - b)
+	/** The sheet with `cells` set (input '' removes one), each keeping its tag, or given its row's and column's. */
+	const setting = (sheet: Spreadsheet, cells: { row: number; col: number; input: string }[]) => {
+		const byCell = new Map(cells.map((cell) => [formatCell(cell), cell]))
+		const kept = sheet.cells
+			.map((cell) => {
+				const change = cell.sheet === 's1' ? byCell.get(cell.cell) : undefined
+				if (!change) return cell
+				byCell.delete(cell.cell)
+				return change.input ? { ...cell, input: change.input } : null
+			})
+			.filter((cell): cell is Cell => cell !== null)
+		const added = [...byCell.values()].filter((cell) => cell.input).map((cell) => ({ sheet: 's1', cell: formatCell(cell), input: cell.input, tag: { record: record(sheet, cell.row) ?? -1, column: column(sheet, cell.col) ?? -1 } }))
+		return { ...sheet, cells: [...kept, ...added] }
+	}
+
+	const structuralKinds = new Set(['insert', 'blank', 'delete', 'move', 'sort', 'column delete', 'column move', 'column insert'])
+	const everyday = ['edit', 'style', 'paste', 'clear']
+	const all = [...structuralKinds, ...everyday]
+
+	/**
+	 * Runs `trials` random sessions; returns how drafts ended up, and the failures.
+	 * @param kinds - the operations an arrival may hold
+	 * @param opsPerArrival - fewest and most operations in one arrival
+	 * @param alike - every record the same but for its amount (and what follows its row): told apart by that alone
+	 */
+	function run(trials: number, seed: number, kinds: readonly string[], opsPerArrival: [number, number] = [1, 3], alike = false) {
+		const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+		const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]
+		let fresh = 0
+		const results = { trials, kept: 0, ended: 0, twinEnds: 0, together: 0, twins: 0, replaced: 0, wrong: [] as string[] }
+		for (let trial = 0; trial < trials; trial++) {
+			// Columns 0 status, 1 name, 2 amount, 3 running total, 4 pull; column F (5) left empty.
+			let nextRecord = 0
+			let nextColumn = 6
+			const value = (col: number) => (alike && col !== 2 ? 'same' : col === 0 ? pick(['open', 'done']) : col === 1 ? pick(['ann', 'bob', 'cat']) : col === 2 ? pick(['1', '2', '3', '4']) : pick(['x', 'y']))
+			/**
+			 * A record's cells in row `row`, as typed into the columns where they stand now (`where`; at first, 0 to 4):
+			 * the running total reads the row above (none on the first row); a record typed in later leaves it out.
+			 */
+			const recordCells = (row: number, id: number, where?: Spreadsheet) => {
+				const index = (col: number) => {
+					if (!where) return col
+					for (const cell of mine(where)) if (tagOf(cell)?.column === col) return at(cell).col
+					return undefined
+				}
+				const typed = [...[0, 1, 2].map((col) => ({ col, input: value(col) })), { col: 4, input: `=Data!B${row + 1}` }]
+				if (!where) typed.push({ col: 3, input: row === 0 ? `=C${row + 1}` : `=D${row}+C${row + 1}` })
+				return typed.flatMap(({ col, input }) => {
+					const placed = index(col)
+					return placed === undefined ? [] : [{ sheet: 's1', cell: formatCell({ row, col: placed }), input, tag: { record: id, column: col } }]
+				})
+			}
+			const height = 4 + Math.floor(random() * 7)
+			const cells: Cell[] = []
+			for (let row = 0; row < height; row++) if (random() >= 0.15) cells.push(...recordCells(row, nextRecord++))
+			/** The real sort of the whole table by the column at `key` (`sortRange`: references shift with their rows). */
+			const sorted = (by: Spreadsheet, key: number, descending: boolean) => {
+				const valueAt = (r: number, c: number) => {
+					const input = mine(by).find((cell) => cell.cell === formatCell({ row: r, col: c }))?.input ?? ''
+					return input === '' ? null : Number.isNaN(Number(input)) ? input : Number(input)
+				}
+				const end = { row: lastFilled(by, 'row'), col: lastFilled(by, 'col') }
+				return end.row < 0 ? by : sortRange(by, 's1', { start: { row: 0, col: 0 }, end }, [{ col: key, descending }], false, valueAt)
+			}
+			/** The amount column's index now, if it's still there. */
+			const amountAt = (where: Spreadsheet) => mine(where).find((cell) => tagOf(cell)?.column === 2)
+			let sheet: Spreadsheet = { ...spreadsheetWith({}, ['Data']), cells }
+			// (Half the tables kept sorted by amount, so a later sort by amount moves only the rows an edit put out of
+			// order; half of those with two records' amounts swapped, which that sort swaps back, the rows between
+			// staying put.)
+			if (random() < 0.5) {
+				sheet = sorted(sheet, 2, false)
+				const rows = filledRows(sheet)
+				const [one, two] = [pick(rows), pick(rows)]
+				const amountOf = (r: number) => mine(sheet).find((cell) => cell.cell === formatCell({ row: r, col: 2 }))?.input ?? ''
+				if (random() < 0.5) sheet = setting(sheet, [{ row: one, col: 2, input: amountOf(two) }, { row: two, col: 2, input: amountOf(one) }])
+			}
+			const mineRow = Math.floor(random() * height)
+			const mineCol = random() < 0.15 ? 5 : pick([0, 1, 2])
+			const mineRecord = record(sheet, mineRow)
+			const mineColumn = column(sheet, mineCol)
+			const told: string[] = []
+			const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+			session.load(parseSheet(serializeSheet(sheet)), true)
+			session.select({ row: mineRow, col: mineCol })
+			const draft = `DRAFT${trial}`
+			session.startEdit({ text: draft })
+			/** Whether a place is the draft's own: its record (or, typed in a blank row, a blank row) and column (or an empty one). */
+			const own = (where: Spreadsheet, row: number, col: number) => record(where, row) === mineRecord && ownColumn(column(where, col))
+			/** Whether a column is the draft's own: its column, or (typed in an empty one) an empty one or one put there with it. */
+			const ownColumn = (id: number | undefined) => (mineColumn === undefined ? id === undefined || id === together : id === mineColumn)
+			// (The first arrival that left the edit off its own record: on a blind spot, or wrong.)
+			let off: 'twin' | 'replaced' | 'wrong' | null = null
+			// (A column inserted where the draft's empty column was, the draft in it: writing together into a new column.)
+			let together: number | null = null
+
+			for (let arrival = 0, arrivals = 1 + Math.floor(random() * 2); arrival < arrivals; arrival++) {
+				const before = sheet
+				const editBefore = session.editing && { row: session.editing.row, col: session.editing.col }
+				let structural = false
+				const insertedCols = new Set<number>()
+				for (let op = 0, ops = opsPerArrival[0] + Math.floor(random() * (opsPerArrival[1] - opsPerArrival[0] + 1)); op < ops; op++) {
+					const kind = pick(kinds)
+					if (structuralKinds.has(kind)) structural = true
+					const rows = lastFilled(sheet, 'row') + 1
+					const cols = lastFilled(sheet, 'col') + 1
+					const row = Math.floor(random() * Math.max(rows, 1))
+					/** Whether a row is the draft's record's (a blank draft row: none is). */
+					const draftsRow = (r: number) => mineRecord !== undefined && record(sheet, r) === mineRecord
+					/** Data columns now: holding a status, name or amount, or inserted. */
+					const data = filledCols(sheet).filter((col) => (column(sheet, col) ?? 3) !== 3 && column(sheet, col) !== 4)
+					if (kind === 'insert') {
+						const to = Math.floor(random() * (rows + 1))
+						const opened = insertLines(sheet, 's1', 'row', to, 1)
+						sheet = { ...opened, cells: [...opened.cells, ...recordCells(to, nextRecord++, opened)] }
+					} else if (kind === 'blank') sheet = insertLines(sheet, 's1', 'row', Math.floor(random() * (rows + 1)), 1)
+					else if (kind === 'delete' && filledRows(sheet).length > 3) sheet = deleteLines(sheet, 's1', 'row', row, 1)
+					else if (kind === 'move' && rows > 1) {
+						const to = Math.floor(random() * rows)
+						if (to !== row) sheet = moveLines(sheet, 's1', 'row', row, 1, to)
+					} else if (kind === 'sort' && data.length) {
+						// (A third of the time the list sorted by amount again; a third, an amount retyped or two records' amounts
+						// swapped first: one record moves past a few, or two swap places with the rows between them staying put.)
+						const amount = amountAt(sheet)
+						const how = random()
+						if (amount && how < 2 / 3) {
+							const col = at(amount).col
+							const other = pick(filledRows(sheet))
+							const inputAt = (r: number) => mine(sheet).find((cell) => cell.cell === formatCell({ row: r, col }))?.input ?? ''
+							const retype = how < 1 / 3 && !draftsRow(row) && record(sheet, row) !== undefined
+							if (retype && random() < 0.5 && !draftsRow(other)) sheet = setting(sheet, [{ row, col, input: inputAt(other) }, { row: other, col, input: inputAt(row) }])
+							else if (retype) sheet = setting(sheet, [{ row, col, input: String(1 + Math.floor(random() * 5)) }])
+							sheet = sorted(sheet, col, false)
+						} else sheet = sorted(sheet, pick(data), random() < 0.5)
+					} else if (kind === 'column delete' && data.length > 2) sheet = deleteLines(sheet, 's1', 'col', pick(data), 1)
+					else if (kind === 'column move' && cols > 1) {
+						const from = Math.floor(random() * cols)
+						const to = Math.floor(random() * cols)
+						if (to !== from) sheet = moveLines(sheet, 's1', 'col', from, 1, to)
+					} else if (kind === 'column insert') {
+						const to = Math.floor(random() * (cols + 1))
+						const id = nextColumn++
+						insertedCols.add(id)
+						// (Half the time a copy of another column, as a pasted duplicate: columns alike.)
+						const copied = random() < 0.5 && data.length ? pick(data) : undefined
+						const opened = insertLines(sheet, 's1', 'col', to, 1)
+						const source = copied === undefined ? undefined : copied >= to ? copied + 1 : copied
+						const added = filledRows(opened).flatMap((r) => {
+							const input = source === undefined ? value(id) : mine(opened).find((cell) => cell.cell === formatCell({ row: r, col: source }))?.input
+							return input ? [{ sheet: 's1', cell: formatCell({ row: r, col: to }), input, tag: { record: record(opened, r) ?? -1, column: id } }] : []
+						})
+						sheet = { ...opened, cells: [...opened.cells, ...added] }
+					} else if (kind === 'edit' && data.length) {
+						const col = pick(data)
+						const isMine = draftsRow(row) && column(sheet, col) === mineColumn
+						if (!isMine && record(sheet, row) !== undefined) sheet = setting(sheet, [{ row, col, input: `v${fresh++}` }])
+					} else if (kind === 'style') sheet = { ...sheet, cells: sheet.cells.map((cell) => (cell.sheet === 's1' && at(cell).row === row ? { ...cell, style: { bold: true } } : cell)) }
+					else if ((kind === 'paste' || kind === 'clear') && data.length) {
+						// (A block over other records, above the table's last row and off the draft's row, as a paste or a clear.)
+						const top = Math.floor(random() * rows)
+						const rowsIn = filledRows(sheet).filter((r) => r >= top && r < top + 1 + Math.floor(random() * 3) && r < lastFilled(sheet, 'row') && !draftsRow(r))
+						const left = Math.floor(random() * data.length)
+						const colsIn = data.slice(left, left + 1 + Math.floor(random() * 2))
+						sheet = setting(sheet, rowsIn.flatMap((r) => colsIn.map((col) => ({ row: r, col, input: kind === 'paste' ? `p${fresh++}` : '' }))))
+					}
+				}
+				session.load(parseSheet(serializeSheet(sheet)), false)
+
+				// Where the edit sits now, judged by the hidden tags: off its own record, only the blind spots are excused.
+				const editing = session.editing
+				// (Ended beside a whole twin of its row, read relative: an edit to it reads as one to its twin moved.)
+				if (!editing && editBefore && twinNextDoor(before, editBefore.row)) results.twinEnds++
+				if (!editing || off || !editBefore) continue
+				if (own(sheet, editing.row, editing.col)) continue
+				const landedColumn = column(sheet, editing.col)
+				if (mineColumn === undefined && landedColumn !== undefined && insertedCols.has(landedColumn) && editing.col === editBefore.col && record(sheet, editing.row) === mineRecord) {
+					together = landedColumn
+					continue
+				}
+				const atOwnIndex = editing.row === editBefore.row && editing.col === editBefore.col
+				const recordGone = mineRecord !== undefined && !mine(sheet).some((cell) => tagOf(cell)?.record === mineRecord)
+				const columnGone = mineColumn !== undefined && !mine(sheet).some((cell) => tagOf(cell)?.column === mineColumn)
+				const onOwnRow = record(sheet, editing.row) === mineRecord
+				const onOwnColumn = ownColumn(landedColumn)
+				// (Twins: the landing line holds, as written, exactly what its own held, but for the draft's own cell.)
+				const rowTwin = onOwnColumn && positional(before, editBefore.row, editBefore.col) === positional(sheet, editing.row, editing.col)
+				const columnTwin = onOwnRow && columnInputs(before, editBefore.col, editBefore.row) === columnInputs(sheet, editing.col, editing.row)
+				// (A neighbour kept: the same record at the same index, holding the same.)
+				const near = filledRows(before).filter((r) => r !== editBefore.row)
+				const nearest = [near.filter((r) => r < editBefore.row).at(-1), near.find((r) => r > editBefore.row)]
+				const rowKept = (r: number | undefined) => r === undefined || (record(before, r) === record(sheet, r) && positional(before, r, -1) === positional(sheet, r, -1))
+				const nearCols = filledCols(before).filter((c) => c !== editBefore.col)
+				const beside = [nearCols.filter((c) => c < editBefore.col).at(-1), nearCols.find((c) => c > editBefore.col)]
+				const colPut = (c: number | undefined) => c === undefined || column(before, c) === column(sheet, c) || columnInputs(before, c, -1) === columnInputs(sheet, c, -1)
+				// (Blind spot 1: after a structural change, an exact twin of its row or column where it landed: identical in
+				// every input but the draft's own cell, read as the rule reads it, nothing tolerated.)
+				if (structural && (rowTwin || columnTwin)) off = 'twin'
+				// (Blind spot 2: its record gone, another put at its index, both neighbours kept; or its column gone, another
+				// put at its index, on its own row, the columns beside it where they were or holding the same.)
+				else if (recordGone && atOwnIndex && onOwnColumn && nearest.every(rowKept)) off = 'replaced'
+				else if (columnGone && atOwnIndex && onOwnRow && beside.every(colPut)) off = 'replaced'
+				else off = 'wrong'
+			}
+			session.commitEdit(null)
+
+			if (off === 'wrong') results.wrong.push(`trial ${trial}: once taken off its own record`)
+			const written = session.spreadsheet.cells.find((cell) => cell.input === draft)
+			if (!written) {
+				results.ended++
+				if (told.length !== 1) results.wrong.push(`trial ${trial}: ended without a notice`)
+				continue
+			}
+			const place = at(written)
+			if (off === 'twin') results.twins++
+			else if (off === 'replaced') results.replaced++
+			else if (off) continue
+			else if (own(sheet, place.row, place.col)) results[together !== null && column(sheet, place.col) === together ? 'together' : 'kept']++
+			else results.wrong.push(`trial ${trial}: written at ${written.cell}, record ${record(sheet, place.row)} column ${column(sheet, place.col)}, its own ${mineRecord}/${mineColumn}`)
+		}
+		return results
+	}
+
+	test('mixed arrivals of one to three operations: never another record', () => {
+		const results = run(1500, 12345, all)
+		expect(results.wrong).toEqual([])
+		expect(results.kept).toBeGreaterThan(results.trials / 5)
+	})
+
+	test('one operation per arrival, of each kind: never another record; an everyday one ends a draft only beside a twin', () => {
+		for (const kind of all) {
+			const results = run(300, 4242, [kind], [1, 1])
+			expect([kind, results.wrong, everyday.includes(kind) ? results.ended - results.twinEnds : 0]).toEqual([kind, [], 0])
+		}
+	})
+
+	test('sorts of records the same but for their amount, nearly sorted by it: never another record', () => {
+		// (The stress for sorts: every record alike but one cell, the pulls and running totals rewritten with their
+		// rows. Only an exact positional twin may take the draft's place unseen.)
+		for (const seed of [4242, 99, 5]) expect([seed, run(300, seed, ['sort'], [1, 1], true).wrong]).toEqual([seed, []])
+	})
+
+	test('everyday arrivals of one to three operations: never another record', () => {
+		// (Some end: its own row and a neighbouring row both edited in one arrival read as rows that may have moved.)
+		expect(run(800, 777, everyday).wrong).toEqual([])
 	})
 })

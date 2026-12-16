@@ -120,11 +120,17 @@ class SessionStandIn {
 	/** A cell being typed in, not committed yet. */
 	typing: { cell: string; text: string } | null = null
 	markdown = { clear() {}, clearValues() {} }
+	/** The next save's values section throws (as a stack overflow in it once did). */
+	failNextSave = false
 	constructor(
 		public host: unknown,
 		public onChange: (spreadsheet: Spreadsheet) => void
 	) {}
 	get workbook() {
+		if (this.failNextSave) {
+			this.failNextSave = false
+			throw new RangeError('Maximum call stack size exceeded')
+		}
 		return new Workbook(this.spreadsheet)
 	}
 	load(spreadsheet: Spreadsheet, _fresh: boolean) {
@@ -164,11 +170,17 @@ const on = (handlers: Handlers) => (name: string, callback: () => void) => {
 	return { off() {} }
 }
 
+/** Every notice shown, by its text. */
+const notices: string[] = []
 mock.module('obsidian', () => ({
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
 	Scope: class {},
-	Notice: class {},
+	Notice: class {
+		constructor(message: string) {
+			notices.push(message)
+		}
+	},
 	MarkdownRenderer: {},
 	Menu: class {},
 	Modal: class {},
@@ -275,6 +287,18 @@ describe('the selection’s sum', () => {
 		const host = session.host as { showsSum?: boolean; setStatus?: unknown }
 		expect(host.showsSum).toBe(true)
 		expect(host.setStatus).toBeUndefined()
+	})
+})
+
+describe('a save that throws', () => {
+	test('leaves the change unsaved, so the next save writes it', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.failNextSave = true
+		await expect(view.save()).rejects.toThrow('Maximum call stack size exceeded')
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBeUndefined()
+		await view.save()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
 	})
 })
 
@@ -530,4 +554,122 @@ describe('the comments of the note shown (mutant: the host attached under the pa
 		expect(threadsAt('Budget.md')).toBeNull()
 		expect(first.threads.map((t) => t.id)).toEqual(['t0000001'])
 	})
+})
+
+/*
+	Two people with one spreadsheet open, each in a real `SheetView` bound live (`LiveText`, as sync's
+	`ViewBindings` binds it) to their own copy of the note's Yjs document. The copies reach each other after
+	a few milliseconds, as the server passes updates on; nothing waits for a save or the disk.
+*/
+const { Awareness } = await import('y-protocols/awareness')
+const Y = await import('yjs')
+const { LiveText } = await import('@oxidian/sync-client')
+
+describe('two people in one spreadsheet, live', () => {
+	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
+	async function person(text: string, doc: InstanceType<typeof Y.Doc>) {
+		const opened = await openView({ Budget: text }, 'Budget')
+		const ytext = doc.getText('content')
+		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
+		const { view } = opened
+		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
+		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Budget.md' })
+		return { ...opened, doc, ytext, live }
+	}
+
+	/** Two people with the same starting document (the server's), whose updates reach each other after `ms`. */
+	async function pair(text: string, ms = 3) {
+		const first = new Y.Doc()
+		first.getText('content').insert(0, text)
+		const second = new Y.Doc()
+		Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
+		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
+			from.on('update', (update: Uint8Array, origin: unknown) => {
+				if (origin !== 'net') setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+			})
+		relay(first, second)
+		relay(second, first)
+		return { a: await person(text, first), b: await person(text, second) }
+	}
+
+	const cells = (s: { session: SessionStandIn }) => Object.fromEntries(s.session.spreadsheet.cells.map((c) => [c.cell, c.input]))
+
+	test("one person's cell shows in the other's sheet at once, before any save", async () => {
+		const { a, b } = await pair(noteText({ A1: '1' }))
+		a.session.type('A2', 'from Arthur')
+		await Bun.sleep(30)
+		expect(cells(b).A2).toBe('from Arthur')
+		// Nobody saved: it came live, not through the disk.
+		expect(inputIn(b.vault.disk('Budget'), 'A2')).toBeUndefined()
+	})
+
+	test('two people typing in different cells at the same moment both keep both', async () => {
+		const { a, b } = await pair(noteText({ A1: '1' }), 20)
+		a.session.type('A2', 'Arthur')
+		b.session.type('B5', 'Basia')
+		a.session.type('A3', 'Arthur again')
+		await Bun.sleep(150)
+		expect(cells(a)).toMatchObject({ A1: '1', A2: 'Arthur', A3: 'Arthur again', B5: 'Basia' })
+		expect(cells(b)).toEqual(cells(a))
+		expect(a.ytext.toString()).toBe(b.ytext.toString())
+		// Each one's save writes the same sheet to their disk.
+		await a.view.save()
+		await b.view.save()
+		expect(readSheetNote(a.vault.disk('Budget')).spreadsheet.cells).toEqual(readSheetNote(b.vault.disk('Budget')).spreadsheet.cells)
+	})
+
+	test('two people changing the same cell at the same moment end up with one value, whole, and one line for it', async () => {
+		const { a, b } = await pair(noteText({ A1: '40' }), 20)
+		a.session.type('A1', '25')
+		b.session.type('A1', '70')
+		await Bun.sleep(150)
+		expect(['25', '70']).toContain(cells(a).A1!)
+		expect(cells(b).A1).toBe(cells(a).A1)
+		// No stale second line for A1 is written back by either side.
+		a.session.type('C1', 'later')
+		await Bun.sleep(80)
+		expect(a.ytext.toString().split('\n').filter((l) => l.includes('"cell":"A1"')).length).toBe(1)
+	})
+
+	test("this person's own save coming back from the disk doesn't undo a change that arrived live meanwhile", async () => {
+		const { a, b } = await pair(noteText({ A1: '1' }))
+		a.session.type('A2', 'mine')
+		await Bun.sleep(20)
+		// While Arthur's save is writing (older text: no B3), Basia's change arrives live.
+		a.vault.state.duringWrite = async () => {
+			b.session.type('B3', 'hers')
+			await Bun.sleep(20)
+		}
+		await a.view.save()
+		await Bun.sleep(30)
+		expect(cells(a)).toMatchObject({ A2: 'mine', B3: 'hers' })
+		expect(cells(b)).toMatchObject({ A2: 'mine', B3: 'hers' })
+	})
+
+	test('an edit of the file from elsewhere (the properties sidebar) is merged in and reaches the other person', async () => {
+		const { a, b } = await pair(noteText({ A1: '1' }))
+		const disk = a.vault.disk('Budget')
+		a.vault.outside('Budget', disk.replace('oxidian-sheet: true\n', 'oxidian-sheet: true\nstatus: done\n'))
+		await Bun.sleep(40)
+		expect(b.ytext.toString()).toContain('status: done')
+		expect(cells(b).A1).toBe('1')
+	})
+})
+
+test("someone who may only read a live spreadsheet can't write comments into it (they would vanish)", async () => {
+	const { view, vault } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	await expect(view.writeComments({ section: () => [{ from: 0, to: 0, insert: 'x' }] } as never)).rejects.toThrow('only read')
+	expect(vault.disk('Budget')).toBe(noteText({ A1: '1' }))
+})
+
+test("a reader's edit of a live spreadsheet's file (the properties sidebar) isn't taken in, where it would be lost unsaid", async () => {
+	const { view, vault } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	const before = view.liveText()
+	vault.outside('Budget', before.replace('oxidian-sheet: true\n', 'oxidian-sheet: true\nstatus: done\n'))
+	await Bun.sleep(20)
+	expect(view.liveText()).toBe(before)
+	// And it's said, not lost without a word.
+	expect(notices.some((n) => n.includes("isn't kept"))).toBe(true)
 })

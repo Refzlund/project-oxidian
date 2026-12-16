@@ -1,0 +1,123 @@
+import type { DrawingElement } from '@oxidian/drawing/model'
+import { findInPages, findInTextBoxes, type SearchedTextBox } from '../core/find'
+import type { Annotation, UserRect } from '../core/types'
+import { matchRects } from '../render/page-text'
+import { placer, plainText } from '../write/drawing-items'
+import type { CameraNav } from './camera-nav'
+import type { PdfControls } from './controls.svelte'
+import type { OpenedPdf } from './opened-pdf.svelte'
+
+/*
+	Find (Ctrl/Cmd+F, design → Find): every page's text searched page by page from the page in view, matches
+	marked on the pages as they're found, next and previous bringing each into view. Your own text boxes are
+	searched after the pages and listed after their matches, each box marked whole.
+
+	→ NOTE: a text box is searched as it reads (`plainText`: Markdown marks gone, `{{variables}}` as typed), and
+	  as it was when the search ran: typing on searches again, editing the box doesn't.
+*/
+
+/** The companion's text boxes on pages, as find searches them (`findInTextBoxes`). */
+export function textBoxesOf(annotations: readonly Annotation[]): SearchedTextBox[] {
+	const boxes: SearchedTextBox[] = []
+	for (const a of annotations) {
+		if (a.type !== 'text' || a.unplaced) continue
+		const el = a as unknown as DrawingElement
+		if (typeof el.text !== 'string' || !el.text.trim()) continue
+		boxes.push({ id: a.id, page: a.page, rect: turnedBox(el), text: plainText(el.text) })
+	}
+	return boxes
+}
+
+/**
+ * The user-space box around an element as it lies on its page. Its stored `w`/`h` are the editor's, around its
+ * middle, and `angle` carries the page's `/Rotate` and the person's own turn (`core/coords.ts`): so on a turned
+ * page, or for a turned box, `x..x+w, y..y+h` is not where it is.
+ */
+function turnedBox(el: DrawingElement): UserRect {
+	const at = placer(el)
+	const corners = [at(0, 0), at(el.w, 0), at(el.w, el.h), at(0, el.h)]
+	const xs = corners.map((p) => p.x)
+	const ys = corners.map((p) => p.y)
+	return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+}
+
+/** What find needs from the view. */
+export interface FindHost {
+	opened(): OpenedPdf | null
+	controls: PdfControls
+	nav: CameraNav
+}
+
+export class FindSearch {
+	#matches: { page: number; rects: UserRect[] }[] = []
+	#searches = 0
+
+	constructor(private host: FindHost) {}
+
+	/** Searches every page, page by page, showing matches as they're found (an empty query clears them). */
+	async search(query: string): Promise<void> {
+		const { controls } = this.host
+		const search = ++this.#searches
+		const opened = this.host.opened()
+		controls.query = query
+		this.#matches = []
+		controls.matches = 0
+		controls.current = -1
+		opened?.layer.setMarks([])
+		if (!opened || !query.trim()) {
+			controls.searching = false
+			return
+		}
+		controls.searching = true
+		// Start at the page in view, so the first match is the nearest one ahead.
+		const start = controls.page
+		const count = opened.doc.numPages
+		for (let k = 0; k < count; k++) {
+			const page = ((start - 1 + k) % count) + 1
+			// (Each page's text and its prepared forms are kept, so typing on searches them again cheaply.)
+			const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
+			if (search !== this.#searches || this.host.opened() !== opened) return
+			for (const match of findInPages(prepared, query)) this.#matches.push({ page, rects: matchRects(text, match.start, match.end) })
+			controls.matches = this.#matches.length
+			if (controls.current < 0 && this.#matches.length) this.#select(0)
+		}
+		// Then the text boxes, after every page's matches (design → Find).
+		for (const box of findInTextBoxes(textBoxesOf(opened.store.companion.annotations), query)) this.#matches.push({ page: box.page, rects: [box.rect] })
+		controls.matches = this.#matches.length
+		if (controls.current < 0 && this.#matches.length) this.#select(0)
+		controls.searching = false
+		this.#mark()
+	}
+
+	/** The next (1) or previous (-1) match. */
+	step(by: 1 | -1): void {
+		if (!this.#matches.length) return
+		this.#select((this.host.controls.current + by + this.#matches.length) % this.#matches.length)
+	}
+
+	/** The PDF closed: its matches go. */
+	clear(): void {
+		this.#matches = []
+		this.host.controls.matches = 0
+		this.host.controls.current = -1
+	}
+
+	/** Makes a match current, and brings it into view. */
+	#select(index: number): void {
+		const match = this.#matches[index]
+		const opened = this.host.opened()
+		if (!match || !opened) return
+		this.host.controls.current = index
+		this.#mark()
+		const [left, , , top] = match.rects[0] ?? [0, 0, 0, 0]
+		const spot = opened.layer.worldPoint(match.page, left, top)
+		const slot = opened.arrangement.slots[match.page - 1]?.page
+		if (!spot || !slot) return
+		// Already on screen: the view stays.
+		this.host.nav.reveal(spot)
+	}
+
+	#mark(): void {
+		this.host.opened()?.layer.setMarks(this.#matches.map((m, i) => ({ page: m.page, rects: m.rects, current: i === this.host.controls.current })))
+	}
+}

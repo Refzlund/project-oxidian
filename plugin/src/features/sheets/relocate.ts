@@ -11,7 +11,7 @@
 */
 
 import { inRange, type CellRange } from './address'
-import { chartDefinitionOf, isSheetPlot, type SheetChartData } from './model'
+import { chartDefinitionOf, isSheetPdfPart, isSheetPlot, type SheetChartData } from './model'
 import { rewritePlotCells } from './sheet-plots'
 import { expressionTokens } from './engine/input'
 import { formatReference, referenceRange, type ReferencePart, type ReferenceText } from './engine/reference-text'
@@ -107,6 +107,8 @@ export function rewriteRangeText(text: string, rewrite: (formula: string) => str
  * @returns the chart itself when nothing changed
  */
 export function withRewrittenRanges(chart: SheetChartData, rewrite: (formula: string) => string): SheetChartData {
+	// A PDF part names no range.
+	if (isSheetPdfPart(chart)) return chart
 	if (isSheetPlot(chart)) {
 		const plot = rewritePlotCells(chart.definition.plot, (text) => rewriteRangeText(text, rewrite))
 		return plot === chart.definition.plot ? chart : { ...chart, definition: { ...chart.definition, plot } }

@@ -24,10 +24,11 @@
 	  field of its own: the edit's field is wherever the typing is (`showsMathsField`), the other place draws
 	  the same formula as it is typed (`drawnFormula`), and a press on that drawing moves the typing there
 	  (`typeMathsIn`). Plain text and `=` formulas keep the bar's textarea.
-	→ GOTCHA: a field (or textarea) taken off the page while focused gets a blur in Chrome, and MathLive
-	  focuses its new field only 60 ms after being asked: that blur is never the user leaving the sheet
-	  (`sessionCallbacks`, `FormulaInput.svelte`). Read as one, it ended every maths cell's edit as it
-	  opened: the field showed for a frame or two.
+	→ GOTCHA: a field (or textarea) taken off the page while focused gets a blur in Chrome, and the focus is
+	  nowhere until the new field takes it (at once with the runtime's fields, `focusAtOnce`; 60 ms later with
+	  MathLive's own `focus()`): that blur is never the user leaving the sheet (`sessionCallbacks`,
+	  `FormulaInput.svelte`). Read as one, it ended every maths cell's edit as it opened: the field showed for
+	  a frame or two.
 	→ NOTE: the Svelte components (`CellEditor.svelte`, `FormulaBar.svelte`, `MathCellEditor.svelte`,
 	  `DrawnFormula.svelte`) only put the field or the drawing on the page: every decision is here, where
 	  the tests reach it.
@@ -191,9 +192,9 @@ export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updat
  * the focus ends the typing, as the textarea's does, once the focus has landed outside the sheet; the
  * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field.
  * → GOTCHA: not a field taken off the page (the edit moving between the cell and the bar, or ending):
- *   Chrome sends it a blur as it goes, and the focus is nowhere until the field that replaced it has it,
- *   which MathLive gives it 60 ms after being asked (0.111.4, `onFocus`). Read as leaving the sheet, that
- *   ended the edit (`FormulaInput.svelte` has the same rule).
+ *   Chrome sends it a blur as it goes, and the focus is nowhere until the field that replaced it has it
+ *   (see the file note). Read as leaving the sheet, that ended the edit (`FormulaInput.svelte` has the same
+ *   rule).
  * @param session - the sheet's session
  * @param oncommit - commits, and moves on as the key says
  * @param doc - the document the field is in

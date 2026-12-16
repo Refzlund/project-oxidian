@@ -11,7 +11,7 @@
 	import { columnNames, numericColumns } from '../charts/editor-model'
 	import type { FloatingCharts } from './floating-charts.svelte'
 	import { icon, uniqueId } from './attachments'
-	import { isSheetPlot, plotDefinition } from './model'
+	import { chartDefinitionOf, isSheetPlot, plotDefinition } from './model'
 	import PlotSliders from '../plots/PlotSliders.svelte'
 	import { perFrame } from '../plots/per-frame'
 
@@ -20,8 +20,8 @@
 	const titleId = uniqueId('chart-panel')
 	const editing = $derived(charts.editing)
 	const chart = $derived(editing ? charts.session.spreadsheet.charts.find((c) => c.chart === editing.chart) : undefined)
-	/** The draft when it's a chart's (null for a function plot's lines). */
-	const chartDraft = $derived(editing && editing.draft.type !== 'plot' ? editing.draft : null)
+	/** The draft when it's a chart's (null for a function plot's lines or a PDF part). */
+	const chartDraft = $derived(editing ? chartDefinitionOf({ definition: editing.draft }) : null)
 	/** The draft plot, worked out for its sliders and problems (null for a chart). */
 	const plotted = $derived.by(() => {
 		const draft = chart && editing ? { ...chart, definition: editing.draft } : null

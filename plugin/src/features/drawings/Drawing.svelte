@@ -21,6 +21,7 @@
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
 	import { touchedBy } from './marquee'
+	import { selectableIds, withoutHidden } from './host-hidden'
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
 	import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 	import { drawSwatch, opacitySection } from '../../shared/picker-swatches'
@@ -32,13 +33,13 @@
 		drawnElements,
 		eraseElements,
 		moveSnapping,
-		selectableIds,
 		copiesWithPins,
 		frameNamed,
 		toClipboard,
 		type ClipboardComments,
 		group,
 		moveBy as moveElements,
+		relocateHeld,
 		movingIds,
 		remove as removeElements,
 		reroute as rerouteElements,
@@ -48,14 +49,19 @@
 		update as updateElements,
 		type AttachTargets
 	} from './edit'
-	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
-	import { DrawingHistory, followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
+	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { takeRemote } from './remote-rebase'
+	import { drawingPlace, placePublisher, watchPeers, type PlacePublisher } from './presence'
+	import DrawingPeers from './DrawingPeers.svelte'
+	import type { Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
 	import {
 		absolutePoints,
 		attachableAt,
+		attachmentAt,
 		boundsOf,
 		center,
 		contains,
@@ -114,8 +120,9 @@
 	import type { DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
-	import { paperClass, paperOf } from './paper'
-	import { isPdfPart, linkLabel } from './pdf-element'
+	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
+	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
+	import DrawingPdf from './DrawingPdf.svelte'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -184,6 +191,7 @@
 	import { chartData, chartEditorChoices, defaultChartSize, newChartElement, parseChartEmbed, type ChartEmbed, type PlacedSheetChart } from './chart-element'
 	import DrawingPlot from './DrawingPlot.svelte'
 	import DrawingEmbed from './DrawingEmbed.svelte'
+	import { lineLookKeys, lineLookOf, loadLineLooks, saveLineLooks, touchedLine, type LineLook, type LineLooks } from './line-memory'
 	import { defaultEmbedSize, embedZooms, isWebSrc, newEmbed, writtenEmbed, zoomOf, type WrittenEmbed } from './embed'
 	import { isWebAddress, webEmbed } from './web-embed'
 	import { isMermaidCode, MermaidError, mermaidToElements } from './mermaid'
@@ -192,6 +200,7 @@
 	import PlotPanel from './PlotPanel.svelte'
 	import CommentButton from '../comments/components/CommentButton.svelte'
 	import { drawingPlot } from './plot-element'
+	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
 
 	interface Props {
@@ -205,6 +214,13 @@
 	}
 
 	let { session, mode, frame, height }: Props = $props()
+
+	/**
+	 * Only to look at (`read-only.ts`): bound live for someone who may only read the note. Selecting, panning,
+	 * zooming and following links still work; every change is turned away where it starts, and behind that at
+	 * `commit`, `remember` and `save`.
+	 */
+	const readOnly = $derived(mode === 'edit' && !!session.live?.readOnly)
 
 	// ── Tools (`tools.ts`): the editor's own, less those the host hides, and the host's ────────────
 	//
@@ -224,15 +240,19 @@
 	/** Whether comments are offered: the host shows them (`DrawingHost.comments`) and the Comments setting is on. */
 	const commenting = $derived(!!host.comments && session.options.comments)
 	/** The tools the host leaves out; the Comment tool too where comments aren't offered (`commenting`). */
-	const hiddenTools: readonly string[] = $derived([...(host.hiddenTools ?? []), ...(commenting ? [] : ['comment'])])
+	const hiddenTools: readonly string[] = $derived([...(host.hiddenTools ?? []), ...(commenting ? [] : ['comment']), ...(readOnly ? readOnlyHidden : [])])
 	// Comments turned off with the Comment tool picked: back to Select (it would stay picked, hidden, doing nothing).
 	$effect(() => {
 		if (!commenting && untrack(() => tool) === 'comment') tool = 'select'
 	})
+	/** The host's test for elements it hides now (`DrawingHost.hides`, `host-hidden.ts`). */
+	const hostHides = host.hides ? (el: DrawingElement) => host.hides!(el) : undefined
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
+	/** The host's tools offered now: none while read-only (`read-only.ts`). */
+	const shownHostTools = $derived(readOnly ? [] : hostTools)
 	/** The bottom bar (`toolbarWith`). */
-	const toolbar = $derived(toolbarWith(hostTools, hiddenTools))
+	const toolbar = $derived(toolbarWith(shownHostTools, hiddenTools))
 	let toolMenu: { group: string; left: number; bottom: number } | null = $state(null)
 	/** The arrow that opened the pop-up: focus goes back to it when the pop-up closes with Escape. */
 	let toolMenuOpener: HTMLElement | null = null
@@ -255,6 +275,7 @@
 
 	function pickTool(next: string) {
 		toolMenu = null
+		if (readOnly && !looksOnly(next)) return
 		root?.focus({ preventScroll: true })
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
 		if (next === 'image') {
@@ -324,6 +345,11 @@
 	let caretOnOpen: { x: number; y: number } | null = null
 	let guides: { x?: number; y?: number }[] = $state.raw([])
 	let marquee: Rect | null = $state.raw(null)
+	/**
+	 * Where the end being dragged attaches, while it's over a shape or a line: a ring there, filled when it
+	 * sits at a middle (a side's, or a line's). Null otherwise.
+	 */
+	let attachMark: { at: Point; middle: boolean } | null = $state.raw(null)
 	let liveStroke: [number, number, number][] = $state.raw([])
 	let livePressure = $state(false)
 	/** When each point of the stroke being drawn came (ms), for width from speed; kept in step with `liveStroke`. */
@@ -372,55 +398,201 @@
 	let svg: SVGSVGElement | undefined = $state()
 	let size = $state({ w: 800, h: 600 })
 
-	// The note changed outside the editor (sync, Markdown, another note in this pane): show what's saved now.
-	// Undo history and any gesture in progress belong to the old drawing, so they're dropped: undoing
-	// would otherwise bring back what was there before and save it over the new drawing.
+	// The note changed outside the editor: another note in this pane, or this one changed elsewhere (another
+	// person or device, live; Markdown; another pane).
 	let shownFile = untrack(() => session.file)
 	$effect(() => {
 		const next = session.drawing
 		const file = session.file
 		if (next === lastSaved && file === shownFile) return
 		untrack(() => {
-			const otherNote = file !== shownFile
-			shownFile = file
-			if (gesture) cancelGesture()
-			history.clear()
-			historyVersion++
-			chartEditRemembered = false
-			lastSaved = next
-			elements = next.elements
-			if (otherNote) {
-				selected = new Set()
-				editing = null
-				renaming = null
-				requestAnimationFrame(restoreView)
-			} else {
-				selected = new Set([...selected].filter((id) => next.elements.some((el) => el.id === id)))
-				if (editing && !next.elements.some((el) => el.id === editing)) editing = null
-			}
+			if (file === shownFile) takeElsewhere(next)
+			else showOtherNote(next, file)
 		})
 	})
 
+	/**
+	 * Another note in this pane: shown afresh. Undo history and any gesture in progress belong to the old
+	 * drawing, so they're dropped: undoing would otherwise put the old drawing back and save it over this one.
+	 */
+	function showOtherNote(next: ParsedDrawing, file: string | null) {
+		shownFile = file
+		if (gesture) cancelGesture()
+		history.clear()
+		historyVersion++
+		chartEditRemembered = false
+		lastSaved = next
+		elements = next.elements
+		selected = new Set()
+		editing = null
+		renaming = null
+		requestAnimationFrame(restoreView)
+	}
+
+	/**
+	 * This note changed elsewhere (bound live: many times a second while someone else draws). The change is
+	 * played onto everything held (`remote-rebase.ts`): a gesture in progress carries on and is saved on top of
+	 * it when it ends, what it changes staying as this person has it; a text being typed in stays open (and its
+	 * shape, should the other side delete it); undo keeps its steps, taking back only this person's changes.
+	 * The selection keeps what's still there.
+	 */
+	function takeElsewhere(next: ParsedDrawing) {
+		// (Nothing in hand: what arrived is shown as it is, its own order and all.)
+		const idle = !gesture && !editing && elements === lastSaved.elements
+		const before = gesture && 'before' in gesture ? gesture.before : null
+		const held = takeRemote({ elements, gestureBefore: before, editBefore }, history, lastSaved.elements, next.elements, { pinned: heldByGesture(), editing })
+		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
+		editBefore = held.editBefore
+		elements = idle ? next.elements : held.elements
+		lastSaved = next
+		historyVersion++
+		// (The chart panel's open undo step ends, so one undo doesn't also take back what came in between.)
+		chartEditRemembered = false
+		const ids = new Set(elements.map((el) => el.id))
+		if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
+		if (editing && !ids.has(editing)) editing = null
+	}
+
+	/**
+	 * The elements the gesture in progress is changing: they stay as this person has them while changes arrive
+	 * from elsewhere (`takeRemote`'s `pinned`). The eraser's are those it has erased or cut so far.
+	 */
+	function heldByGesture(): Set<string> {
+		const g = gesture
+		if (!g) return new Set()
+		switch (g.kind) {
+			case 'move':
+			case 'resize':
+			case 'rotate':
+				return new Set(g.ids)
+			case 'create':
+			case 'path':
+			case 'point':
+			case 'label':
+				return new Set([g.id])
+			case 'crop':
+				return new Set([g.base.id])
+			case 'erase': {
+				const now = new Map(elements.map((el) => [el.id, el]))
+				return new Set(g.before.filter((el) => now.get(el.id) !== el).map((el) => el.id))
+			}
+			default:
+				return new Set()
+		}
+	}
+
 	function save() {
+		// (Read only: a change that got past every entry point is taken back, not saved, so what's shown never
+		// differs from what everyone else has.)
+		if (readOnly) {
+			elements = lastSaved.elements
+			return
+		}
 		const drawing: ParsedDrawing = { ...lastSaved, elements }
 		lastSaved = drawing
 		session.onChange(drawing)
 	}
 
-	/** Records the state before a change, for undo. */
+	/** Records the state before a change, for undo (nothing while read-only: there's nothing to undo). */
 	function remember(before = elements) {
+		if (readOnly) return
 		history.push(before)
 		historyVersion++
 	}
 
 	function commit(next: DrawingElement[], before = elements) {
+		if (readOnly) return
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
 		chartEditRemembered = false
 		remember(before)
 		// (Pins follow what they're on: gone with it, or their saved `x`/`y` kept up to date: `comment-pins.ts`.)
 		elements = followTargets(settled(next), before)
 		save()
+		rememberTouchedLine(before, elements)
 	}
+
+	// Turned read-only (bound live, or the link's access changed): whatever was in hand is put down, unsaved,
+	// and only the tools that look stay. (A text being typed is taken back by `save`.)
+	$effect(() => {
+		if (!readOnly) return
+		untrack(() => {
+			if (gesture) cancelGesture()
+			if (editing) finishEditing()
+			if (renaming) finishRename()
+			if (cropping) endCrop()
+			if (enteredChart) leaveChart()
+			if (chartEditing) closeChartEditor()
+			if (plotEditing) closePlotEditor()
+			toolMenu = null
+			if (!looksOnly(tool)) tool = 'select'
+		})
+	})
+
+	// ── The last line's look, for the next (`line-memory.ts`) ─────────────────────────────────────────
+
+	/**
+	 * The looks of the last line and arrow made or restyled, read afresh each time (another drawing open
+	 * beside this one may have kept a newer one).
+	 */
+	const lineLooks = (): LineLooks => loadLineLooks(globalThis.localStorage)
+
+	/** Keeps the look of the line or arrow a change made or restyled, for the next one drawn. */
+	function rememberTouchedLine(before: readonly DrawingElement[], after: readonly DrawingElement[]) {
+		const line = touchedLine(before, after)
+		if (!line) return
+		saveLineLooks(globalThis.localStorage, { ...lineLooks(), [line.type]: lineLookOf(line) })
+	}
+
+	/** A style picked with the line or arrow tool in hand (nothing selected): the next one's look. */
+	function rememberToolStyle(change: Partial<DrawingElement>) {
+		if (tool !== 'line' && tool !== 'arrow') return
+		const looks = lineLooks()
+		const look: Record<string, unknown> = { ...(looks[tool] ?? defaultLineLook(tool)) }
+		for (const key of lineLookKeys) if (key in change) look[key] = change[key]
+		// (Defaults aren't kept, as a line doesn't keep them: solid, still, straight, no end.)
+		if (look.strokeStyle === 'solid') delete look.strokeStyle
+		if (!look.strokeStyle || look.flow === 0) delete look.flow
+		if (look.route === 'straight') delete look.route
+		for (const key of ['avoid', 'jump'] as const) if (look[key] === false) delete look[key]
+		for (const key of ['startHead', 'endHead'] as const) if (look[key] === 'none') delete look[key]
+		if (look.labelStyle === defaultLabelStyle) delete look.labelStyle
+		saveLineLooks(globalThis.localStorage, { ...looks, [tool]: look })
+	}
+
+	/** A line's or arrow's look before any is remembered: the style bar's, with an arrow's end on an arrow. */
+	function defaultLineLook(kind: 'line' | 'arrow'): LineLook {
+		return {
+			stroke: style.stroke,
+			strokeWidth: style.strokeWidth,
+			...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
+			...(style.route !== 'straight' ? { route: style.route } : {}),
+			...(kind === 'arrow' ? { endHead: 'arrow' as const } : {})
+		}
+	}
+
+	/** The style bar's line settings from before the line or arrow tool was taken up, given back after it. */
+	let styleBeforeLines: { stroke: string; strokeWidth: number; strokeStyle: StrokeStyle; flow: number; route: Route } | null = null
+
+	// Taking up the line or arrow tool shows its remembered look in the style bar (which draws the next one);
+	// putting it down gives the other tools their own settings back.
+	$effect(() => {
+		const kind = tool
+		untrack(() => {
+			if (kind !== 'line' && kind !== 'arrow') {
+				if (styleBeforeLines) Object.assign(style, styleBeforeLines)
+				styleBeforeLines = null
+				return
+			}
+			const look = lineLooks()[kind]
+			if (!look) return
+			styleBeforeLines ??= { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeStyle: style.strokeStyle, flow: style.flow, route: style.route }
+			style.stroke = look.stroke ?? 'default'
+			style.strokeWidth = look.strokeWidth ?? 2
+			style.strokeStyle = look.strokeStyle ?? 'solid'
+			style.flow = look.flow ?? 0
+			style.route = look.route ?? 'straight'
+		})
+	})
 
 	/** A new element as the host has it (`DrawingHost.created`: a PDF stamps its page); as it is without one. */
 	function hostCreated<T extends DrawingElement>(el: T): T {
@@ -444,6 +616,23 @@
 
 	/** What an arrow's end can be over (`attachableAt`): the host's things, under `list` (`withTargetsBelow`). */
 	const withTargets = (list: readonly DrawingElement[]) => withTargetsBelow(list, host.attachTargets?.())
+
+	/**
+	 * How near (in drawing units, 8 pixels on screen) an arrow's end must come to the middle of a side or
+	 * a line to snap there (`attachmentAt`).
+	 */
+	const attachSnap = () => 8 / camera.zoom
+
+	/** The ring for a line's attached end (`attachMark`); null when that end isn't attached. */
+	function markOf(el: DrawingElement | undefined, which: 'start' | 'end'): { at: Point; middle: boolean } | null {
+		if (!el || !isPath(el)) return null
+		const end = el[which]
+		if (!end) return null
+		const points = absolutePoints(el)
+		const at = which === 'start' ? points[0] : points[points.length - 1]
+		const middle = end.along === 0.5 || (!!end.at && (end.at[0] === 0.5 || end.at[1] === 0.5))
+		return { at, middle }
+	}
 
 	// Edits as `edit.ts` makes them, keeping the host's things as arrows' ends: re-routing without them
 	// would drop an arrow's end on a highlight, as an attachment to a shape that's gone.
@@ -517,6 +706,7 @@
 	let mindDrop: { id: string; from: Point | null; to: Point } | null = $state.raw(null)
 
 	function undo() {
+		if (readOnly) return
 		const previous = history.undo(elements)
 		if (!previous) return
 		// (The chart editor's next change is a step of its own.)
@@ -528,6 +718,7 @@
 	}
 
 	function redo() {
+		if (readOnly) return
 		const next = history.redo(elements)
 		if (!next) return
 		chartEditRemembered = false
@@ -545,6 +736,8 @@
 			bind: values ? (el) => applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : undefined,
 			// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
 			layout: (out) => layoutMindMaps(out, mindHeld),
+			// Nor what the host hides (a PDF's ink turned off): drawn, picked, boxed by a marquee, all go by `shown`.
+			hides: hostHides,
 			// Arrows follow their shapes as shown, including shapes moved by values.
 			route: reroute
 		})
@@ -728,9 +921,14 @@
 	}
 
 	function hostSelect(ids: string[]) {
-		const known = new Set(elements.map((el) => el.id))
-		selected = new Set(ids.filter((id) => known.has(id)))
+		selected = selectableIds(elements, hostHides, ids)
 	}
+
+	// What the host hides while it's selected leaves the selection, so no key or menu acts on what can't be seen.
+	$effect(() => {
+		const kept = withoutHidden(selected, elements, hostHides)
+		if (kept !== selected) selected = kept
+	})
 
 	$effect(() => {
 		if (mode !== 'edit') return
@@ -738,19 +936,70 @@
 		session.setCamera = hostSetCamera
 		session.setTool = hostSetTool
 		session.select = hostSelect
+		session.relocate = hostRelocate
+		session.insert = hostInsert
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
 			if (session.setTool === hostSetTool) session.setTool = null
 			if (session.select === hostSelect) session.select = null
+			if (session.relocate === hostRelocate) session.relocate = null
+			if (session.insert === hostInsert) session.insert = null
 		}
 	})
+
+	/** `DrawingSession.insert`: elements added as one undoable step, each as the host has it (`created`). */
+	function hostInsert(added: DrawingElement[], options?: { select?: boolean }) {
+		if (!added.length) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const made = added.map((el) => hostCreated(el))
+		commit([...elements, ...made])
+		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
+
+	/**
+	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
+	 * which is kept. Not a change of the drawing, so nothing is saved.
+	 */
+	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
+		if (gesture) cancelGesture()
+		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
+		;({ elements, editBefore } = relocateHeld({ elements, editBefore }, history, move))
+	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {
 		if (mode === 'edit') session.camera = { x: camera.x, y: camera.y, zoom: camera.zoom }
 	})
 	$effect(() => {
 		if (mode === 'edit') session.activeTool = tool
+	})
+
+	// ── Others in the drawing (`presence.ts`), while the note is bound live ─────────────────────────
+
+	/** Where this person's pointer is over the canvas (world), followed only while bound live; null off it. */
+	let pointerAt: Point | null = $state.raw(null)
+	/** Everyone else in the note, and where they are. */
+	let peers: Peer[] = $state.raw([])
+	/** Sends this person's place, while bound live. */
+	let publisher: PlacePublisher | null = $state.raw(null)
+	$effect(() => {
+		const live = session.live
+		if (mode !== 'edit' || !live) return
+		const own = placePublisher(live.awareness)
+		publisher = own
+		const stop = watchPeers(live.awareness, (next) => (peers = next))
+		return () => {
+			stop()
+			own.leave()
+			if (publisher === own) publisher = null
+			peers = []
+			pointerAt = null
+		}
+	})
+	// This person's pointer and selection, as they change.
+	$effect(() => {
+		publisher?.publish(drawingPlace(pointerAt, selected))
 	})
 
 	// ── The host's background (`DrawingHost.background`): a PDF's pages, under the elements ──────────
@@ -874,6 +1123,7 @@
 		heldShape = null
 		stopHold()
 		marquee = null
+		attachMark = null
 		guides = []
 		turning = null
 		iconDraft = null
@@ -971,6 +1221,12 @@
 		}
 		e.preventDefault()
 		const tolerance = 6 / camera.zoom
+
+		// Read only: a press selects, or draws a marquee, and nothing more.
+		if (readOnly) {
+			if (tool === 'select') pressToLook(e, world, tolerance)
+			return
+		}
 
 		// A pen's eraser end (or eraser button) erases, whatever the tool.
 		if (e.pointerType === 'pen' && (e.buttons & 32) !== 0) {
@@ -1160,12 +1416,9 @@
 						[0, 0],
 						[0, 0]
 					],
-					stroke: style.stroke,
-					strokeWidth: style.strokeWidth,
-					...(style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
-					...(style.route !== 'straight' ? { route: style.route } : {}),
-					...(tool === 'arrow' ? { endHead: 'arrow' as const } : {}),
-					...(target ? { start: { id: target.id } } : {})
+					// (The last line's or arrow's look: `line-memory.ts`.)
+					...(lineLooks()[tool] ?? defaultLineLook(tool)),
+					...(target ? { start: attachmentAt(target, world, attachSnap()) } : {})
 				})
 				gesture = { kind: 'path', before: elements, id: el.id, start }
 				elements = [...elements, el]
@@ -1238,8 +1491,32 @@
 		}
 	}
 
+	/**
+	 * A press with Select while read-only: selects what's under it (with its group; Shift adds or takes away)
+	 * or starts a marquee over nothing. No handle, box, idea or task answers it, and nothing moves: a link in
+	 * a text is followed when the press ends as a click (`onPointerUp`), as a drag never starts.
+	 */
+	function pressToLook(e: PointerEvent, world: Point, tolerance: number) {
+		pressedLink = e.button === 0 && !e.shiftKey ? linkAt(e.target as Element, e) : null
+		const hit = pickAt(world, tolerance)
+		if (!hit) {
+			if (!e.shiftKey) selected = new Set()
+			gesture = { kind: 'marquee', start: world, add: e.shiftKey }
+			return
+		}
+		const group = selectionFor(elements, hit)
+		if (e.shiftKey) {
+			const next = new Set(selected)
+			const has = [...group].every((id) => next.has(id))
+			for (const id of group) has ? next.delete(id) : next.add(id)
+			selected = next
+		} else if (!selected.has(hit.id)) selected = group
+	}
+
 	function onPointerMove(e: PointerEvent) {
 		if (mode !== 'edit') return
+		// (Only while others can see it: otherwise every move would be a change for nothing.)
+		if (publisher) pointerAt = toWorld(e.clientX, e.clientY)
 		trackEraser(e)
 		if (tool === 'icon' && placingIcon && e.pointerType !== 'touch') iconHover = snapPoint(toWorld(e.clientX, e.clientY), e)
 		const pointer = pointers.get(e.pointerId)
@@ -1333,8 +1610,9 @@
 				let end = target ? world : snapPoint(world, e)
 				if (e.shiftKey && !target) end = snapAngle(gesture.start, end)
 				let next: PathElement = withPoints(el, [gesture.start, end])
-				next = target ? { ...next, end: { id: target.id } } : { ...next, end: undefined }
+				next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(elements.map((x) => (x.id === id ? clean(next) : x)))
+				attachMark = markOf(elements.find((x) => x.id === id), 'end')
 				return
 			}
 			case 'label': {
@@ -1356,9 +1634,10 @@
 				if (index === -1) points.splice(1, 0, snapPoint(world, e))
 				else points[index] = target ? world : snapPoint(world, e)
 				let next: PathElement = withPoints(el, points)
-				if (index === 0) next = target ? { ...next, start: { id: target.id } } : { ...next, start: undefined }
-				if (index > 0 && index === points.length - 1) next = target ? { ...next, end: { id: target.id } } : { ...next, end: undefined }
+				if (index === 0) next = target ? { ...next, start: attachmentAt(target, world, attachSnap()) } : { ...next, start: undefined }
+				if (index > 0 && index === points.length - 1) next = target ? { ...next, end: attachmentAt(target, world, attachSnap()) } : { ...next, end: undefined }
 				elements = reroute(gesture.before.map((x) => (x.id === id ? clean(next) : x)))
+				attachMark = isEnd ? markOf(elements.find((x) => x.id === id), index === 0 ? 'start' : 'end') : null
 				return
 			}
 			case 'crop': {
@@ -1458,7 +1737,8 @@
 		pressedLink = null
 		// (Ctrl/Cmd on a text starts nothing, so its link is followed here; any other press without a gesture
 		// left was one cancelled, which isn't a click.)
-		if (!wasPinch && !gesture && link && isMod(e) && isClickOn(link, e)) {
+		// (Read only, a press on a text starts nothing either: its link is followed on a plain click.)
+		if (!wasPinch && !gesture && link && (isMod(e) || readOnly) && isClickOn(link, e)) {
 			followLink(link, e)
 			return
 		}
@@ -1466,6 +1746,7 @@
 		const g = gesture
 		gesture = null
 		guides = []
+		attachMark = null
 
 		switch (g.kind) {
 			case 'zoom':
@@ -1558,7 +1839,7 @@
 					// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
 					tolerance: 0.05 / camera.zoom
 				})
-				commit([...elements, hostCreated(stroke)])
+				commit([...elements, hostCreated(host.drawn ? host.drawn(stroke) : stroke)])
 				return
 			}
 			case 'erase':
@@ -1653,6 +1934,8 @@
 		gesture.last = world
 		// (Never a comment pin: `eraseElements`.)
 		const next = eraseElements(elements, (el) => {
+			// What the host hides can't be seen, so it isn't erased.
+			if (hostHides?.(el)) return null
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
 			if (isStroke(el) && !el.bind) return eraseFromStroke(el, world, radius, from)
@@ -1677,7 +1960,8 @@
 	}
 
 	function onDoubleClick(e: MouseEvent) {
-		if (mode !== 'edit' || tool !== 'select') return
+		// (Read only: a double-click edits, adds a text, or opens an editor panel; none of it is offered.)
+		if (mode !== 'edit' || tool !== 'select' || readOnly) return
 		// (Ticking a task twice quickly isn't asking to edit its text. Timed, not by target: with the
 		// pointer captured, the double-click may arrive at the svg rather than the checkbox.)
 		if (performance.now() - lastTick < 500) return
@@ -1696,6 +1980,12 @@
 				enterChart(hit)
 				return
 			}
+			// A PDF part opens its PDF at the region or passage it shows.
+			if (isPdfPart(hit)) {
+				const target = pdfPartTarget(hit.link)
+				if (target) host.openLink(target, e.ctrlKey || e.metaKey)
+				return
+			}
 			// An embed: its content is already live (`DrawingEmbed.svelte`); a double-click on its title bar
 			// or caption points it at something else.
 			if (isEmbed(hit)) {
@@ -1706,7 +1996,7 @@
 				startCrop(hit.id)
 				return
 			}
-			if (isIcon(hit) || isPdfPart(hit)) return
+			if (isIcon(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -2614,9 +2904,10 @@
 		// (after the shapes, so `made[i]` is still the copy of `source[i]`).
 		const comments = host.comments?.writable() ? host.comments : null
 		const copied = comments ? copiesWithPins([...source, ...pinsOn(elements, new Set(source.map((el) => el.id)))], 20, 20) : null
-		const made = (copied?.elements ?? copies(source, 20, 20)).map(hostCreated)
+		// (A host keeping pins itself gets them handed over, to add after their lines: `pinsHandedOver`.)
+		const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(source, 20, 20)).map(hostCreated), comments?.ownPins)
 		commit([...elements, ...made])
-		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept })
+		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept, ...(pins.length ? { pins } : {}) })
 		// (The copies of what was selected; ideas copied along with them aren't.)
 		const copyOf = new Map(source.map((el, i) => [el.id, made[i].id]))
 		selected = new Set([...selected].map((id) => copyOf.get(id)!).filter(Boolean))
@@ -2794,7 +3085,10 @@
 
 	function setStyle(change: Partial<DrawingElement>) {
 		for (const [key, value] of Object.entries(change)) if (key in style) (style as Record<string, unknown>)[key] = value
-		if (!selected.size) return
+		if (!selected.size) {
+			rememberToolStyle(change)
+			return
+		}
 		// (A mind map idea's new colour goes to its branch: `followColours`.)
 		const recolour = (next: DrawingElement[]) => ('stroke' in change ? followColours(elements, next, selected) : next)
 		commit(
@@ -2968,6 +3262,9 @@
 			return true
 		}
 		if (mode !== 'edit' || editing || renaming || inField(root?.ownerDocument.activeElement ?? null)) return false
+		// Read only: select all and copying stay; any other key that would change the drawing is taken and does
+		// nothing (handed on, Obsidian's own would act on the note's Markdown: Ctrl+D deletes a paragraph).
+		if (readOnly && key.toLowerCase() !== 'a' && key.toLowerCase() !== 'c') return true
 		// Keys inside an embed's content are its own (undo in an embedded sheet, select all in a note), and so
 		// is copying text selected there (the drawing has the keyboard then: the text isn't focusable).
 		if (root?.ownerDocument.activeElement?.closest('.oxidian-drawing-embed-body')) return false
@@ -3000,7 +3297,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = selectableIds(elements)
+				selected = selectableIds(elements, hostHides)
 				return true
 			case 'd':
 				duplicateSelected()
@@ -3038,6 +3335,13 @@
 		const key = e.key.toLowerCase()
 		if (mod && shortcut(key, e.shiftKey)) {
 			e.preventDefault()
+		} else if (readOnly && e.key !== 'Escape') {
+			// Read only: a bare key picks Select or Move the view, or hides or shows comments; nothing else
+			// (Delete, Enter, the arrows, an idea's keys) is acted on.
+			const action = !mod && !e.altKey ? bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting) : null
+			if (action) e.preventDefault()
+			if (action?.kind === 'toggle-comments') host.comments?.toggle()
+			else if (action) pickTool(action.tool)
 		} else if (e.key === 'Delete' || e.key === 'Backspace') {
 			e.preventDefault()
 			// Inside an entered chart these keys mean nothing to the drawing: leave the chart rather than delete it.
@@ -3109,7 +3413,7 @@
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
 		} else if (!mod && !e.altKey) {
 			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
-			const action = bareKey(key, e.shiftKey, hostTools, hiddenTools, commenting)
+			const action = bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting)
 			if (action) e.preventDefault()
 			if (action?.kind === 'toggle-comments') host.comments?.toggle()
 			else if (action) pickTool(action.tool)
@@ -3124,7 +3428,8 @@
 		// Only the canvas (or the editor itself, from the keyboard); fields and buttons over it keep their own.
 		if (e.target !== root && !svg?.contains(e.target as Node)) return
 		e.preventDefault()
-		if (mode !== 'edit') return
+		// (Read only: every item of the menu changes the drawing.)
+		if (mode !== 'edit' || readOnly) return
 		// The system's own long-press menu from a palm resting while a pen writes (Android): not a request.
 		if (palm.enabled && palm.pensDown && e.target !== root) return
 		// Placing an icon: right-click picks another.
@@ -3245,7 +3550,7 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		const selectable = selectableIds(elements)
+		const selectable = selectableIds(elements, hostHides)
 		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.size).onClick(() => (selected = selectable)))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
@@ -3284,6 +3589,9 @@
 		}
 	}
 
+	/** Text selected in the host's background (a PDF's pages): a copy or cut is the text's, never the shapes'. */
+	const copiesBackgroundText = () => textSelectedIn(backgroundEl, root?.ownerDocument.getSelection() ?? null)
+
 	/** Set while the menu's Cut copies, so the copy records the cut. */
 	let cutting = false
 
@@ -3306,7 +3614,7 @@
 	}
 
 	function onCopy(e: ClipboardEvent, cut = false) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		e.preventDefault()
 		const copied = selectionWithIdeas()
 		const comments = commentsOf(copied, cut || cutting)
@@ -3316,13 +3624,13 @@
 	}
 
 	function onCut(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
+		if (mode !== 'edit' || readOnly || editing || !selected.size || inField(e.target) || inEmbedContent(e.target) || copiesBackgroundText()) return
 		onCopy(e, true)
 		deleteSelected()
 	}
 
 	function onPaste(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || inField(e.target) || inEmbedContent(e.target)) return
+		if (mode !== 'edit' || readOnly || editing || inField(e.target) || inEmbedContent(e.target)) return
 		e.preventDefault()
 		const text = e.clipboardData?.getData('text/plain') ?? ''
 		const own = e.clipboardData?.getData(drawingClipboardType) ?? ''
@@ -3882,7 +4190,7 @@
 
 	/** Dragging over the drawing: pictures from outside, or images and notes from Obsidian's file list, can be dropped. */
 	function onDragOver(e: DragEvent) {
-		if (mode !== 'edit' || droppedOnText(e)) return
+		if (mode !== 'edit' || readOnly || droppedOnText(e)) return
 		// (Only a file's type can be read while it's dragged, and it may be blank: those are let through, and the drop decides by name.)
 		const files = [...(e.dataTransfer?.items ?? [])].some((i) => i.kind === 'file' && (!i.type || isShownImage({ name: '', type: i.type })))
 		if (!files && !session.host.draggedImages?.().length && !session.host.draggedNotes?.().length) return
@@ -3892,7 +4200,7 @@
 
 	/** Dropped pictures, vault images or notes go where they're dropped (notes as embeds). */
 	function onDrop(e: DragEvent) {
-		if (mode !== 'edit' || droppedOnText(e)) return
+		if (mode !== 'edit' || readOnly || droppedOnText(e)) return
 		const at = toWorld(e.clientX, e.clientY)
 		const vault = session.host.draggedImages?.() ?? []
 		const notes = session.host.draggedNotes?.() ?? []
@@ -3921,14 +4229,20 @@
 				// other paste copies them under new ids (`keptByPaste`).
 				copied = copiesWithPins([...pasted, ...carried.pins], dx, dy, { keep: keptByPaste(carried, comments.anchored()) })
 			}
-			const made = (copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated)
+			const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated), comments?.ownPins)
 			const madeIds = new Set(made.filter((el) => !isComment(el)).map((el) => el.id))
 			const tops = made.filter((el) => mindOf(el) && !madeIds.has(mindOf(el)!.parent ?? '')).map((el) => el.id)
 			const next = [...elements, ...made]
 			commit(into && tops.length ? attach(next, tops, into, measureIdea) : next)
 			selected = into && tops.length ? new Set(tops) : madeIds
 			// (Lines of a thread moved within this file are already here; the host adds only what's missing.)
-			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines })
+			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines, ...(pins.length ? { pins } : {}) })
+			return
+		}
+		// A PDF region or page embed, or a quote callout with its source: a `pdf` or `quote` element.
+		const part = pdfPartFromPaste(text)
+		if (part) {
+			pastePdfPart(part, point)
 			return
 		}
 		if (into && text.trim() && !parseChartEmbed(text)) {
@@ -3990,6 +4304,17 @@
 		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke })
 		commit([...elements, el])
 		selected = new Set([el.id])
+	}
+
+	/** A pasted PDF part, centred where asked (`point`, world) or in the middle of the view, and picked. */
+	function pastePdfPart(part: PastedPdfPart, point?: Point) {
+		if (!svg) return
+		const at = point ?? viewCentre()
+		const box = { id: newId(), x: at.x - part.w / 2, y: at.y - part.h / 2, w: part.w, h: part.h }
+		const el: DrawingElement = hostCreated(part.type === 'pdf' ? { ...box, type: 'pdf', link: part.link } : { ...box, type: 'quote', text: part.text, link: part.link, fontSize: 16 })
+		commit([...elements, el])
+		selected = new Set([el.id])
+		tool = 'select'
 	}
 
 	/**
@@ -4257,7 +4582,7 @@
 	 */
 	const mindAddButtons = $derived.by(() => {
 		const el = singleIdea && shownById.get(singleIdea.id)
-		if (!el || tool !== 'select') return []
+		if (!el || tool !== 'select' || readOnly) return []
 		// Where its own ideas grow (beyond its fold button, when it has one).
 		const beyond = foldInfo.has(el.id) ? foldGap + 22 : 0
 		const buttons: { key: string; title: string; x: number; y: number }[] = outwardPoints(shown, el.id, beyond + 18 / camera.zoom).map((p) => ({
@@ -5015,7 +5340,7 @@
 	const iconsOnly = $derived(selected.size > 0 && selectedElements.every(isIcon))
 	/** Only charts and plots selected: the style bar holds "Edit chart…" / "Edit plot…" alone (one), or isn't there (several). */
 	const chartsOnly = $derived(selected.size > 0 && selectedElements.every(isGraph))
-	const styleContext = $derived((selected.size > 0 && !imagesOnly && !(chartsOnly && !single)) || ['rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'table', 'pen', 'highlighter'].includes(tool))
+	const styleContext = $derived(!readOnly && ((selected.size > 0 && !imagesOnly && !(chartsOnly && !single)) || ['rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'table', 'pen', 'highlighter'].includes(tool)))
 	const penMode = $derived(tool === 'pen' || tool === 'highlighter')
 	// (Pen strokes can be filled once drawn; new ones aren't, so the pen tool has no fill.)
 	const showFill = $derived(styleContext && !selectedElements.some((el) => (isStroke(el) && el.highlighter) || isPath(el) || el.type === 'text' || isImage(el) || isIcon(el)) && !['pen', 'highlighter', 'line', 'arrow', 'text', 'table'].includes(tool))
@@ -5344,8 +5669,11 @@
 
 {#snippet element(el: DrawingElement)}
 	{@const errors = bindErrors.get(el.id)}
+	{@const paper = paperOf(el, session.host)}
+	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
+	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, highlightPaperOf(el, session.host)) : null}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
-	<g class={['oxidian-drawing-el', paperClass(paperOf(el, session.host)), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={el.opacity ?? 1}>
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1}>
 		{#if el.type === 'rectangle'}
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
@@ -5397,12 +5725,8 @@
 		{:else if isPlot(el)}
 			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if isPdf(el)}
-			<!-- A region of a PDF's page. → TODO(PDFs epic, "Rectangles, pages and page ranges"): drawn from the
-			     PDF; until then, a place showing what it links to. -->
-			<g transform={transformOf(el)} class="oxidian-drawing-pdf">
-				<rect x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} rx="4" />
-				<text x={el.x + el.w / 2} y={el.y + el.h / 2} text-anchor="middle" dominant-baseline="middle">{linkLabel(el.link)}</text>
-			</g>
+			<!-- A region or page of a PDF, drawn from the PDF at the density it's shown at. -->
+			<DrawingPdf element={el} sourcePath={session.path ?? ''} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
 		{:else if isQuote(el)}
 			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
 			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
@@ -5499,7 +5823,8 @@
 				{/if}
 				<path
 					d={strokeD(el, savedById.get(el.id))}
-					fill={strokeCss(el.stroke)}
+					fill={highlighter?.fill ?? strokeCss(el.stroke)}
+					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
 					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
 					mask={dashes ? `url(#${uid}-dash-${el.id})` : undefined}
@@ -5620,6 +5945,7 @@
 			onpointerleave={() => {
 				iconHover = null
 				eraserAt = null
+				pointerAt = null
 			}}
 			onwheel={onWheel}
 			ondblclick={onDoubleClick}
@@ -5673,8 +5999,9 @@
 				{/if}
 				{#if liveD}
 					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved.) -->
-					{@const paper = session.host.paperAt ? paperClass(paperOf(liveBounds(), session.host)) : null}
-					<path d={liveD} fill={strokeCss(tool === 'highlighter' ? highlighterInk(style.stroke) : style.stroke)} class={[paper, { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
+					{@const paper = session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
+					{@const ink = tool === 'highlighter' ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null).fill : strokeCss(style.stroke)}
+					<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
 				{/if}
 			</g>
 
@@ -5688,6 +6015,10 @@
 				{#if guide.y !== undefined}<line class="oxidian-drawing-guide" y1={guide.y * camera.zoom + camera.y} y2={guide.y * camera.zoom + camera.y} x1="0" x2="100%" />{/if}
 			{/each}
 
+			{#if attachMark}
+				{@const a = screen(attachMark.at)}
+				<circle class={['oxidian-drawing-attach-mark', { 'is-middle': attachMark.middle }]} cx={a.x} cy={a.y} r="5" />
+			{/if}
 			{#if marquee}
 				{@const a = screen(marquee)}
 				<rect class="oxidian-drawing-marquee" x={a.x} y={a.y} width={marquee.w * camera.zoom} height={marquee.h * camera.zoom} />
@@ -5732,12 +6063,12 @@
 				{@const throughPoints = (route === 'straight' || route === 'smooth') && !selectionBox.path.avoid}
 				{@const drawn = routes.get(selectionBox.path.id)?.points}
 				{#each pts as p, i}
-					{#if throughPoints || i === 0 || i === pts.length - 1}
+					{#if !readOnly && (throughPoints || i === 0 || i === pts.length - 1)}
 						{@const s = screen(drawn && (i === 0 || i === pts.length - 1) ? (i === 0 ? drawn[0] : drawn[drawn.length - 1]) : p)}
 						<circle class="oxidian-drawing-handle is-point" data-handle={`point-${i}`} cx={s.x} cy={s.y} r="6" />
 					{/if}
 				{/each}
-				{#if pts.length === 2 && throughPoints}
+				{#if pts.length === 2 && throughPoints && !readOnly}
 					{@const m = screen({ x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 })}
 					<circle class="oxidian-drawing-handle is-bend" data-handle="point--1" cx={m.x} cy={m.y} r="5" />
 				{/if}
@@ -5764,7 +6095,7 @@
 				<g transform={angle ? `rotate(${angle} ${c.x} ${c.y})` : undefined}>
 					<rect class="oxidian-drawing-selection" x={tl.x - 4} y={tl.y - 4} width={b.w * camera.zoom + 8} height={b.h * camera.zoom + 8} />
 					<!-- (Ideas are sized and placed by their map: no handles.) -->
-					{#if tool === 'select' && !ideasOnly}
+					{#if tool === 'select' && !ideasOnly && !readOnly}
 						{@const zones = selectionZones(tl.x, tl.y, b.w * camera.zoom, b.h * camera.zoom)}
 						{#each zones.rotate as z (z.handle)}
 							<rect class="oxidian-drawing-zone" data-handle={`rotate-${z.handle}`} x={z.x} y={z.y} width={z.w} height={z.h} style:cursor={rotateCursor(z.handle, angle)} />
@@ -5789,6 +6120,10 @@
 				</g>
 			{/each}
 		</svg>
+		{#if publisher}
+			<!-- The others in the note: their pointers and what they've selected, through this person's camera. -->
+			<DrawingPeers {peers} {camera} elements={shownById} />
+		{/if}
 		{#if overlay}
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
 			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
@@ -5861,8 +6196,8 @@
 
 		<div class="oxidian-drawing-corner is-top-left">
 			<div class="oxidian-drawing-bar" role="toolbar" aria-labelledby={`${uid}-history`}>
-				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
-				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Undo" disabled={readOnly || historyVersion >= 0 && session.hostSteps >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Redo" disabled={readOnly || historyVersion >= 0 && session.hostSteps >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
 			</div>
 		</div>
 
@@ -5972,7 +6307,7 @@
 					></button>
 				{/if}
 			{/each}
-			{#if commenting}
+			{#if commenting && !readOnly}
 				<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
 				<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
 				<CommentButton
@@ -6028,14 +6363,14 @@
 			{/each}
 		</span>
 
-		<!-- Top centre: zoom, and (only while syncing) a notice when sync can't reach the server. -->
+		<!-- Top centre: zoom, and a notice while sync needs attention, or while the drawing is read-only (`drawingNotice`). -->
 		<div class="oxidian-drawing-corner is-top-center">
 			<div class="oxidian-drawing-zoom" role="group" aria-labelledby={`${uid}-zoom`}>
 				<button type="button" class="clickable-icon" aria-label="Zoom out" onclick={() => zoomBy(1 / (1 + buttonZoomStep))} {@attach icon('lucide-minus')}></button>
 				<button type="button" class="oxidian-drawing-zoom-level" aria-label={`${Math.round(camera.zoom * 100)}%, reset to 100% (right-click or Shift+F10 for more)`} onclick={() => zoomTo(1)} oncontextmenu={zoomMenu} {@attach longPressMenu({ accepts: (e) => e.pointerType === 'touch' || e.pointerType === 'pen' })}>{Math.round(camera.zoom * 100)}%</button>
 				<button type="button" class="clickable-icon" aria-label="Zoom in" onclick={() => zoomBy(1 + buttonZoomStep)} {@attach icon('lucide-plus')}></button>
 			</div>
-			<SyncNotice notice={session.syncNotice} />
+			<SyncNotice notice={drawingNotice(session.syncNotice, readOnly)} />
 		</div>
 
 		<!-- Custom colours, opened from the colour menus. -->

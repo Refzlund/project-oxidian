@@ -81,6 +81,30 @@ export function shiftFormula(input: string, dRow: number, dCol: number): string 
 }
 
 /**
+ * @description A formula as the cell at (`row`, `col`) holds it, with its own sheet's references written
+ * relative to that cell, R1C1-style (`B5` in C6 → `R[-1]C[-1]`; `$B$5` → `R4C1`; `A:A` → `C[-2]:C[-2]`): what
+ * stays the same when the cell's row or column moves and the references move with it. `{{…}}`, strings and
+ * function names are kept exactly as written; so are references to other sheets, unless `otherSheets`.
+ * → GOTCHA: neither reading alone matches every way a formula moves. Inserting, deleting or moving lines leaves
+ * a reference to another sheet as written (`=Data!B4` stays), while a sort shifts it with its row like any other
+ * (`sortRange` → `shiftFormula`: sorted to row 8 it reads `=Data!B8`). A judge of moved rows reads both ways.
+ * Inputs that aren't formulas come back unchanged.
+ * @param otherSheets - references to other sheets made relative too (`Data!B4` in C6 → `Data!R[-2]C[-1]`)
+ * @example relativeFormula('=B5*2', 5, 2) // → '=R[-1]C[-1]*2'
+ */
+export function relativeFormula(input: string, row: number, col: number, otherSheets = false): string {
+	const tokens = formulaTokens(input)
+	if (!tokens) return input
+	const part = (at: ReferencePart) =>
+		`${at.row === undefined ? '' : at.absRow ? `R${at.row}` : `R[${at.row - row}]`}${at.col === undefined ? '' : at.absCol ? `C${at.col}` : `C[${at.col - col}]`}`
+	return rewrite(input, tokens, (token) => {
+		if (token.kind !== 'reference' || (token.ref.sheet !== undefined && !otherSheets)) return null
+		const relative = token.ref.end ? `${part(token.ref.start)}:${part(token.ref.end)}` : part(token.ref.start)
+		return token.ref.sheet === undefined ? relative : `${token.ref.sheet}!${relative}`
+	})
+}
+
+/**
  * A formula after rows or columns were inserted or deleted on a sheet, as Sheets rewrites it:
  * references past the change move, ranges spanning it grow or shrink, and references to deleted
  * cells become `#REF!`. `$` doesn't matter here: the cells themselves moved.

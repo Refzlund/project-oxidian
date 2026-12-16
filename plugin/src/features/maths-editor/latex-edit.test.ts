@@ -128,7 +128,9 @@ describe('what a field writes into the note', () => {
 	test('placeholders never reach the note; the groups they were in stay', () => {
 		expect(withoutPlaceholders('\\frac{\\placeholder{}}{x}')).toBe('\\frac{}{x}')
 		expect(withoutPlaceholders('{\\placeholder{}}^{14}C')).toBe('{}^{14}C')
-		expect(withoutPlaceholders('\\sqrt[\\placeholder{}]{x}')).toBe('\\sqrt[]{x}')
+		// An optional argument's box stays a group: a field doesn't keep `\sqrt[]{x}` as written, so the field
+		// closed as soon as a root of any degree was picked into it.
+		expect(withoutPlaceholders('\\sqrt[\\placeholder{}]{x}')).toBe('\\sqrt[{}]{x}')
 		expect(writtenLatex('\\sqrt{\\placeholder{}}', false)).toBe('\\sqrt{}')
 		expect(withoutPlaceholders('\\begin{pmatrix}\\placeholder{} & 2\\\\ 3 & \\placeholder{}\\end{pmatrix}')).toBe('\\begin{pmatrix} & 2\\\\ 3 & \\end{pmatrix}')
 	})
