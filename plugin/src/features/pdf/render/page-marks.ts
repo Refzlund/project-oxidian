@@ -109,7 +109,9 @@ export function markLine(style: TextMarkStyle, quad: UserRect, matrix: Matrix): 
 }
 
 /**
- * The boxes to draw on one page, covers first (they sit on the page), then highlights over them.
+ * The boxes to draw on one page, covers first (they sit on the page), then highlights over them, then the
+ * underlines, strikethroughs and squiggles: a line on words that are highlighted too stays over the highlight
+ * whichever was made first (the page layer draws the lines in one layer, placed where the first comes).
  * @param annotations - placed annotations (any kinds; others are skipped)
  * @param page - the 1-based page
  * @param matrix - the page's `displayMatrix` (its `/Rotate` and the view's turn)
@@ -117,6 +119,7 @@ export function markLine(style: TextMarkStyle, quad: UserRect, matrix: Matrix): 
 export function pageMarkShapes(annotations: readonly Annotation[], page: number, matrix: Matrix): PageMarkShape[] {
 	const covers: CoverMark[] = []
 	const highlights: HighlightMark[] = []
+	const lines: HighlightMark[] = []
 	for (const annotation of annotations) {
 		if (annotation.page !== page || annotation.unplaced) continue
 		if (annotation.type === 'cover') {
@@ -127,11 +130,13 @@ export function pageMarkShapes(annotations: readonly Annotation[], page: number,
 			const style = highlight.style ?? 'highlight'
 			for (const quad of highlight.quads) {
 				const line = markLine(style, quad, matrix)
-				highlights.push({ kind: 'highlight', id: highlight.id, box: rectToDisplay(matrix, quad), style, color: highlight.color, unverified: !!highlight.unverified, ...(line ? { line } : {}) })
+				const shape: HighlightMark = { kind: 'highlight', id: highlight.id, box: rectToDisplay(matrix, quad), style, color: highlight.color, unverified: !!highlight.unverified, ...(line ? { line } : {}) }
+				if (line) lines.push(shape)
+				else highlights.push(shape)
 			}
 		}
 	}
-	return [...covers, ...highlights]
+	return [...covers, ...highlights, ...lines]
 }
 
 /** The areas of one page marked for redaction, one box per rectangle. */

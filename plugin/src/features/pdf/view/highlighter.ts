@@ -12,7 +12,7 @@ import { areaAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type A
 import { AreaSelection } from './area-selection.svelte'
 import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from './extensions'
 import { popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
-import { coveringMarks, highlightAt, highlightSelection, markSelection } from './highlights'
+import { exactMarks, highlightAt, highlightSelection, markSelection, marksOn, marksSelection, stretchMates } from './highlights'
 import { markStyleOf, selectsText } from './host-tools'
 import type { KeyCapture } from './keys-capture'
 import { withMarkResized, type Stretch } from './mark-ends'
@@ -29,6 +29,7 @@ import { copyRegionItemId } from './selection-items'
 import { SelectionPopupState } from './selection-popup.svelte'
 import type { PdfTextSelection } from './text-selection'
 import { watch } from './watch.svelte'
+import { WordSelection } from './word-select'
 
 /*
 	──────────────────────────────
@@ -49,18 +50,22 @@ import { watch } from './watch.svelte'
 	→ KEY: what the pop-up acts on is read when it opens and kept: pressing a button in it neither moves the
 	  focus nor clears the selection, but even a selection that changes meanwhile can't change what is marked.
 	→ NOTE: the colour picked last (and the custom colours used lately) are this device's, for every PDF.
-	→ KEY: what the pop-up shows picked is what the text has now (`SelectionPopupState.show`), never a colour or
-	  style picked for other text: a lit button means the text has that mark. Its style buttons mark in the
-	  colour picked last; its colours mark in the style the text has, or as a plain highlight. A lit style
-	  button takes that style off (the marks in it covering the text, whole), as a toggle does.
+	→ KEY: what the pop-up shows picked is what the words have now (`SelectionPopupState.refresh`), never a colour
+	  or style picked for other text: a lit style button means the words have a mark in that style.
+	→ KEY: several marks on the same words (design → Text highlights, "Several marks on the same words"): the
+	  pop-up stays open after each change, on the marks it made (`focus`, outlined, with handles), so another
+	  can be added without selecting the text again. A colour colours the marks it is on; over selected text, it
+	  highlights it. A style button not lit adds a mark in that style over the same words, in the colour
+	  ringed (or the colour picked last). A lit one takes that style off (its marks covering the words, whole):
+	  the pop-up then stays on the words' other marks, and closes when none is left.
 	→ KEY: each change made here (marked, recoloured, restyled, resized, deleted) is one step of the editor's
 	  undo (`mark-history.ts`), in one order with ink.
 	→ KEY: a highlight clicked has a handle at each end (`mark-handles.ts`): dragging one moves that end over the
-	  page's text, and the pop-up stays out of the way until it's let go. A cleared area or redaction mark
-	  clicked is moved and resized the same way (`rect-handles.ts`): with Select, a press on it (not on a shape
-	  over it) moves it. A cleared area moved takes the paper's colour around its new place, sampled as a new
-	  one's is, once it's there. A redaction mark made from text keeps its shape: its words are what the
-	  redacted copy checks are gone.
+	  page's text, with every other mark on exactly those words (`stretchMates`), and the pop-up stays out of the
+	  way until it's let go. A cleared area or redaction mark clicked is moved and resized the same way
+	  (`rect-handles.ts`): with Select, a press on it (not on a shape over it) moves it. A cleared area moved
+	  takes the paper's colour around its new place, sampled as a new one's is, once it's there. A redaction
+	  mark made from text keeps its shape: its words are what the redacted copy checks are gone.
 	→ KEY: with the pointer tool, a shape over a highlight or area is the editor's: clicking it selects the
 	  shape, never what's under it, or Delete would delete what the person doesn't see selected. A press
 	  elsewhere lets go of what was clicked, for the same reason.
@@ -129,6 +134,8 @@ export class Highlighter {
 	#resizing = false
 	/** The handles on a cleared area or redaction mark clicked; made when the view listens. */
 	#areaHandles: RectHandles | null = null
+	/** Keeps a double-click's selection to its words (`word-select.ts`). */
+	readonly #words = new WordSelection()
 
 	constructor(private host: HighlighterHost) {
 		this.#memory = readColourMemory(host.app.loadLocalStorage(colourMemoryKey))
@@ -150,9 +157,18 @@ export class Highlighter {
 		const { el, session } = this.host
 		const shown = mount(SelectionPopup, { target: el, props: { popup: this.popup } })
 		owner.register(() => void unmount(shown))
-		// (After the press ends the selection is final; the browser updates it after the event.)
+		// (After the press ends the selection is final; the browser updates it after the event. A double-click's is
+		// kept to its words first: the clicks are counted by `mouseup`, which comes after `pointerup`.)
+		owner.registerDomEvent(el, 'pointerdown', (e) => {
+			if (pressEndsSelection(e.target)) this.#words.pressed(e)
+		})
+		owner.registerDomEvent(el, 'mouseup', (e) => this.#words.released(e))
 		owner.registerDomEvent(el, 'pointerup', (e) => {
-			if (pressEndsSelection(e.target)) window.setTimeout(() => void this.#readNative(), 0)
+			if (!pressEndsSelection(e.target)) return
+			window.setTimeout(() => {
+				this.#settleWords()
+				void this.#readNative()
+			}, 0)
 		})
 		owner.registerDomEvent(el.ownerDocument, 'selectionchange', () => this.#selectionChanged())
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
@@ -167,7 +183,8 @@ export class Highlighter {
 			worldAt: (x, y) => this.host.context.worldAt(x, y),
 			pan: (dx, dy) => this.#pan(dx, dy),
 			dragging: (on) => this.#holdPopup(on),
-			resize: (id, text, stretch) => this.resizeMark(id, text, stretch)
+			resize: (id, text, stretch) => this.resizeMark(id, text, stretch),
+			mates: (mark) => stretchMates(this.#shownAnnotations(), mark)
 		})
 		this.#handles.listen(owner)
 		this.#areaHandles = new RectHandles({
@@ -193,7 +210,7 @@ export class Highlighter {
 		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressedOnArea(e), { capture: true })
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
-		owner.register(watch(() => this.host.opened()?.store.companion, () => this.#followHighlight()))
+		owner.register(watch(() => this.host.opened()?.store.companion, () => this.#follow()))
 		// A clicked mark hidden (a *Show* toggle turned off) is let go: Delete never deletes what can't be seen.
 		owner.register(
 			watch(
@@ -203,18 +220,24 @@ export class Highlighter {
 				}
 			)
 		)
-		// What's selected is outlined on the pages: the highlight clicked, else the areas.
-		owner.register(watch(() => this.popup.selection?.highlight?.id ?? this.areas.ids, (ids) => this.host.opened()?.layer.setSelected(ids)))
+		// What's selected is outlined on the pages: the text marks the pop-up is on, else the areas.
+		owner.register(watch(() => (this.popup.focus.length ? this.popup.focus.map((mark) => mark.id) : this.areas.ids), (ids) => this.host.opened()?.layer.setSelected(ids)))
 	}
 
 	/**
-	 * Moves a text mark's ends over other words of its page (its handles dragged), as one undo step; its id,
-	 * colour, style and comment stay (`mark-ends.ts` `withMarkResized`). Says so when the note refuses it.
+	 * Moves a text mark's ends over other words of its page (its handles dragged), with every other mark shown on
+	 * exactly its words (`stretchMates`: a highlight and an underline made together stay together), as one undo
+	 * step; their ids, colours, styles and comments stay (`mark-ends.ts` `withMarkResized`). Says so when the
+	 * note refuses it.
 	 * @param text - the mark's page's text, as the stretch was found in
 	 */
 	resizeMark(id: string, text: PageText, stretch: Stretch): void {
-		if (!this.host.opened()?.store) return
-		if (!changeMarks(this.#store, this.host.session, (companion) => withMarkResized(companion, id, text, stretch), this.#refused)) this.host.refused()
+		const store = this.host.opened()?.store
+		const mark = store?.companion.annotations.find((a): a is HighlightAnnotation => a.id === id && a.type === 'highlight')
+		if (!store || !mark) return
+		const ids = [id, ...stretchMates(this.#shownAnnotations(), mark).map((mate) => mate.id)]
+		if (!changeMarks(this.#store, this.host.session, (companion) => ids.reduce((c, each) => withMarkResized(c, each, text, stretch), companion), this.#refused)) this.host.refused()
+		this.#follow()
 	}
 
 	/** The highlight clicked, while it's shown: the one whose ends have handles. Reads `$state`. */
@@ -357,6 +380,13 @@ export class Highlighter {
 
 	/* ── Reading what's selected ─────────────────────────────────────────── */
 
+	/** A press ended: a double-click's selection is kept to its words, a Shift-click after one extends it by words. */
+	#settleWords(): void {
+		const native = this.host.el.ownerDocument.getSelection()
+		const pages = this.host.el.querySelector('.oxidian-pdf-pages')
+		if (native && pages) this.#words.settle(native, pages)
+	}
+
 	/** A press ended: text selected on the pages opens the pop-up, or is marked at once by a text-marking tool. */
 	async #readNative(): Promise<void> {
 		const opened = this.host.opened()
@@ -381,25 +411,40 @@ export class Highlighter {
 		})
 	}
 
-	/** The selected text went (a click elsewhere): its pop-up closes. A highlight's pop-up stays. */
+	/** The selected text went (a click elsewhere): its pop-up closes. A pop-up on text marks stays. */
 	#selectionChanged(): void {
-		if (!this.popup.selection || this.popup.selection.highlight) return
+		if (!this.popup.selection || this.popup.focus.length) return
 		const native = this.host.el.ownerDocument.getSelection()
 		if (!native || native.isCollapsed) this.close()
 	}
 
 	/* ── The pop-up ──────────────────────────────────────────────────────── */
 
-	#open(selection: PdfTextSelection, anchor: () => { left: number; top: number; right: number; bottom: number } | null): void {
+	/**
+	 * Opens the pop-up on selected text, or on text marks (`focus`; by default the selection's highlight).
+	 * @param anchor - where it points, asked again whenever the camera moves
+	 */
+	#open(selection: PdfTextSelection, anchor: () => { left: number; top: number; right: number; bottom: number } | null, focus?: readonly HighlightAnnotation[]): void {
 		this.#anchor = anchor
 		this.areas.set([])
-		this.popup.show(selection, { items: selectionItemsFor(selection, this.host.context), colours: popupColours(this.#memory.recent), annotations: this.#shownAnnotations() })
+		this.popup.show(selection, { items: selectionItemsFor(selection, this.host.context), colours: popupColours(this.#memory.recent), annotations: this.#shownAnnotations(), ...(focus ? { focus } : {}) })
 		this.#place()
+	}
+
+	/**
+	 * Moves the pop-up onto text marks (one per page), as after marking selected text: the text is let go, so the
+	 * marks show in their colours, outlined; a single one gets its handles.
+	 * @param text - the words as quoted, kept from the selection they were made from (else their quotes')
+	 */
+	#onMarks(marks: readonly HighlightAnnotation[], text?: string): void {
+		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		const ids = marks.map((mark) => mark.id)
+		this.#open({ ...marksSelection(marks), ...(text !== undefined ? { text } : {}) }, () => this.#clientBox(ids), marks)
 	}
 
 	/** Opens the pop-up over a cleared area or redaction mark clicked: it can be deleted. */
 	#openArea(area: AreaAnnotation): void {
-		this.#anchor = () => this.#clientBox(area.id)
+		this.#anchor = () => this.#clientBox([area.id])
 		const { popup } = this
 		popup.selection = null
 		popup.items = []
@@ -421,44 +466,69 @@ export class Highlighter {
 		this.popup.anchor = edgesIn(rect, box)
 	}
 
+	/**
+	 * A colour (design → Text highlights): it colours the marks the pop-up is on; over selected text, it
+	 * highlights the text (recolouring a highlight exactly there), and the pop-up is then on that highlight.
+	 * Either way it is the colour ringed, which the style buttons mark in next.
+	 */
 	#pickColour(colour: string): void {
 		const selection = this.popup.selection
 		if (!selection) return
 		this.#remember(colour)
-		if (selection.highlight) {
-			this.#update(selection.highlight, { color: colour })
+		const focus = new Set(this.popup.focus.map((mark) => mark.id))
+		if (focus.size) {
+			this.#recolour(focus, colour)
+			this.#follow()
 			return
 		}
-		// (In the style the text has, or a plain highlight: never a style remembered from other text.)
-		this.#mark(selection, colour, this.popup.style ?? 'highlight')
-		this.close(true)
-	}
-
-	#pickStyle(style: TextMarkStyle): void {
-		const selection = this.popup.selection
-		if (!selection) return
-		// The style lit, picked again, is taken off (a toggle), never stacked: the text's marks in it go.
-		if (this.popup.style === style) {
-			this.#unmark(selection, style)
-			return
-		}
-		this.popup.style = style
-		if (selection.highlight) {
-			this.#update(selection.highlight, { style })
-			return
-		}
-		this.#mark(selection, this.#memory.last, style)
-		this.close(true)
+		this.#markAndStay(selection, colour, 'highlight')
 	}
 
 	/**
-	 * Takes a style off: the highlight clicked, or the marks in that style covering the selected text
-	 * (`coveringMarks`), whole, as one step. A mark running past the selection goes whole too: a mark is never cut.
+	 * A style (design → Text highlights): not lit, it adds a mark in it over the same words, in the colour ringed
+	 * (or, with none, the colour picked last), and the pop-up is then on it. Lit, it takes the style off.
+	 */
+	#pickStyle(style: TextMarkStyle): void {
+		const selection = this.popup.selection
+		if (!selection) return
+		// (Lit, picked again, is taken off, as a toggle; marks are stacked in other styles only.)
+		if (style in this.popup.styles) {
+			this.#unmark(selection, style)
+			return
+		}
+		this.#markAndStay(selection, this.popup.colour ?? this.#memory.last, style)
+	}
+
+	/**
+	 * Marks the words the pop-up is on (`markSelection`, one undo step) and keeps it open, on the marks made, so
+	 * another can be added there.
+	 */
+	#markAndStay(selection: PdfTextSelection, colour: string, style: TextMarkStyle): void {
+		const store = this.host.opened()?.store
+		if (!store) return
+		let ids: string[] = []
+		const edit = (companion: Companion) => {
+			const marked = markSelection(companion, selection, colour, style, newId)
+			ids = marked.ids
+			return marked.companion
+		}
+		if (!changeMarks(this.#store, this.host.session, edit, this.#refused)) {
+			this.host.refused()
+			return
+		}
+		const annotations = this.host.opened()?.store.companion.annotations ?? []
+		const marks = ids.map((id) => annotations.find((a): a is HighlightAnnotation => a.id === id && a.type === 'highlight')).filter((mark) => !!mark)
+		if (marks.length) this.#onMarks(marks, selection.text)
+		else this.close(true)
+	}
+
+	/**
+	 * Takes a style off: every shown mark in it on the words (`marksOn`), whole, as one step. A mark running past
+	 * the words goes whole too: a mark is never cut. The pop-up stays (`#follow`).
 	 */
 	#unmark(selection: PdfTextSelection, style: TextMarkStyle): void {
-		const covering = selection.highlight ? [selection.highlight] : (coveringMarks(this.#shownAnnotations(), selection) ?? [])
-		this.#removeIds(new Set(covering.filter((mark) => (mark.style ?? 'highlight') === style).map((mark) => mark.id)))
-		this.close(!selection.highlight)
+		this.#removeIds(new Set(marksOn(this.#shownAnnotations(), selection, style).map((mark) => mark.id)))
+		this.#follow()
 	}
 
 	#run(item: PdfSelectionItem): void {
@@ -468,10 +538,18 @@ export class Highlighter {
 		Promise.resolve(item.run(selection, this.host.context)).catch((error: unknown) => console.error(`[Oxidian] PDFs: “${item.label}” failed`, error))
 	}
 
-	/** Deletes what was clicked: a highlight, or a cleared area (its original comes back) or redaction mark. */
+	/**
+	 * Deletes what the pop-up is on: its text marks (it then stays on the words' other marks, `#follow`), or a
+	 * cleared area (its original comes back) or redaction mark.
+	 */
 	#remove(): void {
-		const highlight = this.popup.selection?.highlight?.id
-		const ids = highlight ? [highlight] : this.areas.ids.length ? this.areas.ids : this.popup.area ? [this.popup.area.id] : []
+		const focus = this.popup.focus.map((mark) => mark.id)
+		if (focus.length) {
+			this.#removeIds(new Set(focus))
+			this.#follow()
+			return
+		}
+		const ids = this.areas.ids.length ? this.areas.ids : this.popup.area ? [this.popup.area.id] : []
 		if (!ids.length) return
 		this.#removeIds(new Set(ids))
 		this.close()
@@ -510,32 +588,25 @@ export class Highlighter {
 		if (!changeMarks(this.#store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) this.host.refused()
 	}
 
-	/** Recolours or restyles a highlight (a plain highlight is stored without a style). */
-	#update(highlight: HighlightAnnotation, change: { color?: string; style?: TextMarkStyle }): void {
+	/** Recolours text marks, as one undo step. */
+	#recolour(ids: ReadonlySet<string>, colour: string): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		const accepted = changeMarks(this.#store, this.host.session, (companion) => ({
-			...companion,
-			annotations: companion.annotations.map((a) => {
-				if (a.id !== highlight.id) return a
-				const next = { ...a, ...change } as HighlightAnnotation
-				if (next.style === 'highlight') delete next.style
-				return next
-			})
-		}), this.#refused)
+		const accepted = changeMarks(this.#store, this.host.session, (companion) => ({ ...companion, annotations: companion.annotations.map((a) => (ids.has(a.id) && a.type === 'highlight' ? ({ ...a, color: colour } as HighlightAnnotation) : a)) }), this.#refused)
 		if (!accepted) this.host.refused()
 	}
 
 	/**
-	 * What was clicked changed in the note (undo in another pane, the note edited): the pop-up shows it as it is
-	 * now, or closes when it's gone.
+	 * What the pop-up is on changed in the note (a change made here, undo in another pane, the note edited): it
+	 * shows it as it is now. Text marks of it gone, it moves to the other marks on exactly its words
+	 * (`exactMarks`), or closes when none is left; over selected text, it shows lit what the text has now.
 	 */
-	#followHighlight(): void {
+	#follow(): void {
 		const annotations = this.host.opened()?.store.companion.annotations ?? []
 		this.areas.keep((id) => annotations.some((a) => a.id === id && !a.unplaced))
 		const area = this.popup.area
 		if (area) {
-			const now = this.host.opened()?.store.companion.annotations.find((a) => a.id === area.id) as AreaAnnotation | undefined
+			const now = annotations.find((a) => a.id === area.id) as AreaAnnotation | undefined
 			if (!now || now.unplaced) this.close()
 			else if (now !== area) {
 				this.popup.area = now
@@ -544,25 +615,33 @@ export class Highlighter {
 			}
 			return
 		}
-		const highlight = this.popup.selection?.highlight
-		if (!highlight) return
-		const now = this.host.opened()?.store.companion.annotations.find((a) => a.id === highlight.id) as HighlightAnnotation | undefined
-		if (!now || now.unplaced) {
+		const { selection, focus } = this.popup
+		if (!selection) return
+		const shown = this.#shownAnnotations()
+		if (!focus.length) {
+			this.popup.refresh(shown)
+			return
+		}
+		const now = focus.map((mark) => shown.find((a): a is HighlightAnnotation => a.id === mark.id && a.type === 'highlight' && !a.unplaced)).filter((mark) => !!mark)
+		if (now.length === focus.length && now.every((mark, i) => mark === focus[i])) {
+			this.popup.refresh(shown)
+			return
+		}
+		const next = now.length ? now : (exactMarks(shown, selection) ?? [])
+		if (!next.length) {
 			this.close()
 			return
 		}
-		if (now === highlight) return
-		this.popup.selection = highlightSelection(now)
-		this.popup.colour = now.color
-		this.popup.style = now.style ?? 'highlight'
+		// (The words unchanged, as quoted from the selection they were made from, are kept.)
+		const same = next.length === selection.parts.length && next.every((mark, i) => mark.quote.exact === selection.parts[i]?.quote.exact)
 		// (Resized, its lines moved: the pop-up points at them again.)
-		this.#place()
+		this.#onMarks(next, same ? selection.text : undefined)
 	}
 
 	/** Whether the highlight, cleared area or redaction mark clicked, or an area selected, is hidden now. */
 	#clickedHidden(): boolean {
-		const mark = this.popup.area ?? this.popup.selection?.highlight
-		if (mark && this.host.hides(mark)) return true
+		const marks = this.popup.area ? [this.popup.area] : this.popup.focus
+		if (marks.some((mark) => this.host.hides(mark))) return true
 		if (!this.areas.ids.length) return false
 		const annotations = this.host.opened()?.store.companion.annotations ?? []
 		return annotations.some((a) => this.areas.has(a.id) && this.host.hides(a))
@@ -607,7 +686,7 @@ export class Highlighter {
 			return true
 		}
 		if (mark.type === 'highlight') {
-			this.#open(highlightSelection(mark), () => this.#clientBox(mark.id))
+			this.#open(highlightSelection(mark), () => this.#clientBox([mark.id]))
 			return true
 		}
 		this.areas.set([mark.id])
@@ -620,21 +699,21 @@ export class Highlighter {
 	 * and Shift, the areas selected stay: the press adds to the selection.
 	 */
 	#pressed(e: PointerEvent): void {
-		const clicked = this.popup.area?.id ?? this.popup.selection?.highlight?.id
-		if ((!clicked && !this.areas.ids.length) || !pressEndsSelection(e.target)) return
-		if (e.shiftKey && !clicked && this.host.session.activeTool === 'select') return
+		const clicked = this.popup.area ? [this.popup.area.id] : this.popup.focus.map((mark) => mark.id)
+		if ((!clicked.length && !this.areas.ids.length) || !pressEndsSelection(e.target)) return
+		if (e.shiftKey && !clicked.length && this.host.session.activeTool === 'select') return
 		const world = this.host.context.worldAt(e.clientX, e.clientY)
 		const under = world && this.#markUnder(world)?.id
-		if (under && (under === clicked || (!clicked && this.areas.has(under)))) return
+		if (under && (clicked.includes(under) || (!clicked.length && this.areas.has(under)))) return
 		this.close()
 	}
 
-	/** A highlight's lines (or an area's rectangles), together, in client pixels; null when it isn't placed. */
-	#clientBox(id: string): { left: number; top: number; right: number; bottom: number } | null {
-		const marked = this.host.opened()?.store.companion.annotations.find((a) => a.id === id)
+	/** Text marks' lines (or an area's rectangles), together, in client pixels; null when none is placed. */
+	#clientBox(ids: readonly string[]): { left: number; top: number; right: number; bottom: number } | null {
+		const marked = (this.host.opened()?.store.companion.annotations ?? []).filter((a) => ids.includes(a.id))
 		const background = this.host.el.querySelector('.oxidian-drawing-background')?.getBoundingClientRect()
-		if (!marked || !background) return null
-		const boxes = rectsOf(marked).flatMap((rect) => this.host.context.worldBox(marked.page, rect) ?? [])
+		if (!marked.length || !background) return null
+		const boxes = marked.flatMap((mark) => rectsOf(mark).flatMap((rect) => this.host.context.worldBox(mark.page, rect) ?? []))
 		if (!boxes.length) return null
 		const { x, y, zoom } = this.host.session.camera
 		const left = Math.min(...boxes.map((b) => b.x))
@@ -664,7 +743,7 @@ export class Highlighter {
 			return true
 		}
 		if (!down || (!this.popup.selection && !this.popup.area)) return false
-		const action = popupKey(e, { colours: !!this.popup.selection, deletes: !!this.popup.selection?.highlight || !!this.popup.area })
+		const action = popupKey(e, { colours: !!this.popup.selection, deletes: this.popup.focus.length > 0 || !!this.popup.area })
 		if (!action) return false
 		if (action.kind === 'copy-embed') {
 			const copy = this.popup.items.find((item) => item.id === copyRegionItemId)

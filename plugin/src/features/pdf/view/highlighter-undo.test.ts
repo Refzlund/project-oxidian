@@ -48,13 +48,16 @@ function setUp() {
 		}
 	}
 	const history = new History<string>()
-	const doc = { getSelection: () => ({ removeAllRanges() {} }) }
+	let cleared = 0
+	const doc = { getSelection: () => ({ removeAllRanges: () => cleared++ }) }
+	const box = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 })
 	const host = {
 		app: { loadLocalStorage: () => null, saveLocalStorage() {} },
 		opened: () => ({ store, layer: { setSelected() {} } }),
 		session: { activeTool: 'pdf-select-text', camera: { x: 0, y: 0, zoom: 1 }, recordStep: (step: HostStep) => history.pushStep(step) },
-		el: { ownerDocument: doc },
-		context: {},
+		// (A box to point at: the pop-up stays open on the marks it made only while it has somewhere to point.)
+		el: { ownerDocument: doc, querySelector: () => ({ getBoundingClientRect: box }), getBoundingClientRect: box },
+		context: { worldBox: (_page: number, [l, b, r, t]: number[]) => ({ x: l, y: 792 - t, w: r - l, h: t - b }) },
 		elements: () => [],
 		hides: () => false,
 		refused() {}
@@ -63,7 +66,7 @@ function setUp() {
 	/** Opens the pop-up on text, or on a highlight clicked, as the page's listeners do. */
 	const open = (selection: PdfTextSelection) => highlighter.popup.show(selection, { items: [], colours: ['yellow', 'red'], annotations: store.companion.annotations })
 	const marks = () => store.companion.annotations as HighlightAnnotation[]
-	return { highlighter, history, open, marks }
+	return { highlighter, history, open, marks, cleared: () => cleared }
 }
 
 describe('Ctrl+Z after the selection pop-up', () => {
@@ -105,7 +108,7 @@ describe('a lit style button takes the style off (a toggle), as one undo step', 
 		open(contrast)
 		highlighter.popup.actions.pickStyle('underline')
 		open(contrast)
-		expect(highlighter.popup.style).toBe('underline')
+		expect(highlighter.popup.styles).toEqual({ underline: 'yellow' })
 		highlighter.popup.actions.pickStyle('underline')
 		expect(marks()).toEqual([])
 		expect(history.undo('ink')).toBe('ink')
@@ -115,37 +118,151 @@ describe('a lit style button takes the style off (a toggle), as one undo step', 
 		expect(marks()).toEqual([])
 	})
 
-	test('on a highlight clicked, its lit style deletes it', () => {
+	test('on a highlight clicked, its lit style deletes it, and with nothing left on the words the pop-up closes', () => {
 		const { highlighter, open, marks } = setUp()
 		open(contrast)
 		highlighter.popup.actions.pickStyle('strike')
 		open({ ...contrast, highlight: marks()[0] })
 		highlighter.popup.actions.pickStyle('strike')
 		expect(marks()).toEqual([])
-	})
-
-	test('a style that isn’t lit still changes the mark: Underline on highlighted text restyles it', () => {
-		const { highlighter, open, marks } = setUp()
-		open(contrast)
-		highlighter.popup.actions.pickColour('yellow')
-		open(contrast)
-		expect(highlighter.popup.style).toBe('highlight')
-		highlighter.popup.actions.pickStyle('underline')
-		expect(marks()).toMatchObject([{ style: 'underline', color: 'yellow' }])
-		expect(marks()).toHaveLength(1)
+		expect(highlighter.popup.selection).toBeNull()
 	})
 
 	test('a word inside an underlined sentence: the sentence’s underline goes whole (a mark is never cut)', () => {
 		const { highlighter, open, marks } = setUp()
 		const sentence: PdfTextSelection = { ...contrast, parts: [{ ...contrast.parts[0], selection: [3, 5, 6, 2] }] }
 		open(sentence)
-		highlighter.popup.actions.pickStyle('underline')
-		open(sentence)
 		highlighter.popup.actions.pickColour('red')
+		highlighter.popup.actions.pickStyle('underline')
+		highlighter.popup.actions.pickStyle('highlight')
+		expect(marks()).toMatchObject([{ style: 'underline', color: 'red' }])
 		open(contrast)
-		expect([highlighter.popup.colour, highlighter.popup.style]).toEqual(['red', 'underline'])
+		expect([highlighter.popup.colour, highlighter.popup.styles]).toEqual(['red', { underline: 'red' }])
 		highlighter.popup.actions.pickStyle('underline')
 		expect(marks()).toEqual([])
+	})
+})
+
+describe('several marks on the same words, from the one pop-up (Arthur, 2026-12-16: "a yellow highlight, a red underline, etc.")', () => {
+	test('yellow, Underline, red, Strikethrough: a yellow highlight, a red underline and a red strikethrough, the pop-up open throughout', () => {
+		const { highlighter, history, open, marks, cleared } = setUp()
+		const { popup } = highlighter
+		open(contrast)
+		popup.actions.pickColour('yellow')
+		// The pop-up stays, now on the highlight made; the text is let go, so the highlight shows.
+		expect(cleared()).toBe(1)
+		expect(popup.focus.map((m) => m.id)).toEqual([marks()[0].id])
+		expect([popup.colour, popup.styles]).toEqual(['yellow', { highlight: 'yellow' }])
+		popup.actions.pickStyle('underline')
+		expect(marks()).toMatchObject([{ color: 'yellow' }, { style: 'underline', color: 'yellow' }])
+		popup.actions.pickColour('red')
+		popup.actions.pickStyle('strike')
+		expect(marks()).toMatchObject([{ color: 'yellow' }, { style: 'underline', color: 'red' }, { style: 'strike', color: 'red' }])
+		// Each its own mark, on the same characters.
+		expect(new Set(marks().map((m) => m.id)).size).toBe(3)
+		expect(marks().every((m) => JSON.stringify(m.selection) === '[4,0,4,8]')).toBe(true)
+		expect(popup.styles).toEqual({ highlight: 'yellow', underline: 'red', strike: 'red' })
+		expect(popup.selection?.highlight?.style).toBe('strike')
+		// Four actions, four undo steps, last first.
+		history.undo('ink')
+		expect(marks()).toHaveLength(2)
+		history.undo('ink')
+		expect(marks()).toMatchObject([{ color: 'yellow' }, { style: 'underline', color: 'yellow' }])
+		history.undo('ink')
+		expect(marks()).toHaveLength(1)
+		history.undo('ink')
+		expect(marks()).toEqual([])
+		expect(history.canUndo).toBe(false)
+	})
+
+	test('a colour colours the mark the pop-up is on, never another on the same words', () => {
+		const { highlighter, open, marks } = setUp()
+		const { popup } = highlighter
+		open(contrast)
+		popup.actions.pickColour('yellow')
+		popup.actions.pickStyle('underline')
+		// Clicked again: the topmost (the underline) is what it's on.
+		open({ ...contrast, highlight: marks()[1] })
+		popup.actions.pickColour('red')
+		expect(marks()).toMatchObject([{ color: 'yellow' }, { style: 'underline', color: 'red' }])
+		// On the highlight clicked, a colour recolours the highlight.
+		open({ ...contrast, highlight: marks()[0] })
+		popup.actions.pickColour('blue')
+		expect(marks()).toMatchObject([{ color: 'blue' }, { style: 'underline', color: 'red' }])
+	})
+
+	test('over selected text, a colour highlights it: a highlight exactly there is recoloured, an underline there gets a highlight beside it', () => {
+		const { highlighter, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('underline')
+		open(contrast)
+		highlighter.popup.actions.pickColour('yellow')
+		expect(marks()).toMatchObject([{ style: 'underline' }, { color: 'yellow' }])
+		expect(marks()[1].style).toBeUndefined()
+		open(contrast)
+		highlighter.popup.actions.pickColour('green')
+		expect(marks()).toHaveLength(2)
+		expect(marks()[1]).toMatchObject({ color: 'green' })
+	})
+
+	test('a style button marks in the colour ringed; with none ringed, in the colour picked last', () => {
+		const { highlighter, open, marks } = setUp()
+		const { popup } = highlighter
+		open(contrast)
+		popup.actions.pickColour('red')
+		// (Picked last on this device: red. A highlight in green on other words.)
+		open({ ...contrast, parts: [{ ...contrast.parts[0], selection: [5, 0, 5, 4] }] })
+		popup.actions.pickStyle('squiggly')
+		expect(marks()[1]).toMatchObject({ style: 'squiggly', color: 'red' })
+		popup.actions.pickColour('green')
+		// On the red highlight clicked, ringed red whatever was picked last: Underline is red.
+		open({ ...contrast, highlight: marks()[0] })
+		expect(popup.colour).toBe('red')
+		popup.actions.pickStyle('underline')
+		expect(marks()[2]).toMatchObject({ style: 'underline', color: 'red' })
+	})
+
+	test('a lit style taken off the mark the pop-up is on: it moves to the other marks on the words; Delete does the same', () => {
+		const { highlighter, history, open, marks } = setUp()
+		const { popup } = highlighter
+		open(contrast)
+		popup.actions.pickColour('yellow')
+		popup.actions.pickStyle('underline')
+		popup.actions.pickStyle('strike')
+		popup.actions.pickStyle('underline')
+		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight', 'strike'])
+		// The underline it was on is gone: it is on the strikethrough now (the topmost left).
+		expect(popup.selection?.highlight?.style).toBe('strike')
+		expect(popup.styles).toEqual({ highlight: 'yellow', strike: 'yellow' })
+		popup.actions.remove()
+		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight'])
+		expect(popup.selection?.highlight?.id).toBe(marks()[0].id)
+		popup.actions.remove()
+		expect(marks()).toEqual([])
+		expect(popup.selection).toBeNull()
+		// Each one step.
+		history.undo('ink')
+		history.undo('ink')
+		history.undo('ink')
+		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight', 'underline', 'strike'])
+	})
+
+	test('a selection over two pages: a mark on each, and the pop-up stays on both', () => {
+		const { highlighter, history, open, marks } = setUp()
+		const { popup } = highlighter
+		const twoPages: PdfTextSelection = { parts: [contrast.parts[0], { page: 3, selection: [0, 0, 0, 5], quads: [[72, 700, 100, 712]], quote: { exact: 'Every', prefix: '', suffix: '' } }], text: 'Contrast\nEvery' }
+		open(twoPages)
+		popup.actions.pickColour('yellow')
+		expect(popup.focus).toHaveLength(2)
+		expect(popup.selection?.text).toBe('Contrast\nEvery')
+		popup.actions.pickStyle('underline')
+		expect(marks()).toMatchObject([{ page: 2 }, { page: 3 }, { page: 2, style: 'underline' }, { page: 3, style: 'underline' }])
+		popup.actions.pickColour('red')
+		expect(marks().slice(2)).toMatchObject([{ color: 'red' }, { color: 'red' }])
+		expect(popup.styles).toEqual({ highlight: 'yellow', underline: 'red' })
+		// One step each, both pages at once.
+		history.undo('ink')
+		expect(marks().slice(2)).toMatchObject([{ color: 'yellow' }, { color: 'yellow' }])
 	})
 })
 

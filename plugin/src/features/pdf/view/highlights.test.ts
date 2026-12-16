@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import type { HighlightAnnotation } from '../core/types'
-import { highlightAt, highlightSelection, markSelection } from './highlights'
+import { exactMarks, highlightAt, highlightSelection, markSelection, marksOn, stretchMates } from './highlights'
 import type { PdfTextSelection } from './text-selection'
 
 const quote = { exact: 'conserved in every closed system', prefix: 'Energy is', suffix: 'we have measured.' }
@@ -29,16 +29,50 @@ test('a selection becomes one highlight per page, in user space, with its quote 
 	expect(companion.annotations).toEqual([])
 })
 
-test('marking an exact highlight again changes its colour and style instead of stacking another', () => {
+test('marking words again in a style they have exactly recolours that mark; in another style, a second mark is made beside it', () => {
 	const first = markSelection(emptyCompanion(), selection, 'yellow', 'underline', ids)
 	expect((first.companion.annotations[0] as HighlightAnnotation).style).toBe('underline')
-	const again = markSelection(first.companion, { ...selection, parts: [selection.parts[0]] }, '#ff00aa', 'highlight', ids)
+	const again = markSelection(first.companion, { ...selection, parts: [selection.parts[0]] }, '#ff00aa', 'underline', ids)
 	expect(again.companion.annotations).toHaveLength(2)
 	expect(again.ids).toEqual([first.ids[0]])
-	const restyled = again.companion.annotations[0] as HighlightAnnotation
-	expect(restyled.color).toBe('#ff00aa')
+	expect((again.companion.annotations[0] as HighlightAnnotation).color).toBe('#ff00aa')
+	const beside = markSelection(again.companion, { ...selection, parts: [selection.parts[0]] }, 'green', 'highlight', ids)
+	expect(beside.companion.annotations).toHaveLength(3)
+	const made = beside.companion.annotations[2] as HighlightAnnotation
+	expect(beside.ids).toEqual([made.id])
+	expect(made).toMatchObject({ color: 'green', selection: [0, 10, 3, 6] })
 	// A plain highlight is written without a style, as the design's note shows.
-	expect('style' in restyled).toBe(false)
+	expect('style' in made).toBe(false)
+	// The underline is left as it was.
+	expect(beside.companion.annotations[0]).toBe(again.companion.annotations[0])
+})
+
+test('highlighting commented words colours the comment’s own colourless highlight (it counts as a plain highlight)', () => {
+	const commented = markSelection(emptyCompanion(), { ...selection, parts: [selection.parts[0]] }, 'none', 'highlight', ids)
+	const coloured = markSelection(commented.companion, { ...selection, parts: [selection.parts[0]] }, 'yellow', 'highlight', ids)
+	expect(coloured.companion.annotations).toHaveLength(1)
+	expect(coloured.ids).toEqual(commented.ids)
+})
+
+test('the marks on words: those on exactly them (topmost), every one in a style lying on them, and a mark’s mates', () => {
+	const word: PdfTextSelection = { parts: [{ ...selection.parts[0], selection: [1, 0, 1, 4] }], text: 'in' }
+	let companion = markSelection(emptyCompanion(), selection, 'red', 'underline', ids).companion
+	companion = markSelection(companion, word, 'yellow', 'highlight', ids).companion
+	companion = markSelection(companion, word, 'blue', 'underline', ids).companion
+	const [sentence, , highlight, wordLine] = companion.annotations as HighlightAnnotation[]
+	expect(exactMarks(companion.annotations, word)).toEqual([wordLine])
+	expect(exactMarks(companion.annotations, { ...word, parts: [{ ...word.parts[0], selection: [1, 0, 1, 3] }] })).toBeNull()
+	// Both underlines lie on the word: a lit Underline takes both off.
+	expect(marksOn(companion.annotations, word, 'underline')).toEqual([sentence, wordLine])
+	expect(stretchMates(companion.annotations, highlight)).toEqual([wordLine])
+	// A comment's own highlight, or a mark on another page, is no mate.
+	const hidden = companion.annotations.map((a) => (a === wordLine ? { ...a, color: 'none' } : a))
+	expect(stretchMates(hidden, highlight)).toEqual([])
+	// A mark stored without numbers: those on its very lines.
+	const bare = { ...highlight, id: 'bare', selection: undefined }
+	const bareMate = { ...wordLine, id: 'bare2', selection: undefined }
+	expect(stretchMates([bare, bareMate, sentence], bare)).toEqual([bareMate])
+	expect(exactMarks([bare, bareMate], highlightSelection(bare))).toEqual([bareMate])
 })
 
 test('a click hits the topmost highlight whose lines hold it, on its own page only', () => {
