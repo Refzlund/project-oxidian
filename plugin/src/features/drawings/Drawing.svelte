@@ -123,6 +123,7 @@
 	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
+	import DrawingScrollbars from './DrawingScrollbars.svelte'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -6127,6 +6128,9 @@
 		{#if overlay}
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
 			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
+		{/if}
+		{#if host.scrollBounds}
+			<DrawingScrollbars {camera} {size} bounds={host.scrollBounds()} move={(next) => (camera = next)} onwheel={onWheel} />
 		{/if}
 
 		{#if editingElement}

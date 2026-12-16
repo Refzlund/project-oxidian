@@ -104,6 +104,13 @@ export interface DrawingHost {
 
 	/** A layer the host draws under the elements, moving with the camera (a PDF's pages). */
 	background?: DrawingBackground
+	/**
+	 * Turns on scrollbars at the editor's right and bottom edges (`DrawingScrollbars.svelte`), over this world
+	 * box (a PDF's pages); null while there's nothing to scroll. Dragging a thumb pans, a click beside it pages
+	 * by a screen, and a bar hides while its axis fits in view. Asked as the editor draws, so `$state` it reads
+	 * moves the bars when it changes. Without it there are no scrollbars.
+	 */
+	scrollBounds?(): { x: number; y: number; w: number; h: number } | null
 	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
 	hostTools?: HostTool[]
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
