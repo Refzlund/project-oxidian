@@ -16,6 +16,9 @@ const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdow
 const { paletteGroups } = await import('./palette-items')
 const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField, typeInNote } = await import('../test-editor')
 const { undo } = await import('@codemirror/commands')
+const { Decoration, EditorView, WidgetType } = await import('@codemirror/view')
+const { StateField } = await import('@codemirror/state')
+type DecorationSet = import('@codemirror/view').DecorationSet
 type View = import('../test-editor').View
 type PaletteItem = import('./palette-items').PaletteItem
 
@@ -816,5 +819,62 @@ describe('where the button stands in a drawing', () => {
 		drawing.className = 'cm-editor'
 		expect(drawingPaletteRowRules.some((rule) => palette.matches(rule.when))).toBe(false)
 		drawing.remove()
+	})
+})
+
+describe('a field of an editor inside the note (a spreadsheet cell’s, in a sheet drawn in the note)', () => {
+	/**
+	 * A note with the palette, and an editor of its own drawn inside it at its end, in a block widget, as a
+	 * sheet's cell editor is: the inner editor holds `inner`.
+	 */
+	function noteAround(inner: string) {
+		let nested: View | null = null
+		/** The sheet's place in the note: a box holding the inner editor. */
+		class Sheet extends WidgetType {
+			toDOM() {
+				const box = window.document.createElement('div') as unknown as HTMLElement
+				nested = editor(inner, { parent: box })
+				return box
+			}
+		}
+		const sheet = StateField.define<DecorationSet>({
+			create: (state) => Decoration.set([Decoration.widget({ widget: new Sheet(), block: true, side: 1 }).range(state.doc.length)]),
+			update: (drawn) => drawn,
+			provide: (field) => EditorView.decorations.from(field)
+		})
+		const note = editor('Intro| here', { before: [palette(), sheet] })
+		return { note, inner: nested! as View }
+	}
+
+	test('a pick after a new empty formula there went (the search took the focus, so the formula was taken away) starts a formula there, never in the note (mutant: written into the note)', async () => {
+		const { note, inner } = noteAround('Area |')
+		typeInNote(inner, '$')
+		typeInNote(inner, '$')
+		await settle()
+		const [field] = fieldsOf(inner)
+		press(note)
+		await focusLeaves(inner, field)
+		// (Premise: the empty formula went with its field.)
+		expect(inner.state.doc.toString()).toBe('Area ')
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		expect([note.state.doc.toString(), inner.state.doc.toString()]).toEqual(['Intro here', 'Area $\\frac{}{}$'])
+		inner.destroy()
+		note.destroy()
+	})
+
+	test('Escape from the popover gives that editor the focus back: its field where it is still open, else its text (mutant: the focus lost)', async () => {
+		const { note, inner } = noteAround('Area $x$| now')
+		keyInNote(inner, 'ArrowLeft')
+		await settle()
+		press(note)
+		await focusLeaves(inner, fieldsOf(inner)[0])
+		// (Premise: the field closed as the search took the focus.)
+		expect(fieldsOf(inner).length).toBe(0)
+		latest!.target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		await settle()
+		expect([latest!.closed, fieldsOf(inner)[0]?.hasFocus()]).toEqual([true, true])
+		inner.destroy()
+		note.destroy()
 	})
 })

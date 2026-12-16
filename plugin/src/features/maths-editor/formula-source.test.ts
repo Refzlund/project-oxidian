@@ -9,6 +9,7 @@ import { useTestDom } from './test-dom'
 */
 
 useTestDom()
+const { Compartment } = await import('@codemirror/state')
 const { editor, hostsOf, typeInNote } = await import('./test-editor')
 const { blocksOf, drawnRange, formulaSource, formulasOf } = await import('./formula-state')
 type Formula = import('./formulas').Formula
@@ -92,6 +93,16 @@ describe('with a source', () => {
 		const view = editor('$$x$$|', { before: [formulaSource.of({ formulas: () => [formula] })] })
 		expect(drawnRange(view.state.doc, formula)).toEqual({ from: 0, to: 5, block: false })
 		expect(hostsOf(view).map((host) => [host.localName, host.classList.contains('is-display')])).toEqual([['span', true]])
+		view.destroy()
+	})
+
+	test('given or taken away while the editor is open (a sheet’s editor, as the maths editor starts and stops), the formulas and blocks are read again from what it has now', () => {
+		const source = new Compartment()
+		const view = editor(`|${table}`, { before: [source.of([])] })
+		view.dispatch({ effects: source.reconfigure(formulaSource.of({ formulas: () => [] })) })
+		expect([spans(view), blocksOf(view.state)]).toEqual([[], []])
+		view.dispatch({ effects: source.reconfigure([]) })
+		expect([spans(view), blocksOf(view.state).map((block) => block.kind)]).toEqual([[[table.length - 3, table.length]], ['table']])
 		view.destroy()
 	})
 

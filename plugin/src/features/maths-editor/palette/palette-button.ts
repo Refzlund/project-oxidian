@@ -37,7 +37,7 @@
 import { setIcon } from 'obsidian'
 import { EditorView, ViewPlugin, type PluginValue } from '@codemirror/view'
 import { fractionSizeAt } from '../conversions'
-import { fieldTarget } from '../field-widget'
+import { fieldTarget, openField, type FieldTarget } from '../field-widget'
 import type { MathfieldElement } from 'mathlive'
 import { isTableCell, tableCellLatex } from '../contexts'
 import { insertIntoField, insertLatex } from '../insert-maths'
@@ -297,6 +297,29 @@ export class PaletteControl {
 	}
 }
 
+/**
+ * @description The editor a formula's element is in: the note's own, or an editor inside the note (a spreadsheet
+ * cell's, in a sheet drawn in the note), whose fields the note's `fieldTarget` finds among its own.
+ * @param host - the formula's element, on the page
+ * @param editor - the note's editor, for an element in no editor (a floating field's popover)
+ */
+function editorAround(host: HTMLElement, editor: EditorView): EditorView {
+	const dom = host.closest<HTMLElement>('.cm-editor')
+	return (dom && EditorView.findFromDOM(dom)) ?? editor
+}
+
+/**
+ * @description Escape closed the popover over a field of an editor inside the note (a spreadsheet cell's): the
+ * field again, where its caret was, or the editor's text where its formula has gone (a new empty one), so the
+ * edit there goes on. Side effect: the focus.
+ * @param inside - the editor inside the note
+ * @param target - its field, as it was when the popover opened
+ */
+function refocusInside(inside: EditorView, target: FieldTarget | null) {
+	if (target?.host.isConnected && openField(target.host, target.position)) return
+	inside.focus()
+}
+
 /** Each editor's palette button, by the editor's element: a table cell's editor finds the note's around it. */
 const buttons = new WeakMap<HTMLElement, PaletteButton>()
 
@@ -373,8 +396,8 @@ class PaletteButton implements PluginValue {
 
 	/**
 	 * Where a pick goes now: the field being edited, in this editor or in a table cell's that has the
-	 * cursor; else a field of no formula of the note with the focus (a sheet's cell); else, with the cursor in
-	 * a formula's LaTeX, that LaTeX.
+	 * cursor, or in an editor inside the note (a spreadsheet cell's); else a field of no formula with the focus;
+	 * else, with the cursor in a formula's LaTeX, that LaTeX.
 	 */
 	target(): PaletteTarget {
 		const editor = cellEditor(this.view) ?? this.view
@@ -384,6 +407,9 @@ class PaletteButton implements PluginValue {
 		// (A drawing's text: the popover isn't in the editor, so Escape from its search would leave the text unfocused.)
 		const inDrawing = this.control.host !== this.view.dom
 		const pickedInto = field ?? target?.host.querySelector<MathfieldElement>('math-field') ?? null
+		// A field of an editor inside the note is that editor's: a pick after its formula went (a new empty one,
+		// taken away as the popover's search took the focus) starts a formula there, never in the note's text.
+		const inside = target ? editorAround(target.host, editor) : editor
 		return {
 			fractionSize: (chosen) => (pickedInto ? fractionSizeAt(pickedInto, chosen) : chosen),
 			insert: (latex) => {
@@ -391,10 +417,11 @@ class PaletteButton implements PluginValue {
 				else if (source) {
 					editor.dispatch(sourceInsertion(editor.state, isTableCell(editor) ? tableCellLatex(latex) : latex))
 					editor.focus()
-				} else insertLatex(editor, latex, target)
+				} else insertLatex(inside, latex, target)
 			},
 			refocus: (fromPopover) => {
 				if (field?.isConnected) field.focus()
+				else if (inside !== editor) refocusInside(inside, target)
 				else if ((inDrawing || source) && fromPopover) editor.focus()
 			}
 		}
