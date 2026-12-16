@@ -54,6 +54,8 @@ export function writeUntrackedTo(cm: EditorView, ytext: Y.Text | null, edits: re
 interface Binding {
 	path: string
 	live: LiveNote
+	/** The tab it's bound in: what Obsidian last saved from it is the merge base when it's let go (see `unbind`). */
+	view: MarkdownView
 	/** Yjs's undo, for a note in one segment; a note in several uses the editor's own. */
 	undo: Y.UndoManager | null
 	/** Stops watching the note's segments for a `\r` (see the class banner). */
@@ -221,8 +223,8 @@ export class EditorBindings {
 		try {
 			// RECOVER: a file that can't be read now isn't bound now; the next refresh tries again.
 			const disk = await this.app.vault.adapter.read(path).catch(() => null)
-			if (this.generation !== generation) return
-			if (!here()) {
+			// Switched away, or sync stopped meanwhile (and maybe started again): looked at afresh.
+			if (this.generation !== generation || !here()) {
 				moved = true
 				return
 			}
@@ -233,10 +235,9 @@ export class EditorBindings {
 			const clean = (doc: string | null) => shows(disk) || (doc !== null && shows(doc))
 			if (!clean(holder ? joinTexts(holder.live.segments()) : null)) return this.waitToBind(cm, path, !!holder)
 			const live = await engine.openNote(path)
-			if (this.generation !== generation) return live?.release()
-			if (!here()) {
+			if (this.generation !== generation || !here()) {
 				// Switched to another note (or to Reading) while this one opened: its editor holds that note's text,
-				// never this one's.
+				// never this one's. Or sync stopped meanwhile: what it opened is let go.
 				moved = true
 				live?.release()
 				return
@@ -257,7 +258,7 @@ export class EditorBindings {
 				return this.waitToBind(cm, path, !!holder)
 			}
 			this.soon.delete(cm)
-			const binding: Binding = { path, live, undo: null }
+			const binding: Binding = { path, live, view, undo: null }
 			this.configure(cm, binding)
 			this.watchLineBreaks(cm, binding)
 			this.retries.delete(path)
@@ -273,6 +274,8 @@ export class EditorBindings {
 				}
 			})
 			live.onClosed((reason) => {
+				// Its pane moved on to another note meanwhile: that note isn't the one closed.
+				if (this.bound.get(cm) !== binding) return
 				this.unbind(cm, false)
 				new Notice(reason === 'hidden' ? `You no longer have access to ${binding.path}.` : `${binding.path} was deleted.`)
 			})
@@ -349,8 +352,11 @@ export class EditorBindings {
 			// the editor was already destroyed
 		}
 		binding.undo?.destroy()
-		if (left) binding.live.close()
-		else binding.live.release()
+		if (left) return binding.live.close()
+		// The document holds every change the editor made; what Obsidian last saved from it is the base its file is
+		// merged against, so an older save isn't taken for an edit (`lastSavedData`, set by each save and load).
+		const saved = (binding.view as unknown as { lastSavedData?: string | null }).lastSavedData
+		binding.live.release(typeof saved === 'string' ? saved : cm.state.doc.toString())
 	}
 
 	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */

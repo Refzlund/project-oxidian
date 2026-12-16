@@ -151,9 +151,15 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		}
 	}
 	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
-	// Obsidian's own file, made as it opened the vault this device is joining, that only an admin may add: it just
-	// stays here, as nobody's change. Once joined, a change to it is this person's, refused and told as any.
-	if (result.code === 'forbidden' && ctx.adoptConfig && obsidianMade(ctx, path)) return;
+	if (result.code === 'forbidden' && !rec && obsidianMade(ctx, path)) {
+		// Obsidian's own file, new to the vault, that only an admin may add. Made as Obsidian opened the vault this
+		// device is joining, it's nobody's change: it just stays here, untold, and its content is kept, so the
+		// refusal at each later start stays untold too. A change to it after is this person's: told once.
+		const key = `made-here:${path}`;
+		const known = (await ctx.store.get<string>(key)) === up.hash;
+		await ctx.store.set(key, up.hash);
+		if (ctx.adoptConfig || known) return;
+	}
 	ctx.events.emit('refused', { path, code: result.code });
 }
 

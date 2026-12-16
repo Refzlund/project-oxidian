@@ -1768,7 +1768,7 @@ export class SyncEngine {
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
 		const release = live.release.bind(live);
-		const leave = (bound: boolean) => {
+		const leave = (bound: boolean, base?: string) => {
 			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
 			const left = (this.opens.get(fileId) ?? 1) - 1;
@@ -1778,19 +1778,20 @@ export class SyncEngine {
 			}
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
-			// An editor bound to the document: the document is the truth, written to the disk, and the editor's last,
-			// possibly older, save isn't read back in. One that never bound: the file may hold a save made since
-			// (queued behind this), so it's merged as any save, never written over. Either way a file missing now was
+			// An editor bound to the document that left it: the document is the truth, written to the disk, and the
+			// editor's last, possibly older, save isn't read back in. One still on the note: the file may hold a save
+			// made since (queued behind this), so it's merged as any save, never written over; against `base`, what
+			// Obsidian last saved from it, when it was bound (see `LiveNote.release`). Either way a file missing now was
 			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
 			// event does that (a look here would take a rename for a delete, and the rename for a new note).
 			this.enqueue(async () => {
-				await writeNote(this.ctx, fileId, undefined, bound, true);
+				await writeNote(this.ctx, fileId, undefined, { docWins: bound, leaving: true, base });
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
 		};
 		live.close = () => leave(true);
-		live.release = () => leave(false);
+		live.release = (base?: string) => leave(false, base);
 		return live;
 	}
 
@@ -2194,7 +2195,8 @@ export class SyncEngine {
 			this.events.emit('unsaved', { path: rec.path, copy: `.oxidian/unsaved/${rec.path}` });
 		}
 		this.events.emit('refused', { path: rec.path, code });
-		await writeNote(this.ctx, fileId, undefined, true);
+		// A file missing now was deleted meanwhile: that goes through its own look.
+		await writeNote(this.ctx, fileId, undefined, { docWins: true, leaving: true });
 	}
 
 	private async syncPath(path: string): Promise<void> {
