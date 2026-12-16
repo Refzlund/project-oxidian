@@ -1,17 +1,18 @@
 import { expect, test } from 'bun:test'
 import type { Menu, MenuItem } from 'obsidian'
-import { addTurnItems } from './display-menu'
+import { addScrollingItems, addTurnItems } from './display-menu'
 
 /** A menu that records its items: their title, icon, section and what a click does. */
 function recordingMenu() {
-	const items: { title: string; icon: string; section: string; click: () => void }[] = []
+	const items: { title: string; icon: string; section: string; checked?: boolean; click: () => void }[] = []
 	const menu = {
 		addItem(build: (item: MenuItem) => void) {
-			const entry = { title: '', icon: '', section: '', click: () => {} }
+			const entry: (typeof items)[number] = { title: '', icon: '', section: '', click: () => {} }
 			const item = {
 				setTitle: (t: string) => ((entry.title = t), item),
 				setIcon: (i: string) => ((entry.icon = i), item),
 				setSection: (s: string) => ((entry.section = s), item),
+				setChecked: (c: boolean) => ((entry.checked = c), item),
 				onClick: (run: () => void) => ((entry.click = run), item)
 			}
 			build(item as unknown as MenuItem)
@@ -45,4 +46,17 @@ test('the page in view turns on its own, or every page turns; upright again once
 	expect(again.items.at(-1)?.title).toBe('Turn every page back upright')
 	again.items.at(-1)!.click()
 	expect(done.at(-1)).toBe('upright')
+})
+
+test('how the view scrolls: the pages kept centred, or free, the one in use checked', () => {
+	const chosen: string[] = []
+	const { menu, items } = recordingMenu()
+	addScrollingItems(menu, { scrolling: () => 'center', setScrolling: (s) => chosen.push(s) })
+	expect(items.map((i) => [i.title, i.checked])).toEqual([
+		['Keep pages centred', true],
+		['Move freely', false]
+	])
+	expect(new Set(items.map((i) => i.section))).toEqual(new Set(['scroll']))
+	for (const item of items) item.click()
+	expect(chosen).toEqual(['center', 'free'])
 })

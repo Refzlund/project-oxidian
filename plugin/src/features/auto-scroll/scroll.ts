@@ -1,6 +1,13 @@
 /** Distance (px) from where the middle button went down within which nothing scrolls. Releasing inside it keeps auto-scroll on. */
 export const deadZone = 12
 
+/**
+ * On a surface (`surfaces.ts`): how far (px) a middle press moves before it's a pan, and how long (ms) it's
+ * held still before it's a hold that auto-scrolls. Moving less than this and letting go is a click.
+ */
+export const panSlop = 4
+export const holdDelay = 350
+
 const maxSpeed = 8000
 
 /** Scroll speed (px per second) along one axis, for a pointer `offset` px from the origin on that axis. */

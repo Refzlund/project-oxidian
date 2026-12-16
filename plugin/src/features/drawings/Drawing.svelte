@@ -1957,7 +1957,7 @@
 			const pinch = !ctrlHeld && Math.abs(dy) < wheelNotch
 			const notches = Math.sign(dy) * Math.min(Math.abs(dy), wheelNotch) / wheelNotch
 			zoomAt(at, pinch ? Math.exp(-dy / wheelNotch) : (1 + zoomStep) ** -notches)
-		} else camera = { ...camera, x: camera.x - dx, y: camera.y - dy }
+		} else if (!host.scrollWheel?.(e)) camera = { ...camera, x: camera.x - dx, y: camera.y - dy }
 	}
 
 	function onDoubleClick(e: MouseEvent) {

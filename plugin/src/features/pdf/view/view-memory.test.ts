@@ -10,6 +10,12 @@ test("a stored view is read back, and what doesn't fit is dropped", () => {
 	expect(readMemory(null)).toBeNull()
 })
 
+test('the scrolling chosen is kept only as one the view knows', () => {
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'free' })?.scrolling).toBe('free')
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'center' })?.scrolling).toBe('center')
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'sideways' })?.scrolling).toBeUndefined()
+})
+
 test('room to write is kept only as one of its widths', () => {
 	expect(readMemory({ cx: 1, cy: 2, zoom: 1, roomToWrite: 0.5 })?.roomToWrite).toBe(0.5)
 	expect(readMemory({ cx: 1, cy: 2, zoom: 1, roomToWrite: 3 })?.roomToWrite).toBeUndefined()
