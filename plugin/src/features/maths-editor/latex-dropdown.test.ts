@@ -104,7 +104,7 @@ describe('opening', () => {
 		expect(titles()[0]).toBe('Fraction')
 	})
 
-	test('Ctrl+Space outside LaTeX entry starts one and lists everything; Escape takes its `\\` away again', async () => {
+	test('Ctrl+Space outside LaTeX entry starts one and lists the first 100; Escape takes the entry away, its `\\` and what was typed after it', async () => {
 		const field = await focusedField('1+')
 		pressInField(field, ' ', { ctrlKey: true })
 		expect([field.mode, upToCaret(field), titles().length]).toEqual(['latex', '1+\\', 100])
