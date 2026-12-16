@@ -9,8 +9,9 @@
 
 	→ KEY: it opens by itself once a letter follows `\`, as MathLive's did and as Obsidian's own lists open
 	  while their trigger is typed (`[[`); Ctrl+Space opens it on a bare `\`, again after Escape, and
-	  outside LaTeX entry too: there it starts the entry itself, so one key lists everything, and Escape
-	  takes that `\` away again.
+	  outside LaTeX entry too: there it starts the entry itself (after a selection, never over it), so one
+	  key lists the commands and then the functions (the first `suggestionLimit`; typing narrows them), and
+	  Escape takes that entry away again, its `\` and whatever was typed after it.
 	→ KEY: its keys are taken before MathLive's and before every other listener of the field (`latexSuggest`
 	  runs first among the fields' steps, `index.ts`): with MathLive's popover off, MathLive's own Enter
 	  would insert the typed letters as they are, and its Tab and arrows would do nothing.
@@ -20,17 +21,27 @@
 	  conversions), and `stopPropagation` stops none on the same element.
 	→ GOTCHA: a press on a row must keep the focus in the field: MathLive ends the entry, accepting what
 	  was typed, as soon as its caret or focus leaves it.
+	→ NOTE: every caret move draws the rows again, so each picture is drawn once and copied after that
+	  (`pictureOf`): drawing 55 rows took about 35 ms a keystroke in the tests.
 */
 
 import type { MathfieldElement } from 'mathlive'
 import type { FunctionHint } from '../sheets/engine/functions/registry'
 import { popoverPlace } from './floating-field'
 import { insertIntoField } from './insert-maths'
-import { dropdownKey, latexQuery, latexSuggestions, type LatexSuggestion } from './latex-suggest'
+import { dropdownKey, latexQuery, latexSuggestions, suggestionLimit, type LatexSuggestion } from './latex-suggest'
 import type { MathRuntime } from './mathlive-runtime'
+import { RecentCache } from './recent-cache'
 
 /** The dropdown's own class, beside Obsidian's `suggestion-container`. */
 export const latexSuggestClass = 'oxidian-latex-suggest'
+
+/**
+ * How many drawn pictures a document keeps. One drawing of the rows reads at most `suggestionLimit`, so any
+ * size above that never forgets one the same drawing needs again (`RecentCache`'s note); this keeps the
+ * commands and the functions most typed, across entries.
+ */
+const pictureCacheSize = suggestionLimit * 4
 
 /** What the dropdown needs besides its field. */
 export interface LatexSuggestSource {
@@ -55,6 +66,21 @@ interface Shown {
  * @returns the step, given each new field
  */
 export function latexSuggest(source: LatexSuggestSource): (field: MathfieldElement) => void {
+	/** Each document's drawn pictures, by their LaTeX (a pop-out window's elements are its own). */
+	const pictures = new WeakMap<Document, RecentCache<string, HTMLElement>>()
+	/**
+	 * A row's picture: drawn the first time, copied after that (see the file note).
+	 * @param doc - the document the dropdown is in
+	 * @param preview - the row's picture, as LaTeX
+	 */
+	const pictureOf = (doc: Document, preview: string): HTMLElement => {
+		let drawn = pictures.get(doc)
+		if (!drawn) pictures.set(doc, (drawn = new RecentCache(pictureCacheSize)))
+		let picture = drawn.get(preview)
+		if (!picture) drawn.set(preview, (picture = source.runtime.renderStatic(doc, preview, false)))
+		return picture.cloneNode(true) as HTMLElement
+	}
+
 	return (field) => {
 		field.popoverPolicy = 'off'
 		let shown: Shown | null = null
@@ -82,7 +108,7 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 			if (rows.length === 0) return close()
 			const element = shown?.element ?? dropdownElement(field, pick, (index) => select(index))
 			shown = { element, rows, selected: 0 }
-			drawRows(element, rows, source.runtime)
+			drawRows(element, rows, pictureOf)
 			select(0)
 			place(field, element)
 		}
@@ -123,6 +149,9 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 				event.stopImmediatePropagation()
 				if (action === 'open') {
 					if (field.mode !== 'latex') {
+						// After a selection, not over it: the entry would replace it, and Escape, which takes the
+						// entry away, would leave nothing of it.
+						if (!field.selectionIsCollapsed) field.position = Math.max(...field.selection.ranges.flat())
 						field.executeCommand(['switchMode', 'latex'])
 						field.insert('\\', { mode: 'latex' })
 						startedHere = true
@@ -147,6 +176,9 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 		// the caret, so MathLive's `input` would tell nothing more.)
 		field.addEventListener('selection-change', () => show(false))
 		field.addEventListener('focusout', reset)
+		// Taken off the page: MathLive sends no `focusout` for a field it is still focusing (the 60 ms after
+		// `focus()`, 0.111.4's `onBlur`), and not every browser blurs an element as it is removed.
+		field.addEventListener('unmount', reset)
 	}
 }
 
@@ -190,9 +222,9 @@ function dropdownElement(field: MathfieldElement, pick: (index: number) => void,
  * than a title (`mod-complex`): the picture, the title and its note, and the kind on the right.
  * @param element - the dropdown
  * @param rows - the rows
- * @param runtime - draws the pictures
+ * @param pictureOf - a row's picture, from its LaTeX
  */
-function drawRows(element: HTMLElement, rows: readonly LatexSuggestion[], runtime: LatexSuggestSource['runtime']) {
+function drawRows(element: HTMLElement, rows: readonly LatexSuggestion[], pictureOf: (doc: Document, preview: string) => HTMLElement) {
 	const doc = element.ownerDocument
 	const list = element.querySelector('.suggestion')!
 	const part = (parent: HTMLElement, tag: string, className: string, text?: string) => {
@@ -207,7 +239,7 @@ function drawRows(element: HTMLElement, rows: readonly LatexSuggestion[], runtim
 			const item = doc.createElement('div')
 			item.className = 'suggestion-item mod-complex'
 			item.setAttribute('role', 'option')
-			part(item, 'div', 'suggestion-icon').append(runtime.renderStatic(doc, row.preview, false))
+			part(item, 'div', 'suggestion-icon').append(pictureOf(doc, row.preview))
 			const content = part(item, 'div', 'suggestion-content')
 			part(content, 'div', 'suggestion-title', row.title)
 			part(content, 'div', 'suggestion-note', row.note)

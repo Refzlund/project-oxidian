@@ -20,7 +20,7 @@ const { mathCellField } = await import('../sheets/math-cell')
 type Field = import('./test-editor').Field
 
 // Every field these tests make has the dropdown, as every field of the plugin's has (`index.ts`).
-const stop = runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
+let stop = runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
 afterAll(() => stop())
 
 /** The fields a test made, taken off the page after it (and with them, an open dropdown). */
@@ -202,6 +202,74 @@ describe('closing', () => {
 		expect(!!dropdown()).toBe(true)
 		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
 		expect(!!dropdown()).toBe(false)
+	})
+
+	test('the field taken off the page with it open closes it, with no `focusout` (MathLive sends none in the 60 ms after `focus()`)', async () => {
+		const field = await focusedField()
+		await typeInField(field, '\\fr')
+		expect(!!dropdown()).toBe(true)
+		let focusouts = 0
+		field.addEventListener('focusout', () => focusouts++)
+		field.remove()
+		await settle()
+		// (Premise: nothing told the dropdown the focus left.)
+		expect([focusouts, !!dropdown()]).toEqual([0, false])
+	})
+
+	test('Ctrl+Space over a selection starts the entry after it: Escape gives back exactly what was there', async () => {
+		const field = await focusedField('1+x^2')
+		field.executeCommand('selectAll')
+		// (Premise: the maths is selected, which a typed `\` would replace.)
+		expect(field.selectionIsCollapsed).toBe(false)
+		pressInField(field, ' ', { ctrlKey: true })
+		expect(!!dropdown()).toBe(true)
+		pressInField(field, 'Escape')
+		await settle()
+		expect([!!dropdown(), field.mode, field.getValue('latex')]).toEqual([false, 'math', '1+x^2'])
+	})
+
+	test('once the entry Ctrl+Space started has ended, Escape in a later entry leaves that one as typed', async () => {
+		const field = await focusedField('1+')
+		pressInField(field, ' ', { ctrlKey: true })
+		await typeInField(field, 'alpha ')
+		await settle()
+		expect(field.mode).toBe('math')
+		await typeInField(field, '\\be')
+		expect(!!dropdown()).toBe(true)
+		pressInField(field, 'Escape')
+		expect([!!dropdown(), field.mode, upToCaret(field).endsWith('\\be')]).toEqual([false, 'latex', true])
+	})
+})
+
+describe('drawing the rows', () => {
+	test('a row’s picture is drawn once, not again at each caret move (every move draws the rows)', async () => {
+		const drawn: string[] = []
+		const counting = {
+			renderStatic: (doc: Document, latex: string, display: boolean) => {
+				drawn.push(latex)
+				return runtime.renderStatic(doc, latex, display)
+			}
+		}
+		// This test's fields get a dropdown of their own, which counts its drawings.
+		stop()
+		const stopCounting = runtime.configureField(latexSuggest({ runtime: counting, functions: functionsStartingWith }))
+		try {
+			const field = await focusedField()
+			await typeInField(field, '\\a')
+			const first = drawn.length
+			const forA = titles().join()
+			expect([first > 0, new Set(drawn).size === first, rows().length >= first]).toEqual([true, true, true])
+			await typeInField(field, 'l')
+			const forAl = titles().join()
+			pressInField(field, 'ArrowLeft')
+			await settle()
+			// (Premise: the rows were drawn again, for `\al`, then for `\a` once more.)
+			expect([forAl !== forA, titles().join() === forA]).toEqual([true, true])
+			expect(drawn.length).toBe(first)
+		} finally {
+			stopCounting()
+			stop = runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
+		}
 	})
 })
 
