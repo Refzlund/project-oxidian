@@ -93,3 +93,21 @@ export function isRaceAnswer(value: unknown): value is RaceAnswer {
 	const answer = value as Partial<Record<string, unknown>> | null
 	return typeof answer === 'object' && answer !== null && answer.kind === 'answer' && typeof answer.id === 'string' && typeof answer.to === 'string'
 }
+
+/**
+ * A line another device's value lost to, carried beside the text like a change: two people wrote one cell at the
+ * same moment, and the device that sends this took the other's line out (one the parser read second: `writtenLive`)
+ * or wrote its own over it (`mergeSheets`, which keeps this device's). Its author, whose own edit that line is,
+ * tells the person; everyone else passes it over (`OwnChanges.lostOwn`).
+ */
+export type LostLine = {
+	kind: 'lost'
+	/** The line as the text had it. */
+	line: string
+}
+
+/** Whether a value another device sent names a line that lost (`LostLine`). */
+export function isLostLine(value: unknown): value is LostLine {
+	const lost = value as Partial<Record<string, unknown>> | null
+	return typeof lost === 'object' && lost !== null && lost.kind === 'lost' && typeof lost.line === 'string'
+}

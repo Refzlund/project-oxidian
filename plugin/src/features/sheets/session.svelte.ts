@@ -29,7 +29,9 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { arrivedCells, withArrivedCells } from './arrived-cells'
+import { arrivedCells, arrivedThrough, withArrivedCells } from './arrived-cells'
+import { inverseOp } from './line-transform'
+import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText, shownValue } from './display'
@@ -137,6 +139,12 @@ interface Snapshot {
 	selection: Selection
 	/** How many changes from other devices had arrived (`SheetSession.#arrivals`): later ones are put into it when it is gone back to. */
 	arrivals: number
+	/**
+	 * The structural change between this step and the next one (`lineOpBetween`), when that was one: made from this
+	 * one (a step to undo), or leading to it (a step to redo). Undo and redo do it, or its inverse, as a structural
+	 * change of their own (`#travel`).
+	 */
+	op?: LineOp
 }
 
 /** The cell being typed in. */
@@ -483,7 +491,7 @@ export class SheetSession {
 			const { gone } = cellThreadsMoved(before, next)
 			if (gone.length) comments.anchorsTaken(gone)
 		}
-		this.history.push(this.#snapshot())
+		this.history.push({ ...this.#snapshot(), op: lineOpBetween(before, next) ?? undefined })
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
 		if (after.sheetId) this.sheetId = after.sheetId
@@ -494,17 +502,18 @@ export class SheetSession {
 	}
 
 	/**
-	 * Asked before a change is made (`apply`): false holds it back, and `retry` makes it later, unasked, from the
-	 * spreadsheet as it is then (the view agrees structural changes with the others first: `barrier.ts`).
+	 * Asked before a change is made (`apply`, and undo or redo over a structural change: `#travel`): false holds it
+	 * back, and `retry` makes it later, unasked, from the spreadsheet as it is then (the view agrees structural
+	 * changes with the others first: `barrier.ts`). `travel`: an undo or redo, which can only be gone as it was.
 	 */
-	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean) => boolean) | null = null
+	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
 
 	undo() {
-		this.#travel((current) => this.history.undo(current))
+		this.#travel(true)
 	}
 
 	redo() {
-		this.#travel((current) => this.history.redo(current))
+		this.#travel(false)
 	}
 
 	/** Outside values changed (other notes, variables, the clock): formulas reading them are calculated again. */
@@ -523,16 +532,37 @@ export class SheetSession {
 		if (changed.size || this.spreadsheet.charts.some(isSheetPlot)) this.version++
 	}
 
-	#travel(step: (current: Snapshot) => Snapshot | null) {
+	/**
+	 * Goes one step back (undo) or on (redo). A step over a structural change is that change's inverse (or the change
+	 * again), made as one: told to the view as such (`madeBy`), agreed with the others first like any (`gate`), and
+	 * cells changed elsewhere since follow their records through it.
+	 * @param gated - false once agreed (the gate's `retry`)
+	 * @returns whether it went
+	 */
+	#travel(back: boolean, gated = true): boolean {
 		// (Undo writes the note as any change does.)
-		if (this.readOnly) return
+		if (this.readOnly) return false
 		this.editing = null
-		const stepped = step(this.#snapshot())
-		if (!stepped) return
-		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`).
+		const current = this.#snapshot()
+		const stepped = back ? this.history.undo(current) : this.history.redo(current)
+		if (!stepped) return false
+		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
+		current.op = stepped.op
+		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
+		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
+		// structural step, where their records go.
+		const arrived = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
 		const since = new Map<string, CellData | null>()
-		for (const [key, { cell, at }] of this.#arrived) if (at > stepped.arrivals) since.set(key, cell)
-		const target = { ...stepped, spreadsheet: withArrivedCells(stepped.spreadsheet, since, this.spreadsheet) }
+		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
+		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
+		const target = { ...stepped, spreadsheet: op ? madeBy(spreadsheet, this.spreadsheet, op) : spreadsheet }
+		// Held back (agreed with the others first): the step stays where it was, and is gone later.
+		if (op && gated && this.gate && !this.gate(this.spreadsheet, target.spreadsheet, () => this.#travel(back, false), true)) {
+			if (back) this.history.redo(stepped)
+			else this.history.undo(stepped)
+			return false
+		}
+		if (op) this.#arrived = arrived
 		// The threads whose anchors this takes away or brings back: their lines follow (`comment-host.ts`).
 		const moved = this.host.comments?.following ? cellThreadsMoved(this.spreadsheet, target.spreadsheet) : null
 		this.historyVersion++
@@ -541,6 +571,7 @@ export class SheetSession {
 		this.selection = target.selection
 		this.onChange(target.spreadsheet)
 		if (moved && (moved.gone.length || moved.back.length)) this.host.comments?.travelled(moved.gone, moved.back)
+		return true
 	}
 
 	#snapshot(): Snapshot {

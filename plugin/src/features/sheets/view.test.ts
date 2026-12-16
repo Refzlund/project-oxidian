@@ -7,7 +7,7 @@ import { formatCell, parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
-import { readSheetNote, sheetBlock } from './format'
+import { findSheetBlocks, readSheetNote, sheetBlock } from './format'
 import { lineOpBetween, madeBy } from './sheet-ops'
 import type { Spreadsheet } from './model'
 import { appendLines, readLines } from '@oxidian/comments/section'
@@ -143,7 +143,14 @@ class SessionStandIn {
 		this.onChange(this.spreadsheet)
 	}
 	/** As `SheetSession.gate`: asked before a change made through `apply` (the view's structural barrier). */
-	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean) => boolean) | null = null
+	gate: ((before: Spreadsheet, next: Spreadsheet, retry: () => boolean, travel?: boolean) => boolean) | null = null
+	/** As undo or redo over a structural change (`SheetSession.#travel`): `change` is the step, asked as one. */
+	travel(change: (spreadsheet: Spreadsheet) => Spreadsheet): boolean {
+		const before = this.spreadsheet
+		const next = change(before)
+		if (this.gate && !this.gate(before, next, () => this.apply(change, {}, false), true)) return false
+		return this.apply(change, {}, false)
+	}
 	/** A change made through the session (a comment's anchor, a structural change), held back as `SheetSession.apply` holds it. */
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: unknown = {}, gated = true): boolean {
 		const before = this.spreadsheet
@@ -1456,6 +1463,8 @@ describe('two people in one spreadsheet, live', () => {
 		value: string
 		record: string
 		label: string
+		/** What the cell showed its typist then: a value typed over, seen, is no conflict lost. */
+		over?: string
 	}
 
 	/** How the trial's cells typed by several into one cell ended. */
@@ -1503,14 +1512,17 @@ describe('two people in one spreadsheet, live', () => {
 		const shared = new Map<string, Typed[]>()
 		for (const t of typed) shared.set(cellOf(t), [...(shared.get(cellOf(t)) ?? []), t])
 		const toldOf = (t: Typed) => told.some((notice) => notice.includes(t.value))
+		// (A value passed over is still in the text, a second line for its cell, until someone next writes the sheet.)
+		const text = people[0].ytext.toString()
 		for (const t of typed) {
 			const at = places(t.value)
-			const others = shared.get(cellOf(t))!.filter((o) => o.who !== t.who)
 			// (Gone with its record, or with its column where one was deleted.)
 			const gone = !alive.has(t.record) || (!shownLabels.has(t.label) && columnDeleted)
 			if (at.length > 1) faults.push(`${t.value} shows twice`)
 			else if (at.length === 1 && (at[0].record !== t.record || at[0].label !== t.label)) faults.push(`${t.value} is at ${at[0].record ?? 'no record'} under ${at[0].label ?? 'no label'}, not ${t.record} under ${t.label}`)
-			else if (!at.length && !gone && !toldOf(t) && !others.some((o) => places(o.value).length)) faults.push(`${t.value} vanished without a word`)
+			// One that lost to another typed in its cell at the same moment is told so, as any other (one typed over by
+			// someone who saw it is an edit, not a loss).
+			else if (!at.length && !gone && !toldOf(t) && !text.includes(JSON.stringify(t.value)) && !typed.some((o) => o.over === t.value)) faults.push(`${t.value} vanished without a word`)
 		}
 		for (const group of shared.values()) {
 			// (A cell gone with its record or its column is no conflict lost: nobody's value had anywhere to be.)
@@ -1555,7 +1567,8 @@ describe('two people in one spreadsheet, live', () => {
 		if (!at || !column) return log(`${who} would type in ${cell.record} under ${cell.label}, but it is gone`)
 		const address = formatCell({ row: parseCell(at.cell)!.row, col: parseCell(column.cell)!.col })
 		const value = `${who}${i}-${cell.record}-${cell.label}`
-		typed.push({ who, value, record: cell.record, label: cell.label })
+		const over = on.find((c) => c.cell === address)?.input
+		typed.push({ who, value, record: cell.record, label: cell.label, ...(over ? { over } : {}) })
 		log(`${who} types ${address} = ${value}`)
 		person.session.type(address, value)
 	}
@@ -1748,6 +1761,42 @@ describe('two people in one spreadsheet, live', () => {
 		3_600_000
 	)
 
+	test('two typing in one cell at the same moment: when the line passed over goes, its author is told, with the cell and the text', async () => {
+		const told = notices.length
+		const both = await steppedPair(records(true), [10, 5])
+		both.a.session.type('C2', 'arthur')
+		both.b.session.type('C2', 'basia')
+		await settle()
+		await drain(both)
+		// One line is read, the same on both; the other stays in the text, passed over, until someone next writes.
+		const kept = cells(both.a).C2
+		expect(cells(both.b).C2).toBe(kept)
+		const [winner, lost] = kept === 'arthur' ? [both.a, 'basia'] : [both.b, 'arthur']
+		expect(notices.slice(told)).toEqual([])
+		winner.session.type('D1', 'later')
+		await settle()
+		await drain(both)
+		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+		// (The values section the two wrote at once is there twice: only the block is graded here.)
+		expect(findSheetBlocks(both.a.ytext.toString())[0].source).not.toContain(lost)
+		expect(notices.slice(told)).toEqual([`Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: ${lost}`])
+	})
+
+	test("one typed in a cell while another's value for it came in: his is kept, written over hers, and she is told", async () => {
+		const told = notices.length
+		const both = await steppedPair(records(true), [10, 5])
+		both.b.session.type('C2', 'basia')
+		await settle()
+		// His isn't sent yet when hers comes in: the merge keeps his (and used to say so only in the console).
+		both.a.session.type('C2', 'arthur')
+		both.deliver('b', true)
+		await settle()
+		await drain(both)
+		expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+		for (const side of [both.a, both.b]) expect(cells(side).C2).toBe('arthur')
+		expect(notices.slice(told)).toEqual(["Oxidian: C2 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
+	})
+
 	describe('with the others present, a structural change is agreed first', () => {
 		test('it waits for their answer; what they typed before it and while holding stays beside its record', async () => {
 			const { insertLines } = await import('./structure')
@@ -1820,6 +1869,44 @@ describe('two people in one spreadsheet, live', () => {
 				expect(side.view.liveAgreeing).toBe(false)
 			}
 			expect(notices.slice(told)).toEqual([])
+		})
+
+		test("typed while holding, in a cell the change's author typed in meanwhile: one is kept, and the other's author told, at the cell's new place", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// She holds; he isn't holding, and his C2 goes out; hers waits, and meets his on its way in (her merge keeps
+			// hers, and names his as lost; his is still in the text she has sent, so he isn't told). Then his change
+			// arrives with his C2 at C3, and hers, moved there, meets it again: his stays, and she is told.
+			both.a.session.type('C2', 'arthur')
+			both.b.session.type('C2', 'basia')
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) expect(byRecord(side).name2).toEqual({ B: 'v2', C: 'arthur' })
+			expect(notices.slice(told)).toEqual(["Oxidian: C3 was changed elsewhere at the same moment, so your text wasn't saved: basia"])
+		})
+
+		test('an undo held back while another change landed is not made through it (it can only be gone as it was), said', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			// Arthur (2) inserts a row at the top; Basia (7), at the same moment, undoes a deletion (a row back at 3).
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			both.b.session.travel((s) => insertLines(s, 's1', 'row', 3, 1))
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) {
+				expect(Object.keys(byRecord(side))).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+				expect(cells(side).A2).toBe('name1')
+				expect(cells(side).A5).toBe('name4')
+			}
+			expect(notices.slice(told)).toEqual(["Oxidian: someone changed rows or columns of this spreadsheet at the same moment, so your change of rows or columns wasn't made. Try again."])
 		})
 
 		test('refused, with a notice, while someone that may write has it open without taking part (an earlier version)', async () => {

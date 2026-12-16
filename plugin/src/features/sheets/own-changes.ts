@@ -20,7 +20,8 @@
 	  that had that line, but not the move, and made a structural change, moved a copy of it (its own line now) with
 	  every other: the edit's author takes that copy out too (`Left`), or the value shows twice.
 	→ KEY: own edits follow this device's own structural changes as they are made (`#carryOwn`), so each is always
-	  known where the text has it now.
+	  known where the text has it now. Undo and redo over a structural change are one too (its inverse, or it again:
+	  `SheetSession.#travel` tells it so), carried and sent like any.
 	→ KEY: with the others present that take part, a structural change is agreed first (`barrier.ts`): every one
 	  of them sent all it had before it is made and holds what it types until it arrives, so it races nothing.
 	  Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one arriving
@@ -49,7 +50,6 @@
 	    and left this device out (`gap`);
 	  - an edit older than the last `maxEdits`, or one of more than `maxChanged` cells changed at once;
 	  - a sort of more than `maxCarriedRows` rows;
-	  - UNDO of a structural change: its cells are kept as edits. Redo hands back the change itself, and is carried.
 	→ GOTCHA: also not worked out:
 	  - With three devices, an edit raced by two structural changes made at the same moment may follow the one done
 	    again later. A second race on a sheet in the batch that settled a first only says to check that sheet.
@@ -64,7 +64,7 @@
 	  arrives, with or without these.
 */
 
-import { cellLine, cellRecordKey, readSheetNote } from './format'
+import { cellLine, cellRecordKey, parseSheet, readSheetNote } from './format'
 import { inverseOp, transformRuns } from './line-transform'
 import type { CellData, Spreadsheet } from './model'
 import { placeMoves, withoutOwnLines, type CellMove, type Undo } from './op-rebase'
@@ -169,6 +169,11 @@ export class OwnChanges {
 	#known: Spreadsheet | null = null
 	/** Own cell edits, by `cellKeyOf`. */
 	#cells = new Map<string, OwnCell>()
+	/**
+	 * Text typed here lately, the newest last (`maxEdits` kept): what `lostOwn` knows for this device's own, wherever
+	 * it went since. Apart from `#cells`, which forgets an edit another device's structural change moved.
+	 */
+	#typed: { sheet: string; input: string }[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -192,6 +197,7 @@ export class OwnChanges {
 	reset(spreadsheet: Spreadsheet | null): void {
 		this.#known = spreadsheet
 		this.#cells.clear()
+		this.#typed = []
 		this.#ops = []
 		this.#outbox = []
 		this.#sends = 0
@@ -259,6 +265,27 @@ export class OwnChanges {
 			if (latest?.written === line) return latest.line
 		}
 		return null
+	}
+
+	/**
+	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
+	 * (`LostLine`): when it is text typed here lately on that sheet (`#typed`), and no line of `text` (what this
+	 * device has, what came with it taken in) holds it on that sheet any more, what to tell the person, once; else null.
+	 * → GOTCHA: matched by what was typed, not by the line. The line names the cell where the other device had it,
+	 *   and a structural change may have moved ours since (ours here, or one that arrived since that device wrote).
+	 *   So the same text typed in two cells, one of them kept, tells nothing.
+	 */
+	lostOwn(line: string, text: string): string | null {
+		const lost = parseSheet(line).cells[0]
+		const typed = lost?.input ? this.#typed.findIndex((t) => t.sheet === lost.sheet && t.input === lost.input) : -1
+		if (typed === -1) return null
+		const quoted = JSON.stringify(lost.input)
+		const holds = text.split('\n').some((one) => one.includes(quoted) && parseSheet(one).cells.some((c) => c.sheet === lost.sheet && c.input === lost.input))
+		if (holds) return null
+		this.#typed.splice(typed, 1)
+		// (Named where this device has the cell now, when it still knows; else where the other device had it.)
+		const here = [...this.#cells.values()].map((cell) => cell.edits.at(-1)?.value).find((value) => value?.sheet === lost.sheet && value.input === lost.input)
+		return `${here?.cell ?? lost.cell} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
 	}
 
 	/** The view wrote its text: every own edit's line is the text's now (see `ownLineNow`). */
@@ -591,6 +618,8 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
+		for (const { sheet, value } of changes) if (value?.input) this.#typed.push({ sheet, input: value.input })
+		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 
 	/** The line a move leaves, where it really moves and that line was sent (see `Left`). */

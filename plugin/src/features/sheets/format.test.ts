@@ -421,7 +421,7 @@ describe('a block written live', () => {
 	test("keeps the text's order of its lines, a changed one in its place, and puts a new one after the line before it", () => {
 		const previous = note(cell('A1', 'x'), cell('K1', 'typed elsewhere'), cell('B1', 'y'))
 		const next = note(cell('A1', 'x'), cell('B1', 'z'), cell('C1', 'new'), cell('K1', 'typed elsewhere'))
-		expect(writtenLive(previous, next, none)).toEqual({ text: note(cell('A1', 'x'), cell('K1', 'typed elsewhere'), cell('B1', 'z'), cell('C1', 'new')), reread: false })
+		expect(writtenLive(previous, next, none)).toEqual({ text: note(cell('A1', 'x'), cell('K1', 'typed elsewhere'), cell('B1', 'z'), cell('C1', 'new')), reread: false, dropped: [] })
 	})
 
 	test('keeps two lines for one record each in its own place (the line diff would make one of them new)', () => {
@@ -441,9 +441,16 @@ describe('a block written live', () => {
 		// (Written from what was read: L5 as its first line has it, B1 changed, C1 new.)
 		const next = note(cell('A1', 'x'), cell('L5', 'theirs, about to move'), cell('B1', 'z'), cell('C1', 'new'))
 		const kept = note(cell('A1', 'x'), cell('L5', 'theirs, about to move'), cell('L5', 'mine'), cell('B1', 'z'), cell('C1', 'new'))
-		expect(writtenLive(previous, next, own(cell('L5', 'mine')))).toEqual({ text: kept, reread: false })
-		// Not its own (another's line written at the same moment, or what a race left behind): it goes.
-		expect(writtenLive(previous, next, own(cell('L5', 'theirs, about to move'))).text).toBe(next)
+		expect(writtenLive(previous, next, own(cell('L5', 'mine')))).toEqual({ text: kept, reread: false, dropped: [] })
+		// Not its own (another's line written at the same moment, or what a race left behind): it goes, named, so
+		// its author is told (one that moved since knows its line by the new place: `OwnChanges.lostOwn`).
+		expect(writtenLive(previous, next, own(cell('L5', 'theirs, about to move')))).toEqual({ text: next, reread: false, dropped: [cell('L5', 'mine')] })
+	})
+
+	test('names no line it passed over that said what the line read says, or that the sheet written has again', () => {
+		const previous = note(cell('L5', 'same'), cell('L5', 'same'), cell('M5', 'first'), cell('M5', 'typed again'))
+		const next = note(cell('L5', 'same'), cell('M5', 'typed again'))
+		expect(writtenLive(previous, next, none)).toEqual({ text: next, reread: false, dropped: [] })
 	})
 
 	test('puts an own second line a structural change of ours carried in the place of the line for its record now, to be shown', () => {
@@ -451,9 +458,10 @@ describe('a block written live', () => {
 		const previous = note(cell('A1', 'x'), cell('L5', 'theirs, about to move'), cell('L5', 'mine'))
 		const next = note(cell('A1', 'x'), cell('L6', 'theirs, about to move'))
 		const carried = (line: string) => (line === cell('L5', 'mine') ? cell('L6', 'mine') : null)
-		expect(writtenLive(previous, next, carried)).toEqual({ text: note(cell('A1', 'x'), cell('L6', 'mine')), reread: true })
+		// (Theirs, read, loses its place: named, so its author is told unless it moves on and writes it again.)
+		expect(writtenLive(previous, next, carried)).toEqual({ text: note(cell('A1', 'x'), cell('L6', 'mine')), reread: true, dropped: [cell('L6', 'theirs, about to move')] })
 		// Its record emptied by the change, or never written: ours still goes in.
-		expect(writtenLive(previous, note(cell('A1', 'x')), carried)).toEqual({ text: note(cell('A1', 'x'), cell('L6', 'mine')), reread: true })
+		expect(writtenLive(previous, note(cell('A1', 'x')), carried)).toEqual({ text: note(cell('A1', 'x'), cell('L6', 'mine')), reread: true, dropped: [] })
 	})
 
 	test('leaves its own second line out where the record was written (changed or emptied), and adds nothing without one', () => {
