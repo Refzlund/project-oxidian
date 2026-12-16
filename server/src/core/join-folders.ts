@@ -42,7 +42,9 @@ interface CountedFolder {
 	parent: string;
 	/** Its own part, in the spelling that sorts first among its files' spellings. */
 	name: string;
+	/** How many files are below it, at any depth, hidden subfolders' included. */
 	files: number;
+	/** Their total size in bytes. */
 	bytes: number;
 }
 
@@ -55,8 +57,9 @@ interface CountedFolder {
  *   case are one folder, each part named by the spelling that sorts first, so a child's path always starts with
  *   its parent's.
  * @param files - the files the joiner would get (already filtered by what they may see)
- * @returns the folders, parents before their children (`byPath`), at most `LIMITS.joinFoldersMax`. Past that the
- *   deepest go first, so every folder listed has its parent listed.
+ * @returns the folders, parents before their children (`byPath`), at most `LIMITS.joinFoldersMax`. Past that whole
+ *   depths go, deepest first (`wholeLevels`): every folder listed has its parent listed, and one whose subfolders
+ *   were left out says so (`more: true`).
  * @example nestedFolders([{ path: 'Notes/a.md', size: 3 }, { path: 'notes/Deep/b.png', size: 5 }, { path: 'Notes/.git/x', size: 1 }])
  *   → [{ path: 'Notes', name: 'Notes', files: 3, bytes: 9 }, { path: 'Notes/Deep', name: 'Deep', files: 1, bytes: 5 }]
  */
@@ -80,14 +83,47 @@ export function nestedFolders(files: readonly { path: string; size: number }[]):
 		}
 	}
 
-	const kept = [...byKey.values()].sort((a, b) => a.keys.length - b.keys.length || byPath(a, b)).slice(0, LIMITS.joinFoldersMax);
+	const { kept, cut } = wholeLevels([...byKey.values()], LIMITS.joinFoldersMax);
 	// Sorted by path, a parent comes before its children, so its spelled-out path is known when they need it.
 	const pathOf = new Map<string, string>();
 	return kept.sort(byPath).map((folder) => {
+		const key = folder.keys.join('/');
 		const path = folder.parent ? `${pathOf.get(folder.parent)}/${folder.name}` : folder.name;
-		pathOf.set(folder.keys.join('/'), path);
-		return { path, name: folder.name, files: folder.files, bytes: folder.bytes };
+		pathOf.set(key, path);
+		const listed: JoinNestedFolder = { path, name: folder.name, files: folder.files, bytes: folder.bytes };
+		if (cut.has(key)) listed.more = true;
+		return listed;
 	});
+}
+
+/**
+ * @description Which folders fit in `max`, a whole depth at a time: the top level first (case-insensitively A to Z,
+ *   the first `max` of them, as `topFolders`), then each deeper level only if ALL of it still fits. A level cut in
+ *   part would show some folders' subfolders and leave their siblings looking empty (a dated vault's
+ *   `Daily/YYYY/MM/DD` over ten years showed days for its first year only), so a level that doesn't fit is left out with everything
+ *   deeper, and its parents are marked instead.
+ * @param folders - every folder counted, at any depth
+ * @param max - the most folders an answer may list
+ * @returns `kept`, the folders listed (each one's parent among them); `cut`, the keys of listed folders whose
+ *   subfolders were left out (`JoinNestedFolder.more`)
+ */
+function wholeLevels(folders: CountedFolder[], max: number): { kept: CountedFolder[]; cut: Set<string> } {
+	const byDepth = new Map<number, CountedFolder[]>();
+	for (const folder of folders) {
+		const level = byDepth.get(folder.keys.length);
+		if (level) level.push(folder);
+		else byDepth.set(folder.keys.length, [folder]);
+	}
+
+	const kept = (byDepth.get(1) ?? []).sort(byPath).slice(0, max);
+	// Every deeper level's parents are listed: a top level cut to `max` leaves no room for any of them, and a
+	// deeper level is either listed whole or ends the answer.
+	for (let depth = 2; byDepth.has(depth); depth++) {
+		const level = byDepth.get(depth)!;
+		if (kept.length + level.length > max) return { kept, cut: new Set(level.map((f) => f.parent)) };
+		kept.push(...level);
+	}
+	return { kept, cut: new Set() };
 }
 
 /**

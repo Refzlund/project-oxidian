@@ -266,6 +266,31 @@ describe('the folder tree (`?nested=1`): every depth, under the same rules', () 
 		expect(await tree(forBasia)).toEqual({ status: 403, body: { error: 'forbidden' } as never });
 		expect(await tree('NoSuchCode123')).toEqual({ status: 409, body: { error: 'invite-used' } as never });
 	});
+
+	test("a device code for one's own device: that person's folders at every depth, never the other person's own", async () => {
+		const byArthur = await paths(await arthur.engine.api.invite('device'));
+		// Premise: his own private and rule-hidden folders are there, so what's absent below is absent by the rule.
+		for (const own of ['Diary', 'Secret', 'Tree/OnlyPrivate', 'Tree/NoBasia']) expect(byArthur).toContain(own);
+		for (const hers of ['Therapy', 'NotForArthur']) expect(byArthur).not.toContain(hers);
+
+		const byBasia = await paths(await basia.engine.api.invite('device'));
+		for (const own of ['Therapy', 'NotForArthur', 'Tree/Shared']) expect(byBasia).toContain(own);
+		for (const his of ['Diary', 'Secret', 'Work', 'Tree/OnlyPrivate', 'Tree/NoBasia']) expect(byBasia).not.toContain(his);
+	});
+
+	test("a subfolder in its first 30 seconds isn't named yet; the tree is kept for a minute per code, then worked out again", async () => {
+		arthur.fs.put('Tree/Fresh/new.md', 'just made\n');
+		await world.settle(2, false);
+		const code = await arthur.engine.api.invite('person');
+		expect(await paths(code)).not.toContain('Tree/Fresh');
+		world.server.advance(LIMITS.holdMs + 1000);
+		// The same code within the minute: the tree it was given.
+		expect(await paths(code)).not.toContain('Tree/Fresh');
+		// Another code: worked out now, after the wait.
+		expect(await paths(await arthur.engine.api.invite('person'))).toContain('Tree/Fresh');
+		world.server.advance(60_000);
+		expect(await paths(code)).toContain('Tree/Fresh');
+	});
 });
 
 describe('top-level folders of a set of files', () => {
@@ -359,22 +384,68 @@ describe('every folder of a set of files, at every depth', () => {
 		expect(nestedFolders(files).filter((f) => !f.path.includes('/')).map(({ name, files, bytes }) => ({ name, files, bytes }))).toEqual(topFolders(files));
 	});
 
-	test('at most as many as a join file may choose about: the deepest are left out first, so no folder is listed without its parent', () => {
-		const tops = 300;
-		const pad = (i: number) => String(i).padStart(3, '0');
-		const files = Array.from({ length: tops }, (_, i) => file(`T${pad(i)}/C/G/x.md`)).reverse();
-		const listed = nestedFolders(files);
-		expect(listed).toHaveLength(LIMITS.joinFoldersMax);
+	test('a file four folders deep: every folder on its way, each counting it', () => {
+		expect(nestedFolders([{ path: 'A/B/C/D/x.md', size: 2 }])).toEqual([
+			{ path: 'A', name: 'A', files: 1, bytes: 2 },
+			{ path: 'A/B', name: 'B', files: 1, bytes: 2 },
+			{ path: 'A/B/C', name: 'C', files: 1, bytes: 2 },
+			{ path: 'A/B/C/D', name: 'D', files: 1, bytes: 2 }
+		]);
+	});
 
-		const depth = (path: string) => path.split('/').length;
-		// Every top-level folder, then the first children A to Z; no grandchild at all.
-		expect(listed.filter((f) => depth(f.path) === 1)).toHaveLength(tops);
-		expect(listed.filter((f) => depth(f.path) === 3)).toHaveLength(0);
-		const children = listed.filter((f) => depth(f.path) === 2).map((f) => f.path);
-		expect(children).toHaveLength(LIMITS.joinFoldersMax - tops);
-		expect(children.at(-1)).toBe(`T${pad(LIMITS.joinFoldersMax - tops - 1)}/C`);
-
+	/** Each listed folder's parent is listed too. */
+	const parentsListed = (listed: { path: string }[]) => {
 		const listedPaths = new Set(listed.map((f) => f.path));
-		for (const { path } of listed) if (path.includes('/')) expect(listedPaths.has(path.slice(0, path.lastIndexOf('/')))).toBe(true);
+		return listed.every(({ path }) => !path.includes('/') || listedPaths.has(path.slice(0, path.lastIndexOf('/'))));
+	};
+	const depth = (path: string) => path.split('/').length;
+
+	test("past the cap a whole depth goes, never part of one: a dated vault's months all listed, all marked as holding more", () => {
+		// Daily/YYYY/MM/DD over 2016 to 2026: 1 + 11 years + 132 months fit, the ~4,000 days don't.
+		const files: { path: string; size: number }[] = [];
+		for (let day = Date.UTC(2016, 0, 1); day < Date.UTC(2027, 0, 1); day += 86_400_000) {
+			const [y, m, d] = new Date(day).toISOString().slice(0, 10).split('-');
+			files.push(file(`Daily/${y}/${m}/${d}/note.md`));
+		}
+		files.push(file('Inbox/x.md'));
+		const listed = nestedFolders(files.reverse());
+		expect(listed.filter((f) => depth(f.path) === 4)).toEqual([]);
+		const months = listed.filter((f) => depth(f.path) === 3);
+		expect(months).toHaveLength(132);
+		expect(months.every((f) => f.more === true)).toBe(true);
+		// Above the cut nothing is marked: each year's months are all here.
+		expect(listed.filter((f) => depth(f.path) < 3).map((f) => [f.path, f.more])).toEqual([
+			['Daily', undefined],
+			...Array.from({ length: 11 }, (_, i) => [`Daily/${2016 + i}`, undefined]),
+			['Inbox', undefined]
+		]);
+		expect(listed).toHaveLength(1 + 11 + 132 + 1);
+		expect(parentsListed(listed)).toBe(true);
+	});
+
+	test('a level that only just fits is listed whole, with no folder marked', () => {
+		const pad = (i: number) => String(i).padStart(3, '0');
+		const half = LIMITS.joinFoldersMax / 2;
+		const listed = nestedFolders(Array.from({ length: half }, (_, i) => file(`T${pad(i)}/C/x.md`)));
+		expect(listed).toHaveLength(LIMITS.joinFoldersMax);
+		expect(listed.some((f) => 'more' in f)).toBe(false);
+	});
+
+	test('one folder too many at a depth: none of that depth, and every folder above it marked', () => {
+		const pad = (i: number) => String(i).padStart(3, '0');
+		const half = LIMITS.joinFoldersMax / 2;
+		const files = Array.from({ length: half }, (_, i) => file(`T${pad(i)}/C/x.md`));
+		files.push(file('T000/D/x.md'));
+		const listed = nestedFolders(files);
+		expect(listed).toHaveLength(half);
+		expect(listed.every((f) => depth(f.path) === 1 && f.more === true)).toBe(true);
+	});
+
+	test('more top-level folders than the cap: the first ones A to Z, as topFolders, each with subfolders marked', () => {
+		const pad = (i: number) => String(i).padStart(4, '0');
+		const files = Array.from({ length: LIMITS.joinFoldersMax + 1 }, (_, i) => file(`F${pad(i)}/Sub/x.md`)).reverse();
+		const listed = nestedFolders(files);
+		expect(listed.map(({ name, files, bytes }) => ({ name, files, bytes }))).toEqual(topFolders(files));
+		expect(listed.every((f) => f.more === true)).toBe(true);
 	});
 });

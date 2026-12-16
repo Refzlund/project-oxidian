@@ -313,8 +313,11 @@ export interface JoinNestedFolders {
 	 * Each folder, at any depth, holding at least one file both the joiner and the code's maker may see (counted as
 	 * for `JoinFolders`). Ordered part by part, each part case-insensitively A to Z, so a folder's subfolders follow
 	 * it straight away (`Notes`, `Notes/Deep`, `Notes b`). Hidden folders (a part starting with `.`) are left out with
-	 * everything under them, at any depth. At most `LIMITS.joinFoldersMax`: past that the deepest are left out first,
-	 * so every listed folder's parent is listed too. Its top-level entries are exactly `JoinFolders`' folders.
+	 * everything under them, at any depth. At most `LIMITS.joinFoldersMax`: the top level first (its first ones, as
+	 * `JoinFolders`), then each deeper level only if all of it fits; a level that doesn't is left out with everything
+	 * deeper, and the folders above it carry `more`. So every listed folder's parent is listed too, and no folder
+	 * shows only some of its subfolders. Its top-level entries are worked out as `JoinFolders`' folders are, but the
+	 * two shapes are kept apart (a minute each), so two answers may differ by what changed in between.
 	 */
 	folders: JoinNestedFolder[];
 }
@@ -327,6 +330,12 @@ export interface JoinNestedFolder extends JoinFolder {
 	 * parent's path and a `/`.
 	 */
 	path: string;
+	/**
+	 * It has subfolders that weren't listed: the answer reached `LIMITS.joinFoldersMax` at their depth (server
+	 * 0.1.33+; absent otherwise). They are chosen with it (a choice covers everything below), and can't be chosen
+	 * about one by one.
+	 */
+	more?: true;
 }
 
 /** Who is signed in, as carried in a session token or socket ticket. */

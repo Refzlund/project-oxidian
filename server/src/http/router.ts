@@ -488,7 +488,8 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		// takes them, so an older copy never quietly downloads a folder the person left out.
 		const version = await vaultPluginVersion(platform, vaultId, code, ask);
 		if (!version || olderVersion(version, JOIN_CHOICES_PLUGIN)) return fail('plugin-too-old');
-		// Opt-in: setup programs already out read only the top-level shape (and refuse a name holding `/`).
+		// Opt-in: setup programs already out read each entry's `name` as a top-level folder, so the tree would show
+		// them `Notes/Deep` as a top-level `Deep`.
 		const nested = new URL(request.url).searchParams.get('nested') === '1';
 		const reply = await vault!.call('joinFolders', [code, nested]);
 		if (!reply.ok && reply.code === 'forbidden') return fail('forbidden');
