@@ -350,7 +350,9 @@ describe('a vault the setup program downloaded', () => {
 		await basia.engine.start();
 
 		// No document can be had: the note isn't opened (the binding looks again later), so no editor shows it empty.
+		// Offline is expected there: nothing is reported about the note (the pass's own failure to reach the server is).
 		expect(await openAndSave(basia, setup.fs, 'Notes/a.md')).toBeNull();
+		expect(basia.events.filter((e) => e.type === 'error' && (e.value as { path?: string }).path === 'Notes/a.md')).toEqual([]);
 		// Typed into the file meanwhile (the editor shows the disk): kept, and sent once the network is back.
 		setup.fs.put('Notes/crlf.md', 'zero\r\none\r\ntwo  \r\n\tthree');
 		basia.engine.fileChanged('Notes/crlf.md');
@@ -445,5 +447,88 @@ describe('the pull count, for notes whose segments changed', () => {
 		});
 		expect(phone.fs.text('Notes/grows.md')).toBe(LONG);
 		expect(seen.map(({ total, done }) => ({ total, done }))).toEqual([{ total: 1, done: 1 }]);
+	}, 60_000);
+
+	test("a note the server only split, while this device was away with its whole text, doesn't count: nothing came down", async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/grows.md', 'short at first\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+
+		// The laptop grows the note in one segment, its split held back, and the phone gets it whole.
+		const notes = (laptop.engine as unknown as { notes: { checkLayout(fileId: string): Promise<void> } }).notes;
+		const split = notes.checkLayout.bind(notes);
+		notes.checkLayout = async () => {};
+		const live = (await laptop.engine.openNote('Notes/grows.md'))!;
+		setSegmentsText(live.segments(), LONG, 'editor');
+		live.close();
+		await world.settle();
+		const fileId = (laptop.store.data.get('tree:Notes/grows.md') as { fileId: string }).fileId;
+		expect((await laptop.engine.api.noteLayout(fileId)).keys).toHaveLength(1);
+		expect(phone.fs.text('Notes/grows.md')).toBe(LONG);
+
+		// Away while the laptop splits it, its text unchanged.
+		await offline(phone);
+		await split(fileId);
+		expect((await laptop.engine.api.noteLayout(fileId)).keys.length).toBeGreaterThan(1);
+		await world.settle();
+		const seen = await pulls(phone, async () => {
+			await online(phone);
+			await world.settle();
+		});
+		expect(phone.fs.text('Notes/grows.md')).toBe(LONG);
+		expect(seen).toEqual([]);
+	}, 60_000);
+
+	test('a note changed by a retry outside a read is not counted again by the next read that brings nothing', async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/x.md', 'x1\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+
+		await offline(phone);
+		laptop.fs.put('Notes/x.md', 'x2\n');
+		await world.settle();
+		// The phone's first write of the note fails (a full disk), after the laptop has changed it once more: the
+		// retry later in the same pass, outside the read, brings that change.
+		const writeText = phone.fs.writeText.bind(phone.fs);
+		let failed = false;
+		phone.fs.writeText = async (path, text) => {
+			if (path === 'Notes/x.md' && !failed) {
+				failed = true;
+				laptop.fs.put('Notes/x.md', 'x3\n');
+				await laptop.engine.syncNow();
+				throw new Error('No space left on the device');
+			}
+			return writeText(path, text);
+		};
+		const seen = await pulls(phone, async () => {
+			await online(phone);
+			await world.settle();
+		});
+		expect(failed).toBe(true);
+		expect(phone.fs.text('Notes/x.md')).toBe('x3\n');
+		// Counted once, by the read that brought x2; the read of x3's entry found it here already.
+		expect(seen.map(({ total, done }) => ({ total, done }))).toEqual([{ total: 1, done: 1 }]);
+	}, 60_000);
+});
+
+describe('keeping text beside a note', () => {
+	test('keepConflictCopy keeps the text as a conflict copy that syncs, and says where', async () => {
+		const arthur = await inviter();
+		const copy = await arthur.engine.keepConflictCopy('Notes/a.md', 'typed in an editor\n');
+		expect(copy).toStartWith('Notes/a (conflict');
+		await world.settle();
+		const phone = await world.join(await arthur.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+		expect(phone.fs.text(copy)).toBe('typed in an editor\n');
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
 	}, 60_000);
 });

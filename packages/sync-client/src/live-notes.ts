@@ -32,6 +32,11 @@ export interface LiveNote {
 	level: 'read' | 'edit';
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
+	/**
+	 * The note's text as this device last took it in from the disk (its agreed text) when it was opened: what an
+	 * editor showing more than this holds typing the document doesn't have yet.
+	 */
+	readonly read: string;
 	close(): void;
 }
 
@@ -268,6 +273,11 @@ export class NoteDocs {
 		this.scheduleFlush();
 	}
 
+	/** Resolves once every document, edit count and edited-notes list queued so far is in the store. */
+	saved(): Promise<void> {
+		return this.saving;
+	}
+
 	/** A note's whole text, its segments joined. */
 	async text(fileId: string): Promise<string> {
 		return joinTexts(await this.texts(fileId));
@@ -445,7 +455,8 @@ export class NoteDocs {
 	}
 
 	async open(fileId: string): Promise<LiveNote> {
-		await this.texts(fileId);
+		const opened = joinTexts(await this.texts(fileId));
+		const read = (await this.store.get<string>(`text:${fileId}`)) ?? opened;
 		let live = this.live.get(fileId);
 		if (!live) {
 			const presence = new Y.Doc();
@@ -491,6 +502,7 @@ export class NoteDocs {
 		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
 		return {
 			fileId,
+			read,
 			get doc() {
 				return first();
 			},
@@ -765,7 +777,12 @@ export class NoteDocs {
 			this.markWanted = false;
 			this.markingHttp = this.api
 				.mark(n)
-				.then(() => (this.markSent = Math.max(this.markSent, n)))
+				.then(() => {
+					this.markSent = Math.max(this.markSent, n);
+					// The server has every edit up to here: those notes have nothing left to send.
+					for (const [id, made] of this.edited) if (made <= n) this.edited.delete(id);
+					this.saveEdited();
+				})
 				.catch(() => {})
 				.finally(() => (this.markingHttp = null));
 			return;

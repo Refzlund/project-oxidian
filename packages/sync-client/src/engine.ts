@@ -207,19 +207,7 @@ export class SyncEngine {
 		// cap (or with the note gone), in .oxidian/unsaved/ under a name of its own: never thrown away.
 		this.notes.layoutConflict = (fileId, text) =>
 			this.enqueue(async () => {
-				const rec = this.tree.byFile(fileId);
-				try {
-					if (!rec) throw new Error('gone');
-					const copy = await conflictPath(this.ctx, rec.path);
-					await this.ports.fs.writeText(copy, text);
-					this.events.emit('conflict', { path: rec.path, copy });
-				} catch (e) {
-					const path = rec?.path ?? `${fileId}.md`;
-					const copy = `.oxidian/unsaved/${conflictName(path, this.ctx.label, '', this.ctx.clock.now())}`;
-					await this.ports.fs.writeText(copy, text);
-					this.events.emit('unsaved', { path, copy });
-					if (e instanceof ConflictCapError) this.conflictCapped(e);
-				}
+				await this.keepAside(this.tree.byFile(fileId)?.path ?? null, `${fileId}.md`, text);
 			});
 		this.notes.progress = this.progressOf;
 		this.events.on('error', ({ message, path }) => {
@@ -372,7 +360,13 @@ export class SyncEngine {
 		// → GOTCHA: a note edited here and maybe not sent proves nothing: its record and agreed text already hold the
 		//   edit (they're written when the disk is read in, before it goes up), so keeping them would make the
 		//   server's text read as a deliberate removal of that edit. Left out, it's a stranger at its path: adopted
-		//   if the server's text is the same, else kept as a conflict copy. Nothing is lost either way.
+		//   if the server's text is the same, else kept as a conflict copy. The list is saved before the agreed text
+		//   (`agree` waits for it), so no agreed edit is missing from it.
+		// → NOTE: an entry goes once the server's count is known to pass it (a welcome, or a mark sent over HTTP), so
+		//   the list can hold a note already sent: that costs a conflict copy where a merge would have done.
+		// → NOTE: a store two pairings shared (from before each pairing had its own, `takeFrom`) holds the list of
+		//   whichever pairing saved it last, pruned by that pairing's own count: a note only the other pairing edited
+		//   may be missing from it, and is then kept as it was before this list was read here.
 		const unsent = new Set(((await from.get<[string, number][]>(EDITED_NOTES)) ?? []).map(([fileId]) => fileId));
 		for (const path of await trackedPaths(from)) {
 			const rec = (await from.get<TreeRecord>(recordKeys({ path, fileId: '' })[0])) ?? null;
@@ -1710,8 +1704,10 @@ export class SyncEngine {
 		if (!(await this.notes.hasState(fileId))) {
 			try {
 				await this.notes.sync(fileId);
-			} catch {
-				// RECOVER: `null` is "not synced yet" to the binding. Not reported: offline, it's expected.
+			} catch (e) {
+				// RECOVER: `null` is "not synced yet" to the binding. Offline (or the server's limits) is expected and
+				// not reported; anything else is.
+				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 				return null;
 			}
 		}
@@ -1844,6 +1840,38 @@ export class SyncEngine {
 		}
 	}
 
+	/**
+	 * @description Keeps `text` beside the note at `path` as a conflict copy, which syncs like any file (an editor's
+	 *   typing that couldn't be merged when it bound, say). Never thrown away: past a conflict cap it goes to
+	 *   `.oxidian/unsaved/` instead, which never syncs.
+	 * @returns where it was kept
+	 */
+	keepConflictCopy(path: string, text: string): Promise<string> {
+		return new Promise((resolve, reject) => this.enqueue(() => this.keepAside(path, path, text).then(resolve, reject)));
+	}
+
+	/**
+	 * @description `keepConflictCopy`'s work, in the queue: a conflict copy of `path`, or with no path (the note is
+	 *   gone) or past a cap, a file in `.oxidian/unsaved/` named after `name`.
+	 * @returns where it was kept
+	 */
+	private async keepAside(path: string | null, name: string, text: string): Promise<string> {
+		try {
+			if (!path) throw new Error('gone');
+			const copy = await conflictPath(this.ctx, path);
+			await this.ports.fs.writeText(copy, text);
+			this.events.emit('conflict', { path, copy });
+			return copy;
+		} catch (e) {
+			// RECOVER: the text goes where it can't clash with anything; the person is told where.
+			const copy = `.oxidian/unsaved/${conflictName(path ?? name, this.ctx.label, '', this.ctx.clock.now())}`;
+			await this.ports.fs.writeText(copy, text);
+			this.events.emit('unsaved', { path: path ?? name, copy });
+			if (e instanceof ConflictCapError) this.conflictCapped(e);
+			return copy;
+		}
+	}
+
 	/** Pulls the log from this device's position. Concurrent calls fold into one. */
 	private pull(): void {
 		if (this.pulling) {
@@ -1890,9 +1918,6 @@ export class SyncEngine {
 
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
-		// Only keeps the set small: each entry's own mark is cleared before it's applied (below), so a note changed
-		// outside a read (a retry) is never taken for one this read brought.
-		this.progressOf.notesChanged.clear();
 		try {
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
