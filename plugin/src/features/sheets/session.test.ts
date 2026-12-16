@@ -881,6 +881,12 @@ describe('a selection while the sheet changes elsewhere, no draft open (the real
 	blind spots (`line-shift.ts`) are excused, each narrowly. Run alone:
 	`bun test src/features/sheets/session.test.ts -t "random arrivals"`.
 */
+/**
+ * Each random run drives the real session through thousands of arrivals: about 5 s alone on this machine, so
+ * bun's 5 s default timed one out about 1 run in 6. The budget leaves room for a loaded machine.
+ */
+const RANDOM_RUN_MS = 30_000
+
 describe('random arrivals (the real session)', () => {
 	/** A cell's hidden identity: the record (row) and the column it was made for. */
 	interface Tag {
@@ -1155,23 +1161,23 @@ describe('random arrivals (the real session)', () => {
 		const results = run(1500, 12345, all)
 		expect(results.wrong).toEqual([])
 		expect(results.kept).toBeGreaterThan(results.trials / 5)
-	})
+	}, RANDOM_RUN_MS)
 
 	test('one operation per arrival, of each kind: never another record; an everyday one ends a draft only beside a twin', () => {
 		for (const kind of all) {
 			const results = run(300, 4242, [kind], [1, 1])
 			expect([kind, results.wrong, everyday.includes(kind) ? results.ended - results.twinEnds : 0]).toEqual([kind, [], 0])
 		}
-	})
+	}, RANDOM_RUN_MS)
 
 	test('sorts of records the same but for their amount, nearly sorted by it: never another record', () => {
 		// (The stress for sorts: every record alike but one cell, the pulls and running totals rewritten with their
 		// rows. Only an exact positional twin may take the draft's place unseen.)
 		for (const seed of [4242, 99, 5]) expect([seed, run(300, seed, ['sort'], [1, 1], true).wrong]).toEqual([seed, []])
-	})
+	}, RANDOM_RUN_MS)
 
 	test('everyday arrivals of one to three operations: never another record', () => {
 		// (Some end: its own row and a neighbouring row both edited in one arrival read as rows that may have moved.)
 		expect(run(800, 777, everyday).wrong).toEqual([])
-	})
+	}, RANDOM_RUN_MS)
 })
