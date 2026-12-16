@@ -15,6 +15,10 @@
 
 	→ GOTCHA: a keycap can only run MathLive's own commands, so the system-keyboard key runs
 	  `hideVirtualKeyboard`, and a listener on the page sees the press (its class) and does the rest.
+	→ NOTE: the palette's Fraction key writes the size the settings choose for typed fractions (`pickedLatex`),
+	  `\frac` in a spreadsheet cell, as the palette does; the layouts are laid out again when a field of another
+	  size takes the focus. Unlike the palette, it can't see the caret: inside a power it still writes the size
+	  chosen. The numbers layout's ÷ key is MathLive's own and always writes `\frac`.
 	→ NOTE: how the keyboard sits with Obsidian's mobile toolbar, and whether the note scrolls the field
 	  above it, can only be checked on a phone (Docs/Maths editor (design).md, open question 6).
 */
@@ -26,9 +30,11 @@ import type {
 	VirtualKeyboardLayout,
 	VirtualKeyboardName
 } from 'mathlive'
+import type { FractionSize } from '../math/notation-symbols'
+import { fieldFractionSize } from './conversions'
 import { refocusField } from './field-widget'
 import { keyboardShownClass } from './palette/palette-css'
-import { functionRow, paletteGroups, previewOf, type PaletteItem } from './palette/palette-items'
+import { functionRow, paletteGroups, pickedLatex, previewOf, type PaletteItem } from './palette/palette-items'
 
 /** The class of the key that switches to the system keyboard. */
 export const systemKeyboardClass = 'oxidian-system-keyboard'
@@ -85,19 +91,21 @@ const functionKeyWidth = 2
  * examples in its boxes (`previewOf`), inserting the template; a function by its name as text, which as
  * maths was wider than a key.
  * @param item - the palette's item
+ * @param fraction - the size its Fraction is written at (see the file note)
  */
-function keyOf(item: PaletteItem): Partial<VirtualKeyboardKeycap> {
+function keyOf(item: PaletteItem, fraction: FractionSize): Partial<VirtualKeyboardKeycap> {
 	if (item.functionName) return { label: item.name, insert: item.latex, tooltip: functionRow(item)?.description ?? item.name, class: 'small', width: functionKeyWidth }
-	return { latex: previewOf(item), insert: item.latex, tooltip: item.name, class: 'small' }
+	return { latex: previewOf(item), insert: pickedLatex(item, fraction), tooltip: item.name, class: 'small' }
 }
 
 /**
  * @description The maths keyboard's layouts: MathLive's numbers, the palette's groups as Maple groups
  * them (each template with an example in each box), then MathLive's letters and Greek.
+ * @param fraction - the size the Fraction key writes (see the file note)
  */
-export function keyboardLayouts(): (VirtualKeyboardName | VirtualKeyboardLayout)[] {
+export function keyboardLayouts(fraction: FractionSize): (VirtualKeyboardName | VirtualKeyboardLayout)[] {
 	const fromPalette = groupLayouts.map((name): VirtualKeyboardLayout => {
-		const keys = paletteGroups.find((group) => group.name === name)!.items.map(keyOf)
+		const keys = paletteGroups.find((group) => group.name === name)!.items.map((item) => keyOf(item, fraction))
 		const rows: Partial<VirtualKeyboardKeycap>[][] = []
 		// A row holds keys as wide as `keysPerRow` single keys at most.
 		for (const key of keys) {
@@ -130,9 +138,12 @@ const sinkOf = (field: MathfieldElement) => field.shadowRoot?.querySelector<HTML
  * layouts, a listener on it and on the document, and the body's class while it shows.
  * @param keyboard - the window's `mathVirtualKeyboard`
  * @param doc - the window's document
+ * @param fractionSize - the size the settings choose for typed fractions, asked as each field takes the focus
  */
-export function setUpPhoneKeyboard(keyboard: Keyboard, doc: Document): PhoneKeyboard {
-	keyboard.layouts = keyboardLayouts()
+export function setUpPhoneKeyboard(keyboard: Keyboard, doc: Document, fractionSize: () => FractionSize): PhoneKeyboard {
+	/** The size the layouts' Fraction key writes now. */
+	let laidOut = fractionSize()
+	keyboard.layouts = keyboardLayouts(laidOut)
 	const followVisibility = () => doc.body.classList.toggle(keyboardShownClass, keyboard.visible)
 	keyboard.addEventListener('virtual-keyboard-toggle', followVisibility)
 
@@ -166,6 +177,11 @@ export function setUpPhoneKeyboard(keyboard: Keyboard, doc: Document): PhoneKeyb
 		configure(field) {
 			field.addEventListener('focusin', () => {
 				focused = field
+				// The Fraction key at this field's size (a cell's is `\frac`), as the settings choose it now.
+				const size = fieldFractionSize(field, fractionSize())
+				if (size === laidOut) return
+				laidOut = size
+				keyboard.layouts = keyboardLayouts(size)
 			})
 			// Leaving the field ends the system keyboard: the next focus shows the maths keyboard again.
 			field.addEventListener('focusout', () => {

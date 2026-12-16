@@ -27,7 +27,7 @@ import { formatAnswer, type Result } from './expression'
 import { answerToWrite, answerValueText } from './render'
 import type { Query } from './scan'
 import { blockEnd, stepsInsert } from './steps-command'
-import { answerLatex, latexToWrite } from './typeset'
+import { answerFractionSize, answerLatex, latexToWrite } from './typeset'
 import { answerChange } from './latex/calculate'
 
 /** Where an answer's calculation is, in a text that can be changed: a note, or a drawing's text. */
@@ -130,7 +130,7 @@ export const writesInsideMaths = (query: Query): boolean => query.latex === 'dis
 export function answerInsertChange(answer: Answer, place: AnswerPlace, asLatex: boolean): TextChange | null {
 	const { text, query, inCode } = place
 	if (writesInsideMaths(query) && query.equalsInMaths) {
-		const latex = 'value' in answer.result && !query.written ? answerLatex(answer.result.value)?.latex : undefined
+		const latex = 'value' in answer.result && !query.written ? answerLatex(answer.result.value, answerFractionSize())?.latex : undefined
 		const at = query.equalsInMaths.to
 		return latex ? { from: at, to: at, insert: ` ${latex}` } : null
 	}

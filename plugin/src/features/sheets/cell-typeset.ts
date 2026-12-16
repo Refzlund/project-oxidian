@@ -17,6 +17,8 @@
 	  they keep their number format, locale and alignment.
 	→ NOTE: the LaTeX writes numbers as a note does (`answerLatex`: 12 digits, `.` for the decimal point),
 	  not in the device's locale as cell text is.
+	→ NOTE: a fraction is `\frac`, the line's size, whatever size a note's answers are written at: a cell is
+	  one line high, and nothing inserts a cell's drawing anywhere.
 */
 
 import { isCurrencyCode } from '../math/units/currency-units'
@@ -42,7 +44,7 @@ export function typesetCell(value: CellValue, shown: ShownText, format: NumberFo
 	// (A value still being worked out anywhere in it shows "working…", never a half-drawn answer.)
 	if (!isRich(value) || busyIn(value) !== null) return null
 
-	const latex = answerLatex(value)
+	const latex = answerLatex(value, 'frac')
 	if (!latex) return null
 	if (mode === 'needed') return latex.needed ? `$${latex.latex}$` : null
 	const ownFormat = value.kind === 'date' || (value.kind === 'quantity' && isCurrencyCode(value.unit))

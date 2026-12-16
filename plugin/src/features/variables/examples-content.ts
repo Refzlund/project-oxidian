@@ -478,7 +478,7 @@ $\\mathrm{round}(2.5)$ =
 
 Every formula in this note is drawn as maths. Click one to edit it as maths, never as LaTeX. To write a new one, type \`$$\` in a line, or run **Insert maths**. Then try typing these inside the new formula:
 
-- \`1/x\` gives a fraction with the cursor in the denominator.
+- \`1/x\` gives a fraction with the cursor in the denominator, full size even in a line of text (the setting **Full-size fractions** makes it smaller).
 - \`x^2\` gives a power; → leaves it.
 - \`>=\` gives ≥, \`+-\` gives ±, \`->\` gives →, \`*\` gives · (in an empty power, \`z^*\`, it stays), and \`alpha\` and a space give α.
 - \`sqrt\` and a space give √ with a box. \`int\` and a space give ∫ with boxes for the bounds and the dx: fill in 0, 1, x^2 and x, leave the formula, and type \` =\`. The answer is 1/3.

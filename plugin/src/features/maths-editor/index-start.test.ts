@@ -79,7 +79,7 @@ function fakePlugin() {
 	const leaves = [{ view: new StandInMarkdownView('preview') }, { view: new StandInMarkdownView('source') }]
 	const plugin = {
 		settings: {
-			data: { math: { conversionsOff: [] as string[], timesSign: 'dot' as 'dot' | 'cross', palette: true, editor: true } },
+			data: { math: { conversionsOff: [] as string[], timesSign: 'dot' as 'dot' | 'cross', fullSizeFractions: true, palette: true, editor: true } },
 			onChange: (listener: () => void) => {
 				listeners.add(listener)
 				return () => listeners.delete(listener)
@@ -172,6 +172,45 @@ describe('starting the maths editor', () => {
 		field.focus()
 		await typeInField(field, '2*3')
 		expect(field.getValue('latex')).toBe('2\\times3')
+	})
+
+	test('a fraction typed into a note’s formula is `\\dfrac` by default, `\\frac` with the setting off, read as each field is made', async () => {
+		for (const [fullSize, command] of [
+			[true, '\\dfrac'],
+			[false, '\\frac']
+		] as const) {
+			const { plugin, extensions } = await start()
+			plugin.settings.data.math.fullSizeFractions = fullSize
+			const view = noteWith(extensions, 'Area ')
+			for (const key of '$$') typeInNote(view, key)
+			await typeInField(fieldsOf(view)[0], '1/2+x')
+			expect([fullSize, view.state.doc.toString()]).toEqual([fullSize, `Area $${command}{1}{2+x}$`])
+		}
+	})
+
+	test('a fraction typed into a spreadsheet cell’s formula is `\\frac` whatever the setting: a cell is a line high', async () => {
+		const { mathCellField } = await import('../sheets/math-cell')
+		for (const fullSize of [true, false]) {
+			const { plugin, runtime } = await start()
+			plugin.settings.data.math.fullSizeFractions = fullSize
+			const field = mathCellField({ runtime, mathsKeyboard: () => false }, window.document as unknown as Document, '', {
+				update: () => {},
+				commit: () => {},
+				cancel: () => {},
+				blur: () => {}
+			})
+			body().appendChild(field)
+			started.push({ dispose: () => field.remove() })
+			await settle()
+			await typeInField(field, '1/2+x^1/2')
+			expect([fullSize, field.getValue('latex')]).toEqual([fullSize, '\\frac{1}{2+x^{\\frac12}}'])
+		}
+		// A note's field beside it still makes the setting's size.
+		const { runtime } = await start()
+		const note = await mountedField(runtime)
+		note.focus()
+		await typeInField(note, '1/2')
+		expect(note.getValue('latex')).toBe('\\dfrac12')
 	})
 
 	test('the editor, `$` and the palette are given for every editor (parts 1 and 4)', async () => {
@@ -300,7 +339,7 @@ describe('starting the maths editor', () => {
 	test('the maths keyboard is set up only where it may show, and taken down on unload (part 5)', async () => {
 		// The test window's, as `startMathsEditor` reads it (`window` is the test DOM's global).
 		const keyboard = (globalThis.window as Window).mathVirtualKeyboard
-		const ourId = keyboardLayouts().flatMap((layout) => (typeof layout === 'string' ? [] : [layout.id ?? '']))[0]
+		const ourId = keyboardLayouts('dfrac').flatMap((layout) => (typeof layout === 'string' ? [] : [layout.id ?? '']))[0]
 		/** Whether the keyboard has our layouts (MathLive spells its own `default` out as it reads them back). */
 		const ours = () => JSON.stringify(keyboard.layouts).includes(ourId)
 		keyboard.layouts = ['default']
@@ -444,6 +483,11 @@ describe('the setting, followed as it changes', () => {
 		expect(palette?.enabled()).toBe(true)
 		editor.plugin.settings.data.math.palette = false
 		expect(palette?.enabled()).toBe(false)
+		// Its Fraction is made at the size typed fractions are, read at each pick.
+		expect(palette?.fractionSize()).toBe('dfrac')
+		editor.plugin.settings.data.math.fullSizeFractions = false
+		expect(palette?.fractionSize()).toBe('frac')
+		editor.plugin.settings.data.math.fullSizeFractions = true
 		const followed = mock(() => {})
 		const stop = palette!.onSettingsChange(followed)
 		for (const listener of [...editor.listeners]) listener()

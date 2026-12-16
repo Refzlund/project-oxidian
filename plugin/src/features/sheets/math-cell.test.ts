@@ -693,6 +693,7 @@ describe('the maths palette on a sheet', () => {
 		palette: {
 			runtime,
 			enabled: () => setting.on,
+			fractionSize: () => 'dfrac' as const,
 			onSettingsChange: (listener: () => void) => {
 				listeners.add(listener)
 				return () => void listeners.delete(listener)
@@ -758,6 +759,7 @@ describe('the maths palette on a sheet', () => {
 		latest!.pick(fraction)
 		await settle()
 		expect(latest!.closed).toBe(true)
+		// (`\frac` though typed fractions are full size here: a cell is a line high.)
 		expect(field.getValue('latex')).toBe('x\\frac{\\placeholder{}}{\\placeholder{}}')
 		expect(field.hasFocus()).toBe(true)
 		stop()
