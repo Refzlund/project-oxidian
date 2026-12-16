@@ -149,8 +149,12 @@ describe("a feature's own merge of the notes it owns", () => {
 			called++;
 			return doc;
 		});
-		const plain = await bothChangedThenLetGo('Notes/Plain.md');
-		stop();
+		let plain: Awaited<ReturnType<typeof bothChangedThenLetGo>>;
+		try {
+			plain = await bothChangedThenLetGo('Notes/Plain.md');
+		} finally {
+			stop();
+		}
 		const unregistered = await bothChangedThenLetGo('Notes/Gone.pdf.annotations.md');
 		expect(called).toBe(0);
 		// The clash: both added a line at the same place. The disk's text goes to a copy; the document's stays.

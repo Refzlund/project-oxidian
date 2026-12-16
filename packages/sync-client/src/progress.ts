@@ -37,7 +37,8 @@ export interface SyncProgress {
 	 * - A file other than a note counts its chunks as they arrive: `bytesDone` climbs to `bytesTotal`.
 	 * - A note comes down as one document, not in chunks: `bytesDone` stays 0 until it is written, and the entry
 	 *   then goes. `bytesTotal` is its size as the placeholder recorded it.
-	 * Null when no download is running.
+	 * Null when no such download is running. (A text file's chunks read for a merge, and a version brought back
+	 * from history, aren't this: the first isn't named, the second sets `file` without `current`.)
 	 */
 	file: { path: string; bytesDone: number; bytesTotal: number } | null;
 	/** Since the engine started. Bytes count what actually travelled (chunks the server already had don't). */

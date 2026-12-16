@@ -1264,9 +1264,20 @@ export class SyncEngine {
 		return (await this.ports.store.get<string[]>(key)) ?? [];
 	}
 
+	/**
+	 * When each file on demand was last used, by file id: the copy every turn of `usingUsed` reads and changes, read
+	 * from the store once (again at each clean-up, and after a turn that failed). A caller that changes it writes it.
+	 */
 	private async usedTimes(): Promise<Record<string, number>> {
-		return (await this.ports.store.get<Record<string, number>>(USED)) ?? {};
+		return (this.usedCache ??= (await this.ports.store.get<Record<string, number>>(USED)) ?? {});
 	}
+
+	/**
+	 * `USED` as the last turn left it (null: read the store). Kept because a clean-up asks again for each idle file
+	 * (`evictIdle`), and the map holds every file ever used here: read from the store each time, that grew with the
+	 * square of the vault.
+	 */
+	private usedCache: Record<string, number> | null = null;
 
 	/** The turn of the last task given `usingUsed`: the next one starts after it. */
 	private usedTurn: Promise<void> = Promise.resolve();
@@ -1279,10 +1290,13 @@ export class SyncEngine {
 	 */
 	private usingUsed<T>(task: () => Promise<T>): Promise<T> {
 		const run = this.usedTurn.then(task);
-		// Only the order is kept here: the failure reaches the caller through `run`.
+		// Only the order is kept here: the failure reaches the caller through `run`. A failed turn may have changed the
+		// copy without writing it, so the next one reads the store.
 		this.usedTurn = run.then(
 			() => undefined,
-			() => undefined
+			() => {
+				this.usedCache = null;
+			}
 		);
 		return run;
 	}
@@ -1643,7 +1657,11 @@ export class SyncEngine {
 					if (this.progressOf.paused || !this.headsReady()) return resolve(0);
 					// Read once to find what may be idle; each file found is read again, and cleared, in its own turn of
 					// `usingUsed`, so a mark made since (`markUsed`) keeps it.
-					const seen = await this.usedTimes();
+					const seen = await this.usingUsed(async () => {
+						// Read afresh once per clean-up: whatever wrote the store outside these turns is seen.
+						this.usedCache = null;
+						return { ...(await this.usedTimes()) };
+					});
 					const now = this.clock().now();
 					const started: string[] = [];
 					for (const rec of this.tree.all()) {
@@ -1957,8 +1975,10 @@ export class SyncEngine {
 	private lastMove: Promise<void> = Promise.resolve();
 
 	/**
-	 * Waits until every move of a file or folder queued so far (renamed in the vault, told to sync) has run, so sync's
-	 * records (`fileIdOf`, `placeholderOf`, `placeholders`) are at the moved paths. Moves queued after the call
+	 * Waits until every move of a file or folder queued so far (renamed in the vault, told to sync) has run. A
+	 * placeholder's record (`placeholderOf`, `placeholders`, `fileIdOf`) is then at its moved path, online or not. A
+	 * whole file's record moves only once the server has the rename: offline it stays at the old path, and
+	 * `fileIdOf(newPath)` is null until a later pass sends it. Moves queued after the call
 	 * aren't waited for. Waits behind whatever the queue holds before the last move, not after it: uploads or
 	 * downloads queued later don't hold it up. A move that failed counts as run (its file is looked at again).
 	 * → GOTCHA: a rename sync hasn't been told of yet (its vault event not delivered to sync) isn't queued, so this

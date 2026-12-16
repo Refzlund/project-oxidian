@@ -42,6 +42,15 @@ describe('NoteMerges', () => {
 		expect(String(logged.mock.calls[0][0])).toContain("PDFs's merge of P.pdf.annotations.md failed");
 	});
 
+	test('an `owns` that throws is logged too, and the note merges line by line', () => {
+		const merges = new NoteMerges();
+		merges.register('PDFs', () => {
+			throw new Error('bad pattern');
+		}, () => 'never');
+		expect(merges.merge('Plain.md', 'a\nx\ny\nb\n', 'A\nx\ny\nb\n', 'a\nx\ny\nB\n')).toEqual({ text: 'A\nx\ny\nB\n' });
+		expect(logged).toHaveBeenCalledTimes(1);
+	});
+
 	test('the first merge registered for a path wins, and one taken away is no longer asked', () => {
 		const merges = new NoteMerges();
 		const stopFirst = merges.register('first', owns, () => 'first');
