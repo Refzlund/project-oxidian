@@ -119,7 +119,7 @@ function carryingView(text = '') {
 /** A note in the segments `docs` (one, unless several are given). */
 function noteOf(...docs: Y.Doc[]): LiveNote {
 	const texts = () => docs.map((d) => d.getText('content'));
-	return { fileId: 'f', doc: docs[0], text: texts()[0], segments: texts, keys: () => docs.map((_, i) => (i ? `f~${i}` : 'f')), onLayout() {}, awareness: null as never, level: 'edit', onClosed() {}, close() {} } as LiveNote;
+	return { fileId: 'f', doc: docs[0], text: texts()[0], segments: texts, keys: () => docs.map((_, i) => (i ? `f~${i}` : 'f')), onLayout() {}, awareness: null as never, level: 'edit', onClosed() {}, close() {}, release() {} } as LiveNote;
 }
 
 /** Two devices with the same document; each one's view and binding. */
