@@ -21,24 +21,35 @@ import type { Node } from '../../sheets/engine/parse'
 import type { Notation } from './grammar'
 import type { Token } from './tokens'
 
-/** Per token list being read, how far it has been counted and how many arrays were open there. */
-const counted = new WeakMap<readonly Token[], { tokens: number; open: number }>()
+/**
+ * Per token list being read, each token counted, and how many arrays were open after it. A reader looking ahead
+ * (`formula-maths.ts`) reads onto the list and takes its tokens off again, so what was counted is checked
+ * against the list before it is trusted.
+ */
+const counted = new WeakMap<readonly Token[], { seen: Token[]; open: number[] }>()
 
 /**
- * How many array literals are open after `tokens`. The list only grows while a text is read, so each call
- * counts only the tokens added since the last: rescanning them all at every `}` made a brace-heavy note
- * quadratic.
+ * How many array literals are open after `tokens`. The list grows while a text is read, so each call counts
+ * only the tokens added since the last: rescanning them all at every `}` made a brace-heavy note quadratic.
+ * After a look-ahead took tokens off and others came in their place, only those are counted again.
  */
 function openArrays(tokens: readonly Token[]): number {
-	const count = counted.get(tokens) ?? { tokens: 0, open: 0 }
-	for (; count.tokens < tokens.length; count.tokens++) {
-		const token = tokens[count.tokens]
-		if (token.kind !== 'punctuation') continue
-		if (token.char === '{') count.open++
-		else if (token.char === '}') count.open--
+	let entry = counted.get(tokens)
+	if (!entry) counted.set(tokens, (entry = { seen: [], open: [] }))
+	const { seen, open } = entry
+	// Back to the last token counted that is still in its place: the ones after it were taken off.
+	let valid = Math.min(seen.length, tokens.length)
+	while (valid > 0 && seen[valid - 1] !== tokens[valid - 1]) valid--
+	seen.length = valid
+	open.length = valid
+	for (let i = valid; i < tokens.length; i++) {
+		const token = tokens[i]
+		const before = i === 0 ? 0 : open[i - 1]
+		const change = token.kind !== 'punctuation' ? 0 : token.char === '{' ? 1 : token.char === '}' ? -1 : 0
+		open.push(before + change)
+		seen.push(token)
 	}
-	counted.set(tokens, count)
-	return count.open
+	return tokens.length === 0 ? 0 : open[tokens.length - 1]
 }
 
 /** `{1, 2; 3, 4}`. */

@@ -28,7 +28,7 @@ import { questionsInWords } from './questions'
 import { times } from './times'
 import type { Node } from '../../sheets/engine/parse'
 import { evaluatorKey, grammar, parseTokens, type Grammar, type NodeEvaluator, type Notation, type NotationNode, type ParseOptions, type Reading } from './grammar'
-import { readTokens, tokenize, type Token } from './tokens'
+import { readOnto, readTokens, sourceOf, tokenize, type Token } from './tokens'
 import { units } from './units'
 import { words } from './words'
 
@@ -71,8 +71,9 @@ const noSpans: ReadonlyMap<number, MathsSpan> = new Map()
  * @description The `$…$` and `$$…$$` maths a spreadsheet expression holds, by where each starts, from ONE reading
  * of it by the spreadsheet's grammar (`formula-maths.ts`), for the editing tokenizer (`sheets/engine/tokens.ts`),
  * which must split the text where the grammar does. Each `$` is decided with everything read before it, as the
- * grammar decides it; an expression the grammar stops reading has no maths after that place. Remembered per text,
- * as the editing tools tokenize the same formula over and over.
+ * grammar decides it. Where the grammar finds a stretch it can't read (`=@A1+$\frac{A1}{2}$`, a formula that is
+ * `#ERROR!`), the reading goes on after it, as the editing tokenizer goes on past an unreadable token, so its maths
+ * is still never edited as references. Remembered per text, as the editing tools tokenize a formula over and over.
  * @param text - the text the expression is in
  * @param from - where the expression starts (after a formula's `=`)
  */
@@ -81,7 +82,12 @@ export function formulaMathsSpans(text: string, from: number): ReadonlyMap<numbe
 	const key = `${from}\u0000${text}`
 	let spans = spansRead.get(key)
 	if (spans) return spans
-	const { tokens } = readTokens(text, tablesOf('sheet').readers, from)
+	const source = sourceOf(text)
+	const tokens: Token[] = []
+	for (let at: number | null = from; at !== null; ) {
+		const stoppedAt = readOnto(source, tablesOf('sheet').readers, at, tokens)
+		at = stoppedAt === null ? null : stoppedAt + 1
+	}
 	spans = new Map(tokens.flatMap((token) => (token.kind === 'maths' ? [[token.start, { end: token.end, latex: token.latex }] as const] : [])))
 	if (spansRead.size >= spansKept) spansRead.clear()
 	spansRead.set(key, spans)

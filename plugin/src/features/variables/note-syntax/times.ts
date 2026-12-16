@@ -70,9 +70,10 @@ const zoneConvertReader: TokenReader = {
 	// After `units.ts`'s convert reader, so a unit is read first where a name could be both.
 	order: 225,
 	read({ text }, at, before) {
-		if (!before.some(mayHoldZone)) return null
 		const word = text.slice(at, at + 2)
 		if (word !== 'in' && word !== 'to') return null
+		// (After the word: looking through every token read so far at every token made a long formula quadratic.)
+		if (!before.some(mayHoldZone)) return null
 		let zoneAt = at + 2
 		while (text[zoneAt] === ' ' || text[zoneAt] === '\t') zoneAt++
 		const read = zoneAt > at + 2 ? readZoneAt(text, zoneAt) : null

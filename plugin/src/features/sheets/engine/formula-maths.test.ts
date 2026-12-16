@@ -12,7 +12,8 @@ import { readXlsx } from '../xlsx-read'
 import { writeXlsx } from '../xlsx-write'
 import { formulaMathsAt } from '../../variables/note-syntax/formula-maths'
 import { formulaMathsSpans } from '../../variables/note-syntax/notations'
-import type { Token as NoteToken } from '../../variables/note-syntax/tokens'
+import { arrays } from '../../variables/note-syntax/arrays'
+import { sourceOf, type Token as NoteToken } from '../../variables/note-syntax/tokens'
 import { splitInput } from './input'
 import { childNodes, parseFormula, type Node } from './parse'
 import { shiftFormula } from './refs'
@@ -129,6 +130,39 @@ describe('a $…$ formula is an operand of a = formula', () => {
 		expect(parsed).toBeGreaterThan(300)
 		expect(withMaths).toBeGreaterThan(30)
 	})
+
+	test.each(['=@A1+$\\frac{A1}{2}$', '=A1#+$\\frac{A1}{2}$', '=[x]+A1+$\\frac{A1}{2}$', '=A1 ¤ $\\frac{A1}{2}$'])(
+		'%s is #ERROR!, but moving rows still leaves its maths as written',
+		(formula) => {
+			expect(parseFormula(formula).ok).toBe(false)
+			const moved = shiftFormula(formula, 1, 0)
+			expect(moved).toContain('$\\frac{A1}{2}$')
+			expect(moved).toContain('A2')
+		}
+	)
+
+	test('the LaTeX is never rewritten when rows move, whatever stands before it, parsing or not', () => {
+		let state = 20261217
+		const random = () => {
+			state = (state * 1103515245 + 12345) % 2147483648
+			return state / 2147483648
+		}
+		// Anything but a `$`, garbage included, so most of these formulas don't parse.
+		const pieces = ['A1', 'B$2', '+', '*', '(', ')', '{', '}', ',', ';', '1', '@', '#', '[x]', ' ¤ ', '"a"', 'SUM(', 'x', ' ', '!', '%', ':']
+		const maths = '$\\frac{A1}{2}$'
+		let broken = 0
+		for (let n = 0; n < 3000; n++) {
+			const piece = () => pieces[Math.floor(random() * pieces.length)]
+			const before = Array.from({ length: Math.floor(random() * 6) }, piece).join('')
+			// (A space before the maths, so its `$` can't close one before it, `B$21$\frac…` reading `$21$` as maths,
+			// as a note reads it too; an operator after it, so its closing `$` is one by the note's rule.)
+			const after = `+${Array.from({ length: Math.floor(random() * 4) }, piece).join('')}`
+			const formula = `=${before} ${maths}${after}`
+			if (!parseFormula(formula).ok) broken++
+			expect([formula, shiftFormula(formula, 1, 0).includes(maths)]).toEqual([formula, true])
+		}
+		expect(broken).toBeGreaterThan(1000)
+	})
 })
 
 describe('the value of a $…$ formula in a = formula', () => {
@@ -188,6 +222,33 @@ describe('how much reading it costs', () => {
 		expect(reader.asked).toBeLessThanOrEqual(5)
 	})
 
+	test('deciding a $ reads on from the tokens before it without copying them, and leaves them as they were', () => {
+		const tokens: NoteToken[] = Array.from({ length: 100_000 }, (_, i) => ({ kind: 'operator', op: '+', start: i, end: i + 1 }))
+		let looked = 0
+		// (Counts every look at a token already read: copying them would look at all 100,000.)
+		const before = new Proxy(tokens, {
+			get(target, key, receiver) {
+				if (typeof key === 'string' && /^\d+$/.test(key)) looked++
+				return Reflect.get(target, key, receiver)
+			}
+		})
+		expect(formulaMathsAt('=$1+1$', 1, [countingReader()], before)).toEqual({ end: 6, latex: '1+1' })
+		expect(looked).toBeLessThan(10)
+		expect(tokens).toHaveLength(100_000)
+	})
+
+	test('an array `{` a look-ahead read and took off again no longer counts as open', () => {
+		const reader = arrays.readers?.[0]
+		if (!reader) throw new Error('arrays reads nothing')
+		const close = sourceOf('}')
+		const list: NoteToken[] = [{ kind: 'punctuation', char: '{', start: 0, end: 1 }]
+		expect(reader.read(close, 0, list)).not.toBeNull()
+		// As `formulaMathsAt` does: the look-ahead's tokens come off, and the reading goes on with others.
+		list.length = 0
+		list.push({ kind: 'operator', op: '+', start: 0, end: 1 })
+		expect(reader.read(close, 0, list)).toBeNull()
+	})
+
 	test('the editing tokenizer reads a formula with the grammar once, however often it is tokenized', () => {
 		const text = '=$\\frac12$*2+$A1'
 		expect(formulaMathsSpans(text, 1)).toBe(formulaMathsSpans(text, 1))
@@ -199,6 +260,16 @@ describe('how much reading it costs', () => {
 		for (const input of [`${'$x$+'.repeat(200)}1 =`, `${'$a+'.repeat(267)} =`, `${'$1+'.repeat(267)}1 =`]) splitInput(input)
 		workbookWith({ A1: `=${'$A1+'.repeat(1500)}1`, A2: `=${'$x$+'.repeat(1500)}1` })
 		// (About 0.3 s here; reading the rest of the text at every `$` took 2.6 s for one 800-character cell.)
+		expect(performance.now() - started).toBeLessThan(2000)
+	})
+
+	test('tokenizing a formula of 36,000 characters for the editing tools stays quick, with one $ or 12,000', () => {
+		const started = performance.now()
+		tokenize(`=${'1+'.repeat(12_000)}$A1`, 1)
+		tokenize(`=${'$A1+'.repeat(12_000)}1`, 1)
+		// (Arrays: a look-ahead reading a `}` must not make the next `}` count the whole list again.)
+		tokenize(`=${'{$a}+'.repeat(12_000)}1`, 1)
+		// (Well under a second here; a copy of the tokens read so far at every `$` took 4.2 s for the second alone.)
 		expect(performance.now() - started).toBeLessThan(2000)
 	})
 })

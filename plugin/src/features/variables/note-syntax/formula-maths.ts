@@ -21,8 +21,11 @@
 	  before each `$` as context (an array's `{` makes its `}` a token, so `{$A1}*$b` reads through its `$`). So
 	  shifting references when rows move never rewrites a letter inside the maths (`=$\frac{A1}{2}$` stays so),
 	  nor treats a reference as maths.
-	→ NOTE: linear: half 1 reads only up to the next `$` (`inlineMathsClose`), and half 2 reads the formula only up
-	  to the closing `$` (`readTokens`' `until`), so checking every `$` of a formula reads it about twice.
+	→ NOTE: deciding a `$` reads only as far as the next `$`: half 1 looks no further (`inlineMathsClose`), and half
+	  2 reads tokens only up to the closing `$` (`readOnto`'s `until`), onto the list being read rather than a copy
+	  of it per `$`. So across a formula the check reads each stretch between two `$` about once more. (The rest of
+	  the grammar's reading is its own cost; a reader looking through every token so far at each token made long
+	  formulas quadratic, `times.ts`, and was fixed with this.)
 	→ NOTE: only a spreadsheet has this notation (`notations.ts`): in a note `$…$` is maths already.
 	→ NOTE: the maths reads the sheet's `$variables` as a note's maths reads the note's (`=$x^2$` squares the named
 	  cell `$x`), but no cells: its `A1` is the letters A times 1 (`sheets/engine/typed-maths.ts`).
@@ -30,7 +33,7 @@
 
 import type { PrefixRule, Notation } from './grammar'
 import { inlineMathsClose } from '../inline'
-import { readTokens, type Token, type TokenReader } from './tokens'
+import { readOnto, sourceOf, type Source, type Token, type TokenReader } from './tokens'
 
 /** A formula's maths found at a `$`: where it ends (just after its closing `$`) and its LaTeX. */
 export interface MathsSpan {
@@ -64,14 +67,25 @@ export function mathsSpanAt(text: string, at: number): MathsSpan | null {
 /**
  * @description The maths a formula holds at `at`, by both halves of the rule (see the header), or null.
  * @param plainReaders - the formula's readers without this notation's: what read the formula before it existed
- * @param before - the tokens read before `at`, which some readers read their token by
+ * @param source - the formula's text (or its source, as the reader is given it, whose `{{…}}` are found once)
+ * @param before - the tokens read before `at`, which some readers read their token by; read onto and restored
  */
-export function formulaMathsAt(text: string, at: number, plainReaders: readonly TokenReader[], before: readonly Token[] = []): MathsSpan | null {
-	const span = mathsSpanAt(text, at)
+export function formulaMathsAt(source: Source | string, at: number, plainReaders: readonly TokenReader[], before: readonly Token[] = []): MathsSpan | null {
+	const read = typeof source === 'string' ? sourceOf(source) : source
+	const span = mathsSpanAt(read.text, at)
 	if (!span) return null
-	// (Read only until a token reaches past the closing `$`, at `span.end - 1`: a reading that stopped there or
-	// before never got past it.)
-	const { stoppedAt } = readTokens(text, plainReaders, at, before, span.end)
+	// → GOTCHA: the look-ahead reads onto the very list being read and takes its tokens off again: a copy of it per
+	//   `$` made a formula with thousands of `$` quadratic. Nothing else reads the list meanwhile (it is synchronous);
+	//   `arrays.ts` counts it afresh after.
+	const tokens = before as Token[]
+	const length = tokens.length
+	let stoppedAt: number | null
+	try {
+		// (Only until a token reaches past the closing `$`, at `span.end - 1`: one that stopped there or before never got past it.)
+		stoppedAt = readOnto(read, plainReaders, at, tokens, span.end)
+	} finally {
+		tokens.length = length
+	}
 	return stoppedAt !== null && stoppedAt < span.end ? span : null
 }
 
@@ -88,8 +102,8 @@ export function formulaMaths(plainReaders: () => readonly TokenReader[]): Notati
 		// Before every reader that reads a `$`: a cell (185), money (190) and a variable (300). Half 2 of the rule
 		// hands each of them back any `$` they read before.
 		order: 180,
-		read({ text }, at, before) {
-			const span = formulaMathsAt(text, at, plainReaders(), before)
+		read(source, at, before) {
+			const span = formulaMathsAt(source, at, plainReaders(), before)
 			return span && { kind: 'maths', latex: span.latex, start: at, end: span.end }
 		}
 	}
