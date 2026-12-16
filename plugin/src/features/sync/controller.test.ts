@@ -187,7 +187,7 @@ describe('the status bar during a long sync', () => {
 		;(env.plugin as { addStatusBarItem: () => unknown }).addStatusBarItem = () => el
 		const { sync } = withEnv(env, () => Object.assign(new StopAt(), { close: async () => {} }))
 		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
-		const engine = { progress: idle }
+		const engine = { progress: idle, stop: async () => {} }
 		sync.engine = engine as never
 		const inside = sync as unknown as { showProgress(): void; setState(state: string): void; progressNotice: SyncProgressNotice }
 		let heard = 0
@@ -245,31 +245,58 @@ describe('the status bar during a long sync', () => {
 		expect(heard()).toBe(before + 1)
 	})
 
-	test('a phone shows a big download in one notice, its words changed in place, closed when done', async () => {
+	test('a phone shows a big download in one notice: changed in place, kept through pauses, closed when over', async () => {
 		const { sync, engine, inside, refresh } = await running()
 		const said: string[] = []
 		inside.progressNotice = new SyncProgressNotice((words) => {
 			said.push(`open: ${words}`)
 			return { setMessage: (m: string) => said.push(`now: ${m}`), hide: () => said.push('closed') }
 		})
+		sync.isMobile = true
 		// A small download: nothing.
 		engine.progress = pulling(1, 30)
-		sync.isMobile = true
 		refresh()
 		expect(said).toEqual([])
 		engine.progress = pulling(10, 300)
 		refresh()
 		refresh()
+		// One notice on a phone: the drawings' and spreadsheets' pill isn't told of the download.
+		expect(sync.bigDownload).toBeNull()
 		engine.progress = pulling(11, 300)
+		refresh()
+		// Paused between retries (offline, then the server's limits): the same notice says so, none closes or
+		// opens, so one tapped away stays away until the download is over.
+		engine.progress = { ...idle, connected: false, state: 'offline' }
+		refresh()
+		engine.progress = { ...idle, state: 'incomplete', incomplete: { ...idle.incomplete, pullFailed: 'Too many requests' } }
+		refresh()
+		engine.progress = pulling(12, 300)
 		refresh()
 		engine.progress = { ...idle, state: 'idle' }
 		refresh()
-		expect(said).toEqual(['open: Syncing: 10 of 300 files', 'now: Syncing: 11 of 300 files', 'closed'])
-		// On a computer, the status bar says it: no notice.
+		expect(said).toEqual([
+			'open: Syncing: 10 of 300 files',
+			'now: Syncing: 11 of 300 files',
+			'now: Offline: changes are kept and sent when back online',
+			"now: Sync incomplete: couldn't fetch changes from the server (Too many requests)",
+			'now: Syncing: 12 of 300 files',
+			'closed'
+		])
+
+		// Sync stopping (the plugin unloading, or updating itself) closes it at once.
+		said.length = 0
+		engine.progress = pulling(10, 300)
+		refresh()
+		await sync.stop()
+		expect(said).toEqual(['open: Syncing: 10 of 300 files', 'closed'])
+
+		// On a computer, the status bar says it: no notice, and the pill is told.
+		sync.engine = engine as never
 		sync.isMobile = false
 		said.length = 0
 		engine.progress = pulling(10, 300)
 		refresh()
 		expect(said).toEqual([])
+		expect(sync.bigDownload).toBe(300)
 	})
 })

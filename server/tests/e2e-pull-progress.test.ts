@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { LIMITS, SyncError } from '@oxidian/protocol';
-import type { SyncProgress } from '@oxidian/sync-client';
+import { claimInvite, FOLDER_ID_FILE, generateKeys, keysFrom, MemoryFs, MemoryStore, SyncEngine, type SocketLike, type SyncProgress } from '@oxidian/sync-client';
 import { offline, online, randomBytes, until, World, type TestDevice } from './harness';
 
 /**
@@ -50,6 +50,9 @@ beforeAll(async () => {
 		await watch(laptop, async () => {
 			await online(laptop);
 			await world.settle(2);
+			// Edited by a deletion: from then on the server's answer for each carries that deletion, every time.
+			for (let i = 0; i < NOTES; i++) laptop.fs.put(`Notes/${i}.md`, `not ${i}\n`);
+			await world.settle(2);
 		})
 	).seen;
 	expect(laptop.engine.progress.synced).toBe(KEEP + NOTES + SKIPPED + DEMAND);
@@ -69,7 +72,7 @@ type Pull = NonNullable<SyncProgress['pull']>;
  * Every non-null `pull` of `d` seen while `run` goes, sampled every few milliseconds and at each file written;
  * `atFile` holds `done` at each file written (placeholders included, notes not: they're written another way).
  */
-async function watch(d: TestDevice, run: () => Promise<void>): Promise<{ seen: Pull[]; atFile: number[] }> {
+async function watch(d: { engine: SyncEngine }, run: () => Promise<void>): Promise<{ seen: Pull[]; atFile: number[] }> {
 	const seen: Pull[] = [];
 	const atFile: number[] = [];
 	const off = d.engine.on('remote-file', ({ deleted }) => {
@@ -114,6 +117,11 @@ test("a device's own uploads never count as coming down", async () => {
 	// Notes especially: the log names each note this device sent, with nothing to tell its own from another's.
 	const own = await watch(laptop, async () => {
 		for (let i = 0; i < OWN_NOTES; i++) laptop.fs.put(`Archive/own-${i}.md`, `my note ${i}\n`);
+		await sent();
+		// Each edited by a deletion, then by an insertion: read back, neither is anything new here.
+		for (let i = 0; i < OWN_NOTES; i++) laptop.fs.put(`Archive/own-${i}.md`, `my ${i}\n`);
+		await sent();
+		for (let i = 0; i < OWN_NOTES; i++) laptop.fs.put(`Archive/own-${i}.md`, `my own ${i}\n`);
 		await sent();
 		await laptop.engine.syncNow();
 	});
@@ -162,9 +170,11 @@ test('catching up counts only files whose content comes down; a move counts none
 	// Away while the laptop works, so the changes arrive as one catch-up rather than one by one, live.
 	await offline(phone);
 
-	// A move only: the content is already here.
+	// Moves only, a picture and a note edited by a deletion: the content is already here.
 	await laptop.fs.rename('Pics/0.png', 'Pics/moved.png');
 	laptop.engine.fileRenamed('Pics/0.png', 'Pics/moved.png');
+	await laptop.fs.rename('Notes/1.md', 'Notes/moved-1.md');
+	laptop.engine.fileRenamed('Notes/1.md', 'Notes/moved-1.md');
 	await sent();
 	const moved = await watch(phone, async () => {
 		await online(phone);
@@ -172,6 +182,7 @@ test('catching up counts only files whose content comes down; a move counts none
 		await offline(phone);
 	});
 	expect(phone.fs.files.has('Pics/moved.png')).toBe(true);
+	expect(phone.fs.text('Notes/moved-1.md')).toBe('not 1\n');
 	expect(moved.seen).toEqual([]);
 
 	// New files and one changed: counted, by their sizes, one by one. The second fails once (a full disk): it's
@@ -325,4 +336,58 @@ test("a first sync's read the server stops is taken up again with the same total
 	expect(pc.engine.progress.pull).toBeNull();
 	expect(pc.engine.progress.synced).toBe(seen[0].total);
 	await offline(pc);
+}, 120_000);
+
+test("a first sync whose list of files can't be had counts page by page instead", async () => {
+	const pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Third desktop', undefined, { joinChoices: choices });
+	let lists = 0;
+	pc.engine.api.snapshot = () => (lists++, Promise.reject(new SyncError('server-error')));
+	const { seen } = await watch(pc, async () => {
+		await online(pc);
+		await pc.engine.syncNow();
+	});
+	expect(lists).toBe(1);
+	// The first page alone: a lower bound, more to come; all of it by the last.
+	expect(seen[0].more).toBe(true);
+	expect(seen[0].total).toBeLessThanOrEqual(LIMITS.changesPage);
+	expect(seen.at(-1)!.more).toBe(false);
+	expect(pc.engine.progress.pull).toBeNull();
+	expect(pc.engine.progress.synced).toBe(seen.at(-1)!.total);
+	await offline(pc);
+}, 120_000);
+
+test('a store started over for another folder counts its download again from the list, its proven files kept', async () => {
+	// As the plugin runs a device: its own disk and store, and a new engine at every start.
+	const keys = keysFrom(await generateKeys());
+	const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('device'), deviceName: 'Old PC' }, keys);
+	const fs = new MemoryFs();
+	const store = new MemoryStore();
+	const engine = () => new SyncEngine({ fs, store, keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Arthur', color: '#f00' } });
+	const first = engine();
+	await first.start();
+	await first.syncNow();
+	await first.stop();
+	expect(fs.files.has('Pics/100.png')).toBe(true);
+
+	// Pictures gone from the folder, and the folder now another's (its id says so): the store starts over, keeping
+	// only the records the disk proves, and reads the log from its start, with many records still there.
+	const gone = Array.from({ length: 120 }, (_, i) => 100 + i);
+	for (const i of gone) await fs.remove(`Pics/${i}.png`, false);
+	fs.put(FOLDER_ID_FILE, 'AnotherFolder12345');
+	const again = engine();
+	const resets: unknown[] = [];
+	again.on('folder-reset', (r) => resets.push(r));
+	const { seen } = await watch({ engine: again }, async () => {
+		await again.start();
+		await again.syncNow();
+	});
+	expect(resets).toHaveLength(1);
+	// Counted from the whole list from the first look: the pictures gone, by their sizes (the notes, whose live
+	// state a store starting over fetches again, join the count as each changes here: no bytes).
+	expect(seen.length).toBeGreaterThan(0);
+	for (const p of seen) expect(p).toMatchObject({ more: false, bytesTotal: gone.reduce((n, i) => n + size(i), 0) });
+	expect(seen[0].total).toBeGreaterThanOrEqual(gone.length);
+	for (const i of gone) expect(fs.files.has(`Pics/${i}.png`)).toBe(true);
+	expect(again.progress.pull).toBeNull();
+	await again.stop();
 }, 120_000);

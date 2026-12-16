@@ -268,17 +268,31 @@ export class NoteDocs {
 
 	/**
 	 * Two-way catch-up over HTTP, segment by segment: take what the server has, send what it lacks. When the
-	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way.
+	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way, and
+	 * `changed`: whether the server's answer changed the note here (text added or removed that this device
+	 * didn't have).
+	 * → GOTCHA: the bytes received don't say that. The server answers with every deletion the note ever had, whatever
+	 *   this device already holds, so any note once edited by a deletion "receives" bytes on every sync: its own
+	 *   upload read back, a note only moved. Only the document's own update event tells a real change.
 	 */
-	async sync(fileId: string): Promise<{ received: number; sent: number }> {
-		const traffic = { received: 0, sent: 0 };
+	async sync(fileId: string): Promise<{ received: number; sent: number; changed: boolean }> {
+		const traffic = { received: 0, sent: 0, changed: false };
+		const changed = (_update: Uint8Array, origin: unknown) => {
+			if (origin === REMOTE) traffic.changed = true;
+		};
 		for (let attempt = 0; ; attempt++) {
 			try {
 				for (const key of (await this.layoutOf(fileId)).keys) {
 					const doc = await this.doc(key);
 					const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
 					const theirs = fromBase64(state.update);
-					Y.applyUpdate(doc, theirs, REMOTE);
+					// Yjs reports an update only for items or deletions the document didn't have.
+					doc.on('update', changed);
+					try {
+						Y.applyUpdate(doc, theirs, REMOTE);
+					} finally {
+						doc.off('update', changed);
+					}
 					const ours = Y.encodeStateAsUpdate(doc, fromBase64(state.sv));
 					if (hasContent(ours)) await this.api.noteUpdate(key, toBase64(ours));
 					if (hasContent(theirs)) traffic.received += theirs.length;
