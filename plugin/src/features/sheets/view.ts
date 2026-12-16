@@ -314,11 +314,12 @@ export class SheetView extends TextFileView implements LiveHost {
 	 *   closed under the view lets go at once (`ViewBindings.unbind`'s `now`): what was typed then goes with the last
 	 *   send, racing the change (`liveLeaving`). Obsidian quitting unbinds nothing: it saves open views, and a pane
 	 *   closed just before is saved only by the save before this wait. Either way the cells typed while holding are
-	 *   saved where they were before the change, and the next run's opening of the note names them (`#heldAtSave`).
+	 *   saved where they were before the change, and the plugin's next start names them (`#heldAtSave`).
 	 * → GOTCHA: two panes of one note on this device share its awareness: one letting go clears this device's part in
-	 *   the agreement, which the binding has the other advertise again at once (`ViewBindings.unbind`). But a pane bound
-	 *   during another's wait doesn't know of the change being waited for: what it types then races that change, and
-	 *   may land beside another record without a word. Not handled.
+	 *   the agreement, and the binding has the other advertise it again in the same task (`ViewBindings.unbind`), which
+	 *   goes out with the clear as one awareness frame (`live-notes.ts`). But a pane bound during another's wait doesn't
+	 *   know of the change being waited for: what it types then races that change, and may land beside another record
+	 *   without a word. Not handled.
 	 */
 	async #agreedBeforeLeaving(): Promise<void> {
 		// (Obsidian letting go again meanwhile waits for the same.)

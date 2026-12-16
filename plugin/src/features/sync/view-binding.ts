@@ -172,8 +172,8 @@ export class ViewBindings {
 		const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
 		const base = host.liveFile() === bound.path && typeof saved === 'string' ? saved : undefined
 		// The note first: its closing sends what is queued of it (every opening's, `live-notes.ts`), and the view's
-		// letting go then changes the device's awareness, which goes out at once. The other way round, the awareness
-		// could reach the others ahead of the last text (`barrier.ts`'s `leave`).
+		// letting go then changes the device's awareness, which goes out after this task. The other way round, the
+		// awareness could reach the others ahead of the last text (`barrier.ts`'s `leave`).
 		try {
 			if (left) bound.live.close()
 			else bound.live.release(base)

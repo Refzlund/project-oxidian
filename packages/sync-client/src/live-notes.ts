@@ -505,6 +505,9 @@ export class NoteDocs {
 			// so typing doesn't cost a message per key. Leaving goes at once.
 			let lastAware = -Infinity;
 			let awareTimer: (() => void) | null = null;
+			// A change goes out after the current task, with the others made in it, as one frame: a pane letting go
+			// clears its part and another pane of the note says it again, and the others must never see the gap.
+			let queued: Set<number> | null = null;
 			const sendAware = (ids: number[]) => {
 				lastAware = this.clock.now();
 				const payload = encodeAwarenessUpdate(awareness, ids);
@@ -519,11 +522,27 @@ export class NoteDocs {
 					return;
 				}
 				const changed = [...added, ...updated, ...removed];
-				const wait = lastAware + this.awarenessMs - this.clock.now();
-				if (removed.length || wait <= 0) {
+				// (Leaving goes at once: the note's entry is gone right after, and nothing could send it then.)
+				if (removed.length) {
 					awareTimer?.();
 					awareTimer = null;
 					sendAware(changed);
+					return;
+				}
+				if (queued) {
+					for (const id of changed) queued.add(id);
+					return;
+				}
+				const wait = lastAware + this.awarenessMs - this.clock.now();
+				if (wait <= 0) {
+					awareTimer?.();
+					awareTimer = null;
+					queued = new Set(changed);
+					queueMicrotask(() => {
+						const ids = [...queued!];
+						queued = null;
+						sendAware(ids);
+					});
 					return;
 				}
 				awareTimer ??= this.clock.after(wait, () => {

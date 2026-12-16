@@ -448,9 +448,18 @@ test("a view is let go only after its note: the note's close sends the last edit
 	expect(seen).toEqual([true])
 })
 
-test("another pane of the same note here is given its link again when one lets go: their shared awareness had its part cleared", async () => {
-	const one = new TextHost('Budget.md', 'a\n')
-	const two = new TextHost('Budget.md', 'a\n')
+/** A host that advertises its part in the note's awareness, as a spreadsheet view does (`sheetLive`), and clears it when let go. */
+class AdvertisingHost extends TextHost {
+	liveAttach(link: LiveLink | null) {
+		if (link) link.awareness.setLocalStateField('sheetLive', { barrier: 1, writes: true })
+		else this.link?.awareness.setLocalStateField('sheetLive', null)
+		super.liveAttach(link)
+	}
+}
+
+test('another pane of the same note here advertises its part again when one lets go: their shared awareness had it cleared', async () => {
+	const one = new AdvertisingHost('Budget.md', 'a\n')
+	const two = new AdvertisingHost('Budget.md', 'a\n')
 	const hosts = [one, two]
 	// (Each opening of the note here shares the device's awareness of it.)
 	const awareness = new Awareness(new Y.Doc())
@@ -458,10 +467,9 @@ test("another pane of the same note here is given its link again when one lets g
 	const app = { workspace: { iterateAllLeaves: (fn: (leaf: { view: unknown }) => void) => hosts.forEach((view) => fn({ view })) } }
 	const bindings = new ViewBindings(app as never, () => engine as never)
 	await bindings.refresh()
-	const before = two.attached.length
 	hosts.splice(0, 1)
 	await bindings.refresh()
 	expect(one.link).toBeNull()
-	expect(two.attached.length).toBe(before + 1)
 	expect(two.link?.awareness).toBe(awareness)
+	expect(awareness.getLocalState()?.sheetLive).toEqual({ barrier: 1, writes: true })
 })

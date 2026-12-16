@@ -222,6 +222,7 @@ const mutants: Mutant[] = [
 	{ name: 'bindings: another pane of the note left out of the agreement when one lets go', file: binding, find: `${T3}for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()\n`, replace: '', test: 'binding' },
 	{ name: 'view: sync stopping during a race hold sends what was typed without a word', file: view, find: 'if (cells.length) new Notice(`Oxidian: sync stopped while', replace: 'if (false) new Notice(`Oxidian: sync stopped while', test: 'view' },
 	{ name: 'view: a race hold told against the text agreed, not its own as it began', file: view, find: 'maxAnswerWait), base: this.data }', replace: 'maxAnswerWait), base: this.#agreed }', test: 'view' },
+	{ name: "notes: awareness changes made in one task sent apart (a part cleared, then said again, seen gone between)", file: liveNotes, find: `${T4}\tfor (const id of changed) queued.add(id);\n${T4}\treturn;\n`, replace: `${T4}\tvoid changed;\n`, test: 'notes' },
 	{ name: "bindings: a renamed note's view no longer synced", file: binding, find: 'valid: () => host.liveFile() === bound.path,', replace: 'valid: () => host.liveFile() === path,', test: 'binding' },
 	{ name: 'bindings: what a view holds back not sent as it lets go', file: binding, find: `${T2}host.liveLeaving?.()\n`, replace: '', test: 'binding' },
 	{ name: 'bindings: a closed view let go before it took in what it waits for', file: binding, find: 'const settling = now ? null : host.liveSettling?.()', replace: 'const settling = null', test: 'binding' },
