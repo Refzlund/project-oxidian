@@ -40,6 +40,12 @@ import { formulaAt, type BlockRange, type Formula } from './formulas'
 export interface MathsEditorConfig extends MathsWidgetContext {
 	/** Whether the editor shows Live Preview (Obsidian's `editorLivePreviewField`); Source mode shows text. */
 	isLivePreview: (state: EditorState) => boolean
+	/**
+	 * Ends the note's current undo step in sync's history, which joins changes made within 500 ms (sync's
+	 * `bindings.startUndoStep`): a formula started is a step of its own there too (`insert-maths.ts`). None
+	 * without sync; the editor's own history needs none.
+	 */
+	startUndoStep?: (view: EditorView) => void
 }
 
 /** The maths editor's configuration in an editor that has it (null: none, or MathLive didn't load). */

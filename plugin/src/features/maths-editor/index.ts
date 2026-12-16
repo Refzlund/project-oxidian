@@ -6,7 +6,7 @@ import type OxidianPlugin from '../../main'
 import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
 import { fieldScope } from './field-scope'
-import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
+import { dollarDollar, emptyPairOpensField, insertMaths, insertMathsChange } from './insert-maths'
 import { latexSuggest } from './latex-dropdown'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
@@ -212,8 +212,16 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	plugin.register(() => scope.leave())
 	plugin.registerEvent(app.workspace.on('editor-menu', (menu, editor) => offerInsertMaths(menu, editor)))
 	return [
-		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, scope, isLivePreview }),
+		mathsEditorExtension({
+			runtime,
+			mathsKeyboard: () => showsMathsKeyboard(inputDevice()),
+			mac: Platform.isMacOS,
+			scope,
+			isLivePreview,
+			startUndoStep: (view) => plugin.sync?.bindings.startUndoStep(view)
+		}),
 		dollarDollar(),
+		emptyPairOpensField(),
 		mathsPalette({ ...paletteSource(plugin, runtime, openPopover), isLivePreview: (view) => isLivePreview(view.state) })
 	]
 }
