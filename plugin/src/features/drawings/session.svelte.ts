@@ -5,7 +5,7 @@ import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
 import type { CommentElement, DrawingElement, StrokeElement } from './model'
 import type { PinSpot, PlacedPin } from './comment-pins'
-import type { ClipboardComments } from './edit'
+import type { ClipboardComments, HostStep } from './edit'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
@@ -111,6 +111,12 @@ export interface DrawingHost {
 	 * moves the bars when it changes. Without it there are no scrollbars.
 	 */
 	scrollBounds?(): { x: number; y: number; w: number; h: number } | null
+	/**
+	 * The wheel over the canvas (or its background or scrollbars) that would pan the view: not with Ctrl/Cmd,
+	 * which zooms. A host that scrolls by it itself (a PDF's smooth scrolling, `setCamera`) returns true, and
+	 * the editor leaves it; false, or without it, the editor pans by the wheel's pixels as always.
+	 */
+	scrollWheel?(e: WheelEvent): boolean
 	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
 	hostTools?: HostTool[]
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
@@ -329,6 +335,11 @@ export interface DrawingOptions {
 	comments: boolean
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
+	/**
+	 * The toolbar shows only the tool in use until it's clicked, then every tool until one is picked (a PDF's
+	 * *Collapse the tools* setting). Absent or false: every tool, as a drawing has them.
+	 */
+	collapseTools?: boolean
 }
 
 /** The drawing options from the plugin's settings. */
@@ -464,6 +475,13 @@ export class DrawingSession {
 	 * them). `select` selects what was added. Text being typed is finished and a gesture in progress cancelled.
 	 */
 	insert: ((elements: DrawingElement[], options?: { select?: boolean }) => void) | null = null
+	/**
+	 * Set by the editor: a change the host made outside the elements (a PDF's text highlights) joins the editor's
+	 * undo history as one step, after everything before it, so Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y and the
+	 * Undo and Redo buttons take it back and do it again in one order with the elements' changes (`HostStep`).
+	 * Nothing while read-only.
+	 */
+	recordStep: ((step: HostStep) => void) | null = null
 	/** Set by the editor: changes comment pins, each one undo step (`DrawingComments`). */
 	pins: PinEditing | null = null
 	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */

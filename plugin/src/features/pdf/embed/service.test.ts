@@ -9,9 +9,9 @@ import { saveMemory } from '../view/view-memory'
 import { PdfEmbeds } from './service'
 
 /*
-	How embedded pages look follows the look chosen for their PDF in its view on this device (design → Following
-	the theme), read from the view's memory, and changes as soon as it's chosen there. Obsidian's app is stood
-	in for: local storage, and events that are never fired except the theme's.
+	How embedded pages look follows the PDF's own look (design → Following the theme): its companion note's once
+	read, else the one chosen in its view on this device (the view's memory), and changes as soon as either does.
+	Obsidian's app is stood in for: local storage, and events that are never fired except the theme's.
 */
 
 /** What the services made here registered with their plugin: undone after each test (they hear view memory). */
@@ -69,6 +69,29 @@ describe('embedded pages’ look', () => {
 		stop()
 		saveMemory(app, 'Paper.pdf', { cx: 0, cy: 0, zoom: 1, mode: 'original' })
 		expect(heard).toHaveLength(3)
+	})
+
+	test("is the PDF's companion note's look once embeds have read it, over this device's, and is told when read", async () => {
+		const note = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, look: 'sepia' } }, 'Paper.pdf')
+		const notes: Record<string, string> = { 'Paper.pdf.annotations.md': note }
+		const { embeds, app } = service(notes)
+		const el = doc.createElement('div')
+		doc.body.appendChild(el)
+		saveMemory(app, 'Paper.pdf', { cx: 0, cy: 0, zoom: 1, mode: 'theme' })
+		const heard: string[] = []
+		embeds.onLook('Paper.pdf', () => heard.push('Paper'))
+		await embeds.annotations({ path: 'Paper.pdf' } as never)
+		expect(heard).toEqual(['Paper'])
+		expect(embeds.look(el, 'Paper.pdf').mode).toBe('sepia')
+		// Read again unchanged: nothing to tell.
+		notes['Paper.pdf.annotations.md'] = `${note}\n`
+		await embeds.annotations({ path: 'Paper.pdf' } as never)
+		expect(heard).toHaveLength(1)
+		// The note gone: this device's look again.
+		delete notes['Paper.pdf.annotations.md']
+		await embeds.annotations({ path: 'Paper.pdf' } as never)
+		expect(heard).toHaveLength(2)
+		expect(embeds.look(el, 'Paper.pdf').mode).toBe('theme')
 	})
 })
 

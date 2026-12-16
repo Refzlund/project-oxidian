@@ -313,6 +313,17 @@ describe("the companion store's comment writes", () => {
 		await store.close(from)
 	})
 
+	test("a PDF with no note yet: the note a first comment makes takes this device's look and room", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from: CompanionSource = { ...source('abc'), deviceChoices: () => ({ room: 1, look: 'theme' }) }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd2')])])
+		expect(readCompanionNote(vault.text(note)!).companion.header).toMatchObject({ look: 'theme', roomToWrite: 1 })
+		await store.close(from)
+	})
+
 	test("a PDF with no note yet: the first comment makes the note, its block empty, the thread in its section", async () => {
 		const vault = fakeVault()
 		const pdf = vault.pdf('Paper.pdf')

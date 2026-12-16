@@ -6,10 +6,10 @@ import { pageMode } from '../view/view-memory'
 	──────────────────────────────
 	    How embedded pages look
 	──────────────────────────────
-	Embeds follow the theme as the view does (design → Following the theme), with the same numbers
+	Embeds show pages in the look the view does (design → Following the theme), with the same numbers
 	(`render/paper.ts`): pages are rendered in their original colours and one SVG filter gives them the mode.
-	The mode is the one chosen for the PDF in its view on this device, else the settings' for the theme
-	(`pageMode`, the view's own rule).
+	The mode is the PDF's own (its companion note's, else the one chosen in its view on this device), else the
+	settings' for the theme, Original by default (`chosenLook`, `pageMode`: the view's own rule).
 
 	→ GOTCHA: the filter's numbers are sRGB (`color-interpolation-filters="sRGB"`), as in `page-layer.ts`.
 */
@@ -41,7 +41,7 @@ export function themeColours(el: HTMLElement): ThemeColours {
 
 /**
  * The look under the current theme and settings.
- * @param remembered - the look chosen for the PDF on this device (`PdfViewMemory.mode`), which wins
+ * @param remembered - the PDF's own look (`chosenLook`), which wins
  */
 export function currentLook(settings: Pick<PdfSettings, 'darkMode' | 'lightMode' | 'keepPictures'>, el: HTMLElement, remembered?: PdfThemeMode): EmbedLook {
 	const theme = themeColours(el)

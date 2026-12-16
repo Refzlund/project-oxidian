@@ -43,3 +43,18 @@ describe('saved brushes reach the drawings from the settings', () => {
 		expect(drawingOptions(settings).brushes.map((b) => b.id)).toEqual(['b1'])
 	})
 })
+
+describe('collapsing the toolbar (a PDF’s *Collapse the tools*)', () => {
+	test('a drawing never collapses its tools: its options carry no `collapseTools` (only the PDF view adds it)', () => {
+		expect(drawingOptions(defaultSettings).collapseTools).toBeUndefined()
+	})
+
+	test('the editor shows the collapsed bar only with the option, and picking a tool or Escape collapses it again', async () => {
+		// (Read from the source, as the editor isn't mounted in tests: this sees the wiring is there, not that it works.)
+		const source = (await Bun.file(new URL('./Drawing.svelte', import.meta.url)).text()).replace(/\r\n/g, '\n')
+		expect(source).toContain('const toolsCollapsed = $derived(!!session.options.collapseTools && !toolsOpen)')
+		expect(source).toMatch(/function pickTool\(next: string\) \{\n\t\ttoolMenu = null\n\t\ttoolsOpen = false\n/)
+		expect(source).toContain('{#if toolsCollapsed}')
+		expect(source).toMatch(/if \(toolsOpen\) \{\n\t+toolsOpen = false\n\t+e\.stopPropagation\(\)/)
+	})
+})

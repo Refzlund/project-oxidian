@@ -1,10 +1,11 @@
 import { Notice } from 'obsidian'
-import type { HostTool } from '../../drawings/session.svelte'
+import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import type { Annotation, Companion } from '../core/types'
 import { areaOnPage, type PageArea } from './area-marks'
 import type { PdfViewContext } from './extensions'
 import { boxBetween, minDrag } from './host-tools'
+import { changeMarks } from './mark-history'
 import type { OpenedPdf } from './opened-pdf.svelte'
 
 /*
@@ -62,16 +63,24 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, made: (area: P
 }
 
 /**
- * Adds annotations to the companion note; says so when it can't take them (it waits for its PDF).
+ * Adds annotations to the companion note of the PDF the view shows, as one step of the editor's undo
+ * (`mark-history.ts`); says so when it can't take them (it waits for its PDF).
+ * @param view - the view: its open PDF now, and its editor, whose undo history takes the step
  * @param make - what to add, given the note as it is (its `pageMap` version, for `map`)
  * @returns whether they were added
  */
-export function addToCompanion(pdf: OpenedPdf, make: (companion: Companion) => Annotation[]): boolean {
-	const accepted = pdf.store.change((companion) => {
-		const added = make(companion)
-		return added.length ? { ...companion, annotations: [...companion.annotations, ...added] } : companion
-	})
-	if (!accepted) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+export function addToCompanion(view: { readonly pdf: OpenedPdf | null; session: Pick<DrawingSession, 'recordStep'> }, make: (companion: Companion) => Annotation[]): boolean {
+	const say = () => new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+	const accepted = changeMarks(
+		() => view.pdf?.store,
+		view.session,
+		(companion) => {
+			const added = make(companion)
+			return added.length ? { ...companion, annotations: [...companion.annotations, ...added] } : companion
+		},
+		say
+	)
+	if (!accepted) say()
 	return accepted
 }
 

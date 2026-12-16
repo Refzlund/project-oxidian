@@ -6,6 +6,7 @@ import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib, PdfPage, RenderTask } from '../render/pdfjs-types'
 import { isScannedPage } from '../core/paper'
 import { pictureRects, sizeOf } from '../render/pictures'
+import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from '../render/picture-outline'
 import type { PageMarks } from './layers'
 import { paperCss, paperOfLook, type EmbedLook } from './look'
 import { drawMarks } from './overlay'
@@ -80,6 +81,12 @@ export class PagePicture {
 	#pageSize = { w: 0, h: 0 }
 	#canvas: HTMLCanvasElement | null = null
 	#photos: HTMLCanvasElement | null = null
+	/** How `#canvas` was drawn: what its photos are drawn again by, when Theme mode comes later. */
+	#plan: CanvasPlan | null = null
+	/** The page's picture mask (`render/picture-outline.ts`), found once for the part, at any size. */
+	#mask: Promise<PictureMask | null> | null = null
+	/** The canvas whose photos were last looked for: Theme mode coming looks again only for a newer one. */
+	#photosTried: HTMLCanvasElement | null = null
 	#marks: SVGSVGElement | null = null
 	#running: RenderTask | null = null
 	/** The density last drawn at (device pixels per point), so a resize that changes nothing renders nothing. */
@@ -161,7 +168,8 @@ export class PagePicture {
 			release(canvas)
 			return
 		}
-		const photos = look.keepPictures ? await this.#photosOver(page, canvas, plan) : null
+		const redraws = redrawsPictures(look.mode, look.keepPictures)
+		const photos = redraws ? await this.#photosOver(page, canvas, plan) : null
 		if (render !== this.#renders || this.#destroyed) {
 			release(canvas)
 			release(photos)
@@ -171,13 +179,19 @@ export class PagePicture {
 		release(this.#photos)
 		this.#canvas = canvas
 		this.#photos = photos
+		this.#photosTried = redraws ? canvas : null
+		this.#plan = plan
 		this.#drawnAt = plan.scale
 		this.el.insertBefore(canvas, this.el.firstChild)
 		if (photos) canvas.after(photos)
 		this.setLook(look)
 	}
 
-	/** The page's photos drawn again over it, shown in Theme mode only (CSS); null for a scan or no photos. */
+	/**
+	 * The page's photos drawn again over it, cut to the page's picture mask (the paper in their boxes goes,
+	 * `render/picture-outline.ts`); null for a scan or no photos. Made only in Theme mode with photos kept, the
+	 * one mode it shows in (CSS).
+	 */
 	async #photosOver(page: PdfPage, canvas: HTMLCanvasElement, plan: CanvasPlan): Promise<HTMLCanvasElement | null> {
 		const facts = await factsOf(this.lib, page).catch((error: unknown) => {
 			// (Recovered: without the facts the page is filtered whole, photos too.)
@@ -191,21 +205,49 @@ export class PagePicture {
 		photos.height = canvas.height
 		const context = photos.getContext('2d')
 		if (!context) return null
+		this.#mask ??= drawPictureMask(page, facts.pictures, undefined, canvas.ownerDocument).catch((error: unknown) => {
+			// (Recovered: without a mask the photos are drawn again with their boxes whole.)
+			console.error(`[Oxidian] PDFs: the outline of page ${this.options.page}'s photos could not be found`, error)
+			return null
+		})
+		const mask = await this.#mask
+		// (Its canvas was given back meanwhile.)
+		if (!canvas.width) return null
 		const viewport = page.getViewport({ scale: plan.scale })
 		const [, , , , dx, dy] = plan.transform
-		context.beginPath()
-		for (const rect of facts.pictures) {
-			const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect)
-			context.rect(Math.min(x1, x2) + dx, Math.min(y1, y2) + dy, Math.abs(x2 - x1), Math.abs(y2 - y1))
-		}
-		context.clip()
-		context.drawImage(canvas, 0, 0)
+		const boxes = facts.pictures.map((rect) => {
+			const box = viewportBox(viewport, rect)
+			return { ...box, x: box.x + dx, y: box.y + dy }
+		})
+		drawPicturesOver(context, canvas, boxes, mask, plan.scale, dx, dy)
 		return photos
 	}
 
-	/** The mode or theme changed: only the filter and the marks' paper change; nothing renders again. */
+	/** Theme mode came after the page was drawn: its photos are drawn again over it now. */
+	async #addPhotos(): Promise<void> {
+		const canvas = this.#canvas
+		const page = this.#page
+		const plan = this.#plan
+		if (!canvas || !page || !plan) return
+		this.#photosTried = canvas
+		const photos = await this.#photosOver(page, canvas, plan)
+		if (!photos) return
+		if (this.#canvas !== canvas || this.#photos || this.#destroyed) {
+			release(photos)
+			return
+		}
+		this.#photos = photos
+		canvas.after(photos)
+	}
+
+	/**
+	 * The mode or theme changed: only the filter and the marks' paper change; the page isn't rendered again. Theme
+	 * mode coming draws the photos again over it (`#addPhotos`), as they're made only for it.
+	 */
 	setLook(look: EmbedLook): void {
 		this.el.dataset.mode = look.mode
+		if (redrawsPictures(look.mode, look.keepPictures) && this.#canvas && this.#photosTried !== this.#canvas)
+			this.#addPhotos().catch((error: unknown) => console.error(`[Oxidian] PDFs: page ${this.options.page}'s photos could not be kept in colour`, error))
 		this.el.style.setProperty('--oxidian-pdf-filter', this.options.filter(look))
 		this.el.style.setProperty('--oxidian-pdf-paper', paperCss(look))
 		if (this.#marks) {
@@ -252,6 +294,7 @@ export class PagePicture {
 		release(this.#canvas)
 		release(this.#photos)
 		this.#canvas = this.#photos = null
+		this.#plan = null
 		this.#drawnAt = 0
 	}
 

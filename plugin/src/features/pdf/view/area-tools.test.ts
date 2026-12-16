@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { History, type HostStep } from '../../drawings/edit'
 import type { HostTool } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
 import { displayMatrix } from '../core/coords'
@@ -47,7 +48,9 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			}
 		}
 	}
-	const session = { activeTool: 'select', camera: { x: 0, y: 0, zoom: 1 } }
+	// (The editor's undo history, fed as `Drawing.svelte` feeds it.)
+	const history = new History<string>()
+	const session = { activeTool: 'select', camera: { x: 0, y: 0, zoom: 1 }, recordStep: (step: HostStep) => history.pushStep(step) }
 	const plugin = { settings: { data: { pdf: { redactColour: options.redactColour ?? '#000000', redactLabel: options.redactLabel ?? '' } } } }
 	const ctx = {
 		plugin,
@@ -59,7 +62,7 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			return () => handlers.splice(handlers.indexOf(handler), 1)
 		}
 	} as unknown as PdfViewContext
-	return { ctx, session, sampled, revealed, handlers, companion: () => companion }
+	return { ctx, session, sampled, revealed, handlers, history, companion: () => companion }
 }
 
 /** Drags a tool from one world point to another. */
@@ -147,5 +150,25 @@ describe('Redact', () => {
 		const { ctx, companion } = viewWith({ waiting: true })
 		drag(redactExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
 		expect(companion().annotations).toEqual([])
+	})
+})
+
+describe('Ctrl+Z after Clear area and Redact', () => {
+	test('a cleared area, a redaction dragged and one from the pop-up are each one step, taken back last first', async () => {
+		const { ctx, history, companion } = viewWith()
+		drag(clearAreaExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
+		await settle()
+		drag(redactExtension.hostTools!(ctx)[0], [72, 200], [300, 260])
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		void redactExtension.selectionItems![0].run(selection, ctx)
+		const types = () => companion().annotations.map((a) => ('text' in a ? `${a.type} ${a.text}` : a.type))
+		expect(types()).toEqual(['cover', 'redaction', 'redaction Jane'])
+		history.undo('ink')
+		expect(types()).toEqual(['cover', 'redaction'])
+		history.undo('ink')
+		expect(types()).toEqual(['cover'])
+		history.undo('ink')
+		expect(types()).toEqual([])
+		expect(history.canUndo).toBe(false)
 	})
 })

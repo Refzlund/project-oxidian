@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { App } from 'obsidian'
-import { onModeChosen, pageMode, pageTurnsFor, readMemory, saveMemory, shownTurns, turnedPage } from './view-memory'
+import { chosenLook, onModeChosen, pageMode, pageTurnsFor, readMemory, saveMemory, shownTurns, turnedPage } from './view-memory'
 
 test("a stored view is read back, and what doesn't fit is dropped", () => {
 	expect(readMemory({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })).toEqual({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })
@@ -8,6 +8,12 @@ test("a stored view is read back, and what doesn't fit is dropped", () => {
 	expect(readMemory({ cx: 1, cy: 2, zoom: 0 })).toBeNull()
 	expect(readMemory({ cx: 'a', cy: 2, zoom: 1 })).toBeNull()
 	expect(readMemory(null)).toBeNull()
+})
+
+test('the scrolling chosen is kept only as one the view knows', () => {
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'free' })?.scrolling).toBe('free')
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'center' })?.scrolling).toBe('center')
+	expect(readMemory({ cx: 1, cy: 2, zoom: 1, scrolling: 'sideways' })?.scrolling).toBeUndefined()
 })
 
 test('room to write is kept only as one of its widths', () => {
@@ -41,6 +47,21 @@ test("a PDF's page look is the one chosen for it, else the settings' for the the
 	expect(pageMode(settings, false, undefined)).toBe('original')
 	expect(pageMode(settings, true, 'sepia')).toBe('sepia')
 	expect(pageMode(settings, false, 'sepia')).toBe('sepia')
+})
+
+test("a PDF's own look: its companion note's beats this device's, which beats the settings'", () => {
+	const settings = { darkMode: 'original', lightMode: 'original' } as const
+	// No choice anywhere: the settings' default.
+	expect(pageMode(settings, true, chosenLook(null, null))).toBe('original')
+	// Chosen on this device before the PDF had a note.
+	expect(pageMode(settings, true, chosenLook(null, { mode: 'sepia' }))).toBe('sepia')
+	expect(pageMode(settings, true, chosenLook({ look: undefined }, { mode: 'sepia' }))).toBe('sepia')
+	// The note's look, on every device, over this device's and the settings'.
+	expect(pageMode(settings, true, chosenLook({ look: 'theme' }, { mode: 'sepia' }))).toBe('theme')
+	expect(pageMode({ darkMode: 'theme', lightMode: 'theme' }, true, chosenLook({ look: 'original' }, null))).toBe('original')
+	// A look the note holds that this version doesn't know (a newer one's, a hand edit) counts as none.
+	expect(chosenLook({ look: 'neon' }, { mode: 'sepia' })).toBe('sepia')
+	expect(chosenLook({ look: 3 }, null)).toBeUndefined()
 })
 
 test('a page look chosen is told to listeners; a view kept with the same look is not', () => {

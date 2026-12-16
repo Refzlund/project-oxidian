@@ -67,7 +67,7 @@ function openedWith(n: number, annotations: InkAnnotation[]) {
 }
 
 function bridgeFor(editor: ReturnType<typeof fakeEditor>) {
-	return new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+	return new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), refused() {} })
 }
 
 test('pages move with the elements on them, and nothing else moves', () => {
@@ -121,7 +121,7 @@ test('writing below page 1 pushes page 2 down: its ink moves with it and the und
 test('an undo copy of an element moved to another page since moves with the page it is on, not the one it was read with', () => {
 	const editor = fakeEditor()
 	let options = { rotation: 0, mode: 'column' as 'column' | 'spread', roomToWrite: 0 }
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, refused() {} })
 	const opened = openedWith(2, [stroke('s1', 1, 100, 700)])
 	bridge.layout(opened)
 	const [s1] = editor.elements
@@ -157,7 +157,7 @@ test('an undo copy of an element moved to another page since moves with the page
 
 test('a change of layout moves the elements with their pages too; a turn gives the editor the drawing again', () => {
 	const editor = fakeEditor()
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, refused() {} })
 	let options = { rotation: 0, mode: 'column' as 'column' | 'spread', roomToWrite: 0 }
 	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
 	bridge.layout(opened)
@@ -178,7 +178,7 @@ test('a change of layout moves the elements with their pages too; a turn gives t
 test('while the pages’ sizes are still being read, a change is taken back, not stored through a stand-in size', () => {
 	const editor = fakeEditor()
 	const refused: string[] = []
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused: (why) => void refused.push(why) })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), refused: (why) => void refused.push(why) })
 	const opened = openedWith(2, [])
 	bridge.layout(opened)
 	opened.measuring = true
@@ -207,7 +207,7 @@ test('a page turned on its own: only its slot changes shape, and its matrix turn
 test('turning one page upside down keeps every slot, and still turns it: its matrix and the page layer follow', () => {
 	const editor = fakeEditor()
 	let turns: number[] = [0, 0]
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: turns, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: turns, mode: 'column', roomToWrite: 0 }), refused() {} })
 	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
 	const laid: number[][] = []
 	;(opened.layer as unknown as { setLayout(slots: unknown, rotations: number[]): void }).setLayout = (_slots, rotations) => laid.push([...rotations])
@@ -232,7 +232,7 @@ test('turning one page upside down keeps every slot, and still turns it: its mat
 
 test('an embed’s pages only: the editor gets their ink alone, and a change on another page keeps its undo history', () => {
 	const editor = fakeEditor()
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), refused() {} })
 	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
 	bridge.layout(opened)
 	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
@@ -251,7 +251,7 @@ test('an embed’s pages only: the editor gets their ink alone, and a change on 
 
 test('pages turned on their own and an embed’s pages only: the shown page turns, the hidden ones stay hidden', () => {
 	const editor = fakeEditor()
-	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: [0, 90, 0], mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: [0, 90, 0], mode: 'column', roomToWrite: 0, only: [2] }), refused() {} })
 	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
 	bridge.layout(opened)
 	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])

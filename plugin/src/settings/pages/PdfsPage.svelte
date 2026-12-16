@@ -7,6 +7,7 @@
 	import type { App, TFile } from 'obsidian'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import Slider from '../../ui/Slider.svelte'
 	import TextArea from '../../ui/TextArea.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
@@ -18,7 +19,7 @@
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
-	import type { PdfLayout, PdfSettings, PdfThemeMode } from '../settings'
+	import { wheelSteps, type PdfLayout, type PdfScrolling, type PdfSettings, type PdfThemeMode } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
 	interface Props {
@@ -48,6 +49,11 @@
 		{ value: 'spread-cover', label: 'Two pages, cover alone' },
 		{ value: 'row', label: 'One row' },
 		{ value: 'grid', label: 'Grid' }
+	]
+
+	const scrollingOptions: { value: PdfScrolling; label: string }[] = [
+		{ value: 'center', label: 'Keep pages centred' },
+		{ value: 'free', label: 'Move freely' }
 	]
 
 	/** The source label's example, from a made-up book, as the setting reads now. */
@@ -101,11 +107,14 @@
 		description={"PDFs open in Oxidian's view, with the drawing tools over the pages. Highlights, ink, comments and bookmarks are saved in a note beside the PDF (Paper.pdf.annotations.md), so the PDF itself never changes. ![[Paper.pdf#page=3]] shows a page in a note, and a PDF's menu still opens it in Obsidian's own viewer."}
 	/>
 
-	<SettingItem name="Pages in dark themes" description="How pages look when a PDF has no look of its own. Theme colours turn the paper dark and the text light.">
+	<SettingItem
+		name="Pages in dark themes"
+		description="How pages look when a PDF has no look of its own (a PDF's display menu sets one, kept in its companion note). Original shows them as any PDF reader does; everything around the pages follows the theme either way. Theme colours turn the paper dark and the text light."
+	>
 		<Dropdown label="Pages in dark themes" value={pdf.darkMode} options={modeOptions} onchange={(v) => setPdf('darkMode', v)} />
 	</SettingItem>
 
-	<SettingItem name="Pages in light themes" description="How pages look in light themes. Theme colours only swap white paper for the theme's background.">
+	<SettingItem name="Pages in light themes" description="How pages look in light themes when a PDF has no look of its own. Theme colours only swap white paper for the theme's background.">
 		<Dropdown label="Pages in light themes" value={pdf.lightMode} options={modeOptions} onchange={(v) => setPdf('lightMode', v)} />
 	</SettingItem>
 
@@ -118,8 +127,19 @@
 	</SettingItem>
 
 	<SettingItem
+		name="Scrolling"
+		description="How a PDF scrolls when you haven't chosen for it in its display menu. Keep pages centred: the pages stay in the middle while they fit across, and scrolling stops at the first and last page. Move freely: the view goes anywhere, as on a drawing."
+	>
+		<Dropdown label="Scrolling" value={pdf.scrolling} options={scrollingOptions} onchange={(v) => setPdf('scrolling', v)} />
+	</SettingItem>
+
+	<SettingItem name="Wheel step" description="How far one notch of a mouse wheel scrolls a PDF, gliding there, on Windows and Linux. A touchpad scrolls as far as you move, and on a Mac, iPhone or iPad the wheel scrolls as the system sends it.">
+		<Slider label="Wheel step" min={wheelSteps.min} max={wheelSteps.max} step={wheelSteps.step} value={pdf.wheelStep} format={(v) => `${v} px`} onchange={(v) => setPdf('wheelStep', v)} />
+	</SettingItem>
+
+	<SettingItem
 		name="Hide annotation notes"
-		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer. Notebook Navigator has no way for Oxidian to hide them: in Notebook Navigator's settings, set \"Hide notes with properties\" to oxidian-pdf."}
+		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer, and in Notebook Navigator while Oxidian's Notebook Navigator integration is on (Other plugins). Moving or renaming a PDF moves its notes with it."}
 	>
 		<Toggle label="Hide annotation notes" checked={pdf.hideCompanions} onchange={(v) => setPdf('hideCompanions', v)} />
 	</SettingItem>
@@ -130,6 +150,10 @@
 
 	<SettingItem name="Snap the highlighter to text lines" description="A highlighter stroke held roughly straight over a line of text becomes straight, as tall as the line, when you lift the pen.">
 		<Toggle label="Snap the highlighter to text lines" checked={pdf.snapToLines} onchange={(v) => setPdf('snapToLines', v)} />
+	</SettingItem>
+
+	<SettingItem name="Collapse the tools" description="The tools at the bottom left show only the tool you're using. Click it to see every tool; picking one collapses them again. Off: every tool shows.">
+		<Toggle label="Collapse the tools" checked={pdf.collapseTools} onchange={(v) => setPdf('collapseTools', v)} />
 	</SettingItem>
 
 	<SettingItem name="Quotes" heading />

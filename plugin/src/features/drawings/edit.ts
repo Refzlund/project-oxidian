@@ -328,41 +328,108 @@ export function frameNamed(elements: readonly DrawingElement[], name: string): D
 	return elements.find((el) => el.type === 'frame' && typeof el.name === 'string' && el.name.trim().toLowerCase() === wanted) ?? null
 }
 
-/** Undo and redo, as a list of whole states (drawings are small enough). */
+/**
+ * A change a host made outside the states a `History` holds (a PDF's text highlights, which aren't the editor's
+ * elements), kept in the history's order so one undo order covers both (`History.pushStep`).
+ */
+export interface HostStep {
+	/** Takes the change back (see `HostStepOutcome`). */
+	undo(): HostStepOutcome
+	/** Does the change again (see `HostStepOutcome`). */
+	redo(): HostStepOutcome
+}
+
+/**
+ * What became of a host's step undone or redone: `done`; `stale`, it can't be any more (what it changed was
+ * changed again elsewhere, or is gone), so it is dropped and the undo goes on to the step before it (the redo to
+ * the next); `refused`, not now (the host turns changes away for a while), so it stays where it is and nothing
+ * is undone, to be tried again.
+ */
+export type HostStepOutcome = 'done' | 'stale' | 'refused'
+
+/** A host's step as the history holds it: told apart from a state, whatever a state is. */
+class HostEntry {
+	constructor(readonly step: HostStep) {}
+}
+
+/**
+ * Undo and redo, as a list of whole states (drawings are small enough), with the host's steps among them
+ * (`pushStep`).
+ *
+ * → KEY: undoing or redoing a host's step returns `current` itself: the states didn't change, the host did.
+ */
 export class History<T> {
-	#past: T[] = []
-	#future: T[] = []
+	#past: (T | HostEntry)[] = []
+	#future: (T | HostEntry)[] = []
 	constructor(private limit = 200) {}
 
 	/** Records the state before a change. */
 	push(before: T) {
-		this.#past.push(before)
+		this.#keep(before)
+	}
+
+	/** Records a change the host made (see `HostStep`), after the changes before it: nothing is left to redo. */
+	pushStep(step: HostStep) {
+		this.#keep(new HostEntry(step))
+	}
+
+	#keep(entry: T | HostEntry) {
+		this.#past.push(entry)
 		if (this.#past.length > this.limit) this.#past.shift()
 		this.#future = []
 	}
 
 	undo(current: T): T | null {
-		const previous = this.#past.pop()
-		if (previous === undefined) return null
-		this.#future.push(current)
-		return previous
+		for (;;) {
+			const previous = this.#past.pop()
+			if (previous === undefined) return null
+			if (!(previous instanceof HostEntry)) {
+				this.#future.push(current)
+				return previous
+			}
+			const outcome = previous.step.undo()
+			if (outcome === 'done') {
+				this.#future.push(previous)
+				return current
+			}
+			if (outcome === 'refused') {
+				this.#past.push(previous)
+				return null
+			}
+			// (Stale: dropped, and the one before it is next.)
+		}
 	}
 
 	redo(current: T): T | null {
-		const next = this.#future.pop()
-		if (next === undefined) return null
-		this.#past.push(current)
-		return next
+		for (;;) {
+			const next = this.#future.pop()
+			if (next === undefined) return null
+			if (!(next instanceof HostEntry)) {
+				this.#past.push(current)
+				return next
+			}
+			const outcome = next.step.redo()
+			if (outcome === 'done') {
+				this.#past.push(next)
+				return current
+			}
+			if (outcome === 'refused') {
+				this.#future.push(next)
+				return null
+			}
+		}
 	}
 
 	/**
 	 * Changes every state held for undo and redo, keeping their order: what moved under the elements (a PDF's
-	 * pages making room) moves them too, so undoing puts things back where they now belong.
+	 * pages making room) moves them too, so undoing puts things back where they now belong. The host's steps
+	 * stay as they are.
 	 * @param change - returns the state as it is now; may return the same state when nothing in it moved
 	 */
 	map(change: (state: T) => T) {
-		this.#past = this.#past.map(change)
-		this.#future = this.#future.map(change)
+		const each = (entry: T | HostEntry) => (entry instanceof HostEntry ? entry : change(entry))
+		this.#past = this.#past.map(each)
+		this.#future = this.#future.map(each)
 	}
 
 	get canUndo() {
