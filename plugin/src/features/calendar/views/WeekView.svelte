@@ -8,6 +8,7 @@
 	import { addDays, daysBetween, parts, type Day, type NewTimes } from '@oxidian/calendar'
 	import { untrack } from 'svelte'
 	import { clockText, hourLabel, rangeTitle, shortWeekday, timeText } from './format'
+	import EntryTitle from './EntryTitle.svelte'
 	import { icon } from './icon'
 	import InkPicture from './InkPicture.svelte'
 	import type { CalendarModel } from './model.svelte'
@@ -96,7 +97,7 @@
 		const timesAt = (p: PointerEvent) => movedInGrid(s.occurrence, columnAt(p) - c0, minuteAt(p) - m0, !p.shiftKey)
 		followPress(e, {
 			onTap: (p) => model.activate(s, p, root),
-			onDrag: (p) => ghostFor(timesAt(p), s),
+			onDrag: s.entry.pattern ? undefined : (p) => ghostFor(timesAt(p), s),
 			onDrop: (p) => {
 				pending = null
 				void model.move(s, timesAt(p))
@@ -110,7 +111,7 @@
 		e.stopPropagation()
 		const timesAt = (p: PointerEvent) => resizedInGrid(s.occurrence, days[columnAt(p)], minuteAt(p), !p.shiftKey)
 		followPress(e, {
-			onDrag: (p) => ghostFor(timesAt(p), s),
+			onDrag: s.entry.pattern ? undefined : (p) => ghostFor(timesAt(p), s),
 			onDrop: (p) => {
 				pending = null
 				void model.move(s, timesAt(p))
@@ -154,7 +155,7 @@
 		const target = (p: PointerEvent) => valueUnder(doc, p.clientX, p.clientY, 'data-oxc-allday')
 		followPress(e, {
 			onTap: (p) => model.activate(s, p, root),
-			onDrag: (p) => {
+			onDrag: s.entry.pattern ? undefined : (p) => {
 				const rect = root.getBoundingClientRect()
 				model.ghost = { key: s.key, title: s.entry.event.title, color: s.color, x: p.clientX - rect.left, y: p.clientY - rect.top, day: target(p) }
 			},
@@ -277,7 +278,7 @@
 						onpointerdown={(e) => pressAllDay(e, bar.shown)}
 						onkeydown={(e) => keyOpen(e, bar.shown)}
 					>
-						{#if !bar.shown.occurrence.allDay && bar.shown.occurrence.startMinutes !== null && !bar.continuesBefore}{clockText(bar.shown.occurrence.startMinutes, model.options.hour12)}&nbsp;{/if}{bar.shown.entry.event.title || '(No title)'}
+						{#if !bar.shown.occurrence.allDay && bar.shown.occurrence.startMinutes !== null && !bar.continuesBefore}{clockText(bar.shown.occurrence.startMinutes, model.options.hour12)}&nbsp;{/if}<EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} />
 					</div>
 				{/each}
 				{#each allDay.more as more, col (col)}
@@ -330,7 +331,7 @@
 								onpointerdown={(e) => pressSegment(e, seg.shown)}
 								onkeydown={(e) => keyOpen(e, seg.shown)}
 							>
-								<span class="oxc-seg-title">{seg.shown.entry.event.title || '(No title)'}</span>
+								<span class="oxc-seg-title"><EntryTitle text={seg.shown.entry.event.title || '(No title)'} style={seg.shown.entry.style} /></span>
 								<span class="oxc-seg-time">{timeText(o, model.options.hour12, day)}</span>
 								{#if seg.shown.entry.event.location}<span class="oxc-seg-place"><span {@attach icon('lucide-map-pin')}></span>{seg.shown.entry.event.location}</span>{/if}
 								{#if !seg.intoAfter}

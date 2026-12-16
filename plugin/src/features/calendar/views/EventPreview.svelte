@@ -6,6 +6,7 @@
 <script lang="ts">
 	import { noteKey, remindersOf } from '@oxidian/calendar'
 	import { icon } from './icon'
+	import EntryTitle from './EntryTitle.svelte'
 	import InkPicture from './InkPicture.svelte'
 	import KeyHint from './KeyHint.svelte'
 	import { placeOfEvent, showOnMap } from './map-link'
@@ -22,10 +23,18 @@
 
 	const event = $derived(shown.entry.event)
 	const repeat = $derived(repeatText(event.rule))
-	const reminders = $derived(event.ink ? null : remindersText(remindersOf(event, model.settings.defaultReminders)))
+	// A calendar-repeated entry (a birthday) rings only its rules' reminders: its note's own never ring.
+	const own = $derived(event.ink || shown.entry.pattern ? null : remindersText(remindersOf(event, model.settings.defaultReminders)))
+	const ruled = $derived(shown.entry.ruleReminders?.length ? `${remindersText(shown.entry.ruleReminders)} (from a rule)` : null)
+	const reminders = $derived([own, ruled].filter(Boolean).join(' · ') || null)
 	const place = $derived(placeOfEvent(model.plugin, shown.entry.file, shown.entry.keys.location))
 	// A problem names a standard property (`End`); the note may call it something else (`End Date`).
 	const problemProps = $derived([...new Set(event.problems.map((p) => noteKey(p.prop, shown.entry.keys, shown.entry.names)))])
+
+	// An entry its calendar repeats (pattern.ts) can only be opened: its repetitions aren't in its note.
+	const readOnly = $derived(!!shown.entry.pattern)
+	// The calendar it was brought in from, and whether its repeating comes from that calendar.
+	const source = $derived(shown.entry.from ? `From ${shown.entry.from}` : null)
 
 	const close = () => (model.popover = null)
 	// → GOTCHA: read `shown` BEFORE closing. The parent passes it as a getter over `model.popover`, so
@@ -45,14 +54,17 @@
 <div class="oxc-preview">
 	<div class="oxc-preview-head">
 		<span class="oxc-preview-swatch" style:background={shown.color}></span>
-		<button class="oxc-preview-title" title="Open note" onclick={(e) => model.openNote(shown.entry.file, e)}>{event.ink ? 'Handwriting' : event.title || '(No title)'}</button>
-		<button class="oxc-preview-delete" onclick={remove}><span {@attach icon('lucide-trash-2')}></span>Delete</button>
+		<button class="oxc-preview-title" title="Open note" onclick={(e) => model.openNote(shown.entry.file, e)}><EntryTitle text={event.ink ? 'Handwriting' : event.title || '(No title)'} style={shown.entry.style} /></button>
+		{#if !readOnly}<button class="oxc-preview-delete" onclick={remove}><span {@attach icon('lucide-trash-2')}></span>Delete</button>{/if}
 		<button class="clickable-icon" aria-label="Close" onclick={close} {@attach icon('lucide-x')}></button>
 	</div>
 
 	<div class="oxc-preview-line">{whenText(shown.occurrence, model.options.hour12)}</div>
 	{#if repeat}
-		<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-repeat')}></span>{repeat}{shown.occurrence.changed ? ' (this one changed)' : ''}</div>
+		<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-repeat')}></span>{repeat}{shown.occurrence.changed ? ' (this one changed)' : ''}{readOnly ? ', set by the calendar' : ''}</div>
+	{/if}
+	{#if source}
+		<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-calendar-plus')}></span>{source}</div>
 	{/if}
 	{#if reminders}
 		<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-bell')}></span>{reminders}</div>
@@ -81,7 +93,7 @@
 
 	<div class="oxc-preview-actions">
 		<button onclick={(e) => model.openNote(shown.entry.file, e)}><span {@attach icon('lucide-file-text')}></span>Open note<KeyHint /></button>
-		<button onclick={edit}><span {@attach icon('lucide-pencil')}></span>Edit</button>
+		{#if !readOnly}<button onclick={edit}><span {@attach icon('lucide-pencil')}></span>Edit</button>{/if}
 	</div>
 </div>
 
@@ -92,16 +104,16 @@
 		gap: var(--size-4-2);
 		font-size: var(--font-ui-small);
 	}
+	/* Swatch, title (with its icons), Delete and close all centred on one line (Arthur, 2026-12-16). */
 	.oxc-preview-head {
 		display: flex;
-		align-items: flex-start;
+		align-items: center;
 		gap: var(--size-4-2);
 	}
 	.oxc-preview-swatch {
 		flex: none;
 		width: 14px;
 		height: 14px;
-		margin-top: 4px;
 		border-radius: var(--radius-s);
 	}
 	/* A button that reads as the heading; it underlines on hover, as a link to the note. */

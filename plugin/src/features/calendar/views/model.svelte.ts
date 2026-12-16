@@ -52,7 +52,7 @@ export interface Navigation {
 /** The day the view's quick-add and Write buttons start on. */
 export type DayFocus = () => Day
 
-const options0: ViewOptions = { weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null, names: DEFAULT_NAMES }
+const options0: ViewOptions = { weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null, names: DEFAULT_NAMES, pattern: null, includes: [] }
 
 /** See the section note. */
 export class CalendarModel {
@@ -206,7 +206,8 @@ export class CalendarModel {
 	 * nothing when the drop changes nothing; the host asks about repeats and offers undo.
 	 */
 	async move(shown: Shown, times: NewTimes): Promise<void> {
-		if (sameTimes(shown.occurrence, times)) return
+		// Its repetitions are the calendar's, not the note's (views/pattern.ts); the views offer no drag for it.
+		if (shown.entry.pattern || sameTimes(shown.occurrence, times)) return
 		await this.host.moveEvent(shown.entry, shown.occurrence, inEventClock(shown.entry.event, this.zone, times))
 	}
 }

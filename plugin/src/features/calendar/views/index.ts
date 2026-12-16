@@ -7,6 +7,8 @@
 */
 
 import type { BasesAllOptions, Plugin } from 'obsidian'
+import { BaseCatalog, setBaseCatalog } from './base-catalog'
+import { loadFlagFont } from './flag-font'
 import { CalendarBasesView, VIEW_IDS } from './calendar-view'
 import { optionSpecs, type CalendarKind } from './options'
 import { suggestPropertyNamesInViewOptions } from './option-suggest'
@@ -31,7 +33,11 @@ export function registerCalendarViews(plugin: Plugin): void {
 		console.warn('Oxidian: this Obsidian has no Bases views (1.10+), so the calendar views are off')
 		return
 	}
+	// Which bases hold calendars, for "Bring in a calendar" (its Base picker and View suggestions).
+	setBaseCatalog(new BaseCatalog(plugin, Object.values(VIEW_IDS)))
+	plugin.register(() => setBaseCatalog(null))
 	suggestPropertyNamesInViewOptions(plugin)
+	loadFlagFont(plugin)
 	for (const view of VIEWS) {
 		plugin.registerBasesView(VIEW_IDS[view.kind], {
 			name: view.name,

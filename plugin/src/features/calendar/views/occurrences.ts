@@ -29,12 +29,15 @@ export interface Shown {
 export const BLOCK_DAYS = 28
 
 /**
- * @description The colour an event is drawn in: its note's own `Color`, else the colour of its "Colour by"
+ * @description The colour an event is drawn in: its note's own `Color`, else its Style rules' colour, else the colour of its "Colour by"
  * value (`CalendarEntry.colorValue`), else the Calendars note's default colour.
  * @param settings - the Calendars note, for the default colour
  * @param entry - the event and its value to colour by
  */
-export function eventColor(settings: CalendarSettings, entry: Pick<CalendarEntry, 'event' | 'colorValue'>): string {
+export function eventColor(settings: CalendarSettings, entry: Pick<CalendarEntry, 'event' | 'colorValue' | 'style'>): string {
+	// A Style rule's colour comes after the note's own Color and before the Colour by value.
+	const ruled = entry.style?.color
+	if (ruled && !entry.event.color?.trim()) return ruled
 	return engineColorOf(entry.event.color, entry.colorValue ?? null, settings.defaultColor)
 }
 

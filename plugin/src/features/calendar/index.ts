@@ -25,7 +25,8 @@ import { readEntry } from './entry'
 import { setCalendarHost, type CalendarHost } from './host'
 import { openInkWriter } from './ink/writer'
 import { registerCalendarMigration } from './migrate'
-import { Reminders } from './reminders'
+import { Reminders, setReminderService } from './reminders'
+import { RuleReminders } from './views/rule-reminders'
 import { registerCalendarViews } from './views'
 
 /**
@@ -45,7 +46,14 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	// The calendar's properties are Obsidian's own types; the card is how they read and edit as an event.
 	app.workspace.onLayoutReady(() => retireCalendarPropertyTypes(app))
 	registerEventCards(plugin, host)
-	new Reminders(plugin, settings).start()
+	// The views with reminder rules run out of sight, so the reminders their rules give ring too.
+	let reminders: Reminders | null = null
+	const ruleReminders = new RuleReminders(app, () => reminders?.rulesChanged())
+	reminders = new Reminders(plugin, settings, () => ruleReminders.entries())
+	reminders.start()
+	app.workspace.onLayoutReady(() => plugin.addChild(ruleReminders))
+	setReminderService({ upcoming: (days) => reminders?.upcoming(days) ?? [], rulesRun: () => ruleReminders.available })
+	plugin.register(() => setReminderService(null))
 	registerCalendarMigration(plugin)
 	registerCommands(plugin, host)
 	// Ctrl+Z and Ctrl+Y / Ctrl+Shift+Z for calendar writes, in every window, while the active tab is a calendar.

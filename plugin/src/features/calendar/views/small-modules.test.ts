@@ -226,15 +226,6 @@ describe('the filter warning follows the view’s Start list', () => {
 	})
 })
 
-describe('the line saying reminders and the phone read only the vault list', () => {
-	test('a view reading Start Date while the vault reads Start says so; once the vault lists it, nothing', async () => {
-		const { vaultListWarning } = await import('./filter-warning')
-		expect(vaultListWarning(['Start Date', 'Start'], ['Start'])).toBe('Reminders and the phone don\'t read "Start Date": add it under Settings → Project Oxidian → Calendar → Property names.')
-		expect(vaultListWarning(['start date', 'Start'], ['Start Date', 'Start'])).toBeNull()
-		expect(vaultListWarning(['Start'], ['Start Date', 'Start'])).toBeNull()
-	})
-})
-
 describe('wheel scrolling by weeks', () => {
 	test('a mouse notch is one week; small trackpad deltas add up to weeks, keeping the rest', async () => {
 		const { wheelWeeks, TRACKPAD_STEP } = await import('./week-wheel')

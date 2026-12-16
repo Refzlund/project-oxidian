@@ -27,6 +27,11 @@ export interface DueReminder {
 	title: string
 	/** When and where, as one line ("Today 10:00–11:00 · Café Ny"). */
 	body: string
+	/**
+	 * True when a calendar view's reminder rule gives it (views/reminder-rules.ts): the phone reads notes,
+	 * not views, so it never rings one, and this device always does.
+	 */
+	fromRule?: boolean
 }
 
 /** What this device remembers between reloads. */
@@ -165,6 +170,29 @@ export interface PhoneReminderStatus {
 
 /** How old a phone's report may be and still count ("within the last 24 hours"). */
 export const PHONE_REPORT_MAX_AGE_MS = 24 * 60 * 60_000
+
+/**
+ * @description "Only when my phone isn't reminding me": whether this device rings a due reminder. A snoozed
+ * one and a rule's always ring here; any other stays quiet only when a phone will ring it (`phoneWillRing`).
+ * @param phones - the server's answer; null when it couldn't be asked
+ */
+export function ringsHere(ring: Ring, phones: readonly PhoneReminderStatus[] | null, now: number): boolean {
+	return ring.snoozed || !!ring.reminder.fromRule || !phoneWillRing(phones, ring.reminder.at, now)
+}
+
+/**
+ * @description The items with each key once: the first of each, in order. The reminder service plans the
+ * notes' own reminders before the rules', so a reminder both give is kept as the note's.
+ */
+export function firstOfEachKey<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
+	const seen = new Set<string>()
+	return items.filter((item) => {
+		const key = keyOf(item)
+		if (seen.has(key)) return false
+		seen.add(key)
+		return true
+	})
+}
 
 /**
  * @description "Only when my phone isn't reminding me": whether a phone will ring this reminder, so this

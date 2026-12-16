@@ -5,6 +5,7 @@
 <script lang="ts">
 	import type { Day } from '@oxidian/calendar'
 	import { icon } from './icon'
+	import EntryTitle from './EntryTitle.svelte'
 	import InkPicture from './InkPicture.svelte'
 	import type { CalendarModel } from './model.svelte'
 	import type { Shown } from './occurrences'
@@ -41,7 +42,7 @@
 					<span class="oxc-daylist-time">{timeText(shown.occurrence, model.options.hour12, day)}</span>
 					<span class="oxc-daylist-bar" style:background={shown.color}></span>
 					<span class="oxc-daylist-text">
-						<span class="oxc-daylist-title">{ink ? 'Handwriting' : shown.entry.event.title || '(No title)'}</span>
+						<span class="oxc-daylist-title"><EntryTitle text={ink ? 'Handwriting' : shown.entry.event.title || '(No title)'} style={shown.entry.style} /></span>
 						{#if shown.entry.event.location}
 							<span class="oxc-daylist-place"><span {@attach icon('lucide-map-pin')}></span>{shown.entry.event.location}</span>
 						{/if}
