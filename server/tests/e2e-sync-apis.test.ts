@@ -165,13 +165,25 @@ describe('marks of use while a clean-up runs', () => {
 		expect(await phone.engine.downloadNow('Race/A.pdf')).toBe(true);
 		expect(await phone.engine.downloadNow('Race/B.pdf')).toBe(true);
 		const idOf = (name: string) => phone.engine.fileIdOf(`Race/${name}`)!;
+		// Both last used long ago, so a mark now is a time the clean-up hasn't seen (one in the same millisecond as
+		// `downloadNow`'s own mark would write the same number).
+		const times = (await phone.store.get<Record<string, number>>('device-used'))!;
+		await phone.store.set('device-used', { ...times, [idOf('A.pdf')]: 1, [idOf('B.pdf')]: 1 });
 
-		// While the clean-up looks at the first of the two it clears, the other is marked used.
+		// While the clean-up looks at the first of the two it clears, the other is marked used. Only once the clean-up
+		// has read when each file was used: a mark made before that (a look queued ahead of it stats the files too)
+		// is one the clean-up sees, and `evictIdle(0)` rightly clears a file marked a moment ago.
+		let timesRead = false;
+		const get = phone.store.get.bind(phone.store);
+		phone.store.get = (async (key: string) => {
+			if (key === 'device-used') timesRead = true;
+			return get(key);
+		}) as typeof phone.store.get;
 		let marked: { name: string; done: Promise<void> } | null = null;
 		const stat = phone.fs.stat.bind(phone.fs);
 		phone.fs.stat = async (path) => {
 			const name = path.match(/^Race\/([AB])\.pdf$/)?.[1];
-			if (name && !marked) {
+			if (name && timesRead && !marked) {
 				const other = name === 'A' ? 'B.pdf' : 'A.pdf';
 				marked = { name: other, done: phone.engine.markUsed(`Race/${other}`) };
 			}
@@ -182,6 +194,7 @@ describe('marks of use while a clean-up runs', () => {
 			cleared = await phone.engine.evictIdle(0);
 		} finally {
 			phone.fs.stat = stat;
+			phone.store.get = get;
 		}
 		const mark = marked as { name: string; done: Promise<void> } | null;
 		expect(mark).not.toBeNull();
