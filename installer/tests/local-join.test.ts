@@ -303,11 +303,14 @@ describe('the setup program, against a local server', () => {
 
 	describe("the newcomer's questions (`/folders`)", () => {
 		const folders = { folders: [{ name: 'Archive', files: 12, bytes: 3400000 }, { name: 'Notes', files: 2, bytes: 0 }, { name: 'Photos', files: 40, bytes: 99000000 }] };
+		// With answers and a server and vault new enough, setup would join the vault itself (presync.test.ts covers
+		// that): these cases grade today's flow, where Oxidian joins on its first start from the join file.
 		const answers = {
 			OXIDIAN_SETUP_PERSON_NAME: ' Basia ',
 			OXIDIAN_SETUP_DEVICE_NAME: 'BASIA-LAPTOP',
 			OXIDIAN_SETUP_FOLDERS: JSON.stringify({ Archive: 'skip', Photos: 'demand' }),
-			OXIDIAN_SETUP_QUIET_DAYS: '14'
+			OXIDIAN_SETUP_QUIET_DAYS: '14',
+			OXIDIAN_SETUP_PRESYNC: '0'
 		};
 		const joinFile = async (box: ReturnType<typeof sandbox>, folder: string) => (await Bun.file(box.at('Documents', folder, JOIN_FILE)).json()) as JoinFile;
 
@@ -318,6 +321,7 @@ describe('the setup program, against a local server', () => {
 			await prepare(box);
 			const run = await runSetup(box, installerFileName(standInTarget(code)), { ...answers, OXIDIAN_SETUP_TRUST_PLUGINS: '1' });
 			expect(run.exitCode).toBe(0);
+			expect(run.stderr).toContain('joining as before: OXIDIAN_SETUP_PRESYNC=0');
 			expect(await joinFile(box, 'Answered')).toEqual({
 				...standInTarget(code),
 				vaultName: 'Answered',
