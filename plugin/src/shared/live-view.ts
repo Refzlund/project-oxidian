@@ -64,6 +64,11 @@ export interface LiveHost {
 	 * (`LiveTextView.held`): nothing is sent meanwhile. Optional: a view without it never holds.
 	 */
 	liveHeld?(): boolean
+	/**
+	 * The binding is about to let the note go (`ViewBindings.unbind`): anything the view holds back from its sends
+	 * goes with the last one, which follows at once. Optional.
+	 */
+	liveLeaving?(): void
 }
 
 /** Whether a view can be bound live. */

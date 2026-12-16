@@ -156,6 +156,7 @@ class SessionStandIn {
 		const before = this.spreadsheet
 		const next = change(before)
 		if (next === before) return void (gated && this.unchanged++), false
+		if (gated && lineOpBetween(before, next)) this.asked++
 		if (gated && this.gate && !this.gate(before, next, () => this.apply(change, after, false))) return false
 		this.spreadsheet = next
 		if (lineOpBetween(before, next)) this.structural++
@@ -166,6 +167,8 @@ class SessionStandIn {
 	structural = 0
 	/** Changes asked for through `apply` that changed nothing (a sort of rows already in order). */
 	unchanged = 0
+	/** Structural changes asked for through `apply` (made then or later, or not at all). */
+	asked = 0
 	commitEdit(_then: unknown) {
 		const typing = this.typing
 		this.typing = null
@@ -191,6 +194,12 @@ const on = (handlers: Handlers) => (name: string, callback: () => void) => {
 
 /** Every notice shown, by its text. */
 const notices: string[] = []
+/**
+ * Every notice shown, with whose device showed it: the stepped probe says whose turn it is (`acting`) before each
+ * step, and before handing someone what the server passes on, so a notice their view shows then is theirs.
+ */
+const noticesBy: { who: string | null; message: string }[] = []
+let acting: string | null = null
 mock.module('obsidian', () => ({
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
@@ -198,6 +207,7 @@ mock.module('obsidian', () => ({
 	Notice: class {
 		constructor(message: string) {
 			notices.push(message)
+			noticesBy.push({ who: acting, message })
 		}
 	},
 	MarkdownRenderer: {},
@@ -1340,11 +1350,14 @@ describe('two people in one spreadsheet, live', () => {
 		column; a column one inserts is labelled in the same change (`Na1`…). People type side by side in the same
 		columns (L7, L8 and L9: H, I and J before any change), in columns that may be moved or deleted (L2 and L3), and
 		in the column they insert, on any record, so a column change takes one's cell onto another's address, as real
-		ones do; and in a quarter of trials all type in one record's L22 (W). Two typing in one cell at the same moment
-		is settled without a word, by design (the first line is read): graded apart, one of the values must show, and
-		a second line may stay in the text until someone next writes the sheet. A change refused or not made, with a
-		notice, is seen by the person: not a fault. Nobody clears a cell but where the probe says so, so a notice that
-		one was cleared is a fault.
+		ones do; and in a quarter of trials all type in one record's L22 (W). Two typing in one cell at the same moment:
+		one of the values must show, and the person whose value went must be told, with the text (`noticesBy`: to
+		them, not anyone), unless it is still in the text as a second line nobody wrote over yet, or someone typed over
+		it having seen it. In an eighth of trials someone closes the spreadsheet among their steps, and in an eighth
+		someone's view is bound again to the note. A change not made, with a notice to its author, is not a fault, but it
+		is counted and reported: refusals are a cost, not a pass. Nobody clears a cell but where the probe says so, so a
+		notice that one was cleared is a fault.
+		→ NOTE: drafts and undo during a wait need the real session (`session.test.ts` grades them), not this stand-in.
 	*/
 
 	/** The probe's note: six records with a value each, and row 10 labelling every column (`L1`… after A). */
@@ -1432,11 +1445,18 @@ describe('two people in one spreadsheet, live', () => {
 		const people: Partial<Record<Who, Person>> = {}
 		for (const [i, who] of names.entries()) people[who] = await person(text, docs[i], { awareness: awareness[i] })
 		/** The server takes the oldest update `from` sent, or all it sent: each then waits for every other person. */
+		/** Whose each update is (for `waitingFrom`). */
+		const origins = new Map<Uint8Array, Who>()
 		const take = (from: Who, all: boolean) => {
-			for (const update of sent.get(from)!.splice(0, all ? Infinity : 1)) for (const to of names) if (to !== from) passed.get(to)!.push(update)
+			acting = from
+			for (const update of sent.get(from)!.splice(0, all ? Infinity : 1)) {
+				origins.set(update, from)
+				for (const to of names) if (to !== from) passed.get(to)!.push(update)
+			}
 		}
 		/** Passes `to` the oldest update the server has for it, or everything it has, as one frame. */
 		const deliver = (to: Who, all: boolean) => {
+			acting = to
 			const updates = passed.get(to)!.splice(0, all ? Infinity : 1)
 			if (updates.length) Y.applyUpdate(docs[names.indexOf(to as never)], Y.mergeUpdates(updates), 'net')
 		}
@@ -1445,7 +1465,9 @@ describe('two people in one spreadsheet, live', () => {
 			...names.filter((who) => sent.get(who)!.length).map((who) => ({ label: `${who} → server`, run: (all: boolean) => take(who, all) })),
 			...names.filter((who) => passed.get(who)!.length).map((who) => ({ label: `server → ${who}`, run: (all: boolean) => deliver(who, all) }))
 		]
-		return { names: names as readonly Who[], people: people as Record<Who, Person>, hops }
+		/** How many of `from`'s updates still wait, to be taken by the server or passed on. */
+		const waitingFrom = (from: Who) => sent.get(from)!.length + names.reduce((sum, to) => sum + passed.get(to)!.filter((update) => origins.get(update) === from).length, 0)
+		return { names: names as readonly Who[], people: people as Record<Who, Person>, hops, awareness, waitingFrom }
 	}
 
 	/** Everything everyone sent, delivered a frame at a time, until nobody has anything left to send. */
@@ -1478,7 +1500,7 @@ describe('two people in one spreadsheet, live', () => {
 	}
 
 	/** What one trial ended with that it shouldn't have, in words, and how its same-cell conflicts ended. */
-	function gradeStepped(people: readonly Person[], typed: readonly Typed[], told: readonly string[], changes: readonly Change[], labels: readonly string[], cleared: readonly string[]): { faults: string[]; conflicts: Conflicts } {
+	function gradeStepped(people: readonly Person[], typed: readonly Typed[], told: readonly string[], changes: readonly Change[], labels: readonly string[], cleared: readonly string[], toldBy?: readonly { who: string | null; message: string }[], left: ReadonlySet<string> = new Set()): { faults: string[]; conflicts: Conflicts } {
 		const faults: string[] = []
 		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		if (people.some((person) => person.ytext.toString() !== people[0].ytext.toString())) faults.push('the texts differ')
@@ -1512,18 +1534,21 @@ describe('two people in one spreadsheet, live', () => {
 		const cellOf = (t: Typed) => `${t.record}|${t.label}`
 		const shared = new Map<string, Typed[]>()
 		for (const t of typed) shared.set(cellOf(t), [...(shared.get(cellOf(t)) ?? []), t])
-		const toldOf = (t: Typed) => told.some((notice) => notice.includes(t.value))
+		// (Told to the person who typed it, of that value, where the probe knows who was shown what: `noticesBy`.)
+		const toldOf = (t: Typed) => (toldBy ? toldBy.some(({ who, message }) => who === t.who && message.includes(t.value)) : told.some((notice) => notice.includes(t.value)))
 		// (A value passed over is still in the text, a second line for its cell, until someone next writes the sheet.)
 		const text = people[0].ytext.toString()
 		for (const t of typed) {
 			const at = places(t.value)
+			// (One who closed the spreadsheet can't be told its value lost to another typed in its cell at the same moment.)
+			const lostAway = left.has(t.who) && shared.get(cellOf(t))!.some((o) => o.who !== t.who && places(o.value).length)
 			// (Gone with its record, or with its column where one was deleted.)
 			const gone = !alive.has(t.record) || (!shownLabels.has(t.label) && columnDeleted)
 			if (at.length > 1) faults.push(`${t.value} shows twice`)
 			else if (at.length === 1 && (at[0].record !== t.record || at[0].label !== t.label)) faults.push(`${t.value} is at ${at[0].record ?? 'no record'} under ${at[0].label ?? 'no label'}, not ${t.record} under ${t.label}`)
 			// One that lost to another typed in its cell at the same moment is told so, as any other (one typed over by
 			// someone who saw it is an edit, not a loss).
-			else if (!at.length && !gone && !toldOf(t) && !text.includes(JSON.stringify(t.value)) && !typed.some((o) => o.over === t.value)) faults.push(`${t.value} vanished without a word`)
+			else if (!at.length && !gone && !lostAway && !toldOf(t) && !text.includes(JSON.stringify(t.value)) && !typed.some((o) => o.over === t.value)) faults.push(`${t.value} vanished without a word`)
 		}
 		for (const group of shared.values()) {
 			// (A cell gone with its record or its column is no conflict lost: nobody's value had anywhere to be.)
@@ -1634,10 +1659,14 @@ describe('two people in one spreadsheet, live', () => {
 		three: boolean
 		/** A value cleared in a third of each person's trials. */
 		clears: boolean
+		/** In an eighth of trials, one person closes the spreadsheet among their steps (`liveLeaving`, as unbinding does). */
+		close?: boolean
+		/** In an eighth of trials, one person's view is bound again to the same note among their steps (its level came). */
+		rebind?: boolean
 	}
 
 	/** One stepped trial (see above): with `present`, everyone sees the others in the note's awareness. */
-	async function steppedTrial(seed: number, present: boolean, arms: Arms = { three: true, clears: true }): Promise<Stepped> {
+	async function steppedTrial(seed: number, present: boolean, arms: Arms = { three: true, clears: true, close: true, rebind: true }): Promise<Stepped> {
 		const pick = seeded(seed)
 		const ids = seeded(seed ^ 0x5bd1e995)
 		const random = Math.random
@@ -1653,6 +1682,7 @@ describe('two people in one spreadsheet, live', () => {
 			const group = await steppedGroup(probeStart(), clients, present)
 			await drainGroup(group)
 			const told = notices.length
+			const toldBy = noticesBy.length
 			const firsts = await Promise.all(group.names.map(() => randomChange(pick)))
 			const offline = pick(10) < 4
 			const typed: Typed[] = []
@@ -1661,11 +1691,44 @@ describe('two people in one spreadsheet, live', () => {
 			const plans: Partial<Record<Who, Awaited<ReturnType<typeof stepsOf>>>> = {}
 			for (const [i, who] of group.names.entries()) plans[who] = await stepsOf(pick, group.people[who], who, firsts[i], same, typed, cleared, log, arms.clears)
 			const steps = Object.fromEntries(group.names.map((who) => [who, plans[who]!.steps])) as Record<Who, (() => unknown)[]>
+			/** Those who closed the spreadsheet; `gone`, once all they sent was passed on and their awareness went too. */
+			const left = new Set<Who>()
+			const gone = new Set<Who>()
+			if (arms.close && pick(8) === 0) {
+				const who = group.names[pick(group.names.length)]
+				steps[who].splice(1 + pick(steps[who].length), 0, () => {
+					log(`${who} closes the spreadsheet`)
+					const person = group.people[who]
+					// (As `ViewBindings.unbind`: what it holds back, then its last send; it takes in nothing after.)
+					person.view.liveLeaving()
+					person.live.sync()
+					person.live.close()
+					left.add(who)
+					steps[who].length = 0
+				})
+			}
+			if (arms.rebind && pick(8) === 0) {
+				const who = group.names[pick(group.names.length)]
+				steps[who].splice(1 + pick(steps[who].length), 0, () => {
+					log(`${who} is bound again`)
+					const person = group.people[who]
+					person.view.liveAttach({ changed: () => person.live.changed(), awareness: group.awareness[group.names.indexOf(who)], readOnly: false })
+				})
+			}
+			// (One who closed drops out of the others' awareness after its last updates, as one socket passes both on.)
+			const goneOnceSent = () => {
+				for (const who of left) {
+					if (gone.has(who) || group.waitingFrom(who)) continue
+					gone.add(who)
+					group.people[who].view.liveAttach(null)
+					group.awareness[group.names.indexOf(who)].setLocalState(null)
+				}
+			}
 			// Offline: nothing is delivered until everyone has done all they will.
 			const pending = () => group.names.some((who) => steps[who].length)
 			while (pending() || (!offline && group.hops().length)) {
 				const choices = [
-					...group.names.filter((who) => steps[who].length).map((who) => () => steps[who].shift()!()),
+					...group.names.filter((who) => steps[who].length).map((who) => () => ((acting = who), steps[who].shift()!())),
 					...(offline ? [] : group.hops()).map((hop) => () => {
 						const all = !!pick(2)
 						log(`${hop.label}${all ? ' (all waiting)' : ''}`)
@@ -1675,20 +1738,29 @@ describe('two people in one spreadsheet, live', () => {
 				if (!choices.length) break
 				choices[pick(choices.length)]()
 				await settle()
+				goneOnceSent()
 			}
 			await drainGroup(group)
-			const people = group.names.map((who) => group.people[who])
+			goneOnceSent()
+			// (What its going sets off is sent after the current task.)
+			await settle()
+			await drainGroup(group)
+			// (Graded on those still there: one who closed takes in nothing more.)
+			const everyone = group.names.map((who) => group.people[who])
+			const people = group.names.filter((who) => !left.has(who)).map((who) => group.people[who])
 			const changes = group.names.flatMap((who) => plans[who]!.changes)
 			const labels = group.names.flatMap((who) => plans[who]!.labels)
-			const { faults, conflicts } = gradeStepped(people, typed, notices.slice(told), changes, labels, cleared)
+			const { faults, conflicts } = gradeStepped(people, typed, notices.slice(told), changes, labels, cleared, noticesBy.slice(toldBy), left)
 			if (people.some((person) => person.view.liveAgreeing)) faults.push('a change of rows or columns still waits for answers')
 			// With the others present, each change asked for is made once, or a notice says it wasn't.
-			const made = people.reduce((sum, person) => sum + person.session.structural + person.session.unchanged, 0)
-			const refused = notices.slice(told).filter((notice) => /wasn't made|can't be changed/.test(notice)).length
-			if (present && made + refused !== changes.length) faults.push(`${changes.length} changes of rows or columns asked for, ${made} made and ${refused} refused with a notice`)
+			const asked = everyone.reduce((sum, person) => sum + person.session.asked + person.session.unchanged, 0)
+			const made = everyone.reduce((sum, person) => sum + person.session.structural + person.session.unchanged, 0)
+			const refused = notices.slice(told).reduce((sum, notice) => sum + (Number(/^Oxidian: (\d+) changes of rows or columns weren't made/.exec(notice)?.[1]) || (/wasn't made|can't be changed/.test(notice) ? 1 : 0)), 0)
+			if (present && made + refused !== asked) faults.push(`${asked} changes of rows or columns asked for, ${made} made and ${refused} refused with a notice`)
 			if (Bun.env.LIVE_PROBE_DEBUG) console.log(`${people[0].ytext.toString()}\n${notices.slice(told).join('\n')}`)
 			const label = group.names.map((who) => plans[who]!.changes.map((c) => c.label).join(' + ')).join(' / ')
-			return { label: `${label}${offline ? ', offline' : ''}${same ? `, all type ${same}` : ''}${cleared.length ? `, clears ${cleared.join(' ')}` : ''}`, faults, conflicts, changes: { asked: changes.length, refused } }
+			const more = [offline ? 'offline' : '', same ? `all type ${same}` : '', cleared.length ? `clears ${cleared.join(' ')}` : '', left.size ? `${[...left].join('')} closes` : ''].filter(Boolean)
+			return { label: [label, ...more].join(', '), faults, conflicts, changes: { asked, refused } }
 		} finally {
 			Math.random = random
 		}
@@ -1960,6 +2032,101 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
+		/**
+		 * `who` lets the note go, as `ViewBindings.unbind` does: what it holds back first, then its last send; `gone`
+		 * then lets the link go. (Its awareness reaches the others after its last updates, as the server passes both on
+		 * one socket, in order; this harness hands awareness over at once, so `gone` waits for the delivery.)
+		 */
+		const leave = (who: Awaited<ReturnType<typeof steppedPair>>['a']) => {
+			who.view.liveLeaving()
+			who.live.sync()
+			return () => {
+				who.view.liveAttach(null)
+				who.live.close()
+			}
+		}
+
+		test('closed while holding: what was typed meanwhile goes with the last send, not written over by the document', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.b.session.type('C2', 'typed while holding')
+			await settle()
+			const gone = leave(both.b)
+			// (Her answer and her last send in one frame: he makes his change from a text that has it.)
+			both.deliver('b', true)
+			await settle()
+			gone()
+			both.awareness[1].setLocalState(null)
+			await settle()
+			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'typed while holding' })
+			expect(both.a.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+			both.a.view.liveAttach(null)
+		})
+
+		test('closed with its own change still waiting: given up, said, and the others stop holding for it', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			expect(both.a.view.liveAgreeing).toBe(true)
+			const gone = leave(both.b)
+			both.deliver('b', true)
+			await settle()
+			gone()
+			both.awareness[1].setLocalState(null)
+			await settle()
+			expect(both.a.view.liveAgreeing).toBe(false)
+			expect(cells(both.a).B1).toBe('v1')
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made: Budget was closed before the others with it open answered."])
+			both.a.view.liveAttach(null)
+		})
+
+		test('a second change asked while one waits waits its turn, and is made after it, where it was meant', async () => {
+			const { insertLines, deleteLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			// He inserts a row at the top, then deletes name3's row (row 2 as he sees it), before any answer.
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			both.a.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1))
+			await settle()
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) {
+				expect(Object.keys(byRecord(side))).toEqual(['name1', 'name2', 'name4', 'name5', 'name6'])
+				expect(cells(side).A2).toBe('name1')
+				expect(side.view.liveAgreeing).toBe(false)
+			}
+			expect(notices.slice(told)).toEqual([])
+		})
+
+		test('bound again to the same note while holding (its level came): it goes on holding, and never drops out for the others', async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const seen: unknown[] = []
+			both.awareness[0].on('change', () => seen.push(both.awareness[0].getStates().get(7)?.sheetLive))
+			both.b.view.liveAttach({ changed: () => both.b.live.changed(), awareness: both.awareness[1], readOnly: false })
+			expect(both.b.view.liveAgreeing).toBe(true)
+			expect(seen.every((state) => state != null)).toBe(true)
+			both.b.session.type('C2', 'after')
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'after' })
+			for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
+		})
+
 		test('refused, with a notice, while someone that may write has it open without taking part (an earlier version)', async () => {
 			const { insertLines } = await import('./structure')
 			const told = notices.length
@@ -1969,10 +2136,10 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			await drain(both)
 			expect(cells(both.a).A3).toBe('name3')
-			expect(notices.slice(told)).toEqual(["Oxidian: someone has Budget open in an earlier version of Oxidian, so its rows and columns can't be changed while they have it open."])
+			expect(notices.slice(told)).toEqual(["Oxidian: Budget is open somewhere its rows and columns can't be agreed (as text, or in an earlier version of Oxidian), so they can't be changed while it is."])
 		})
 
-		test('refused, with a notice, when nobody answers in time, and the others stop holding', async () => {
+		test("one that doesn't answer in time is taken as away: the change is made without it, and isn't waited for next time", async () => {
 			const { insertLines } = await import('./structure')
 			const { intentWait } = await import('./barrier')
 			const told = notices.length
@@ -1983,13 +2150,21 @@ describe('two people in one spreadsheet, live', () => {
 			both.deliver('a', true)
 			await settle()
 			both.queued.b.splice(0)
+			expect(cells(both.a).A3).toBe('name3')
 			await Bun.sleep(intentWait + 100)
-			expect(notices.slice(told)).toEqual(["Oxidian: the others with this spreadsheet open didn't answer in time, so your change of rows or columns wasn't made. Try again."])
-			await settle()
+			// Made without her: she stops holding when it reaches her.
+			expect(cells(both.a).A4).toBe('name3')
 			both.deliver('a', true)
 			await settle()
 			expect(both.b.view.liveAgreeing).toBe(false)
-			expect(cells(both.a).A3).toBe('name3')
+			expect(cells(both.b).A4).toBe('name3')
+			// His next one isn't held for her (until she answers or asks again): made at once.
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			expect(cells(both.a).A5).toBe('name3')
+			await drain(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(notices.slice(told)).toEqual([])
 		})
 	})
 

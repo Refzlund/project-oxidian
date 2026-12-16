@@ -413,6 +413,67 @@ describe('undo and redo of a structural change (the real session)', () => {
 		expect([inputAt(session, 'A2'), inputAt(session, 'B2'), session.history.canUndo, session.history.canRedo]).toEqual(['name2', 'v2', false, true])
 	})
 
+	/** A session whose structural changes wait at the gate (the others agreeing them); `let` makes the last one. */
+	function heldSession() {
+		const told: string[] = []
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: 'name1', A2: 'name2', A3: 'name3', A4: 'name4', A5: 'name5', A6: 'name6' }), true)
+		let retry: (() => boolean) | null = null
+		const hold = () =>
+			(session.gate = (before, next, again) => {
+				// (As the view: only a structural change waits.)
+				if (!lineOpBetween(before, next)) return true
+				retry = again
+				return false
+			})
+		return { session, told, hold, let: () => retry!() }
+	}
+
+	test('a change made once agreed takes the cell being typed in (begun meanwhile) and the selection with it', () => {
+		const { session, hold, let: made } = heldSession()
+		hold()
+		session.apply((s) => deleteLines(s, 's1', 'row', 1, 1))
+		session.select(parseRange('B5')!.start)
+		session.startEdit({ text: 'for name5' })
+		expect(made()).toBe(true)
+		expect([session.editing?.row, session.selection.active]).toEqual([3, { row: 3, col: 1 }])
+		session.commitEdit(null)
+		expect([inputAt(session, 'A4'), inputAt(session, 'B4')]).toEqual(['name5', 'for name5'])
+	})
+
+	test('an undo held while an edit was made meanwhile is not made (that edit is the next one to undo), said', () => {
+		const { session, told, hold, let: made } = heldSession()
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		hold()
+		session.undo()
+		session.select(parseRange('C3')!.start)
+		session.startEdit({ text: 'meanwhile' })
+		session.commitEdit(null)
+		expect(made()).toBe(false)
+		expect([inputAt(session, 'A2'), inputAt(session, 'C3')]).toEqual(['name1', 'meanwhile'])
+		expect(told).toEqual(["your undo wasn't made: the spreadsheet changed here while the others with it open were answering. Try again."])
+		// Both steps are still there to undo, the edit first.
+		session.gate = null
+		session.undo()
+		expect([inputAt(session, 'A2'), inputAt(session, 'C3')]).toEqual(['name1', undefined])
+		session.undo()
+		expect(inputAt(session, 'A1')).toBe('name1')
+	})
+
+	test('a redo held while an edit was made meanwhile is not made (nothing is left to redo), said', () => {
+		const { session, told, hold, let: made } = heldSession()
+		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+		session.undo()
+		hold()
+		session.redo()
+		session.select(parseRange('C3')!.start)
+		session.startEdit({ text: 'meanwhile' })
+		session.commitEdit(null)
+		expect(made()).toBe(false)
+		expect(inputAt(session, 'A1')).toBe('name1')
+		expect(told).toEqual(["your redo wasn't made: the spreadsheet changed here while the others with it open were answering. Try again."])
+	})
+
 	test("a cell changed elsewhere since follows its record through the undo, and back through the redo", () => {
 		const session = sessionOn(records(), 'A1')
 		session.apply((s) => insertLines(s, 's1', 'row', 0, 1))

@@ -6,9 +6,9 @@
 	while others have it open, they agree it first: this device sends an INTENT beside the note's text; every other
 	device that takes part sends everything it typed so far with an ACK, in one transaction, and from then on sends
 	nothing until the change arrives (DONE) or is WITHDRAWN. Once every one of them answered, the change is made
-	here, from a text holding all they had sent, and goes out with DONE. So no edit was made at the same moment as
-	the change: each device moves only its own edits not sent yet (`own-changes.ts`), exactly, and no line is ever
-	moved by someone who doesn't own it.
+	here, from a text holding all they had sent, and goes out with DONE. So no edit of a device that answered races
+	it: each moves only its own edits not sent yet (`own-changes.ts`), and no line is moved by someone who doesn't
+	own it. What it doesn't cover is in the GOTCHAs below.
 
 	→ KEY: the entries ride the same `live-ops` array as structural changes (`LiveTextView.ops`), as ops whose
 	  `kind` a device of an earlier version doesn't know: it hands them over, and `OwnChanges` passes over them
@@ -21,8 +21,12 @@
 	→ KEY: a device that answered a change asks for none of its own until that one arrived (`answered`): its own
 	  waits until then. Else three could each wait on the next (A for C's answer, C for B's change, B for A's),
 	  as the stepped probe found: every wait is now for a lower client id, or for a change already answered.
-	→ GOTCHA: a device that isn't present (offline) isn't waited for. What it typed meanwhile meets the change
+	→ GOTCHA: a device that isn't present (offline) isn't waited for, nor one that didn't answer in time (`silence`,
+	  until it answers or asks again): the change is made without it, and what it typed meanwhile meets the change
 	  later, through the race machinery as before (`own-changes.ts`).
+	→ GOTCHA: a device that lets the note go while holding (its pane closed, or switched) sends what it typed
+	  meanwhile with its last send (the view's `liveLeaving`), racing the change it held for. If that change lands
+	  first, an edit of a line it moved arrives at the line's old place, and its author is gone to move it.
 */
 
 import type { Awareness } from 'y-protocols/awareness'
@@ -116,6 +120,8 @@ export class Barrier {
 	#answering = new Map<string, number>()
 	/** Others' intents this device answers once its own change is made (its own goes first). */
 	#deferred: BarrierEntry[] = []
+	/** Others that didn't answer an intent of this device's in time (`silence`): not waited for until they answer or ask. */
+	#silent = new Set<number>()
 
 	/** @param client - this device's client id in the note's awareness (orders two intents made at once) */
 	constructor(readonly client: number) {}
@@ -148,7 +154,8 @@ export class Barrier {
 	 * @returns its id
 	 */
 	ask(sheet: string, peers: readonly number[], id: string): string {
-		this.#mine = { id, sheet, waiting: new Set(peers), ready: peers.length === 0 }
+		const waiting = peers.filter((client) => !this.#silent.has(client))
+		this.#mine = { id, sheet, waiting: new Set(waiting), ready: waiting.length === 0 }
 		this.#outbox.push({ kind: 'intent', id, sheet, client: this.client })
 		return id
 	}
@@ -166,6 +173,7 @@ export class Barrier {
 	arrived(values: readonly unknown[]): BarrierStep {
 		const wasHolding = this.answered
 		for (const entry of values.filter(isBarrierEntry)) {
+			if (entry.kind === 'intent' || entry.kind === 'ack') this.#silent.delete(entry.client)
 			if (entry.kind === 'intent') this.#intent(entry)
 			else if (entry.kind === 'ack') {
 				if (this.#mine?.id === entry.to) this.#mine.waiting.delete(entry.client)
@@ -200,10 +208,30 @@ export class Barrier {
 		return this.#outbox.splice(0)
 	}
 
-	/** A send went out: answers taken before it went with it, and this device now holds its sends for those changes. */
-	sent(): void {
+	/**
+	 * A send went out: answers taken before it went with it, and this device now holds its sends for those changes.
+	 * @returns whether it holds for one it didn't before (its wait for that one starts now)
+	 */
+	sent(): boolean {
+		const began = this.#answering.size > 0
 		for (const [id, client] of this.#answering) this.#holding.set(id, client)
 		this.#answering.clear()
+		return began
+	}
+
+	/**
+	 * No answer came in time from those this device's change still waits for: they are taken as away (not waited for
+	 * again until they answer one, or ask), and the change may be made.
+	 * @returns them
+	 */
+	silence(): number[] {
+		const mine = this.#mine
+		if (!mine) return []
+		const quiet = [...mine.waiting]
+		for (const client of quiet) this.#silent.add(client)
+		mine.waiting.clear()
+		mine.ready = true
+		return quiet
 	}
 
 	/** This device's change was made (`done` goes out with it), or won't be (`withdraw`): others' waiting intents are answered. */
@@ -228,5 +256,6 @@ export class Barrier {
 		this.#holding.clear()
 		this.#answering.clear()
 		this.#deferred = []
+		this.#silent.clear()
 	}
 }

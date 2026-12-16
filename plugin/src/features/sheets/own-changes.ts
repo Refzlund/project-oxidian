@@ -23,10 +23,11 @@
 	  known where the text has it now. Undo and redo over a structural change are one too (its inverse, or it again:
 	  `SheetSession.#travel` tells it so), carried and sent like any.
 	→ KEY: with the others present that take part, a structural change is agreed first (`barrier.ts`): every one
-	  of them sent all it had before it is made and holds what it types until it arrives, so it races nothing.
-	  Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one arriving
-	  (none of the others' edits is unseen). Everything below is the fallback: a device that was offline (whose
-	  sends from then meet the change later), one of an earlier version, or a change made with nobody present.
+	  of them sent all it had before it is made and holds what it types until it arrives, so no edit of theirs
+	  races it. Each device then moves only its own edits not sent yet, through its own change (`#carryOwn`) or one
+	  arriving (none of the others' edits is unseen). Everything below is the fallback: a device that was offline,
+	  didn't answer in time or closed while holding (`barrier.ts`'s GOTCHAs), one of an earlier version, or a change
+	  made with nobody present.
 	→ KEY: two structural changes at the same moment: BOTH apply. On any two sheets, not just one: a change rewrites
 	  the formulas on other sheets that read the lines it moved. Which one adjusts is decided the same way on both
 	  devices, once per race: the first own change the other's raced, against the first of the other author's that
@@ -58,8 +59,8 @@
 	  - A structural change made here while holding what arrived (a race won, its answer not in yet) is made on
 	    what this device showed, without the loser's change: at the others it can land a line off, and an edit can
 	    end beside the wrong record or twice.
-	  The stepped probe with nobody present (`LIVE_PROBE_BARRIER=0`, `view.test.ts`) finds these: 1487 of seeds 1 to
-	  2000 clean, and of the 513 not, 424 had three people. With the others present (agreed first) all 2000 are.
+	  The stepped probe with nobody present (`LIVE_PROBE_BARRIER=0`, `view.test.ts`) finds these, most of them with
+	  three people; its fallback slice pins the ones it meets with two.
 	→ NOTE: a draft (a cell being typed in, not committed) still follows rule v5 (`line-shift.ts`) when a change
 	  arrives, with or without these.
 */
@@ -170,10 +171,11 @@ export class OwnChanges {
 	/** Own cell edits, by `cellKeyOf`. */
 	#cells = new Map<string, OwnCell>()
 	/**
-	 * Text typed here lately, the newest last (`maxEdits` kept): what `lostOwn` knows for this device's own, wherever
-	 * it went since. Apart from `#cells`, which forgets an edit another device's structural change moved.
+	 * Text typed here lately, the newest last (`maxEdits` kept), each in the cell it is in now (followed through every
+	 * structural change, own or arriving): what `lostOwn` knows for this device's own. Apart from `#cells`, which
+	 * forgets an edit another device's structural change moved.
 	 */
-	#typed: { sheet: string; input: string }[] = []
+	#typed: { sheet: string; at: string; input: string }[] = []
 	#order = 0
 	#ops: OwnOp[] = []
 	/** Structural changes made here, and answers to races lost, waiting to go out (`take`). */
@@ -214,14 +216,16 @@ export class OwnChanges {
 	/**
 	 * A change made here, from what the view last had to `next`: a structural change goes out beside the text,
 	 * and the cells any other change edited are kept.
+	 * @returns the structural change it was, if one
 	 */
-	changed(next: Spreadsheet): void {
+	changed(next: Spreadsheet): LineOp | null {
 		const previous = this.#known
 		this.#known = next
-		if (!previous || previous === next) return
+		if (!previous || previous === next) return null
 		const op = lineOpBetween(previous, next)
 		if (op) this.#madeOp(previous, next, op)
 		else this.#madeEdits(previous, next)
+		return op
 	}
 
 	/** The structural changes made since last asked, and answers to races lost, to go out beside the text (`LiveTextView.ops`). */
@@ -269,23 +273,36 @@ export class OwnChanges {
 
 	/**
 	 * Another device took `line` out, or wrote over it, as a value that lost to one written at the same moment
-	 * (`LostLine`): when it is text typed here lately on that sheet (`#typed`), and no line of `text` (what this
-	 * device has, what came with it taken in) holds it on that sheet any more, what to tell the person, once; else null.
-	 * → GOTCHA: matched by what was typed, not by the line. The line names the cell where the other device had it,
-	 *   and a structural change may have moved ours since (ours here, or one that arrived since that device wrote).
-	 *   So the same text typed in two cells, one of them kept, tells nothing.
+	 * (`LostLine`): when this device typed that text lately on that sheet (`#typed`) and its cell (followed to where
+	 * it is now) no longer holds it in `text` (what this device has, what came with it taken in), what to tell the
+	 * person, once; else null. Of several such, the one in the cell the line names.
+	 * → GOTCHA: the line names the cell as the other device had it, which a structural change between the two may
+	 *   move (one that reached one of them and not yet the other): so the text decides, and the cell only between
+	 *   several. The same text typed lately in two cells, both since taken out, may name the wrong one of them.
 	 */
 	lostOwn(line: string, text: string): string | null {
 		const lost = parseSheet(line).cells[0]
-		const typed = lost?.input ? this.#typed.findIndex((t) => t.sheet === lost.sheet && t.input === lost.input) : -1
-		if (typed === -1) return null
-		const quoted = JSON.stringify(lost.input)
-		const holds = text.split('\n').some((one) => one.includes(quoted) && parseSheet(one).cells.some((c) => c.sheet === lost.sheet && c.input === lost.input))
-		if (holds) return null
-		this.#typed.splice(typed, 1)
-		// (Named where this device has the cell now, when it still knows; else where the other device had it.)
-		const here = [...this.#cells.values()].map((cell) => cell.edits.at(-1)?.value).find((value) => value?.sheet === lost.sheet && value.input === lost.input)
-		return `${here?.cell ?? lost.cell} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
+		if (!lost?.input) return null
+		const cells = readSheetNote(text).spreadsheet.cells
+		// (Where the race machinery still keeps the edit, its line is the surer place: `#typed` follows the changes as
+		// they arrive, which a race done again reorders.)
+		const kept = [...this.#cells.values()].map((cell) => cell.edits.at(-1)).filter((edit) => !!edit?.line && text.includes(edit.line))
+		const holds = (typed: { sheet: string; at: string; input: string }) =>
+			cells.some((cell) => cell.sheet === typed.sheet && cell.cell === typed.at && cell.input === typed.input) || kept.some((edit) => edit!.value?.sheet === typed.sheet && edit!.value.input === typed.input)
+		const gone = this.#typed.filter((typed) => typed.sheet === lost.sheet && typed.input === lost.input && !holds(typed))
+		const which = gone.find((typed) => typed.at === lost.cell) ?? gone[0]
+		if (!which) return null
+		this.#typed.splice(this.#typed.indexOf(which), 1)
+		return `${which.at} was changed elsewhere at the same moment, so your text wasn't saved: ${lost.input}`
+	}
+
+	/** Text typed here lately, each where `op` (done on `sheets`) takes its cell: one it deletes is forgotten. */
+	#typedThrough(op: LineOp, sheets: Spreadsheet): void {
+		this.#typed = this.#typed.flatMap((typed) => {
+			if (typed.sheet !== op.sheet) return [typed]
+			const at = movedAddress(sheets, typed.sheet, typed.at, op)
+			return at ? [{ ...typed, at }] : []
+		})
 	}
 
 	/** The view wrote its text: every own edit's line is the text's now (see `ownLineNow`). */
@@ -335,6 +352,7 @@ export class OwnChanges {
 				continue
 			}
 			if (!isSheetOp(op) || !read.sheets.some((s) => s.sheet === op.sheet)) continue
+			this.#typedThrough(op, read)
 			const name = read.sheets.find((s) => s.sheet === op.sheet)!.name
 			// (On top of a race settled in this same batch, what a further change does can't be worked out here.)
 			if (yielded?.sheets.has(op.sheet)) {
@@ -587,6 +605,7 @@ export class OwnChanges {
 	 * on other sheets stay where they are, their formulas reading `op`'s sheet rewritten as the change rewrote them.
 	 */
 	#carryOwn(op: LineOp, sheets: Spreadsheet): void {
+		this.#typedThrough(op, sheets)
 		const carried = new Map<string, OwnCell>()
 		for (const [key, cell] of this.#cells) {
 			this.#cells.delete(key)
@@ -618,7 +637,7 @@ export class OwnChanges {
 		for (const old of was.values()) if (cellLine(old)) changes.push({ sheet: old.sheet, at: old.cell, original: old, value: null })
 		if (changes.length > maxChanged) return
 		for (const change of changes) this.#record(change.sheet, change.at, change.original, change.value)
-		for (const { sheet, value } of changes) if (value?.input) this.#typed.push({ sheet, input: value.input })
+		for (const { sheet, at, value } of changes) if (value?.input) this.#typed.push({ sheet, at, input: value.input })
 		this.#typed.splice(0, this.#typed.length - maxEdits)
 	}
 

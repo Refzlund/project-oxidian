@@ -99,6 +99,33 @@ describe('the agreement', () => {
 		expect(high.take()).toEqual([{ kind: 'done', to: 'b' }, { kind: 'ack', to: 'a', client: 7 }])
 	})
 
+	test('one that did not answer in time is taken as away: not waited for again until it answers or asks', () => {
+		const barrier = new Barrier(1)
+		barrier.ask('s1', [2, 3], 'x')
+		barrier.arrived([{ kind: 'ack', to: 'x', client: 2 }])
+		expect(barrier.silence()).toEqual([3])
+		expect(barrier.mine?.ready).toBe(true)
+		barrier.end(true)
+		barrier.ask('s1', [2, 3], 'y')
+		barrier.arrived([{ kind: 'ack', to: 'y', client: 2 }])
+		expect(barrier.mine?.ready).toBe(true)
+		barrier.end(true)
+		// It asks for a change of its own: present again, and waited for.
+		barrier.arrived([{ kind: 'intent', id: 'z', sheet: 's1', client: 3 }, { kind: 'done', to: 'z' }])
+		barrier.ask('s1', [2, 3], 'w')
+		barrier.arrived([{ kind: 'ack', to: 'w', client: 2 }])
+		expect(barrier.mine?.ready).toBe(false)
+	})
+
+	test('a send tells when holding for a change begins, so each answered change gets its full wait', () => {
+		const barrier = new Barrier(5)
+		barrier.arrived([{ kind: 'intent', id: 'x', sheet: 's1', client: 2 }])
+		expect(barrier.sent()).toBe(true)
+		expect(barrier.sent()).toBe(false)
+		barrier.arrived([{ kind: 'intent', id: 'y', sheet: 's1', client: 3 }])
+		expect(barrier.sent()).toBe(true)
+	})
+
 	test('an intent withdrawn before it was answered is not answered later', () => {
 		const low = new Barrier(2)
 		low.ask('s1', [7], 'a')

@@ -142,7 +142,9 @@ export class ViewBindings {
 		const bound = this.bound.get(host)
 		if (!bound) return
 		this.bound.delete(host)
-		// Its last changes go before the note is let go.
+		// Its last changes go before the note is let go, what it held back included (a spreadsheet holding its sends
+		// while others agree a change: `barrier.ts`), or the document would write over them as the note closes.
+		host.liveLeaving?.()
 		bound.live.sync()
 		// What Obsidian last saved from the view, while it still shows this note (a view cleared or moved on holds
 		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
