@@ -23,6 +23,9 @@
 	→ NOTE: read-only (an embed in a note) draws the same cells with no selection or handles, and can be
 	  limited to an AREA: lines before it have size 0 (as hidden lines do) and the grid ends after it, so
 	  the row numbers and column letters stay the sheet's own.
+	→ NOTE: a sheet can hide its gridlines and its headings (`SheetData.gridlines`, `headings`), read or embedded
+	  alike. Hidden headings take no room (`Layout.headerHeight` and `headerWidth` are 0, so the cells start at the
+	  edge); hidden gridlines are not drawn, while cell borders, the selection and the frozen panes' dividers are.
 */
 
 import { quoteSourceOf, type QuoteSource } from './pdf-parts'
@@ -35,7 +38,7 @@ import { coloredRanges } from './formula-editing'
 import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, rowHeaderWidth } from './layout'
 import type { MarkdownCells } from './markdown-cells.svelte'
 import { emphasisOf, shownStyle, type Emphasis } from './emphasis'
-import { isCellError } from './model'
+import { isCellError, showsFramePart } from './model'
 import { cellSteps } from '../math/steps/cell-steps'
 import type { SheetSession } from './session.svelte'
 import { filterRange } from './filter'
@@ -173,6 +176,16 @@ export interface Layout {
 	merges: CellRange[]
 	/** The merge covering each position, by `row,col`. */
 	mergeAt: Map<string, CellRange>
+	/** The row numbers and column letters show (`SheetData.headings`). */
+	headings: boolean
+	/** The cell grid's lines show (`SheetData.gridlines`); borders drawn on cells show either way. */
+	gridlines: boolean
+	/**
+	 * Pixels the column letters take at the top and the row numbers at the left: 0 while the headings are hidden.
+	 * → KEY: every position in the panes starts after these; read them here, never the `layout.ts` constants.
+	 */
+	headerHeight: number
+	headerWidth: number
 	/** The whole scroll area's size. */
 	width: number
 	height: number
@@ -264,6 +277,10 @@ export class GridView {
 		const rows = new Axis(extent.rows, rowHeight)
 		const frozenRows = Math.min(sheet.frozenRows ?? 0, rows.count)
 		const frozenCols = Math.min(sheet.frozenCols ?? 0, cols.count)
+		// Hidden headings take no room: the cells start at the scroll area's edge.
+		const headings = showsFramePart(sheet, 'headings')
+		const top = headings ? headerHeight : 0
+		const left = headings ? rowHeaderWidth : 0
 		return {
 			sheetId: sheet.sheet,
 			rows,
@@ -274,8 +291,12 @@ export class GridView {
 			frozenWidth: cols.start(frozenCols),
 			merges,
 			mergeAt,
-			width: rowHeaderWidth + cols.total,
-			height: headerHeight + rows.total
+			headings,
+			gridlines: showsFramePart(sheet, 'gridlines'),
+			headerHeight: top,
+			headerWidth: left,
+			width: left + cols.total,
+			height: top + rows.total
 		}
 	})
 
@@ -304,11 +325,11 @@ export class GridView {
 
 	/** The rows and columns in view in each pane (with a few more around, so fast scrolling shows no gaps). */
 	readonly panes: Record<PaneName, PaneWindow> = $derived.by(() => {
-		const { rows, cols, frozenRows, frozenCols, frozenHeight, frozenWidth } = this.layout
+		const { rows, cols, frozenRows, frozenCols, frozenHeight, frozenWidth, headerHeight, headerWidth } = this.layout
 		const { top, left } = this.scroll
 		const { width, height } = this.viewport
 		const r = rows.linesIn(top + frozenHeight, top + Math.max(height, 400) - headerHeight)
-		const c = cols.linesIn(left + frozenWidth, left + Math.max(width, 600) - rowHeaderWidth)
+		const c = cols.linesIn(left + frozenWidth, left + Math.max(width, 600) - headerWidth)
 		const mainRows: [number, number] = [Math.max(frozenRows, r.first - 4), Math.min(rows.count - 1, r.last + 4)]
 		const mainCols: [number, number] = [Math.max(frozenCols, c.first - 1), Math.min(cols.count - 1, c.last + 1)]
 		const frozenR: [number, number] = [0, frozenRows - 1]
@@ -349,7 +370,7 @@ export class GridView {
 		const out = new Map<number, RowView>()
 		const rowView = (row: number) => {
 			let view = out.get(row)
-			if (!view) out.set(row, (view = { row, top: headerHeight + layout.rows.start(row), height: layout.rows.size(row), cells: [] }))
+			if (!view) out.set(row, (view = { row, top: layout.headerHeight + layout.rows.start(row), height: layout.rows.size(row), cells: [] }))
 			return view
 		}
 
@@ -395,7 +416,7 @@ export class GridView {
 		const active = this.session.selection.active
 		if (this.#paneOf(active) !== pane) return []
 		const cell = this.#cellView(active.row, active.col, true)
-		const { rows } = this.layout
+		const { rows, headerHeight } = this.layout
 		return cell ? [{ row: active.row, top: headerHeight + rows.start(active.row), height: rows.size(active.row), cells: [cell] }] : []
 	}
 
@@ -483,7 +504,7 @@ export class GridView {
 			key,
 			row,
 			col,
-			left: rowHeaderWidth + layout.cols.start(col) - overflowLeft,
+			left: layout.headerWidth + layout.cols.start(col) - overflowLeft,
 			width: width + overflowLeft + overflowRight,
 			height,
 			overflowLeft,
@@ -526,10 +547,11 @@ export class GridView {
 		──────────────────────────────
 	*/
 
-	/** Column letters for a pane's columns. */
+	/** Column letters for a pane's columns (none while the sheet hides its headings). */
 	columnHeaders(pane: PaneName): HeaderView[] {
 		const [first, last] = this.panes[pane].cols
-		const { cols, rows } = this.layout
+		const { cols, rows, headings, headerWidth } = this.layout
+		if (!headings) return []
 		const ranges = this.readonly ? [] : this.session.selection.ranges
 		const out: HeaderView[] = []
 		for (let col = first; col <= last; col++) {
@@ -537,7 +559,7 @@ export class GridView {
 			out.push({
 				index: col,
 				label: columnName(col),
-				start: rowHeaderWidth + cols.start(col),
+				start: headerWidth + cols.start(col),
 				size: cols.size(col),
 				selected: ranges.some((r) => col >= r.start.col && col <= r.end.col),
 				whole: ranges.some((r) => col >= r.start.col && col <= r.end.col && r.start.row === 0 && r.end.row >= rows.count - 1)
@@ -546,10 +568,11 @@ export class GridView {
 		return out
 	}
 
-	/** Row numbers for a pane's rows. */
+	/** Row numbers for a pane's rows (none while the sheet hides its headings). */
 	rowHeaders(pane: PaneName): HeaderView[] {
 		const [first, last] = this.panes[pane].rows
-		const { cols, rows } = this.layout
+		const { cols, rows, headings, headerHeight } = this.layout
+		if (!headings) return []
 		const ranges = this.readonly ? [] : this.session.selection.ranges
 		const out: HeaderView[] = []
 		for (let row = first; row <= last; row++) {
@@ -566,12 +589,16 @@ export class GridView {
 		return out
 	}
 
-	/** Vertical gridlines of a pane: the right edge of each column in it. */
+	/**
+	 * Vertical gridlines of a pane: the right edge of each column in it; none while the sheet hides its gridlines
+	 * (the rows' own lines go with them: `Layout.gridlines`, `Pane.svelte`).
+	 */
 	gridlines(pane: PaneName): number[] {
 		const [first, last] = this.panes[pane].cols
-		const { cols } = this.layout
+		const { cols, gridlines, headerWidth } = this.layout
 		const out: number[] = []
-		for (let col = first; col <= last; col++) if (cols.size(col) > 0) out.push(rowHeaderWidth + cols.end(col) - 1)
+		if (!gridlines) return out
+		for (let col = first; col <= last; col++) if (cols.size(col) > 0) out.push(headerWidth + cols.end(col) - 1)
 		return out
 	}
 
@@ -579,17 +606,17 @@ export class GridView {
 	rowSpan(pane: PaneName): { top: number; height: number } {
 		const [first, last] = this.panes[pane].rows
 		if (last < first) return { top: 0, height: 0 }
-		const { rows } = this.layout
+		const { rows, headerHeight } = this.layout
 		return { top: headerHeight + rows.start(first), height: rows.end(last) - rows.start(first) }
 	}
 
 	/** Where a range is drawn (whole rows and columns cut to the grid). */
 	rectOf(range: CellRange): Rect {
-		const { rows, cols } = this.layout
+		const { rows, cols, headerHeight, headerWidth } = this.layout
 		const endRow = Math.min(range.end.row, rows.count - 1)
 		const endCol = Math.min(range.end.col, cols.count - 1)
 		return {
-			x: rowHeaderWidth + cols.start(range.start.col),
+			x: headerWidth + cols.start(range.start.col),
 			y: headerHeight + rows.start(range.start.row),
 			width: cols.end(endCol) - cols.start(range.start.col),
 			height: rows.end(endRow) - rows.start(range.start.row)
@@ -654,7 +681,7 @@ export class GridView {
 		return peerMarks(peers, layout.sheetId, {
 			rectOf: (range) => this.rectOf(range),
 			extentOf: (at) => this.#extentOf(at),
-			visibleTop: (row) => headerHeight + (row < layout.frozenRows ? 0 : layout.frozenHeight + scrollTop)
+			visibleTop: (row) => layout.headerHeight + (row < layout.frozenRows ? 0 : layout.frozenHeight + scrollTop)
 		})
 	})
 
@@ -681,8 +708,8 @@ export class GridView {
 			const filter = sheet.filter?.columns?.[String(col)]
 			out.push({
 				col,
-				x: rowHeaderWidth + layout.cols.end(col) - 20,
-				y: headerHeight + layout.rows.start(row) + Math.max(0, (layout.rows.size(row) - 18) / 2),
+				x: layout.headerWidth + layout.cols.end(col) - 20,
+				y: layout.headerHeight + layout.rows.start(row) + Math.max(0, (layout.rows.size(row) - 18) / 2),
 				active: !!(filter?.hidden?.length || filter?.condition)
 			})
 		}
@@ -711,20 +738,21 @@ export class GridView {
 	/** What is under a point of the scroll area (relative to its top-left corner). */
 	hit(x: number, y: number): { region: 'corner' | 'col' | 'row' | 'cell'; row: number; col: number } {
 		const layout = this.layout
-		const inCols = x - rowHeaderWidth
+		const { headerHeight, headerWidth } = layout
+		const inCols = x - headerWidth
 		const inRows = y - headerHeight
 		const col = layout.cols.indexAt(inCols < layout.frozenWidth ? inCols : inCols + this.scroll.left)
 		const row = layout.rows.indexAt(inRows < layout.frozenHeight ? inRows : inRows + this.scroll.top)
-		if (x < rowHeaderWidth && y < headerHeight) return { region: 'corner', row, col }
+		if (x < headerWidth && y < headerHeight) return { region: 'corner', row, col }
 		if (y < headerHeight) return { region: 'col', row, col }
-		if (x < rowHeaderWidth) return { region: 'row', row, col }
+		if (x < headerWidth) return { region: 'row', row, col }
 		return { region: 'cell', row, col }
 	}
 
 	/** A column's (row's) edge near a point in its header, for resizing: the line ending there. */
 	edgeAt(axis: 'row' | 'col', x: number, y: number): number | null {
 		const layout = this.layout
-		const along = axis === 'col' ? x - rowHeaderWidth : y - headerHeight
+		const along = axis === 'col' ? x - layout.headerWidth : y - layout.headerHeight
 		const frozen = axis === 'col' ? layout.frozenWidth : layout.frozenHeight
 		const scroll = axis === 'col' ? this.scroll.left : this.scroll.top
 		const position = along < frozen ? along : along + scroll
@@ -744,9 +772,9 @@ export class GridView {
 		if (!scroller) return
 		const layout = this.layout
 		const rect = this.rectOf(layout.mergeAt.get(`${at.row},${at.col}`) ?? { start: at, end: at })
-		const viewTop = this.scroll.top + headerHeight + layout.frozenHeight
+		const viewTop = this.scroll.top + layout.headerHeight + layout.frozenHeight
 		const viewBottom = this.scroll.top + scroller.clientHeight
-		const viewLeft = this.scroll.left + rowHeaderWidth + layout.frozenWidth
+		const viewLeft = this.scroll.left + layout.headerWidth + layout.frozenWidth
 		const viewRight = this.scroll.left + scroller.clientWidth
 		let top = this.scroll.top
 		let left = this.scroll.left
@@ -763,7 +791,7 @@ export class GridView {
 
 	/** Rows in one screen (Page Up and Page Down). */
 	pageRows(): number {
-		const { rows, frozenHeight } = this.layout
+		const { rows, frozenHeight, headerHeight } = this.layout
 		const room = Math.max(1, this.viewport.height - headerHeight - frozenHeight)
 		return Math.max(1, Math.floor(room / Math.max(1, rows.size(this.session.selection.active.row) || defaultRowHeight)))
 	}

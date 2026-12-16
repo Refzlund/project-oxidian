@@ -4,7 +4,6 @@
 -->
 <script lang="ts">
 	import type { GridView, PaneName } from './grid-view.svelte'
-	import { headerHeight, rowHeaderWidth } from './layout'
 	import { cellText, icon } from './attachments'
 	import { columnName } from './address'
 	import { emphasisLayers, wrapInEmphasis } from './emphasis'
@@ -26,8 +25,8 @@
 	const rowHeaders = $derived(pane === 'left' || pane === 'corner' ? view.rowHeaders(pane) : [])
 	const showsColumns = $derived(pane === 'top' || pane === 'corner')
 	const showsRows = $derived(pane === 'left' || pane === 'corner')
-	const width = $derived(pane === 'main' || pane === 'top' ? layout.width : rowHeaderWidth + layout.frozenWidth)
-	const height = $derived(pane === 'main' || pane === 'left' ? layout.height : headerHeight + layout.frozenHeight)
+	const width = $derived(pane === 'main' || pane === 'top' ? layout.width : layout.headerWidth + layout.frozenWidth)
+	const height = $derived(pane === 'main' || pane === 'left' ? layout.height : layout.headerHeight + layout.frozenHeight)
 	const editing = $derived(!!view.session.editing)
 	const handle = $derived(view.fillHandle)
 	const range = $derived(view.session.range)
@@ -83,7 +82,16 @@
 	{/each}
 
 	{#each rows as row (row.row)}
-		<div class="oxidian-sheet-row" role="row" aria-rowindex={row.row + 2} style:top={`${row.top}px`} style:height={`${row.height}px`} style:width={`${width}px`}>
+		<!-- (A row's bottom edge is its gridline: kept in its place, only not drawn, while the sheet hides its gridlines.) -->
+		<div
+			class="oxidian-sheet-row"
+			role="row"
+			aria-rowindex={row.row + 2}
+			style:top={`${row.top}px`}
+			style:height={`${row.height}px`}
+			style:width={`${width}px`}
+			style:border-bottom-color={layout.gridlines ? undefined : 'transparent'}
+		>
 			{#each row.cells as cell (cell.key)}
 				<div
 					id={cell.id}
@@ -167,7 +175,7 @@
 		{/each}
 	{/if}
 
-	{#if pane === 'corner'}
+	{#if pane === 'corner' && layout.headings}
 		<div class="oxidian-sheet-corner-button" aria-hidden="true"></div>
 	{/if}
 

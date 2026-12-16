@@ -42,8 +42,9 @@ import { resolveEmbedTarget, shownArea, type EmbedTarget } from './embed-target'
 import { Workbook, type ExternalResolver } from './engine/workbook'
 import { findSheetBlocks, hasSheetFlag, locateSheetBlock, newSheetNote, parseSheet, readSheetNote, serializeSheet, sheetBlock } from './format'
 import { headerHeight, defaultColumnWidth, defaultRowHeight } from './layout'
+import { formulaBarOf } from './formula-bar.svelte'
 import { mergeSheets } from './merge'
-import type { Spreadsheet } from './model'
+import { showsFramePart, type Spreadsheet } from './model'
 import { mountSheet, mountSheetTable } from './mount'
 import { writeSheetWithValues } from './note-values'
 import { registerShortcuts, SheetSession, type RenderedMarkdown, type SheetHost } from './session.svelte'
@@ -186,7 +187,11 @@ export class InlineSheet {
 			askSort: (range, header, names) => askSort(app, range, header, names),
 			askSeries: (range, dated) => askSeries(app, range, dated),
 			askFormatCode: (code, value) => askFormatCode(app, code, value),
-			done: () => void this.done()
+			done: () => void this.done(),
+			// (Editing in place shows the formula bar as the sheet view does: one choice per device.)
+			get formulaBar() {
+				return formulaBarOf(app)
+			}
 		}
 		if (source.moveToNote) host.moveToNote = () => void this.#moveToNote()
 		if (source.sheetRenamed) host.sheetRenamed = (from, to) => source.sheetRenamed!(from, to)
@@ -485,7 +490,9 @@ export class InlineSheet {
 			return
 		}
 		const rows = this.plugin.settings.data.spreadsheets.embedRows
-		const maxHeight = this.options.height ?? headerHeight + rows * defaultRowHeight + tableChrome
+		// (A sheet hiding its headings has no column letters above its rows: the "Rows shown" setting still holds.)
+		const letters = showsFramePart(this.#session.sheet, 'headings') ? headerHeight : 0
+		const maxHeight = this.options.height ?? letters + rows * defaultRowHeight + tableChrome
 		this.#unmount = mountSheetTable(this.#body, this.#session, () => this.#area(), maxHeight)
 	}
 

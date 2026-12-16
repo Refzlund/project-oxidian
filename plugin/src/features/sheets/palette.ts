@@ -20,6 +20,7 @@ import { flashFillColumn } from './flash-fill-command'
 import { fillSeriesAsked } from './series-modal'
 import { autoSum } from './autosum'
 import { cleanupCommands } from './cleanup-menu'
+import { viewCommands } from './view-menu'
 import type { SheetSession } from './session.svelte'
 import { SheetView } from './view'
 
@@ -64,6 +65,7 @@ const commands: SheetCommand[] = [
 	{ id: 'autosum', name: 'AutoSum', icon: 'lucide-sigma', run: autoSum },
 	{ id: 'clear-formatting', name: 'Clear formatting', icon: 'lucide-remove-formatting', run: (s) => clearSelection(s, 'formats') },
 	...cleanupCommands,
+	...viewCommands,
 	{ id: 'add-sheet', name: 'Add sheet', icon: 'lucide-plus', run: addTab },
 	{
 		id: 'copy-embed-link',

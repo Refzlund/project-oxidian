@@ -78,6 +78,10 @@ class SessionStandIn {
 	get workbook() {
 		return new Workbook(this.spreadsheet)
 	}
+	/** The tab shown, as the session finds it. */
+	get sheet() {
+		return this.spreadsheet.sheets.find((s) => s.sheet === this.sheetId) ?? this.spreadsheet.sheets[0]
+	}
 	selection: unknown = null
 	pendingReveal: unknown = null
 	showSheet(sheetId: string) {
@@ -117,7 +121,9 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
 }))
-mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
+/** The most each read-only table drawn may grow to, in px, in the order they were drawn. */
+const tableHeights: number[] = []
+mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: (_target: unknown, _session: unknown, _area: unknown, maxHeight: number) => (tableHeights.push(maxHeight), () => {}) }))
 mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
 mock.module('./SheetChartView.svelte', () => ({ default: {} }))
 // A chart embed mounts its component through Svelte; nothing is drawn here.
@@ -283,6 +289,22 @@ describe('the selection’s sum', () => {
 		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })
 		expect((await embed(vault)).session.host.showsSum).toBeUndefined()
 		expect((await block(vault, 'Budget')).session.host.showsSum).toBeUndefined()
+	})
+})
+
+describe('an embed of a sheet hiding its headings', () => {
+	test('is drawn as tall as its rows only: the column letters it hides take no room (mutant: their room kept)', async () => {
+		/** The most an embed of Budget grows to when its sheet line has `extra`. */
+		const capWith = async (extra: object) => {
+			const note = `---\noxidian-sheet: true\n---\n${format.sheetBlock({ ...spreadsheetWith({ A1: '1' }), sheets: [{ sheet: 's1', name: 'Old', order: 0, ...extra }] })}\n`
+			await embed(fakeVault({ Budget: { text: note, frontmatter: { 'oxidian-sheet': true } } }))
+			return tableHeights.at(-1)!
+		}
+		const shown = await capWith({})
+		// (15 rows shown, the vault's setting, at 24px, under 24px of letters and over 16px of scrollbar and borders.)
+		expect(shown).toBe(24 + 15 * 24 + 16)
+		expect(await capWith({ headings: false })).toBe(shown - 24)
+		expect(await capWith({ gridlines: false })).toBe(shown)
 	})
 })
 

@@ -53,6 +53,7 @@ import { cleanupItems } from './cleanup-menu'
 import { offerSplitAfterPaste, pasteTransposedFromClipboard, toggleFormatPainter } from './cleanup-commands'
 import { autoSum } from './autosum'
 import { activeInconsistency, copyNeighbourFormula } from './formula-consistency'
+import { addViewItems, addViewSubmenu } from './view-menu'
 
 /** Reading and writing the system clipboard outside a copy or paste event (menu items). */
 export interface ClipboardAccess {
@@ -216,6 +217,7 @@ export function cellMenu(session: SheetSession, clipboard: ClipboardAccess, spot
 	item(cols.count === 1 ? 'Hide column' : 'Hide columns', 'lucide-eye-off', () => hideSelectedLines(session, 'col'), 'view')
 	if ((session.sheet.hiddenRows ?? []).length) item(hiddenNearSelection(session, 'row').length ? 'Show hidden rows here' : 'Show all hidden rows', 'lucide-eye', () => showHiddenLines(session, 'row'), 'view')
 	if ((session.sheet.hiddenCols ?? []).length) item(hiddenNearSelection(session, 'col').length ? 'Show hidden columns here' : 'Show all hidden columns', 'lucide-eye', () => showHiddenLines(session, 'col'), 'view')
+	addViewSubmenu(menu, session, 'view')
 	return menu
 }
 
@@ -293,6 +295,8 @@ export function tabMenu(session: SheetSession, sheetId: string, rename: () => vo
 	if (index > 0) item('Move left', 'lucide-arrow-left', () => moveTab(session, sheetId, index - 1), 'order')
 	if (index < sheets.length - 1) item('Move right', 'lucide-arrow-right', () => moveTab(session, sheetId, index + 1), 'order')
 	item('New sheet', 'lucide-plus', () => addTab(session), 'add')
+	// (This tab's gridlines and headings, ticked while they show: the tab may not be the one shown.)
+	addViewItems(menu, session, 'view', sheetId)
 	if (sheets.length > 1) item(`Delete “${sheet?.name ?? ''}”`, 'lucide-trash-2', () => deleteTab(session, sheetId), 'danger', true)
 	return menu
 }

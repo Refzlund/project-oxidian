@@ -41,6 +41,7 @@ import { savedRanges, type SavedSheetView } from './view-store'
 import { sortedSheets } from './tabs'
 import type { CopiedCells } from './copy'
 import type { CellCommenting } from './comment-host'
+import type { FormulaBarChoice } from './formula-bar.svelte'
 import { cellThreadsMoved } from './comment-cells'
 import { MarkdownCells } from './markdown-cells.svelte'
 import { defaultSheetOptions, type SheetOptions } from './sheet-options'
@@ -120,6 +121,8 @@ export interface SheetHost {
 	app?: App
 	/** Comments on cells (`comment-host.ts`); absent where none are shown, and then copies carry none. */
 	comments?: CellCommenting
+	/** This device's choice to show the formula bar (`formula-bar.svelte.ts`); absent, it always shows and can't be hidden. */
+	formulaBar?: FormulaBarChoice
 }
 
 /** What the command palette asks of the grid shown (its charts and filter panel live there). */
@@ -300,6 +303,14 @@ export class SheetSession {
 	 */
 	get commenting(): CellCommenting | undefined {
 		return this.options.comments ? this.host.comments : undefined
+	}
+	/**
+	 * The formula bar is drawn: as this device chose (`SheetHost.formulaBar`), and always while the typing is in it.
+	 * → GOTCHA: a formula picking cells on another tab moves the typing into the bar (`editIn('bar')`: the cell's own
+	 *   editor stays with its tab). Hidden then, the formula would have nowhere to be typed.
+	 */
+	get formulaBarShown(): boolean {
+		return (this.host.formulaBar?.shown ?? true) || this.editing?.place === 'bar'
 	}
 	/** Rows each sheet's filter hides, worked out once per spreadsheet, recalculation and sheet. */
 	#filtered: { spreadsheet: Spreadsheet; version: number; rows: Map<string, ReadonlySet<number>> } | null = null

@@ -3542,6 +3542,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	min-width: 0;
 }
 
+/* The formula bar's room while it is hidden: the toolbars after it stay at the right. */
+.oxidian-sheet-formula-gap {
+	flex: 1;
+}
+
 .oxidian-sheet .oxidian-sheet-name-box {
 	flex: none;
 	width: 6.5em;
