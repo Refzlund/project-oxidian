@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The widget picker's preview of the deadline strip: two bar tiles. On the card, although the placed strip has
+    none, because the picker's own background is often light and the strip's light text would vanish on it.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_card" android:gravity="center_vertical" android:orientation="horizontal" android:padding="10dp">
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxLines="1" android:text="Order Christmas gifts" android:textColor="#F2F2F2" android:textSize="12sp" android:textStyle="bold" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="2d" android:textColor="#FF8A4C" android:textSize="19sp" android:textStyle="bold" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="14dp" android:layout_weight="1" android:orientation="vertical">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxLines="1" android:text="Hand in the report" android:textColor="#F2F2F2" android:textSize="12sp" android:textStyle="bold" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="14d" android:textColor="#F2F2F2" android:textSize="19sp" android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

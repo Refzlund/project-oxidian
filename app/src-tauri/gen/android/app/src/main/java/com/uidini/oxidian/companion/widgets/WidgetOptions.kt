@@ -22,8 +22,9 @@ import org.json.JSONObject
 	──────────────────────────────
 	      One widget's options
 	──────────────────────────────
-	What each placed widget may set for itself: how see-through its card is, and (the list widget) how
-	many days ahead it shows. Kept in that widget's Glance state, so two widgets of a kind can differ, and
+	What each placed widget may set for itself: how see-through its card is, (the list widget) how many
+	days ahead it shows, and how it shows deadlines (DeadlineOptions.kt). Kept in that widget's Glance
+	state, so two widgets of a kind can differ, and
 	set from the app's widget settings screen (Launch `widget-settings`), opened from the widget's own
 	Settings on the home screen (`WidgetConfigActivity`).
 */
@@ -39,6 +40,12 @@ object WidgetOptions {
     /** The card's opacity before anyone changes it: the original `#D91C1B1F` (0xD9 ≈ 85%). */
     const val DEFAULT_OPACITY = 85
 
+    /** The deadline strip's opacity before anyone changes it: none, as it was designed (text with a shadow). */
+    const val STRIP_DEFAULT_OPACITY = 0
+
+    /** @description The opacity a widget of a kind (`WidgetKind` name) has before anyone changes it. */
+    fun defaultOpacity(kind: String): Int = if (kind == "strip") STRIP_DEFAULT_OPACITY else DEFAULT_OPACITY
+
     /** The list widget's days ahead before anyone changes it. */
     const val DEFAULT_DAYS = 60
 
@@ -51,8 +58,11 @@ object WidgetOptions {
     /** The card's colour, without its alpha. */
     private const val CARD_RGB = 0x1C1B1FL
 
-    /** @description A widget's opacity, the default when unset, clamped to 0–100. */
-    fun opacity(state: Preferences): Int = (state[OPACITY] ?: DEFAULT_OPACITY).coerceIn(0, 100)
+    /**
+     * @description A widget's opacity, clamped to 0–100.
+     * @param default - what it is while unset: its kind's `defaultOpacity`
+     */
+    fun opacity(state: Preferences, default: Int = DEFAULT_OPACITY): Int = (state[OPACITY] ?: default).coerceIn(0, 100)
 
     /** @description A list widget's days ahead, the default when unset, clamped to 1–`MAX_DAYS`. */
     fun days(state: Preferences): Int = (state[DAYS] ?: DEFAULT_DAYS).coerceIn(1, MAX_DAYS)
@@ -75,7 +85,7 @@ object WidgetSettings {
     private val writing = kotlinx.coroutines.sync.Mutex()
 
     /**
-     * @description Which widget an app widget id is: `month`, `day`, `list` or `note` (contract.ts `WidgetKind`).
+     * @description Which widget an app widget id is: `month`, `day`, `list`, `note` or `strip` (contract.ts `WidgetKind`).
      * @returns null when the id isn't one of this app's placed widgets
      */
     fun kindOf(context: Context, widgetId: Int): String? {
@@ -98,7 +108,7 @@ object WidgetSettings {
     }
 
     /**
-     * @description A widget's options, as the settings screen shows them: `{kind, opacity, days}`.
+     * @description A widget's options, as the settings screen shows them: `{kind, opacity, days, note, deadlines}`.
      * @throws CompanionException (`no-widget`) when the id isn't one of this app's placed widgets
      */
     suspend fun read(context: Context, widgetId: Int): JSONObject {
@@ -107,9 +117,10 @@ object WidgetSettings {
         val state = getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
         return JSONObject()
             .put("kind", kind)
-            .put("opacity", WidgetOptions.opacity(state))
+            .put("opacity", WidgetOptions.opacity(state, WidgetOptions.defaultOpacity(kind)))
             .put("days", WidgetOptions.days(state))
             .put("note", if (kind == "note") com.uidini.oxidian.companion.core.Core.noteWidgetChoice(widgetId) ?: JSONObject.NULL else JSONObject.NULL)
+            .put("deadlines", DeadlineOptions.of(state).toJson())
     }
 
     /**
@@ -117,15 +128,17 @@ object WidgetSettings {
      * absent one is left as it was.
      * @param opacity - percent, 0–100
      * @param days - days ahead, 1–`MAX_DAYS` (only the list widget uses it)
+     * @param deadlines - part of the contract's `DeadlineOptions` (see [DeadlineOptions.apply]); null for none
      * @returns the options as now saved, as `read` gives them
      * @throws CompanionException (`no-widget`) when the id isn't one of this app's placed widgets
      */
-    suspend fun write(context: Context, widgetId: Int, opacity: Int?, days: Int?): JSONObject = writing.withLock {
+    suspend fun write(context: Context, widgetId: Int, opacity: Int?, days: Int?, deadlines: JSONObject? = null): JSONObject = writing.withLock {
         val kind = kindOf(context, widgetId) ?: throw CompanionException("no-widget", "That widget is no longer on the home screen.")
         val id = GlanceAppWidgetManager(context).getGlanceIdBy(widgetId)
         updateAppWidgetState(context, id) { prefs ->
             if (opacity != null) prefs[OPACITY] = opacity.coerceIn(0, 100)
             if (days != null) prefs[DAYS] = days.coerceIn(1, WidgetOptions.MAX_DAYS)
+            if (deadlines != null) DeadlineOptions.apply(prefs, deadlines)
             prefs[VERSION] = System.currentTimeMillis()
         }
         redraw(context, widgetId, kind)

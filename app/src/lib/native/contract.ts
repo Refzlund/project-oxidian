@@ -204,7 +204,34 @@ export interface UpdateInfo {
 
 /** Every method the Kotlin `CompanionPlugin` implements, with its arguments and result. */
 /** The home-screen widgets. */
-export type WidgetKind = 'month' | 'day' | 'list' | 'note'
+/** `strip` is the 4×1 deadline strip. */
+export type WidgetKind = 'month' | 'day' | 'list' | 'note' | 'strip'
+
+/**
+ * How a widget shows deadlines (entries with a `Deadline`, see packages/calendar/src/deadline.ts). Every widget
+ * keeps all of them; each kind uses its own: the list widget `show` to `overdueFirst`, the strip `within`,
+ * `timeUsed`, `urgency`, `overdueFirst` and `alwaysRings`, the month widget `monthStyle`.
+ */
+export interface DeadlineOptions {
+	/** List widget: the Deadlines section above the days. */
+	show: boolean
+	/** List widget: a bar per deadline, or all of them as one row of rings. */
+	style: 'bars' | 'rings'
+	/** List widget with bars: how many show before the rest fold into "+2 more" (1–5). */
+	max: number
+	/** Only deadlines due within this many days (1–365). */
+	within: number
+	/** Bars and rings fill with the share of the lead-up used (true), or the share left. */
+	timeUsed: boolean
+	/** The countdown and the fill take the urgency colour (true), or the note's own colour. */
+	urgency: boolean
+	/** Overdue deadlines first (true), or everything by when it's due. */
+	overdueFirst: boolean
+	/** Strip: rings at any count; otherwise 1–3 deadlines show as bars and 4 or more as rings. */
+	alwaysRings: boolean
+	/** Month widget: every deadline as a lane under the dates, or only the selected one's days tinted. */
+	monthStyle: 'lanes' | 'one'
+}
 
 /** One placed widget's own options. */
 export interface WidgetOptions {
@@ -215,6 +242,8 @@ export interface WidgetOptions {
 	days: number
 	/** A Note widget's note: one picked, today's daily note by folder and date format (`path` is today's), or none; null for the others. */
 	note: { kind: 'note'; fileId: string; path: string } | { kind: 'daily'; folder: string; format: string; path: string } | null
+	/** How it shows deadlines. */
+	deadlines: DeadlineOptions
 }
 
 export interface NativeMethods {
@@ -258,7 +287,8 @@ export interface NativeMethods {
 	/** A placed widget's options (its Settings on the home screen); fails `no-widget` once it's removed. */
 	widgetOptions: { args: { widgetId: number }; result: WidgetOptions }
 	/** Changes a placed widget's options and redraws it; an absent option is kept. */
-	setWidgetOptions: { args: { widgetId: number; opacity?: number; days?: number }; result: WidgetOptions }
+	/** Each option given is saved (clamped to its limits); one left out keeps its value. */
+	setWidgetOptions: { args: { widgetId: number; opacity?: number; days?: number; deadlines?: Partial<DeadlineOptions> }; result: WidgetOptions }
 	/** A Note widget shows today's daily note (`folder` kept as written, `format` Obsidian's date format), or nothing when `format` is null. */
 	setNoteWidgetSource: { args: { widgetId: number; folder: string; format: string | null }; result: Snapshot }
 	/** This app's widgets on the home screen, so Settings can open each one's settings. */

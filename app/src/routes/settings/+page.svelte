@@ -76,7 +76,8 @@
 		{ kind: 'month', label: 'Month' },
 		{ kind: 'day', label: 'Day' },
 		{ kind: 'list', label: 'List' },
-		{ kind: 'note', label: 'Note' }
+		{ kind: 'note', label: 'Note' },
+		{ kind: 'strip', label: 'Deadline strip' }
 	]
 
 	/** The widgets on the home screen now, each a way to its settings (needed where a widget has no Settings). */

@@ -3,6 +3,7 @@ package com.uidini.oxidian.companion.widgets
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -23,6 +24,13 @@ import java.time.YearMonth
 	when there's room, each day's handwriting as a small picture keeping its shape, today highlighted.
 	A widget can't lay text out this tightly with its own views, and one picture is also far fewer views.
 	Taps go to a grid of invisible day buttons laid over it.
+
+	Deadlines (decided in MonthDeadlines.kt) are drawn in the same picture: the selected one's tint behind the
+	day, lanes in a band between the number and the events, flags beside the number. Their chips under the grid
+	are small pictures too, drawn here, so each can be measured, given a shadowed label, and tapped on its own.
+
+	→ GOTCHA: the lane band pushes every cell's events down by the same amount, so the rows stay aligned; with
+	  no lanes in the month shown it is 0 and the grid draws exactly as it did before deadlines.
 */
 
 /**
@@ -55,6 +63,8 @@ data class MonthCell(
     val shown: List<Shown>,
     /** Its handwriting, or null. */
     val ink: InkDay?,
+    /** Its deadline marks (lanes, tint, flags). */
+    val marks: DayMarks = DayMarks.NONE,
 )
 
 /** Sizes in pixels for drawing the grid, from the screen's density. */
@@ -72,6 +82,32 @@ class GridMetrics(private val density: Float, private val fontScale: Float) {
     val dot = dp(2.5f)
     /** Below this cell height, events are dots. */
     val smallCell = dp(44f)
+
+    /** A lane's line, and the distance from one lane row to the next (the design's 2.4 and 3.4 px). */
+    val laneLine = dp(2f)
+    val lanePitch = dp(3f)
+    /** Where the lane band starts: just under the number box. */
+    val laneTop = numberTop + numberBox + dp(1.5f)
+    /** The due day's dot; today's "!" dot at the end of an overdue tail, and its "!". */
+    val dueDot = dp(4.5f)
+    val lateDot = dp(9f)
+    val lateDotText = dp(8f)
+    /** The gap between the dashes of an overdue tail (three dashes a day). */
+    val dashGap = dp(3f)
+    /** The selected deadline's tint: inset from the cell's edges, and its corners. */
+    val tintInset = dp(2f)
+    val tintRadius = dp(8f)
+    /** A due-day flag: its height, its pennant's width, and how far apart two flags on one day sit. */
+    val flagHeight = dp(9f)
+    val flagWidth = dp(6f)
+    val flagStep = dp(5f)
+
+    /**
+     * @description How far a band of lane rows pushes the events down (0 for none): from the events' usual top to
+     * just under the last row.
+     * @param rows - the lane rows ([MonthMarks.laneRows])
+     */
+    fun laneBand(rows: Int): Float = if (rows <= 0) 0f else (laneTop + rows * lanePitch + dp(1.5f) - eventTop).coerceAtLeast(0f)
 }
 
 /**
@@ -81,8 +117,9 @@ class GridMetrics(private val density: Float, private val fontScale: Float) {
  * @param width - the bitmap's width, px
  * @param height - the bitmap's height, px
  * @param metrics - sizes for this screen
+ * @param laneRows - the lane rows kept under the dates ([MonthMarks.laneRows]); 0 for none
  */
-fun renderMonthGrid(cells: List<MonthCell>, today: LocalDate, width: Int, height: Int, metrics: GridMetrics): Bitmap {
+fun renderMonthGrid(cells: List<MonthCell>, today: LocalDate, width: Int, height: Int, metrics: GridMetrics, laneRows: Int = 0): Bitmap {
     val bitmap = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val rows = (cells.size + 6) / 7
@@ -98,14 +135,19 @@ fun renderMonthGrid(cells: List<MonthCell>, today: LocalDate, width: Int, height
         val top = (i / 7) * cellH
         canvas.save()
         canvas.clipRect(left, top, left + cellW, top + cellH)
-        drawCell(canvas, cell, today, RectF(left, top, left + cellW, top + cellH), metrics)
+        drawCell(canvas, cell, today, RectF(left, top, left + cellW, top + cellH), metrics, laneRows)
         canvas.restore()
     }
     return bitmap
 }
 
-/** @description Draws one day: its number, then its events, then its handwriting in the room left. */
-private fun drawCell(canvas: Canvas, cell: MonthCell, today: LocalDate, box: RectF, m: GridMetrics) {
+/**
+ * @description Draws one day: the selected deadline's tint, its number and flags, the lane band, then its events,
+ * then its handwriting in the room left.
+ */
+private fun drawCell(canvas: Canvas, cell: MonthCell, today: LocalDate, box: RectF, m: GridMetrics, laneRows: Int) {
+    val dim = if (cell.inMonth) 255 else 110
+    cell.marks.tint?.let { drawTint(canvas, it, box, m, dim) }
     val sunday = cell.day.dayOfWeek == DayOfWeek.SUNDAY
     val isToday = cell.day == today
     val numberPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -129,10 +171,11 @@ private fun drawCell(canvas: Canvas, cell: MonthCell, today: LocalDate, box: Rec
     }
     val baseline = numberCenterY - (numberPaint.descent() + numberPaint.ascent()) / 2
     canvas.drawText(cell.day.dayOfMonth.toString(), cx, baseline, numberPaint)
+    drawFlags(canvas, cell.marks.flags, cx + m.numberBox / 2 + m.pad, numberCenterY, m, dim)
+    drawLanes(canvas, cell.marks.lanes, box, m, dim)
 
-    val area = RectF(box.left + m.pad, box.top + m.eventTop, box.right - m.pad, box.bottom - m.pad)
+    val area = RectF(box.left + m.pad, box.top + m.eventTop + m.laneBand(laneRows), box.right - m.pad, box.bottom - m.pad)
     if (area.height() <= 0) return
-    val dim = if (cell.inMonth) 255 else 110
 
     if (box.height() < m.smallCell) {
         drawDots(canvas, cell, area, m, dim)
@@ -198,4 +241,193 @@ private fun drawDots(canvas: Canvas, cell: MonthCell, area: RectF, m: GridMetric
         canvas.drawCircle(x, y, m.dot, paint)
         x += gap
     }
+}
+
+/* ── Deadlines in the grid ────────────────────────────── */
+
+/** @description A Paint in a deadline's identity colour, at a strength (0–1) and the cell's dimming. */
+private fun deadlinePaint(color: String, alpha: Float, dim: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    this.color = calendarColor(color).toArgb()
+    this.alpha = (alpha.coerceIn(0f, 1f) * dim).toInt()
+}
+
+/** @description The selected deadline's tint (One at a time): a rounded block behind the whole day. */
+private fun drawTint(canvas: Canvas, tint: DayTint, box: RectF, m: GridMetrics, dim: Int) {
+    val inner = RectF(box.left + m.tintInset, box.top + m.tintInset, box.right - m.tintInset, box.bottom - m.tintInset)
+    canvas.drawRoundRect(inner, m.tintRadius, m.tintRadius, deadlinePaint(tint.color, tint.alpha, dim))
+}
+
+/**
+ * @description The day's lane pieces, each on its own row of the band under the number: a solid line for the
+ * lead-up (stopping at the dot on the due day), three dashes for an overdue tail, and the dots that end them.
+ */
+private fun drawLanes(canvas: Canvas, lanes: List<LaneMark>, box: RectF, m: GridMetrics, dim: Int) {
+    for (lane in lanes) {
+        val y = box.top + m.laneTop + lane.row * m.lanePitch + m.laneLine / 2
+        val half = m.laneLine / 2
+        val line = deadlinePaint(lane.color, lane.alpha, dim)
+        val dueX = box.right - m.pad - m.dueDot / 2
+        when (lane.piece) {
+            LanePiece.LEAD -> {
+                val right = if (lane.end == LaneEnd.DUE) dueX else box.right - 1
+                canvas.drawRect(box.left + 1, y - half, right, y + half, line)
+            }
+            LanePiece.LATE -> {
+                val step = (box.width() - 2 * m.pad) / 3
+                for (i in 0 until 3) {
+                    val x = box.left + m.pad + i * step
+                    canvas.drawRect(x, y - half, x + step - m.dashGap, y + half, line)
+                }
+            }
+        }
+        when (lane.end) {
+            LaneEnd.NONE -> Unit
+            LaneEnd.DUE -> canvas.drawCircle(dueX, y, m.dueDot / 2, deadlinePaint(lane.color, 1f, dim))
+            LaneEnd.LATE -> {
+                val r = m.lateDot / 2
+                val x = box.right - r - 1
+                canvas.drawCircle(x, y, r, deadlinePaint(lane.color, 1f, dim))
+                val bang = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = m.lateDotText
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    color = LATE_DOT_TEXT
+                }
+                canvas.drawText("!", x, y - (bang.descent() + bang.ascent()) / 2, bang)
+            }
+        }
+    }
+}
+
+/** The "!" on today's dot: the design's near-black, so it reads on any identity colour. */
+private const val LATE_DOT_TEXT = 0xFF1D1A3A.toInt()
+
+/** The most flags drawn on one day; more would cover the next day's number. */
+private const val MAX_FLAGS = 3
+
+/**
+ * @description The day's due flags (One at a time), beside the day number: a pole and a pennant in each deadline's
+ * colour. The first (the most pressing) is drawn last, so it sits on top.
+ * @param x - where the first flag's pole stands
+ * @param centerY - the day number's middle
+ */
+private fun drawFlags(canvas: Canvas, colors: List<String>, x: Float, centerY: Float, m: GridMetrics, dim: Int) {
+    val top = centerY - m.flagHeight / 2
+    val pole = m.laneLine * 0.6f
+    for (i in minOf(colors.size, MAX_FLAGS) - 1 downTo 0) {
+        val paint = deadlinePaint(colors[i], 1f, dim)
+        val left = x + i * m.flagStep
+        canvas.drawRect(left, top, left + pole, top + m.flagHeight, paint)
+        val pennant = Path().apply {
+            moveTo(left + pole, top)
+            lineTo(left + pole + m.flagWidth, top + m.flagHeight * 0.28f)
+            lineTo(left + pole, top + m.flagHeight * 0.56f)
+            close()
+        }
+        canvas.drawPath(pennant, paint)
+    }
+}
+
+/* ── Deadline chips ───────────────────────────────────── */
+
+/** One deadline chip under the grid, as it looks. */
+data class ChipLook(
+    /** The entry's title (cut short to fit). */
+    val title: String,
+    /** The identity colour, for the dot and, when selected, the fill and the outline. */
+    val color: String,
+    /** The red pill's text ("2d late") for an overdue deadline, else null. */
+    val late: String?,
+    /** True for the selected deadline (One at a time). */
+    val selected: Boolean,
+)
+
+/** Sizes in pixels for a chip (the design's legend: 11px bold label, 7px dot, pill radius, 7/3 padding). */
+class ChipMetrics(private val density: Float, private val fontScale: Float) {
+    private fun dp(v: Float) = v * density
+    private fun sp(v: Float) = v * density * fontScale.coerceIn(0.85f, 1.3f)
+    val height = sp(11f) + dp(8f)
+    val padX = dp(7f)
+    val inner = dp(4f)
+    val dot = dp(7f)
+    val text = sp(11f)
+    val pillText = sp(10f)
+    val pillPadX = dp(5f)
+    val pillHeight = sp(10f) + dp(3f)
+    /** The longest a title may be before it's cut with "…". */
+    val maxTitle = dp(96f)
+    val stroke = dp(1f)
+}
+
+/** @description The paint for a chip's title: bold, light, with the soft shadow light text gets on a wallpaper. */
+private fun chipTitlePaint(m: ChipMetrics): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = m.text
+    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    color = WidgetColors.text.toArgb()
+    // The design's `0 1px 3px #00000080`; a widget's own Text can't carry a shadow, which is one reason chips are pictures.
+    setShadowLayer(m.stroke * 1.5f, 0f, m.stroke, 0x80000000.toInt())
+}
+
+/** @description The paint for the "2d late" pill's white text. */
+private fun chipPillPaint(m: ChipMetrics): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = m.pillText
+    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    color = android.graphics.Color.WHITE
+}
+
+/** @description A chip's title as drawn: cut with "…" to [ChipMetrics.maxTitle]. */
+private fun chipTitle(look: ChipLook, paint: TextPaint, m: ChipMetrics): String =
+    TextUtils.ellipsize(look.title, paint, m.maxTitle, TextUtils.TruncateAt.END).toString()
+
+/** @description A chip's width in pixels: dot, title, the pill when overdue, and the padding. */
+fun chipWidth(look: ChipLook, m: ChipMetrics): Float {
+    val title = chipTitlePaint(m)
+    var width = m.padX + m.dot + m.inner + title.measureText(chipTitle(look, title, m)) + m.padX
+    look.late?.let { width += m.inner + chipPillPaint(m).measureText(it) + 2 * m.pillPadX }
+    return width
+}
+
+/**
+ * @description Draws one chip: a pill (white at 8%, or the deadline's colour with its outline when selected),
+ * its colour dot, its title, and for an overdue deadline a solid red "2d late" pill with white text, never a red
+ * outline.
+ */
+fun renderChip(look: ChipLook, m: ChipMetrics): Bitmap {
+    val width = kotlin.math.ceil(chipWidth(look, m)).toInt().coerceAtLeast(1)
+    val height = kotlin.math.ceil(m.height).toInt().coerceAtLeast(1)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val color = calendarColor(look.color).toArgb()
+    val r = height / 2f
+
+    val body = RectF(m.stroke / 2, m.stroke / 2, width - m.stroke / 2, height - m.stroke / 2)
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = if (look.selected) color else android.graphics.Color.WHITE
+        alpha = if (look.selected) SELECTED_ALPHA else 0x14
+    }
+    canvas.drawRoundRect(body, r, r, fill)
+    if (look.selected) {
+        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.STROKE; strokeWidth = m.stroke }
+        canvas.drawRoundRect(body, r, r, outline)
+    }
+
+    val cy = height / 2f
+    var x = m.padX
+    canvas.drawCircle(x + m.dot / 2, cy, m.dot / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    x += m.dot + m.inner
+    val titlePaint = chipTitlePaint(m)
+    val title = chipTitle(look, titlePaint, m)
+    canvas.drawText(title, x, cy - (titlePaint.descent() + titlePaint.ascent()) / 2, titlePaint)
+    x += titlePaint.measureText(title)
+
+    look.late?.let { late ->
+        x += m.inner
+        val pillPaint = chipPillPaint(m)
+        val pillW = pillPaint.measureText(late) + 2 * m.pillPadX
+        val pill = RectF(x, cy - m.pillHeight / 2, x + pillW, cy + m.pillHeight / 2)
+        val red = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = LATE_PILL.toArgb() }
+        canvas.drawRoundRect(pill, m.pillHeight / 2, m.pillHeight / 2, red)
+        canvas.drawText(late, x + m.pillPadX, cy - (pillPaint.descent() + pillPaint.ascent()) / 2, pillPaint)
+    }
+    return bitmap
 }

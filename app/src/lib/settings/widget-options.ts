@@ -3,7 +3,7 @@
 	saved per widget on the phone (`setWidgetOptions`, WidgetOptions.kt).
 */
 
-import type { WidgetKind } from '#lib/native/contract.ts'
+import type { DeadlineOptions, WidgetKind } from '#lib/native/contract.ts'
 
 /**
  * The list widget's "days ahead" choices; 14 was the example asked for. The largest must stay the widget's
@@ -41,6 +41,8 @@ export function widgetTitle(kind: WidgetKind): string {
 			return 'List widget'
 		case 'note':
 			return 'Note widget'
+		case 'strip':
+			return 'Deadline strip'
 	}
 }
 
@@ -55,5 +57,105 @@ export function daysText(days: number): string {
  * one of the buttons.
  */
 export function nearestDayChoice(days: number): number {
-	return DAY_CHOICES.reduce((best, c) => (Math.abs(c.value - days) < Math.abs(best - days) ? c.value : best), DAY_CHOICES[0].value as number)
+	return nearestChoice(DAY_CHOICES, days)
+}
+
+/**
+ * @description The choice whose value is closest to `value` (the first of two equally close), so a value saved
+ * some other way, or clamped by the phone, still selects one of the buttons.
+ * @param choices - the buttons offered, never empty
+ */
+export function nearestChoice(choices: readonly { value: number }[], value: number): number {
+	return choices.reduce((best, c) => (Math.abs(c.value - value) < Math.abs(best - value) ? c.value : best), choices[0].value)
+}
+
+
+/*
+	──────────────────────────────
+	          Deadlines
+	──────────────────────────────
+	A deadline is a calendar note with a `Deadline` property (its lead-up); the widgets show how much of the
+	lead-up is used. Each kind reads its own fields of `DeadlineOptions` (see contract.ts).
+*/
+
+/**
+ * The deadline options a widget starts with. → KEY: mirrors the native defaults (DeadlineOptions.kt); only the
+ * mock and the screen's state before its first load read it, never to fill in what the phone sent.
+ */
+export const DEADLINE_DEFAULTS: DeadlineOptions = {
+	show: true,
+	style: 'bars',
+	max: 3,
+	within: 30,
+	timeUsed: true,
+	urgency: true,
+	overdueFirst: true,
+	alwaysRings: false,
+	monthStyle: 'one'
+}
+
+/** The deadline options that are on/off switches, derived from `DeadlineOptions` so a new one can't be missed. */
+export type DeadlineSwitch = { [K in keyof DeadlineOptions]: DeadlineOptions[K] extends boolean ? K : never }[keyof DeadlineOptions]
+
+/** The list widget's bars or rings. */
+export const STYLE_CHOICES = [
+	{ value: 'bars', label: 'Bars' },
+	{ value: 'rings', label: 'Rings' }
+] as const satisfies readonly { value: DeadlineOptions['style']; label: string }[]
+
+/** How many bars the list widget shows before folding the rest into "+2 more"; the phone allows 1–5. */
+export const MAX_CHOICES = [1, 2, 3, 4, 5].map((value) => ({ value, label: String(value) }))
+
+/**
+ * "Due within" choices, in days. The largest must stay the phone's own limit (365), which clamps anything larger;
+ * bare numbers for the same reason as DAY_CHOICES.
+ */
+export const WITHIN_CHOICES = [
+	{ value: 7, label: '7' },
+	{ value: 14, label: '14' },
+	{ value: 30, label: '30' },
+	{ value: 60, label: '60' },
+	{ value: 90, label: '90' },
+	{ value: 365, label: '365' }
+] as const
+
+/** The month widget's two ways of showing deadlines. */
+export const MONTH_STYLE_CHOICES = [
+	{ value: 'one', label: 'One at a time' },
+	{ value: 'lanes', label: 'Lanes' }
+] as const satisfies readonly { value: DeadlineOptions['monthStyle']; label: string }[]
+
+/** Which notes are deadlines, for the read-only line under the list widget's and the strip's options. */
+export const DEADLINE_SOURCE_TEXT = 'A deadline is a calendar note with a Deadline property, such as 14 or 2 weeks: how long before its start the countdown begins. You can rename the property in Obsidian, in the Calendars settings under Property Names.'
+
+/** @description What `within` keeps, as a sentence. */
+export function withinText(days: number): string {
+	return `Shows deadlines due within ${days} ${days === 1 ? 'day' : 'days'}.`
+}
+
+/** @description What the bars and rings fill with, as the detail under the "Show time used" switch. */
+export function timeUsedText(timeUsed: boolean): string {
+	return timeUsed ? 'They fill up as the lead-up passes.' : 'They show the time left, and empty as it runs out.'
+}
+
+/** @description What the urgency switch does, as the detail under it. */
+export function urgencyText(urgency: boolean): string {
+	return urgency ? 'The countdown and the fill change colour as a deadline gets close.' : 'Each deadline keeps its note’s own colour.'
+}
+
+/** @description What the overdue switch does, as the detail under it. */
+export function overdueFirstText(overdueFirst: boolean): string {
+	return overdueFirst ? 'Overdue deadlines come first.' : 'Everything in order of when it’s due.'
+}
+
+/** @description What the strip's "Always show rings" switch does, as the detail under it. */
+export function alwaysRingsText(alwaysRings: boolean): string {
+	return alwaysRings ? 'Rings, however many deadlines there are.' : '1 to 3 deadlines show as bars, 4 or more as rings.'
+}
+
+/** @description What a month widget's deadline style looks like, in one line. */
+export function monthStyleText(style: DeadlineOptions['monthStyle']): string {
+	return style === 'lanes'
+		? 'Each deadline is a thin line in its colour under the dates, ending on its due day.'
+		: 'Only the selected deadline tints its days. Tap its chip on the widget to select it, and again to open it.'
 }

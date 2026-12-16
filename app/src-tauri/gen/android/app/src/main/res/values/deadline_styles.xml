@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        The widgets' text shadow, CSS 0 1px 3px #00000080, in this density's pixels (1 px per dp): a TextView's shadow
+        radius and offset are pixels, not dp, so each density has its own.
+    -->
+    <style name="DeadlineShadow">
+        <item name="android:shadowColor">#80000000</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">1</item>
+        <item name="android:shadowRadius">3</item>
+    </style>
+</resources>

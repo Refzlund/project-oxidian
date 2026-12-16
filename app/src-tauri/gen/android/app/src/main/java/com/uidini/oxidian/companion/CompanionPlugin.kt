@@ -294,11 +294,19 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.read(activity, widgetIdOf(invoke)))
     }
 
-    /** @description Changes a placed widget's opacity (percent) and/or days ahead; redraws it. */
+    /** @description Changes a placed widget's opacity (percent), days ahead and/or deadline options; redraws it. */
     @Command
     fun setWidgetOptions(invoke: Invoke) = run(invoke) {
         val args = invoke.getArgs()
-        invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.write(activity, widgetIdOf(invoke), args.long("opacity")?.toInt(), args.long("days")?.toInt()))
+        invoke.ok(
+            com.uidini.oxidian.companion.widgets.WidgetSettings.write(
+                activity,
+                widgetIdOf(invoke),
+                args.long("opacity")?.toInt(),
+                args.long("days")?.toInt(),
+                args.optJSONObject("deadlines"),
+            )
+        )
     }
 
     /** @description This app's widgets on the home screen: `{widgets: [{widgetId, kind}]}`. */
@@ -388,14 +396,14 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * @description Asks the home screen to place one of the app's widgets (`month`, `day`, `list` or
-     * `note`). The launcher shows its own "Add to home screen" prompt and finds room itself.
+     * @description Asks the home screen to place one of the app's widgets (`month`, `day`, `list`, `note`
+     * or `strip`). The launcher shows its own "Add to home screen" prompt and finds room itself.
      * Resolves `{ asked }`: false when this launcher can't place widgets for apps.
      */
     @Command
     fun addWidget(invoke: Invoke) = run(invoke) {
         val receiver = invoke.text("kind")?.let(com.uidini.oxidian.companion.widgets.WidgetKinds::named)?.receiver
-            ?: throw CompanionException("bad-request", "`addWidget` needs a kind: month, day, list or note.")
+            ?: throw CompanionException("bad-request", "`addWidget` needs a kind: month, day, list, note or strip.")
         val manager = android.appwidget.AppWidgetManager.getInstance(activity)
         val asked = manager.isRequestPinAppWidgetSupported &&
             manager.requestPinAppWidget(android.content.ComponentName(activity, receiver), null, null)

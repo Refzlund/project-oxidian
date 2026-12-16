@@ -1,7 +1,8 @@
 <!--
 	One home-screen widget's settings (`/widget-settings?widget=ID`), opened from the widget's own
 	Settings (long-press it): how see-through its card is, and for the list widget how many days ahead
-	it shows. A Note widget can also change its note here.
+	it shows. A Note widget can also change its note here. The list widget, the deadline strip and the
+	month widget each have their own Deadlines options.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -9,8 +10,28 @@
 	import Button from '#lib/components/Button.svelte'
 	import Row from '#lib/components/Row.svelte'
 	import Segmented from '#lib/components/Segmented.svelte'
+	import Toggle from '#lib/components/Toggle.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
-	import { DAY_CHOICES, daysText, nearestDayChoice, widgetIdFrom, widgetTitle } from '#lib/settings/widget-options.ts'
+	import {
+		alwaysRingsText,
+		DAY_CHOICES,
+		DEADLINE_SOURCE_TEXT,
+		type DeadlineSwitch,
+		daysText,
+		MAX_CHOICES,
+		MONTH_STYLE_CHOICES,
+		monthStyleText,
+		nearestChoice,
+		nearestDayChoice,
+		overdueFirstText,
+		STYLE_CHOICES,
+		timeUsedText,
+		urgencyText,
+		WITHIN_CHOICES,
+		widgetIdFrom,
+		widgetTitle,
+		withinText
+	} from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
 	import { DEFAULT_DAILY_FORMAT, dailyNotePath, seesPath } from '#lib/settings/daily-note.ts'
 	import { app } from '#lib/state.svelte.ts'
@@ -41,6 +62,20 @@
 
 	const back = () => (history.length > 1 ? history.back() : void goto('/'))
 </script>
+
+{#snippet deadlineSwitch(key: DeadlineSwitch, label: string, detail: string)}
+	<Row {label} {detail}>
+		{#snippet trailing()}<Toggle checked={settings.deadlines[key]} {label} onchange={(on) => void settings.setDeadline(key, on)} />{/snippet}
+	</Row>
+{/snippet}
+
+{#snippet within()}
+	<div class="choice">
+		<span class="name">Due within (days)</span>
+		<Segmented label="Due within, in days" options={WITHIN_CHOICES} value={nearestChoice(WITHIN_CHOICES, settings.deadlines.within)} onchange={(days) => void settings.setDeadline('within', days)} />
+	</div>
+	<p class="note">{withinText(settings.deadlines.within)}</p>
+{/snippet}
 
 <TopBar title={settings.options ? widgetTitle(settings.options.kind) : 'Widget'} onback={back} />
 
@@ -80,6 +115,57 @@
 					<Segmented label="Days ahead" options={DAY_CHOICES} value={nearestDayChoice(options.days)} onchange={(days) => void settings.save({ days })} />
 				</div>
 				<p class="note">{daysText(options.days)}</p>
+			</section>
+
+			{@const deadlines = settings.deadlines}
+			<section aria-labelledby="h-deadlines">
+				<h2 id="h-deadlines">Deadlines</h2>
+				{@render deadlineSwitch('show', 'Show deadlines', deadlines.show ? 'A section above the days.' : 'No section; a deadline still shows its countdown on the day it’s due.')}
+				{#if deadlines.show}
+					<div class="choice">
+						<Segmented label="Bars or rings" options={STYLE_CHOICES} value={deadlines.style} onchange={(style) => void settings.setDeadline('style', style)} />
+					</div>
+					{#if deadlines.style === 'bars'}
+						<div class="choice">
+							<span class="name">Show up to</span>
+							<Segmented label="Show up to this many bars" options={MAX_CHOICES} value={nearestChoice(MAX_CHOICES, deadlines.max)} onchange={(max) => void settings.setDeadline('max', max)} />
+						</div>
+						<p class="note">Any more fold into “+2 more”.</p>
+					{:else}
+						<p class="note">Every deadline as a ring, in one row.</p>
+					{/if}
+					{@render within()}
+					{@render deadlineSwitch('timeUsed', 'Show time used', timeUsedText(deadlines.timeUsed))}
+					{@render deadlineSwitch('urgency', 'Colour by urgency', urgencyText(deadlines.urgency))}
+					{@render deadlineSwitch('overdueFirst', 'Overdue on top', overdueFirstText(deadlines.overdueFirst))}
+					<p class="note">{DEADLINE_SOURCE_TEXT}</p>
+				{:else}
+					<!-- Off, the due days' countdowns still follow "Due within", so it stays. -->
+					{@render within()}
+				{/if}
+			</section>
+		{/if}
+
+		{#if options.kind === 'strip'}
+			{@const deadlines = settings.deadlines}
+			<section aria-labelledby="h-deadlines">
+				<h2 id="h-deadlines">Deadlines</h2>
+				{@render within()}
+				{@render deadlineSwitch('overdueFirst', 'Overdue first', overdueFirstText(deadlines.overdueFirst))}
+				{@render deadlineSwitch('alwaysRings', 'Always show rings', alwaysRingsText(deadlines.alwaysRings))}
+				{@render deadlineSwitch('timeUsed', 'Show time used', timeUsedText(deadlines.timeUsed))}
+				{@render deadlineSwitch('urgency', 'Colour by urgency', urgencyText(deadlines.urgency))}
+				<p class="note">{DEADLINE_SOURCE_TEXT}</p>
+			</section>
+		{/if}
+
+		{#if options.kind === 'month'}
+			<section aria-labelledby="h-deadlines">
+				<h2 id="h-deadlines">Deadlines</h2>
+				<div class="choice">
+					<Segmented label="How deadlines show" options={MONTH_STYLE_CHOICES} value={settings.deadlines.monthStyle} onchange={(style) => void settings.setDeadline('monthStyle', style)} />
+				</div>
+				<p class="note">{monthStyleText(settings.deadlines.monthStyle)}</p>
 			</section>
 		{/if}
 
@@ -189,7 +275,13 @@
 		vertical-align: middle;
 	}
 	.choice {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
 		padding: 8px 16px;
+	}
+	.choice .name {
+		font-size: 16px;
 	}
 	.pattern {
 		display: flex;

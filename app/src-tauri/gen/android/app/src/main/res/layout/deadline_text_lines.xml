@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A widget's text of up to two lines with a soft shadow (DeadlineKit.kt `WidgetText`): a strip tile's title. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/deadline_text"
+    style="@style/DeadlineShadow"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:ellipsize="end"
+    android:maxLines="2" />
