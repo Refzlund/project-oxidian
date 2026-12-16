@@ -164,4 +164,17 @@ describe("the setup program's list, imported", () => {
 		expect(env.errors).toEqual([{ message: "Setup's file list: outside the vault", path: 'Notes/bad.md' }]);
 		expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(false);
 	});
+
+	test("a store that can't be written fails the import (and so the start, which tries again), never skipped", async () => {
+		const env = engine();
+		seed(env, [await wrote(env, 'Notes/a.md', 'alpha\n')]);
+		// Only a record's write fails (the store's mark would be written fine).
+		const set = env.store.set.bind(env.store);
+		env.store.set = async (key, value) => {
+			if (key.startsWith('tree:') || key.startsWith('text:')) throw new Error(`disk full: ${key}`);
+			return set(key, value);
+		};
+		await expect(importSetupSeed(env.ctx, device)).rejects.toThrow('disk full');
+		expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(true);
+	});
 });

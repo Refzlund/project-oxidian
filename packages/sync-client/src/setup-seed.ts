@@ -22,7 +22,7 @@
 import { parseSetupSeed, SETUP_SEED_FILE, type SetupSeedLine } from '@oxidian/protocol';
 import { keepBase } from './blob-sync';
 import { textHash, willSync, type Ctx } from './context';
-import type { DeviceInfo } from './ports';
+import type { DeviceInfo, Stat } from './ports';
 
 /** Store key: the list was imported into this store (it is never imported twice). */
 export const SETUP_SEED_DONE = 'setup-seed-done';
@@ -33,7 +33,8 @@ export const SETUP_SEED_DONE = 'setup-seed-done';
  *   the list was made for another pairing (or can't be read). Call it only while the store's log position is 0.
  * @param device - this engine's pairing: the list's header must name the same server, vault and device
  * @returns how many files it recorded
- * @throws what reading the disk or writing the store throws (the engine's start fails, and tries again next time)
+ * @throws what reading the list or writing the store throws (the engine's start fails, and tries again next time);
+ *   a listed file the disk can't be asked about is reported instead (`error` event) and proves nothing
  */
 export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<number> {
 	if (await ctx.store.get<boolean>(SETUP_SEED_DONE)) return 0;
@@ -48,13 +49,7 @@ export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<num
 		// A record already here (taken from a shared store) is never replaced.
 		const known = ctx.tree.get(line.path) ?? ctx.tree.byFile(line.fileId);
 		if (known || !willSync(ctx, line.path)) continue;
-		try {
-			if (await recordIfProven(ctx, line)) recorded++;
-		} catch (e) {
-			// RECOVER: a line the disk can't even be asked about (a path the vault refuses) proves nothing; reported,
-			// and the rest of the list goes on, so one bad line can't stop every start.
-			ctx.events.emit('error', { message: `Setup's file list: ${e instanceof Error ? e.message : String(e)}`, path: line.path });
-		}
+		if (await recordIfProven(ctx, line)) recorded++;
 	}
 	await ctx.store.set(SETUP_SEED_DONE, true);
 	try {
@@ -94,8 +89,9 @@ function samePairing(header: { server: string; vault: string; deviceId: string }
  * @returns whether it was recorded
  */
 async function recordIfProven(ctx: Ctx, line: SetupSeedLine): Promise<boolean> {
-	const stat = await ctx.fs.stat(line.path);
-	if (!stat) return false;
+	const disk = await diskOf(ctx, line);
+	if (!disk) return false;
+	const { stat } = disk;
 	const { fileId, path, version, hash } = line;
 	if (line.kind === 'blob') {
 		if (stat.size !== line.size || stat.mtime !== line.mtime) return false;
@@ -103,9 +99,26 @@ async function recordIfProven(ctx: Ctx, line: SetupSeedLine): Promise<boolean> {
 		await keepBase(ctx, path, fileId);
 		return true;
 	}
-	const text = await ctx.fs.readText(path);
+	const text = disk.text ?? '';
 	if ((await textHash(text)) !== hash) return false;
 	await ctx.store.set(`text:${fileId}`, text);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash, size: stat.size, mtime: stat.mtime });
 	return true;
+}
+
+/**
+ * @description What the disk holds at a line's path: its stat, and for a note its text. Null when there's no file,
+ *   or when the disk can't be asked (a path the vault refuses): that is reported, and the line proves nothing, so
+ *   one bad line can't stop every start.
+ */
+async function diskOf(ctx: Ctx, line: SetupSeedLine): Promise<{ stat: Stat; text?: string } | null> {
+	try {
+		const stat = await ctx.fs.stat(line.path);
+		if (!stat) return null;
+		return line.kind === 'note' ? { stat, text: await ctx.fs.readText(line.path) } : { stat };
+	} catch (e) {
+		// RECOVER: reported, and the path is left to the replay, as without setup.
+		ctx.events.emit('error', { message: `Setup's file list: ${e instanceof Error ? e.message : String(e)}`, path: line.path });
+		return null;
+	}
 }

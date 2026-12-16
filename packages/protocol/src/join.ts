@@ -339,7 +339,7 @@ export function parseSetupSeed(text: string): SetupSeed | null {
 
 /**
  * Left by the setup program between using the join code and storing this device's pairing in Obsidian (it
- * replaces `JOIN_FILE`, and holds no code): `{"server":"…","vault":"…","vaultName":"…"}`. The setup program deletes
+ * replaces `JOIN_FILE`, and holds no code): `{"server":"…","vault":"…","vaultName":"…","deviceId":"…"}`. The setup program deletes
  * it once the pairing is stored and the vault registered. A plugin that finds it and has no pairing tells the
  * person to run the setup program again, which finishes the join without using a new code.
  */
@@ -351,11 +351,18 @@ export interface SetupPending {
 	vault: string;
 	/** The vault's name, for messages. */
 	vaultName?: string;
+	/** The device the setup program joined as (absent in files from before it wrote it). */
+	deviceId?: string;
 }
 
 /** @description Reads `SETUP_PENDING_FILE`, or null when it can't be read (its presence alone still means something). */
 export function parseSetupPending(text: string): SetupPending | null {
 	const raw = jsonObject(text);
 	if (!raw || !isText(raw.server) || !isText(raw.vault)) return null;
-	return { server: raw.server, vault: raw.vault, ...(isText(raw.vaultName) ? { vaultName: raw.vaultName } : {}) };
+	return {
+		server: raw.server,
+		vault: raw.vault,
+		...(isText(raw.vaultName) ? { vaultName: raw.vaultName } : {}),
+		...(isText(raw.deviceId) ? { deviceId: raw.deviceId } : {})
+	};
 }

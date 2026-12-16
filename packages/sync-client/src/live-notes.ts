@@ -32,7 +32,13 @@ export interface LiveNote {
 	level: 'read' | 'edit';
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
+	/** The editor is done with the note it was bound to: the document is written over the file. */
 	close(): void;
+	/**
+	 * Lets the note go when no editor was ever bound to it (it was opened, then not bound): the document is never
+	 * written over the file, which may hold a save made meanwhile; it's merged in as any save.
+	 */
+	release(): void;
 }
 
 interface Live {
@@ -497,6 +503,20 @@ export class NoteDocs {
 		const entry = live;
 		let closed = false;
 		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
+		const end = () => {
+			if (closed) return;
+			closed = true;
+			if (--entry.refs > 0) return;
+			// Its last edits go before the server is told it closed.
+			this.sendNow(fileId);
+			removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
+			entry.awareness.destroy();
+			entry.presence.destroy();
+			this.live.delete(fileId);
+			this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
+			this.dirty.add(fileId);
+			this.scheduleFlush();
+		};
 		return {
 			fileId,
 			get doc() {
@@ -513,20 +533,9 @@ export class NoteDocs {
 				return entry.level;
 			},
 			onClosed: (fn) => entry.closed.push(fn),
-			close: () => {
-				if (closed) return;
-				closed = true;
-				if (--entry.refs > 0) return;
-				// Its last edits go before the server is told it closed.
-				this.sendNow(fileId);
-				removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
-				entry.awareness.destroy();
-				entry.presence.destroy();
-				this.live.delete(fileId);
-				this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
-				this.dirty.add(fileId);
-				this.scheduleFlush();
-			}
+			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
+			close: end,
+			release: end
 		} as LiveNote;
 	}
 

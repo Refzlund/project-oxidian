@@ -247,6 +247,9 @@ describe('the setup program\'s file list', () => {
 	test('the pending marker reads its server and vault, and its name only when usable', () => {
 		expect(parseSetupPending('{"server":"https://s.example","vault":"family","vaultName":"Family"}')).toEqual({ server: 'https://s.example', vault: 'family', vaultName: 'Family' });
 		expect(parseSetupPending('{"server":"https://s.example","vault":"family","vaultName":""}')).toEqual({ server: 'https://s.example', vault: 'family' });
+		// The device setup joined as, when it wrote it; a file from before it did still reads.
+		expect(parseSetupPending('{"server":"https://s.example","vault":"family","deviceId":"dQw4w9WgXcQ_device"}')).toEqual({ server: 'https://s.example', vault: 'family', deviceId: 'dQw4w9WgXcQ_device' });
+		expect(parseSetupPending('{"server":"https://s.example","vault":"family","deviceId":7}')).toEqual({ server: 'https://s.example', vault: 'family' });
 		for (const bad of ['', 'null', '{"server":"https://s.example"}', '{"vault":"family"}', '[]']) expect(parseSetupPending(bad)).toBeNull();
 	});
 });

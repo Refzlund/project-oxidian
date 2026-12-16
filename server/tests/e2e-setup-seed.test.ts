@@ -554,3 +554,60 @@ describe('a note opened in a second pane', () => {
 		expect(phone.fs.text('Notes/two.md')).toBe('zero\none\nB\n');
 	}, 60_000);
 });
+
+describe('a note opened and then let go unbound', () => {
+	test("never has its document written over a save made meanwhile, even with the queue busy", async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/n.md', 'one\n');
+		await online(laptop);
+		const net = network();
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone', undefined, { fetch: net.fetch });
+		await online(phone);
+		await world.settle();
+
+		// The queue is busy: a read of the server's log (for another note's change) waits, with no pass behind it.
+		net.holdLog();
+		const reads = () => net.requests.filter((r) => r.includes('/changes?')).length;
+		const before = reads();
+		laptop.fs.put('Notes/other.md', 'other\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		await until(() => reads() > before, 10_000);
+		const live = (await phone.engine.openNote('Notes/n.md'))!;
+		// The editor had typing while the note opened, so it isn't bound: the note is let go, then Obsidian saves.
+		live.release();
+		phone.fs.put('Notes/n.md', 'one\ntyped while it opened\n');
+		phone.engine.fileChanged('Notes/n.md');
+		net.releaseLog();
+		await phone.engine.idle();
+		expect(phone.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
+		await world.settle();
+		expect(conflicts(phone)).toEqual([]);
+		expect(phone.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
+		expect(laptop.fs.text('Notes/n.md')).toBe('one\ntyped while it opened\n');
+	}, 60_000);
+
+	test("a note whose file can't be read in when opening isn't opened: its document would be written over that file", async () => {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/n.md', 'one\n');
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+
+		// Saved by another program, and locked when the note opens.
+		phone.fs.put('Notes/n.md', 'one\nedited elsewhere on this computer\n');
+		const readText = phone.fs.readText.bind(phone.fs);
+		phone.fs.readText = async (path) => {
+			if (path === 'Notes/n.md') throw new Error('locked by another program');
+			return readText(path);
+		};
+		expect(await phone.engine.openNote('Notes/n.md')).toBeNull();
+		phone.fs.readText = readText;
+		phone.engine.fileChanged('Notes/n.md');
+		await world.settle();
+		expect(laptop.fs.text('Notes/n.md')).toBe('one\nedited elsewhere on this computer\n');
+	}, 60_000);
+});
