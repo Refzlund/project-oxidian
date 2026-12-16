@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { touchedBy } from './marquee'
+import { selectedByBox, touchedBy } from './marquee'
 import type { BoxElement, CommentElement, PathElement, StrokeElement } from './model'
 
 const box = { x: 100, y: 100, w: 100, h: 100 }
@@ -66,5 +66,45 @@ describe('comment pins and the selection box', () => {
 		expect(touchedBy(box, { ...pin, on: { id: 's', fx: 0.5, fy: 0.5 } })).toBe(false)
 		// (The shape under it still is.)
 		expect(touchedBy(box, shape(130, 130))).toBe(true)
+	})
+})
+
+describe('the selection box in contain mode', () => {
+	test('a line crossing the box is touched but not contained', () => {
+		const crossing = line([[0, 150], [300, 150]])
+		expect(selectedByBox(box, crossing, 'touch')).toBe(true)
+		expect(selectedByBox(box, crossing, 'contain')).toBe(false)
+		// Wholly inside: every point of it in the box.
+		expect(selectedByBox(box, line([[110, 150], [190, 150]]), 'contain')).toBe(true)
+	})
+
+	test('a shape partly covered is touched but not contained; one wholly inside is both', () => {
+		expect(selectedByBox(box, shape(180, 180), 'touch')).toBe(true)
+		expect(selectedByBox(box, shape(180, 180), 'contain')).toBe(false)
+		expect(selectedByBox(box, shape(120, 120), 'contain')).toBe(true)
+	})
+
+	test('a turned shape is contained by its turned bounds, not its kept box', () => {
+		// 110×20 about (150, 150): flat it runs 95–205 (out); turned 45° it reaches 150 ± 45.96 both ways (in).
+		expect(selectedByBox(box, shape(95, 140, { w: 110, h: 20 }), 'contain')).toBe(false)
+		expect(selectedByBox(box, shape(95, 140, { w: 110, h: 20, angle: 45 }), 'contain')).toBe(true)
+		// 90×90 about (150, 150): flat it fits (105–195); turned 45° its corners reach 150 ± 63.6 (out).
+		expect(selectedByBox(box, shape(105, 105, { w: 90, h: 90 }), 'contain')).toBe(true)
+		expect(selectedByBox(box, shape(105, 105, { w: 90, h: 90, angle: 45 }), 'contain')).toBe(false)
+	})
+
+	test('a turned stroke is contained where it is drawn, not where its points are kept', () => {
+		const upright = stroke([[150, 120], [150, 180]], 90)
+		// Kept points (150,120)…(150,180) would be inside; turned about (150,150) they lie along y 150, x 120…180.
+		expect(selectedByBox({ x: 115, y: 145, w: 70, h: 10 }, upright, 'contain')).toBe(true)
+		expect(selectedByBox({ x: 145, y: 115, w: 10, h: 70 }, upright, 'contain')).toBe(false)
+	})
+
+	test('frames and pins behave alike in both modes', () => {
+		expect(selectedByBox(box, shape(110, 110, { type: 'frame', w: 20, h: 20 }), 'contain')).toBe(true)
+		expect(selectedByBox(box, shape(180, 180, { type: 'frame' }), 'touch')).toBe(false)
+		const pin: CommentElement = { id: 'pz81q0ad', type: 'comment', x: 150, y: 150, w: 0, h: 0, thread: 'k3a9x2m1' }
+		// (A pin has no points: "all of none inside" mustn't select it.)
+		expect(selectedByBox(box, pin, 'contain')).toBe(false)
 	})
 })
