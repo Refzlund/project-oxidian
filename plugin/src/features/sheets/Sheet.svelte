@@ -2,7 +2,7 @@
 	A spreadsheet as shown in its view (or edited in place in a note): undo and redo, the formula bar and
 	the note's controls along the top (as drawings have them; Done and "Move to its own spreadsheet note"
 	when edited in place), the grid with its charts, the chart editor beside or under it, the tabs along
-	the bottom (with the selection's sum and dots for who is on another tab), the style button, sync's notice at
+	the bottom (with the selection's sum and dots for who is on another tab), the style button, sync's notice (or "Read only") at
 	the top middle, and other people's places while the note is live. Draws and wires only; the session holds the state and
 	`grid-input.ts` answers the input.
 -->
@@ -142,7 +142,7 @@
 	<div class="oxidian-sheet-main">
 		<Grid {view} {input} label={session.sheet.name} />
 		<!-- Top middle, over the column letters, as drawings show it (the status bar is hidden here). -->
-		<SyncNotice notice={session.syncNotice} class="oxidian-sheet-sync-notice" />
+		<SyncNotice notice={session.notice} class="oxidian-sheet-sync-notice" />
 		{#if view.charts.editing}
 			<ChartPanel charts={view.charts} />
 		{/if}

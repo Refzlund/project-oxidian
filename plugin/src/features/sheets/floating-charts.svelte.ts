@@ -249,8 +249,9 @@ export class FloatingCharts {
 		this.view.reveal({ row: range.start.row, col: range.end.col + 2 })
 	}
 
-	/** Opens a chart in the editor panel. */
+	/** Opens a chart in the editor panel; never while the note is read only (Done couldn't keep the changes). */
 	edit(chartId: string) {
+		if (this.session.readOnly) return
 		const chart = this.session.spreadsheet.charts.find((c) => c.chart === chartId)
 		if (!chart) return
 		this.selected = chartId

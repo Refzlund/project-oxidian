@@ -29,7 +29,7 @@ function canonical(value: unknown): string {
  * What a cell holds, comparable across versions, or null for a cell that says nothing beyond its address
  * (as the file format leaves it out: no input, style, format or comments).
  */
-function contentOf(cell: CellData | undefined): string | null {
+export function contentOf(cell: CellData | undefined): string | null {
 	if (!cell) return null
 	const { sheet: _sheet, cell: _address, ...rest } = withoutEmptyComments(cell)
 	const said = Object.entries(rest).filter(([key, value]) => value !== undefined && !(key === 'input' && value === ''))
