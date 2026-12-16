@@ -177,6 +177,8 @@ export interface PdfSettings {
 	coreBookmarks: boolean
 	/** A highlighter stroke held straight over a line of text snaps to the line's height. */
 	snapToLines: boolean
+	/** The PDF view's tools at the bottom left show only the tool in use until clicked (`DrawingOptions.collapseTools`). */
+	collapseTools: boolean
 	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
 	sourceLabel: string
 	/** Extra copy formats for the selection pop-up: one per line, `Name: template` (`{text}`, `{link}`, `{source}`). */
@@ -402,6 +404,8 @@ export const defaultSettings: OxidianSettings = {
 		hideCompanions: true,
 		coreBookmarks: true,
 		snapToLines: true,
+		// (Arthur, 2026-12-16: "only active tool is shown as selected (can be changed in the settings)".)
+		collapseTools: true,
 		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',

@@ -1077,7 +1077,7 @@ export class PdfEditor extends Component {
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */
 	#options() {
-		return { ...drawingOptions(this.plugin.settings.data), grid: false }
+		return { ...drawingOptions(this.plugin.settings.data), grid: false, collapseTools: this.plugin.settings.data.pdf.collapseTools }
 	}
 }
 

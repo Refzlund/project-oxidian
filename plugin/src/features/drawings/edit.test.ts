@@ -83,6 +83,58 @@ describe('editing', () => {
 		expect(h.canRedo).toBe(false)
 	})
 
+	test('a host’s steps take their turn among the states: one undo order, and redo in the same order back', () => {
+		const h = new History<string>()
+		const log: string[] = []
+		const step = (name: string, can = () => true) => ({
+			undo: () => (can() ? (log.push(`undo ${name}`), true) : false),
+			redo: () => (can() ? (log.push(`redo ${name}`), true) : false)
+		})
+		// Ink (a → b), a highlight, ink (b → c).
+		h.push('a')
+		h.pushStep(step('highlight'))
+		h.push('b')
+		expect(h.undo('c')).toBe('b')
+		// The host's step: the state stays (`current` itself comes back), the host took it back.
+		expect(h.undo('b')).toBe('b')
+		expect(log).toEqual(['undo highlight'])
+		expect(h.undo('b')).toBe('a')
+		expect(h.undo('a')).toBeNull()
+		expect(h.redo('a')).toBe('b')
+		expect(h.redo('b')).toBe('b')
+		expect(h.redo('b')).toBe('c')
+		expect(log).toEqual(['undo highlight', 'redo highlight'])
+		expect(h.canRedo).toBe(false)
+	})
+
+	test('a host’s step that can’t be taken back any more is dropped, and the undo goes on to the one before', () => {
+		const h = new History<string>()
+		let gone = false
+		h.push('a')
+		h.pushStep({ undo: () => !gone, redo: () => !gone })
+		gone = true
+		expect(h.undo('b')).toBe('a')
+		expect(h.canUndo).toBe(false)
+		// Redo comes back to the state, past the dropped step.
+		expect(h.redo('a')).toBe('b')
+		expect(h.canRedo).toBe(false)
+	})
+
+	test('a host’s step clears what was left to redo, as a change does; moving the states leaves it alone', () => {
+		const h = new History<number[]>()
+		h.push([1])
+		expect(h.undo([1, 2])).toEqual([1])
+		h.pushStep({ undo: () => true, redo: () => true })
+		expect(h.canRedo).toBe(false)
+		// [1] became [1, 3].
+		h.push([1])
+		h.map((state) => state.map((n) => n * 10))
+		expect(h.undo([10, 30])).toEqual([10])
+		const current = [10]
+		expect(h.undo(current)).toBe(current)
+		expect(h.undo(current)).toBeNull()
+	})
+
 	test('relocating moves what is shown, every undo and redo step, and the undo step of a text being edited', () => {
 		const history = new History<DrawingElement[]>()
 		const a = rect('a', 0, 0)

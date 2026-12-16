@@ -11,6 +11,7 @@ import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from '.
 import { popupColours, readColourMemory, withRecent, type ColourMemory } from './highlight-colours'
 import { highlightAt, highlightSelection, markSelection } from './highlights'
 import { markStyleOf, selectsText } from './host-tools'
+import { changeMarks } from './mark-history'
 import type { KeyCapture } from './keys-capture'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointer } from './page-pointer'
@@ -37,6 +38,11 @@ import { watch } from './watch.svelte'
 	→ KEY: what the pop-up acts on is read when it opens and kept: pressing a button in it neither moves the
 	  focus nor clears the selection, but even a selection that changes meanwhile can't change what is marked.
 	→ NOTE: the colour picked last (and the custom colours used lately) are this device's, for every PDF.
+	→ KEY: what the pop-up shows picked is what the text has now (`SelectionPopupState.show`), never a colour or
+	  style picked for other text: a lit button means the text has that mark. Its style buttons mark in the
+	  colour picked last; its colours mark in the style the text has, or as a plain highlight.
+	→ KEY: each change made here (marked, recoloured, restyled, deleted) is one step of the editor's undo
+	  (`mark-history.ts`), in one order with ink.
 	→ KEY: with the pointer tool, a shape over a highlight or area is the editor's: clicking it selects the
 	  shape, never what's under it, or Delete would delete what the person doesn't see selected. A press
 	  elsewhere lets go of what was clicked, for the same reason.
@@ -86,8 +92,6 @@ const edgesIn = (rect: { left: number; top: number; right: number; bottom: numbe
 export class Highlighter {
 	readonly popup: SelectionPopupState
 	#memory: ColourMemory
-	/** The style colours mark text in, as picked last in the pop-up (this session). */
-	#style: TextMarkStyle = 'highlight'
 	/** Where the open pop-up points, in client pixels, asked again whenever the camera moves. */
 	#anchor: (() => { left: number; top: number; right: number; bottom: number } | null) | null = null
 	/** Counts reads of the native selection, so a slow one that's been overtaken is dropped. */
@@ -180,13 +184,8 @@ export class Highlighter {
 
 	#open(selection: PdfTextSelection, anchor: () => { left: number; top: number; right: number; bottom: number } | null): void {
 		this.#anchor = anchor
-		const { popup } = this
-		popup.area = null
-		popup.selection = selection
-		popup.items = selectionItemsFor(selection, this.host.context)
-		popup.colours = popupColours(this.#memory.recent)
-		popup.colour = selection.highlight?.color ?? this.#memory.last
-		popup.style = selection.highlight ? (selection.highlight.style ?? 'highlight') : this.#style
+		const annotations = (this.host.opened()?.store.companion.annotations ?? []).filter((a) => !this.host.hides(a))
+		this.popup.show(selection, { items: selectionItemsFor(selection, this.host.context), colours: popupColours(this.#memory.recent), annotations })
 		this.#place()
 	}
 
@@ -221,14 +220,14 @@ export class Highlighter {
 			this.#update(selection.highlight, { color: colour })
 			return
 		}
-		this.#mark(selection, colour, this.popup.style)
+		// (In the style the text has, or a plain highlight: never a style remembered from other text.)
+		this.#mark(selection, colour, this.popup.style ?? 'highlight')
 		this.close(true)
 	}
 
 	#pickStyle(style: TextMarkStyle): void {
 		const selection = this.popup.selection
 		if (!selection) return
-		this.#style = style
 		this.popup.style = style
 		if (selection.highlight) {
 			this.#update(selection.highlight, { style })
@@ -248,8 +247,10 @@ export class Highlighter {
 	/** Deletes what was clicked: a highlight, or a cleared area (its original comes back) or redaction mark. */
 	#remove(): void {
 		const id = this.popup.selection?.highlight?.id ?? this.popup.area?.id
-		if (!id) return
-		if (!this.host.opened()?.store.remove(id)) this.host.refused()
+		const store = this.host.opened()?.store
+		if (!id || !store) return
+		const gone = (list: readonly Annotation[] | undefined) => (list ?? []).filter((a) => a.id !== id)
+		if (!changeMarks(store, this.host.session, (c) => ({ ...c, annotations: gone(c.annotations), unplaced: gone(c.unplaced) }))) this.host.refused()
 		this.close()
 	}
 
@@ -267,14 +268,14 @@ export class Highlighter {
 	#mark(selection: PdfTextSelection, colour: string, style: TextMarkStyle): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		if (!store.change((companion) => markSelection(companion, selection, colour, style, newId).companion)) this.host.refused()
+		if (!changeMarks(store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion)) this.host.refused()
 	}
 
 	/** Recolours or restyles a highlight (a plain highlight is stored without a style). */
 	#update(highlight: HighlightAnnotation, change: { color?: string; style?: TextMarkStyle }): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		const accepted = store.change((companion) => ({
+		const accepted = changeMarks(store, this.host.session, (companion) => ({
 			...companion,
 			annotations: companion.annotations.map((a) => {
 				if (a.id !== highlight.id) return a
