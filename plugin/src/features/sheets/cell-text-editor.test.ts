@@ -1,0 +1,421 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { settle, useTestDom, window } from '../maths-editor/test-dom'
+
+/*
+	A cell's editor (`cell-text-editor.ts`) as the cell's editor and the formula bar will use it: a real
+	CodeMirror editor on happy-dom, keys dispatched on its element so its real handlers run, and real MathLive
+	fields (the maths editor's test runtime) for the keys a maths field gives the sheet. What the sheet does
+	with each report is the session's (`grid-input.ts`, `session.svelte.ts`), tested there.
+*/
+
+useTestDom()
+const { EditorView } = await import('@codemirror/view')
+const { undo } = await import('@codemirror/commands')
+const { cellTextEditor, fieldKey, leavingField } = await import('./cell-text-editor')
+const { cellBraceKey } = await import('./cell-braces')
+const { runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+type CellTextEditor = import('./cell-text-editor').CellTextEditor
+type CellTextHost = import('./cell-text-editor').CellTextHost
+type View = InstanceType<typeof EditorView>
+type Field = import('../maths-editor/test-editor').Field
+
+const doc = window.document as unknown as Document
+const body = () => doc.body as HTMLElement
+
+/**
+ * Every editor made by a test, and every element a test put on the page, taken off after it.
+ * → GOTCHA: only those. The maths runtime keeps a field of its own on the page, which every test file shares
+ *   (`runtime.carries` reads it): emptying the page broke the maths tests of every file run after this one.
+ */
+const made: CellTextEditor[] = []
+const placed: Element[] = []
+afterEach(() => {
+	for (const editor of made.splice(0)) editor.destroy()
+	for (const element of placed.splice(0)) element.remove()
+})
+
+/**
+ * @description An editor holding `text`, and what it told the sheet. The sheet takes the keys in `takes`
+ * (as `onEditorKeyDown` takes Enter and Tab) and pairs braces as a cell does (`cellBraceKey`).
+ */
+function editorWith(text: string, takes: readonly string[] = ['Enter', 'Tab', 'Escape']) {
+	const heard: string[] = []
+	const host: CellTextHost = {
+		edited: (now, from, to, change) => heard.push(`edited ${now} ${from}-${to} ${change}`),
+		key(event) {
+			if (!takes.includes(event.key)) return
+			event.preventDefault()
+			heard.push(`key ${event.key}`)
+		},
+		brace: (now, from, to, key) => cellBraceKey(now, from, to, key),
+		focused: (caret) => heard.push(`focused ${caret}`),
+		blurred: (active) => heard.push(`blurred ${active?.localName ?? 'nowhere'}`),
+		commit: (then) => heard.push(`commit ${then}`),
+		cancel: () => heard.push('cancel'),
+		inField: (on) => heard.push(`inField ${on}`),
+		leftField: () => heard.push('leftField')
+	}
+	const parent = doc.createElement('div')
+	body().appendChild(parent)
+	placed.push(parent)
+	const editor = cellTextEditor(parent, { text, label: 'Edit B2', readOnly: false, host })
+	made.push(editor)
+	return { editor, view: editor.view, heard }
+}
+
+/** Types `text` at the caret as CodeMirror does: its input handlers first, then plain typing. */
+function type(view: View, text: string) {
+	const { from, to } = view.state.selection.main
+	const insert = () => view.state.update({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' })
+	for (const handler of view.state.facet(EditorView.inputHandler)) if (handler(view, from, to, text, insert)) return
+	view.dispatch(insert())
+}
+
+/** A key pressed in the editor's text, through its real handlers; whether something took it. */
+function key(view: View, name: string, modifiers: { shiftKey?: boolean; altKey?: boolean } = {}): boolean {
+	const event = new window.KeyboardEvent('keydown', { key: name, code: name, bubbles: true, cancelable: true, ...modifiers })
+	view.contentDOM.dispatchEvent(event as unknown as Event)
+	return event.defaultPrevented
+}
+
+/** The editor's text with `|` at the caret (and `[` `]` round a selection). */
+function shown(view: View): string {
+	const text = view.state.doc.toString()
+	const { anchor, head } = view.state.selection.main
+	if (anchor === head) return `${text.slice(0, head)}|${text.slice(head)}`
+	const [from, to] = anchor < head ? [anchor, head] : [head, anchor]
+	return `${text.slice(0, from)}[${text.slice(from, to)}]${text.slice(to)}`
+}
+
+describe('the text', () => {
+	test('holds the cell’s text, the caret at its end, labelled for a screen reader', () => {
+		const { view } = editorWith('=SUM(A1:A3)')
+		expect(shown(view)).toBe('=SUM(A1:A3)|')
+		expect(view.contentDOM.getAttribute('aria-label')).toBe('Edit B2')
+		expect(view.contentDOM.getAttribute('enterkeyhint')).toBe('done')
+		expect(view.contentDOM.getAttribute('spellcheck')).toBe('false')
+	})
+
+	test('what is typed is told as typed; a deletion as a change; a caret move alone as neither', () => {
+		const { view, heard } = editorWith('ab')
+		type(view, 'c')
+		key(view, 'Backspace')
+		key(view, 'ArrowLeft')
+		expect(heard).toEqual(['edited abc 3-3 typed', 'edited ab 2-2 changed', 'edited ab 1-1 null'])
+	})
+
+	// (So AutoComplete never finishes text an input method is still composing.)
+	test('what an input method composes is a change, not typing', () => {
+		const { view, heard } = editorWith('ab')
+		view.dispatch({ changes: { from: 2, insert: 'あ' }, selection: { anchor: 3 }, userEvent: 'input.type.compose' })
+		expect(heard).toEqual(['edited abあ 3-3 changed'])
+	})
+
+	test('references are coloured as the textarea’s mirror coloured them', () => {
+		const { view } = editorWith('=A1+B2:B3')
+		const coloured = [...view.contentDOM.querySelectorAll('.oxidian-sheet-ref-text')].map((mark) => `${mark.textContent} ${(mark as HTMLElement).style.color}`)
+		expect(coloured).toEqual(['A1 var(--color-blue)', 'B2:B3 var(--color-red)'])
+	})
+
+	test('no colours in text', () => {
+		const { view } = editorWith('A1 and B2')
+		expect(view.contentDOM.querySelectorAll('.oxidian-sheet-ref-text').length).toBe(0)
+	})
+
+	test('read-only follows the sheet', () => {
+		const { editor, view } = editorWith('x')
+		expect(view.state.readOnly).toBe(false)
+		editor.setReadOnly(true)
+		expect(view.state.readOnly).toBe(true)
+	})
+})
+
+describe('keys', () => {
+	test('a key the sheet takes is the sheet’s alone: Enter commits, it types no line break', () => {
+		const { view, heard } = editorWith('abc')
+		expect(key(view, 'Enter')).toBe(true)
+		expect(view.state.doc.toString()).toBe('abc')
+		expect(heard).toEqual(['key Enter'])
+	})
+
+	test('a key the sheet leaves is the editor’s: ← moves the caret', () => {
+		const { view, heard } = editorWith('abc')
+		expect(key(view, 'ArrowLeft')).toBe(true)
+		expect(shown(view)).toBe('ab|c')
+		expect(heard).toEqual(['edited abc 2-2 null'])
+	})
+
+	test('Ctrl+Z undoes the typing in the editor', () => {
+		const { view } = editorWith('ab')
+		type(view, 'c')
+		expect(undo(view)).toBe(true)
+		expect(view.state.doc.toString()).toBe('ab')
+	})
+})
+
+describe('braces, as a cell pairs them', () => {
+	test('`{` typed after `{` closes the pair round the caret, as one change', () => {
+		const { view, heard } = editorWith('a {')
+		type(view, '{')
+		expect(shown(view)).toBe('a {{|}}')
+		expect(heard).toEqual(['edited a {{}} 4-4 typed'])
+	})
+
+	test('Backspace in an empty `{{|}}` takes both pairs', () => {
+		const { view } = editorWith('a {{}}')
+		view.dispatch({ selection: { anchor: 4 } })
+		expect(key(view, 'Backspace')).toBe(true)
+		expect(shown(view)).toBe('a |')
+	})
+
+	test('in text kept as text, a brace is only typed', () => {
+		const { view } = editorWith("'a {")
+		type(view, '{')
+		expect(shown(view)).toBe("'a {{|")
+	})
+})
+
+describe('changes from the session', () => {
+	test('a pick (`apply`) is one undo step, told as a change, its selection where it says', () => {
+		const { editor, view, heard } = editorWith('=SU')
+		editor.apply({ from: 1, to: 3, insert: 'SUM(', caret: 5, caretEnd: 5 })
+		expect(shown(view)).toBe('=SUM(|')
+		expect(heard).toEqual(['edited =SUM( 5-5 changed'])
+		undo(view)
+		expect(view.state.doc.toString()).toBe('=SU')
+	})
+
+	test('`show` while typing: the session’s text and selection, not told back, and undone by Ctrl+Z', () => {
+		const { editor, view, heard } = editorWith('app')
+		// AutoComplete: the rest of the entry, selected.
+		editor.show('apple', 3, 5, true)
+		expect(shown(view)).toBe('app[le]')
+		expect(heard).toEqual([])
+		undo(view)
+		expect(view.state.doc.toString()).toBe('app')
+	})
+
+	test('a selection made backwards (Shift+←) is the session’s selection still: kept as it is', () => {
+		const { editor, view } = editorWith('abc')
+		view.dispatch({ selection: { anchor: 3, head: 1 } })
+		const before = view.state
+		editor.show('abc', 1, 3, true)
+		expect(view.state).toBe(before)
+	})
+
+	test('`show` of what the editor holds already changes nothing', () => {
+		const { editor, view } = editorWith('abc')
+		const before = view.state
+		editor.show('abc', 3, 3, true)
+		expect(view.state).toBe(before)
+	})
+
+	test('`show` with no edit open (the bar following the active cell) starts afresh: nothing to undo into', () => {
+		const { editor, view } = editorWith('A1’s text')
+		type(view, '!')
+		editor.show('B1’s text', 9, 9, false)
+		expect(shown(view)).toBe('B1’s text|')
+		expect(undo(view)).toBe(false)
+		expect(view.state.readOnly).toBe(false)
+	})
+
+	// (An edit ended in the bar on the text it shows: the next edit there must not undo into this one.)
+	test('`show` with no edit open forgets the history even when it shows that text already', () => {
+		const { editor, view } = editorWith('ab')
+		type(view, 'c')
+		editor.show('abc', 3, 3, false)
+		expect(shown(view)).toBe('abc|')
+		expect(undo(view)).toBe(false)
+	})
+
+	test('`show` with no edit open keeps the editor read-only when the sheet is', () => {
+		const { editor, view } = editorWith('a')
+		editor.setReadOnly(true)
+		editor.show('b', 1, 1, false)
+		expect(view.state.readOnly).toBe(true)
+	})
+
+	test('nothing is shown while an input method composes', () => {
+		const { editor, view } = editorWith('ab')
+		Object.defineProperty(view, 'composing', { get: () => true, configurable: true })
+		editor.show('abX', 3, 3, true)
+		expect(view.state.doc.toString()).toBe('ab')
+	})
+
+	test('a caret past the text’s end is kept to it', () => {
+		const { editor, view } = editorWith('abc')
+		editor.show('ab', 9, 9, true)
+		expect(shown(view)).toBe('ab|')
+	})
+})
+
+describe('the focus', () => {
+	test('coming in is told with the caret', () => {
+		const { view, heard } = editorWith('abc')
+		view.contentDOM.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		expect(heard).toEqual(['focused 3'])
+	})
+
+	test('leaving is told once it has landed outside the editor, with where it landed', async () => {
+		const { view, heard } = editorWith('abc')
+		const outside = doc.createElement('input')
+		body().appendChild(outside)
+		placed.push(outside)
+		outside.focus()
+		heard.length = 0
+		view.contentDOM.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: outside as never }) as unknown as Event)
+		expect(heard).toEqual([])
+		await settle()
+		expect(heard).toEqual(['blurred input'])
+	})
+
+	test('leaving for somewhere inside the editor (a maths field) is no leaving', async () => {
+		const { view, heard } = editorWith('abc')
+		const inside = doc.createElement('input')
+		view.dom.appendChild(inside)
+		inside.focus()
+		heard.length = 0
+		view.contentDOM.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: inside as never }) as unknown as Event)
+		await settle()
+		expect(heard).toEqual([])
+	})
+
+	// Chrome blurs a focused element as it is taken off the page: never the user leaving.
+	test('an editor taken off the page tells no leaving', async () => {
+		const { view, heard } = editorWith('abc')
+		view.contentDOM.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }) as unknown as Event)
+		view.dom.remove()
+		await settle()
+		expect(heard).toEqual([])
+	})
+})
+
+describe('the keys of a maths field in the editor', () => {
+	/**
+	 * An editor with a focused maths field holding `latex` in its element, as a formula's field is, and what the
+	 * editor told the sheet from then on (the focus coming in is told before).
+	 */
+	async function withField(latex: string) {
+		const made = editorWith('a')
+		const field = runtime.createField(doc, { display: false, phone: false }) as Field
+		made.view.dom.appendChild(field)
+		await settle()
+		field.setValue(latex, { silenceNotifications: true, mode: 'math' })
+		field.focus()
+		made.heard.length = 0
+		return { ...made, field }
+	}
+
+	test('Enter commits; Shift+Enter commits going up; neither reaches the field', async () => {
+		const { field, heard } = await withField('x')
+		const reached: string[] = []
+		field.addEventListener('keydown', (event) => reached.push(event.key))
+		await keyInField(field, 'Enter')
+		await keyInField(field, 'Enter', { shiftKey: true })
+		expect(heard).toEqual(['commit enter', 'commit shift-enter'])
+		expect(reached).toEqual([])
+	})
+
+	test('Escape drops the edit', async () => {
+		const { field, heard } = await withField('x')
+		await keyInField(field, 'Escape')
+		expect(heard).toEqual(['cancel'])
+	})
+
+	test('in LaTeX entry, Enter and Escape are the field’s', async () => {
+		const { field, heard } = await withField('x')
+		await typeInField(field, '\\fr')
+		expect(field.mode).toBe('latex')
+		await keyInField(field, 'Escape')
+		expect(heard).toEqual([])
+	})
+
+	test('Tab goes through the boxes, and out of the last one commits and moves on', async () => {
+		const { field, heard } = await withField('\\frac{}{}')
+		field.position = 0
+		await keyInField(field, 'Tab')
+		await keyInField(field, 'Tab')
+		expect(heard).toEqual([])
+		await keyInField(field, 'Tab')
+		expect(heard).toEqual(['commit tab'])
+	})
+
+	test('Shift+Tab out of the first box commits and moves back', async () => {
+		const { field, heard } = await withField('x')
+		field.position = 0
+		await keyInField(field, 'Tab', { shiftKey: true })
+		expect(heard).toEqual(['commit shift-tab'])
+	})
+
+	test('→ past the end leaves the field for the text beside it (the maths editor puts the caret there)', async () => {
+		const { field, heard } = await withField('x')
+		const outs: string[] = []
+		field.addEventListener('move-out', (event) => outs.push((event as CustomEvent<{ direction: string }>).detail.direction))
+		field.position = field.lastOffset
+		await keyInField(field, 'ArrowRight')
+		expect(heard).toEqual(['leftField'])
+		expect(outs).toEqual(['forward'])
+	})
+
+	test('↑ and ↓ stay in the formula: the maths editor never hears them leave', async () => {
+		const { field, heard } = await withField('x')
+		const outs: string[] = []
+		field.addEventListener('move-out', (event) => outs.push((event as CustomEvent<{ direction: string }>).detail.direction))
+		await keyInField(field, 'ArrowUp')
+		await keyInField(field, 'ArrowDown')
+		expect(heard).toEqual([])
+		expect(outs).toEqual([])
+	})
+
+	test('the maths keyboard’s ⏎ (MathLive’s `change`, the field focused) commits', async () => {
+		const { field, heard } = await withField('x')
+		field.hasFocus = () => true
+		field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
+		expect(heard).toEqual(['commit enter'])
+	})
+
+	test('a `change` as the field loses the focus is no commit (the blur decides)', async () => {
+		const { field, heard } = await withField('x')
+		field.hasFocus = () => false
+		field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
+		expect(heard).toEqual([])
+	})
+
+	test('a field taking the focus, and losing it to the text, is told', async () => {
+		const { field, heard, view } = await withField('x')
+		field.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
+		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
+		expect(heard.filter((said) => said.startsWith('inField'))).toEqual(['inField true', 'inField false'])
+	})
+})
+
+describe('what a key in a field does (`fieldKey`, `leavingField`)', () => {
+	const press = (name: string, held: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {}) => ({ key: name, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...held })
+
+	test.each([
+		[press('Enter'), 'math', { commit: 'enter' }],
+		[press('Enter', { shiftKey: true }), 'math', { commit: 'shift-enter' }],
+		[press('Enter', { altKey: true }), 'math', null],
+		[press('Enter', { ctrlKey: true }), 'math', null],
+		[press('Escape'), 'math', 'cancel'],
+		[press('Enter'), 'latex', null],
+		[press('Escape'), 'latex', null],
+		[press('z', { ctrlKey: true }), 'math', null],
+		[press('Tab'), 'math', null]
+	])('%p in %p', (event, mode, action) => {
+		expect(fieldKey(event, mode as string)).toEqual(action as never)
+	})
+
+	test.each([
+		[{ key: 'Tab', shiftKey: false }, 'forward', 'tab'],
+		[{ key: 'Tab', shiftKey: true }, 'backward', 'shift-tab'],
+		[{ key: 'ArrowRight', shiftKey: false }, 'forward', 'text'],
+		[{ key: 'ArrowLeft', shiftKey: false }, 'backward', 'text'],
+		[null, 'forward', 'text'],
+		[null, 'backward', 'text'],
+		[{ key: 'ArrowUp', shiftKey: false }, 'upward', 'stay'],
+		[null, 'downward', 'stay']
+	])('leaving by %p, %p', (pressed, direction, then) => {
+		expect(leavingField(pressed, direction)).toBe(then as never)
+	})
+})

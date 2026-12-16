@@ -1,0 +1,352 @@
+/*
+	──────────────────────────────
+	   The editor a cell is typed in
+	──────────────────────────────
+	The cell's editor and the formula bar are CodeMirror editors of the sheet's own (`FormulaInput.svelte` puts
+	one on the page), so that maths can be drawn as maths among the text while it is typed, as a note's Live
+	Preview draws it (`cell-maths-spans.ts`, the maths editor's `mathsEditorExtension`). The edit itself is the
+	session's (`SheetSession.editing`: its text, caret and mode), as it was with the textarea: every feature
+	that helps while typing works on that (`editor-assist.svelte.ts`, `grid-input.ts`), and this editor only
+	shows it and reports what was typed (`CellTextHost`).
+
+	→ KEY: the sheet's keys come first. Its keydown handler is a `Prec.highest` DOM handler, which runs before
+	  every keymap (CodeMirror runs all keymaps from one `Prec.default` handler: @codemirror/view 6.43,
+	  `handleKeyEvents`), so Enter, Tab, Escape and the arrows commit or pick as in Sheets before any binding
+	  here or in the maths editor sees them. What the sheet leaves (the caret's own moves, Backspace, undo) is
+	  CodeMirror's.
+	→ KEY: keys inside a maths field never reach that handler (CodeMirror drops events inside a widget that
+	  ignores them, as the maths widget does). The sheet takes the few a cell needs on their way down to the
+	  field (`listenToFields`): Enter commits, Escape drops the edit, Tab out of the last box commits and moves
+	  on, Up and Down stay in the formula, and the maths keyboard's ⏎ commits. ← and → past an end are the maths
+	  editor's: the caret goes beside the formula, which stays drawn.
+	→ KEY: undo while typing is this editor's history, for text and maths alike (a field's undo keys run the
+	  editor's own: `field-widget.ts`, `runNoteHistory`). Changes the session makes (a picked cell, a chosen
+	  function, Ctrl+B) come in as one step each (`show`), so Ctrl+Z takes them back too, which the textarea
+	  could not (setting its value wiped its history).
+	→ GOTCHA: nothing is dispatched into the editor while an input method composes (`view.composing`): a change
+	  under a composition breaks it. What the session changed meanwhile is shown once it ends.
+	→ NOTE: drawing maths needs the maths editor to take a cell's formulas from `cellMathsSpans` rather than from
+	  a note's parser (`cellMathsExtension`). Until then the editor shows the text alone, as the textarea did.
+*/
+
+import { history, historyKeymap, standardKeymap, undoDepth } from '@codemirror/commands'
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, type Extension } from '@codemirror/state'
+import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
+import type { MathfieldElement } from 'mathlive'
+import { commitField } from '../maths-editor/field-widget'
+import type { StartedMathsEditor } from '../maths-editor/started-editor'
+import type { BraceEdit } from '../variables/brace-pairing'
+import { coloredRanges } from './formula-editing'
+import type { CommitKey } from './selection'
+import { textChange } from './textarea-edit'
+
+/** What the sheet does with what happens in the editor (`FormulaInput.svelte` passes it on to the session). */
+export interface CellTextHost {
+	/**
+	 * The text or the selection changed by the user (typing, a key, a press, a field's maths written in), and how:
+	 * `typed` for characters typed in (AutoComplete may finish them), `changed` for any other change of the text
+	 * (a deletion, a paste, a pick), null when only the selection moved.
+	 */
+	edited(text: string, from: number, to: number, change: 'typed' | 'changed' | null): void
+	/** A key in the editor's text, before the editor's own keys: the sheet took it when it called `preventDefault`. */
+	key(event: KeyboardEvent): void
+	/** What a `{`, `}` or Backspace does to the text (`cellBraceKey`); null leaves the key to the editor. */
+	brace(text: string, from: number, to: number, key: string): BraceEdit | null
+	/** The focus came into the editor, or into a maths field in it; `caret` is the editor's caret. */
+	focused(caret: number): void
+	/**
+	 * The focus left the editor and has landed outside it (told once it has: the sheet decides whether typing ended).
+	 * @param active - where it landed (the document's active element), if anywhere
+	 */
+	blurred(active: Element | null): void
+	/** Enter in a maths field, or Tab out of its last box, or the maths keyboard's ⏎: the edit is committed, moving on as the key says. */
+	commit(then: CommitKey): void
+	/** Escape in a maths field: what was typed is dropped. */
+	cancel(): void
+	/** A maths field in the editor took the focus (true) or lost it to something that is no field (false). */
+	inField(on: boolean): void
+	/** The caret left a maths field by ← or → (or the maths keyboard's arrows), for the text beside it. */
+	leftField(): void
+}
+
+/** A cell's editor, on the page. */
+export interface CellTextEditor {
+	readonly view: EditorView
+	/** One change to the text as typing would make it (an undo step of its own), the selection where it says. */
+	apply(edit: BraceEdit): void
+	/**
+	 * Shows the session's text and selection (`caret` to `caretEnd`, either way round), when they differ from the
+	 * editor's. Where the edit is typed (`typing`) the change is an undo step; anywhere else (the formula bar
+	 * following the active cell, or the place the edit isn't in) the editor starts afresh, with no history to undo
+	 * into, even when it already shows that text.
+	 */
+	show(text: string, caret: number, caretEnd: number, typing: boolean): void
+	setReadOnly(on: boolean): void
+	focus(): void
+	destroy(): void
+}
+
+/** How a cell's editor is made. */
+export interface CellTextOptions {
+	text: string
+	/** What a screen reader calls it (`Edit B2`, the formula bar's label). */
+	label: string
+	readOnly: boolean
+	host: CellTextHost
+	/** The maths the editor draws (`cellMathsExtension`); none for text alone. */
+	maths?: Extension
+}
+
+/** Marks a change the session made (`show`): it is the session's already, so it isn't told back to it. */
+const fromSession = Annotation.define<boolean>()
+
+/**
+ * @description The maths a cell's editor draws, while the maths editor may make fields in its window.
+ * → NOTE: none yet. It will be the maths editor's own (`mathsEditorExtension`) once that can take a cell's
+ *   formulas from `cellMathsSpans` instead of from a note's parser (its `formulaSource`, asked of the Maths
+ *   session on 2026-12-16): the editor then draws them, ← and → enter them, and `$$` starts one.
+ * @param editor - the maths editor as started (`cellMathsEditor`), or null where it makes no fields
+ */
+export function cellMathsExtension(editor: StartedMathsEditor | null): Extension {
+	void editor
+	return []
+}
+
+/**
+ * @description Makes a cell's editor in `parent`, holding `options.text` with the caret at its end (see the
+ * file note). Side effects: the editor on the page, its listeners; `destroy` takes both away.
+ * @param parent - the element the editor goes in
+ * @param options - what it holds and whom it tells
+ */
+export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): CellTextEditor {
+	const { host } = options
+	const readOnly = new Compartment()
+	let readOnlyNow = options.readOnly
+	const extensions: Extension[] = [
+		// (A key the sheet took, `preventDefault` called, goes no further: CodeMirror stops at a prevented event.)
+		Prec.highest(EditorView.domEventHandlers({ keydown: (event) => host.key(event) })),
+		Prec.highest(keymap.of([{ key: 'Backspace', run: (view) => braceKey(view, host, 'Backspace') }])),
+		EditorView.inputHandler.of((view, _from, _to, text) => (text === '{' || text === '}') && braceKey(view, host, text)),
+		options.maths ?? [],
+		history(),
+		keymap.of([...historyKeymap, ...standardKeymap]),
+		EditorView.lineWrapping,
+		EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', enterkeyhint: 'done' }),
+		referenceColours,
+		EditorView.updateListener.of((update) => {
+			const own = update.transactions.filter((tr) => !tr.annotation(fromSession))
+			if (own.length === 0 || (!update.docChanged && !update.selectionSet)) return
+			const typed = own.some((tr) => tr.docChanged && tr.isUserEvent('input.type') && !tr.isUserEvent('input.type.compose'))
+			const change = typed ? 'typed' : own.some((tr) => tr.docChanged) ? 'changed' : null
+			const { from, to } = update.state.selection.main
+			host.edited(update.state.doc.toString(), from, to, change)
+		})
+	]
+	// (Read-only as the sheet is now: a state made afresh by `show` keeps it.)
+	const stateOf = (text: string, selection: EditorSelection) =>
+		EditorState.create({ doc: text, selection, extensions: [extensions, readOnly.of(EditorState.readOnly.of(readOnlyNow))] })
+	const view = new EditorView({ state: stateOf(options.text, EditorSelection.single(options.text.length)), parent })
+	const stopFields = listenToFields(view, host)
+	const stopFocus = listenToFocus(view, host)
+
+	return {
+		view,
+		apply: (edit) => applyEdit(view, edit, 'input.complete'),
+		show(text, caret, caretEnd, typing) {
+			if (view.composing) return
+			const selection = EditorSelection.single(Math.min(caret, text.length), Math.min(caretEnd, text.length))
+			const before = view.state.doc.toString()
+			const { main } = view.state.selection
+			// (The session keeps no direction: a selection made backwards, Shift+←, is the same one.)
+			const shown = before === text && main.from === selection.main.from && main.to === selection.main.to
+			if (!typing) {
+				if (!shown || undoDepth(view.state) > 0) view.setState(stateOf(text, shown ? EditorSelection.create([main]) : selection))
+				return
+			}
+			if (shown) return
+			const { from, to, insert } = textChange(before, text, caret)
+			view.dispatch({ changes: before === text ? [] : { from, to, insert }, selection, annotations: fromSession.of(true), userEvent: 'input.complete' })
+		},
+		setReadOnly(on) {
+			if (on === readOnlyNow) return
+			readOnlyNow = on
+			view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(on)) })
+		},
+		focus: () => view.focus(),
+		destroy() {
+			stopFields()
+			stopFocus()
+			view.destroy()
+		}
+	}
+}
+
+/**
+ * @description A brace key, as the sheet pairs it (`CellTextHost.brace`): the change it makes, as typing would.
+ * @param view - the editor
+ * @param host - the sheet
+ * @param key - `{`, `}` or `Backspace`
+ * @returns whether the key made a change (it is then handled)
+ */
+function braceKey(view: EditorView, host: CellTextHost, key: string): boolean {
+	const { from, to } = view.state.selection.main
+	const edit = host.brace(view.state.doc.toString(), from, to, key)
+	if (!edit) return false
+	applyEdit(view, edit, key === 'Backspace' ? 'delete.backward' : 'input.type')
+	return true
+}
+
+/**
+ * @description Makes one change to the editor's text, the selection then where the change says.
+ * @param view - the editor
+ * @param edit - the change (`BraceEdit`)
+ * @param userEvent - what the change counts as: typing (`input.type`), a deletion, or a pick (`input.complete`)
+ */
+function applyEdit(view: EditorView, edit: BraceEdit, userEvent: string) {
+	const changed = edit.from !== edit.to || edit.insert !== ''
+	view.dispatch({ changes: changed ? { from: edit.from, to: edit.to, insert: edit.insert } : [], selection: EditorSelection.single(edit.caret, edit.caretEnd), userEvent })
+}
+
+/** The references of the formula being typed, in their colours (`coloredRanges`), as the textarea's mirror drew them. */
+const referenceColours = StateField.define<DecorationSet>({
+	create: (state) => referenceMarks(state.doc.toString()),
+	update: (marks, tr) => (tr.docChanged ? referenceMarks(tr.state.doc.toString()) : marks),
+	provide: (field) => EditorView.decorations.from(field)
+})
+
+/**
+ * @description A mark in its colour over each reference of a formula (none in text).
+ * @param text - the editor's text
+ */
+function referenceMarks(text: string): DecorationSet {
+	const marks = coloredRanges(text)
+		.filter((reference) => reference.end > reference.start)
+		.map((reference) => Decoration.mark({ class: 'oxidian-sheet-ref-text', attributes: { style: `color: var(--color-${reference.color})` } }).range(reference.start, reference.end))
+	return Decoration.set(marks, true)
+}
+
+/** What a key does in a maths field before the field has it; null leaves it to the field. */
+export type FieldKey = { commit: CommitKey } | 'cancel' | null
+
+/**
+ * @description What a key does in a cell's maths field (see the file note): Enter commits (Shift+Enter going
+ * up), Escape drops the edit. Every other key is the field's, and every key in LaTeX entry (after `\`), where
+ * Enter and Escape end the entry.
+ * @param event - the key, as pressed
+ * @param mode - the field's mode at the caret (`latex` in LaTeX entry)
+ */
+export function fieldKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>, mode: string): FieldKey {
+	if (mode === 'latex') return null
+	if (event.key === 'Escape') return 'cancel'
+	const plain = !event.ctrlKey && !event.metaKey && !event.altKey
+	return event.key === 'Enter' && plain ? { commit: event.shiftKey ? 'shift-enter' : 'enter' } : null
+}
+
+/**
+ * @description What leaving a maths field (MathLive's `move-out`) does: Tab out of the last box commits and
+ * moves on (`tab`, or `shift-tab` out of the first); Up and Down stay in the formula (`stay`); ← and → past an
+ * end, and the maths keyboard's arrows, leave it for the text beside it (`text`).
+ * @param key - the key MathLive is acting on, or null for none (the maths keyboard on screen sends none)
+ * @param direction - the way out, as MathLive tells it (`forward`, `backward`, `upward`, `downward`)
+ */
+export function leavingField(key: Pick<KeyboardEvent, 'key' | 'shiftKey'> | null, direction: string | undefined): CommitKey | 'stay' | 'text' {
+	if (direction === 'upward' || direction === 'downward') return 'stay'
+	if (key?.key === 'Tab') return key.shiftKey ? 'shift-tab' : 'tab'
+	return 'text'
+}
+
+/**
+ * The maths field an event happened in, if it happened in one: on its path, since a key goes to the keyboard
+ * element inside the field's shadow root (a browser shows a listener outside it the field as the target, but
+ * happy-dom shows that element).
+ */
+const fieldOf = (event: Event): MathfieldElement | null => (event.composedPath().find((node) => (node as Element).localName === 'math-field') as MathfieldElement | undefined) ?? null
+
+/**
+ * @description The sheet's part in the keys of the editor's maths fields (see the file note), heard on the
+ * editor's element on their way down, before the maths widget and MathLive. A commit first writes what the field
+ * holds into the editor (`commitField`): MathLive tells its input a moment after a key.
+ * @param view - the editor
+ * @param host - the sheet
+ * @returns what stops listening
+ */
+function listenToFields(view: EditorView, host: CellTextHost): () => void {
+	const dom = view.dom
+	/** The key MathLive is acting on; null for what the maths keyboard on screen does, which sends none. */
+	let key: KeyboardEvent | null = null
+	const commitFrom = (field: MathfieldElement, then: CommitKey) => {
+		const widget = field.closest<HTMLElement>('.oxidian-maths')
+		if (widget) commitField(view, widget, field)
+		host.commit(then)
+	}
+	const onkey = (event: KeyboardEvent) => {
+		const field = fieldOf(event)
+		if (!field || event.isComposing) return
+		key = event
+		// MathLive acts on the key after this, within its own event: once that is over, a `move-out` is the maths keyboard's again.
+		setTimeout(() => {
+			if (key === event) key = null
+		}, 0)
+		const action = fieldKey(event, field.mode)
+		if (action === null) return
+		event.preventDefault()
+		event.stopPropagation()
+		if (action === 'cancel') host.cancel()
+		else commitFrom(field, action.commit)
+	}
+	const onmoveout = (event: Event) => {
+		const field = fieldOf(event)
+		if (!field) return
+		const leaving = leavingField(key, (event as CustomEvent<{ direction?: string }>).detail?.direction)
+		if (leaving === 'text') return host.leftField()
+		event.preventDefault()
+		event.stopPropagation()
+		if (leaving !== 'stay') commitFrom(field, leaving)
+	}
+	// The maths keyboard's ⏎ runs MathLive's `commit`, told as `change`. (MathLive also sends one when the field
+	// loses the focus with its value changed: that is the blur's to decide.)
+	const onchange = (event: Event) => {
+		const field = fieldOf(event)
+		if (field?.hasFocus()) commitFrom(field, 'enter')
+	}
+	dom.addEventListener('keydown', onkey, true)
+	dom.addEventListener('move-out', onmoveout, true)
+	dom.addEventListener('change', onchange, true)
+	return () => {
+		dom.removeEventListener('keydown', onkey, true)
+		dom.removeEventListener('move-out', onmoveout, true)
+		dom.removeEventListener('change', onchange, true)
+	}
+}
+
+/**
+ * @description The focus coming into the editor (its text or a maths field in it) and leaving it. Leaving is told
+ * once the focus has landed, and only outside the editor and only while it is still on the page: an editor taken
+ * off the page while focused gets a blur in Chrome, and that is never the user leaving (`math-cell.ts`'s file note).
+ * @param view - the editor
+ * @param host - the sheet
+ * @returns what stops listening
+ */
+function listenToFocus(view: EditorView, host: CellTextHost): () => void {
+	const dom = view.dom
+	const win = dom.ownerDocument.defaultView ?? window
+	const onfocusin = (event: FocusEvent) => {
+		if (fieldOf(event)) host.inField(true)
+		host.focused(view.state.selection.main.head)
+	}
+	const onfocusout = (event: FocusEvent) => {
+		const to = event.relatedTarget as Element | null
+		if (fieldOf(event) && !to?.closest?.('math-field')) host.inField(false)
+		win.setTimeout(() => {
+			const active = dom.ownerDocument.activeElement
+			if (!dom.isConnected || dom.contains(active)) return
+			host.blurred(active)
+		}, 0)
+	}
+	dom.addEventListener('focusin', onfocusin)
+	dom.addEventListener('focusout', onfocusout)
+	return () => {
+		dom.removeEventListener('focusin', onfocusin)
+		dom.removeEventListener('focusout', onfocusout)
+	}
+}
