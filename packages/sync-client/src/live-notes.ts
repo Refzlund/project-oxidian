@@ -560,9 +560,10 @@ export class NoteDocs {
 			if (closed) return;
 			closed = true;
 			for (const off of offs) off();
-			if (--entry.refs > 0) return;
-			// Its last edits go before the server is told it closed.
+			// Its last edits go before the server is told it closed, and before anything of the awareness, which the opening
+			// that let go may change next while another opening of the note keeps it (`ViewBindings.unbind` in the plugin).
 			this.sendNow(fileId);
+			if (--entry.refs > 0) return;
 			removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
 			entry.awareness.destroy();
 			entry.presence.destroy();

@@ -270,8 +270,8 @@ export class Barrier {
 
 	/**
 	 * This device is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out.
-	 * Its asker waits for it as for any other: until its note closes here (which sends its last text before its
-	 * awareness goes: `ViewBindings.unbind`), or `intentWait` runs out.
+	 * Its asker waits for it as for any other: until it is gone from the note's awareness (after its last text:
+	 * `ViewBindings.unbind`), or `intentWait` runs out.
 	 */
 	leave(): void {
 		this.#leaving = true

@@ -221,7 +221,7 @@ mock.module('obsidian', () => ({
 mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
 mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
 
-const { SheetView } = await import('./view')
+const { SheetView, tellHeldSaves } = await import('./view')
 
 /** A spreadsheet note's text holding `cells`. */
 const noteText = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(cells))}\n`
@@ -2220,6 +2220,7 @@ describe('two people in one spreadsheet, live', () => {
 			"closed while holding, a third one's change asked meanwhile is not answered, so nothing starts the wait again: let go once its hold gave up",
 			async () => {
 				const { insertLines } = await import('./structure')
+				const told = notices.length
 				const group = await steppedGroup(records(true), [2, 5, 9], true)
 				const hop = (label: string) => group.hops().find((one) => one.label === label)!.run(true)
 				const { a, b, c } = group.people as Record<'a' | 'b' | 'c', (typeof group.people)['a']>
@@ -2247,6 +2248,12 @@ describe('two people in one spreadsheet, live', () => {
 				await settle()
 				expect(a.ytext.toString()).toBe(c.ytext.toString())
 				for (const one of [a, c]) expect(one.view.liveAgreeing).toBe(false)
+				// Each record whole, beside its values, and each change made or refused with a notice.
+				expect(byRecord(a)).toEqual(byRecord(c))
+				expect(Object.keys(byRecord(a)).sort()).toEqual(['name1', 'name2', 'name3', 'name4', 'name5', 'name6'])
+				for (const n of [1, 2, 3, 4, 5, 6]) expect(byRecord(a)[`name${n}`].B).toBe(`v${n}`)
+				const refused = notices.slice(told).filter((notice) => /wasn't made/.test(notice)).length
+				expect(a.session.structural + c.session.structural + refused).toBe(2)
 				for (const one of [a, c]) one.view.liveAttach(null)
 			},
 			holdWait + 5000
@@ -2332,27 +2339,27 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			both.b.session.type('C2', 'typed while holding')
 			await both.b.view.save()
-			const key = 'oxidian-sheet-held:f1'
-			const held = both.b.vault.app.loadLocalStorage(key) as { run: string; cells: string[] }
-			expect(held.cells).toEqual(['Sheet 1!C2'])
+			const saves = () => (both.b.vault.app.loadLocalStorage('oxidian-sheet-held') as Record<string, { run: string; name: string; cells: string[] }> | null) ?? {}
+			const held = saves().f1
+			expect([held.name, held.cells]).toEqual(['Budget', ['Sheet 1!C2']])
 			// The hold ends here (his change came): forgotten, the note saved as agreed from now.
 			both.deliver('b', true)
 			await settle()
 			both.deliver('a', true)
 			await settle()
 			expect(both.b.view.liveAgreeing).toBe(false)
-			expect(both.b.vault.app.loadLocalStorage(key)).toBeNull()
-			// Bound in a run that made the record: not told (another pane of this note may be holding still); bound in a later run: told.
+			expect(saves()).toEqual({})
+			// The plugin's start: one saved in this run isn't told (another pane may be holding still); one of an earlier
+			// run is, named, and forgotten.
 			const told = notices.length
-			const bind = async (record: unknown) => {
-				const opened = await openView({ Budget: both.b.vault.disk('Budget') }, 'Budget', (app) => app.saveLocalStorage(key, record))
-				opened.view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'f1' })
-				opened.view.liveAttach(null)
-			}
-			await bind(held)
+			const app = both.b.vault.app
+			app.saveLocalStorage('oxidian-sheet-held', { f1: held })
+			tellHeldSaves(app)
 			expect(notices.slice(told)).toEqual([])
-			await bind({ run: 'an earlier run', cells: held.cells })
+			app.saveLocalStorage('oxidian-sheet-held', { f1: { ...held, run: 'an earlier run' } })
+			tellHeldSaves(app)
 			expect(notices.slice(told)).toEqual(["Oxidian: Budget was last saved while it waited for another device's change of rows or columns, and Obsidian closed before that change came. What you typed in Sheet 1!C2 was saved where those cells were before the change, which may have moved their records: check them."])
+			expect(saves()).toEqual({})
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
@@ -2370,11 +2377,13 @@ describe('two people in one spreadsheet, live', () => {
 			expect(both.a.view.liveHeld()).toBe(true)
 			both.a.session.type('C2', 'typed while held')
 			await settle()
-			// (Exact while she hasn't his change yet: see `liveLeaving`.)
+			// (Exact while she hasn't his change yet: see `liveLeaving`. Said all the same, as it can't be told here.)
+			const told = notices.length
 			unload(both.a)
 			both.a.view.liveAttach(null)
 			await drain(both)
 			expect(byRecord(both.b).name2).toEqual({ B: 'v2', C: 'typed while held' })
+			expect(notices.slice(told)).toEqual(["Oxidian: sync stopped while Budget waited for another device's answer to a change of rows or columns made at the same moment. What you typed in Sheet 1!C2 was sent where those cells were before that answer, which may move their records: check them."])
 			both.b.view.liveAttach(null)
 		})
 

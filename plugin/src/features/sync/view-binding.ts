@@ -6,6 +6,10 @@ import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view
 interface Bound {
 	path: string
 	live: LiveText
+	/** The note's awareness: shared by every pane of the note on this device. */
+	awareness: LiveLink['awareness']
+	/** Hands the view its link again (what it advertises in the awareness, said again). */
+	relink: () => void
 }
 
 /**
@@ -117,7 +121,7 @@ export class ViewBindings {
 		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
-		const bound = { path } as Bound
+		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()) } as Bound
 		live = new LiveText(note, {
 			text: () => host.liveText(),
 			incoming: (text, arrived) => host.liveIncoming(text, arrived),
@@ -167,14 +171,16 @@ export class ViewBindings {
 		// none, or another note's): the base the file is merged against, as `EditorBindings.unbind` does.
 		const saved = (host as unknown as { lastSavedData?: string | null }).lastSavedData
 		const base = host.liveFile() === bound.path && typeof saved === 'string' ? saved : undefined
-		// The note first: it sends the view's last edits before anything of the device's awareness, and the view's
-		// letting go clears its part in that awareness at once. The other way round, others took it as gone before its
-		// last text came, and made a change it hadn't answered from a text without it (`barrier.ts`'s `leave`).
+		// The note first: its closing sends what is queued of it (every opening's, `live-notes.ts`), and the view's
+		// letting go then changes the device's awareness, which goes out at once. The other way round, the awareness
+		// could reach the others ahead of the last text (`barrier.ts`'s `leave`).
 		try {
 			if (left) bound.live.close()
 			else bound.live.release(base)
 		} finally {
 			host.liveAttach(null)
+			// (Another pane of the note here shares that awareness, which the view's letting go cleared its part of.)
+			for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()
 		}
 	}
 

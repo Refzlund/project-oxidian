@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { textOf, Y } from '@oxidian/notes';
-import { fromBase64, LIMITS, toBase64 } from '@oxidian/protocol';
+import { decodeFrame, FRAME, fromBase64, LIMITS, toBase64 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
 import { EDITED_NOTES, NoteDocs } from './live-notes';
@@ -193,5 +193,56 @@ describe("an opening's callbacks", () => {
 			}
 			expect({ event, heard }).toEqual({ event, heard: ['first', 'second'] });
 		}
+	});
+});
+
+describe('closing an opening', () => {
+	/** Notes over a socket that keeps what goes out, by kind, in order; the clock moves only by `later`. */
+	function overSocket() {
+		const sent: string[] = [];
+		let timers: (() => void)[] = [];
+		let now = 0;
+		const clock = { now: () => now, after: (_ms: number, fn: () => void) => (timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
+		const kind = (data: string | Uint8Array) => (typeof data === 'string' ? (JSON.parse(data) as { t: string }).t : decodeFrame(data)?.type === FRAME.awareness ? 'awareness' : 'update');
+		const conn = { connected: true, send: (data: string | Uint8Array) => (sent.push(kind(data)), true) };
+		const api = { noteState: async () => ({ update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) }) };
+		const notes = new NoteDocs(api as unknown as Api, new MemoryStore(), conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+		const opened = { t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) } as never;
+		return { notes, sent, opened, runTimers: () => timers.splice(0).forEach((fn) => fn()), later: () => void (now += 60_000) };
+	}
+
+	/**
+	 * An edit waiting for its batch (one went out a moment ago), then the opening closes and the device's awareness
+	 * changes: as \`ViewBindings.unbind\` lets a sheet go. What others receive, from the edit on.
+	 */
+	async function closeWithEditWaiting(openings: number) {
+		const { notes, sent, opened, runTimers, later } = overSocket();
+		const opening = Array.from({ length: openings }, () => notes.open('n1'));
+		await Bun.sleep(0);
+		notes.handle(opened);
+		const handles = await Promise.all(opening);
+		const [first] = handles;
+		// (A while after opening: the awareness goes out at once when it changes, as it does after a quiet spell.)
+		later();
+		first.text.insert(0, 'a');
+		await Bun.sleep(0);
+		first.text.insert(1, 'b');
+		const from = sent.length;
+		first.close();
+		first.awareness.setLocalStateField('sheetLive', null);
+		runTimers();
+		await Bun.sleep(0);
+		return sent.slice(from);
+	}
+
+	test("the last edits go before anything of the device's awareness: the note open once", async () => {
+		const after = await closeWithEditWaiting(1);
+		expect(after[0]).toBe('update');
+	});
+
+	test("the last edits go before anything of the device's awareness: the note open twice here (another pane), the other staying", async () => {
+		const after = await closeWithEditWaiting(2);
+		expect(after.filter((k) => k !== 'close')[0]).toBe('update');
+		expect(after).toContain('awareness');
 	});
 });

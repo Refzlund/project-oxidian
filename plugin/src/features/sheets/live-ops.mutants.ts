@@ -32,7 +32,8 @@ const tests = {
 	format: { cwd: 'plugin', file: 'src/features/sheets/format.test.ts' },
 	barrier: { cwd: 'plugin', file: 'src/features/sheets/barrier.test.ts' },
 	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' },
-	binding: { cwd: 'plugin', file: 'src/features/sync/view-binding.test.ts' }
+	binding: { cwd: 'plugin', file: 'src/features/sync/view-binding.test.ts' },
+	notes: { cwd: 'packages/sync-client', file: 'src/live-notes.test.ts' }
 } as const
 
 /** One guard broken: in `file` (from the repository), `find` (found exactly once) becomes `replace`. */
@@ -58,6 +59,7 @@ const format = 'plugin/src/features/sheets/format.ts'
 const barrier = 'plugin/src/features/sheets/barrier.ts'
 const session = 'plugin/src/features/sheets/session.svelte.ts'
 const binding = 'plugin/src/features/sync/view-binding.ts'
+const liveNotes = 'packages/sync-client/src/live-notes.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -196,7 +198,7 @@ const mutants: Mutant[] = [
 	{ name: 'view: a pane closed while holding let go before the change came', file: view, find: `${T2}await this.#agreedBeforeLeaving()\n`, replace: '', test: 'view' },
 	{ name: 'view: a closed pane waits on after the change came', file: view, find: `${T2}this.#settled()\n${T2}// (An answer, or a change made once agreed, goes out at once.)`, replace: `${T2}// (An answer, or a change made once agreed, goes out at once.)`, test: 'view' },
 	{ name: 'view: a closed pane whose wait ran out waits on', file: view, find: `${T2}this.#live?.changed()\n${T2}this.#settled()\n`, replace: `${T2}this.#live?.changed()\n`, test: 'view' },
-	{ name: 'view: a closed pane let go under it (sync stopping) waits on', file: view, find: `${T2}if (link?.fileId) this.#tellHeldAtSave(link.fileId)\n${T2}this.#settled()\n`, replace: `${T2}if (link?.fileId) this.#tellHeldAtSave(link.fileId)\n`, test: 'view' },
+	{ name: 'view: a closed pane let go under it (sync stopping) waits on', file: view, find: `${T2}this.#joinAgreement(link)\n${T2}this.#settled()\n`, replace: `${T2}this.#joinAgreement(link)\n`, test: 'view' },
 	{ name: 'view: a closed pane waits though it holds for nothing', file: view, find: 'if (!this.#settling && this.#holds()) {', replace: 'if (!this.#settling && this.#live) {', test: 'view' },
 	{ name: 'view: a pane let go twice waits on the second time only', file: view, find: 'if (!this.#settling && this.#holds()) {', replace: 'if (this.#holds()) {', test: 'view' },
 	{ name: "view: a closed pane holding for a race's answer not waited for", file: view, find: 'return !!this.#live && (!!this.#barrier?.answered || this.#held !== null)', replace: 'return !!this.#live && !!this.#barrier?.answered', test: 'view' },
@@ -210,12 +212,16 @@ const mutants: Mutant[] = [
 	{ name: "view: sync stopping drops a race's hold, and what was typed during it", file: view, find: `${T2}this.#stopHolding()\n${T2}const barrier = this.#barrier\n`, replace: `${T2}const barrier = this.#barrier\n`, test: 'view' },
 	{ name: 'view: one slow to answer but heard from lately taken as away', file: view, find: 'if (barrier.unanswered.some((client) => Date.now() - (awareness?.meta.get(client)?.lastUpdated ?? 0) < awayAfter)) {', replace: 'if (false) {', test: 'view' },
 	{ name: 'view: cells saved while holding not remembered', file: view, find: `${T2}this.#heldAtSave(written)\n`, replace: '', test: 'view' },
-	{ name: 'view: cells saved while holding never named at the next opening', file: view, find: `${T2}if (link?.fileId) this.#tellHeldAtSave(link.fileId)\n`, replace: '', test: 'view' },
-	{ name: 'view: cells saved while holding named in the run that saved them (another pane may hold still)', file: view, find: 'if (!held?.cells?.length || held.run === thisRun) return', replace: 'if (!held?.cells?.length) return', test: 'view' },
+	{ name: "view: cells saved while holding never named at the next run's start", file: view, find: `${T}if (!earlier.length) return\n`, replace: `${T}return\n`, test: 'view' },
+	{ name: 'view: cells saved while holding named in the run that saved them (another pane may hold still)', file: view, find: '.filter(([, held]) => held.run !== thisRun)', replace: '.filter(() => true)', test: 'view' },
 	{ name: 'view: cells saved while holding not forgotten once the hold ends here', file: view, find: `${T2}this.#forgetHeldAtSave()\n`, replace: '', test: 'view' },
 	{ name: 'view: nothing on disk before the wait (a pane closed, then Obsidian quitting, loses it)', file: view, find: `${T3}await this.save()\n`, replace: '', test: 'view' },
 	{ name: 'barrier: one letting go answers the intents it deferred once its own change ends', file: barrier, find: `${T2}if (this.#leaving) return\n`, replace: '', test: 'barrier' },
 	{ name: "bindings: a view let go before its note (its awareness ahead of its last text)", file: binding, find: `${T3}if (left) bound.live.close()\n${T3}else bound.live.release(base)\n${T2}} finally {\n${T3}host.liveAttach(null)\n`, replace: `${T3}host.liveAttach(null)\n${T2}} finally {\n${T3}if (left) bound.live.close()\n${T3}else bound.live.release(base)\n`, test: 'binding' },
+	{ name: "notes: another opening of the note kept, the closing one's last edits wait behind the device's awareness", file: liveNotes, find: `${T3}this.sendNow(fileId);\n${T3}if (--entry.refs > 0) return;\n`, replace: `${T3}if (--entry.refs > 0) return;\n${T3}this.sendNow(fileId);\n`, test: 'notes' },
+	{ name: 'bindings: another pane of the note left out of the agreement when one lets go', file: binding, find: `${T3}for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()\n`, replace: '', test: 'binding' },
+	{ name: 'view: sync stopping during a race hold sends what was typed without a word', file: view, find: 'if (cells.length) new Notice(`Oxidian: sync stopped while', replace: 'if (false) new Notice(`Oxidian: sync stopped while', test: 'view' },
+	{ name: 'view: a race hold told against the text agreed, not its own as it began', file: view, find: 'maxAnswerWait), base: this.data }', replace: 'maxAnswerWait), base: this.#agreed }', test: 'view' },
 	{ name: "bindings: a renamed note's view no longer synced", file: binding, find: 'valid: () => host.liveFile() === bound.path,', replace: 'valid: () => host.liveFile() === path,', test: 'binding' },
 	{ name: 'bindings: what a view holds back not sent as it lets go', file: binding, find: `${T2}host.liveLeaving?.()\n`, replace: '', test: 'binding' },
 	{ name: 'bindings: a closed view let go before it took in what it waits for', file: binding, find: 'const settling = now ? null : host.liveSettling?.()', replace: 'const settling = null', test: 'binding' },
