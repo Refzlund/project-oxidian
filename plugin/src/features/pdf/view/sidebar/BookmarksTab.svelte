@@ -2,12 +2,14 @@
 	The Bookmarks tab (design → Bookmarks): the companion note's bookmarks in their stored order. Click goes
 	there; rename in place (double-click, F2 or the menu); drag to reorder, or Alt+Up/Down; delete with the
 	row's button, Delete, or the menu. Right-click or a long-press opens the menu, which also moves rows on
-	phones, where dragging isn't offered.
+	phones, where dragging isn't offered. A drag carries only a private type (`list-drag.ts`): a bookmark's name
+	is the PDF's own outline heading until renamed, and dropped on a note it inserts nothing.
 -->
 <script lang="ts">
 	import { Menu, Platform, setIcon } from 'obsidian'
 	import { tick } from 'svelte'
 	import { longPressMenu } from '../../../../shared/long-press'
+	import { droppedRows, isListDrag, startListDrag, whenDragsEnd } from './list-drag'
 	import { dropIndex, moveItem } from './reorder'
 	import type { SidebarBookmark, SidebarSource } from './source'
 
@@ -30,7 +32,10 @@
 	let renaming = $state<string | null>(null)
 	/** The name typed so far. */
 	let draft = $state('')
-	/** The row being dragged, and where it would land. */
+	/**
+	 * The row being dragged from this list, and where it would land: only what the rows show. A drop moves the
+	 * bookmark its own data names.
+	 */
 	let dragging = $state<{ from: number; over: number; lower: boolean } | null>(null)
 	/** The rows' buttons by bookmark id, for keeping the focus on a row when it is drawn again. */
 	const rowButtons: Record<string, HTMLElement> = {}
@@ -114,6 +119,22 @@
 		return e.clientY > rect.top + rect.height / 2
 	}
 
+	/**
+	 * Drops the bookmark a drag from this list carries next to the row at `index`: before it on its upper half,
+	 * after it on its lower.
+	 */
+	function drop(e: DragEvent, index: number): void {
+		const id = droppedRows(e.dataTransfer, uid)?.[0]
+		const from = bookmarks.findIndex((bookmark) => bookmark.id === id)
+		if (from < 0) return
+		e.preventDefault()
+		dragging = null
+		move(from, dropIndex(from, index, lowerHalf(e)))
+	}
+
+	/** Ends this list's drag when any drag ends, is dropped anywhere, or another starts (`whenDragsEnd`). */
+	const endDrags = (el: HTMLElement) => whenDragsEnd(el.ownerDocument, () => (dragging = null))
+
 	const focusInput = (el: HTMLInputElement) => {
 		el.focus()
 		el.select()
@@ -127,7 +148,7 @@
 
 <div class="oxidian-pdf-sidebar-scroll">
 	{#if bookmarks.length}
-		<ul class="oxidian-pdf-sidebar-list" aria-labelledby={labelId} {@attach longPressMenu()}>
+		<ul class="oxidian-pdf-sidebar-list" aria-labelledby={labelId} {@attach longPressMenu()} {@attach endDrags}>
 			{#each bookmarks as bookmark, index (bookmark.id)}
 				<li
 					class={[
@@ -142,22 +163,14 @@
 					oncontextmenu={(e) => openMenu(e, bookmark, index)}
 					ondragstart={(e) => {
 						dragging = { from: index, over: index, lower: false }
-						e.dataTransfer?.setData('text/plain', bookmark.name)
-						if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+						if (e.dataTransfer) startListDrag(e.dataTransfer, uid, [bookmark.id])
 					}}
 					ondragover={(e) => {
-						if (!dragging) return
+						if (!dragging || !isListDrag(e.dataTransfer)) return
 						e.preventDefault()
 						dragging = { ...dragging, over: index, lower: lowerHalf(e) }
 					}}
-					ondrop={(e) => {
-						if (!dragging) return
-						e.preventDefault()
-						const from = dragging.from
-						dragging = null
-						move(from, dropIndex(from, index, lowerHalf(e)))
-					}}
-					ondragend={() => (dragging = null)}
+					ondrop={(e) => drop(e, index)}
 				>
 					<span class="oxidian-pdf-sidebar-row-icon" aria-hidden="true" {@attach icon('lucide-bookmark')}></span>
 					{#if renaming === bookmark.id}

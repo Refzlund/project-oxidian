@@ -202,7 +202,7 @@ describe('notes sync keeps on demand, in the tools', () => {
 	test('*PDF to Markdown* with highlights refuses before it reads the PDF or saves a picture', async () => {
 		const { v, a } = await vaultWith({ [main]: note(false) }, false)
 		const progress: string[] = []
-		const choices = { pageLinks: true, pictures: true, highlights: true, recognise: false }
+		const choices = { pageLinks: true, pictures: true, highlights: true, comments: true, recognise: false }
 		await expect(markdownAction(v.app as never, a as never, choices, (text) => progress.push(text))).rejects.toThrow('isn’t on this device')
 		expect(progress).toEqual([])
 		expect(v.record.writes).toEqual([])

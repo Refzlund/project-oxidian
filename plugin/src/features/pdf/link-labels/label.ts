@@ -1,5 +1,7 @@
 import { findPdfLinks, isPdfLinkpath, parseTarget, writePageList } from '../core/link'
+import { breakBraces, plainLine } from '../core/markdown-escape'
 import { defaultSourceTemplate, sourceLabel } from '../core/source'
+import { labelOf } from '../own/labels'
 
 /*
 	──────────────────────────────
@@ -13,9 +15,12 @@ import { defaultSourceTemplate, sourceLabel } from '../core/source'
 	→ KEY: the label is the default source label (`core/source.ts`) with only what a link names: the file's name
 	  and the page. Never the person's own *Link and quote formats* template: without opening the PDF its author
 	  and title are unknown, and a template such as `{author} ({year}), p. {page}` would then name no PDF at all.
-	→ KEY: pages are the PDF's physical page numbers, as the link writes them, never its page labels (`iii`):
-	  those are known only while some pane has the PDF open, and a note must read the same whether or not one
-	  does. Upgrade path: a vault-wide cache of page labels, read once per PDF, could feed `page` here.
+	→ KEY: a page reads as the PDF's own label (`p. iii`) where its companion note keeps them: a view that read
+	  them remembers them there (`own/labels.ts`), and `page-labels.ts` reads them for links. Otherwise, and
+	  for a page without one, as its number. Links themselves keep the page's place (`#page=5`).
+	→ GOTCHA: labels are the PDF's text, read from a note: one plain line each, and their braces broken
+	  (`breakBraces`), or a label `{{…}}` would be worked out by Reading view as a note variable
+	  (`core/markdown-escape.ts`).
 	→ NOTE: a link naming no page reads as the file's name (`#rect=…` alone, `#id=h1`), except an `#id=` whose
 	  annotation is in a companion note already read: one open in a view or an embed edited in place, or read
 	  for an embed (`pageOfId`). A companion note is never read just to draw a link, so the same `#id=` link
@@ -32,17 +37,21 @@ export type PageOfId = (id: string) => number | null
  * @param subpath - the link's subpath, with or without its `#`, read with `core/link.ts`
  * @param pageOfId - for a link naming no page but an `id=`: its annotation's page, when a note already read
  *   has it. A page the link names wins, so a link that names one reads the same whatever is open.
+ * @param labels - the PDF's own page labels, one per page (`page-labels.ts`); null or absent for numbers
  * @example pdfLinkLabel('Paper.pdf', '#page=3&selection=12,0,14,30') === 'Paper, p. 3'
  */
-export function pdfLinkLabel(file: string, subpath: string, pageOfId?: PageOfId): string {
+export function pdfLinkLabel(file: string, subpath: string, pageOfId?: PageOfId, labels?: readonly string[] | null): string {
 	const target = parseTarget(subpath)
 	const pages = target.pages && target.pages.length > 1 ? target.pages : null
+	// (The PDF's text: one plain line, its braces broken; see above.)
+	const shown = (page: number) => breakBraces(plainLine(labelOf(labels, page)).trim() || String(page))
 	if (!pages) {
 		const page = target.page ?? (target.id ? pageOfId?.(target.id) : null) ?? undefined
-		return sourceLabel(defaultSourceTemplate, { file, page })
+		return sourceLabel(defaultSourceTemplate, { file, page: page === undefined ? undefined : shown(page) })
 	}
-	// En dashes between a range's ends, a space after each comma: as a page range is typeset.
-	const list = writePageList(pages).replace(/-/g, '–').replace(/,/g, ', ')
+	// En dashes between a range's ends, a space after each comma: as a page range is typeset. The labels go in
+	// last, so dashes and commas of their own stay as they are.
+	const list = writePageList(pages).replace(/-/g, '–').replace(/,/g, ', ').replace(/\d+/g, (page) => shown(Number(page)))
 	return sourceLabel(defaultSourceTemplate.replace('p. {page}', 'pp. {page}'), { file, page: list })
 }
 

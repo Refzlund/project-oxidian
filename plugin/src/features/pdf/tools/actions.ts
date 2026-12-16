@@ -12,7 +12,7 @@
 */
 
 import { Notice, type App, type TFile } from 'obsidian'
-import { pdfToMarkdown } from '../convert/markdown'
+import { pdfToMarkdown, type AnnotationsInput } from '../convert/markdown'
 import { emptyCompanion } from '../core/companion'
 import { placedAnnotations } from '../embed/layers'
 import { isShownHighlight, type Companion, type HighlightAnnotation, type PageNumber, type UserRect } from '../core/types'
@@ -34,6 +34,7 @@ import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, t
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
+import { markdownComments } from './markdown-comments'
 import { canvasReencoder } from './reencode'
 import type { InputPdf } from './session.svelte'
 import { besideOf, ensureFolder, freePath, openResult, readCompanion, sha256Hex, writeNewFile } from './vault-io'
@@ -408,6 +409,8 @@ export interface MarkdownChoices {
 	pictures: boolean
 	/** The companion note's highlights, as quote callouts with their links. */
 	highlights: boolean
+	/** The comment threads, with their replies, under the highlight or text they're on, or on their page. */
+	comments: boolean
 	/** Read the text of pages that have none (scans) with OCR, when OCR is available; otherwise they are pictures. */
 	recognise: boolean
 }
@@ -417,11 +420,11 @@ const pictureDpi = 150
 
 /**
  * *PDF to Markdown*: a new note next to the PDF, opened.
- * @throws NotesNotHere, before the PDF is read or any picture saved, when highlights are asked for and a note
- *   holding them isn't on this device and can't be downloaded
+ * @throws NotesNotHere, before the PDF is read or any picture saved, when highlights or comments are asked for
+ *   and a note holding them isn't on this device and can't be downloaded
  */
 export async function markdownAction(app: App, input: InputPdf, choices: MarkdownChoices, progress: (text: string) => void): Promise<TFile> {
-	const highlights = choices.highlights ? await companionHighlights(app, input.file) : []
+	const annotations = await markdownAnnotations(app, input.file, choices)
 	const { folder, base } = besideOf(input.file)
 	const notePath = freePath(app, folder, base, 'md')
 	const lib = await loadPdfLib()
@@ -449,7 +452,7 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 		}
 		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`), scans?.read)
 		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
-		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(highlights.length ? { annotations: { highlights } } : {}) })
+		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(annotations ? { annotations } : {}) })
 		const note = await app.vault.create(notePath, text)
 		openResult(app, note)
 		new Notice(markdownOutcome(note.name, extracted, scans?.problem()), extracted.recognised.length ? 10_000 : undefined)
@@ -511,12 +514,20 @@ function scanReader(app: App, doc: PdfDocument, progress: (text: string) => void
 }
 
 /**
- * The highlights in a PDF's companion note, for *PDF to Markdown*: on the pages they are on now (ones made
- * against an older page numbering brought forward; ones whose page is gone left out).
+ * What *PDF to Markdown* writes at the end of the note, as chosen: the companion note's highlights, and its comment
+ * threads where their pins are (`markdown-comments.ts`), with the text comments on text mark. On the pages they
+ * are on now (ones made against an older page numbering brought forward; ones whose page is gone left out).
+ *
+ * @returns null when neither was chosen, or the note holds none
+ * @throws NotesNotHere when either was chosen and a note holding them isn't on this device and can't be downloaded
  */
-async function companionHighlights(app: App, pdf: TFile): Promise<HighlightAnnotation[]> {
-	const { companion } = await readCompanion(app, pdf.path)
-	return companion ? markdownHighlights(companion) : []
+async function markdownAnnotations(app: App, pdf: TFile, choices: Pick<MarkdownChoices, 'highlights' | 'comments'>): Promise<AnnotationsInput | null> {
+	if (!choices.highlights && !choices.comments) return null
+	const { companion, text } = await readCompanion(app, pdf.path)
+	if (!companion) return null
+	const highlights = choices.highlights ? markdownHighlights(companion) : []
+	const { comments, passages } = choices.comments ? markdownComments(text, companion) : { comments: [], passages: [] }
+	return highlights.length || comments.length ? { highlights: [...highlights, ...passages], comments } : null
 }
 
 /**

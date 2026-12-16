@@ -4,6 +4,7 @@ import { Decoration, ViewPlugin, WidgetType, type DecorationSet, type EditorView
 import { editorInfoField, editorLivePreviewField, Keymap, type App, type TFile } from 'obsidian'
 import { notePath } from '../../../shared/editor'
 import { linksToLabel, pdfLinkLabel } from './label'
+import type { PageLabelSource } from './page-labels'
 
 /*
 	──────────────────────────────
@@ -15,6 +16,8 @@ import { linksToLabel, pdfLinkLabel } from './label'
 
 	→ GOTCHA: the widget takes its own clicks (`ignoreEvent`): Obsidian's link handling reads the text under the
 	  pointer, which the widget has replaced.
+	→ NOTE: a page reads as the PDF's own label once its companion note has been read for them (`page-labels.ts`):
+	  drawn as a number before then, and drawn again when the read is done.
 	→ NOTE: a click opens the link ONCE, though the widget carries Obsidian's `cm-hmd-internal-link` class:
 	  Obsidian's editor click handler (`onEditorClick`, 1.15) stops at any `contentEditable="false"` element on
 	  the way up, and CodeMirror gives every widget that isn't `editable` one. `editable` must stay false.
@@ -80,19 +83,28 @@ type PageOfAnnotation = (pdf: TFile, id: string) => number | null
  * The Live Preview extension labelling unaliased PDF links.
  * @param enabled - read on each change, so turning PDFs off stops it without a reload
  * @param pageOfId - what an unaliased `#id=` link reads, when its PDF's companion note is already read
+ * @param pageLabels - the PDF's own page labels, kept in its companion note; heard, so labels read after a link
+ *   was drawn are drawn again
  */
-export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId: PageOfAnnotation): Extension {
+export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId: PageOfAnnotation, pageLabels: PageLabelSource): Extension {
 	return ViewPlugin.fromClass(
 		class {
 			/** The labels drawn now. */
 			decorations: DecorationSet
 			/** The note the editor shows, as last seen: links resolve from it. */
 			#path: string
+			/** The page labels' `version` the labels were drawn with. */
+			#labelsSeen: number
+			/** Stops hearing the page labels change. */
+			#stopHearing: () => void
 
-			/** Labels the links visible when the editor opens. */
+			/** Labels the links visible when the editor opens; hears page labels read later. */
 			constructor(view: EditorView) {
 				this.#path = notePath(view.state)
-				this.decorations = labels(app, view, enabled, pageOfId)
+				this.#labelsSeen = pageLabels.version
+				this.decorations = labels(app, view, enabled, pageOfId, pageLabels)
+				// (An empty transaction brings `update`, which sees the new version.)
+				this.#stopHearing = pageLabels.onChange(() => view.dispatch({}))
 			}
 
 			/** Labels again when what's shown, edited, selected or parsed changed, or the note or mode did. */
@@ -104,7 +116,14 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId
 				const modeChanged = update.startState.field(editorLivePreviewField, false) !== update.state.field(editorLivePreviewField, false)
 				// The parser works in the background: a link is only known not to be code once it gets there.
 				const parsed = syntaxTree(update.startState) !== syntaxTree(update.state)
-				if (update.docChanged || update.viewportChanged || update.selectionSet || modeChanged || parsed || noteChanged) this.decorations = labels(app, update.view, enabled, pageOfId)
+				const labelsRead = pageLabels.version !== this.#labelsSeen
+				this.#labelsSeen = pageLabels.version
+				if (update.docChanged || update.viewportChanged || update.selectionSet || modeChanged || parsed || noteChanged || labelsRead) this.decorations = labels(app, update.view, enabled, pageOfId, pageLabels)
+			}
+
+			/** The editor closed: page labels aren't heard any more. */
+			destroy() {
+				this.#stopHearing()
 			}
 		},
 		{ decorations: (value) => value.decorations }
@@ -115,8 +134,9 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId
  * The labels for the unaliased PDF links in the visible part of the note, except the one being edited.
  * Exported for tests (`live-preview.test.ts`).
  * @param view - what's read of the editor: its state and the parts on screen
+ * @param pageLabels - the PDF's own page labels as known now (`page-labels.ts`)
  */
-export function labels(app: App, view: Pick<EditorView, 'state' | 'visibleRanges'>, enabled: () => boolean, pageOfId: PageOfAnnotation): DecorationSet {
+export function labels(app: App, view: Pick<EditorView, 'state' | 'visibleRanges'>, enabled: () => boolean, pageOfId: PageOfAnnotation, pageLabels: Pick<PageLabelSource, 'now'>): DecorationSet {
 	const { state } = view
 	if (!enabled() || !state.field(editorLivePreviewField, false)) return Decoration.none
 	const sourcePath = notePath(state)
@@ -132,7 +152,7 @@ export function labels(app: App, view: Pick<EditorView, 'state' | 'visibleRanges
 			if (isBeingEdited(state, start, end) || !isLinkText(state, textFrom)) continue
 			const file = app.metadataCache.getFirstLinkpathDest(link.linkpath, sourcePath)
 			if (file?.extension.toLowerCase() !== 'pdf') continue
-			const widget = new LabelWidget(app, pdfLinkLabel(file.name, link.subpath, (id) => pageOfId(file, id)), link.linkpath + link.subpath, sourcePath, hoverParent)
+			const widget = new LabelWidget(app, pdfLinkLabel(file.name, link.subpath, (id) => pageOfId(file, id), pageLabels.now(file)), link.linkpath + link.subpath, sourcePath, hoverParent)
 			builder.add(textFrom, textTo, Decoration.replace({ widget }))
 		}
 	}

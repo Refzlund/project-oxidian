@@ -2,10 +2,11 @@
 	──────────────────────────────
 	  Organise pages in the view's sidebar
 	──────────────────────────────
-	Registers the PDF view sidebar's *Organise pages* tab (widened into a grid) and the Pages tab's page-menu
-	items that collect into it: turn, duplicate, delete, insert a blank page, pages from a PDF or scanned
-	pages, and *Extract to a new PDF* (design → The sidebar, Changing the original). The work is in
-	`organise-sidebar.svelte.ts`, loaded on first use.
+	Registers the PDF view sidebar's *Organise pages* tab (widened into a grid) and what in the Pages tab
+	collects into it: the page-menu items (turn, duplicate, delete, insert a blank page, pages from a PDF or
+	scanned pages, and *Extract to a new PDF*) and the page mover, for pages dragged there or moved with
+	Alt+Up/Down (design → The sidebar, Changing the original). The work is in `organise-sidebar.svelte.ts`,
+	loaded on first use.
 
 	→ KEY: the sidebar knows its PDF only as a link path; which file and password a view has come from the
 	  view itself, through a view extension that keeps every open view's context.
@@ -19,7 +20,7 @@ import { registerPdfViewExtension, type PdfViewContext } from '../view/extension
 import { sidebarRegistry } from '../view/pdf-sidebar-source.svelte'
 import type { PageMenuItem, SidebarControl } from '../view/sidebar/registry.svelte'
 import type { SidebarSource } from '../view/sidebar/source'
-import type { PageAction, ViewLink } from './organise-sidebar.svelte'
+import type { CollectOutcome, PageAction, ViewLink } from './organise-sidebar.svelte'
 
 /** The organise tab's id: page-menu items show it after collecting. */
 export const organiseTabId = 'pdf-tools-organise'
@@ -54,6 +55,15 @@ function report(what: string): (error: unknown) => void {
 /** Words a page-menu label for the pages it is opened on: `Delete page`, `Turn 3 pages left`. */
 const forPages = (verb: string, pages: readonly PageNumber[], tail = '') => `${verb} ${pages.length === 1 ? 'page' : `${pages.length} pages`}${tail}`
 
+/** Says what came of collecting into the grid, and shows the tab when there is something to see there. */
+function shown(outcome: CollectOutcome, link: ViewLink, sidebar?: SidebarControl): void {
+	if (outcome === 'locked') new Notice(`${link.file.name} is protected: type its password in Organise pages, then choose again.`)
+	if (outcome === 'gone') new Notice('Those pages are already deleted in Organise pages.')
+	// A locked PDF is unlocked in the tab, so it is shown then too; and pages already where they'd go among the
+	// changes collected, which the Pages tab can't show (Alt+Up there would otherwise do nothing, and say nothing).
+	if (outcome === 'collected' || outcome === 'locked' || outcome === 'already') sidebar?.showTab(organiseTabId)
+}
+
 /** A page-menu item that collects an action into the organise grid, then shows it. */
 function collecting(app: App, id: PageAction, label: (pages: readonly number[]) => string, icon: string, when?: PageMenuItem['when']): PageMenuItem {
 	return {
@@ -68,11 +78,7 @@ function collecting(app: App, id: PageAction, label: (pages: readonly number[]) 
 			return Promise.all([organising(), id === 'insert-scan' ? import('./dialogs/open') : null])
 				.then(async ([module, dialogs]) => {
 					const scanPages = dialogs?.scanPagesFor(app, link.phone)
-					const outcome = await module.collect(app, source, link, pages, id, scanPages)
-					if (outcome === 'locked') new Notice(`${link.file.name} is protected: type its password in Organise pages, then choose again.`)
-					if (outcome === 'gone') new Notice('Those pages are already deleted in Organise pages.')
-					// A locked PDF is unlocked in the tab, so it is shown then too.
-					if (outcome === 'collected' || outcome === 'locked') sidebar?.showTab(organiseTabId)
+					shown(await module.collect(app, source, link, pages, id, scanPages), link, sidebar)
 				})
 				.catch(report('organising pages'))
 		}
@@ -141,4 +147,16 @@ export function registerOrganiseInSidebar(plugin: OxidianPlugin): void {
 		}
 	]
 	for (const item of items) plugin.register(sidebarRegistry.registerPageMenuItem(item))
+
+	plugin.register(
+		sidebarRegistry.registerPageMover({
+			move: (pages, place, source, sidebar) => {
+				const link = linkOf(app, source)
+				if (!link) return void new Notice('The PDF this sidebar shows isn’t open in a view.')
+				return organising()
+					.then(async (module) => shown(await module.collectMove(app, source, link, pages, place), link, sidebar))
+					.catch(report('moving pages'))
+			}
+		})
+	)
 }
