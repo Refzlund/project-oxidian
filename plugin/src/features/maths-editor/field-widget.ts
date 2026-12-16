@@ -654,7 +654,9 @@ function listenToHost(host: HTMLElement) {
 				field.executeCommand('undo')
 				return
 			}
-			const emptied = (event.key === 'Backspace' || event.key === 'Delete') && isEmpty(field)
+			// Not in LaTeX entry: what is typed after `\` is in the field, but its value leaves it out (`\do`
+			// typed in a new formula reads as empty), and the key is the entry's, to delete one of its letters.
+			const emptied = (event.key === 'Backspace' || event.key === 'Delete') && field.mode !== 'latex' && isEmpty(field)
 			if (!emptied) return
 			const formula = formulaOfHost(editor, host)
 			if (!formula) return
@@ -738,9 +740,14 @@ function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
 		const { inputType, data } = event as InputEvent
 		// Oxidian's conversion (`markConversion`), or a key whose own character isn't what MathLive inserted
 		// for it (its conversions). What no key typed has no `lastKey` (see `FieldBinding`).
+		// → GOTCHA: MathLive 0.111.4 reports an insertion it has no text for with its `inputType` as `data`
+		//   (`contentDidChange`, a Safari workaround): its own conversions (`>=` → `\ge`) so, and every letter
+		//   typed in LaTeX entry too. In the entry a key types itself, never a conversion; read as one, the next
+		//   Backspace undid it (the owner's `\do`: an older state of the field came back, the entry gone).
 		const marked = binding.conversion !== null && data === binding.conversion
 		if (marked) binding.conversion = null
-		binding.converted = inputType === 'insertText' && !!data && (marked || (binding.lastKey !== '' && data !== binding.lastKey))
+		const typedItself = field.mode === 'latex'
+		binding.converted = inputType === 'insertText' && !!data && !typedItself && (marked || (binding.lastKey !== '' && data !== binding.lastKey))
 		// Changes that didn't come through the keyboard (the phone's maths keyboard, commands) arrive only here.
 		commit()
 		// A taller or shorter formula changes its line's height.
