@@ -906,8 +906,9 @@ describe('entering and leaving a formula', () => {
 	test('a press on static maths puts the caret at that spot of the maths, which the field draws elsewhere', () => {
 		// happy-dom lays nothing out, so the boxes MathLive measures (`.ML__latex`) are set here, as measured in Obsidian:
 		// the drawing's maths at (100, 50); an inline field's 5 px right and 6 px down; a display field's at the left,
-		// where the drawing's is centred. MathLive's own answer for a point needs layout too, so it is a stand-in that
-		// keeps what it was asked.
+		// where the drawing's is centred. An element off the page has no box, as in a browser: the drawing must be
+		// measured before the cursor's move draws a formula starting its line anew. MathLive's own answer for a point
+		// needs layout too, so it is a stand-in that keeps what it was asked.
 		const asked: number[][] = []
 		const stop = runtime.configureField((field) => {
 			field.getOffsetFromPoint = (x: number, y: number) => {
@@ -919,18 +920,21 @@ describe('entering and leaving a formula', () => {
 		const measure = elements.getBoundingClientRect
 		let fieldMaths = { left: 0, top: 0 }
 		elements.getBoundingClientRect = function () {
-			if (!this.classList.contains('ML__latex')) return measure.call(this)
+			if (!this.classList.contains('ML__latex') || !this.isConnected) return measure.call(this)
 			const { left, top } = this.getRootNode() instanceof window.ShadowRoot ? fieldMaths : { left: 100, top: 50 }
 			return { left, top, right: left + 52, bottom: top + 30, width: 52, height: 30, x: left, y: top, toJSON() {} } as DOMRect
 		}
 		try {
 			for (const [note, field] of [
 				['Area $\\dfrac12\\cdot\\dfrac34$ now|', { left: 105, top: 56 }],
-				['Area\n$$\n\\dfrac12\\cdot\\dfrac34\n$$\nnow|', { left: 5, top: 56 }]
+				['Area\n$$\n\\dfrac12\\cdot\\dfrac34\n$$\nnow|', { left: 5, top: 56 }],
+				['|Area\n$\\dfrac12\\cdot\\dfrac34$ now', { left: 105, top: 56 }]
 			] as const) {
 				asked.length = 0
 				fieldMaths = field
-				const view = editor(note)
+				// Obsidian marks the cursor's line (`cm-active`) as CodeMirror's `highlightActiveLine` does.
+				const view = editor(note, { before: [highlightActiveLine()] })
+				view.focus()
 				const drawn = hostsOf(view)[0].querySelector('.ML__latex')!
 				// On the 3 of ¾: 25 px into the maths, its top 3 px above the maths' box (a numerator stands that high).
 				drawn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 125, clientY: 47 }) as unknown as Event)
@@ -966,6 +970,18 @@ describe('entering and leaving a formula', () => {
 			expect([note, hostsOf(view)[0] !== before]).toEqual([note, anew])
 			view.destroy()
 		}
+	})
+
+	test('a pick for a field that closed goes into its formula at its caret, also where opening it draws the formula anew', async () => {
+		// The palette's search took the focus, the field closed, and the note's cursor is on another line: opening the
+		// field again moves the cursor onto the formula's line, which draws a formula starting it anew (see above).
+		const view = editor('|Text\n$x$ after', { before: [highlightActiveLine()] })
+		view.focus()
+		const target = { host: hostsOf(view)[0], position: 1, anchor: null }
+		expect(insertLatex(view, 'y', target)).toBe(true)
+		await settle()
+		expect([view.state.doc.toString(), target.host.isConnected]).toEqual(['Text\n$xy$ after', false])
+		view.destroy()
 	})
 
 	test('several cursors never enter a field: the formula is one unit for them', () => {

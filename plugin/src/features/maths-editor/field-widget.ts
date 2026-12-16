@@ -384,7 +384,8 @@ function pointInField(at: ViewportPoint, drawn: DOMRect | null, field: Mathfield
  *   point pressed (viewport coordinates): on the drawing, the caret goes to the same spot of the maths in the
  *   field that replaces it (`pointInField`)
  * @returns whether the formula is now being edited: a field took the focus, or its LaTeX shows with the
- *   note's cursor in it (never in a read-only note)
+ *   note's cursor in it (never in a read-only note). The field may be in a new element, not `pressed`: find it by
+ *   its focus (`fieldTarget`).
  */
 export function openField(pressed: HTMLElement, at: 'start' | 'end' | number | ViewportPoint): boolean {
 	const pressedState = hostStates.get(pressed)
