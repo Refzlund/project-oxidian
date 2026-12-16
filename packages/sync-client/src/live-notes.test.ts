@@ -240,6 +240,8 @@ describe('closing an opening', () => {
 		const from = sent.length;
 		first.close();
 		first.awareness.setLocalStateField('sheetLive', null);
+		// (The task's own sends first, then the batch's timer, as in time: a timer never fires before them.)
+		await Bun.sleep(0);
 		runTimers();
 		await Bun.sleep(0);
 		return sent.slice(from);
