@@ -224,12 +224,17 @@ describe('access, batching and refusals', () => {
 		expect([large.notes.map((n) => n.fileId), large.large, large.later, large.missing]).toEqual([[small], [over, euro], [], []]);
 	});
 
-	test('a note longer than the cap is known as large after reading only as many segments as it takes', () => {
-		const bigId = idOf(arthur, 'Big.md');
-		const whole = serverText(bigId);
-		const segments = core().segments.layout(bigId).keys.length;
-		expect(segments).toBeGreaterThanOrEqual(3);
+	test('a note stored in segments is known as large after reading only as many of them as it takes', async () => {
+		// Three times the cap, so the cap is passed long before the last segment.
+		arthur.fs.put('Huge.md', `${'h'.repeat(1023)}\n`.repeat((3 * LIMITS.noteTextsNoteMax) / 1024));
+		await world.settle();
+		const hugeId = idOf(basia, 'Huge.md');
 		const notes = core().segments['notes'] as unknown as { text(key: string): string };
+		const keys = core().segments.layout(hugeId).keys;
+		const lengths = keys.map((key) => notes.text(key).length);
+		const whole = serverText(hugeId);
+		expect(keys.length).toBeGreaterThan(3);
+
 		const read = notes.text.bind(notes);
 		let reads = 0;
 		// Counted on the instance; deleting the own property afterwards brings back the class's method.
@@ -238,11 +243,17 @@ describe('access, batching and refusals', () => {
 			return read(key);
 		};
 		try {
-			expect(core().segments.textUpTo(bigId, 10)).toBeNull();
-			expect(reads).toBe(1);
+			// Longer than either of the first two segments, shorter than both together: known after exactly two.
+			expect(core().segments.textUpTo(hugeId, Math.max(lengths[0], lengths[1]))).toBeNull();
+			expect(reads).toBe(2);
 			reads = 0;
-			expect(core().segments.textUpTo(bigId, whole.length)).toBe(whole);
-			expect(reads).toBe(segments);
+			expect(core().segments.textUpTo(hugeId, whole.length)).toBe(whole);
+			expect(reads).toBe(keys.length);
+			// The route itself stops early too.
+			reads = 0;
+			expect((await answerFor([hugeId])).large).toEqual([hugeId]);
+			expect(reads).toBeGreaterThan(0);
+			expect(reads).toBeLessThan(keys.length);
 		} finally {
 			delete (notes as { text?: unknown }).text;
 		}

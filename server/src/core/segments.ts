@@ -53,7 +53,9 @@ export class NoteSegments {
 
 	/**
 	 * @description The whole note's text when it is at most `max` characters long, reading segments only until it
-	 *   knows: a 16-million-character note costs about `max` characters of loading, not the whole note.
+	 *   knows: a long note stored in segments costs about `max` characters of loading (plus one segment), not the
+	 *   whole note. A note stored as one segment is read whole (a note made by one update, `NoteSegments.create`,
+	 *   isn't split however long it is).
 	 * @param fileId - a live note
 	 * @param max - the longest text wanted, in UTF-16 code units
 	 * @returns the text, or null when it is longer than `max`

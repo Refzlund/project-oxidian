@@ -9,8 +9,11 @@ const BASE64_PIECE = 3 * 8192;
 /**
  * @description Standard base64 with padding.
  *   → GOTCHA: built in pieces and joined once. Appending four characters at a time made V8 keep a rope of tiny
- *   strings, about 19 bytes of heap per input byte (a 4 MiB note's text alone took 75-86 MB, close to a Durable
- *   Object's 128 MB), where this keeps about one.
+ *   strings, about 19 bytes of heap per input byte (a 4 MiB note's text took 78 MB under node, close to a Durable
+ *   Object's 128 MB; this way took 28 ms and no such growth).
+ *   → GOTCHA: both that rope and `apply`'s argument-count limit are V8's (workerd, Obsidian). The tests run on Bun,
+ *   which is JavaScriptCore: they prove the bytes are right, not the memory, and not the piece size's limit on V8.
+ *   Measure under node before changing how this builds its text or raising `BASE64_PIECE`.
  * @param bytes - any bytes
  * @returns the text, `=`-padded to a multiple of 4
  * @example toBase64(new Uint8Array([104, 105])) // 'aGk='
