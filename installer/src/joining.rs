@@ -37,6 +37,7 @@ use crate::failure::{Context, Failure, Result, fail};
 use crate::join::JoinTarget;
 use crate::join_choices::{Choices, FolderChoice};
 use crate::journal::{self, ClaimNames, Held, Journal, Opened, State};
+use crate::obsidian_step::Obsidian;
 use crate::obsidian_version::Version;
 use crate::pairing::JoinChoices;
 use crate::places::Places;
@@ -102,6 +103,14 @@ fn no_answer(vault: &str, why: &dyn std::fmt::Display) -> String {
 /** @description The batch in Obsidian's settings didn't go in (design §4, step 16). */
 fn not_stored(vault: &str, why: &dyn std::fmt::Display) -> String {
     format!("Setup joined \u{ab}{vault}\u{bb} and downloaded its files, but couldn't save this computer's key in Obsidian's settings ({why}). {RUN_AGAIN}")
+}
+
+/** @description A resumed join's folder holds something that isn't setup's now: left alone, the join kept. */
+fn not_setups(vault: &str, folder: &Path) -> String {
+    format!(
+        "Setup didn't finish joining \u{ab}{vault}\u{bb}, and the folder it was putting the vault in, {}, now holds other files, so setup left it alone. Empty that folder or move it away, then run this setup file again.",
+        folder.display()
+    )
 }
 
 /** @description The vault list couldn't take the vault under setup's id (step 17). */
@@ -207,6 +216,8 @@ pub trait Effects: Sync {
     fn claim(&self, target: &JoinTarget, request: &ClaimRequest) -> Claimed;
     /** @description Signs in, reads the vault's list and downloads what this computer keeps (`presync::download`). */
     fn files(&self, download: Download, progress: OnProgress, skip: &dyn Fn() -> bool) -> Fetched;
+    /** @description `obsidian_step::ensure`: Obsidian installed and current (a resumed join checks it again). */
+    fn obsidian(&self, ui: &dyn Ui) -> Result<Obsidian>;
     /** @description Whether Obsidian runs now. */
     fn obsidian_running(&self) -> bool;
     /** @description Close Obsidian (remembering the vaults it had open). */
@@ -269,6 +280,12 @@ impl Effects for RealEffects<'_> {
         }
     }
 
+    fn obsidian(&self, ui: &dyn Ui) -> Result<Obsidian> {
+        crate::obsidian_step::ensure(ui, self.places, &crate::http::agent(), self.reopen)
+    }
+
+    // → NOTE: untested here: a test sandbox never sees Obsidian running (places.rs), so the flow's tests answer this
+    //   through their stand-in, and only a Windows Sandbox run grades the real check.
     fn obsidian_running(&self) -> bool {
         crate::obsidian_app::is_running(self.places)
     }
@@ -446,11 +463,47 @@ pub fn join(ui: &dyn Ui, effects: &dyn Effects, places: &Places, held: Held, sta
  *   asking nothing again. Obsidian is installed and current by now.
  * @throws as `join`; `USED_LINK` when an earlier claim never landed and the code was used since
  */
-pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journal) -> Result<Joined> {
+pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, journal: Journal) -> Result<(Obsidian, Joined)> {
     let vault_label = crate::join_server::label(&journal.vault_name, "Vault");
-    let build = std::fs::read(journal.folder.join(OWN_MANIFEST)).ok().and_then(|bytes| vault_plugin(Some(&bytes)).ok()).unwrap_or_default();
     eprintln!("[oxidian-setup] resuming a join from {:?}", journal.state);
-    after_claim(ui.progress().close_cancel(), &vault_label)?;
+    if !still_setups(&journal.folder, &journal) {
+        // The journal stays: once the folder is emptied or moved, the same file finishes the join.
+        return Err(fail(not_setups(&vault_label, &journal.folder)));
+    }
+    // From here every stop may leave a used code behind: `after_claim` says how to finish, Cancel included.
+    let progress = ui.progress();
+    progress.open_cancel();
+    let obsidian = after_claim(effects.obsidian(ui), &vault_label)?;
+    // Reports a Cancel given while Obsidian was checked, in the same step that refuses one from now on.
+    after_claim(progress.close_cancel(), &vault_label)?;
+    resume_join(ui, effects, held, journal, &vault_label).map(|joined| (obsidian, joined))
+}
+
+/**
+ * @description Whether a resumed join may write into `folder`: it is missing or empty, or holds setup's own marks for
+ *   THIS join (the pending marker for its vault, the seed for its device, or the join file with its code). Anything
+ *   else was put there since (the person reused the folder), and writing the vault list for it would take over its
+ *   entry (`with_vault_as` drops an entry for the same folder).
+ */
+fn still_setups(folder: &Path, journal: &Journal) -> bool {
+    if crate::vault_files::is_free(folder) {
+        return true;
+    }
+    let json = |file: &str| std::fs::read(folder.join(file)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let server = journal.server.trim_end_matches('/');
+    let pending = json(PENDING_FILE).is_some_and(|p| p["server"].as_str().map(|s| s.trim_end_matches('/')) == Some(server) && p["vault"] == journal.vault.as_str());
+    let seed = std::fs::read_to_string(folder.join(crate::presync::SEED_FILE))
+        .ok()
+        .and_then(|text| text.lines().next().and_then(|head| serde_json::from_str::<serde_json::Value>(head).ok()))
+        .is_some_and(|head| journal.device.as_ref().is_some_and(|device| head["deviceId"] == device.device_id.as_str()));
+    let join_file = json(JOIN_FILE).is_some_and(|j| j["code"] == journal.code.as_str() && j["vault"] == journal.vault.as_str());
+    pending || seed || join_file
+}
+
+/** @description Resume flow R once Obsidian is checked: the claim again (`claiming`), then the rest. */
+fn resume_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journal, vault_label: &str) -> Result<Joined> {
+    let vault_label = vault_label.to_string();
+    let build = std::fs::read(journal.folder.join(OWN_MANIFEST)).ok().and_then(|bytes| vault_plugin(Some(&bytes)).ok()).unwrap_or_default();
     if journal.state == State::Claiming {
         ui.step(Step::Join, StepState::Running);
         ui.progress().update("Adding this computer to the vault", None);
@@ -469,7 +522,8 @@ pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Journ
                 return if folder.join(JOIN_FILE).exists() {
                     Ok(Joined::AsBefore { written: Some((folder, None)) })
                 } else {
-                    Err(fail(format!("Setup couldn't finish joining \u{ab}{vault_label}\u{bb}: the vault's folder is gone. Ask the person who sent you the link to make a new one.")))
+                    // The code wasn't used (the claim was refused) and the journal is gone: a new run starts afresh.
+                    Err(fail(format!("Setup couldn't finish joining \u{ab}{vault_label}\u{bb}: the folder it was putting the vault in is gone. Run this setup file again: the link still works.")))
                 };
             }
             Claimed::NoAnswer(e) => return Err(fail(no_answer(&vault_label, &e))),
@@ -614,8 +668,10 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
             if report.ended == Ended::Refused && report.refusal.as_ref().is_some_and(|r| r.code.as_deref() == Some("revoked")) {
                 return Ok(None);
             }
+            // Files the plugin fetches because their names clash on this disk count as not here yet.
+            let left = (report.case_clashes + report.lookalikes) as u64;
             Synced {
-                files_total: Some(report.files_total),
+                files_total: Some(report.files_total + left),
                 files_here: report.files_done,
                 invalid_names: report.invalid_names,
                 left_in_place: report.left_in_place,

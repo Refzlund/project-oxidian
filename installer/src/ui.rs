@@ -149,7 +149,10 @@ pub struct Synced {
     pub invalid_names: usize,
     /** Files setup found in the vault already and left as they were (Oxidian syncs them). */
     pub left_in_place: u64,
-    /** The disk had no room for the attachments: setup downloaded the notes only (`files_*` count notes). */
+    /**
+     * The disk had no room for the attachments: setup downloaded the notes only (and Oxidian's own files). The finish
+     * then names no count, only that the notes are here (`files_text`) and that the rest wasn't (`space_text`).
+     */
     pub notes_only: bool,
     /**
      * How far this computer's clock is from the server's, in milliseconds (positive: the computer is behind), when
@@ -266,12 +269,12 @@ impl Finished {
     pub fn files_text(&self) -> Option<String> {
         let synced = self.synced.as_ref()?;
         let Some(total) = synced.files_total else { return Some("Oxidian downloads whatever of the vault's files isn't here yet when Obsidian opens.".to_string()) };
-        // Notes only (no room): the counts are the notes', so they are named so; `space_text` says the rest.
-        let (one, many) = if synced.notes_only { ("note", "notes") } else { ("file", "files") };
-        let things = |n: u64| if n == 1 { format!("1 {one}") } else { format!("{} {many}", count(n)) };
+        let things = |n: u64| if n == 1 { "1 file".to_string() } else { format!("{} files", count(n)) };
         match (total, synced.files_here.min(total)) {
             (0, _) => None,
-            (1, 1) => Some(format!("The vault's 1 {one} is here.")),
+            // Notes only (no room): the count also holds Oxidian's own files, so none is named; `space_text` warns.
+            (total, here) if synced.notes_only && here == total => Some("The vault's notes are here.".to_string()),
+            (1, 1) => Some("The vault's 1 file is here.".to_string()),
             (total, here) if here == total => Some(format!("All {} are here.", things(total))),
             (total, here) => Some(format!("{} of {} are here; Oxidian downloads the rest when Obsidian opens.", count(here), things(total))),
         }
@@ -786,7 +789,7 @@ mod tests {
 
         // No room for the attachments: the counts are notes, and a warning says what to do.
         finished.synced = Some(Synced { files_total: Some(1040), files_here: 1040, invalid_names: 0, left_in_place: 0, notes_only: true, clock_skew_ms: None });
-        assert_eq!(finished.files_text().as_deref(), Some("All 1,040 notes are here."));
+        assert_eq!(finished.files_text().as_deref(), Some("The vault's notes are here."));
         assert!(finished.space_text().unwrap().contains("downloaded only its notes") && finished.warns());
         finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None });
         assert_eq!(finished.space_text(), None);

@@ -465,6 +465,22 @@ describe('setup joins the vault before Obsidian opens', () => {
 			expect(existsSync(box.at('AppData', 'Roaming', 'obsidian', 'Local Storage'))).toBe(false);
 		}, 120_000);
 
+		test('a claim refused with 400 after the folder is written: that one folder is listed, its join file with the answers', async () => {
+			standIn.intercept = (request, url) =>
+				request.method === 'POST' && url.pathname.endsWith('/claim') ? Response.json({ error: 'bad-request' }, { status: 400 }) : undefined;
+			try {
+				const { joinFile, target, box } = await asBefore('Refused claim', 'the claim was refused (the server answered 400 (bad-request))', { target: viaStandIn });
+				expect(joinFile).toEqual(answered(target, 'Refused claim'));
+				// One folder, the one written before the claim, listed in Obsidian's vault list (not a second copy).
+				expect(readdirSync(box.at('Documents'))).toEqual(['Refused claim']);
+				const list = await Bun.file(box.at('AppData', 'Roaming', 'obsidian', 'obsidian.json')).json();
+				const vaults = Object.values(list.vaults as Record<string, { path: string }>);
+				expect(vaults.map((v) => v.path)).toEqual([box.at('Documents', 'Refused claim')]);
+			} finally {
+				standIn.intercept = null;
+			}
+		}, 120_000);
+
 		test('OXIDIAN_SETUP_PRESYNC=0', async () => {
 			const { joinFile, target } = await asBefore('Switched off', 'OXIDIAN_SETUP_PRESYNC=0', { env: { ...ANSWERS, OXIDIAN_SETUP_PRESYNC: '0' } });
 			expect(joinFile).toEqual(answered(target, 'Switched off'));
@@ -618,6 +634,9 @@ describe('setup joins the vault before Obsidian opens', () => {
 			expect(run.stderr).toContain(`${Object.keys(odd).length} files have names Windows can't use.`);
 			const plain = Object.keys(files).length - Object.keys(odd).length - 1;
 			expect(run.stderr).toContain(`files: ${plain} of ${plain} here, Finished`);
+			// The finish counts the clashing name as not here yet (the plugin fetches it): never "All".
+			expect(run.stderr).toContain(`${plain} of ${plain + 1} files are here; Oxidian downloads the rest when Obsidian opens.`);
+			expect(run.stderr).not.toContain('All ');
 
 			const disk = filesOnDisk(box.at('Documents', 'Odd names'));
 			expect([...disk.keys()].filter((p) => p.toLowerCase().startsWith('odd/'))).toEqual([]);

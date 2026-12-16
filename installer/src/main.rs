@@ -245,6 +245,7 @@ enum Vault<'a> {
  */
 fn as_before(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen, obsidian: &Obsidian, vault_label: &str, trust: bool, vault: Vault) -> Result<()> {
     let progress = ui.progress();
+    // → NOTE: untested here: a test sandbox never sees Obsidian running (places.rs); obsidian_step.rs tests the wait.
     obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || obsidian_step::close_obsidian(places, reopen), false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
@@ -290,11 +291,8 @@ fn resume(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen, held: journ
     let trust = journal.trust;
     let steps: &[Step] = if journal.state == journal::State::Stored { &[Step::Obsidian, Step::List] } else { &[Step::Obsidian, Step::Join, Step::Files, Step::List] };
     ui.plan(&vault_label, steps);
-    let progress = ui.progress();
-    progress.open_cancel();
-    let obsidian = obsidian_step::ensure(ui, places, &http::agent(), reopen)?;
-    progress.stop_if_cancelled()?;
-    match joining::resume(ui, &RealEffects { places, reopen }, held, journal)? {
+    let (obsidian, joined) = joining::resume(ui, &RealEffects { places, reopen }, held, journal)?;
+    match joined {
         Joined::Done { vault, app_id, plugins, synced } => finish_joined(ui, places, reopen, &obsidian, &vault_label, (vault, app_id, plugins, synced)),
         Joined::AsBefore { written: Some((vault, answers_lost)) } => as_before(ui, places, reopen, &obsidian, &vault_label, trust, Vault::Written { vault, answers_lost }),
         Joined::AsBefore { written: None } => unreachable!("a resumed join's folder is written"),

@@ -1245,7 +1245,8 @@ fn press_key(hwnd: HWND, enter: bool) {
 /** What a click leads to, decided under the state's borrow and carried out after it. */
 enum Outcome {
     Nothing,
-    Reply(Reply),
+    /** Boxed: a reply carries its screen, far larger than the other outcomes. */
+    Reply(Box<Reply>),
     Pick { ask: u32, start: PathBuf, vault: String },
     Rebuild(Focus),
     Close,
@@ -1291,7 +1292,7 @@ fn act(hwnd: HWND, action: Action) {
             },
             Decision::Answer => {
                 state.answered = true;
-                Outcome::Reply(Reply { ask: state.ask, action, folder: None, screen: Some(screen.clone()) })
+                Outcome::Reply(Box::new(Reply { ask: state.ask, action, folder: None, screen: Some(screen.clone()) }))
             }
         }
     })
@@ -1299,7 +1300,7 @@ fn act(hwnd: HWND, action: Action) {
 
     match outcome {
         Outcome::Nothing => {}
-        Outcome::Reply(reply) => send(reply),
+        Outcome::Reply(reply) => send(*reply),
         Outcome::Rebuild(focus) => rebuild_controls(hwnd, focus),
         // SAFETY: our own window.
         Outcome::Close => unsafe {

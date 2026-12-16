@@ -154,6 +154,18 @@ struct Fake {
     shown: Mutex<Option<String>>,
     /** The flow answered the download's `skip` with yes (the person's Cancel, taken as Skip). */
     skipped: AtomicBool,
+    /** What the Obsidian check does: Ok, the person cancels it, or presses Cancel while it runs (and it ends). */
+    ensure: Ensure,
+}
+
+/** How the stand-in's Obsidian check (a resumed join's first step) goes. */
+#[derive(Clone, Copy, PartialEq)]
+enum Ensure {
+    Fine,
+    /** The check itself ends in Cancel (e.g. the person cancels Obsidian's update). */
+    Cancelled,
+    /** Cancel is pressed while it runs; the check itself ends fine. */
+    CancelPressed,
 }
 
 impl Default for Fake {
@@ -171,6 +183,7 @@ impl Default for Fake {
             progress: Mutex::default(),
             shown: Mutex::default(),
             skipped: AtomicBool::new(false),
+            ensure: Ensure::Fine,
         }
     }
 }
@@ -226,6 +239,15 @@ impl Effects for Fake {
                 Fetched::Ran { report: report(ended, 3, 12, None), clock_skew_ms: Some(-600_000) }
             }
         }
+    }
+
+    fn obsidian(&self, ui: &dyn Ui) -> Result<crate::obsidian_step::Obsidian> {
+        match self.ensure {
+            Ensure::Cancelled => return Err(Failure::Cancelled),
+            Ensure::CancelPressed => assert!(ui.progress().request_cancel(), "Cancel is open while Obsidian is checked"),
+            Ensure::Fine => {}
+        }
+        Ok(crate::obsidian_step::Obsidian { exe: PathBuf::from(r"C:\\Obsidian.exe"), old: None })
     }
 
     fn obsidian_running(&self) -> bool {
@@ -369,8 +391,7 @@ fn again(world: &World, fake: &Fake, ui: &Seen) -> Result<Joined> {
     *fake.progress.lock().unwrap() = Some(ui.progress);
     let (held, journal) = world.hold();
     ui.plan("Family", &[Step::Obsidian, Step::Join, Step::Files, Step::List]);
-    ui.progress.open_cancel();
-    resume(ui, fake, held, journal.expect("a journal to resume"))
+    resume(ui, fake, held, journal.expect("a journal to resume")).map(|(_, joined)| joined)
 }
 
 fn message(result: Result<Joined>) -> String {
@@ -574,7 +595,7 @@ fn a_resumed_join_lists_the_vault_only_once_obsidian_is_closed() {
     let (held, journal) = world.hold();
     ui.plan("Family", &[Step::Obsidian, Step::List]);
     ui.progress.open_cancel();
-    let stop = message(resume(&ui, &next, held, journal.unwrap()));
+    let stop = message(resume(&ui, &next, held, journal.unwrap()).map(|(_, joined)| joined));
     assert!(stop.contains("Run this setup file again"), "{stop}");
     assert!(next.calls().is_empty(), "nothing listed while Obsidian runs: {:?}", next.calls());
     assert_eq!(world.journal().expect("kept").state, State::Stored);
@@ -665,7 +686,7 @@ fn a_vault_list_that_refuses_stops_resumably_and_the_next_run_only_lists() {
     let (next, ui) = (Fake::default(), Seen::new());
     let (held, journal) = world.hold();
     ui.plan("Family", &[Step::Obsidian, Step::List]);
-    let Joined::Done { app_id, plugins, synced, .. } = resume(&ui, &next, held, journal.unwrap()).unwrap() else { panic!("finished") };
+    let Joined::Done { app_id, plugins, synced, .. } = resume(&ui, &next, held, journal.unwrap()).unwrap().1 else { panic!("finished") };
     assert_eq!(next.calls(), [format!("register {app_id} Family")]);
     assert_eq!(app_id, kept.app_id, "the id the pairing was stored under");
     assert!(plugins.is_some(), "ticked: the earlier batch carried the trust answer");
@@ -758,4 +779,170 @@ fn the_download_says_files_and_bytes_and_weighs_a_file_like_a_mib() {
     assert_eq!(files_progress(0, 1, 0, 0).0, "0 of 1 file");
     let whole = 30.0 + 3_650_722_201.0 / 1_048_576.0;
     assert!((fraction.unwrap() - (10.0 + 120.0) / whole).abs() < 1e-9);
+}
+
+
+/*
+    ──────────────────────────────
+     The second review's rows
+    ──────────────────────────────
+*/
+
+/// Step 10: a chosen folder that filled up meanwhile isn't written into: the vault goes into "Family 2". A used code
+/// then removes only what setup wrote, never the folder that was there.
+#[test]
+fn a_chosen_folder_that_filled_up_is_left_alone_and_survives_a_used_code() {
+    let world = World::new("filled");
+    std::fs::create_dir_all(world.folder()).unwrap();
+    std::fs::write(world.folder().join("mine.md"), "already here").unwrap();
+    let (fake, ui) = (Fake::default(), Seen::new());
+    let Joined::Done { vault, .. } = fresh(&world, &fake, &ui, false).unwrap() else { panic!("joined") };
+    assert_eq!(vault, world.places.documents.join("Family 2"));
+    assert_eq!(std::fs::read_to_string(world.folder().join("mine.md")).unwrap(), "already here");
+    assert_eq!(std::fs::read_dir(world.folder()).unwrap().count(), 1, "nothing of the vault in the chosen folder");
+
+    let world = World::new("filled-used");
+    std::fs::create_dir_all(world.folder()).unwrap();
+    std::fs::write(world.folder().join("mine.md"), "already here").unwrap();
+    let (fake, ui) = (Fake { claims: Mutex::new(VecDeque::from([Claimed::InviteUsed])), ..Fake::default() }, Seen::new());
+    assert_eq!(message(fresh(&world, &fake, &ui, false)), crate::USED_LINK);
+    assert_eq!(std::fs::read_to_string(world.folder().join("mine.md")).unwrap(), "already here");
+    assert!(!world.places.documents.join("Family 2").exists(), "what setup wrote is gone");
+}
+
+/// A used code takes back what setup wrote: an empty folder the person chose stays, as the empty folder it was.
+#[test]
+fn a_used_code_leaves_a_chosen_empty_folder_as_it_was() {
+    let world = World::new("empty-used");
+    std::fs::create_dir_all(world.folder()).unwrap();
+    let (fake, ui) = (Fake { claims: Mutex::new(VecDeque::from([Claimed::InviteUsed])), ..Fake::default() }, Seen::new());
+    assert_eq!(message(fresh(&world, &fake, &ui, false)), crate::USED_LINK);
+    assert!(world.folder().is_dir(), "the folder the person chose is still there");
+    assert_eq!(std::fs::read_dir(world.folder()).unwrap().count(), 0, "and empty");
+}
+
+/// A Cancel given before the join starts writing (while Obsidian was checked, say) stops it there: nothing written,
+/// nothing claimed.
+#[test]
+fn a_cancel_before_the_folder_is_written_stops_with_nothing_written() {
+    let world = World::new("cancel-first");
+    let (fake, ui) = (Fake::default(), Seen::new());
+    *fake.progress.lock().unwrap() = Some(ui.progress);
+    let (held, _) = world.hold();
+    let (zip, choices) = (ready_vault(), choices());
+    let start = Start {
+        target: &world.target,
+        vault_name: "Family",
+        vault_label: "Family",
+        ready_vault: &zip,
+        chosen: &world.folder(),
+        parent: &world.places.documents,
+        name: "Family",
+        trust: false,
+        choices: &choices,
+        claim: ClaimNames { person_name: Some("Basia".into()), device_name: "BASIA-PC".into() },
+        build: "0.2.1".into(),
+    };
+    ui.plan("Family", &Step::ALL);
+    ui.progress.open_cancel();
+    assert!(ui.progress.request_cancel());
+    assert!(matches!(join(&ui, &fake, &world.places, held, &start), Err(Failure::Cancelled)));
+    assert!(!world.folder().exists());
+    assert!(!fake.calls().contains(&"claim".to_string()));
+}
+
+/// Resume flow R: a Cancel while Obsidian is checked again (the check cancelled, or Cancel pressed meanwhile) says
+/// how to finish, like every stop after a claim.
+#[test]
+fn a_cancel_while_a_resumed_join_checks_obsidian_says_how_to_finish() {
+    for (name, ensure) in [("ensure-cancelled", Ensure::Cancelled), ("ensure-cancel-pressed", Ensure::CancelPressed)] {
+        let world = World::new(name);
+        let lost = Claimed::NoAnswer(ApiError::Network("reset".into()));
+        assert!(fresh(&world, &Fake { claims: Mutex::new(VecDeque::from([lost])), ..Fake::default() }, &Seen::new(), false).is_err());
+        let (next, ui) = (Fake { ensure, ..Fake::default() }, Seen::new());
+        let stop = message(again(&world, &next, &ui));
+        assert!(stop.starts_with("Setup stopped before it finished joining \u{ab}Family\u{bb}") && stop.contains("Run this setup file again"), "{name}: {stop}");
+        assert!(next.calls().is_empty(), "{name}: nothing claimed");
+        assert_eq!(world.journal().expect("kept").state, State::Claiming, "{name}");
+    }
+}
+
+/// Resume flow R writes only into a folder that is still setup's for this join: missing, empty, or holding its
+/// pending marker, its seed or its join file. Anything else stops, says why, and keeps the journal.
+#[test]
+fn a_resumed_join_writes_only_into_a_folder_that_is_still_its_own() {
+    // Claimed, stopped at the close question: the folder holds the pending marker (and the vault).
+    let claimed = |name: &str| {
+        let world = World::new(name);
+        let fake = Fake { running: AtomicU32::new(u32::MAX), ..Fake::default() };
+        assert!(fresh(&world, &fake, &Seen::new(), false).is_err());
+        world
+    };
+
+    // The person reused the folder: setup's files gone, theirs in it.
+    let world = claimed("reused");
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    std::fs::create_dir_all(world.folder()).unwrap();
+    std::fs::write(world.folder().join("theirs.md"), "mine now").unwrap();
+    let (next, ui) = (Fake::default(), Seen::new());
+    let stop = message(again(&world, &next, &ui));
+    assert!(stop.contains("now holds other files, so setup left it alone") && stop.contains("run this setup file again"), "{stop}");
+    assert!(next.calls().is_empty(), "nothing downloaded, stored or listed");
+    assert_eq!(world.journal().expect("kept").state, State::Claimed);
+    assert_eq!(std::fs::read_dir(world.folder()).unwrap().count(), 1);
+
+    // Another vault's pending marker is not this join's.
+    let world = claimed("other-pending");
+    std::fs::write(world.folder().join(PENDING_FILE), r#"{"server":"https://s.example","vault":"other"}"#).unwrap();
+    let stop = message(again(&world, &Fake::default(), &Seen::new()));
+    assert!(stop.contains("now holds other files"), "{stop}");
+
+    // Its own seed (the marker gone) is enough; so is an empty folder, or none.
+    let world = claimed("own-seed");
+    std::fs::remove_file(world.folder().join(PENDING_FILE)).unwrap();
+    std::fs::write(world.folder().join(crate::presync::SEED_FILE), "{\"v\":1,\"server\":\"https://s.example\",\"vault\":\"family\",\"deviceId\":\"d1\",\"made\":1}\n").unwrap();
+    assert!(matches!(again(&world, &Fake::default(), &Seen::new()), Ok(Joined::Done { .. })));
+    let world = claimed("other-seed");
+    std::fs::remove_file(world.folder().join(PENDING_FILE)).unwrap();
+    std::fs::write(world.folder().join(crate::presync::SEED_FILE), "{\"v\":1,\"server\":\"https://s.example\",\"vault\":\"family\",\"deviceId\":\"d9\",\"made\":1}\n").unwrap();
+    assert!(message(again(&world, &Fake::default(), &Seen::new())).contains("now holds other files"));
+    let world = claimed("emptied");
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    std::fs::create_dir_all(world.folder()).unwrap();
+    assert!(matches!(again(&world, &Fake::default(), &Seen::new()), Ok(Joined::Done { .. })));
+
+    // Claiming: the join file setup wrote, with this link's code, is its own; another code's is not.
+    let lost = || Claimed::NoAnswer(ApiError::Network("reset".into()));
+    let world = World::new("claiming-own");
+    assert!(fresh(&world, &Fake { claims: Mutex::new(VecDeque::from([lost()])), ..Fake::default() }, &Seen::new(), false).is_err());
+    assert!(matches!(again(&world, &Fake::default(), &Seen::new()), Ok(Joined::Done { .. })));
+    let world = World::new("claiming-other");
+    assert!(fresh(&world, &Fake { claims: Mutex::new(VecDeque::from([lost()])), ..Fake::default() }, &Seen::new(), false).is_err());
+    std::fs::write(world.folder().join(JOIN_FILE), r#"{"server":"https://s.example","vault":"family","code":"OTHERcode123"}"#).unwrap();
+    assert!(message(again(&world, &Fake::default(), &Seen::new())).contains("now holds other files"));
+}
+
+/// Resume flow R, claiming, refused (the code wasn't used, the journal goes) with the folder gone: the stop says to
+/// run the same file again, which starts afresh with the same link.
+#[test]
+fn a_refused_resumed_claim_with_no_folder_says_run_again() {
+    let world = World::new("refused-gone");
+    let lost = Claimed::NoAnswer(ApiError::Network("reset".into()));
+    assert!(fresh(&world, &Fake { claims: Mutex::new(VecDeque::from([lost])), ..Fake::default() }, &Seen::new(), false).is_err());
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    let refused = Claimed::Refused(ApiError::Status { status: 400, code: None, retry_after: None });
+    let stop = message(again(&world, &Fake { claims: Mutex::new(VecDeque::from([refused])), ..Fake::default() }, &Seen::new()));
+    assert!(stop.ends_with("Run this setup file again: the link still works."), "{stop}");
+    assert_eq!(world.journal_files(), 0);
+}
+
+/// Files the plugin fetches because their names clash on this disk (case, short names) count as not here yet: the
+/// finish never says "All" while they are missing.
+#[test]
+fn clashing_names_count_as_not_here() {
+    let world = World::new("clashes");
+    let files = Files::Ran(Report { case_clashes: 2, lookalikes: 1, ..report(Ended::Finished, 6, 6, None) });
+    let (fake, ui) = (Fake { files: Mutex::new(Some(files)), ..Fake::default() }, Seen::new());
+    let Ok(Joined::Done { synced, .. }) = fresh(&world, &fake, &ui, false) else { panic!("joined") };
+    assert_eq!((synced.files_here, synced.files_total), (6, Some(9)));
 }
