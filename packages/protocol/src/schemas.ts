@@ -150,6 +150,10 @@ export type RuleInput = v.InferOutput<typeof RuleSchema>;
 /** Notes' frontmatter blocks, for on-demand placeholders (0.1.28+). */
 export const NoteHeadsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(200)) });
 
+/** Notes' whole texts, for the setup program's download before Obsidian opens (0.1.33+, `NoteTextsAnswerSchema`). */
+export const NoteTextsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(LIMITS.noteTextsBatch)) });
+export type NoteTextsRequest = v.InferOutput<typeof NoteTextsRequest>;
+
 export const PathSettingRequest = v.object({
 	kind: v.picklist(['file', 'folder']),
 	target: v.union([id, path]),

@@ -20,6 +20,7 @@ import {
 	installerFileName,
 	joinTarget,
 	type JoinFolders,
+	type JoinNestedFolders,
 	type JoinInfo,
 	LIMITS,
 	MissingRequest,
@@ -32,6 +33,7 @@ import {
 	RulesRequest,
 	PathSettingRequest,
 	NoteHeadsRequest,
+	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
 	WidgetFoldersRequest,
@@ -295,6 +297,11 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<{ ids: string[] }>(NoteHeadsRequest);
 		return json({ heads: await call('noteHeads', p, req.ids) });
 	}
+	// The setup program's note download before Obsidian opens: whole texts as UTF-8 bytes (0.1.33+).
+	if (method === 'POST' && rest === 'notes/texts') {
+		const req = await body<NoteTextsRequest>(NoteTextsRequest);
+		return json(await call('noteTexts', p, req.ids));
+	}
 	if (method === 'GET' && rest === 'sharing/settings') return json({ settings: await call('pathSettings', p) });
 	if (method === 'POST' && rest === 'sharing/settings') {
 		const req = await body<PathSettingRequest>(PathSettingRequest);
@@ -458,8 +465,9 @@ const html = (body: string, status = 200) => new Response(body, { status, header
 
 /**
  * @description Serves a join link: the page, its JSON (`info`, for the companion app; `folders`, for the setup
- *   program's "what this device keeps" step), the ready vault, or the Windows setup program. Every answer for an
- *   unusable code is the page saying the link no longer works (the JSON ones: 409 `invite-used`).
+ *   program's "what this device keeps" step, every depth with `?nested=1`), the ready vault, or the Windows setup
+ *   program. Every answer for an unusable code is the page saying the link no longer works (the JSON ones: 409
+ *   `invite-used`).
  * @param what - '' for the page, 'info', 'folders', 'vault.zip' or 'setup.exe'
  */
 async function joinRoute(request: Request, platform: Platform, vaultId: string, code: string, what: string): Promise<Response> {
@@ -480,9 +488,12 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		// takes them, so an older copy never quietly downloads a folder the person left out.
 		const version = await vaultPluginVersion(platform, vaultId, code, ask);
 		if (!version || olderVersion(version, JOIN_CHOICES_PLUGIN)) return fail('plugin-too-old');
-		const reply = await vault!.call('joinFolders', [code]);
+		// Opt-in: setup programs already out read each entry's `name` as a top-level folder, so the tree would show
+		// them `Notes/Deep` as a top-level `Deep`.
+		const nested = new URL(request.url).searchParams.get('nested') === '1';
+		const reply = await vault!.call('joinFolders', [code, nested]);
 		if (!reply.ok && reply.code === 'forbidden') return fail('forbidden');
-		const folders = reply.ok ? (reply.value as JoinFolders | null) : null;
+		const folders = reply.ok ? (reply.value as JoinFolders | JoinNestedFolders | null) : null;
 		if (!folders) return fail('invite-used');
 		// Folder names are the vault's: never kept by a cache between the setup program and the server.
 		const answer = json(folders);
