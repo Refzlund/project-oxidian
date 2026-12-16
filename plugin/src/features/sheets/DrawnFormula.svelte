@@ -8,7 +8,7 @@
 -->
 <script lang="ts">
 	import type { StartedMathsEditor } from '../maths-editor/started-editor'
-	import { spokenFormula } from './math-cell'
+	import { pressOnScrollbar, spokenFormula } from './math-cell'
 	import type { PressPoint } from './session.svelte'
 
 	let {
@@ -50,14 +50,15 @@
 	 * @description Takes a press of the main button anywhere in the box the drawing is put in (the cell's
 	 * editor, the formula bar's box, whose padding is round it), not onto the box, which can't take the focus:
 	 * the browser would move it to the grid, or out of the sheet from the bar, which ended a cell's edit. Nor
-	 * onto the drawing, which the field replaces at once: the field takes the focus itself.
+	 * onto the drawing, which the field replaces at once: the field takes the focus itself. A press on the box's
+	 * own scrollbar (a long formula in the bar) is the scrollbar's (`pressOnScrollbar`).
 	 * @param element - the drawing
 	 * @returns what stops listening
 	 */
 	function pressesAround(element: HTMLElement) {
 		const around = element.parentElement ?? element
 		const onpress = (event: MouseEvent) => {
-			if (event.button !== 0) return
+			if (event.button !== 0 || pressOnScrollbar(around, event)) return
 			event.preventDefault()
 			onopen({ x: event.clientX, y: event.clientY })
 		}

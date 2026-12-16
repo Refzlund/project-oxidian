@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavesForText, leavingCommits, mathCellField, mathsEditStart, pressBeside, pressBesideField, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
+const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavesForText, leavingCommits, mathCellField, mathsEditStart, pressBeside, pressBesideField, pressOnScrollbar, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
 const { paletteBarClass, palettePopoverClass } = await import('../maths-editor/palette/palette-css')
 const { paletteGroups } = await import('../maths-editor/palette/palette-items')
 type PaletteItem = import('../maths-editor/palette/palette-items').PaletteItem
@@ -19,6 +19,20 @@ type MathfieldElement = import('mathlive').MathfieldElement
 
 /** The maths editor as started, on the test runtime. */
 const editor = { runtime, mathsKeyboard: () => false }
+
+/**
+ * @description `element` laid out as given, which happy-dom can't do: its box on the screen, and the inner
+ * sizes a browser measures (`clientTop`, `clientHeight`, …).
+ * @param element - an element
+ * @param layout - its box (`top`, `left`, `width`, `height`) and inner sizes
+ * @returns the element
+ */
+function laidOut<T extends HTMLElement>(element: T, layout: { top: number; left: number; width: number; height: number; clientTop: number; clientLeft: number; clientWidth: number; clientHeight: number }): T {
+	const { top, left, width, height } = layout
+	element.getBoundingClientRect = () => ({ top, left, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect
+	for (const name of ['clientTop', 'clientLeft', 'clientWidth', 'clientHeight'] as const) Object.defineProperty(element, name, { value: layout[name] })
+	return element
+}
 
 /** An edit of A1, as the session holds it: opened on `original` (F2) unless that is null (typed over). */
 function edit(text: string, options: { original?: string | null; place?: 'cell' | 'bar'; maths?: boolean } = {}): EditState {
@@ -266,6 +280,21 @@ describe('what a key does in a cell’s field', () => {
 		for (const x of [100, 130, 160]) expect(pressBeside(field, x)).toBeNull()
 	})
 
+	test('a press on a box’s own scrollbar is the scrollbar’s: past its content and padding, inside its border (mutant: every press is the field’s)', () => {
+		const doc = window.document as unknown as Document
+		const box = laidOut(doc.createElement('div'), { top: 50, left: 10, width: 302, height: 40, clientTop: 1, clientLeft: 1, clientWidth: 290, clientHeight: 28 })
+		box.style.border = '1px solid'
+		body().appendChild(box as never)
+		// The sideways scrollbar is 10px under the content (rows 29 to 38 of the box), the upright one 10px right of it.
+		expect([20, 29, 38].map((y) => pressOnScrollbar(box, { clientX: 100, clientY: 50 + y }))).toEqual([false, true, true])
+		expect([290, 300].map((x) => pressOnScrollbar(box, { clientX: 10 + x, clientY: 60 }))).toEqual([false, true])
+		// The bottom border is the box's, not its scrollbar.
+		expect(pressOnScrollbar(box, { clientX: 100, clientY: 50 + 39 })).toBe(false)
+		// Unlaid out (no scrollbar): never.
+		expect(pressOnScrollbar(doc.createElement('div'), { clientX: 0, clientY: 8 })).toBe(false)
+		box.remove()
+	})
+
 	test('leaving the formula commits for Tab, and for the maths keyboard’s arrows (which send no key); an arrow key doesn’t', () => {
 		expect(leavingCommits(press('Tab'), 'forward')).toBe('tab')
 		expect(leavingCommits(press('Tab', { shiftKey: true }), 'backward')).toBe('shift-tab')
@@ -439,9 +468,16 @@ describe('a cell’s maths field', () => {
 		expect(field.hasFocus()).toBe(true)
 	})
 
-	test('takes presses under Obsidian’s `body { user-select: none }`: MathLive takes none where its field can’t be selected (mutant: no `user-select` of its own)', async () => {
-		const { field } = await cellField('x')
-		// What MathLive reads, as it goes on the page and on every press (`userSelect`, 0.111.4).
+	test('takes presses under Obsidian’s `body { user-select: none }`, selectable before it goes on the page, where MathLive decides whether to listen (mutants: no `user-select` of its own; set only once mounted)', async () => {
+		const callbacks = { update() {}, commit() {}, cancel() {}, blur() {} }
+		const field = mathCellField(editor, window.document as unknown as Document, 'x', callbacks) as Field
+		// (MathLive registers its press listener in `connectedCallback`, 0.111.4, only where this isn't `none`.)
+		expect(field.isConnected).toBe(false)
+		expect(field.style.userSelect).toBe('text')
+		body().appendChild(field)
+		made.push(field)
+		await settle()
+		// What MathLive reads on every press (`userSelect`).
 		expect(window.getComputedStyle(field as never).getPropertyValue('user-select')).toBe('text')
 	})
 
@@ -486,6 +522,23 @@ describe('a cell’s maths field', () => {
 		expect(told.events).toEqual(['update $x$', 'leave end', 'update $x$', 'leave start'])
 		expect(told.commits).toEqual([])
 		expect(told.cancels).toBe(0)
+	})
+
+	test('an empty field (`$$` just typed) keeps the caret, by an arrow or a press beside it: leaving would empty the cell (mutant: an empty field left)', async () => {
+		const { field, told } = await cellField('', { offsetAt: () => 0 })
+		await keyInField(field, 'ArrowRight')
+		await keyInField(field, 'ArrowLeft')
+		const doc = window.document as unknown as Document
+		const box = doc.createElement('div')
+		body().appendChild(box as never)
+		box.appendChild(field)
+		const press = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 5 })
+		Object.defineProperty(press, 'target', { value: box })
+		pressBesideField(field, press as unknown as MouseEvent, { update: (input) => told.events.push(`update ${input}`), leave: (side) => told.events.push(`leave ${side}`) })
+		// Cancelled, so the focus stays; the caret stays in the field.
+		expect(press.defaultPrevented).toBe(true)
+		expect([told.leaves, told.events, field.position]).toEqual([[], [], 0])
+		box.remove()
 	})
 
 	test('within the formula, and with Shift or Up and Down at its edge, the arrows stay in it', async () => {

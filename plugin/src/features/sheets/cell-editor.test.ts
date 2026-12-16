@@ -152,10 +152,10 @@ async function settleUntil(session: Session, done: () => boolean) {
 	for (let wait = 0; wait < 200 && session.editing && !done(); wait++) await settle()
 }
 
-/** Presses on a drawn formula (or anything), as the mouse does, at `clientX` if given; whether it was cancelled. */
-function press(drawing: Element | null, clientX = 0): boolean {
+/** Presses on a drawn formula (or anything), as the mouse does, at `clientX` and `clientY` if given; whether it was cancelled. */
+function press(drawing: Element | null, clientX = 0, clientY = 8): boolean {
 	if (!drawing) throw new Error('nothing drawn to press')
-	const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX, clientY: 8 })
+	const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX, clientY })
 	drawing.dispatchEvent(event as unknown as Event)
 	svelte.flush()
 	return event.defaultPrevented
@@ -460,6 +460,48 @@ describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
 		sheet.barDrawing()!.dispatchEvent(right as unknown as Event)
 		svelte.flush()
 		expect(sheet.session.editing?.place).toBe('cell')
+		sheet.close()
+	})
+
+	test('a press on the bar’s own scrollbar (a long formula scrolls sideways) is the scrollbar’s, the drawing’s and the field’s alike (mutant: taken as a press beside the formula)', async () => {
+		const sheet = sheetWith('$x$')
+		/** The bar's maths box laid out with a 10px sideways scrollbar under 28px of content, as happy-dom can't. */
+		const scrolling = () => {
+			const box = sheet.barDrawing()?.parentElement ?? sheet.barField()!.closest('.oxidian-sheet-input-box')!
+			box.getBoundingClientRect = () => ({ top: 0, left: 0, width: 302, height: 40, right: 302, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect
+			for (const [name, value] of [['clientTop', 1], ['clientLeft', 1], ['clientWidth', 300], ['clientHeight', 28]] as const) Object.defineProperty(box, name, { value })
+			;(box as HTMLElement).style.border = '1px solid'
+			return box
+		}
+		sheet.session.startEdit()
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		// The drawing's box: the edit stays in the cell.
+		expect(press(scrolling(), 100, 33)).toBe(false)
+		expect(sheet.session.editing?.place).toBe('cell')
+		// The field's: the edit stays in the bar's field.
+		expect(press(scrolling(), 100, 10)).toBe(true)
+		await settleUntil(sheet.session, () => focused(sheet.barField()))
+		expect(press(scrolling(), 100, 33)).toBe(false)
+		await settle()
+		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: true })
+		sheet.close()
+	})
+
+	test('an empty field (`$$` just typed) keeps the caret, by an arrow or a press beside it, and the cell its maths (mutant: an empty field left)', async () => {
+		const sheet = sheetWith('$x$')
+		sheet.session.select(parseRange('E5')!.start)
+		sheet.session.startEdit({ text: '$$' })
+		await settleUntil(sheet.session, () => focused(sheet.cellField()))
+		await keyInField(sheet.cellField()!, 'ArrowRight')
+		await keyInField(sheet.cellField()!, 'ArrowLeft')
+		expect(press(sheet.grid.querySelector('.oxidian-sheet-editor'), 30)).toBe(true)
+		await settle()
+		svelte.flush()
+		expect(sheet.session.editing).toMatchObject({ maths: true, text: '' })
+		expect(focused(sheet.cellField())).toBe(true)
+		// Typed into afterwards, it is still maths.
+		await typeInField(sheet.cellField()!, 'z')
+		expect(sheet.session.editing).toMatchObject({ maths: true, text: '$z$' })
 		sheet.close()
 	})
 

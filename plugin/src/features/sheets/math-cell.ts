@@ -18,7 +18,7 @@
 	  on with the edit as text, in the textarea, the caret after or before the formula's `$…$`
 	  (`leavesForText`, `pressBesideField`). The edit stays text until it ends, so text typed beside the formula
 	  stays (a cell holding more than one formula is text, as before); opened again, a cell still holding one
-	  formula is maths again.
+	  formula is maths again. An empty field (`$$` just typed) keeps its caret: leaving it would empty the cell.
 	→ KEY: presses. One on the formula is MathLive's, which puts the caret there; one that opens the edit or
 	  moves it (a double-click on the cell, a press on the formula drawn in the other place) puts the new field's
 	  caret where it landed, or at the nearest end (`EditState.press`, MathLive's `getOffsetFromPoint`). A
@@ -30,7 +30,10 @@
 	  `body { user-select: none }` (app.css 1.15.1) here. A note's fields are inside CodeMirror's
 	  `contenteditable`, which Obsidian turns it back on for; a cell's and the bar's aren't, so a press on the
 	  formula placed no caret ("I cannot click on the math expression to place the caret inside it"). So a
-	  cell's field turns it back on itself (`mathCellField`). Measured in Chromium's headless shell 159.
+	  cell's field turns it back on itself (`mathCellField`), before it goes on the page. Measured in Chromium's
+	  headless shell 159. With it come MathLive's other `user-select` gates, as in a note: its menu (a right-click,
+	  a long press; `clipboard.ts` adds its copy items), and `contenteditable="true"` on the field. Copy and paste
+	  never depended on it (MathLive's check also needs `contenteditable="false"`).
 	→ KEY: a field takes a cell only on LaTeX it keeps as written (`runtime.carries`), as in a note, and only
 	  in the window MathLive was loaded in (`runtime.editsIn`): elsewhere the cell keeps its textarea.
 	→ NOTE: undo while typing is the field's own (MathLive's history), as the textarea's is its own; the
@@ -319,7 +322,9 @@ export function pressBeside(field: Pick<DOMRect, 'left' | 'right'>, x: number): 
  * @description Answers a press in the box a cell's field sits in (the cell's editor, the formula bar's box),
  * beside the field: a press on the field is MathLive's own. The press is cancelled, since the box can't take
  * the focus and the browser would move it away from the field (see the file note), and the caret goes where
- * it landed: out of the formula beside it (`pressBeside`), or into it above or below it. Only the main button.
+ * it landed: out of the formula beside it (`pressBeside`; not out of an empty one, `leaveFormula`), or into it
+ * above or below it, or at its nearer end. Only the main button. (A press on the box's own scrollbar is the
+ * scrollbar's: whoever listens on the box asks `pressOnScrollbar` first.)
  * @param field - the cell's field, on the page
  * @param event - a `mousedown` anywhere in the box
  * @param callbacks - what the field tells the cell editor (`update`, then `leave`, when the caret leaves)
@@ -328,9 +333,26 @@ export function pressBesideField(field: MathfieldElement, event: MouseEvent, cal
 	if (event.button !== 0 || field.contains(event.target as Node | null)) return
 	event.preventDefault()
 	const side = pressBeside(field.getBoundingClientRect(), event.clientX)
-	if (side) return leaveFormula(field, callbacks, side)
+	if (side && leaveFormula(field, callbacks, side)) return
 	if (!field.hasFocus()) field.focus()
 	caretToX(field, event.clientX)
+}
+
+/**
+ * @description Whether a press in a box is on the box's own scrollbar: past its content and padding
+ * (`clientTop + clientHeight` down, `clientLeft + clientWidth` across) but inside its border. The formula bar's
+ * maths box scrolls a long formula sideways, and its scrollbar is the box's, not a press beside the formula.
+ * @param box - the box listened on
+ * @param event - the press, in the window's coordinates
+ */
+export function pressOnScrollbar(box: Element, event: Pick<MouseEvent, 'clientX' | 'clientY'>): boolean {
+	const rect = box.getBoundingClientRect()
+	const style = box.ownerDocument.defaultView?.getComputedStyle(box)
+	const x = event.clientX - rect.left
+	const y = event.clientY - rect.top
+	const below = y >= box.clientTop + box.clientHeight && y < rect.height - (Number.parseFloat(style?.borderBottomWidth ?? '') || 0)
+	const beside = x >= box.clientLeft + box.clientWidth && x < rect.width - (Number.parseFloat(style?.borderRightWidth ?? '') || 0)
+	return below || beside
 }
 
 /**
@@ -349,16 +371,23 @@ function caretToX(field: MathfieldElement, x: number) {
 }
 
 /**
- * @description The caret leaves the formula by `side`: what the field holds is told first, since MathLive sends
- * its `input` a moment after a key (from a timer), and the cell's text may not have caught up yet.
+ * @description The caret leaves the formula by `side`, unless the field is empty: what the field holds is told
+ * first, since MathLive sends its `input` a moment after a key (from a timer), and the cell's text may not have
+ * caught up yet.
+ * → GOTCHA: never an empty field. It has nothing to be beside, and its input is nothing (`cellInput`), so
+ *   leaving emptied the cell's text, the `$$` that started it gone with no way back into maths in that edit
+ *   (an edit that left its field stays text). Its caret stays in it.
  * @param field - the cell's field
  * @param callbacks - what the field tells the cell editor
  * @param side - the end the caret leaves by
+ * @returns whether it left
  */
-function leaveFormula(field: MathfieldElement, callbacks: Pick<MathCellCallbacks, 'update' | 'leave'>, side: FormulaEnd) {
-	if (!callbacks.leave) return
-	callbacks.update(cellInput(field.getValue('latex')))
+function leaveFormula(field: MathfieldElement, callbacks: Pick<MathCellCallbacks, 'update' | 'leave'>, side: FormulaEnd): boolean {
+	const input = cellInput(field.getValue('latex'))
+	if (!callbacks.leave || input === '') return false
+	callbacks.update(input)
 	callbacks.leave(side)
+	return true
 }
 
 /** What a key does in a cell's field before MathLive has it; null leaves it to MathLive. */

@@ -16,6 +16,10 @@
 	  (the browser cancels it when it starts scrolling).
 	→ NOTE: a read-only grid (an embed in a note) answers only links: clicks, keys, the menu and the
 	  clipboard are left to the note (a double-click there starts editing in place).
+	→ NOTE: a link drawn in a cell opens on one click (`onClick`), and a double-click on a cell's drawn maths
+	  edits it, only because the press that selects the cell leaves the drawing under the pointer
+	  (`attachments.ts`, `cellText`): Chrome sends no `click` or `dblclick` once the element pressed has left
+	  the page. Until 2026-12-16 every press drew each Markdown cell afresh, so neither came from the mouse.
 */
 
 import { Platform } from 'obsidian'
