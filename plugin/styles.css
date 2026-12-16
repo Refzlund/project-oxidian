@@ -6784,6 +6784,20 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	outline: 1px dashed var(--background-modifier-border);
 }
 
+/* Pages dragged in the sidebar's Pages tab, which organising collects (`view/sidebar/page-moves.ts`): the pages
+   moving dimmed, and a line where they'd land, in the gap between two thumbnails. */
+.oxidian-pdf-sidebar-page.is-dragging {
+	opacity: 0.5;
+}
+
+.oxidian-pdf-sidebar-page.is-drop-before {
+	box-shadow: inset 0 3px 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-page.is-drop-after {
+	box-shadow: inset 0 -3px 0 var(--interactive-accent);
+}
+
 /* The view's *PDF tools* button, after the display menu's (`view/tools-wiring.ts`): as big a target as it is. */
 .oxidian-pdf-tools-button {
 	min-width: 32px;
