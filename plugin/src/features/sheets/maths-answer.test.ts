@@ -42,6 +42,8 @@ describe('maths asking for its answer is the answer', () => {
 		// A relation, a comparison or a definition before the `=` asks nothing (the note's `equalsInMaths`).
 		['$1 \\le=$', '$1 \\le=$'],
 		['$1==$', '$1==$'],
+		// `!=` is not equal, though `5!` alone is 120: only the note's rule tells them apart.
+		['$5!=$', '$5!=$'],
 		['$a:=$', '$a:=$'],
 		// A leading `'` keeps it text.
 		["'$1+1=$", '$1+1=$']
