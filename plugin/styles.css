@@ -7417,11 +7417,11 @@ button.oxidian-comments-card:hover {
 	right: 12px;
 }
 
+/* (Its shortest length along the bar is set where it's placed, `thumbOf`: a minimum here would also widen it
+   across the bar, past the 12 px track, and its place along the bar must allow for it.) */
 .oxidian-drawing-scroll-thumb {
 	position: absolute;
 	box-sizing: border-box;
-	min-width: 20px;
-	min-height: 20px;
 	border: 3px solid transparent;
 	border-radius: 20px;
 	background-clip: padding-box;

@@ -6,8 +6,9 @@ import type { UserRect } from '../core/types'
 	──────────────────────────────
 	Reads a page's operator list (PDF.js's drawing operations) for the pictures it paints and where: each
 	image is drawn into the unit square under the current transformation, so its corners through that
-	transformation give its box in user space. Used to keep pictures in colour in Theme mode, and to tell
-	scans (one picture covering the page, no text) from text pages.
+	transformation give its box in user space. Used to keep pictures in colour in Theme mode (a box holds
+	paper too: `picture-outline.ts` finds the picture in it), and to tell scans (one picture covering the
+	page, no text) from text pages.
 
 	→ GOTCHA: image MASKS (`paintImageMaskXObject…`) are stencils painted in the fill colour (often text in
 	  scanned-then-OCR'd files or glyph-like icons), not pictures: they take the theme like ink.

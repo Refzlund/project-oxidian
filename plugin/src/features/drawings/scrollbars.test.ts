@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { cameraAt, pagedViewStart, scrollState, viewStartAt } from './scrollbars'
+import { join } from 'node:path'
+import { cameraAt, minThumbLength, pagedViewStart, scrollState, thumbOf, viewStartAt } from './scrollbars'
 
 /*
 	A 1000-wide, 3000-tall document (a PDF's pages) in a 500 × 1000 editor.
@@ -53,4 +54,71 @@ describe('dragging and paging', () => {
 		expect(cameraAt({ x: 5, y: 7, zoom: 2 }, 'vertical', 100)).toEqual({ x: 5, y: -200, zoom: 2 })
 		expect(cameraAt({ x: 5, y: 7, zoom: 2 }, 'horizontal', 100)).toEqual({ x: -200, y: 7, zoom: 2 })
 	})
+})
+
+describe('a long document’s thumb (its share of the range is less than the minimum)', () => {
+	// A thousand letter pages at 128%, in an editor 800 px tall: the view is about 0.06% of the range.
+	const long = { x: 0, y: 0, w: 612, h: 1000 * 808 }
+	const tall = { w: 500, h: 800 }
+	const track = 790
+	const zoom = 1.28
+	const at = (top: number) => scrollState({ x: 0, y: -top * zoom, zoom }, tall, long).vertical!
+	const last = long.h - tall.h / zoom
+
+	test('is drawn at the minimum length, along the bar only', () => {
+		const axis = at(0)
+		expect(axis.size).toBeLessThan(minThumbLength / track)
+		expect(thumbOf(axis, track).size * track).toBeCloseTo(minThumbLength)
+		// (Long enough already: drawn at its share, as before.)
+		const short = scrollState({ x: 0, y: -1000, zoom: 1 }, size, pages).vertical!
+		expect(thumbOf(short, 1000)).toEqual({ start: short.start, size: short.size })
+	})
+
+	test('stays whole on the track at the range’s end, and starts at the track’s start at its start', () => {
+		const end = thumbOf(at(last), track)
+		expect(end.start + end.size).toBeCloseTo(1)
+		expect((end.start + end.size) * track).toBeLessThanOrEqual(track + 1e-9)
+		expect(thumbOf(at(0), track).start).toBe(0)
+		// Halfway through the range: halfway along its travel.
+		const middle = thumbOf(at(last / 2), track)
+		expect(middle.start).toBeCloseTo(0.5 * (1 - middle.size))
+	})
+
+	test('dragged, it moves the view through the same scale: its travel is the whole range', () => {
+		const axis = at(0)
+		const thumb = thumbOf(axis, track)
+		expect(viewStartAt(axis, 1 - thumb.size, thumb.size)).toBeCloseTo(last)
+		expect(viewStartAt(axis, (1 - thumb.size) / 2, thumb.size)).toBeCloseTo(last / 2)
+		// Dragged back to where it is drawn, the view is where it is.
+		const middle = at(last / 3)
+		const drawn = thumbOf(middle, track)
+		expect(viewStartAt(middle, drawn.start, drawn.size)).toBeCloseTo(last / 3)
+	})
+
+	test('a click before the thumb as drawn pages back, after it pages on', () => {
+		const axis = at(last)
+		const thumb = thumbOf(axis, track)
+		expect(pagedViewStart(axis, thumb.start - 0.01, thumb.start)).toBeCloseTo(last - tall.h / zoom)
+		const middle = at(last / 2)
+		const drawn = thumbOf(middle, track)
+		expect(pagedViewStart(middle, drawn.start + drawn.size + 0.01, drawn.start)).toBeCloseTo(last / 2 + tall.h / zoom)
+	})
+
+	test('before its track is measured, it’s drawn at its share', () => {
+		const axis = at(last / 2)
+		expect(thumbOf(axis, 0)).toEqual({ start: axis.start, size: axis.size })
+	})
+
+	test('on a track shorter than the minimum, it fills it and a drag leaves the view where it is', () => {
+		const axis = at(last / 2)
+		expect(thumbOf(axis, 12)).toEqual({ start: 0, size: 1 })
+		expect(viewStartAt(axis, 0.3, 1)).toBe(axis.view[0])
+	})
+})
+
+test('the thumb has no minimum width or height in the styles: a minimum across the bar would widen it past the track', async () => {
+	const css = await Bun.file(join(import.meta.dir, '../../../styles.css')).text()
+	const rules = [...css.matchAll(/([^{}]*\.oxidian-drawing-scroll-thumb[^{}]*)\{([^}]*)\}/g)]
+	expect(rules.length).toBeGreaterThan(0)
+	for (const [, , body] of rules) expect(body).not.toMatch(/min-(width|height)/)
 })

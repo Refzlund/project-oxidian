@@ -1,12 +1,12 @@
 import { Menu } from 'obsidian'
-import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
+import type { PdfLayout, PdfScrolling, PdfThemeMode } from '../../../settings/settings'
 import { fitChoices } from './camera-nav'
 import { menuItemsFor, type PdfMenuItem, type PdfViewContext } from './extensions'
 import type { PdfFit } from './view-memory'
 
 /*
-	The display menu (top right, design → The controls): layout, fit, the page look, *Room to write*, the view's
-	turn, opening the PDF elsewhere, and what extensions add (`PdfViewExtension.displayMenu`).
+	The display menu (top right, design → The controls): layout, fit, how it scrolls, the page look, *Room to
+	write*, the view's turn, opening the PDF elsewhere, and what extensions add (`PdfViewExtension.displayMenu`).
 */
 
 /** What the display menu reads and changes. */
@@ -15,8 +15,15 @@ export interface DisplayMenuHost {
 	setLayout(layout: PdfLayout): void
 	fit(): PdfFit
 	setFit(fit: PdfFit): void
-	mode(): PdfThemeMode
-	setMode(mode: PdfThemeMode): void
+	/** How the view scrolls over the pages (`page-scroll.ts`): kept centred on them, or freely. */
+	scrolling(): PdfScrolling
+	setScrolling(scrolling: PdfScrolling): void
+	/** The look chosen for this PDF (`chosenLook`); undefined when it follows the setting. */
+	ownMode(): PdfThemeMode | undefined
+	/** The setting's look for the theme in use: what the PDF shows without a look of its own. */
+	settingMode(): PdfThemeMode
+	/** Chooses the PDF's own look; null drops it, so the PDF follows the setting again. */
+	setMode(mode: PdfThemeMode | null): void
 	/** *Room to write*: 0, 0.5 or 1 of a page's width. */
 	room(): number
 	setRoom(room: number): void
@@ -44,6 +51,12 @@ const layouts: [PdfLayout, string][] = [
 	['grid', 'Grid']
 ]
 
+/** The ways to scroll, as the display menu names them. */
+export const scrollingChoices: readonly [PdfScrolling, string][] = [
+	['center', 'Keep pages centred'],
+	['free', 'Move freely']
+]
+
 const modes: [PdfThemeMode, string][] = [
 	['theme', 'Theme colours'],
 	['original', 'Original'],
@@ -55,6 +68,18 @@ const rooms: [number, string][] = [
 	[0.5, 'Room to write: half a page'],
 	[1, 'Room to write: a page']
 ]
+
+/**
+ * The page look: the setting (naming the look it gives now), or a look of the PDF's own. The one in use is
+ * checked: the setting while the PDF has none of its own.
+ */
+export function addLookItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenuHost, 'ownMode' | 'settingMode' | 'setMode'>): void {
+	const own = host.ownMode()
+	const name = modes.find(([mode]) => mode === host.settingMode())?.[1] ?? host.settingMode()
+	const option = (title: string, checked: boolean, run: () => void) => menu.addItem((item) => item.setSection('look').setTitle(title).setChecked(checked).onClick(run))
+	option(`Use the setting (${name})`, own === undefined, () => host.setMode(null))
+	for (const [mode, title] of modes) option(title, own === mode, () => host.setMode(mode))
+}
 
 /** Adds extensions' menu items (shared with the more menu). */
 export function addExtensionItems(menu: Menu, items: readonly PdfMenuItem[], ctx: PdfViewContext): void {
@@ -83,13 +108,20 @@ export function addTurnItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenu
 	if (host.turned()) turn('Turn every page back upright', 'lucide-undo-2', () => host.turnUpright())
 }
 
+/** How the view scrolls (`page-scroll.ts`): the pages kept centred, or free to move, the one in use checked. */
+export function addScrollingItems(menu: Pick<Menu, 'addItem'>, host: Pick<DisplayMenuHost, 'scrolling' | 'setScrolling'>): void {
+	const now = host.scrolling()
+	for (const [scrolling, title] of scrollingChoices) menu.addItem((item) => item.setSection('scroll').setTitle(title).setChecked(now === scrolling).onClick(() => host.setScrolling(scrolling)))
+}
+
 /** Opens the display menu at a click. */
 export function showDisplayMenu(e: MouseEvent, host: DisplayMenuHost): void {
 	const menu = new Menu()
 	const option = (section: string, title: string, checked: boolean, run: () => void) => menu.addItem((item) => item.setSection(section).setTitle(title).setChecked(checked).onClick(run))
 	for (const [layout, title] of layouts) option('layout', title, host.layout() === layout, () => host.setLayout(layout))
 	for (const [fit, title] of fitChoices) option('fit', title, host.fit() === fit, () => host.setFit(fit))
-	for (const [mode, title] of modes) option('look', title, host.mode() === mode, () => host.setMode(mode))
+	addScrollingItems(menu, host)
+	addLookItems(menu, host)
 	for (const [room, title] of rooms) option('room', title, host.room() === room, () => host.setRoom(room))
 	addTurnItems(menu, host)
 	addExtensionItems(menu, menuItemsFor('displayMenu', host.context), host.context)

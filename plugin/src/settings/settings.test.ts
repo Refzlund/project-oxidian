@@ -88,6 +88,15 @@ describe('mind map defaults', () => {
 	})
 })
 
+describe('collapsing the PDF view’s tools', () => {
+	test('on by default, and when saved settings lack it or hold anything else; kept off when turned off', () => {
+		expect(defaultSettings.pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { layout: 'grid' } }).pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { collapseTools: 'no' } }).pdf.collapseTools).toBe(true)
+		expect(withDefaults({ pdf: { collapseTools: false } }).pdf.collapseTools).toBe(false)
+	})
+})
+
 describe('snapping the highlighter to text lines (PDFs)', () => {
 	test('on by default, and when saved settings lack it or hold anything else', () => {
 		expect(defaultSettings.pdf.snapToLines).toBe(true)
@@ -97,6 +106,27 @@ describe('snapping the highlighter to text lines (PDFs)', () => {
 
 	test('kept off when turned off', () => {
 		expect(withDefaults({ pdf: { snapToLines: false } }).pdf.snapToLines).toBe(false)
+	})
+})
+
+describe('how PDF pages look', () => {
+	test('in their original colours by default, in dark and light themes', () => {
+		expect(defaultSettings.pdf).toMatchObject({ darkMode: 'original', lightMode: 'original' })
+		expect(withDefaults({}).pdf).toMatchObject({ darkMode: 'original', lightMode: 'original', originalByDefault: true })
+		expect(withDefaults({ pdf: { darkMode: 'neon' } }).pdf.darkMode).toBe('original')
+	})
+
+	test('a Theme saved before Original was the default was that default, and becomes Original; Sepia and Original stay', () => {
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'theme' } }).pdf).toMatchObject({ darkMode: 'original', lightMode: 'original', originalByDefault: true })
+		expect(withDefaults({ pdf: { darkMode: 'sepia', lightMode: 'original' } }).pdf).toMatchObject({ darkMode: 'sepia', lightMode: 'original' })
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'sepia' } }).pdf).toMatchObject({ darkMode: 'original', lightMode: 'sepia' })
+	})
+
+	test('Theme chosen since then is kept, and so is it once the settings are saved and read again', () => {
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'original', originalByDefault: true } }).pdf).toMatchObject({ darkMode: 'theme', lightMode: 'original' })
+		const chosen = withDefaults({ pdf: { darkMode: 'theme' } })
+		chosen.pdf.darkMode = 'theme'
+		expect(withDefaults(JSON.parse(JSON.stringify(chosen))).pdf.darkMode).toBe('theme')
 	})
 })
 

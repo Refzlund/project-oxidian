@@ -42,6 +42,7 @@ mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePre
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
 const { answersDrawnBy, registerMathsEditor, startMathsEditor } = await import('./index')
+const { insertMaths } = await import('./insert-maths')
 const { setAnswerContent } = await import('../variables/typeset')
 const { startedMathsEditor } = await import('./started-editor')
 const { mathsEditorConfig } = await import('./live-preview')
@@ -50,7 +51,7 @@ const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
 const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
-const { body, fieldsOf, keyInNote, obsidianMaths, testStyles } = await import('./test-editor')
+const { body, fieldsOf, keyInNote, obsidianMaths, testStyles, typeInNote } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
 
 /** What a test started, taken down after it. */
@@ -173,6 +174,32 @@ describe('starting the maths editor', () => {
 		expect(listeners.size).toBe(1)
 		view.destroy()
 		expect(listeners.size).toBe(0)
+	})
+
+	test('`$$` typed in a line, and an empty pair `$|$` another plugin writes around the cursor, each open a field', async () => {
+		const { extensions } = await start()
+		let view = noteWith(extensions, 'Area ')
+		for (const key of '$$') typeInNote(view, key)
+		expect([view.state.doc.toString(), fieldsOf(view).length]).toEqual(['Area ${}$', 1])
+		view = noteWith(extensions, '- ')
+		view.dispatch({ changes: { from: 2, insert: '$$' }, selection: { anchor: 3 }, userEvent: 'EasyTyping.change' })
+		await settle(0)
+		expect([view.state.doc.toString(), fieldsOf(view).length]).toEqual(['- ${}$', 1])
+	})
+
+	test('a formula started (`$$`, "Insert maths") ends sync’s undo step first, through the plugin’s sync bindings', async () => {
+		const { plugin, extensions } = await start()
+		const ended: unknown[] = []
+		// Sync, as the plugin holds it once started (read as each formula starts).
+		Object.assign(plugin, { sync: { bindings: { startUndoStep: (view: unknown) => ended.push(view) } } })
+		const typed = noteWith(extensions, 'Area ')
+		for (const key of '$$') typeInNote(typed, key)
+		expect(typed.state.doc.toString()).toBe('Area ${}$')
+		// (Another note's field taking the focus closes this one's empty formula: read the first note before.)
+		const inserted = noteWith(extensions, 'Area ')
+		insertMaths(inserted)
+		expect(inserted.state.doc.toString()).toBe('Area ${}$')
+		expect([ended.length, ended[0] === typed, ended[1] === inserted]).toEqual([2, true, true])
 	})
 
 	test('the palette shows only with its setting on (opt-in), and follows it as it changes', async () => {

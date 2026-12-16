@@ -155,28 +155,49 @@ export const pdfThemeModes = ['theme', 'original', 'sepia'] as const
 export type PdfThemeMode = (typeof pdfThemeModes)[number]
 export const pdfLayouts = ['column', 'spread', 'spread-cover', 'row', 'grid'] as const
 export type PdfLayout = (typeof pdfLayouts)[number]
+/** How the PDF view's camera moves over the pages (`features/pdf/view/page-scroll.ts`): kept centred on them, or anywhere. */
+export const pdfScrollings = ['center', 'free'] as const
+export type PdfScrolling = (typeof pdfScrollings)[number]
+
+/** The range the PDF wheel step may be set in (screen pixels a notch), and the settings slider's step. */
+export const wheelSteps = { min: 20, max: 400, step: 10 } as const
 
 /** PDFs open in Oxidian's own view (`features/pdf`; see `Docs/PDFs (design).md`). */
 export interface PdfSettings {
 	/** PDFs open in Oxidian's view, `![[x.pdf]]` embeds are Oxidian's, and the PDF tools are on. */
 	enabled: boolean
-	/** How pages look in dark themes when a PDF has no mode of its own. */
+	/** How pages look in dark themes when a PDF has no look of its own (its companion note's `look`). */
 	darkMode: PdfThemeMode
-	/** How pages look in light themes when a PDF has no mode of its own. */
+	/** How pages look in light themes when a PDF has no look of its own. */
 	lightMode: PdfThemeMode
+	/**
+	 * Whether `darkMode` and `lightMode` were saved after 2026-12-16, when pages became Original by default.
+	 * Settings are saved whole, so a Theme saved before then can't be told from the old default: it is read as
+	 * Original once (`withOriginalPages`), and this marks the settings as read that way.
+	 */
+	originalByDefault: boolean
 	/** Photos and pictures keep their colours in Theme mode. */
 	keepPictures: boolean
 	/** The layout a PDF opens in when this device has none saved for it. */
 	layout: PdfLayout
+	/** How a PDF scrolls when none was chosen for it on this device (the display menu). */
+	scrolling: PdfScrolling
 	/**
-	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer. Notebook Navigator (3.6.1) has no
-	 * way for another plugin to hide a file; its own "Hide notes with properties" set to `oxidian-pdf` does it.
+	 * How far one notch of a mouse wheel scrolls a PDF, in screen pixels, on Windows and Linux (a touchpad scrolls
+	 * as far as it's moved; on macOS, iPhone and iPad, so does the wheel: `pdf/view/wheel-scroll.ts`).
+	 */
+	wheelStep: number
+	/**
+	 * Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer, and in Notebook Navigator while
+	 * its integration is on (`features/pdf/store/navigator.ts`).
 	 */
 	hideCompanions: boolean
 	/** Bookmarks are also added to Obsidian's core Bookmarks. */
 	coreBookmarks: boolean
 	/** A highlighter stroke held straight over a line of text snaps to the line's height. */
 	snapToLines: boolean
+	/** The PDF view's tools at the bottom left show only the tool in use until clicked (`DrawingOptions.collapseTools`). */
+	collapseTools: boolean
 	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
 	sourceLabel: string
 	/** Extra copy formats for the selection pop-up: one per line, `Name: template` (`{text}`, `{link}`, `{source}`). */
@@ -392,16 +413,23 @@ export const defaultSettings: OxidianSettings = {
 		flashFillPreview: true
 	},
 	autoScroll: { enabled: true },
-	// Arthur's choices of 2026-12-12 (Docs/PDFs (design).md): theme colours by default in dark themes, companions hidden.
+	// Arthur's choices (Docs/PDFs (design).md): companions hidden (2026-12-12); pages in their original colours in
+	// every theme, as any PDF reader shows them, with only what's around them following the theme (2026-12-16).
 	pdf: {
 		enabled: true,
-		darkMode: 'theme',
-		lightMode: 'theme',
+		darkMode: 'original',
+		lightMode: 'original',
+		originalByDefault: true,
 		keepPictures: true,
 		layout: 'column',
+		scrolling: 'center',
+		// (Chromium's own notch at Windows' default of three lines.)
+		wheelStep: 100,
 		hideCompanions: true,
 		coreBookmarks: true,
 		snapToLines: true,
+		// (Arthur, 2026-12-16: "only active tool is shown as selected (can be changed in the settings)".)
+		collapseTools: true,
 		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
@@ -465,11 +493,13 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
-		pdf: section(withEmbedLayerKinds(data.pdf), defaultSettings.pdf, {
+		pdf: section(withOriginalPages(withEmbedLayerKinds(data.pdf)), defaultSettings.pdf, {
 			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
 			layout: oneOf(pdfLayouts),
+			scrolling: oneOf(pdfScrollings),
+			wheelStep: (v) => typeof v === 'number' && Number.isFinite(v) && v >= wheelSteps.min && v <= wheelSteps.max,
 			snippetsSharing: isSharingRecords,
 			redactColour: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 		}),
@@ -522,6 +552,17 @@ function withEmbedLayerKinds(saved: unknown): unknown {
 		return typeof kept === 'string' ? kept : allEmbedLayers
 	}
 	return { ...saved, embedLayers: Object.fromEntries(embedKinds.map((kind) => [kind, layersOf(kind)])) }
+}
+
+/**
+ * Saved PDF settings from before pages were Original by default (no `originalByDefault`): a Theme in either
+ * look was the default then (settings are saved whole, so it can't be told from a choice) and becomes Original.
+ * Sepia and Original were chosen, and stay.
+ */
+function withOriginalPages(saved: unknown): unknown {
+	if (!isRecord(saved) || saved.originalByDefault === true) return saved
+	const original = (look: unknown) => (look === 'theme' ? 'original' : look)
+	return { ...saved, darkMode: original(saved.darkMode), lightMode: original(saved.lightMode), originalByDefault: true }
 }
 
 /** A check that a saved value is one of a list's. */

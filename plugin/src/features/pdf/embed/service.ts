@@ -10,7 +10,7 @@ import { placedAnnotations, type CommentLayer } from './layers'
 import { currentLook, type EmbedLook } from './look'
 import { canvasBudget, embedKindOf } from './plan'
 import type { PdfEditorEmbed } from '../view/pdf-view'
-import { loadMemory, onModeChosen } from '../view/view-memory'
+import { chosenLook, loadMemory, onModeChosen } from '../view/view-memory'
 
 /*
 	──────────────────────────────
@@ -58,6 +58,12 @@ export class PdfEmbeds {
 	#lookListeners = new Map<string, Set<() => void>>()
 	/** Each PDF's annotations as read for embeds (`read` once they are), until its companion note changes. */
 	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] }>()
+	/**
+	 * Each PDF's own look as its companion note held it when last read (`CompanionHeader.look`, untrusted).
+	 * → NOTE: kept apart from `#annotations`, which is dropped on every change of the note: a look asked for
+	 *   before the note is read again (a theme change) stays the note's.
+	 */
+	#looks = new Map<string, unknown>()
 
 	constructor(readonly plugin: OxidianPlugin) {
 		const { app } = plugin
@@ -100,9 +106,20 @@ export class PdfEmbeds {
 		return Platform.isMobile ? canvasBudget.mobile : canvasBudget.desktop
 	}
 
-	/** How a PDF's pages look now: the look chosen for it on this device, else the settings' for the theme in use. */
+	/**
+	 * How a PDF's pages look now: its own look (its companion note's as last read here, else this device's,
+	 * `chosenLook`), else the settings' for the theme in use.
+	 */
 	look(el: HTMLElement, pdfPath: string): EmbedLook {
-		return currentLook(this.plugin.settings.data.pdf, el, loadMemory(this.app, pdfPath)?.mode)
+		return currentLook(this.plugin.settings.data.pdf, el, chosenLook({ look: this.#looks.get(pdfPath) }, loadMemory(this.app, pdfPath)))
+	}
+
+	/** Keeps a PDF's look as its companion note was just read; embeds that show it hear when it changed. */
+	#noteLook(pdfPath: string, look: unknown): void {
+		if (this.#looks.get(pdfPath) === look) return
+		if (look === undefined) this.#looks.delete(pdfPath)
+		else this.#looks.set(pdfPath, look)
+		this.#lookListeners.get(pdfPath)?.forEach((listener) => listener())
 	}
 
 	/** Hears how a PDF's pages look change (the theme, or the look chosen for it); returns a function that stops listening. */
@@ -182,12 +199,18 @@ export class PdfEmbeds {
 	 */
 	annotations(pdf: TFile): Promise<Annotation[]> {
 		const notes = companionFiles(this.app.vault, pdf.path)
-		if (!notes.size) return Promise.resolve([])
+		if (!notes.size) {
+			this.#noteLook(pdf.path, undefined)
+			return Promise.resolve([])
+		}
 		const stamp = companionStamp(notes)
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
 		for (const note of notes.values()) if (isPlaceholder(note.path)) this.#download(note.path)
-		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file), 'skip').then(({ companion }) => (companion ? placedAnnotations(companion) : []))
+		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file), 'skip').then(({ companion }) => {
+			this.#noteLook(pdf.path, companion?.header.look)
+			return companion ? placedAnnotations(companion) : []
+		})
 		const entry: { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] } = { stamp, annotations }
 		// (A failed read is reported by the embeds awaiting it; it's forgotten here so the next one tries again.)
 		annotations.then(

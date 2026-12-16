@@ -1,17 +1,18 @@
 import { Component, FileView, Menu, Notice, Platform, Scope, setIcon, type App, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../../main'
-import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
+import type { PdfLayout, PdfScrolling, PdfThemeMode } from '../../../settings/settings'
 import { isModifierAlone } from '../../../shared/modifier-keys'
 import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
+import { registerScrollSurface } from '../../auto-scroll/surfaces'
 import type { DrawingElement } from '../../drawings/model'
 import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import type { VariablesService } from '../../variables/service'
-import { DrawingSession, drawingOptions, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
+import { DrawingSession, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
 import { companionPathFor, pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
@@ -28,12 +29,13 @@ import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
 import { fingerprintOf } from '../store/fingerprint'
 import { openCompanionAsMarkdown } from '../store/pair'
-import { actualSize, CameraNav } from './camera-nav'
+import { actualSize, CameraNav, fitPadding } from './camera-nav'
 import { PdfControls } from './controls.svelte'
 import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
+import { pdfEditorOptions } from './editor-options'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, registerViewKeys } from './keys'
@@ -41,14 +43,18 @@ import { KeyCapture } from './keys-capture'
 import { drawnStroke, LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
+import { pagesBox, scrollRange } from './page-scroll'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
+import { loadMemory, onModeChosen, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
+import { PageLook } from './page-look'
 import { watch } from './watch.svelte'
 import { addressTitle, shownAddress, webLinkChoices } from './web-link'
+import { pdfScrollSurface, pdfWheelScroll } from './reader-input'
+import { WheelGlide } from './wheel-scroll'
 
 /*
 	──────────────────────────────
@@ -60,7 +66,8 @@ import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 	place in a note while it's edited there (`mountPdfEditor`, limited to the embed's pages). This file opens
 	and closes PDFs and wires the parts, each in its own module:
 	- `editor-bridge.ts`: the companion note ↔ the editor (ink in each page's user space, pages making room);
-	- `camera-nav.ts`: the camera, fits, going to pages and links' places, the zoom menu;
+	- `camera-nav.ts`: the camera, fits, going to pages and links' places, the zoom menu, and, with
+	  `page-scroll.ts`, the pages kept centred as a reader scrolls; `wheel-scroll.ts`: the wheel, smoothly;
 	- `find-search.ts`, `display-menu.ts`, `sidebar-bridge.ts`: find, the display menu, the page sidebar;
 	- `keys-capture.ts`, `page-pointer.ts`: keys and clicks heard before the editor;
 	- `extensions.ts`: how later features add tools, pop-up items, menu items and the rest
@@ -73,6 +80,11 @@ import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 	→ KEY: an embed's editor and a view of the same PDF share one companion store (`CompanionStore.open`), so
 	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
 	  camera is its own (never saved), its layout a column of its pages, and its look the view's for the PDF.
+	→ KEY: the middle button is the auto-scroll feature's (`auto-scroll/surfaces.ts`): a drag pans, over the text
+	  layer too (which a press reaches past the canvas, `text-hover.ts`), and a click or a hold auto-scrolls. It
+	  and the wheel are `reader-input.ts`'s; `reader-input.test.ts` grades that they're connected here.
+	→ GOTCHA: whether there are scrollbars (`DrawingHost.scrollBounds`) is read once, as the editor mounts: the
+	  method is given in the constructor, never later.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
 	  class), and the zoom label replaces the editor's own, as the editor has no slot for a host's controls.
 	→ GOTCHA: closing the pane (or loading another PDF) ends any text being typed FIRST, while the PDF is still
@@ -146,6 +158,10 @@ export class PdfEditor extends Component {
 	#host: DrawingHost
 	#highlighter: Highlighter
 	#textHover: TextHover
+	/** Notches of the wheel, gliding (`wheel-scroll.ts`). */
+	#glide: WheelGlide
+	/** The wheel the editor hands over (`DrawingHost.scrollWheel`, `reader-input.ts`). */
+	#wheel: (e: WheelEvent) => boolean
 	/** The pages' text lines, read ahead for highlighter strokes to snap to (`line-snap.ts`). */
 	#lines = new LineBoxes()
 	#opened = new OpenedRef()
@@ -155,6 +171,8 @@ export class PdfEditor extends Component {
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
 	#loads = 0
 	#memory: PdfViewMemory | null = null
+	/** The pages' look: chosen, kept and followed (`page-look.ts`). */
+	#look: PageLook
 	/**
 	 * An embed's own camera and fit: none until the editor first comes to rest (so the fit goes first), then kept
 	 * while it's edited, never saved (this device's view of the PDF is the view's).
@@ -188,6 +206,17 @@ export class PdfEditor extends Component {
 			back: () => this.#zoomArea.back(),
 			showOriginals: (on) => this.#showOriginals(on),
 			say: (message) => new Notice(message)
+		})
+		this.#look = new PageLook({
+			store: () => this.#opened.current?.store ?? null,
+			origin: () => this.#opened.current,
+			memory: () => this.#memory,
+			remember: (mode) => this.#set({ mode }),
+			settings: () => this.plugin.settings.data.pdf,
+			dark: () => document.body.hasClass('theme-dark'),
+			shown: () => this.#opened.current?.layer.mode ?? null,
+			show: () => this.#applyLook(),
+			refused: () => this.#refused()
 		})
 		this.#zoomArea = new ZoomArea({
 			marquee: (box) => opened()?.layer.setMarquee(box),
@@ -234,6 +263,7 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return opened()?.layer.highlightPaperAt(x, y) ?? null
 			},
+			scrollWheel: (e) => this.#wheel(e),
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
 			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),
 			created: (el) => this.#bridge.created(opened(), el),
@@ -246,6 +276,15 @@ export class PdfEditor extends Component {
 		}
 		// (The editor shows *Done*, and takes Escape with nothing selected for it.)
 		if (embed) host.done = () => embed.done()
+		// Scrollbars over the pages, in the view (an embed's few pages show whole), with the room the limits keep
+		// (`scrollRange`). Reads `controls.paper` and the camera, so they follow the pages placed again and the zoom.
+		else
+			host.scrollBounds = () => {
+				void this.#controls.paper
+				const now = opened()
+				const pages = now ? pagesBox(now.arrangement.slots) : null
+				return pages && scrollRange(pages, this.#session.camera.zoom, fitPadding)
+			}
 		this.#session = new DrawingSession(host, (drawing) => {
 			const now = opened()
 			if (now) this.#bridge.changed(now, drawing)
@@ -259,7 +298,10 @@ export class PdfEditor extends Component {
 			set: (change) => this.#set(change),
 			backgroundEl: () => this.#backgroundEl,
 			bounds: () => (embed ? this.#shownBounds() : null),
-			focus: () => (embed?.region ? this.#worldBox(embed.region.page, embed.region.rect) : null)
+			focus: () => (embed?.region ? this.#worldBox(embed.region.page, embed.region.rect) : null),
+			scrolling: embed ? undefined : () => this.#scrolling(),
+			opensAsReader: !embed,
+			jumped: () => this.#glide.stop()
 		})
 		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
 		this.#bridge = new EditorBridge({
@@ -267,7 +309,6 @@ export class PdfEditor extends Component {
 			pagesChanged: () => this.#controls.paper++,
 			coversChanged: (has) => (this.#controls.hasCovers = has),
 			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
-			deviceRoom: () => this.#memory?.roomToWrite,
 			refused: (why) => {
 				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
 				else this.#refused()
@@ -289,6 +330,18 @@ export class PdfEditor extends Component {
 		this.#sidebarEl = embed ? null : this.contentEl.createDiv()
 		this.#editor = this.contentEl.createDiv({ cls: 'oxidian-pdf-editor' })
 		this.#keys = new KeyCapture(this.#editor)
+		this.#glide = new WheelGlide(
+			() => this.#editor.ownerDocument.defaultView,
+			(dx, dy) => this.#nav.glideBy(dx, dy)
+		)
+		this.#wheel = pdfWheelScroll({
+			step: () => this.plugin.settings.data.pdf.wheelStep,
+			view: () => this.#nav.size,
+			readsNotches: !Platform.isMacOS,
+			reducedMotion: () => !!this.#editor.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+			glide: this.#glide,
+			scrollBy: (dx, dy) => this.#nav.scrollBy(dx, dy)
+		})
 		this.#pointer = new PagePointer(this.#editor, (x, y) => this.#nav.worldAt(x, y))
 
 		this.#context = {
@@ -412,8 +465,13 @@ export class PdfEditor extends Component {
 			this.plugin.settings.onChange(() => {
 				this.#session.options = this.#options()
 				this.#applyLook()
+				// (The settings' scrolling, for a PDF with none chosen for it.)
+				this.#nav.keepOnPages()
 			})
 		)
+		// The middle button: a drag pans (over the text too), a click or a hold auto-scrolls the pages.
+		this.register(registerScrollSurface(this.#editor, pdfScrollSurface(this.#nav, () => !!this.#opened.current)))
+		this.register(() => this.#glide.stop())
 		this.#pointer.listen(this)
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
@@ -576,7 +634,9 @@ export class PdfEditor extends Component {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
 			texts: () => texts,
-			say: (message) => new Notice(message)
+			say: (message) => new Notice(message),
+			// What this device kept while the PDF had no note goes into the first one made (design → A PDF without a companion note).
+			deviceChoices: () => ({ room: this.#memory?.roomToWrite, look: this.#memory?.mode })
 		}
 		const store = CompanionStore.open(this.app, file, source)
 		const opened: OpenedPdf = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {}, outline: null, meta: {} }
@@ -584,7 +644,9 @@ export class PdfEditor extends Component {
 		try {
 			const reading = await readGeometries(doc, (geometries) => {
 				opened.geometries = geometries
-				if (this.#opened.current === opened) this.#layout()
+				if (this.#opened.current !== opened) return
+				this.#layout()
+				this.#nav.pagesPlaced()
 			})
 			opened.stopGeometry = reading
 			// (Read or failed: either way the sizes known are the ones the pages are shown with from now on.)
@@ -601,7 +663,10 @@ export class PdfEditor extends Component {
 		}
 		if (this.#opened.current !== opened) return
 		const unfollowStore = store.subscribe((_companion, origin) => {
-			if (origin !== opened && this.#opened.current === opened) this.#bridge.storeChanged(opened)
+			if (origin !== opened && this.#opened.current === opened) {
+				this.#bridge.storeChanged(opened)
+				this.#followLook(opened)
+			}
 		})
 		const unwatchStatus = watch(() => store.status, (status) => this.#statusChanged(status))
 		// (The notice above the pages follows the store: why the annotations are read-only, and *Try again*.)
@@ -627,6 +692,8 @@ export class PdfEditor extends Component {
 		this.#readOwn(opened)
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
 		layer.setTextSelection(selectsText(this.#session.activeTool))
+		// (The layer was made before the note was read: the PDF's own look is known only now.)
+		this.#followLook(opened)
 		this.#layout()
 		// Shown to the editor only now that the pages are placed: it restores the view (`CameraNav.savedView`) when
 		// the file changes, and a new file starts its own undo history.
@@ -798,8 +865,19 @@ export class PdfEditor extends Component {
 
 	/* ── Layout and look ─────────────────────────────────────────────────── */
 
+	/** The pages' look: the PDF's own, else the settings' for the theme (`page-look.ts`). */
 	#mode(): PdfThemeMode {
-		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#memory?.mode)
+		return this.#look.mode()
+	}
+
+	/** Shows the pages in the PDF's look again when it changed: the note was read, or another device chose one. */
+	#followLook(opened: OpenedPdf): void {
+		if (this.#opened.current === opened) this.#look.follow()
+	}
+
+	/** How the view scrolls over the pages: as chosen for this PDF on this device, else the settings'. */
+	#scrolling(): PdfScrolling {
+		return this.#memory?.scrolling ?? this.plugin.settings.data.pdf.scrolling
 	}
 
 	/** The layout: an embed's pages in a column, as its picture shows them. */
@@ -1008,7 +1086,7 @@ export class PdfEditor extends Component {
 			this.register(() => toggle.remove())
 		}
 		const right = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-right') ?? centre
-		const button = createEl('button', { cls: 'clickable-icon oxidian-pdf-display', attr: { type: 'button', 'aria-label': 'Display: layout, fit, page colours, turn, room to write' } })
+		const button = createEl('button', { cls: 'clickable-icon oxidian-pdf-display', attr: { type: 'button', 'aria-label': 'Display: layout, fit, scrolling, page colours, turn, room to write' } })
 		setIcon(button, 'lucide-sliders-horizontal')
 		button.addEventListener('click', (e) => this.#displayMenu(e))
 		right.prepend(button)
@@ -1031,11 +1109,14 @@ export class PdfEditor extends Component {
 				this.#set({ fit })
 				this.#nav.applyFit()
 			},
-			mode: () => this.#mode(),
-			setMode: (mode) => {
-				this.#set({ mode })
-				this.#applyLook()
+			scrolling: () => this.#scrolling(),
+			setScrolling: (scrolling) => {
+				this.#set({ scrolling })
+				this.#nav.keepOnPages()
 			},
+			ownMode: () => this.#look.own(),
+			settingMode: () => this.#look.setting(),
+			setMode: (mode) => void this.#look.choose(mode),
 			room: () => this.#roomToWrite(),
 			setRoom: (room) => this.#setRoom(room),
 			turn: (by) => {
@@ -1077,7 +1158,7 @@ export class PdfEditor extends Component {
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */
 	#options() {
-		return { ...drawingOptions(this.plugin.settings.data), grid: false }
+		return pdfEditorOptions(this.plugin.settings.data)
 	}
 }
 

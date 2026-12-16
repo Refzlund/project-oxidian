@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -81,6 +81,79 @@ describe('editing', () => {
 		expect(h.redo(1)).toBe(2)
 		h.push(5)
 		expect(h.canRedo).toBe(false)
+	})
+
+	test('a host’s steps take their turn among the states: one undo order, and redo in the same order back', () => {
+		const h = new History<string>()
+		const log: string[] = []
+		const step = (name: string): HostStep => ({
+			undo: () => (log.push(`undo ${name}`), 'done'),
+			redo: () => (log.push(`redo ${name}`), 'done')
+		})
+		// Ink (a → b), a highlight, ink (b → c).
+		h.push('a')
+		h.pushStep(step('highlight'))
+		h.push('b')
+		expect(h.undo('c')).toBe('b')
+		// The host's step: the state stays (`current` itself comes back), the host took it back.
+		expect(h.undo('b')).toBe('b')
+		expect(log).toEqual(['undo highlight'])
+		expect(h.undo('b')).toBe('a')
+		expect(h.undo('a')).toBeNull()
+		expect(h.redo('a')).toBe('b')
+		expect(h.redo('b')).toBe('b')
+		expect(h.redo('b')).toBe('c')
+		expect(log).toEqual(['undo highlight', 'redo highlight'])
+		expect(h.canRedo).toBe(false)
+	})
+
+	test('a host’s step that can’t be taken back any more is dropped, and the undo goes on to the one before', () => {
+		const h = new History<string>()
+		let gone = false
+		h.push('a')
+		h.pushStep({ undo: () => (gone ? 'stale' : 'done'), redo: () => (gone ? 'stale' : 'done') })
+		gone = true
+		expect(h.undo('b')).toBe('a')
+		expect(h.canUndo).toBe(false)
+		// Redo comes back to the state, past the dropped step.
+		expect(h.redo('a')).toBe('b')
+		expect(h.canRedo).toBe(false)
+	})
+
+	test('a host’s step refused for now stays: nothing is undone, and the next undo tries it again', () => {
+		const h = new History<string>()
+		let refusing = true
+		const log: string[] = []
+		h.push('a')
+		h.pushStep({ undo: () => (refusing ? 'refused' : (log.push('undo'), 'done')), redo: () => (refusing ? 'refused' : (log.push('redo'), 'done')) })
+		expect(h.undo('b')).toBeNull()
+		expect(h.canUndo).toBe(true)
+		refusing = false
+		expect(h.undo('b')).toBe('b')
+		refusing = true
+		expect(h.redo('b')).toBeNull()
+		expect(h.canRedo).toBe(true)
+		refusing = false
+		expect(h.redo('b')).toBe('b')
+		expect(log).toEqual(['undo', 'redo'])
+		// (And the state before it was never reached while it was refused.)
+		expect(h.undo('b')).toBe('b')
+		expect(h.undo('b')).toBe('a')
+	})
+
+	test('a host’s step clears what was left to redo, as a change does; moving the states leaves it alone', () => {
+		const h = new History<number[]>()
+		h.push([1])
+		expect(h.undo([1, 2])).toEqual([1])
+		h.pushStep({ undo: () => 'done', redo: () => 'done' })
+		expect(h.canRedo).toBe(false)
+		// [1] became [1, 3].
+		h.push([1])
+		h.map((state) => state.map((n) => n * 10))
+		expect(h.undo([10, 30])).toEqual([10])
+		const current = [10]
+		expect(h.undo(current)).toBe(current)
+		expect(h.undo(current)).toBeNull()
 	})
 
 	test('relocating moves what is shown, every undo and redo step, and the undo step of a text being edited', () => {

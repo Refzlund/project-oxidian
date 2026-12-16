@@ -9,7 +9,7 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { body, editor, fieldsOf, hostsOf, keyInField, looseField, pressInField, runtime, typeInField } = await import('./test-editor')
+const { body, editor, fieldsOf, hostsOf, keyInField, looseField, pressInField, runtime, typeInField, typeInNote } = await import('./test-editor')
 const { latexSuggest, latexSuggestClass } = await import('./latex-dropdown')
 const { latexCommands } = await import('./latex-commands')
 const { functionsStartingWith } = await import('../sheets/engine/functions/registry')
@@ -284,6 +284,54 @@ describe('in a note', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('Area $x+\\frac{}{}$ ')
 		expect(fieldsOf(view).length).toBe(1)
+		view.destroy()
+	})
+
+	// The owner's: `\do` typed, then Backspace, showed an older state of the field (`=`, the caret before it),
+	// the entry gone. MathLive reports each letter of an entry with no `data` (its `inputType` in its place),
+	// which read as a conversion, and Backspace after a conversion undoes it.
+	test('Backspace in the entry takes its last letter, the list following, in a new formula and one already there; past `\\` the entry ends', async () => {
+		for (const start of ['new', 'there'] as const) {
+			const view = editor(start === 'new' ? 'Area |' : 'Area $x=$| now')
+			if (start === 'new') {
+				typeInNote(view, '$')
+				typeInNote(view, '$')
+			} else openField(hostsOf(view)[0], 'end')
+			const before = start === 'new' ? '' : 'x='
+			const [field] = fieldsOf(view)
+			await typeInField(field, '\\do')
+			expect(titles()[0]).toBe('Arrow down')
+			await keyInField(field, 'Backspace')
+			expect([field.mode, upToCaret(field), titles()[0]]).toEqual(['latex', `${before}\\d`, 'Fraction, full size'])
+			await keyInField(field, 'Backspace')
+			expect([field.mode, upToCaret(field)]).toEqual(['latex', `${before}\\`])
+			await keyInField(field, 'Backspace')
+			expect([field.mode, upToCaret(field), !!dropdown()]).toEqual(['math', before, false])
+			// Nothing was written while the entry was typed and taken back, and the field is still the one open.
+			expect([view.state.doc.toString(), fieldsOf(view)[0] === field]).toEqual([start === 'new' ? 'Area ${}$' : 'Area $x=$ now', true])
+			view.destroy()
+		}
+	})
+
+	test('Delete in the entry takes the letter after the caret; in a new formula, neither key removes it while the entry is open', async () => {
+		const view = editor('Area |')
+		typeInNote(view, '$')
+		typeInNote(view, '$')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '\\do')
+		await keyInField(field, 'ArrowLeft')
+		/** The whole entry, the caret anywhere in it (MathLive's last offset is just after the entry). */
+		const entry = () => field.getValue(0, field.lastOffset - 1, 'latex')
+		expect([upToCaret(field), entry()]).toEqual(['\\d', '\\do'])
+		await keyInField(field, 'Delete')
+		expect([field.mode, upToCaret(field), entry(), titles()[0]]).toEqual(['latex', '\\d', '\\d', 'Fraction, full size'])
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		// (Past `\`, the new formula empty: Backspace removes it, as in any empty field.)
+		await keyInField(field, 'Backspace')
+		await keyInField(field, 'Backspace')
+		expect(field.mode).toBe('math')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area ')
 		view.destroy()
 	})
 

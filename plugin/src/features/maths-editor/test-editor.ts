@@ -20,7 +20,7 @@ const { history } = await import('@codemirror/commands')
 const { Tag } = await import('@lezer/highlight')
 const { mathsEditorExtension } = await import('./live-preview')
 const { fieldIn, mathsClass } = await import('./field-widget')
-const { dollarDollar } = await import('./insert-maths')
+const { dollarDollar, emptyPairOpensField } = await import('./insert-maths')
 const { mathsEditorCss } = await import('./maths-css')
 const { loadMathRuntime } = await import('./mathlive-runtime')
 
@@ -99,6 +99,8 @@ export interface EditorOptions {
 	mathsKeyboard?: () => boolean
 	/** The fields' hold on Obsidian's hotkeys (`MathsWidgetContext.scope`); none by default. */
 	scope?: import('./field-scope').FieldScope
+	/** Ends the note's undo step in sync's history (`MathsEditorConfig.startUndoStep`); none by default. */
+	startUndoStep?: (view: View) => void
 }
 
 /** Switches a test editor's read-only state. */
@@ -124,8 +126,16 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 			readOnlySwitch.of(EditorState.readOnly.of(!!options.readOnly)),
 			history(),
 			obsidianMaths,
-			mathsEditorExtension({ runtime, mathsKeyboard: options.mathsKeyboard ?? (() => false), mac: false, scope: options.scope, isLivePreview }),
-			dollarDollar()
+			mathsEditorExtension({
+				runtime,
+				mathsKeyboard: options.mathsKeyboard ?? (() => false),
+				mac: false,
+				scope: options.scope,
+				isLivePreview,
+				startUndoStep: options.startUndoStep
+			}),
+			dollarDollar(),
+			emptyPairOpensField()
 		]
 	})
 	return new EditorView({ state, parent: options.parent ?? (window.document.body as unknown as HTMLElement) })

@@ -31,7 +31,7 @@ function clearAreaTool(ctx: PdfViewContext) {
 			return '#ffffff'
 		})
 		if (ctx.pdf !== pdf) return
-		addToCompanion(pdf, (companion): CoverAnnotation[] => [{ id: newId(), type: 'cover', page: area.page, map: companion.header.pageMap, rect: area.rect, paper }])
+		addToCompanion(ctx, (companion): CoverAnnotation[] => [{ id: newId(), type: 'cover', page: area.page, map: companion.header.pageMap, rect: area.rect, paper }])
 	})
 }
 
