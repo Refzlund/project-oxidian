@@ -3,7 +3,7 @@
 	(like Obsidian's own mobile toolbar) has Tab, the arrows, `=` and Done. Draws only.
 -->
 <script lang="ts">
-	import { insertText, type GridInput } from './grid-input'
+	import type { GridInput } from './grid-input'
 	import type { Direction } from './selection'
 	import { icon, uniqueId } from './attachments'
 
@@ -11,9 +11,6 @@
 
 	const session = $derived(input.session)
 	const labelId = uniqueId('keys')
-
-	/** The textarea being typed in (the keys keep its focus). */
-	const field = () => document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null
 
 	function arrow(direction: Direction) {
 		if (session.isPointing()) session.pickStep(direction, false)
@@ -36,7 +33,7 @@
 		{ label: 'Up', glyph: 'lucide-arrow-up', run: () => arrow('up') },
 		{ label: 'Down', glyph: 'lucide-arrow-down', run: () => arrow('down') },
 		{ label: 'Right', glyph: 'lucide-arrow-right', run: () => arrow('right') },
-		{ label: '=', run: () => insertText(field(), '=', session) }
+		{ label: '=', run: () => input.typeText('=') }
 	]
 </script>
 

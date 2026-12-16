@@ -173,14 +173,20 @@ export interface EditState {
 	completion?: { text: string; entry: string } | null
 	/**
 	 * Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`.
-	 * False once the edit has left its field for the textarea (`editAsText`: an arrow past the formula's end, a
+	 * False once the edit has left its field for the text editor (`editAsText`: an arrow past the formula's end, a
 	 * press beside it), where it stays until it ends, though its text may still be one formula.
 	 */
 	maths?: boolean
 	/**
+	 * A maths field in the editor has the focus (`cell-text-editor.ts`): the caret is in the formula, not in the
+	 * text, so no cell is picked into the text (`isPointing`) and no look is put round the input
+	 * (`heldInMathsField`).
+	 */
+	inField?: boolean
+	/**
 	 * Where a press opened the edit, or moved it between the cell and the formula bar (a double-click on the cell,
 	 * a press on a formula drawn in the other place), in the window's coordinates (`clientX`, `clientY`). The maths
-	 * field opening for it puts its caret there, once (`takePress`); a textarea doesn't use it.
+	 * field opening for it puts its caret there, once (`takePress`); a text editor doesn't use it.
 	 */
 	press?: PressPoint
 	/** A maths palette pick that started the edit (`MathCellEditor.svelte`): the maths field takes it as it opens, once (`takePick`). Nothing sets it since the palette shows only while a maths cell is edited (2026-12-13; see `cellPalette`). */
@@ -810,13 +816,27 @@ export class SheetSession {
 	}
 
 	/**
-	 * The edit leaves its maths field for the textarea (`math-cell.ts`: an arrow past the formula's end, a press
+	 * The edit leaves its maths field for the text editor (`math-cell.ts`: an arrow past the formula's end, a press
 	 * beside it), with what was typed as text and the caret at `caret`. It stays there until it ends, its arrows
 	 * moving the caret (as after F2) since they brought it out of the formula.
 	 */
 	editAsText(caret: number) {
 		const editing = this.editing
 		if (editing?.maths) this.editing = { ...editing, maths: false, mode: 'edit', caret, caretEnd: caret }
+	}
+
+	/** A maths field in the cell's editor took the focus (true), or lost it to anything that is no field (`editor-host.ts`). */
+	editInField(on: boolean) {
+		const editing = this.editing
+		if (editing && !!editing.inField !== on) this.editing = { ...editing, inField: on }
+	}
+
+	/**
+	 * The caret left a maths field in the cell's editor for the text beside it: from then on the arrows move the
+	 * caret, as after F2, since they brought it out of the formula.
+	 */
+	leaveField() {
+		if (this.editing) this.editing = { ...this.editing, mode: 'edit' }
 	}
 
 	/**
@@ -838,7 +858,7 @@ export class SheetSession {
 	/** Whether a click or an arrow would now pick a cell into the formula being typed. */
 	isPointing(): boolean {
 		const editing = this.editing
-		return !!editing && canPoint(editing.text, editing.caret, editing.picked)
+		return !!editing && !editing.inField && canPoint(editing.text, editing.caret, editing.picked)
 	}
 
 	/**
@@ -847,7 +867,7 @@ export class SheetSession {
 	 */
 	pick(anchor: CellPosition, focus: CellPosition = anchor): boolean {
 		const editing = this.editing
-		if (!editing || !canPoint(editing.text, editing.caret, editing.picked)) return false
+		if (!editing || !this.isPointing()) return false
 		const range = rangeOf(anchor, focus)
 		const sheetName = this.sheetId === editing.sheetId ? null : this.sheet.name
 		const inserted = insertReference(editing.text, editing.caret, editing.picked, referenceText(range, sheetName))

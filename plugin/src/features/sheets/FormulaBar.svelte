@@ -78,9 +78,9 @@
 				<DrawnFormula {maths} latex={drawn} {label} onopen={(press) => typeMathsIn(session, 'bar', maths, press)} />
 			</div>
 		{:else}
-			<FormulaInput {session} place="bar" {label} onkeydown={(e) => input.onEditorKeyDown(e)} onbeforeinput={(e) => input.onEditorBeforeInput(e)} />
-			{#if session.editing?.place === 'bar'}
-				<Assist assist={input.assist} choose={(fn) => input.complete(fn, null)} chooseLink={(link) => input.completeLink(link, null)} chooseBrace={(entry) => input.completeBrace(entry, null)} chooseEntry={(entry) => input.chooseEntry(entry, null)} />
+			<FormulaInput {session} {input} place="bar" {label} />
+			{#if session.editing?.place === 'bar' && !session.editing.inField}
+				<Assist assist={input.assist} choose={(fn) => input.complete(fn)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
 			{/if}
 		{/if}
 	</div>

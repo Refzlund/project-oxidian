@@ -1,7 +1,7 @@
 <!--
 	The editor over the cell being typed in: as big as the cell, growing to the right (and then down)
-	as the text grows, as in Sheets. Draws, and passes each typed character on to AutoComplete
-	(`editor-assist.svelte.ts`), which finishes text from the cell's column. A cell holding one formula,
+	as the text grows, as in Sheets (`FormulaInput.svelte`, whose typing goes to AutoComplete, which finishes
+	text from the cell's column: `editor-host.ts`). A cell holding one formula,
 	`$…$`, is edited in a maths field instead while the maths editor is on (`math-cell.ts`); while that
 	edit's typing is in the formula bar, the cell shows the formula drawn as maths, a press bringing it back.
 -->
@@ -45,9 +45,6 @@
 		style:min-width={`${rect.width + 1}px`}
 		style:min-height={`${rect.height + 1}px`}
 		style:max-width={`${room}px`}
-		oninput={(e) => {
-			if (!mathsField) input.assist.autoComplete('inputType' in e ? String(e.inputType) : '')
-		}}
 	>
 		{#if mathsField}
 			<MathCellEditor
@@ -62,9 +59,9 @@
 		{:else if drawn !== null && maths}
 			<DrawnFormula {maths} latex={drawn} label={`Edit ${view.addressOf(editing.row, editing.col)}`} onopen={(press) => typeMathsIn(session, 'cell', maths, press)} />
 		{:else}
-			<FormulaInput {session} place="cell" label={`Edit ${view.addressOf(editing.row, editing.col)}`} onkeydown={(e) => input.onEditorKeyDown(e)} onbeforeinput={(e) => input.onEditorBeforeInput(e)} />
-			{#if editing.place === 'cell'}
-				<Assist assist={input.assist} choose={(name) => input.complete(name, null)} chooseLink={(link) => input.completeLink(link, null)} chooseBrace={(entry) => input.completeBrace(entry, null)} chooseEntry={(entry) => input.chooseEntry(entry, null)} />
+			<FormulaInput {session} {input} place="cell" label={`Edit ${view.addressOf(editing.row, editing.col)}`} />
+			{#if editing.place === 'cell' && !editing.inField}
+				<Assist assist={input.assist} choose={(name) => input.complete(name)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
 			{/if}
 		{/if}
 	</div>

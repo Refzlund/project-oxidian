@@ -11,7 +11,7 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 useTestDom()
 const { EditorView } = await import('@codemirror/view')
 const { undo } = await import('@codemirror/commands')
-const { cellTextEditor, fieldKey, leavingField } = await import('./cell-text-editor')
+const { cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
 const { cellBraceKey } = await import('./cell-braces')
 const { runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
 type CellTextEditor = import('./cell-text-editor').CellTextEditor
@@ -168,6 +168,21 @@ describe('braces, as a cell pairs them', () => {
 		expect(shown(view)).toBe('a |')
 	})
 
+	// (Typed with AltGr, as `{` is on a Danish keyboard, the editor still gets `{`: it reads the text typed, never the keys.)
+	test('`}` steps over the `}` ahead', () => {
+		const { view } = editorWith('{{$x}}')
+		view.dispatch({ selection: { anchor: 4 } })
+		type(view, '}')
+		expect(shown(view)).toBe('{{$x}|}')
+	})
+
+	test('nothing pairs while an input method composes (its text isn’t typed yet)', () => {
+		const { view } = editorWith('a {')
+		Object.defineProperty(view, 'composing', { get: () => true, configurable: true })
+		type(view, '{')
+		expect(shown(view)).toBe('a {{|')
+	})
+
 	test('in text kept as text, a brace is only typed', () => {
 		const { view } = editorWith("'a {")
 		type(view, '{')
@@ -183,6 +198,13 @@ describe('changes from the session', () => {
 		expect(heard).toEqual(['edited =SUM( 5-5 changed'])
 		undo(view)
 		expect(view.state.doc.toString()).toBe('=SU')
+	})
+
+	test('a step over the caret alone changes no text', () => {
+		const { editor, view } = editorWith('{{a}}')
+		view.dispatch({ selection: { anchor: 3 } })
+		editor.apply({ from: 4, to: 4, insert: '', caret: 4, caretEnd: 4 })
+		expect(shown(view)).toBe('{{a}|}')
 	})
 
 	test('`show` while typing: the session’s text and selection, not told back, and undone by Ctrl+Z', () => {
@@ -418,4 +440,12 @@ describe('what a key in a field does (`fieldKey`, `leavingField`)', () => {
 	])('leaving by %p, %p', (pressed, direction, then) => {
 		expect(leavingField(pressed, direction)).toBe(then as never)
 	})
+})
+
+test('the one change between two texts (`textChange`)', () => {
+	expect(textChange('=SU', '=SUM(', 5)).toEqual({ from: 3, to: 3, insert: 'M(', caret: 5, caretEnd: 5 })
+	expect(textChange('See [[Bud', 'See [[Budget]]', 14)).toEqual({ from: 9, to: 9, insert: 'get]]', caret: 14, caretEnd: 14 })
+	expect(textChange('=SU(1)', '=SUM(1)', 5)).toEqual({ from: 3, to: 3, insert: 'M', caret: 5, caretEnd: 5 })
+	expect(textChange('abc', 'abc', 1)).toEqual({ from: 3, to: 3, insert: '', caret: 1, caretEnd: 1 })
+	expect(textChange('abcd', 'ad', 1)).toEqual({ from: 1, to: 3, insert: '', caret: 1, caretEnd: 1 })
 })

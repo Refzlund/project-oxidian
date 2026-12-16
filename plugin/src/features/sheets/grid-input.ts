@@ -59,9 +59,10 @@ import { autoSum } from './autosum'
 import { completeLink as linkCompleted } from './link-suggest'
 import type { BraceEdit } from '../variables/brace-pairing'
 import { completeBrace as braceCompleted, type BraceSuggestion } from '../variables/brace-suggest'
-import { applyTextareaEdit, pairBraceOnInput, textChange } from './textarea-edit'
+import { textChange, type CellTextEditor } from './cell-text-editor'
 import { startsTyping } from './typed-key'
 import { heldInMathsField } from './math-cell'
+import type { CommitKey } from './selection'
 import { offerSplitAfterPaste, openFindReplace, paintSelection, stopFormatPainter } from './cleanup-commands'
 import { dragFill } from './fill-options'
 import { fillUiFor, type FillUi } from './fill-ui.svelte'
@@ -98,6 +99,8 @@ export class GridInput {
 	readonly assist: EditorAssist
 	/** The Fill options button after a drag, and Flash Fill's preview while typing (`fill-ui.svelte.ts`). */
 	readonly fillUi: FillUi
+	/** The editor in each place a cell is typed in, while it is on the page (`useEditor`). */
+	#editors: Partial<Record<'cell' | 'bar', CellTextEditor>> = {}
 
 	constructor(view: GridView, clipboard: ClipboardAccess) {
 		this.view = view
@@ -641,7 +644,7 @@ export class GridInput {
 	}
 
 	/**
-	 * Keys in the cell editor or the formula bar. The event is left to the textarea (typing, moving the
+	 * Keys in the cell editor or the formula bar. The event is left to the editor (typing, moving the
 	 * caret) unless the key finishes, cancels, picks a cell or chooses a function.
 	 */
 	onEditorKeyDown(e: KeyboardEvent) {
@@ -662,10 +665,10 @@ export class GridInput {
 				const link = assist.chosenLink
 				const brace = assist.chosenBrace
 				const chosen = assist.chosen
-				if (link) this.completeLink(link.linktext, e.target as HTMLTextAreaElement)
-				else if (brace) this.completeBrace(brace, e.target as HTMLTextAreaElement)
-				else if (assist.chosenEntry) this.chooseEntry(assist.chosenEntry, e.target as HTMLTextAreaElement)
-				else if (chosen) this.complete(chosen.name, e.target as HTMLTextAreaElement)
+				if (link) this.completeLink(link.linktext)
+				else if (brace) this.completeBrace(brace)
+				else if (assist.chosenEntry) this.chooseEntry(assist.chosenEntry)
+				else if (chosen) this.complete(chosen.name)
 				return
 			}
 			if (e.key === 'Escape') {
@@ -681,18 +684,16 @@ export class GridInput {
 				if (e.altKey || (mod && e.shiftKey)) {
 					// A line break inside the cell.
 					e.preventDefault()
-					insertText(e.target as HTMLTextAreaElement, '\n', session)
+					this.typeText('\n')
 					return
 				}
 				if (mod) return
 				e.preventDefault()
-				session.commitEdit(e.shiftKey ? 'shift-enter' : 'enter', this.fillUi.accepted(e.shiftKey))
-				this.view.reveal(session.selection.active)
+				this.commitTyping(e.shiftKey ? 'shift-enter' : 'enter')
 				return
 			case 'Tab':
 				e.preventDefault()
-				session.commitEdit(e.shiftKey ? 'shift-tab' : 'tab', this.fillUi.accepted(e.shiftKey))
-				this.view.reveal(session.selection.active)
+				this.commitTyping(e.shiftKey ? 'shift-tab' : 'tab')
 				return
 			case 'Escape':
 				e.preventDefault()
@@ -859,65 +860,80 @@ export class GridInput {
 	}
 
 	/**
-	 * Text about to be typed in the cell editor or the formula bar: a `{` or `}` pairs as in a note, and
-	 * Backspace in an empty `{{|}}` takes both pairs (`textarea-edit.ts` says why this isn't on keydown).
+	 * Commits the edit as Enter or Tab in it does (an accepted Flash Fill preview with it), moving on as the key
+	 * says, and shows the cell moved to: from the editor's text, or from a maths field in it (`editor-host.ts`).
 	 */
-	onEditorBeforeInput(e: InputEvent) {
-		const textarea = e.target as HTMLTextAreaElement
-		const edit = this.session.editing ? pairBraceOnInput(e, textarea) : null
-		if (edit) this.session.updateEdit(textarea.value, edit.caret, edit.caretEnd)
+	commitTyping(then: CommitKey) {
+		const session = this.session
+		session.commitEdit(then, this.fillUi.accepted(then === 'shift-enter' || then === 'shift-tab'))
+		this.view.reveal(session.selection.active)
 	}
 
 	/** Puts a chosen function into the formula being typed (autocomplete). */
-	complete(name: string, textarea: HTMLTextAreaElement | null) {
+	complete(name: string) {
 		const editing = this.session.editing
 		if (!editing) return
-		this.#replaceEdit(completeFunction(editing.text, editing.caret, name), textarea)
+		this.#replaceEdit(completeFunction(editing.text, editing.caret, name))
 	}
 
 	/** Puts a chosen note in place of the `[[link` being typed, closed with `]]` (`link-suggest.ts`). */
-	completeLink(linktext: string, textarea: HTMLTextAreaElement | null) {
+	completeLink(linktext: string) {
 		const editing = this.session.editing
 		if (!editing) return
-		this.#replaceEdit(linkCompleted(editing.text, editing.caret, linktext), textarea)
+		this.#replaceEdit(linkCompleted(editing.text, editing.caret, linktext))
 	}
 
 	/** Puts a picked entry of the `{{` list in place of what was typed after `{{` (`variables/brace-suggest.ts`). */
-	completeBrace(entry: BraceSuggestion, textarea: HTMLTextAreaElement | null) {
+	completeBrace(entry: BraceSuggestion) {
 		const editing = this.session.editing
 		const edit = editing && braceCompleted(editing.text, editing.caret, entry)
-		if (edit) this.#applyEdit(edit, textarea)
+		if (edit) this.#applyEdit(edit)
 	}
 
 	/** Puts a picked named range, named cell or offered formula of the function list into the text (`editor-assist.svelte.ts`). */
-	chooseEntry(entry: AssistEntry, textarea: HTMLTextAreaElement | null) {
-		this.#applyEdit(entry.edit, textarea)
+	chooseEntry(entry: AssistEntry) {
+		this.#applyEdit(entry.edit)
 	}
 
-	/** The editor's text becomes `next` (a whole new text with its caret), through `#applyEdit`. */
-	#replaceEdit(next: { text: string; caret: number }, textarea: HTMLTextAreaElement | null) {
+	/** Types `text` over the edit's selection, as typing would (a line break in a cell, a key of the phone's row). */
+	typeText(text: string) {
 		const editing = this.session.editing
 		if (!editing) return
-		this.#applyEdit(textChange(editing.text, next.text, next.caret), textarea)
+		const after = editing.caret + text.length
+		this.#applyEdit({ from: editing.caret, to: editing.caretEnd, insert: text, caret: after, caretEnd: after })
 	}
 
 	/**
-	 * Makes one change to the text being typed, then puts the caret (or selection) where it says: into the
-	 * textarea as typing would, so Ctrl+Z undoes it (`applyTextareaEdit`), and into the session.
-	 * → NOTE: without a textarea given (a pick with the pointer), the focused editor is used: the list keeps
-	 *   the focus in it (`Assist.svelte` cancels the pointer press).
+	 * The editor in `place` while it is on the page (`FormulaInput.svelte`), which the changes made to the text
+	 * being typed go through (`#applyEdit`).
+	 * @returns what forgets it again
 	 */
-	#applyEdit(edit: BraceEdit, given: HTMLTextAreaElement | null) {
-		const textarea = given ?? focusedEditor()
+	useEditor(place: 'cell' | 'bar', editor: CellTextEditor): () => void {
+		this.#editors[place] = editor
+		return () => {
+			if (this.#editors[place] === editor) delete this.#editors[place]
+		}
+	}
+
+	/** The editor's text becomes `next` (a whole new text with its caret), through `#applyEdit`. */
+	#replaceEdit(next: { text: string; caret: number }) {
+		const editing = this.session.editing
+		if (!editing) return
+		this.#applyEdit(textChange(editing.text, next.text, next.caret))
+	}
+
+	/**
+	 * Makes one change to the text being typed, then puts the caret (or selection) where it says: through the
+	 * editor the edit is typed in, as an undo step of its own there, which tells the session; straight into the
+	 * session where no editor is on the page (a maths cell's field, until it has one).
+	 */
+	#applyEdit(edit: BraceEdit) {
 		const session = this.session
 		const editing = session.editing
 		if (!editing) return
-		if (!textarea) {
-			session.updateEdit(editing.text.slice(0, edit.from) + edit.insert + editing.text.slice(edit.to), edit.caret, edit.caretEnd)
-			return
-		}
-		applyTextareaEdit(textarea, edit)
-		session.updateEdit(textarea.value, edit.caret, edit.caretEnd)
+		const editor = this.#editors[editing.place]
+		if (editor) return editor.apply(edit)
+		session.updateEdit(editing.text.slice(0, edit.from) + edit.insert + editing.text.slice(edit.to), edit.caret, edit.caretEnd)
 	}
 
 	/** Whether a press on phones should show the keys row (Tab, arrows, `=`, Done). */
@@ -947,22 +963,3 @@ export function fillTargetFor(source: CellRange, at: CellPosition): CellRange {
 	return right > 0 ? { start: source.start, end: { row: source.end.row, col: at.col } } : { start: { row: source.start.row, col: at.col }, end: source.end }
 }
 
-/** The focused cell editor or formula bar, if the focus is in one. */
-function focusedEditor(): HTMLTextAreaElement | null {
-	const active = activeDocument.activeElement
-	return active instanceof HTMLTextAreaElement && active.classList.contains('oxidian-sheet-input') ? active : null
-}
-
-/** Types text at a textarea's caret, through the session (a line break in a cell, a key from the phone row). */
-export function insertText(textarea: HTMLTextAreaElement | null, text: string, session: { editing: { text: string; caret: number; caretEnd: number } | null; updateEdit(text: string, caret: number): void }) {
-	const editing = session.editing
-	if (!editing) return
-	const start = textarea?.selectionStart ?? editing.caret
-	const endAt = textarea?.selectionEnd ?? editing.caretEnd
-	const next = editing.text.slice(0, start) + text + editing.text.slice(endAt)
-	session.updateEdit(next, start + text.length)
-	if (textarea) {
-		textarea.value = next
-		textarea.setSelectionRange(start + text.length, start + text.length)
-	}
-}

@@ -3513,53 +3513,41 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	min-width: 0;
 }
 
-/* A formula field: the coloured copy of the text shows through a textarea whose own text is transparent. */
+/* A cell's text being typed, or shown in the bar: a CodeMirror editor of the sheet's own (`cell-text-editor.ts`),
+   in the cells' font, its lines wrapping. */
 .oxidian-sheet-input-box {
 	position: relative;
 }
 
-.oxidian-sheet-mirror,
-.oxidian-sheet .oxidian-sheet-input {
-	margin: 0;
+.oxidian-sheet .oxidian-sheet-input-box .cm-editor {
+	background: transparent;
+}
+
+.oxidian-sheet .oxidian-sheet-input-box .cm-editor.cm-focused {
+	outline: none;
+}
+
+.oxidian-sheet .oxidian-sheet-input-box .cm-scroller {
 	font-family: var(--font-text);
 	font-size: var(--oxidian-sheet-font-size);
 	line-height: 1.4;
 	letter-spacing: normal;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
+	overflow: visible;
+}
+
+/* (Its own `user-select`: Obsidian's `body { user-select: none }` would reach the text, and a maths field in it
+   would take no presses: see `math-cell.ts`.) */
+.oxidian-sheet .oxidian-sheet-input-box .cm-content {
+	padding: 2px 4px;
+	color: var(--text-normal);
+	caret-color: var(--text-normal);
+	user-select: text;
+	-webkit-user-select: text;
 	tab-size: 4;
 }
 
-.oxidian-sheet-mirror {
-	color: var(--text-normal);
-	pointer-events: none;
-}
-
-.oxidian-sheet .oxidian-sheet-input {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	min-height: 0;
-	resize: none;
-	overflow: hidden;
-	color: transparent;
-	caret-color: var(--text-normal);
-	background: transparent;
-	border: none;
-	border-radius: 0;
-	box-shadow: none;
-}
-
-.oxidian-sheet .oxidian-sheet-input:focus,
-.oxidian-sheet .oxidian-sheet-input:focus-visible {
-	outline: none;
-	box-shadow: none;
-}
-
-.oxidian-sheet-input::selection {
-	color: transparent;
-	background: var(--text-selection);
+.oxidian-sheet .oxidian-sheet-input-box .cm-line {
+	padding: 0;
 }
 
 .oxidian-sheet-input-box.is-bar {
@@ -3573,9 +3561,12 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	border-color: var(--background-modifier-border-focus);
 }
 
-.oxidian-sheet-input-box.is-bar :is(.oxidian-sheet-mirror, .oxidian-sheet-input) {
-	padding: 6px 8px;
+.oxidian-sheet .oxidian-sheet-input-box.is-bar .cm-scroller {
 	font-size: var(--font-ui-small);
+}
+
+.oxidian-sheet .oxidian-sheet-input-box.is-bar .cm-content {
+	padding: 6px 8px;
 }
 
 /* A cell's formula in the bar as maths, drawn or in its field (`math-cell.ts`), at the cells' text size as the
@@ -3905,11 +3896,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 
 .oxidian-sheet-editor.is-italic {
 	font-style: italic;
-}
-
-.oxidian-sheet-editor :is(.oxidian-sheet-mirror, .oxidian-sheet-input) {
-	padding: 2px 4px;
-	min-height: 100%;
 }
 
 /* Functions while typing a name, or the argument the caret is in. */

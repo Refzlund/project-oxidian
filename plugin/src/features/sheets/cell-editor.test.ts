@@ -3,10 +3,11 @@ import { compileSvelte, type CompiledSvelte } from '../../testing/rune-modules'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 
 /*
-	A maths cell edited through the real components: `CellEditor.svelte` over the grid and `FormulaBar.svelte`
-	above it, on a real `SheetSession`, compiled for bun and mounted on happy-dom with MathLive's browser
-	build. `math-cell.test.ts` has the decisions; this is their wiring, and the timing between the
-	components, the session and MathLive, which no decision shows alone.
+	A cell edited through the real components: `CellEditor.svelte` over the grid and `FormulaBar.svelte` above
+	it, on a real `SheetSession`, compiled for bun and mounted on happy-dom with MathLive's browser build: a
+	maths cell in its field, any other text in the cell's CodeMirror editor (`FormulaInput.svelte`,
+	`cell-text-editor.ts`). `math-cell.test.ts` and `cell-text-editor.test.ts` have the decisions; this is their
+	wiring, and the timing between the components, the session and MathLive, which no decision shows alone.
 
 	→ GOTCHA: Chrome (Obsidian's) sends a focused element `blur` and `focusout` as it is taken off the page;
 	  happy-dom sends neither (`chromeBlursOnRemoval` adds them, for the whole file). Without them no test
@@ -18,6 +19,8 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 
 useTestDom()
 const { runtime, typeInField, keyInField } = await import('../maths-editor/test-editor')
+const { EditorView } = await import('@codemirror/view')
+const { undo } = await import('@codemirror/commands')
 const { setStartedMathsEditor } = await import('../maths-editor/started-editor')
 const { spreadsheetWith } = await import('./engine/workbook-fixture')
 const { parseRange } = await import('./address')
@@ -55,7 +58,7 @@ beforeAll(async () => {
 	// Svelte's client runtime reads these of the page as it loads, beyond what the maths editor's tests need.
 	Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement, HTMLMediaElement: window.HTMLMediaElement })
 	svelte = await compileSvelte(import.meta.dir, {
-		components: ['CellEditor', 'FormulaBar', 'Assist', 'FormulaInput', 'MathCellEditor', 'DrawnFormula'],
+		components: ['CellEditor', 'FormulaBar', 'Assist', 'FormulaInput', 'MathCellEditor', 'DrawnFormula', 'MobileKeys'],
 		runes: ['session', 'markdown-cells']
 	})
 	SheetSession = (await svelte.load<{ SheetSession: typeof SheetSession }>('session')).SheetSession
@@ -77,8 +80,9 @@ const solve = '$\\operatorname{SOLVE}(x^2=16, x)$'
  * The view's `scroller` is set once both are on the page, as the grid's effect sets it: not reactive, so
  * nothing drawn before may wait on it.
  * @param b2 - what B2 holds
+ * @param hint - the argument hint the typing help shows (`EditorAssist.hint`), none by default
  */
-function sheetWith(b2: string) {
+function sheetWith(b2: string, hint: unknown = null) {
 	const sheet = doc.createElement('div')
 	sheet.className = 'oxidian-sheet'
 	const top = doc.createElement('div')
@@ -105,8 +109,30 @@ function sheetWith(b2: string) {
 		addressOf: () => 'B2',
 		reveal: (at: unknown) => reveals.push(at)
 	}
-	const assist = { autoComplete() {}, suggestions: [], hint: null, chosen: 0, links: [], chosenLink: 0, braces: [], chosenBrace: 0, entries: [], chosenEntry: 0, highlight: () => [] }
-	const input = { session, view, assist, onEditorKeyDown() {}, onEditorBeforeInput() {}, complete() {}, completeLink() {}, completeBrace() {}, chooseEntry() {} }
+	const assist = { autoComplete() {}, suggestions: [], hint, chosen: 0, links: [], chosenLink: 0, braces: [], chosenBrace: 0, entries: [], chosenEntry: 0, highlight: () => [] }
+	/** The editors the components told the grid's input of (`useEditor`), by place. */
+	const registered: Partial<Record<'cell' | 'bar', { view: unknown }>> = {}
+	// (The grid's input as far as the components use it: its keys are `grid-input.test.ts`'s.)
+	const input = {
+		session,
+		view,
+		assist,
+		onEditorKeyDown() {},
+		commitTyping(then: string) {
+			session.commitEdit(then as never)
+			reveals.push(session.selection.active)
+		},
+		useEditor(place: 'cell' | 'bar', editor: { view: unknown }) {
+			registered[place] = editor
+			return () => {
+				if (registered[place] === editor) delete registered[place]
+			}
+		},
+		complete() {},
+		completeLink() {},
+		completeBrace() {},
+		chooseEntry() {}
+	}
 	const unmountBar = svelte.mount('FormulaBar', top, { input })
 	const unmountCell = svelte.mount('CellEditor', grid, { view, input })
 	view.scroller = { ownerDocument: doc }
@@ -122,9 +148,10 @@ function sheetWith(b2: string) {
 		barField: () => bar().querySelector<Field>('math-field'),
 		cellDrawing: () => grid.querySelector<HTMLElement>('.is-drawn'),
 		barDrawing: () => bar().querySelector<HTMLElement>('.is-drawn'),
-		/** The textareas, as the cell's editor and the bar show text. */
-		cellText: () => grid.querySelector<HTMLTextAreaElement>('textarea'),
-		barText: () => bar().querySelector<HTMLTextAreaElement>('textarea'),
+		/** The editors the cell and the bar show text in, as their text, caret and focus are now. */
+		cellText: () => textIn(grid),
+		barText: () => textIn(bar()),
+		registered,
 		reveals,
 		/** Takes the sheet down. */
 		close() {
@@ -140,6 +167,13 @@ function sheetWith(b2: string) {
 
 /** Whether `element` has the focus (a field has it when its keyboard sink, in its shadow root, has). */
 const focused = (element: Element | null) => !!element && doc.activeElement === element
+
+/** The text editor in `root` (`cell-text-editor.ts`), as it is now: its text, its caret, whether it has the focus. */
+function textIn(root: Element) {
+	const dom = root.querySelector<HTMLElement>('.cm-editor')
+	const view = dom && EditorView.findFromDOM(dom)
+	return view && { view, value: view.state.doc.toString(), selectionStart: view.state.selection.main.from, focused: focused(view.contentDOM) }
+}
 
 /**
  * @description Waits until `done`, or the edit is over, or a second has gone (MathLive's own `focus()` puts
@@ -191,8 +225,8 @@ describe('the emulation of Chrome', () => {
 /**
  * @description A field step giving fields MathLive's own `focus()`, which puts the page's focus in only 60 ms
  * after being asked (0.111.4, `onFocus`), in place of the runtime's, which puts it in at once (`focusAtOnce`).
- * With the runtime's, the field has the focus before the textarea's blur is looked at, so only this timing
- * shows what `FormulaInput.svelte`'s rule for a textarea taken off the page is for.
+ * With the runtime's, the field has the focus before the text editor's blur is looked at, so only this timing
+ * shows what `cell-text-editor.ts`'s rule for an editor taken off the page is for.
  * @param field - a field being made
  */
 function lateFocus(field: Field) {
@@ -213,7 +247,7 @@ describe('a maths cell opened (F2, a double-click, Enter)', () => {
 					// (Premise: the timing asked for is the one the field has.)
 					expect(focused(sheet.cellField())).toBe(!late)
 					await settleUntil(sheet.session, () => focused(sheet.cellField()))
-					// The textarea the field replaced was blurred as it went, the focus nowhere until the field took it:
+					// The text editor the field replaced was blurred as it went, the focus nowhere until the field took it:
 					// read as leaving the sheet, that ended the edit at once.
 					expect(sheet.session.editing).toMatchObject({ maths: true, place: 'cell', text: input })
 					expect(focused(sheet.cellField())).toBe(true)
@@ -245,11 +279,11 @@ describe('a maths cell opened (F2, a double-click, Enter)', () => {
 		sheet.close()
 	})
 
-	test('leaving the sheet from a cell’s textarea (plain text) still ends the typing', async () => {
+	test('leaving the sheet from a cell’s text editor (plain text) still ends the typing', async () => {
 		const sheet = sheetWith('abc')
 		sheet.session.startEdit()
 		svelte.flush()
-		expect(focused(sheet.cellText())).toBe(true)
+		expect(sheet.cellText()?.focused).toBe(true)
 		const outside = doc.createElement('input')
 		doc.body.appendChild(outside)
 		outside.focus()
@@ -283,7 +317,7 @@ describe('the formula bar', () => {
 	test('a press edits the cell there, in a maths field that stays open; the cell’s editor draws the formula', async () => {
 		const sheet = sheetWith(solve)
 		press(sheet.barDrawing())
-		// At once in a field: never the LaTeX in a textarea, in the bar or the cell.
+		// At once in a field: never the LaTeX in a text editor, in the bar or the cell.
 		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: true })
 		expect([!!sheet.barText(), !!sheet.cellText()]).toEqual([false, false])
 		await settleUntil(sheet.session, () => focused(sheet.barField()))
@@ -383,17 +417,14 @@ describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
 		await keyInField(sheet.cellField()!, 'ArrowRight')
 		svelte.flush()
 		expect(sheet.session.editing).toMatchObject({ maths: false, mode: 'edit', text: '$x+1$', caret: 5, caretEnd: 5 })
-		expect([!!sheet.cellField(), focused(sheet.cellText()), sheet.cellText()?.value, sheet.cellText()?.selectionStart]).toEqual([false, true, '$x+1$', 5])
+		expect([!!sheet.cellField(), sheet.cellText()?.focused, sheet.cellText()?.value, sheet.cellText()?.selectionStart]).toEqual([false, true, '$x+1$', 5])
 		// The bar shows the text too: no field or drawing anywhere.
 		expect([!!sheet.barField(), !!sheet.barDrawing(), sheet.barText()?.value]).toEqual([false, false, '$x+1$'])
 		// Still one formula, yet it stays text until the edit ends.
 		await settle(20)
 		expect(sheet.session.editing?.maths).toBe(false)
 
-		const textarea = sheet.cellText()!
-		textarea.value = '$x+1$ apples'
-		textarea.setSelectionRange(12, 12)
-		textarea.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
+		sheet.cellText()!.view.dispatch({ changes: { from: 5, insert: ' apples' }, selection: { anchor: 12 }, userEvent: 'input.type' })
 		sheet.session.commitEdit('enter')
 		svelte.flush()
 		expect(sheet.session.inputText(1, 1)).toBe('$x+1$ apples')
@@ -421,7 +452,7 @@ describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
 		await keyInField(sheet.cellField()!, 'ArrowLeft')
 		svelte.flush()
 		expect(sheet.session.editing).toMatchObject({ maths: false, text: '$x$', caret: 0 })
-		expect([focused(sheet.cellText()), sheet.cellText()?.selectionStart]).toEqual([true, 0])
+		expect([sheet.cellText()?.focused, sheet.cellText()?.selectionStart]).toEqual([true, 0])
 		sheet.session.cancelEdit()
 		svelte.flush()
 		sheet.session.startEdit()
@@ -439,7 +470,7 @@ describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
 		expect(press(box, 30)).toBe(true)
 		await settle()
 		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: false, text: '$x$', caret: 3 })
-		expect([!!sheet.barField(), focused(sheet.barText()), sheet.barText()?.selectionStart]).toEqual([false, true, 3])
+		expect([!!sheet.barField(), sheet.barText()?.focused, sheet.barText()?.selectionStart]).toEqual([false, true, 3])
 		sheet.close()
 	})
 
@@ -513,7 +544,121 @@ describe('the caret, in and out of the formula (the owner, 2026-12-16)', () => {
 		expect(press(editor, -10)).toBe(true)
 		await settle()
 		expect(sheet.session.editing).toMatchObject({ place: 'cell', maths: false, caret: 0 })
-		expect(focused(sheet.cellText())).toBe(true)
+		expect(sheet.cellText()?.focused).toBe(true)
 		sheet.close()
 	})
+})
+
+describe('text typed in the cell’s editor and the bar (CodeMirror’s, `cell-text-editor.ts`)', () => {
+	/** Types `text` at the caret of a place's editor, as CodeMirror does for a key. */
+	const typeText = (editor: { view: InstanceType<typeof EditorView> } | null, text: string) => {
+		if (!editor) throw new Error('no text editor')
+		const { from, to } = editor.view.state.selection.main
+		editor.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' })
+	}
+
+	test('a cell of text is typed in the cell’s editor, which takes the focus; the bar shows what is typed', () => {
+		const sheet = sheetWith('abc')
+		sheet.session.startEdit()
+		svelte.flush()
+		expect([sheet.cellText()?.value, sheet.cellText()?.focused]).toEqual(['abc', true])
+		typeText(sheet.cellText(), 'd')
+		expect([sheet.session.editing?.text, sheet.session.editing?.caret]).toEqual(['abcd', 4])
+		svelte.flush()
+		expect([sheet.barText()?.value, sheet.barText()?.focused]).toEqual(['abcd', false])
+		sheet.close()
+	})
+
+	// (So a function chosen from the list, a line break or the phone's `=` go through the editor: `grid-input.ts`.)
+	test('each editor is told to the grid’s input while it is on the page', () => {
+		const sheet = sheetWith('abc')
+		expect(!!sheet.registered.bar && sheet.registered.bar.view === sheet.barText()?.view).toBe(true)
+		expect(!!sheet.registered.cell).toBe(false)
+		sheet.session.startEdit()
+		svelte.flush()
+		expect(!!sheet.registered.cell && sheet.registered.cell.view === sheet.cellText()?.view).toBe(true)
+		sheet.session.cancelEdit()
+		svelte.flush()
+		expect(!!sheet.registered.cell).toBe(false)
+		sheet.close()
+	})
+
+	test('a cell picked into a formula reaches the editor as an undo step of its own', () => {
+		const sheet = sheetWith('x')
+		sheet.session.startEdit({ text: '=1+' })
+		svelte.flush()
+		expect(sheet.session.pick(parseRange('C2')!.start)).toBe(true)
+		svelte.flush()
+		expect(sheet.cellText()?.value).toBe('=1+C2')
+		undo(sheet.cellText()!.view)
+		expect(sheet.cellText()?.value).toBe('=1+')
+		sheet.close()
+	})
+
+	test('the bar follows the active cell afresh: Ctrl+Z there never reaches back into an edit made before', () => {
+		const sheet = sheetWith('x')
+		sheet.session.select(parseRange('C2')!.start)
+		svelte.flush()
+		expect(sheet.barText()?.value).toBe('area')
+		sheet.barText()!.view.contentDOM.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		expect(sheet.session.editing?.place).toBe('bar')
+		typeText(sheet.barText(), '!')
+		sheet.session.commitEdit(null)
+		svelte.flush()
+		expect(sheet.session.inputText(1, 2)).toBe('area!')
+		expect(sheet.barText()?.value).toBe('area!')
+		expect(undo(sheet.barText()!.view)).toBe(false)
+		sheet.close()
+	})
+
+	test('the focus coming into the bar while the cell is typed in moves the typing there, and the bar takes it', () => {
+		const sheet = sheetWith('abc')
+		sheet.session.startEdit()
+		svelte.flush()
+		sheet.barText()!.view.contentDOM.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		svelte.flush()
+		expect(sheet.session.editing?.place).toBe('bar')
+		expect(sheet.barText()?.focused).toBe(true)
+		sheet.close()
+	})
+
+	test('while a maths field in the editor has the focus, the typing help is out of the way', () => {
+		const sheet = sheetWith('x', { name: 'SUM', args: ['value'], current: 0, description: 'Adds.' })
+		sheet.session.startEdit({ text: '=SUM(' })
+		svelte.flush()
+		const help = () => !!sheet.grid.querySelector('.oxidian-sheet-assist')
+		expect(help()).toBe(true)
+		sheet.session.editInField(true)
+		svelte.flush()
+		expect(help()).toBe(false)
+		sheet.session.editInField(false)
+		svelte.flush()
+		expect(help()).toBe(true)
+		sheet.close()
+	})
+
+	test('and in the bar', () => {
+		const sheet = sheetWith('x', { name: 'SUM', args: ['value'], current: 0, description: 'Adds.' })
+		sheet.session.startEdit({ text: '=SUM(', place: 'bar' })
+		svelte.flush()
+		const help = () => !!sheet.grid.closest('.oxidian-sheet')?.querySelector('.oxidian-sheet-formula-field .oxidian-sheet-assist')
+		expect(help()).toBe(true)
+		sheet.session.editInField(true)
+		svelte.flush()
+		expect(help()).toBe(false)
+		sheet.close()
+	})
+})
+
+test('the phone’s row of keys types its `=` through the grid’s input, into the edit’s editor', () => {
+	const target = doc.createElement('div')
+	doc.body.appendChild(target)
+	const typed: string[] = []
+	const unmount = svelte.mount('MobileKeys', target, { input: { session: { isPointing: () => false }, view: { reveal() {} }, typeText: (text: string) => typed.push(text) } })
+	svelte.flush()
+	const equals = [...target.querySelectorAll('button')].find((button) => button.textContent?.trim() === '=')
+	equals?.click()
+	expect(typed).toEqual(['='])
+	unmount()
+	target.remove()
 })

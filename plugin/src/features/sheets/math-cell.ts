@@ -3,8 +3,8 @@
 	        Maths in a cell
 	──────────────────────────────
 	A cell whose input is one formula, `$…$`, is edited in a maths field (the maths editor's, while it is on)
-	in place of the cell editor's textarea, and its input is written back as `$…$`. Typing `$$` at the start
-	of an empty cell starts one. `=` formulas and every other input keep the textarea, as in Sheets. What a
+	in place of the cell's text editor, and its input is written back as `$…$`. Typing `$$` at the start
+	of an empty cell starts one. `=` formulas and every other input keep the text editor, as in Sheets. What a
 	cell shows is drawn by Markdown, as any cell holding Markdown is (`display.ts`, `holdsMaths`).
 
 	→ KEY: keys in the field. Enter commits (Shift+Enter goes up); Tab moves through the formula's boxes and,
@@ -15,7 +15,7 @@
 	→ KEY: the caret leaves the formula (the owner, 2026-12-16: "allow the user to move the caret OUTSIDE it").
 	  A cell's field holds the whole input, so outside the formula is only text: Right past its end, Left past
 	  its start, or a press beside it (left or right of it, in the cell's editor or the formula bar's box) goes
-	  on with the edit as text, in the textarea, the caret after or before the formula's `$…$`
+	  on with the edit as text, in the text editor, the caret after or before the formula's `$…$`
 	  (`leavesForText`, `pressBesideField`). The edit stays text until it ends, so text typed beside the formula
 	  stays (a cell holding more than one formula is text, as before); opened again, a cell still holding one
 	  formula is maths again. An empty field (`$$` just typed) keeps its caret: leaving it would empty the cell.
@@ -35,8 +35,8 @@
 	  a long press; `clipboard.ts` adds its copy items), and `contenteditable="true"` on the field. Copy and paste
 	  never depended on it (MathLive's check also needs `contenteditable="false"`).
 	→ KEY: a field takes a cell only on LaTeX it keeps as written (`runtime.carries`), as in a note, and only
-	  in the window MathLive was loaded in (`runtime.editsIn`): elsewhere the cell keeps its textarea.
-	→ NOTE: undo while typing is the field's own (MathLive's history), as the textarea's is its own; the
+	  in the window MathLive was loaded in (`runtime.editsIn`): elsewhere the cell keeps its text editor.
+	→ NOTE: undo while typing is the field's own (MathLive's history), as the text editor's is its own; the
 	  sheet's history gets one step for the commit. (The runtime takes MathLive's undo keys away from every
 	  field, for notes' sake: a note's undo is the note's. So the field's are put back here.)
 	→ KEY: the maths palette (opt-in) takes a pick into the field: the note's button in a note's editor, or
@@ -45,10 +45,10 @@
 	→ KEY: the formula bar shows such a cell's formula drawn as maths, not its LaTeX, and is edited in a maths
 	  field of its own: the edit's field is wherever the typing is (`showsMathsField`), the other place draws
 	  the same formula as it is typed (`drawnFormula`), and a press on that drawing moves the typing there
-	  (`typeMathsIn`). Plain text and `=` formulas keep the bar's textarea.
+	  (`typeMathsIn`). Plain text and `=` formulas keep the bar's text editor.
 	→ NOTE: a cell's maths drawn in the grid is Markdown's (`attachments.ts`, `cellText`), whose drawing must
 	  stay put under a press for a double-click on it to start the edit.
-	→ GOTCHA: a field (or textarea) taken off the page while focused gets a blur in Chrome, and the focus is
+	→ GOTCHA: a field (or text editor) taken off the page while focused gets a blur in Chrome, and the focus is
 	  nowhere until the new field takes it (at once with the runtime's fields, `focusAtOnce`; 60 ms later with
 	  MathLive's own `focus()`): that blur is never the user leaving the sheet (`sessionCallbacks`,
 	  `FormulaInput.svelte`). Read as one, it ended every maths cell's edit as it opened: the field showed for
@@ -84,7 +84,7 @@ export function cellFormula(text: string): string | null {
 
 /**
  * @description A field's maths as a cell's input: `$…$`, as a note writes it (boxes as empty groups), or
- * nothing for an empty field (the cell is emptied, as deleting every character in the textarea does).
+ * nothing for an empty field (the cell is emptied, as deleting every character in the text editor does).
  * @param latex - the field's value, in MathLive's `latex` format
  */
 export function cellInput(latex: string): string {
@@ -112,11 +112,11 @@ function fieldTakes(editor: StartedMathsEditor, text: string): boolean {
  * @description Whether an edit now goes on in a maths field, and with what text: it was opened on a cell
  * holding one formula and the text still is one that a field keeps as written (its text), or `$$` was
  * typed at the start of an empty cell (nothing yet). In the cell's editor or in the formula bar, wherever
- * the edit is (`showsMathsField`). Never an edit that has left its field for the textarea (`editAsText`),
+ * the edit is (`showsMathsField`). Never an edit that has left its field for the text editor (`editAsText`),
  * though its text may still be one formula: the caret was taken out of it.
  * @param editing - the edit, not yet in a maths field
  * @param editor - the maths editor the cell may use (`cellMathsEditor`)
- * @returns the text the edit goes on with, or null when it stays in the textarea
+ * @returns the text the edit goes on with, or null when it stays in the text editor
  */
 export function mathsEditStart(editing: EditState, editor: StartedMathsEditor): string | null {
 	if (editing.maths !== undefined) return null
@@ -141,8 +141,8 @@ export function showsMathsField(editing: EditState, editor: StartedMathsEditor, 
  * @description The formula `place` draws as maths, standing in for a field it hasn't: while the edit goes on
  * in the other place's maths field, the same formula, drawn again as it is typed; and in the formula bar,
  * nothing being typed, the active cell's formula where a maths field would edit it. Null where the place
- * shows its textarea (plain text, an `=` formula, a formula a field wouldn't keep as written, an edit typed in
- * a textarea), or its own field.
+ * shows its text editor (plain text, an `=` formula, a formula a field wouldn't keep as written, an edit typed in
+ * a text editor), or its own field.
  * @param place - the cell's editor or the formula bar
  * @param editing - the edit, if any
  * @param input - the active cell's input, for the bar when nothing is being typed
@@ -169,7 +169,7 @@ export function spokenFormula(editor: StartedMathsEditor, latex: string): string
 
 /**
  * @description Typing moves to `place`'s maths field (a press on the formula drawn there, `drawnFormula`): the
- * open edit moves there, or the active cell's edit starts there, in a maths field at once (with no textarea
+ * open edit moves there, or the active cell's edit starts there, in a maths field at once (with no text editor
  * for a moment first, which `CellEditor.svelte`'s own switch to the field would leave on screen).
  * @param session - the sheet's session
  * @param place - the cell's editor or the formula bar
@@ -186,15 +186,16 @@ export function typeMathsIn(session: Pick<SheetSession, 'editing' | 'startEdit' 
 }
 
 /**
- * @description Whether the sheet's shortcut for a key is held back while the edit is in a maths field: a
- * look (bold, italic, underline, strikethrough) would wrap the whole input in its marks, which is no
- * formula then, and the field would close on it. The key does nothing instead.
+ * @description Whether the sheet's shortcut for a key is held back while the edit is in a maths field (the
+ * cell's one formula, or a field in the cell's editor with the focus): a look (bold, italic, underline,
+ * strikethrough) would wrap the whole input in its marks, round the formula the caret is in, and a cell of one
+ * formula would be no formula then. The key does nothing instead.
  * @param editing - the edit, if any
  * @param key - the key with Ctrl/Cmd (`b`), or `5` with Alt+Shift
  * @param alt - whether Alt is down
  */
 export function heldInMathsField(editing: EditState | null, key: string, alt: boolean): boolean {
-	return !!editing?.maths && (key === 'b' || key === 'i' || key === 'u' || (key === '5' && alt))
+	return !!(editing?.maths || editing?.inField) && (key === 'b' || key === 'i' || key === 'u' || (key === '5' && alt))
 }
 
 /** What a cell's maths field tells the cell editor. */
@@ -227,7 +228,7 @@ export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updat
 
 /**
  * @description What a cell's maths field tells the session (`MathCellEditor.svelte` passes these). Losing
- * the focus ends the typing, as the textarea's does, once the focus has landed outside the sheet; the
+ * the focus ends the typing, as the text editor's does, once the focus has landed outside the sheet; the
  * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field. The caret
  * leaving the formula goes on as text, the caret before or after the cell's whole input (`editAsText`).
  * → GOTCHA: not a field taken off the page (the edit moving between the cell and the bar, or ending):

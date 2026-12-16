@@ -38,7 +38,6 @@ import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import type { BraceEdit } from '../variables/brace-pairing'
 import { coloredRanges } from './formula-editing'
 import type { CommitKey } from './selection'
-import { textChange } from './textarea-edit'
 
 /** What the sheet does with what happens in the editor (`FormulaInput.svelte` passes it on to the session). */
 export interface CellTextHost {
@@ -126,7 +125,8 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 		// (A key the sheet took, `preventDefault` called, goes no further: CodeMirror stops at a prevented event.)
 		Prec.highest(EditorView.domEventHandlers({ keydown: (event) => host.key(event) })),
 		Prec.highest(keymap.of([{ key: 'Backspace', run: (view) => braceKey(view, host, 'Backspace') }])),
-		EditorView.inputHandler.of((view, _from, _to, text) => (text === '{' || text === '}') && braceKey(view, host, text)),
+		// (Not while an input method composes: its text isn't typed yet.)
+		EditorView.inputHandler.of((view, _from, _to, text) => (text === '{' || text === '}') && !view.composing && braceKey(view, host, text)),
 		options.maths ?? [],
 		history(),
 		keymap.of([...historyKeymap, ...standardKeymap]),
@@ -179,6 +179,22 @@ export function cellTextEditor(parent: HTMLElement, options: CellTextOptions): C
 			view.destroy()
 		}
 	}
+}
+
+/**
+ * @description The one change turning `before` into `after`: what differs between their common start and their
+ * common end, with the caret at `caret`.
+ * @param before - the text as it is
+ * @param after - the text as it is to be
+ * @param caret - where the caret goes (and the selection's other end)
+ * @example textChange('=SU', '=SUM(', 5) // { from: 3, to: 3, insert: 'M(', caret: 5, caretEnd: 5 }
+ */
+export function textChange(before: string, after: string, caret: number): BraceEdit {
+	let start = 0
+	while (start < before.length && start < after.length && before[start] === after[start]) start++
+	let end = 0
+	while (end < before.length - start && end < after.length - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++
+	return { from: start, to: before.length - end, insert: after.slice(start, after.length - end), caret, caretEnd: caret }
 }
 
 /**
