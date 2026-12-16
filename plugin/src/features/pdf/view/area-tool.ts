@@ -63,17 +63,17 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, made: (area: P
 }
 
 /**
- * Adds annotations to the companion note, as one step of the editor's undo (`mark-history.ts`); says so when it
- * can't take them (it waits for its PDF).
- * @param session - the view's editor, whose undo history takes the step
+ * Adds annotations to the companion note of the PDF the view shows, as one step of the editor's undo
+ * (`mark-history.ts`); says so when it can't take them (it waits for its PDF).
+ * @param view - the view: its open PDF now, and its editor, whose undo history takes the step
  * @param make - what to add, given the note as it is (its `pageMap` version, for `map`)
  * @returns whether they were added
  */
-export function addToCompanion(pdf: OpenedPdf, session: Pick<DrawingSession, 'recordStep'>, make: (companion: Companion) => Annotation[]): boolean {
+export function addToCompanion(view: { readonly pdf: OpenedPdf | null; session: Pick<DrawingSession, 'recordStep'> }, make: (companion: Companion) => Annotation[]): boolean {
 	const say = () => new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
 	const accepted = changeMarks(
-		pdf.store,
-		session,
+		() => view.pdf?.store,
+		view.session,
 		(companion) => {
 			const added = make(companion)
 			return added.length ? { ...companion, annotations: [...companion.annotations, ...added] } : companion

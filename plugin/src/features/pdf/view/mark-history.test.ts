@@ -17,12 +17,14 @@ const quote = { exact: 'Contrast', prefix: '', suffix: '' }
 const contrast: PdfTextSelection = { parts: [{ page: 2, selection: [4, 0, 4, 8], quads: [[72, 600, 130, 612]], quote }], text: 'Contrast' }
 
 /** A companion store as the view's, holding a companion; `refuse` makes it turn changes away. */
-function store(companion: Companion = emptyCompanion()): MarkStore & { companion: Companion; refuse: boolean } {
+function store(companion: Companion = emptyCompanion()): MarkStore & { companion: Companion; refuse: boolean; closed: boolean } {
 	return {
 		companion,
 		refuse: false,
+		closed: false,
 		change(edit) {
-			if (this.refuse) return false
+			// (As `CompanionStore.change`: refused while it waits for its PDF, and for good once closed.)
+			if (this.refuse || this.closed) return false
 			this.companion = edit(this.companion)
 			return true
 		}
@@ -43,7 +45,7 @@ const highlights = (s: MarkStore) => s.companion.annotations as HighlightAnnotat
 test('Ctrl+Z takes back an underline just made, and Ctrl+Shift+Z puts it back', () => {
 	const s = store()
 	const { history, session } = editor()
-	changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
 	expect(highlights(s)).toHaveLength(1)
 	expect(history.undo('ink')).toBe('ink')
 	expect(highlights(s)).toEqual([])
@@ -54,12 +56,12 @@ test('Ctrl+Z takes back an underline just made, and Ctrl+Shift+Z puts it back', 
 test('a recolour, a restyle and a deletion each take back to what was there, in order', () => {
 	const s = store()
 	const { history, session } = editor()
-	changeMarks(s, session, (c) => markSelection(c, contrast, 'yellow', 'highlight', ids).companion)
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'yellow', 'highlight', ids).companion)
 	const id = highlights(s)[0].id
 	const set = (patch: Partial<HighlightAnnotation>) => (c: Companion) => ({ ...c, annotations: c.annotations.map((a) => (a.id === id ? ({ ...a, ...patch } as Annotation) : a)) })
-	changeMarks(s, session, set({ color: 'green' }))
-	changeMarks(s, session, set({ style: 'strike' }))
-	changeMarks(s, session, (c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id) }))
+	changeMarks(() => s, session, set({ color: 'green' }))
+	changeMarks(() => s, session, set({ style: 'strike' }))
+	changeMarks(() => s, session, (c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id) }))
 	expect(highlights(s)).toEqual([])
 	history.undo('ink')
 	expect(highlights(s)).toMatchObject([{ id, color: 'green', style: 'strike' }])
@@ -77,7 +79,7 @@ test('a mark and ink share one order: ink, an underline, ink are taken back last
 	const s = store()
 	const { history, session } = editor()
 	history.push('no ink')
-	changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
 	history.push('one stroke')
 	expect(history.undo('two strokes')).toBe('one stroke')
 	expect(highlights(s)).toHaveLength(1)
@@ -100,7 +102,7 @@ test('a mark changed or deleted elsewhere since is never put back over that chan
 	const s = store()
 	const { history, session } = editor()
 	history.push('before')
-	changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
 	// Another pane recolours it (not through this view's history).
 	s.companion = { ...s.companion, annotations: s.companion.annotations.map((a) => ({ ...a, color: 'blue' }) as Annotation) }
 	expect(history.undo('after')).toBe('before')
@@ -113,7 +115,7 @@ test('a mark that only went through the note (saved, then read back after a chan
 	const s = store()
 	const { history, session } = editor()
 	history.push('the stroke before')
-	changeMarks(s, session, (c) => markSelection(c, fractional, 'red', 'underline', ids).companion)
+	changeMarks(() => s, session, (c) => markSelection(c, fractional, 'red', 'underline', ids).companion)
 	const saved = s.companion
 	const written = writeCompanionNote(null, saved, 'Paper.pdf')
 	// A bookmark added on the phone: the note on disk is ours plus it, and nothing here is unsaved.
@@ -136,7 +138,7 @@ test('an undo the note turns away for now keeps its step: nothing else is undone
 	const { history, session } = editor()
 	let said = 0
 	history.push('the stroke before')
-	changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion, () => said++)
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion, () => said++)
 	s.refuse = true
 	expect(history.undo('now')).toBeNull()
 	expect(said).toBe(1)
@@ -151,11 +153,50 @@ test('a change the store turns away records no step; a change that changes nothi
 	const s = store()
 	const { history, session } = editor()
 	s.refuse = true
-	expect(changeMarks(s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)).toBe(false)
+	expect(changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)).toBe(false)
 	s.refuse = false
-	expect(changeMarks(s, session, (c) => c)).toBe(true)
+	expect(changeMarks(() => s, session, (c) => c)).toBe(true)
 	expect(history.canUndo).toBe(false)
 	// And with no editor shown (no `recordStep`), the change is still made.
-	expect(changeMarks(s, { recordStep: null }, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)).toBe(true)
+	expect(changeMarks(() => s, { recordStep: null }, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)).toBe(true)
 	expect(highlights(s)).toHaveLength(1)
+})
+
+test('after the PDF reloads in its pane (its store closed, a new one opened), a step from before is passed over, silently', () => {
+	let s = store()
+	const { history, session } = editor()
+	let said = 0
+	history.push('the stroke before')
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion, () => said++)
+	// The reload (an in-place page tool, or sync bringing a changed PDF): the store is let go of, and the pane
+	// opens a new one on the note as written; the editor keeps its history (same path).
+	const reread = s.companion
+	s.closed = true
+	s = store(reread)
+	expect(history.undo('now')).toBe('the stroke before')
+	expect(said).toBe(0)
+	expect(highlights(s)).toHaveLength(1)
+	expect(history.canUndo).toBe(false)
+})
+
+test('a step whose store is closed is passed over even while the pane still names it (no new store yet)', () => {
+	const s = store()
+	const { history, session } = editor()
+	let said = 0
+	history.push('the stroke before')
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion, () => said++)
+	s.closed = true
+	expect(history.undo('now')).toBe('the stroke before')
+	expect(said).toBe(0)
+})
+
+test('with no PDF open in the pane any more, a step is passed over; with none at all, nothing is changed or recorded', () => {
+	let s: ReturnType<typeof store> | null = store()
+	const { history, session } = editor()
+	history.push('the stroke before')
+	changeMarks(() => s, session, (c) => markSelection(c, contrast, 'red', 'underline', ids).companion)
+	s = null
+	expect(history.undo('now')).toBe('the stroke before')
+	expect(changeMarks(() => null, session, (c) => c)).toBe(false)
+	expect(history.canUndo).toBe(false)
 })

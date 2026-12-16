@@ -227,6 +227,11 @@ export class CompanionStore {
 	}
 
 	/** Changes are refused: the annotations wait for their PDF, or are still being read. */
+	/** Let go of by every pane (`close`): it takes no change again; a pane showing the PDF again opens a new one. */
+	get closed(): boolean {
+		return this.#closed
+	}
+
 	get readOnly(): boolean {
 		return this.status !== 'ready'
 	}

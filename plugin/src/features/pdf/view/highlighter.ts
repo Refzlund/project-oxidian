@@ -95,6 +95,8 @@ export class Highlighter {
 	#memory: ColourMemory
 	/** Where the open pop-up points, in client pixels, asked again whenever the camera moves. */
 	#anchor: (() => { left: number; top: number; right: number; bottom: number } | null) | null = null
+	/** The PDF's companion store now (asked again when a change made here is undone: `changeMarks`). */
+	readonly #store = () => this.host.opened()?.store
 	/** Says an undo or redo of a change made here was turned away (`changeMarks`). */
 	readonly #refused = () => this.host.refused()
 	/** Counts reads of the native selection, so a slow one that's been overtaken is dropped. */
@@ -274,7 +276,7 @@ export class Highlighter {
 		const store = this.host.opened()?.store
 		if (!ids.size || !store) return
 		const kept = (list: readonly Annotation[] | undefined) => (list ?? []).filter((a) => !ids.has(a.id))
-		if (!changeMarks(store, this.host.session, (c) => ({ ...c, annotations: kept(c.annotations), unplaced: kept(c.unplaced) }), this.#refused)) this.host.refused()
+		if (!changeMarks(this.#store, this.host.session, (c) => ({ ...c, annotations: kept(c.annotations), unplaced: kept(c.unplaced) }), this.#refused)) this.host.refused()
 	}
 
 	/** The companion's annotations the person can see now (the view hides none of them). */
@@ -296,14 +298,14 @@ export class Highlighter {
 	#mark(selection: PdfTextSelection, colour: string, style: TextMarkStyle): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		if (!changeMarks(store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) this.host.refused()
+		if (!changeMarks(this.#store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) this.host.refused()
 	}
 
 	/** Recolours or restyles a highlight (a plain highlight is stored without a style). */
 	#update(highlight: HighlightAnnotation, change: { color?: string; style?: TextMarkStyle }): void {
 		const store = this.host.opened()?.store
 		if (!store) return
-		const accepted = changeMarks(store, this.host.session, (companion) => ({
+		const accepted = changeMarks(this.#store, this.host.session, (companion) => ({
 			...companion,
 			annotations: companion.annotations.map((a) => {
 				if (a.id !== highlight.id) return a
