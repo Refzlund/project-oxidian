@@ -156,6 +156,8 @@ struct Fake {
     skipped: AtomicBool,
     /** What the Obsidian check does: Ok, the person cancels it, or presses Cancel while it runs (and it ends). */
     ensure: Ensure,
+    /** The id Obsidian's vault list holds the folder under (`listed_as`), if any. */
+    listed: Option<String>,
 }
 
 /** How the stand-in's Obsidian check (a resumed join's first step) goes. */
@@ -184,6 +186,7 @@ impl Default for Fake {
             shown: Mutex::default(),
             skipped: AtomicBool::new(false),
             ensure: Ensure::Fine,
+            listed: None,
         }
     }
 }
@@ -286,6 +289,10 @@ impl Effects for Fake {
     fn register_as(&self, vault: &Path, app_id: &str) -> Result<()> {
         self.call(format!("register {app_id} {}", vault.file_name().unwrap().to_string_lossy()));
         if self.register_fails { Err(fail("Obsidian's vault list isn't readable.")) } else { Ok(()) }
+    }
+
+    fn listed_as(&self, _vault: &Path, app_id: &str) -> bool {
+        self.listed.as_deref() == Some(app_id)
     }
 }
 
@@ -594,7 +601,6 @@ fn a_resumed_join_lists_the_vault_only_once_obsidian_is_closed() {
     let (next, ui) = (Fake { running: AtomicU32::new(u32::MAX), ..Fake::default() }, Seen::new());
     let (held, journal) = world.hold();
     ui.plan("Family", &[Step::Obsidian, Step::List]);
-    ui.progress.open_cancel();
     let stop = message(resume(&ui, &next, held, journal.unwrap()).map(|(_, joined)| joined));
     assert!(stop.contains("Run this setup file again"), "{stop}");
     assert!(next.calls().is_empty(), "nothing listed while Obsidian runs: {:?}", next.calls());
@@ -893,9 +899,16 @@ fn a_resumed_join_writes_only_into_a_folder_that_is_still_its_own() {
 
     // Another vault's pending marker is not this join's.
     let world = claimed("other-pending");
-    std::fs::write(world.folder().join(PENDING_FILE), r#"{"server":"https://s.example","vault":"other"}"#).unwrap();
+    std::fs::write(world.folder().join(PENDING_FILE), r#"{"server":"https://s.example","vault":"other","deviceId":"d1"}"#).unwrap();
     let stop = message(again(&world, &Fake::default(), &Seen::new()));
     assert!(stop.contains("now holds other files"), "{stop}");
+    assert!(stop.contains("Move that folder away (or rename it)") && !stop.contains("Empty"), "never: empty a folder of the person's files");
+    // The same vault's marker from another join (another device): not this one's.
+    let world = claimed("other-device-pending");
+    let marker: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(world.folder().join(PENDING_FILE)).unwrap()).unwrap();
+    assert_eq!(marker["deviceId"], "d1", "setup's own marker names its device");
+    std::fs::write(world.folder().join(PENDING_FILE), r#"{"server":"https://s.example","vault":"family","deviceId":"d9"}"#).unwrap();
+    assert!(message(again(&world, &Fake::default(), &Seen::new())).contains("now holds other files"));
 
     // Its own seed (the marker gone) is enough; so is an empty folder, or none.
     let world = claimed("own-seed");
@@ -945,4 +958,50 @@ fn clashing_names_count_as_not_here() {
     let (fake, ui) = (Fake { files: Mutex::new(Some(files)), ..Fake::default() }, Seen::new());
     let Ok(Joined::Done { synced, .. }) = fresh(&world, &fake, &ui, false) else { panic!("joined") };
     assert_eq!((synced.files_here, synced.files_total), (6, Some(9)));
+}
+
+/// Resume flow R, stored: the device's marks are short-lived (the marker goes at step 18, the seed at the plugin's
+/// first start), so a joined vault the person has used since holds neither. Listed under the join's own id, it is
+/// still this join's: the resume finishes. Not listed, the same folder is left alone.
+#[test]
+fn a_stored_join_listed_under_its_own_id_is_its_own_whatever_the_folder_holds() {
+    let stored = |name: &str| {
+        let world = World::new(name);
+        assert!(fresh(&world, &Fake { register_fails: true, ..Fake::default() }, &Seen::new(), false).is_err());
+        // Used since: the marker and the seed gone, the person's notes in it.
+        std::fs::remove_file(world.folder().join(PENDING_FILE)).unwrap();
+        std::fs::write(world.folder().join("written since.md"), "mine").unwrap();
+        world
+    };
+    let world = stored("stored-listed");
+    let app_id = world.journal().unwrap().app_id;
+    let fake = Fake { listed: Some(app_id.clone()), ..Fake::default() };
+    let (held, journal) = world.hold();
+    let ui = Seen::new();
+    ui.plan("Family", &[Step::Obsidian, Step::List]);
+    let Joined::Done { app_id: done, .. } = resume(&ui, &fake, held, journal.unwrap()).unwrap().1 else { panic!("finished") };
+    assert_eq!(done, app_id);
+    assert_eq!(world.journal_files(), 0);
+
+    let world = stored("stored-unlisted");
+    let fake = Fake { listed: Some("0000000000000000".into()), ..Fake::default() };
+    let (held, journal) = world.hold();
+    let ui = Seen::new();
+    ui.plan("Family", &[Step::Obsidian, Step::List]);
+    let stop = message(resume(&ui, &fake, held, journal.unwrap()).map(|(_, joined)| joined));
+    assert!(stop.contains("now holds other files"), "{stop}");
+    assert!(fake.calls().is_empty());
+}
+
+/// A resumed claim refused with its folder gone: "run again" only when that can work; a vault the server no longer
+/// has (404) says so instead.
+#[test]
+fn a_refused_resumed_claim_for_a_vault_gone_from_its_server_says_so() {
+    let world = World::new("refused-404");
+    let lost = Claimed::NoAnswer(ApiError::Network("reset".into()));
+    assert!(fresh(&world, &Fake { claims: Mutex::new(VecDeque::from([lost])), ..Fake::default() }, &Seen::new(), false).is_err());
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    let gone = Claimed::Refused(ApiError::Status { status: 404, code: Some("not-found".into()), retry_after: None });
+    let stop = message(again(&world, &Fake { claims: Mutex::new(VecDeque::from([gone])), ..Fake::default() }, &Seen::new()));
+    assert!(stop.contains("no longer has this vault") && !stop.contains("the link still works"), "{stop}");
 }

@@ -197,6 +197,15 @@ pub fn mark_open(list_file: &Path, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
+/**
+ * @description Whether the vault list at `list_file` holds `vault` under `id` now (a missing or unreadable list
+ *   holds nothing).
+ */
+pub fn lists(list_file: &Path, vault: &Path, id: &str) -> bool {
+    let Ok(Value::Object(root)) = std::fs::read_to_string(list_file).map(|text| serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)) else { return false };
+    root.get("vaults").and_then(|vaults| vaults.get(id)).and_then(|entry| entry.get("path")).and_then(Value::as_str).is_some_and(|path| same_folder(path, &vault.to_string_lossy()))
+}
+
 /// Whether two Windows paths name the same folder (case-insensitive, either slash, no trailing slash).
 fn same_folder(a: &str, b: &str) -> bool {
     let norm = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
@@ -415,6 +424,21 @@ mod tests {
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
         assert_eq!(after["vaults"][&id]["path"], r"C:\B");
         assert_eq!(after["vaults"]["0123456789abcdef"]["path"], r"C:\A");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_list_says_whether_it_holds_a_vault_under_an_id() {
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-lists-{}", std::process::id()));
+        let list = dir.join("obsidian.json");
+        assert!(!lists(&list, Path::new(r"C:\A"), "0123456789abcdef"), "no list");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&list, r#"{"vaults":{"0123456789abcdef":{"path":"c:/a/"}}}"#).unwrap();
+        assert!(lists(&list, Path::new(r"C:\A"), "0123456789abcdef"), "the same folder, as Windows compares it");
+        assert!(!lists(&list, Path::new(r"C:\B"), "0123456789abcdef"), "another folder");
+        assert!(!lists(&list, Path::new(r"C:\A"), "fedcba9876543210"), "another id");
+        std::fs::write(&list, "not json").unwrap();
+        assert!(!lists(&list, Path::new(r"C:\A"), "0123456789abcdef"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

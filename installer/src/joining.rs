@@ -108,9 +108,22 @@ fn not_stored(vault: &str, why: &dyn std::fmt::Display) -> String {
 /** @description A resumed join's folder holds something that isn't setup's now: left alone, the join kept. */
 fn not_setups(vault: &str, folder: &Path) -> String {
     format!(
-        "Setup didn't finish joining \u{ab}{vault}\u{bb}, and the folder it was putting the vault in, {}, now holds other files, so setup left it alone. Empty that folder or move it away, then run this setup file again.",
+        "Setup didn't finish joining \u{ab}{vault}\u{bb}, and the folder it was putting the vault in, {}, now holds other files, so setup left it alone. Move that folder away (or rename it), then run this setup file again.",
         folder.display()
     )
+}
+
+/**
+ * @description A resumed claim refused with its folder gone. The code wasn't used and the journal is gone, so a new
+ *   run starts afresh, unless the server no longer has the vault (404): then a new run can't help either.
+ */
+fn refused_and_gone(vault: &str, why: &ApiError) -> String {
+    let gone = format!("Setup couldn't finish joining \u{ab}{vault}\u{bb}: the folder it was putting the vault in is gone.");
+    if why.status() == Some(404) {
+        format!("{gone} The vault's server no longer has this vault ({why}). Ask the person who sent you the link.")
+    } else {
+        format!("{gone} Run this setup file again: the link still works.")
+    }
 }
 
 /** @description The vault list couldn't take the vault under setup's id (step 17). */
@@ -226,6 +239,8 @@ pub trait Effects: Sync {
     fn store(&self, app_id: &str, items: &[Item]) -> std::result::Result<Trusted, Stopped>;
     /** @description `vault_list::register_as`: the vault in Obsidian's list under `app_id`. */
     fn register_as(&self, vault: &Path, app_id: &str) -> Result<()>;
+    /** @description `vault_list::lists`: Obsidian's list holds `vault` under `app_id` now. */
+    fn listed_as(&self, vault: &Path, app_id: &str) -> bool;
 }
 
 /** Setup's own effects: the vault's server, Obsidian's settings and vault list under `places`. */
@@ -300,6 +315,10 @@ impl Effects for RealEffects<'_> {
 
     fn register_as(&self, vault: &Path, app_id: &str) -> Result<()> {
         crate::vault_list::register_as(&self.places.obsidian_json(), vault, app_id, &self.reopen.ids())
+    }
+
+    fn listed_as(&self, vault: &Path, app_id: &str) -> bool {
+        crate::vault_list::lists(&self.places.obsidian_json(), vault, app_id)
     }
 }
 
@@ -466,7 +485,8 @@ pub fn join(ui: &dyn Ui, effects: &dyn Effects, places: &Places, held: Held, sta
 pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, journal: Journal) -> Result<(Obsidian, Joined)> {
     let vault_label = crate::join_server::label(&journal.vault_name, "Vault");
     eprintln!("[oxidian-setup] resuming a join from {:?}", journal.state);
-    if !still_setups(&journal.folder, &journal) {
+    let listed = journal.state == State::Stored && effects.listed_as(&journal.folder, &journal.app_id);
+    if !listed && !still_setups(&journal.folder, &journal) {
         // The journal stays: once the folder is emptied or moved, the same file finishes the join.
         return Err(fail(not_setups(&vault_label, &journal.folder)));
     }
@@ -481,9 +501,13 @@ pub fn resume(ui: &dyn Ui, effects: &dyn Effects, held: Held, journal: Journal) 
 
 /**
  * @description Whether a resumed join may write into `folder`: it is missing or empty, or holds setup's own marks for
- *   THIS join (the pending marker for its vault, the seed for its device, or the join file with its code). Anything
- *   else was put there since (the person reused the folder), and writing the vault list for it would take over its
- *   entry (`with_vault_as` drops an entry for the same folder).
+ *   THIS join (the pending marker or the seed naming its device, or the join file with its code). Anything else was
+ *   put there since (the person reused the folder), and writing the vault list for it would take over its entry
+ *   (`with_vault_as` drops an entry for the same folder).
+ *   → GOTCHA: both device marks are short-lived: the marker goes at step 18 and the seed at the plugin's first
+ *     start. So a join already `stored` and listed under its own id is its own whatever the folder holds (`resume`
+ *     asks the list first), and the journal goes before the marker (`finish_join`), so a journal outlives it only
+ *     when the run died between the two.
  */
 fn still_setups(folder: &Path, journal: &Journal) -> bool {
     if crate::vault_files::is_free(folder) {
@@ -491,11 +515,12 @@ fn still_setups(folder: &Path, journal: &Journal) -> bool {
     }
     let json = |file: &str| std::fs::read(folder.join(file)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let server = journal.server.trim_end_matches('/');
-    let pending = json(PENDING_FILE).is_some_and(|p| p["server"].as_str().map(|s| s.trim_end_matches('/')) == Some(server) && p["vault"] == journal.vault.as_str());
+    let this_device = |marks: &serde_json::Value| journal.device.as_ref().is_some_and(|device| marks["deviceId"] == device.device_id.as_str());
+    let pending = json(PENDING_FILE).is_some_and(|p| p["server"].as_str().map(|s| s.trim_end_matches('/')) == Some(server) && p["vault"] == journal.vault.as_str() && this_device(&p));
     let seed = std::fs::read_to_string(folder.join(crate::presync::SEED_FILE))
         .ok()
         .and_then(|text| text.lines().next().and_then(|head| serde_json::from_str::<serde_json::Value>(head).ok()))
-        .is_some_and(|head| journal.device.as_ref().is_some_and(|device| head["deviceId"] == device.device_id.as_str()));
+        .is_some_and(|head| this_device(&head));
     let join_file = json(JOIN_FILE).is_some_and(|j| j["code"] == journal.code.as_str() && j["vault"] == journal.vault.as_str());
     pending || seed || join_file
 }
@@ -522,8 +547,7 @@ fn resume_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
                 return if folder.join(JOIN_FILE).exists() {
                     Ok(Joined::AsBefore { written: Some((folder, None)) })
                 } else {
-                    // The code wasn't used (the claim was refused) and the journal is gone: a new run starts afresh.
-                    Err(fail(format!("Setup couldn't finish joining \u{ab}{vault_label}\u{bb}: the folder it was putting the vault in is gone. Run this setup file again: the link still works.")))
+                    Err(fail(refused_and_gone(&vault_label, &e)))
                 };
             }
             Claimed::NoAnswer(e) => return Err(fail(no_answer(&vault_label, &e))),
@@ -561,7 +585,8 @@ fn claimed(held: &Held, journal: &mut Journal, device: DeviceInfo) {
 /** @description Writes `PENDING_FILE` (beside, then renamed) and removes the join file. */
 fn write_pending(folder: &Path, journal: &Journal) -> Result<()> {
     let device = journal.device.as_ref().expect("claimed");
-    let text = json!({ "server": device.server, "vault": device.vault, "vaultName": journal.vault_name }).to_string();
+    // `deviceId` beyond the protocol's `SetupPending` (its parser ignores it): a resumed run knows its own marker by it.
+    let text = json!({ "server": device.server, "vault": device.vault, "vaultName": journal.vault_name, "deviceId": device.device_id }).to_string();
     let file = folder.join(PENDING_FILE);
     std::fs::create_dir_all(file.parent().expect("in .oxidian")).context("Couldn't write setup's note in the vault.")?;
     let staged = file.with_extension("json.new");
@@ -622,13 +647,13 @@ fn finish_join(ui: &dyn Ui, effects: &dyn Effects, held: Held, mut journal: Jour
     effects.register_as(&journal.folder, &journal.app_id).map_err(|e| fail(not_listed(vault_label, &e)))?;
     ui.step(Step::List, StepState::Done);
 
-    // Step 18.
-    match std::fs::remove_file(journal.folder.join(PENDING_FILE)) {
+    // Step 18: the journal first, so one left behind (a crash between) still finds the marker naming its device.
+    let (vault, app_id, trust) = (journal.folder.clone(), journal.app_id.clone(), journal.trust);
+    forget(held);
+    match std::fs::remove_file(vault.join(PENDING_FILE)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("[oxidian-setup] couldn't remove setup's note in the vault: {e}"),
         _ => {}
     }
-    let (vault, app_id, trust) = (journal.folder.clone(), journal.app_id.clone(), journal.trust);
-    forget(held);
 
     let (synced, plugins) = match synced {
         Some((synced, trusted)) => (synced, trust.then(|| format!("{trusted:?}"))),

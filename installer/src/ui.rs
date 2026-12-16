@@ -141,7 +141,10 @@ pub struct Finished {
 /** What the "Files" step brought, for the finish screen (setup joined the vault itself). */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Synced {
-    /** The files this computer keeps that setup set out to download; None when it couldn't get the vault's list. */
+    /**
+     * The files this computer keeps: those setup set out to download, and those it left to Oxidian because their
+     * names clash on this disk (counted as not here); None when it couldn't get the vault's list.
+     */
     pub files_total: Option<u64>,
     /** How many of them are here now. */
     pub files_here: u64,
