@@ -1778,12 +1778,13 @@ export class SyncEngine {
 			}
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
-			// An editor bound to the document: the document is the truth, written to the disk (if the file is still
-			// there), and the editor's last, possibly older, save isn't read back in. One that never bound: the file
-			// may hold a save made since (queued behind this), so it's merged as any save, never written over. Then
-			// the path is looked at once more, so a delete made while it was open goes through.
+			// An editor bound to the document: the document is the truth, written to the disk, and the editor's last,
+			// possibly older, save isn't read back in. One that never bound: the file may hold a save made since
+			// (queued behind this), so it's merged as any save, never written over. Either way a file missing now was
+			// deleted or moved meanwhile, and isn't written back. Then the path is looked at once more, so a delete
+			// made while it was open goes through.
 			this.enqueue(async () => {
-				await writeNote(this.ctx, fileId, undefined, bound);
+				await writeNote(this.ctx, fileId, undefined, bound, true);
 				const now = this.tree.byFile(fileId);
 				if (now) await this.syncPath(now.path);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.

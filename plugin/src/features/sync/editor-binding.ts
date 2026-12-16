@@ -60,25 +60,41 @@ interface Binding {
 	unwatch?: () => void
 }
 
-/** How many times a few milliseconds apart an editor of a note another editor holds is looked at (see `bind`). */
-const SOON_TRIES = 40
-const SOON_MS = 50
+/** A note never bound (see the class banner): its text holds a `\r`, or starts with a BOM. */
+const unbindable = (text: string) => text.includes('\r') || text.startsWith('\uFEFF')
+
+/** How the bindings look again at editors that couldn't bind yet (tests shorten them). */
+export interface BindingTimings {
+	/** How long after a failed try an editor of a note another editor holds is looked at again, and how many times. */
+	soonMs: number
+	soonTries: number
+	/** How long after a note that couldn't be opened (not synced yet, offline) it's tried again, and how many times. */
+	openMs: number
+	openTries: number
+}
+
+const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openTries: 10 }
 
 /**
  * Binds every open Markdown editor to its note's Yjs document, with other people's cursors. One compartment per
  * editor state holds the binding, so switching notes in a tab rebinds just that editor.
  *
  * → KEY: binding never writes the editor's text into the document. An editor binds only while it shows exactly
- *   the note's file (a leading BOM aside); the document then wins, through one minimal change outside the editor's
- *   history. An editor with typing Obsidian hasn't saved yet (or still showing another note) waits: its save goes
+ *   the note's file, or (when another editor already holds the note) exactly its document: either way it holds no
+ *   typing of its own, so the document winning, through one minimal change outside the editor's history, loses
+ *   nothing. An editor with typing Obsidian hasn't saved yet (or still showing another note) waits: its save goes
  *   through the file, where the engine merges it against the agreed text as it does any save, and the next save or
  *   refresh binds it. (Merging the editor's typing at bind time lost text in four different ways.)
- * → KEY: a second editor of a note another editor holds is compared with the DOCUMENT, not the file (which trails
- *   the document by design): Obsidian copies one pane's text into the other within moments, so it's looked at
- *   again a few milliseconds later rather than at the next save.
- * → KEY: a note whose text holds a `\r` is never bound, and is let go if a change brings one: the editor shows its
- *   line breaks as `\n`, so live edits would land at shifted places. It syncs through its saves alone; Oxidian
- *   never rewrites its breaks (Obsidian's own saves of it may).
+ * → KEY: a second editor of a held note may show the file (Obsidian loads a new pane from the disk) or the
+ *   document (Obsidian copies one pane's text into the other on a change); one showing neither is looked at again
+ *   moments later, a bounded number of times, then at its save.
+ * → KEY: letting a note go: only an editor that LEFT the note (its tab now shows another, or it closed) closes it,
+ *   which writes the document over the file. An editor still on the note releases it: the file is merged as any
+ *   save, so a save Obsidian makes later is never overwritten by a queued write.
+ * → KEY: a note whose text holds a `\r` or starts with a BOM is never bound, and is let go if a change brings a
+ *   `\r`: the editor shows its line breaks as `\n` and hides the BOM, so live edits would land at shifted places
+ *   (and binding would rewrite the file). It syncs through its saves alone; Oxidian never rewrites it (Obsidian's
+ *   own saves may).
  */
 export class EditorBindings {
 	readonly compartment = new Compartment()
@@ -87,12 +103,15 @@ export class EditorBindings {
 	private readonly retries = new Map<string, number>()
 	/** Notes whose editor holds typing not saved yet: bound at their next save (`fileSaved`). */
 	private readonly unsaved = new Set<string>()
-	/** Notes whose second editor waits to show the document's text: tries so far (see `SOON_TRIES`). */
-	private readonly soon = new Map<string, number>()
+	/** Editors of a held note that don't show it yet: tries so far (see `BindingTimings.soonTries`). */
+	private readonly soon = new Map<EditorView, number>()
+	/** The one look-again timer, and when it fires. */
+	private timer: { id: number; at: number } | null = null
 
 	constructor(
 		private readonly app: App,
-		private readonly engine: () => SyncEngine | null
+		private readonly engine: () => SyncEngine | null,
+		private readonly timings: BindingTimings = TIMINGS
 	) {}
 
 	extension(): Extension {
@@ -111,10 +130,12 @@ export class EditorBindings {
 			seen.add(cm)
 			const current = this.bound.get(cm)
 			if (current?.path === view.file.path) continue
-			if (current) this.unbind(cm)
+			// The tab shows another note now (a rename keeps the binding's path in step, see `fileRenamed`).
+			if (current) this.unbind(cm, true)
 			if (engine && !this.pending.has(cm)) await this.bind(engine, view, cm, view.file.path)
 		}
-		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm)
+		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
+		for (const cm of [...this.soon.keys()]) if (!seen.has(cm)) this.soon.delete(cm)
 	}
 
 	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
@@ -122,26 +143,44 @@ export class EditorBindings {
 		if (this.unsaved.delete(path)) void this.refresh()
 	}
 
-	/** A file was renamed (Obsidian's `rename`): an editor waiting for its save waits under the new path. */
+	/**
+	 * A file or folder was renamed (Obsidian's `rename`): editors bound to a note in it stay bound under its new
+	 * path, and one waiting for its save waits under the new path.
+	 */
 	fileRenamed(from: string, to: string): void {
-		if (!this.unsaved.delete(from)) return
-		this.unsaved.add(to)
-		void this.refresh()
+		const moved = (path: string) => (path === from ? to : path.startsWith(from + '/') ? to + path.slice(from.length) : null)
+		for (const binding of this.bound.values()) binding.path = moved(binding.path) ?? binding.path
+		const waiting = [...this.unsaved].filter((path) => moved(path) !== null)
+		for (const path of waiting) {
+			this.unsaved.delete(path)
+			this.unsaved.add(moved(path)!)
+		}
+		if (waiting.length) void this.refresh()
+	}
+
+	/** Looks at every unbound editor again in `ms` (one timer for all: an earlier one already set stands). */
+	private lookAgain(ms: number): void {
+		const at = Date.now() + ms
+		if (this.timer && this.timer.at <= at) return
+		if (this.timer) window.clearTimeout(this.timer.id)
+		const id = window.setTimeout(() => {
+			this.timer = null
+			void this.refresh()
+		}, ms)
+		this.timer = { id, at }
 	}
 
 	/**
-	 * @description An editor that doesn't show what it would bind to yet: with another editor holding the note,
-	 *   looked at again a few milliseconds later (Obsidian copies that pane's text over), for up to `SOON_TRIES`;
-	 *   otherwise (or after those) at its file's next save.
+	 * @description An editor that doesn't show what it could bind to: with another editor holding the note, looked
+	 *   at again moments later, up to `soonTries` times for this editor; otherwise (or after those) at its next save.
 	 */
-	private waitToBind(path: string, held: boolean): void {
-		const tries = (this.soon.get(path) ?? 0) + 1
-		if (held && tries <= SOON_TRIES) {
-			this.soon.set(path, tries)
-			window.setTimeout(() => void this.refresh(), SOON_MS)
+	private waitToBind(cm: EditorView, path: string, held: boolean): void {
+		const tries = (this.soon.get(cm) ?? 0) + 1
+		if (held && tries <= this.timings.soonTries) {
+			this.soon.set(cm, tries)
+			this.lookAgain(this.timings.soonMs)
 			return
 		}
-		this.soon.delete(path)
 		this.unsaved.add(path)
 	}
 
@@ -151,9 +190,9 @@ export class EditorBindings {
 	}
 
 	/**
-	 * @description Binds `cm` to the note at `path` when it shows exactly the note's file (see the class banner), as
-	 *   long as `view` still shows that note: after each wait it looks again, and a tab switched to another note
-	 *   meanwhile is let go (and bound to that one by the refresh after).
+	 * @description Binds `cm` to the note at `path` when it holds no typing of its own (see the class banner), as long
+	 *   as `view` still shows that note: after each wait it looks again, and a tab switched to another note meanwhile
+	 *   is let go (and bound to that one by the refresh after).
 	 */
 	private async bind(engine: SyncEngine, view: MarkdownView, cm: EditorView, path: string): Promise<void> {
 		this.pending.add(cm)
@@ -165,12 +204,12 @@ export class EditorBindings {
 				moved = true
 				return
 			}
-			if (disk === null || disk.includes('\r')) return
-			const file = disk.replace(/^\uFEFF/, '')
+			if (disk === null || unbindable(disk)) return
 			const holder = [...this.bound].find(([other, b]) => other !== cm && b.path === path)?.[1]
-			// Typing not saved yet, or still another note's text (the tab is loading this one): it waits.
 			const shows = (text: string) => cm.state.doc.toString() === text
-			if (!shows(holder ? joinTexts(holder.live.segments()) : file)) return this.waitToBind(path, !!holder)
+			// Its own typing (not saved yet), or still another note's text (the tab is loading this one): it waits.
+			const clean = (doc: string | null) => shows(disk) || (doc !== null && shows(doc))
+			if (!clean(holder ? joinTexts(holder.live.segments()) : null)) return this.waitToBind(cm, path, !!holder)
 			const live = await engine.openNote(path)
 			if (view.file?.path !== path) {
 				// Switched to another note while this one opened: its editor holds that note's text, never this one's.
@@ -183,17 +222,17 @@ export class EditorBindings {
 				// and again when sync next connects.
 				const tries = (this.retries.get(path) ?? 0) + 1
 				this.retries.set(path, tries)
-				if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
+				if (tries <= this.timings.openTries) this.lookAgain(this.timings.openMs)
 				return
 			}
 			const synced = joinTexts(live.segments())
-			if (synced.includes('\r')) return live.release()
+			if (unbindable(synced)) return live.release()
 			// Typed while it opened: that typing reaches the document through its save, never through the binding.
-			if (!shows(holder ? synced : file)) {
+			if (!clean(holder ? synced : null)) {
 				live.release()
-				return this.waitToBind(path, !!holder)
+				return this.waitToBind(cm, path, !!holder)
 			}
-			this.soon.delete(path)
+			this.soon.delete(cm)
 			const binding: Binding = { path, live, undo: null }
 			this.configure(cm, binding)
 			this.watchLineBreaks(cm, binding)
@@ -206,12 +245,12 @@ export class EditorBindings {
 					this.configure(cm, binding)
 					this.watchLineBreaks(cm, binding)
 				} catch {
-					this.unbind(cm)
+					this.unbind(cm, false)
 				}
 			})
 			live.onClosed((reason) => {
-				this.unbind(cm)
-				new Notice(reason === 'hidden' ? `You no longer have access to ${path}.` : `${path} was deleted.`)
+				this.unbind(cm, false)
+				new Notice(reason === 'hidden' ? `You no longer have access to ${binding.path}.` : `${binding.path} was deleted.`)
 			})
 		} finally {
 			this.pending.delete(cm)
@@ -257,20 +296,25 @@ export class EditorBindings {
 		cm.dispatch({ effects: this.compartment.reconfigure(extensions) })
 	}
 
-	/** Lets the editor go as soon as a change (another device's, say) brings a `\r` into the note. */
+	/** Lets the editor go (it stays on the note) as soon as a change, another device's say, brings a `\r` in. */
 	private watchLineBreaks(cm: EditorView, binding: Binding): void {
 		binding.unwatch?.()
 		const texts = binding.live.segments()
-		const look = () => {
-			if (!joinTexts(binding.live.segments()).includes('\r')) return
+		const look = (event: Y.YTextEvent) => {
+			if (!event.delta.some((d) => typeof d.insert === 'string' && d.insert.includes('\r'))) return
 			// After the change is through: y-codemirror is still handing it to the editor.
-			queueMicrotask(() => this.bound.get(cm) === binding && this.unbind(cm))
+			queueMicrotask(() => this.bound.get(cm) === binding && this.unbind(cm, false))
 		}
 		for (const text of texts) text.observe(look)
 		binding.unwatch = () => texts.forEach((text) => text.unobserve(look))
 	}
 
-	private unbind(cm: EditorView): void {
+	/**
+	 * @description Unbinds `cm`. `left`: the editor no longer shows the note (its tab shows another, or it closed),
+	 *   so the document is written over the file; otherwise the editor stays on the note and the note is released,
+	 *   so a save Obsidian makes of it later is never overwritten (see the class banner).
+	 */
+	private unbind(cm: EditorView, left: boolean): void {
 		const binding = this.bound.get(cm)
 		if (!binding) return
 		binding.unwatch?.()
@@ -281,7 +325,8 @@ export class EditorBindings {
 			// the editor was already destroyed
 		}
 		binding.undo?.destroy()
-		binding.live.close()
+		if (left) binding.live.close()
+		else binding.live.release()
 	}
 
 	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */
@@ -296,7 +341,11 @@ export class EditorBindings {
 		this.bound.get(cm)?.undo?.stopCapturing()
 	}
 
+	/** Sync stops: every editor stays on its note, so each note is released, and nothing is looked at again. */
 	unbindAll(): void {
-		for (const cm of [...this.bound.keys()]) this.unbind(cm)
+		for (const cm of [...this.bound.keys()]) this.unbind(cm, false)
+		if (this.timer) window.clearTimeout(this.timer.id)
+		this.timer = null
+		this.soon.clear()
 	}
 }
