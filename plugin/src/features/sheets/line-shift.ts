@@ -14,9 +14,9 @@
 	  sheet are read relative to its cell (`relativeFormula`), so a row moved with its formulas is the same row.
 	  References to other sheets are read TWO ways, as the operations treat them two ways: as written (inserting,
 	  deleting or moving lines leaves `=Data!B4` alone) and relative (a sort shifts it with its row). Whether a
-	  line's content moved is asked under both, and either says so; a row is followed only where no reading
-	  disagrees or finds it more than once. `{{…}}` is kept as written either way.
-	→ KEY: rule v4, for the cell (r, c). A row's signature is its cells' inputs by column, leaving out column c;
+	  line's content moved is asked under both, and either says so; a row is followed only on its content as
+	  written, the relative reading finding it at the same index or nowhere. `{{…}}` is kept as written either way.
+	→ KEY: rule v5, for the cell (r, c). A row's signature is its cells' inputs by column, leaving out column c;
 	  a column's, by row, leaving out row r. "Unchanged" compares the same index before and after. The counts are
 	  the last filled row and column, leaving out row r and column c (others typing beside this cell change none).
 	  COLUMNS first: a column whose signature is found exactly once before and once after goes there (a column
@@ -25,33 +25,37 @@
 	      it came from; one at an index another column left is new, so a row that gained or lost a cell changed,
 	      except for the one column found nowhere when there is one filled column fewer and the others were seen
 	      to shift (a column deleted): rows are compared leaving it out.
-	  STAY on row r, in column c's place, when the row count is equal, row r (or column c), holding something
-	      besides this cell, isn't left holding nothing (deleted as the last line), and: (1) row r is unchanged; or
-	      (2) one cell of row r changed, its nearest filled rows above and below are unchanged, and what row r held
-	      is nowhere new, exactly or but for one cell (someone typed in another cell of it; not a record sorted
-	      away, its running total turned #REF!, and one alike come in). Column c's place is where it was found; or
-	      (3), when it wasn't
-	      found, column c itself if it changed where it stands and row r is unchanged (an empty row r: its
-	      nearest filled rows unchanged too, leaving out column c, as an empty row is unchanged by anything): the
-	      column count equal, what column c held nowhere new, and column c and its nearest filled columns each
-	      unchanged or changed where they stand, no other column having come to or gone from their index (a
-	      paste, a clear, a replace across columns).
-	  FOLLOW, when STAY fails: to the row whose signature (leaving out column c) was row r's, found exactly once
-	      before and once after (under the relative reading only when no other row is seen moved as written: a
-	      sort), in column c's place (or column c itself when no column visibly moved: rows moving
-	      change every column), that column still holding what it held but for at most one cell; an empty row r
-	      goes the same distance as its nearest filled rows, onto an empty row.
+	  REORDERED: the arrival shows rows reordered when a changed row holds, but for at most one cell, what another
+	      changed row held, nearer that than what it held itself (under either reading), or a formula newly reads
+	      #REF!. Then only the EXACT rule below may keep the draft: a tolerated cell only ever leads to END.
+	  STAY, rows not reordered, on row r, in column c's place, when the row count is equal, row r (or column c),
+	      holding something besides this cell, isn't left holding nothing (deleted as the last line), and: (1) row
+	      r is unchanged; or (2) one cell of row r changed, its nearest filled rows above and below are unchanged,
+	      what row r held is nowhere new, and no nearest filled row is a whole twin of row r (someone typed in
+	      another cell of it; a twin next door edited and sorted past it would read the same). Column c's place is
+	      where it was found; or (3), when it wasn't found, column c itself if it changed where it stands and row r
+	      is unchanged (an empty row r: its nearest filled rows unchanged too, leaving out column c, as an empty
+	      row is unchanged by anything): the column count equal, what column c held nowhere new, column c and its
+	      nearest filled columns each unchanged or changed where they stand, no other column having come to or gone
+	      from their index (a paste, a clear, a replace across columns), and neither a whole twin of column c.
+	  EXACT, otherwise: row r's content as written found once before (at r) and once after, read relative found at
+	      the same index or nowhere (unchanged where it stands under both readings, it stays though alike others
+	      read relative); an empty row r goes the same distance as its nearest filled rows, each found so. Its
+	      column: column c's place, or column c itself when no column moved and the count is the same, and some
+	      other row found so holds there exactly what it held in column c, a value no other column holds there,
+	      none holding something else instead.
 	  END in every other case.
-	→ KEY: a range a draft is to fill (Ctrl+Enter) is kept only when every row and column of it STAYs as a line.
+	→ KEY: a range a draft is to fill (Ctrl+Enter) is kept only when every row and column of it STAYs as a line,
+	  rows reordered, only when every row of it is found EXACTLY where it was.
 	→ GOTCHA: the accepted blind spots, indistinguishable from legitimate cases in two snapshots:
 	  - after a structural change, an exact twin of this row (identical inputs in every other column) taking its
 	    index, or, this record deleted, standing elsewhere (a move, as far as two snapshots tell); and the same for
 	    its column: a copy of it inserted beside it (which of the two was the original, two snapshots can't tell);
-	  - a sort reordering records the same but for references to other sheets (which it rewrites to the row) and
-	    formulas it breaks into #REF!: an edit to one and the sort then read exactly as an edit to this one;
 	  - this record replaced in place by a different one, gone from the sheet, while both its neighbours stay put;
 	  - the same for its column: deleted, another put at its index, the columns beside it where they were. That
 	    reads exactly as a paste or a clear over the whole column, which must write.
+	→ GOTCHA: the price of the twin guard: a draft in a row with a whole twin next door ends when another cell of
+	  that row is edited, as the note then reads exactly as if the twin had been edited and sorted past it.
 	→ NOTE: references typed into a draft formula (`=A5+` while rows are inserted above) aren't rewritten.
 */
 
@@ -63,7 +67,7 @@ import type { Selection } from './selection'
 /** Where the cell being typed in is now for certain, or that there's no telling (END). */
 export type CellFollowed = { at: CellPosition } | { ended: true }
 
-/** What one arrival did to a sheet's cells, as rule v4 judges it. */
+/** What one arrival did to a sheet's cells, as rule v5 judges it. */
 export interface SheetShift {
 	/** STAY, FOLLOW or END for the cell being typed in (see the section notes). */
 	cell(at: CellPosition): CellFollowed
@@ -148,22 +152,6 @@ function neighbours(filled: Iterable<number>, line: number): number[] {
 	return [above, below].filter((found): found is number => found !== undefined)
 }
 
-/** Whether a line holds what it held, in any order, but for at most one input added or taken away. */
-function nearlySame(was: Map<number, string> | undefined, wasSkip: number, now: Map<number, string> | undefined, nowSkip: number): boolean {
-	const counts = new Map<string, number>()
-	for (const [place, input] of was ?? []) if (place !== wasSkip) counts.set(input, (counts.get(input) ?? 0) + 1)
-	let added = 0
-	for (const [place, input] of now ?? []) {
-		if (place === nowSkip) continue
-		const count = counts.get(input) ?? 0
-		if (count) counts.set(input, count - 1)
-		else added++
-	}
-	let taken = 0
-	for (const count of counts.values()) taken += count
-	return added + taken <= 1
-}
-
 /**
  * @description The places of a line that differ between versions (an input changed, added or taken away), by
  * name: the places after named by where they came from (`name`), leaving out the edited cell's place on each side.
@@ -213,6 +201,46 @@ function contentMoved(was: Map<number, string>, now: Map<number, string>, line: 
 	return false
 }
 
+/** Changed rows beyond this many count as a sign of reordering outright (comparing every pair would cost too much). */
+const maxChangedRows = 64
+
+/**
+ * @description Whether an arrival shows any sign of rows reordered: a row's content (under either reading) found
+ * at another index that didn't hold it, exactly, or but for one cell where that row is nearer it than what the
+ * row there held itself (both rows changed); or a formula newly turning into `#REF!` (a moved formula losing what
+ * it read). Signs only ever restrict what the draft may do.
+ * @param was - the rows before, as written; `now` after; `wasAll`/`nowAll` the same read relative
+ * @param refs - whether some cell newly reads `#REF!`
+ * → NOTE: a formula a move breaks into `#REF!` also leaves its row's content, but for that cell, at its new index,
+ *   which the test of content elsewhere sees; `refs` is a backstop no measured arrival has needed alone.
+ */
+function rowsReordered(was: Grid, now: Grid, wasAll: Grid, nowAll: Grid, refs: boolean): boolean {
+	if (refs) return true
+	for (const [before, after] of was === wasAll ? [[was, now]] : [[was, now], [wasAll, nowAll]]) {
+		const sigsWas = signatures(before.rows, -1)
+		const sigsNow = signatures(after.rows, -1)
+		// (Content found exactly elsewhere is the nearest case of the test below: no separate pass for it.)
+		const changed = [...new Set([...sigsWas.keys(), ...sigsNow.keys()])].filter((index) => sigsWas.get(index) !== sigsNow.get(index))
+		if (changed.length > maxChangedRows) return true
+		for (const from of changed) {
+			if (!sigsWas.has(from)) continue
+			for (const to of changed) {
+				if (to === from || !sigsNow.has(to)) continue
+				// (Nearer what row `from` held than what row `to` itself held: content moved, not a cell edited.)
+				const fromThere = placesChanged(before.rows.get(from), -1, after.rows.get(to), -1, String).length
+				if (fromThere <= 1 && fromThere < placesChanged(before.rows.get(to), -1, after.rows.get(to), -1, String).length) return true
+			}
+		}
+	}
+	return false
+}
+
+/** Whether some cell of the sheet reads `#REF!` now where the cell at its place didn't before. */
+function newlyBroken(before: Spreadsheet, after: Spreadsheet, sheetId: string): boolean {
+	const was = new Map(before.cells.filter((cell) => cell.sheet === sheetId).map((cell) => [cell.cell, cell.input ?? '']))
+	return after.cells.some((cell) => cell.sheet === sheetId && !!cell.input?.includes('#REF!') && !was.get(cell.cell)?.includes('#REF!'))
+}
+
 /** A line kind's signatures before and after, as written and with other sheets' references relative too. */
 interface LineReadings {
 	was: Map<number, string>
@@ -222,65 +250,56 @@ interface LineReadings {
 }
 
 /**
- * @description Where line `line` went, by its signature, for certain: found exactly once before (at `line`) and
- * once after under some reading, no reading finding it elsewhere or more than once after. A reading that finds
- * it nowhere doesn't count against (its references were rewritten the other way); one that finds several lines
- * alike before does only when the first reading does (rows alike but for references to other sheets are told
- * apart by those).
- * The relative reading alone is trusted only when the arrival moved rows the way a sort does: no other row seen,
- * as written, at a new index (inserting, deleting or moving lines leaves rows as written; a sort rewrites their
- * references to other sheets). Rows alike but for those references, a record deleted or moved can read relative
- * exactly as a sorted one would.
- * @returns its index after, or undefined: no telling
+ * @description Where row `r` is for certain, on an EXACT, UNIQUE match (`exactFollower`), or END: at its own index
+ * (STAY) or another (FOLLOW). An empty row r stays empty, or goes the same distance as its nearest filled rows,
+ * each followed so.
+ * @param rowsWas - the rows' signatures before, as written; `rowsNow` after; `…All` read relative
+ * @param filledRows - the rows filled before, row r left out
  */
-function followedRow(line: number, was: Map<number, string>, now: Map<number, string>, wasAll: Map<number, string>, nowAll: Map<number, string>): number | undefined {
-	/** One reading's answer: the index after, 'none' (not found), or 'unsure' (alike lines, or found twice). */
-	const find = (before: Map<number, string>, after: Map<number, string>): number | 'none' | 'unsure' => {
-		const sig = before.get(line)
-		if (!sig) return 'none'
-		const there = onlyIndexes(after).get(sig)
-		if (there === undefined) return 'none'
-		if (there < 0 || onlyIndexes(before).get(sig) !== line) return 'unsure'
-		return there
+function exactly(r: number, column: number, rowsWas: Map<number, string>, rowsNow: Map<number, string>, rowsWasAll: Map<number, string>, rowsNowAll: Map<number, string>, filledRows: ReadonlySet<number>): CellFollowed {
+	const followed = exactFollower(rowsWas, rowsNow, rowsWasAll, rowsNowAll)
+	if (rowsWas.has(r)) {
+		const there = followed(r)
+		return there === undefined ? { ended: true } : { at: { row: there, col: column } }
 	}
-	const asWritten = find(was, now)
-	if (asWritten === 'unsure') return undefined
-	if (wasAll === was) return asWritten === 'none' ? undefined : asWritten
-	const relative = find(wasAll, nowAll)
-	if (typeof asWritten === 'number') return relative === 'none' || relative === 'unsure' || relative === asWritten ? asWritten : undefined
-	if (typeof relative !== 'number') return undefined
-	return movedAsWritten(was, now, line) ? undefined : relative
+	const offsets = neighbours(filledRows, r).map((n) => {
+		const there = followed(n)
+		return there === undefined ? Number.NaN : there - n
+	})
+	if (!offsets.length || offsets.some((offset) => Number.isNaN(offset) || offset !== offsets[0])) return { ended: true }
+	const there = r + offsets[0]
+	return there < 0 || rowsNow.has(there) ? { ended: true } : { at: { row: there, col: column } }
 }
 
 /**
- * @description Whether a line's old content stands, but for at most one cell, at another index that didn't hold
- * it so nearly before: the line moved and a cell of it changed in moving (a running total a sort turned `#REF!`).
- * @param skipWas - the place left out of the line before; `skipNow`, after (named back by `name`)
+ * @description Where each row went for certain: its content as written found once before (at its own index) and
+ * once after; read relative, found there too, or nowhere (a reference to another sheet a move kept as written),
+ * never elsewhere and never alike another row. The relative reading alone never moves a draft.
+ * → NOTE: requiring a match under both readings would end every draft in a row with a reference to another
+ *   sheet that an insertion above shifts (it keeps `=Data!B4` as written, so read relative it changed).
+ * @returns the row's index after, or undefined: no telling
  */
-function nearlyElsewhere(was: Map<number, Map<number, string>>, now: Map<number, Map<number, string>>, line: number, skipWas: number, skipNow: number, name: (place: number) => string): boolean {
-	const own = was.get(line)
-	if (!own) return false
-	for (const [index, cells] of now) {
-		if (index === line || placesChanged(own, skipWas, cells, skipNow, name).length > 1) continue
-		if (placesChanged(own, skipWas, was.get(index), skipWas, String).length > 1) return true
+function exactFollower(rowsWas: Map<number, string>, rowsNow: Map<number, string>, rowsWasAll: Map<number, string>, rowsNowAll: Map<number, string>): (i: number) => number | undefined {
+	const [onceWas, onceNow] = [onlyIndexes(rowsWas), onlyIndexes(rowsNow)]
+	const relative = rowsWasAll !== rowsWas
+	const [onceWasAll, onceNowAll] = relative ? [onlyIndexes(rowsWasAll), onlyIndexes(rowsNowAll)] : [onceWas, onceNow]
+	return (i: number): number | undefined => {
+		const sig = rowsWas.get(i)
+		const there = sig === undefined ? undefined : onceNow.get(sig)
+		if (sig === undefined || onceWas.get(sig) !== i || there === undefined || there < 0) return undefined
+		if (!relative) return there
+		const sigAll = rowsWasAll.get(i)!
+		// (Unchanged where it stands under both readings: it stays, though alike others read relative, as a twin sorted
+		// into its place would read exactly as it does: the accepted twin.)
+		if (there === i && rowsNowAll.get(i) === sigAll) return there
+		const thereAll = onceNowAll.get(sigAll)
+		if (thereAll === undefined) return there
+		return onceWasAll.get(sigAll) === i && thereAll === there ? there : undefined
 	}
-	return false
-}
-
-/** Whether some line other than `line`, found once before and once after as written, is at a new index. */
-function movedAsWritten(was: Map<number, string>, now: Map<number, string>, line: number): boolean {
-	const onceWas = onlyIndexes(was)
-	const onceNow = onlyIndexes(now)
-	for (const [index, sig] of was) {
-		if (index === line || onceWas.get(sig) !== index) continue
-		const there = onceNow.get(sig)
-		if (there !== undefined && there >= 0 && there !== index) return true
-	}
-	return false
 }
 
 /**
- * @description What one arrival did to a sheet's cells, by rule v4 (see the section notes). Worked out per cell
+ * @description What one arrival did to a sheet's cells, by rule v5 (see the section notes). Worked out per cell
  * asked about; building costs one pass over each version's cells.
  * @param before - the spreadsheet shown
  * @param after - the version arriving
@@ -295,6 +314,9 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 	const both = refersOut(before) || refersOut(after)
 	const wasAll = both ? gridOf(before, sheetId, true) : was
 	const nowAll = both ? gridOf(after, sheetId, true) : now
+	// (Any sign of rows reordered, worked out once: then the draft only STAYs or FOLLOWs on an exact match.)
+	let reorderedRows: boolean | undefined
+	const reordered = () => (reorderedRows ??= rowsReordered(was, now, wasAll, nowAll, newlyBroken(before, after, sheetId)))
 
 	/** Where each column went, judged leaving out row `r`. */
 	const columnsFor = (r: number) => {
@@ -358,54 +380,65 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 		// Column c's place: found, or (3) changed where it stands.
 		const { colsWas, colsNow } = columns
 		const inPlace = (j: number) => !columns.taken(j) && (colsWas.get(j) === colsNow.get(j) || (columns.target(j) === undefined && !columns.colMoved(j)))
-		const changedInPlace = place === undefined && lastFilled(was.cols, c, r) === lastFilled(now.cols, c, r) && inPlace(c) && !columns.colMoved(c) && neighbours(colsWas.keys(), c).every(inPlace)
+		// (Not beside a whole twin of column c, as written or read relative: the twin edited and swapped with it reads
+		// cell for cell as column c edited in place.)
+		const sameColumn = (grid: Grid, j: number) => !placesChanged(grid.cols.get(j), -1, grid.cols.get(c), -1, String).length
+		const columnTwinNextDoor = neighbours(colsWas.keys(), c).some((j) => sameColumn(was, j) || sameColumn(wasAll, j))
+		const changedInPlace = place === undefined && lastFilled(was.cols, c, r) === lastFilled(now.cols, c, r) && inPlace(c) && !columns.colMoved(c) && neighbours(colsWas.keys(), c).every(inPlace) && !columnTwinNextDoor
 		// (Its row, holding something besides this cell, now holding nothing: deleted, or moved away. Its column the
 		// same, and this cell's own input gone with it: a column cleared around it, which must write, leaves that.)
 		const ownGone = !!was.rows.get(r)?.has(c) && !now.rows.get(r)?.has(skipNow)
-		const emptied = (rowsWas.has(r) && !rowsNow.has(r)) || (colsWas.has(c) && !colsNow.has(skipNow) && ownGone)
-		// Row r: (1) unchanged, or (2) changed where it stands, its column found; (3) unchanged, its column changed in place.
-		// (Never both changed: rows moving change every column "in place", so one axis must vouch for the other.)
-		// ((2) is one cell of the row edited, between unchanged neighbours: a record moved in, its formulas rewritten
-		// past recognising, differs in more. Letting a neighbour edited in one cell vouch here too was measured to
-		// let a record deleted and another put in its place, a neighbour's running total turned #REF!, read as kept.)
-		const oneCellEdited = placesChanged(was.rows.get(r), c, now.rows.get(r), skipNow, columns.nameNow).length <= 1
-		// (Its content nearly elsewhere, under either reading: moved, a cell of it changed in moving, and a record
-		// alike but for a cell come in its place.)
-		const nearlyMoved = () => nearlyElsewhere(was.rows, now.rows, r, c, skipNow, columns.nameNow) || (both && nearlyElsewhere(wasAll.rows, nowAll.rows, r, c, skipNow, columns.nameNow))
-		const rowInPlace = rowSame || (oneCellEdited && neighbours(filledRows, r).every(rowKept) && !rowMoved(r) && !nearlyMoved())
-		if (sameRows && !emptied && place !== undefined && rowInPlace) return { at: { row: r, col: place } }
-		// (An empty row r is unchanged by anything, rows sorted included: its nearest filled rows vouch instead, each
-		// unchanged or with one cell of it edited (a paste over two columns) in a column still holding another cell of
-		// its own where it was, if it held any: a column replaced whole beside column c says nothing for row r.)
-		const rowEdited = (i: number) => {
-			const changed = placesChanged(was.rows.get(i), c, now.rows.get(i), skipNow, columns.nameNow)
-			const j = Number(changed[0])
-			return changed.length === 1 && !rowMoved(i) && !columns.taken(j) && keepsACell(was.cols.get(j), now.cols.get(j), [r, i])
+		const columnEmptied = colsWas.has(c) && !colsNow.has(skipNow) && ownGone
+		const emptied = (rowsWas.has(r) && !rowsNow.has(r)) || columnEmptied
+		// (Any sign of rows reordered: only the exact match below, never a STAY that tolerates a changed cell.)
+		if (!reordered()) {
+			// Row r: (1) unchanged, or (2) changed where it stands, its column found; (3) unchanged, its column changed
+			// in place. (Never both changed: rows moving change every column "in place", so one axis must vouch for the other.)
+			// ((2) is one cell of the row edited, between unchanged neighbours: a record moved in, its formulas rewritten
+			// past recognising, differs in more. Letting a neighbour edited in one cell vouch here too was measured to
+			// let a record deleted and another put in its place, a neighbour's running total turned #REF!, read as kept.)
+			const oneCellEdited = placesChanged(was.rows.get(r), c, now.rows.get(r), skipNow, columns.nameNow).length <= 1
+			// (And what row r held, this cell included, alike neither nearest filled row under either reading: a twin next
+			// to it, edited and sorted past it, reads cell for cell as an edit to row r itself. Only a whole twin next door
+			// can swap places with it unseen: any other row between, or a cell of this column, would be seen to move.)
+			const same = (grid: Grid, i: number) => !placesChanged(grid.rows.get(i), -1, grid.rows.get(r), -1, String).length
+			const twinNextDoor = neighbours(filledRows, r).some((i) => same(was, i) || same(wasAll, i))
+			const rowInPlace = rowSame || (oneCellEdited && neighbours(filledRows, r).every(rowKept) && !rowMoved(r) && !twinNextDoor)
+			if (sameRows && !emptied && place !== undefined && rowInPlace) return { at: { row: r, col: place } }
+			// (An empty row r is unchanged by anything, rows sorted included: its nearest filled rows vouch instead, each
+			// unchanged or with one cell of it edited (a paste over two columns) in a column still holding another cell of
+			// its own where it was, if it held any: a column replaced whole beside column c says nothing for row r.)
+			const rowEdited = (i: number) => {
+				const changed = placesChanged(was.rows.get(i), c, now.rows.get(i), skipNow, columns.nameNow)
+				const j = Number(changed[0])
+				return changed.length === 1 && !rowMoved(i) && !columns.taken(j) && keepsACell(was.cols.get(j), now.cols.get(j), [r, i])
+			}
+			const rowVouches = rowsWas.has(r) ? rowSame : rowSame && neighbours(filledRows, r).every((i) => rowKept(i) || rowEdited(i))
+			if (sameRows && !emptied && changedInPlace && rowVouches) return { at: { row: r, col: c } }
 		}
-		const rowVouches = rowsWas.has(r) ? rowSame : rowSame && neighbours(filledRows, r).every((i) => rowKept(i) || rowEdited(i))
-		if (sameRows && !emptied && changedInPlace && rowVouches) return { at: { row: r, col: c } }
 
-		// FOLLOW its row: in column c's place, or (rows moving change every column, so none is found anywhere)
-		// column c itself when no column visibly moved, checked below to still hold what it held.
-		const column = place ?? (columns.moved ? undefined : c)
-		if (column === undefined) return { ended: true }
-		if (rowsWas.has(r)) {
-			const there = followedRow(r, rowsWas, rowsNow, rowsWasAll, rowsNowAll)
-			if (there === undefined) return { ended: true }
-			return nearlySame(was.cols.get(c), r, now.cols.get(column), there) ? { at: { row: there, col: column } } : { ended: true }
+		// STAY or FOLLOW on an exact match (rows reordered, or counts changed below it):
+		// Column c's place: found, or column c itself when no column moved and the count is the same.
+		const column = place ?? (!columns.moved && lastFilled(was.cols, c, r) === lastFilled(now.cols, c, r) ? c : undefined)
+		if (column === undefined || columnEmptied) return { ended: true }
+		const kept = exactly(r, column, rowsWas, rowsNow, rowsWasAll, rowsNowAll, filledRows)
+		if (!('at' in kept)) return kept
+		// (Its column: some other row followed for certain holds, there, exactly what it held in column c, and none
+		// holds something else instead (a cell cleared there, as a clear across the column does, proves nothing
+		// either way); unless column c held nothing else and the column there holds nothing else either.)
+		const followed = exactFollower(rowsWas, rowsNow, rowsWasAll, rowsNowAll)
+		const ownCells = [...(was.cols.get(c) ?? [])].filter(([row]) => row !== r)
+		let shown = false
+		for (const [row, input] of ownCells) {
+			const there = followed(row)
+			const held = there === undefined ? undefined : now.cols.get(column)?.get(there)
+			if (held === undefined) continue
+			if (held !== input) return { ended: true }
+			// (Evidence only where no other column holds the same there: a header two columns share proves nothing.)
+			if (![...now.cols].some(([j, cells]) => j !== column && cells.get(there!) === input)) shown = true
 		}
-		// An empty row: the same distance as its nearest filled rows (each followed for certain), onto an empty row.
-		const onceWas = onlyIndexes(rowsWas)
-		const onceNow = onlyIndexes(rowsNow)
-		const offsets = neighbours(filledRows, r).map((n) => {
-			const nSig = rowsWas.get(n)!
-			const nThere = onceNow.get(nSig)
-			return onceWas.get(nSig) === n && nThere !== undefined && nThere >= 0 ? nThere - n : Number.NaN
-		})
-		if (offsets.some((offset) => Number.isNaN(offset) || offset !== offsets[0])) return { ended: true }
-		const there = r + (offsets[0] ?? 0)
-		if (there < 0 || rowsNow.has(there) || !nearlySame(was.cols.get(c), r, now.cols.get(column), there)) return { ended: true }
-		return { at: { row: there, col: column } }
+		const emptyBoth = !ownCells.length && [...(now.cols.get(column) ?? [])].every(([row]) => row === kept.at.row)
+		return shown || emptyBoth ? kept : { ended: true }
 	}
 
 	// (Judged once per cell and per arrival: a selection's corners and ranges ask again.)
@@ -435,9 +468,20 @@ export function cellShift(before: Spreadsheet, after: Spreadsheet, sheetId: stri
 				const kept = (i: number) => (wasSigs.get(i) ?? '') === (nowSigs.get(i) ?? '')
 				if (kept(line)) return true
 				const oneCell = placesChanged(wasLines.get(line), -1, nowLines.get(line), -1, String).length <= 1
-				return oneCell && neighbours([...wasSigs.keys()].filter((i) => i !== line), line).every(kept)
+				const near = neighbours([...wasSigs.keys()].filter((i) => i !== line), line)
+				// (Not beside a twin of it, as written or read relative: a twin edited and moved past it reads as it edited.)
+				const twin = near.some((i) => wasSigs.get(i) === wasSigs.get(line) || all.was.get(i) === all.was.get(line))
+				return oneCell && !twin && near.every(kept)
 			}
-			for (let row = range.start.row; row <= range.end.row; row++) if (!stays(whole.rows, was.rows, now.rows, row)) return false
+			// (Rows reordered: each row of the range found exactly where it was, under both readings, or not at all.)
+			const rows = whole.rows
+			const exactRow = (row: number) => {
+				const filled = new Set([...rows.was.keys()].filter((i) => i !== row))
+				const kept = exactly(row, 0, rows.was, rows.now, rows.all.was, rows.all.now, filled)
+				return 'at' in kept && kept.at.row === row
+			}
+			const rowStays = (row: number) => (reordered() ? exactRow(row) : stays(rows, was.rows, now.rows, row))
+			for (let row = range.start.row; row <= range.end.row; row++) if (!rowStays(row)) return false
 			for (let col = range.start.col; col <= range.end.col; col++) if (!stays(whole.cols, was.cols, now.cols, col)) return false
 			return true
 		}

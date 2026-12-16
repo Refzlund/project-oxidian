@@ -7,14 +7,14 @@ import { deleteLines, insertLines, moveLines } from './structure'
 
 /** Rows of cells from A1 as a spreadsheet. */
 const table = (rows: readonly (readonly string[])[]) => spreadsheetWith(Object.fromEntries(rows.flatMap((cells, r) => cells.map((input, c) => [`${String.fromCharCode(65 + c)}${r + 1}`, input]))))
-/** Rule v4 for one cell: where it is now, or 'ended'. */
+/** Rule v5 for one cell: where it is now, or 'ended'. */
 const judged = (before: Spreadsheet, after: Spreadsheet, at: CellPosition) => {
 	const followed = cellShift(before, after, 's1').cell(at)
 	return 'at' in followed ? followed.at : 'ended'
 }
 const withCell = (spreadsheet: Spreadsheet, cell: string, change: Record<string, unknown>) => ({ ...spreadsheet, cells: spreadsheet.cells.map((c) => (c.cell === cell ? { ...c, ...change } : c)) })
 
-describe('rule v4: stay, follow or end, by position', () => {
+describe('rule v5: stay, follow or end, by position', () => {
 	const people = table([['ann', '30', 'oslo'], ['bob', '40', 'rome'], ['cat', '50', 'nice']])
 
 	test('STAY (2): its own row edited, neighbours unchanged; not when a neighbour changed too', () => {

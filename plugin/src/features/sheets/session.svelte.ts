@@ -382,7 +382,7 @@ export class SheetSession {
 
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on its own cell for
-	 * certain (`line-shift.ts`, rule v4: it stays, or follows a line found once before and once after), or the
+	 * certain (`line-shift.ts`, rule v5: it stays, or follows a line found once before and once after), or the
 	 * edit ends. Never written onto a cell that may be another record's.
 	 * @param editing - the edit going on
 	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)
