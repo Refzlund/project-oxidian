@@ -9,7 +9,8 @@ import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
-import { deleteLines, insertLines } from './structure'
+import { deleteLines, insertLines, moveLines } from './structure'
+import { sortRange } from './sort'
 import type { LiveLink } from '../../shared/live-view'
 import type { SheetSession as Session } from './session.svelte'
 
@@ -418,7 +419,7 @@ describe('rows and columns inserted or deleted elsewhere while typing (the real 
 		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 4, 1)), false)
 		expect(session.editing).toBeNull()
 		expect(inputAt(session, 'B5')).toBe('six')
-		expect(told).toEqual(["Someone deleted the cell you were typing in, so this wasn't saved: mine"])
+		expect(told).toEqual(["Someone deleted or moved the cell you were typing in, so this wasn't saved: mine"])
 	})
 
 	test('its own row deleted, an empty row taking its place: typing goes on there, writing over nothing', () => {
@@ -429,5 +430,66 @@ describe('rows and columns inserted or deleted elsewhere while typing (the real 
 		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 2, 1)), false)
 		session.commitEdit(null)
 		expect([inputAt(session, 'B2'), inputAt(session, 'B3'), inputAt(session, 'B4')]).toEqual(['two', 'mine', 'five'])
+	})
+})
+
+/*
+	Rows moved or sorted elsewhere while this person types (finding: one offset for every line misread a move as
+	an insertion or a deletion): the edit stays on its own record, moved or not.
+*/
+describe('rows moved or sorted elsewhere while typing (the real session)', () => {
+	const fruit = ['apple', 'banana', 'cherry', 'date', 'elder', 'fig', 'grape']
+	// (Fruit in A, a price in B, a formula reading the price in C.)
+	const list = Object.fromEntries(fruit.flatMap((name, i) => [[`A${i + 1}`, name], [`B${i + 1}`, String(i + 1)], [`C${i + 1}`, `=B${i + 1}*2`]]))
+	const arriving = (session: Session, change: (s: Spreadsheet) => Spreadsheet) => parseSheet(serializeSheet(change(session.spreadsheet)))
+	const fruitAt = (session: Session, row: number) => cellAt(session.spreadsheet, 's1', { row, col: 0 })?.input
+
+	/** A session typing `mine` over the price in `cell`, telling into `told`. */
+	function typingIn(cell: string, told: string[] = []): Session {
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(list), true)
+		session.select(parseRange(cell)!.start)
+		session.startEdit({ text: 'mine' })
+		return session
+	}
+
+	test('a row moved up above it: the edit stays on its own row (fig), not the next one (grape)', () => {
+		const session = typingIn('B6')
+		session.load(arriving(session, (s) => moveLines(s, 's1', 'row', 4, 1, 1)), false)
+		session.commitEdit(null)
+		expect([fruitAt(session, 5), inputAt(session, 'B6'), inputAt(session, 'B7')]).toEqual(['fig', 'mine', '7'])
+	})
+
+	test('a row moved down past it: the edit goes with its record (banana), and a row below stays', () => {
+		const told: string[] = []
+		const session = typingIn('B2', told)
+		session.load(arriving(session, (s) => moveLines(s, 's1', 'row', 1, 1, 4)), false)
+		expect([session.editing?.row, fruitAt(session, 4)]).toEqual([4, 'banana'])
+		session.commitEdit(null)
+		expect([inputAt(session, 'B5'), inputAt(session, 'B6'), told]).toEqual(['mine', '6', []])
+	})
+
+	test('a block sorted above it: the edit in an unmoved row below stays there', () => {
+		const session = typingIn('B7')
+		const byNameDescending = (s: Spreadsheet) => sortRange(s, 's1', parseRange('A1:C5')!, [{ col: 0, descending: true }], false, (row, col) => cellAt(s, 's1', { row, col })?.input ?? null)
+		session.load(arriving(session, byNameDescending), false)
+		expect(fruitAt(session, 0)).toBe('elder')
+		session.commitEdit(null)
+		expect([inputAt(session, 'B6'), inputAt(session, 'B7')]).toEqual(['6', 'mine'])
+	})
+
+	test('a sorted record being typed in is followed to where the sort put it', () => {
+		const session = typingIn('B2')
+		session.load(arriving(session, (s) => sortRange(s, 's1', parseRange('A1:C7')!, [{ col: 0, descending: true }], false, (row, col) => cellAt(s, 's1', { row, col })?.input ?? null)), false)
+		session.commitEdit(null)
+		expect([fruitAt(session, 5), inputAt(session, 'B6')]).toEqual(['banana', 'mine'])
+	})
+
+	test("its row deleted, the next record moving up into it: nothing is written onto that record's row", () => {
+		const told: string[] = []
+		const session = typingIn('D2', told)
+		session.load(arriving(session, (s) => deleteLines(s, 's1', 'row', 1, 1)), false)
+		expect(session.editing).toBeNull()
+		expect([fruitAt(session, 1), inputAt(session, 'D2'), told.length]).toEqual(['cherry', undefined, 1])
 	})
 })
