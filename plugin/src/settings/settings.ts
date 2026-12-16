@@ -4,6 +4,7 @@ import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
+import { typedTimesSigns, type TypedTimesSign } from '../features/math/notation-symbols'
 import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
 import { embedKinds, type EmbedLayerDefaults } from '../features/pdf/core/types'
 
@@ -42,6 +43,8 @@ export interface MathSettings {
 	 * `/` for fractions). Read when a field opens.
 	 */
 	conversionsOff: string[]
+	/** What `*` becomes as it is typed in a maths field (its conversion, id `*`, may be off): `·`, or `×`. Read when a field opens. */
+	timesSign: TypedTimesSign
 	/** The maths palette: a button above the formatting button, with templates and symbols. Opt-in. */
 	palette: boolean
 	/**
@@ -331,6 +334,8 @@ export const defaultSettings: OxidianSettings = {
 		// and called the editor itself a must-have. Settings → Writing → "Maths editor" turns it off.
 		editor: true,
 		conversionsOff: [],
+		// Arthur, 2026-12-16: `*` becomes `\cdot`; × is the setting's other choice.
+		timesSign: 'dot',
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
@@ -465,7 +470,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		variables: section(data.variables, defaultSettings.variables),
 		math: section(data.math, defaultSettings.math, {
 			conversionsOff: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string'),
-			typesetAnswers: oneOf(typesetModes)
+			typesetAnswers: oneOf(typesetModes),
+			timesSign: oneOf(typedTimesSigns)
 		}),
 		locations: section(data.locations, defaultSettings.locations, {
 			openIn: (v) => (mapTargets as readonly unknown[]).includes(v),

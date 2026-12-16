@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
-import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { combiningOperators, symbolWords, type TypedTimesSign } from '../math/notation-symbols'
 import { settle, useTestDom, window } from './test-dom'
 
 /*
@@ -8,21 +8,25 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
+const { configureTyping, conversionChoices, conversionsListed, fractionConversion, inlineShortcuts, switchConversion, timesConversion, wordPause } = await import(
+	'./conversions'
+)
+const { calculateLatex } = await import('../variables/latex/calculate')
 const { refocusField } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
 const { insertIntoField } = await import('./insert-maths')
 const { paletteGroups } = await import('./palette/palette-items')
 const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, shown, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
+type Resolver = import('../variables/expression').Resolver
 
 /**
  * A field on its own, made as the editor makes its fields (names' boxes and all), with typing set up as the
- * settings say (`off`: the conversions turned off).
+ * settings say (`off`: the conversions turned off; `times`: what `*` becomes).
  */
-async function fieldWith(off: string[] = [], names: string[] = []): Promise<Field> {
+async function fieldWith(off: string[] = [], names: string[] = [], times?: TypedTimesSign): Promise<Field> {
 	const field = runtime.createField(window.document as unknown as Document, { display: true, phone: false })
-	configureTyping(field, new Set(off), () => new Set(names))
+	configureTyping(field, new Set(off), () => new Set(names), times)
 	body().appendChild(field)
 	await settle()
 	field.focus()
@@ -39,8 +43,8 @@ function pressAt(field: Field, at: number) {
 }
 
 /** What typing `text` into a new field gives (its LaTeX), the variables named `names` assigned above it. */
-async function typed(text: string, off: string[] = [], names: string[] = []): Promise<string> {
-	const field = await fieldWith(off, names)
+async function typed(text: string, off: string[] = [], names: string[] = [], times?: TypedTimesSign): Promise<string> {
+	const field = await fieldWith(off, names, times)
 	await typeInField(field, text)
 	const latex = field.getValue('latex')
 	field.remove()
@@ -48,14 +52,17 @@ async function typed(text: string, off: string[] = [], names: string[] = []): Pr
 }
 
 describe('the conversions table', () => {
-	test('MathLive gets the combining operators but `!=`, and its escapes, and no words: those convert only as whole words', () => {
+	test('MathLive gets the combining operators but `!=` and `<-`, and its escapes, and no words: those convert only as whole words', () => {
 		const shortcuts = inlineShortcuts(new Set())
 		for (const { typed, latex } of combiningOperators) {
-			if (typed === '!=') continue
+			if (typed === '!=' || typed === '<-') continue
 			expect([typed, shortcuts[typed]]).toEqual([typed, latex])
 		}
-		// `!=` is the keys' to decide (a space before `!` leaves no trace in the field).
+		// `!=` and `<-` are the keys' to decide (a space before `!` or after `<-` leaves no trace in the field),
+		// and so is `*`, which stays in a power.
 		expect(shortcuts['!=']).toBeUndefined()
+		expect(shortcuts['<-']).toBeUndefined()
+		expect(shortcuts['*']).toBeUndefined()
 		expect(Object.keys(shortcuts).filter((key) => /[a-z]/i.test(key))).toEqual([])
 		expect(shortcuts['%']).toBe('\\%')
 	})
@@ -69,10 +76,20 @@ describe('the conversions table', () => {
 })
 
 describe('the settings', () => {
-	test('list every conversion once: fractions, then each operator and word of the shared table', () => {
+	test('list every conversion once: fractions, the times sign, then each operator and word of the shared table', () => {
 		const ids = conversionChoices.map((choice) => choice.id)
-		expect(ids).toEqual([fractionConversion, ...[...combiningOperators, ...symbolWords].map((symbol) => symbol.typed)])
+		expect(ids).toEqual([fractionConversion, timesConversion, ...[...combiningOperators, ...symbolWords].map((symbol) => symbol.typed)])
 		expect(new Set(ids).size).toBe(ids.length)
+		for (const typed of ['<>', '-+', '<-']) expect(ids).toContain(typed)
+	})
+
+	test('`*` is listed as becoming the times sign chosen: · by default, × when chosen', () => {
+		const becomes = (times: TypedTimesSign) => conversionsListed(times).find((choice) => choice.id === timesConversion)?.becomes
+		expect(becomes('dot')).toBe('·')
+		expect(becomes('cross')).toBe('×')
+		expect(conversionChoices.find((choice) => choice.id === timesConversion)?.becomes).toBe('·')
+		// Only `*` changes.
+		expect(conversionsListed('cross').filter((choice) => choice.id !== timesConversion)).toEqual(conversionChoices.filter((choice) => choice.id !== timesConversion))
 	})
 
 	test('switching one off adds it once; on takes it out; the list given isn’t changed', () => {
@@ -94,6 +111,95 @@ describe('typing in a field', () => {
 		expect(await typed('a=>b')).toBe('a\\Rightarrow b')
 		expect(await typed('a+-b')).toBe('a\\pm b')
 		expect(await typed('1,2...')).toBe('1,2\\ldots')
+		expect(await typed('a<>b')).toBe('a\\ne b')
+		expect(await typed('a-+b')).toBe('a\\mp b')
+	})
+
+	test('`<>` doesn’t take `<=>` or `<=` away, and forms after a power as `<` leaves it', async () => {
+		expect(await typed('a<=>b')).toBe('a\\Leftrightarrow b')
+		expect(await typed('a<=b')).toBe('a\\le b')
+		expect(await typed('x^2<>3')).toBe('x^2\\ne3')
+		expect(await typed('a<>b', ['<>'])).toBe('a<>b')
+		expect(await typed('a<=>b', ['<>'])).toBe('a\\Leftrightarrow b')
+	})
+
+	test('`*` becomes the times sign the settings choose: · by default, × when chosen', async () => {
+		expect(await typed('2*3')).toBe('2\\cdot3')
+		expect(await typed('2*3', [], [], 'dot')).toBe('2\\cdot3')
+		expect(await typed('2*3', [], [], 'cross')).toBe('2\\times3')
+		expect(await typed('(a+b)*c')).toBe('\\left(a+b\\right)\\cdot c')
+		// A word before it converts first.
+		expect(await typed('2pi*r')).toBe('2\\pi\\cdot r')
+		expect(await typed('2*3', [timesConversion])).toBe('2*3')
+		expect(await typed('2*3', [timesConversion], [], 'cross')).toBe('2*3')
+	})
+
+	test('`*` typed straight on in a power or a subscript leaves it, as the note reads `x^2*3` as (x²)·3', async () => {
+		expect(await typed('x^2*3')).toBe('x^2\\cdot3')
+		expect(await typed('x_1*y')).toBe('x_1\\cdot y')
+		expect(await typed('x^a*b')).toBe('x^{a}\\cdot b')
+		expect(await typed('e^x^2*3')).toBe('e^{x^2}\\cdot3')
+		// Turned off, it still leaves: the power means the same, only the sign is `*`.
+		expect(await typed('x^2*3', [timesConversion])).toBe('x^2*3')
+	})
+
+	test('`*` stays as typed where a power keeps the key: its start, a caret put there, a bracket, a bound', async () => {
+		// The conjugate, the adjoint: nothing typed into the power yet.
+		expect(await typed('z^*')).toBe('z^{*}')
+		expect(await typed('A^*')).toBe('A^{*}')
+		expect(await typed('A_*')).toBe('A_{*}')
+		// In a bracket in the power: `)` closes it, then the power ends.
+		expect(await typed('x^(a*b)')).toBe('x^{\\left(a*b\\right)}')
+		// The caret put into the power by an arrow key, or a press.
+		const arrows = await fieldWith()
+		await typeInField(arrows, 'e^x')
+		await keyInField(arrows, 'ArrowLeft')
+		await keyInField(arrows, 'ArrowRight')
+		await typeInField(arrows, '*2')
+		expect(arrows.getValue('latex')).toBe('e^{x*2}')
+		arrows.remove()
+		const pressed = await fieldWith()
+		await typeInField(pressed, 'e^x=1')
+		// Right after the `x`, in the power.
+		pressAt(pressed, 3)
+		await typeInField(pressed, '*2')
+		expect(pressed.getValue('latex')).toBe('e^{x*2}=1')
+		pressed.remove()
+		// The bounds of ∑, ∏, ∫ and lim aren't a power of what is before them.
+		expect(await typed('sum k*2')).toBe('\\sum_{k*2}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('prod k*2')).toBe('\\prod_{k*2}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('int 0*1')).toMatch(/^\\int_\{0\*1\}/)
+		expect(await typed('lim x*2')).toMatch(/^\\lim_\{x\*2\\to/)
+		const sum = await fieldWith()
+		insertIntoField(sum, paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Sum')!.latex)
+		await typeInField(sum, 'k=1*2')
+		expect(sum.getValue('latex')).toMatch(/^\\sum_\{k=1\*2\}/)
+		sum.remove()
+		// After the power (`=` left it), `*` is the times sign again.
+		expect(await typed('z^*=w*v')).toBe('z^{*}=w\\cdot v')
+		// Left with →, as the docs tell.
+		const field = await fieldWith()
+		await typeInField(field, 'x^2')
+		await keyInField(field, 'ArrowRight')
+		await typeInField(field, '*3')
+		expect(field.getValue('latex')).toBe('x^2\\cdot3')
+		field.remove()
+	})
+
+	test('`<-` is the arrow once a space follows it; typed straight on it stays, as `x<-1` is x < −1', async () => {
+		expect(await typed('a <- b')).toBe('a\\leftarrow b')
+		expect(await typed('a<- b')).toBe('a\\leftarrow b')
+		// What follows straight on makes it a comparison with a negative: a number, a letter, a bracket.
+		expect(await typed('x<-1')).toBe('x<-1')
+		expect(await typed('x <-1')).toBe('x<-1')
+		expect(await typed('x<-y')).toBe('x<-y')
+		expect(await typed('x<-(a+b)')).toBe('x<-\\left(a+b\\right)')
+		// A space between `<` and `-`: a comparison.
+		expect(await typed('x < -1')).toBe('x<-1')
+		expect(await typed('x < - 1')).toBe('x<-1')
+		// `<-` and then nothing: stays.
+		expect(await typed('a<-')).toBe('a<-')
+		expect(await typed('a <- b', ['<-'])).toBe('a<-b')
 	})
 
 	test('`!=` stays a factorial and `=` when the key typed just before `!` is a digit, a letter or `)`', async () => {
@@ -692,10 +798,42 @@ describe('typing in a field', () => {
 
 	test('each conversion can be turned off', async () => {
 		expect(await typed('a>=b', ['>='])).toBe('a>=b')
+		expect(await typed('a<>b a-+b a <- b a*b', ['<>', '-+', '<-', '*'])).toBe('a<>ba-+ba<-ba*b')
 		expect(await typed('pi ', ['pi'])).toBe('pi')
 		expect(await typed('a/b', [fractionConversion])).toBe('a/b')
 		// The others still convert.
 		expect(await typed('a<=b pi ', ['>=', 'alpha'])).toBe('a\\le b\\pi')
+	})
+})
+
+describe('what the calculations make of the new signs', () => {
+	const resolver: Resolver = { variable: (name) => ({ error: `${name} isn't assigned` }), reference: () => ({ error: 'No such' }) }
+
+	test('`2*3` is 6 as `*` was typed before, and as · or × now', async () => {
+		const before = await typed('2*3', [timesConversion])
+		expect(before).toBe('2*3')
+		expect(calculateLatex(before, resolver)).toEqual({ value: 6 })
+		for (const times of ['dot', 'cross'] as const) {
+			const now = await typed('2*3', [], [], times)
+			expect([times, now === before, calculateLatex(now, resolver)]).toEqual([times, false, { value: 6 }])
+		}
+	})
+
+	test('`<>` is the ≠ `!=` is; `-+` gives both answers as `+-` does, the other way round', async () => {
+		expect(calculateLatex(await typed('3<>2'), resolver)).toEqual(calculateLatex(await typed('3 != 2'), resolver))
+		expect(calculateLatex(await typed('3<>2'), resolver)).toEqual({ value: true })
+		const plusMinus = calculateLatex(await typed('1+-2'), resolver)
+		const minusPlus = calculateLatex(await typed('1-+2'), resolver)
+		// Both answers, the minus first: 1 − 2 and 1 + 2.
+		expect(minusPlus).toEqual({ value: [[-1, 3]] })
+		expect(plusMinus).toEqual({ value: [[3, -1]] })
+	})
+
+	test('the arrow `<-` makes is refused, as `=>`’s is; `x<-1` stays a comparison', async () => {
+		expect(calculateLatex(await typed('2 <- 3'), resolver)).toEqual({ error: "Can't read \\leftarrow here" })
+		expect(calculateLatex(await typed('2=>3'), resolver)).toEqual({ error: "Can't read \\Rightarrow here" })
+		expect(calculateLatex(await typed('2<-1'), resolver)).toEqual({ value: false })
+		expect(calculateLatex(await typed('-2<-1'), resolver)).toEqual({ value: true })
 	})
 })
 
@@ -855,6 +993,29 @@ describe('in a note', () => {
 		await keyInField(field, 'Backspace')
 		expect(view.state.doc.toString()).toBe('Area $x!=+a$ now')
 		view.destroy()
+	})
+
+	test('Backspace right after `*`, `<>`, `-+` or `<-` became a sign gives what was typed back, once', async () => {
+		const cases: [typed: string, sign: string, back: string][] = [
+			['*', '\\cdot', '*'],
+			['<>', '\\ne', '<>'],
+			['-+', '\\mp', '-+'],
+			// The arrow forms at the space after it.
+			[' <- ', '\\leftarrow', '<-']
+		]
+		for (const [keys, sign, back] of cases) {
+			const view = editor('Area $x$| now')
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, keys)
+			expect([keys, view.state.doc.toString()]).toEqual([keys, `Area $x${sign}$ now`])
+			await keyInField(field, 'Backspace')
+			expect([keys, view.state.doc.toString()]).toEqual([keys, `Area $x${back}$ now`])
+			// Only right after it: a second Backspace deletes as usual.
+			await keyInField(field, 'Backspace')
+			expect([keys, view.state.doc.toString()]).toEqual([keys, `Area $x${back.slice(0, -1)}$ now`])
+			view.destroy()
+		}
 	})
 
 	test('Backspace right after a word converted by the pause gives the letters back (no key made it)', async () => {
