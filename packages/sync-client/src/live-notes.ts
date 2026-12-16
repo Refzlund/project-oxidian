@@ -287,7 +287,9 @@ export class NoteDocs {
 				break;
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'old-epoch') || attempt >= 3) throw e;
-				await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+				// The new segments' state comes down here, and counts as received (a note this device had only a record
+				// of gets all of its text this way when the server keeps it in several segments).
+				traffic.received += await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
 			}
 		}
 		this.dirty.delete(fileId);
@@ -303,20 +305,24 @@ export class NoteDocs {
 	 * new segments are fetched; edits made here and not sent are moved onto them by a three-way text merge
 	 * against the last agreed text, and on a clash the server's text wins and ours is handed to `layoutConflict`.
 	 * Nothing needs the whole note's history, only the segments that changed.
+	 * @returns the bytes of the server's state it received for the new segments (what `sync` counts as come down)
 	 */
-	async adoptLayout(fileId: string, layout: Layout): Promise<void> {
+	async adoptLayout(fileId: string, layout: Layout): Promise<number> {
 		const old = await this.layoutOf(fileId);
-		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return;
+		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return 0;
 		// → GOTCHA: documents this device never had state for read as empty text, which is no edit of ours: merging
 		//   that against the agreed text (seeded from the setup program's list) would delete the whole note.
 		const hadState = await this.hasState(fileId);
 		const oldText = joinTexts(await Promise.all(old.keys.map(async (k) => textOf(await this.doc(k)))));
 		const agreed = await this.store.get<string>(`text:${fileId}`);
+		let received = 0;
 		for (const key of layout.keys) {
 			if (old.keys.includes(key)) continue;
 			const doc = await this.doc(key);
 			const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
-			Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
+			const theirs = fromBase64(state.update);
+			Y.applyUpdate(doc, theirs, REMOTE);
+			if (hasContent(theirs)) received += theirs.length;
 		}
 		await this.setLayout(fileId, layout);
 		for (const key of old.keys) {
@@ -334,6 +340,7 @@ export class NoteDocs {
 			else this.layoutConflict(fileId, oldText);
 		}
 		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+		return received;
 	}
 
 	/** After an edit here: soon, whether a segment grew past twice the target (split) or shrank to little (join). */
