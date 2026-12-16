@@ -152,8 +152,11 @@
 		<Toggle label="Snap the highlighter to text lines" checked={pdf.snapToLines} onchange={(v) => setPdf('snapToLines', v)} />
 	</SettingItem>
 
-	<SettingItem name="Collapse the tools" description="The tools at the bottom left show only the tool you're using. Click it to see every tool; picking one collapses them again. Off: every tool shows.">
-		<Toggle label="Collapse the tools" checked={pdf.collapseTools} onchange={(v) => setPdf('collapseTools', v)} />
+	<SettingItem
+		name="Collapse the tools (expand on hover)"
+		description="The tools at the bottom left show only the tool you're using. Point at it to see every tool; they collapse again when the pointer leaves or you pick one. Click or tap it to keep them open until you pick one. Off: every tool always shows."
+	>
+		<Toggle label="Collapse the tools (expand on hover)" checked={pdf.collapseTools} onchange={(v) => setPdf('collapseTools', v)} />
 	</SettingItem>
 
 	<SettingItem name="Quotes" heading />

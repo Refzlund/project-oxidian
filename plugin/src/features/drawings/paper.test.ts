@@ -65,9 +65,10 @@ describe('the paper under an element', () => {
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'dark')).toEqual({ fill: 'color-mix(in srgb, var(--color-yellow) 31%, var(--background-primary))', opacity: 1, fillOpacity: 1 })
 		expect(highlighterPaint({ stroke: 'yellow', opacity: 0.2 }, 'dark').fillOpacity).toBeCloseTo(0.2 / highlighterOpacity)
 		expect(highlighterPaint({ stroke: 'yellow' }, 'dark').fillOpacity).toBe(1)
-		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'var(--color-yellow)', opacity: 1, fillOpacity: 1 })
-		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'light').fill).toBe('color-mix(in srgb, var(--color-blue) 90%, white)')
-		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'sepia').fill).toBe('color-mix(in srgb, var(--color-blue) 53%, white)')
+		// (On light and sepia paper, a see-through tint of a bright colour, as a text highlight is: `shared/highlight-colors.ts`.)
+		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'color-mix(in srgb, var(--oxidian-highlight-yellow) 75%, white)', opacity: 1, fillOpacity: 1 })
+		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'light').fill).toBe('color-mix(in srgb, var(--oxidian-highlight-blue) 40%, white)')
+		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'sepia').fill).toBe('color-mix(in srgb, var(--oxidian-highlight-blue) 40%, white)')
 		// Beside the pages (a drawing's own canvas), as any element, as it always was: its colour, its opacity on its group.
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, null)).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
 	})
