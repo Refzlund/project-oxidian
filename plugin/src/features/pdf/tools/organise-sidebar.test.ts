@@ -101,8 +101,12 @@ describe('pages dragged in the Pages tab collect a move into the sidebar’s gri
 		expect(await move([1], 2, true)).toBe('collected')
 		expect(session.grid.steps.at(-1)).toEqual({ kind: 'move', pages: [2], before: null })
 		expect(session.grid.view.map).toEqual([3, 2, 1])
-		// Now [3, 2, 1]: disk page 3 before disk page 2 is where it is; before disk page 1 (at 3), it moves.
-		expect(await move([3], 2, false)).toBe('unchanged')
+		// Now [3, 2, 1]: disk page 3 before disk page 2 is where it is already, among the changes collected (as
+		// Alt+Up on page 3 in the Pages tab, which shows the pages as they are on disk, asks): it is picked in the
+		// grid, to be seen there. Before disk page 1 (at 3), it moves.
+		expect(await move([3], 2, false)).toBe('already')
+		expect(session.grid.steps).toHaveLength(2)
+		expect(session.grid.selected).toEqual([1])
 		expect(await move([3], 1, false)).toBe('collected')
 		expect(session.grid.view.map).toEqual([3, 1, 2])
 	})

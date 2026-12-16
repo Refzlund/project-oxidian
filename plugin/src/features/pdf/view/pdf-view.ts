@@ -21,7 +21,7 @@ import type { PdfTarget, UserRect } from '../core/types'
 import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
-import { readOwnNotes, readPageLabels } from '../own/read'
+import { readOwnNotes, readPageLabelsFor } from '../own/read'
 import { showWhileDownloading } from './download-status'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination, TooManyPdfsOpen } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
@@ -710,7 +710,7 @@ export class PdfEditor extends Component {
 	/**
 	 * The PDF's own page labels and comments (`own/`), read in the background once it's open: the page field,
 	 * the sidebar and source labels show the labels, and its companion note keeps them for links
-	 * (`rememberPageLabels`); the Notes tab lists the comments under *From the PDF*.
+	 * (`readPageLabelsFor`); the Notes tab lists the comments under *From the PDF*.
 	 */
 	#readOwn(opened: OpenedPdf): void {
 		const current = () => this.#opened.current === opened
@@ -721,11 +721,9 @@ export class PdfEditor extends Component {
 			sidebar.labels = null
 			sidebar.ownNotes = []
 		}
-		void readPageLabels(opened.doc).then(
+		// (Kept in the PDF's note, when it has one, so links show them without opening the PDF.)
+		void readPageLabelsFor(opened).then(
 			(labels) => {
-				opened.labels = labels
-				// Kept in the PDF's note (when it has one), so links show them without opening the PDF.
-				opened.store.rememberPageLabels(labels, opened)
 				if (!current()) return
 				this.#controls.labels = labels
 				if (sidebar) sidebar.labels = labels

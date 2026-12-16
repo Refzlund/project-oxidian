@@ -39,8 +39,8 @@ export interface ViewLink {
 	phone: boolean
 }
 
-/** What came of a page-menu action (see `collect`), or of pages dragged (`collectMove`: also `unchanged`). */
-export type CollectOutcome = 'collected' | 'locked' | 'gone' | 'cancelled' | 'unchanged'
+/** What came of a page-menu action (see `collect`), or of pages dragged (`collectMove`: also `already` and `unchanged`). */
+export type CollectOutcome = 'collected' | 'locked' | 'gone' | 'cancelled' | 'already' | 'unchanged'
 
 /** What a page-menu item collects into the grid. */
 export type PageAction = 'turn-left' | 'turn-right' | 'duplicate' | 'delete' | 'insert-blank' | 'insert-pdf' | 'insert-scan'
@@ -193,7 +193,9 @@ export async function collect(app: App, source: SidebarSource, link: ViewLink, p
  * @param pages - the pages moved, as the PDF has them now (1-based)
  * @param place - the page, as the PDF has it now, they go next to, and which side of it (`gridDropAt`)
  * @returns `collected` (the pages moved stay picked in the grid, so Alt+Left/Right there carries on moving
- *   them); `unchanged` (they were where they'd go); `locked`, `gone` and `cancelled` as for `collect`
+ *   them); `already` (they were where they'd go among changes collected before, which the Pages tab can't show:
+ *   picked in the grid, to be seen there); `unchanged` (nothing collected, and they were where they'd go);
+ *   `locked`, `gone` and `cancelled` as for `collect`
  */
 export async function collectMove(app: App, source: SidebarSource, link: ViewLink, pages: readonly PageNumber[], place: { page: PageNumber; after: boolean }): Promise<CollectOutcome> {
 	const session = await organiseFor(app, source).current(link)
@@ -204,9 +206,10 @@ export async function collectMove(app: App, source: SidebarSource, link: ViewLin
 	if (!positions.length) return 'gone'
 	const steps = grid.steps.length
 	grid.move(positions, gridDropAt(grid.view.map, place, grid.count))
-	if (grid.steps.length === steps) return 'unchanged'
+	const moved = grid.steps.length !== steps
+	if (!moved && !steps) return 'unchanged'
 	grid.selected = gridPositions(grid.view.map, pages)
-	return 'collected'
+	return moved ? 'collected' : 'already'
 }
 
 /** *Extract to a new PDF*: the pages written at once into a new file (asking for the password when needed). */

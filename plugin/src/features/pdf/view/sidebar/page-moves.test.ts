@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import { movedPages, nudgePlace } from './page-moves'
+import { droppedPages, movedPages, nudgePlace } from './page-moves'
 
 describe('which pages a drag moves', () => {
 	test('the selection when the dragged page is in it; that page alone when it isn’t', () => {
 		expect(movedPages({ pages: [5, 2, 3], anchor: 2 }, 3)).toEqual([2, 3, 5])
 		expect(movedPages({ pages: [2, 3], anchor: 2 }, 7)).toEqual([7])
+	})
+
+	test('a drop moves the pages its own data names: pages of this PDF, sorted, each once; nothing else', () => {
+		expect(droppedPages([4, 2, 4], 10)).toEqual([2, 4])
+		expect(droppedPages([0, 2, 11, 2.5, '3', null], 10)).toEqual([2])
+		expect(droppedPages(undefined, 10)).toEqual([])
 	})
 })
 

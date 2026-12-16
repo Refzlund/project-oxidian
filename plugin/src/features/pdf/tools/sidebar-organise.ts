@@ -59,8 +59,9 @@ const forPages = (verb: string, pages: readonly PageNumber[], tail = '') => `${v
 function shown(outcome: CollectOutcome, link: ViewLink, sidebar?: SidebarControl): void {
 	if (outcome === 'locked') new Notice(`${link.file.name} is protected: type its password in Organise pages, then choose again.`)
 	if (outcome === 'gone') new Notice('Those pages are already deleted in Organise pages.')
-	// A locked PDF is unlocked in the tab, so it is shown then too.
-	if (outcome === 'collected' || outcome === 'locked') sidebar?.showTab(organiseTabId)
+	// A locked PDF is unlocked in the tab, so it is shown then too; and pages already where they'd go among the
+	// changes collected, which the Pages tab can't show (Alt+Up there would otherwise do nothing, and say nothing).
+	if (outcome === 'collected' || outcome === 'locked' || outcome === 'already') sidebar?.showTab(organiseTabId)
 }
 
 /** A page-menu item that collects an action into the organise grid, then shows it. */

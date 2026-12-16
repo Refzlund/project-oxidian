@@ -20,6 +20,17 @@ export function movedPages(selection: PageSelection, page: number): number[] {
 }
 
 /**
+ * The pages a drop moves, from the rows its own data carries (`list-drag.ts` `droppedRows`): this PDF's page
+ * numbers, sorted, each once.
+ * @param rows - undefined when the drop isn't a drag of this list's pages: then none
+ * @param count - the PDF's pages
+ */
+export function droppedPages(rows: readonly unknown[] | undefined, count: number): number[] {
+	const pages = (rows ?? []).filter((row): row is number => Number.isInteger(row) && (row as number) >= 1 && (row as number) <= count)
+	return [...new Set(pages)].sort((a, b) => a - b)
+}
+
+/**
  * Where Alt+Up (-1) or Alt+Down (+1) moves pages: before the page above the first, or after the page below the
  * last, as the organise grid's own keys move them.
  *

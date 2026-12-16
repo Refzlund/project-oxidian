@@ -5,7 +5,7 @@
 	long-press opens the page menu, built from the registry. Dragging pages (the selection, or the page under
 	the pointer), or Alt+Up/Down, moves them through the registry's page mover, which organising registers:
 	the move is collected in *Organise pages* (`page-moves.ts`). Rows aren't dragged on phones, where a press is
-	the menu.
+	the menu. A drag carries only a private type (`list-drag.ts`): dropped on a note, a page inserts nothing.
 
 	→ KEY: the list is one focusable listbox with `aria-activedescendant`, not a focus per row, because a row
 	  scrolled away no longer exists to hold the focus.
@@ -14,8 +14,9 @@
 	import { Menu, Notice, Platform } from 'obsidian'
 	import { untrack } from 'svelte'
 	import { longPressMenu } from '../../../../shared/long-press'
+	import { droppedRows, isListDrag, startListDrag, whenDragsEnd } from './list-drag'
 	import PageThumb from './PageThumb.svelte'
-	import { movedPages, nudgePlace } from './page-moves'
+	import { droppedPages, movedPages, nudgePlace } from './page-moves'
 	import type { PageMenuItem, PagePlace } from './registry.svelte'
 	import { clampSelection, focusSelect, moveFocus, select, selectForMenu } from './selection'
 	import type { SidebarState } from './sidebar-state.svelte'
@@ -63,7 +64,10 @@
 	/** What moves dragged pages (organising's, registered when the PDF tools load); none: no dragging, no Alt+Up/Down. */
 	const mover = $derived(source.registry.pageMover)
 	const canDrag = $derived(!!mover && !Platform.isMobile)
-	/** The pages being dragged, and the row and half where they'd land. */
+	/**
+	 * The pages being dragged from this list, and the row and half where they'd land: only what the rows show. A
+	 * drop moves what its own data carries.
+	 */
 	let dragging = $state<number[] | null>(null)
 	let dropAt = $state<{ page: number; lower: boolean } | null>(null)
 
@@ -205,13 +209,12 @@
 		sidebar.focusPage = page
 		dragging = movedPages(sidebar.selection, page)
 		dropAt = null
-		e.dataTransfer?.setData('text/plain', dragging.length === 1 ? `Page ${label(page)}` : `${dragging.length} pages`)
-		if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+		if (e.dataTransfer) startListDrag(e.dataTransfer, uid, dragging)
 	}
 
 	/** Shows where the pages would land; only pages dragged from this list are taken. */
 	function dragOver(e: DragEvent, page: number): void {
-		if (!dragging) return
+		if (!dragging || !isListDrag(e.dataTransfer)) return
 		e.preventDefault()
 		if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
 		dropAt = { page, lower: lowerHalf(e) }
@@ -219,13 +222,20 @@
 
 	/** Drops the dragged pages next to the row's page: before it on its upper half, after it on its lower. */
 	function drop(e: DragEvent, page: number): void {
-		if (!dragging) return
+		const pages = droppedPages(droppedRows(e.dataTransfer, uid), count)
+		if (!pages.length) return
 		e.preventDefault()
-		const pages = dragging
 		dragging = null
 		dropAt = null
 		movePages(pages, { page, after: lowerHalf(e) })
 	}
+
+	/** Ends this list's drag when any drag ends, is dropped anywhere, or another starts (`whenDragsEnd`). */
+	const endDrags = (el: HTMLElement) =>
+		whenDragsEnd(el.ownerDocument, () => {
+			dragging = null
+			dropAt = null
+		})
 
 	/** Runs a menu item, telling the person when it fails. */
 	function run(item: PageMenuItem, pages: readonly number[]): void {
@@ -281,6 +291,7 @@
 		if (!scroller?.contains(e.relatedTarget as Node | null)) dropAt = null
 	}}
 	{@attach longPressMenu()}
+	{@attach endDrags}
 >
 	<div class="oxidian-pdf-sidebar-sizer" role="none" style:height={`${offsets[count]}px`}>
 		{#each rows as page (page)}
@@ -310,10 +321,6 @@
 				ondragstart={(e) => dragStart(e, page)}
 				ondragover={(e) => dragOver(e, page)}
 				ondrop={(e) => drop(e, page)}
-				ondragend={() => {
-					dragging = null
-					dropAt = null
-				}}
 				oncontextmenu={(e) => {
 					e.preventDefault()
 					openMenu(page, (menu) => menu.showAtMouseEvent(e))
