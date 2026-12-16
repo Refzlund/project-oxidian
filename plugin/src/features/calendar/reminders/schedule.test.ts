@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Occurrence } from '@oxidian/calendar'
-import { emptyMemory, LATE_MS, phoneWillRing, PHONE_REPORT_MAX_AGE_MS, MISSED_WINDOW_MS, nextRing, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder } from './schedule'
+import { emptyMemory, firstOfEachKey, LATE_MS, phoneWillRing, PHONE_REPORT_MAX_AGE_MS, MISSED_WINDOW_MS, nextRing, readMemory, reminderBody, reminderKey, ringsHere, snooze, takeDue, type DueReminder, type PhoneReminderStatus } from './schedule'
 
 const MIN = 60_000
 const T0 = Date.UTC(2026, 11, 16, 9, 0)
@@ -100,5 +100,33 @@ describe('only when my phone is not reminding me', () => {
 
 	test('any one phone that will ring is enough', () => {
 		expect(phoneWillRing([{ ...phone, on: false }, phone], T0 + 10 * MIN, T0)).toBe(true)
+	})
+})
+
+describe('which reminders ring on this device when the phone reminds too', () => {
+	const now = 1_000_000
+	const phone = [{ on: true, at: now, plannedUntil: now + 86_400_000 }] as PhoneReminderStatus[]
+	const due = (over: Partial<DueReminder> = {}): DueReminder => ({ key: 'a|2026-12-16|1', at: now - 1000, path: 'a.md', title: 'A', body: '', ...over })
+
+	test("a note's reminder the phone will ring stays quiet here; without the phone it rings", () => {
+		expect(ringsHere({ reminder: due(), missed: false, snoozed: false }, phone, now)).toBe(false)
+		expect(ringsHere({ reminder: due(), missed: false, snoozed: false }, null, now)).toBe(true)
+	})
+
+	test("a rule's reminder (the phone never sees it) and a snoozed one always ring here", () => {
+		expect(ringsHere({ reminder: due({ fromRule: true }), missed: false, snoozed: false }, phone, now)).toBe(true)
+		expect(ringsHere({ reminder: due(), missed: false, snoozed: true }, phone, now)).toBe(true)
+	})
+})
+
+describe('one reminder given twice', () => {
+	test('is kept once, the first given: the note’s own before a rule’s', () => {
+		const planned = [
+			{ key: 'a|1', from: 'note' },
+			{ key: 'b|1', from: 'note' },
+			{ key: 'a|1', from: 'rule' },
+			{ key: 'c|1', from: 'rule' }
+		]
+		expect(firstOfEachKey(planned, (p) => p.key)).toEqual([planned[0], planned[1], planned[3]])
 	})
 })

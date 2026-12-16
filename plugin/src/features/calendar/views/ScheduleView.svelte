@@ -6,6 +6,7 @@
 <script lang="ts">
 	import { addDays, daysBetween, parts, type Day } from '@oxidian/calendar'
 	import { rangeTitle, shortMonth, shortWeekday, timeText, weekHeading } from './format'
+	import EntryTitle from './EntryTitle.svelte'
 	import { icon } from './icon'
 	import InkPicture from './InkPicture.svelte'
 	import type { CalendarModel } from './model.svelte'
@@ -160,7 +161,7 @@
 						>
 							<span class="oxc-schedule-dot" style:background={shown.color}></span>
 							<span class="oxc-schedule-time">{timeText(shown.occurrence, hour12, row.day)}</span>
-							<span class="oxc-schedule-title">{ink ? 'Handwriting' : shown.entry.event.title || '(No title)'}</span>
+							<span class="oxc-schedule-title"><EntryTitle text={ink ? 'Handwriting' : shown.entry.event.title || '(No title)'} style={shown.entry.style} /></span>
 							{#if ink}
 								<span class="oxc-schedule-ink"><InkPicture ink={model.ink} file={shown.entry.file} /></span>
 							{:else if shown.entry.event.location}

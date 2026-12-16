@@ -7,7 +7,8 @@
 
 	  which events  → notes with `Start` inside the Calendars note's Calendar Folders
 	                  (Ink notes never remind: the engine skips them), read with the
-	                  vault's property lists: reminders belong to no Bases view
+	                  vault's property lists; and the entries calendar views' reminder
+	                  rules give reminders to (views/rule-reminders.ts), with those
 	  when planned  → the next two days, plus the last hour for missed ones; again on
 	                  any calendar note change, the Calendars note changing, every
 	                  10 minutes, and when the window wakes (focus, visibility)
@@ -34,8 +35,12 @@ import { uses12Hour } from '../editor/clock'
 import { deviceZone } from '../editor/calendar-host'
 import type { CalendarSettingsSource } from '../editor/settings-source'
 import { showReminder } from './notify'
-import { MISSED_WINDOW_MS, nextRing, phoneWillRing, type PhoneReminderStatus, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder, type ReminderMemory, type Ring } from './schedule'
+import { firstOfEachKey, MISSED_WINDOW_MS, nextRing, ringsHere, type PhoneReminderStatus, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder, type ReminderMemory, type Ring } from './schedule'
 import { remindMode } from './device-choice'
+import type { CalendarEntry } from '../host'
+
+/** One upcoming reminder, as the Reminders panel lists it (`fromRule` set for a rule's). */
+export type UpcomingReminder = DueReminder
 
 /** Where this device's reminder memory is kept (per vault). */
 const STORAGE_KEY = 'oxidian-calendar-reminders'
@@ -47,11 +52,36 @@ const REPLAN_MS = 10 * 60_000
 const TICK_MS = 30_000
 /** How long the phones' reminder status is trusted before the server is asked again. */
 const PHONE_STATUS_MAX_AGE_MS = 5 * 60_000
+/** How long after start-up rule entries count as the views starting, not as edits (see `rulesChanged`). */
+const RULES_SETTLE_MS = 60_000
 /** The most reminders planned at once (two days of a busy calendar fit easily). */
 const PLAN_LIMIT = 1000
 
-/** An event with the note it's in. */
-type NoteEvent = CalEvent & { path: string }
+/** An event with the note it's in, and whether its reminders come from a calendar's reminder rule. */
+type NoteEvent = CalEvent & { path: string; fromRule?: boolean }
+
+/** One reminder the engine planned for a `NoteEvent`. */
+type Planned = ReturnType<typeof planReminders<NoteEvent>>[number]
+
+/** What the Reminders panel asks of the reminder service. */
+export interface ReminderService {
+	/** The reminders coming in the next `days`, soonest first. */
+	upcoming(days: number): UpcomingReminder[]
+	/** Whether calendar views can be run for their reminder rules in this Obsidian. */
+	rulesRun(): boolean
+}
+
+let service: ReminderService | null = null
+
+/** Set by `features/calendar/index.ts` while the plugin runs. */
+export function setReminderService(next: ReminderService | null): void {
+	service = next
+}
+
+/** The reminder service, or null before the calendar has loaded. */
+export function reminderService(): ReminderService | null {
+	return service
+}
 
 /** The reminder service: one per plugin load. */
 export class Reminders {
@@ -63,9 +93,14 @@ export class Reminders {
 	/** Before the first full scan, every event is "new"; only later changes are silenced. */
 	#scanned = false
 
+	/**
+	 * @param ruleEntries - the entries calendar views' reminder rules give reminders to (`ruleReminders`);
+	 *   call `rulesChanged` when they change
+	 */
 	constructor(
 		private readonly plugin: OxidianPlugin,
-		private readonly settings: CalendarSettingsSource
+		private readonly settings: CalendarSettingsSource,
+		private readonly ruleEntries: () => CalendarEntry[] = () => []
 	) {
 		this.#memory = readMemory(plugin.app.loadLocalStorage(STORAGE_KEY))
 	}
@@ -99,6 +134,71 @@ export class Reminders {
 			if (this.#timer !== null) window.clearTimeout(this.#timer)
 			if (this.#replanSoon !== null) window.clearTimeout(this.#replanSoon)
 		})
+	}
+
+	/** Each rule entry's reminders as last seen (its note → what was planned from), to notice a change. */
+	#ruleSeen = new Map<string, string>()
+	/** When this service started: rule entries arriving in the first minute are the views starting up. */
+	#startedAt = Date.now()
+
+	/**
+	 * The reminder rules' entries changed (a view handed over new ones): plan again soon. A rule entry that
+	 * is new or changed once the views have started (a rule edited, an event created) has its past
+	 * reminders silenced, as a note's are, so an edit never rings a "missed" one. Those arriving while
+	 * the views start up are what was missed while Obsidian was closed, and may ring.
+	 */
+	rulesChanged(): void {
+		const settled = Date.now() - this.#startedAt > RULES_SETTLE_MS
+		for (const event of this.#ruleEvents()) {
+			const seen = JSON.stringify([event.start, event.startMinutes, event.length, event.rule, event.until, event.pauses, event.changes, event.reminders])
+			const id = `${event.path}|${JSON.stringify(event.reminders)}`
+			if (this.#ruleSeen.get(id) === seen) continue
+			this.#ruleSeen.set(id, seen)
+			if (settled && this.#scanned) this.#silencePast(event)
+		}
+		this.#replanLater()
+	}
+
+	/**
+	 * @description The reminders coming in the next `days`, soonest first, whether or not this device rings
+	 * them (Settings can turn that off); for the Reminders panel.
+	 */
+	upcoming(days: number): UpcomingReminder[] {
+		const now = Date.now()
+		const zone = deviceZone()
+		const today = fromInstant(now, zone).day
+		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
+		return this.#planned(now, days, zone).map((p) => this.#due(p, today, twelveHour))
+	}
+
+	/** The rule entries as events that remind with the rules' reminders only. */
+	#ruleEvents(): NoteEvent[] {
+		return this.ruleEntries()
+			.filter((entry) => entry.ruleReminders?.length)
+			.map((entry) => ({ ...entry.event, reminders: entry.ruleReminders ?? [], path: entry.file.path, fromRule: true }))
+	}
+
+	/**
+	 * Plans every reminder from `from` for `days`: the notes' own, then the rules'. One ringing both give
+	 * (same note, day and moment) is planned once.
+	 */
+	#planned(from: number, days: number, zone: string): Planned[] {
+		const events = [...this.#events.values(), ...this.#ruleEvents()]
+		const planned = planReminders(events, from, days, zone, this.settings.get().defaultReminders, PLAN_LIMIT)
+		// (`planReminders` keeps the events' order for equal moments, so the note's own copy is the one kept.)
+		return firstOfEachKey(planned, (p) => reminderKey(p.event.path, p.occurrence.original, p.at)).sort((a, b) => a.at - b.at)
+	}
+
+	/** One planned reminder as it rings. */
+	#due(p: Planned, today: string, twelveHour: boolean): DueReminder {
+		return {
+			key: reminderKey(p.event.path, p.occurrence.original, p.at),
+			at: p.at,
+			path: p.event.path,
+			title: p.event.title.trim() || '(No title)',
+			body: reminderBody(p.occurrence, p.event.location, today, twelveHour),
+			...(p.event.fromRule ? { fromRule: true } : {})
+		}
 	}
 
 	/** Reads every note in the Calendar Folders again (on load, and when the folders change). */
@@ -181,14 +281,7 @@ export class Reminders {
 		const today = fromInstant(now, zone).day
 		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
 		// From an hour back, so reminders missed while Obsidian was closed or asleep are found too.
-		const planned = planReminders([...this.#events.values()], now - MISSED_WINDOW_MS, HORIZON_DAYS, zone, this.settings.get().defaultReminders, PLAN_LIMIT)
-		this.#plan = planned.map((p) => ({
-			key: reminderKey(p.event.path, p.occurrence.original, p.at),
-			at: p.at,
-			path: p.event.path,
-			title: p.event.title.trim() || '(No title)',
-			body: reminderBody(p.occurrence, p.event.location, today, twelveHour)
-		}))
+		this.#plan = this.#planned(now - MISSED_WINDOW_MS, HORIZON_DAYS, zone).map((p) => this.#due(p, today, twelveHour))
 		this.#check()
 	}
 
@@ -211,8 +304,8 @@ export class Reminders {
 		}
 		void this.#phones().then((phones) => {
 			const now = Date.now()
-			// A snooze was asked for on this device, so it rings here whatever the phone does.
-			for (const one of ring) if (one.snoozed || !phoneWillRing(phones, one.reminder.at, now)) void showReminder(one, this.#actions)
+			// A snooze asked for here, and a rule's reminder (the phone never sees those), ring here whatever the phone does.
+			for (const one of ring) if (ringsHere(one, phones, now)) void showReminder(one, this.#actions)
 		})
 	}
 

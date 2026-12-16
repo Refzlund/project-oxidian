@@ -14,6 +14,8 @@
 	→ The base's own filters aren't in the public API. They are read from the `.base` file the view
 	  sits in (an open base, or a `![[x.base]]` embed); a ```base block in a note can't be found, so
 	  there the warning sees only this view's limit and filters.
+	→ A view can also be run unseen for ANOTHER calendar ("Bring in calendars", include.ts). It then
+	  draws nothing and hands its entries over (`feedOf`), read with its own options and pattern.
 */
 
 import { colorValue, fromInstant, prop, propertyNames } from '@oxidian/calendar'
@@ -24,9 +26,15 @@ import { mount, unmount } from 'svelte'
 import { readEntry } from '../entry'
 import { calendarHost, type CalendarEntry } from '../host'
 import CalendarRoot from './CalendarRoot.svelte'
-import { filterWarning, vaultListWarning } from './filter-warning'
+import { filterWarning } from './filter-warning'
+import { feedOf, IncludedCalendar, type Feed } from './include'
 import { CalendarModel } from './model.svelte'
-import { readOptions, sameOptions, type CalendarKind } from './options'
+import { includeText, OPTION, readOptions, sameOptions, type CalendarKind, type Include } from './options'
+import { FLAG_FONT } from './flag-font'
+import { withPattern } from './pattern'
+import { addToolbarButtons } from './toolbar-buttons'
+import { readReminderRules, remindersFor, type ReminderRule } from './reminder-rules'
+import { readRules, styleFor, valuesOf, type StyleRule } from './style-rules'
 
 /** The view ids in a `.base` file, namespaced so they can't clash with Obsidian's or other plugins'. */
 export const VIEW_IDS: Record<CalendarKind, string> = {
@@ -34,6 +42,12 @@ export const VIEW_IDS: Record<CalendarKind, string> = {
 	week: 'oxidian-calendar-week',
 	schedule: 'oxidian-calendar-schedule'
 }
+
+/** The view option the Style rules are saved in (style-rules.ts). */
+const STYLE_KEY = 'entryStyles'
+
+/** The view option the reminder rules are saved in (reminder-rules.ts); the base catalog reads it too. */
+export const REMINDER_RULES_KEY = 'entryReminders'
 
 /** How often the clock is read; the now-line moves within this of each minute. */
 const CLOCK_MS = 15_000
@@ -48,6 +62,14 @@ export class CalendarBasesView extends BasesView {
 	#started = false
 	/** The `.base` file's filters, by its version, so the file is parsed once per change. */
 	#baseFile: { key: string; filters: unknown; viewFilters: unknown; limit: unknown } | null = null
+	/** Obsidian's query controller for this view, whose class runs a brought-in calendar (include.ts). */
+	#controller: QueryController
+	/** Where to hand the entries when this view is run for another calendar; null for an ordinary view. */
+	#feed: Feed | null = null
+	/** The calendar brought in, its entries so far, and why it couldn't be, if so. */
+	#included = new Map<string, { runner: IncludedCalendar; entries: CalendarEntry[]; problem: string | null }>()
+	/** The warning about this view's own filters and lists, kept apart from a brought-in calendar's problem. */
+	#ownWarning: string | null = null
 
 	/**
 	 * @param controller - Obsidian's query controller for this base
@@ -61,6 +83,7 @@ export class CalendarBasesView extends BasesView {
 		this.#plugin = plugin
 		this.#el = containerEl
 		this.#model = new CalendarModel(plugin, kind)
+		this.#controller = controller
 	}
 
 	onload(): void {
@@ -70,6 +93,7 @@ export class CalendarBasesView extends BasesView {
 	onunload(): void {
 		if (this.#component) void unmount(this.#component)
 		this.#component = null
+		this.#included.clear()
 		this.#el.empty()
 		this.#started = false
 	}
@@ -78,7 +102,7 @@ export class CalendarBasesView extends BasesView {
 		this.#start()
 		this.#readOptions()
 		this.#readEntries()
-		void this.#readWarning()
+		if (!this.#feed) void this.#readWarning()
 	}
 
 	/** Mounts the calendar and starts its clock and settings watch, once. Obsidian may send data before or after loading the view. */
@@ -86,6 +110,7 @@ export class CalendarBasesView extends BasesView {
 		if (this.#started) return
 		this.#started = true
 		const model = this.#model
+		this.#feed = feedOf(this.#el)
 		try {
 			const host = calendarHost()
 			model.settings = host.settings()
@@ -95,8 +120,7 @@ export class CalendarBasesView extends BasesView {
 					// The Calendars note's Property Names and Colour by change what each note says: read them all again.
 					this.#readOptions()
 					this.#readEntries()
-					// The vault's Start list decides the "Reminders and the phone don't read …" line.
-					void this.#readWarning()
+					if (!this.#feed) void this.#readWarning()
 				})
 			)
 		} catch (error) {
@@ -106,6 +130,9 @@ export class CalendarBasesView extends BasesView {
 			this.#el.createDiv({ cls: 'oxidian-calendar-error', text: 'The calendar has not loaded. Reload Obsidian, or check that the calendar is turned on in Oxidian’s settings.' })
 			return
 		}
+
+		// Run for another calendar: nothing is drawn, so no clock and no Svelte.
+		if (this.#feed) return
 
 		// Settings → Calendar → Clock decides 12/24 hours wherever this view's own option says "auto".
 		const store = (this.#plugin as Partial<OxidianPlugin>).settings
@@ -119,7 +146,22 @@ export class CalendarBasesView extends BasesView {
 
 		const target = this.#el.createDiv({ cls: 'oxidian-calendar-host' })
 		target.style.height = '100%'
+		// Flags in Style rules: the flag font first (Windows only; see flag-font.ts), Obsidian's after it.
+		target.style.fontFamily = `"${FLAG_FONT}", var(--font-interface)`
 		this.#component = mount(CalendarRoot, { target, props: { model } })
+
+		// The Style and Reminders buttons beside Filter, while this calendar is the base's view.
+		addToolbarButtons(this, this.#el, {
+			app: this.app,
+			properties: () => this.allProperties.map((id) => ({ id, name: this.config?.getDisplayName(id) ?? id })),
+			styleRules: () => this.styleRules(),
+			saveStyleRules: (rules) => this.saveStyleRules(rules),
+			reminderRules: () => this.reminderRules(),
+			saveReminderRules: (rules) => this.saveReminderRules(rules),
+			hour12: () => this.#model.options.hour12,
+			// Only `.base` files are run for their rules (base-catalog.ts); a code block's view has no base file.
+			rulesRing: () => !!this.#baseFileOf()
+		})
 	}
 
 	/** Reads today, the minute and the zone into the model. */
@@ -139,6 +181,8 @@ export class CalendarBasesView extends BasesView {
 	#readEntries(): void {
 		const results = this.data?.data ?? []
 		const names = this.#model.options.names
+		const rules = this.styleRules()
+		const reminderRules = this.reminderRules()
 		const entries: CalendarEntry[] = []
 		for (const result of results) {
 			const file = result.file
@@ -146,10 +190,104 @@ export class CalendarBasesView extends BasesView {
 			const properties = this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined
 			if (!properties) continue
 			const entry = readEntry(file, properties, names)
-			if (entry) entries.push({ ...entry, colorValue: this.#colorValue(result, properties) })
+			if (!entry) continue
+			const read = (id: string) => valuesOf(properties, id, (other) => result.getValue(other as BasesPropertyId)?.toString() ?? null)
+			const style = rules.length ? styleFor(rules, read) : null
+			const ruleReminders = reminderRules.length ? remindersFor(reminderRules, read) : []
+			entries.push(withPattern({ ...entry, colorValue: this.#colorValue(result, properties), style, ruleReminders }, this.#model.options.pattern, properties))
+		}
+		if (this.#feed) {
+			this.#feed(entries)
+			return
+		}
+		// The brought-in calendars' notes, after this view's own, in the list's order; a note shown twice is
+		// shown once, as the first to show it reads it.
+		const shown = new Set(entries.map((e) => e.file.path))
+		for (const { entries: brought } of this.#included.values()) {
+			for (const entry of brought) {
+				if (shown.has(entry.file.path)) continue
+				shown.add(entry.file.path)
+				entries.push(entry)
+			}
 		}
 		// A saved new event's note left out once the cache has read it is one this view's filters exclude.
 		this.#model.receive(entries, (path) => !!this.app.metadataCache.getCache(path)?.frontmatter)
+	}
+
+	/**
+	 * Runs the calendars this view brings in (its "Bring in calendars" list): those no longer listed stop,
+	 * those newly listed start, the rest keep running. In the list's order, which is the order they show in.
+	 */
+	#bringIn(): void {
+		const wanted = this.#feed ? [] : this.#model.options.includes
+		const keys = wanted.map(includeText)
+		for (const [key, { runner }] of this.#included) {
+			if (keys.includes(key)) continue
+			this.removeChild(runner)
+			this.#included.delete(key)
+		}
+		const kept = new Map(this.#included)
+		this.#included.clear()
+		wanted.forEach((include, i) => {
+			const running = kept.get(keys[i])
+			if (running) this.#included.set(keys[i], running)
+			else this.#run(include, keys[i])
+		})
+		this.#readEntries()
+		this.#showWarning()
+	}
+
+	/**
+	 * Starts one brought-in calendar under `key`; its entries keep the colours and styles its own view gave
+	 * them. Listed BEFORE it starts: a problem can be reported the moment it loads.
+	 */
+	#run(include: Include, key: string): void {
+		const runner = new IncludedCalendar(this.app, this.#controller, this.#el, include, this.#baseFileOf(), Object.values(VIEW_IDS), (result) => {
+			const slot = this.#included.get(key)
+			if (slot?.runner !== runner) return
+			if ('problem' in result) {
+				slot.entries = []
+				slot.problem = result.problem
+			} else {
+				// → NOTE: no colour of this view's own: an entry shows as its calendar shows it (a first version
+				//   coloured them by the calendar's name, so they looked different here; Arthur, 2026-12-16).
+				slot.entries = result.entries.map((e) => ({ ...e, from: result.name }))
+				slot.problem = null
+			}
+			this.#readEntries()
+			this.#showWarning()
+		})
+		this.#included.set(key, { runner, entries: [], problem: null })
+		this.addChild(runner)
+	}
+
+	/** Shows this view's own warning and the brought-in calendars' problems together. */
+	#showWarning(): void {
+		const problems = [...this.#included.values()].map((slot) => slot.problem)
+		this.#model.warning = [this.#ownWarning, ...problems].filter(Boolean).join(' ') || null
+	}
+
+	/** This view's Style rules, as saved in the base (`entryStyles`). */
+	styleRules(): StyleRule[] {
+		return readRules(this.config?.get(STYLE_KEY))
+	}
+
+	/** This view's reminder rules, as saved in the base (`entryReminders`). */
+	reminderRules(): ReminderRule[] {
+		return readReminderRules(this.config?.get(REMINDER_RULES_KEY))
+	}
+
+	/** Saves this view's reminder rules into the base; none removes the option. */
+	saveReminderRules(rules: ReminderRule[]): void {
+		this.config?.set(REMINDER_RULES_KEY, rules.length ? rules : null)
+	}
+
+	/**
+	 * Saves this view's Style rules into the base; Bases then sends a data update, which redraws the entries.
+	 * @param rules - every rule, in order; none removes the option
+	 */
+	saveStyleRules(rules: StyleRule[]): void {
+		this.config?.set(STYLE_KEY, rules.length ? rules : null)
 	}
 
 	/**
@@ -178,8 +316,22 @@ export class CalendarBasesView extends BasesView {
 		const options = readOptions((key) => this.config?.get(key), this.#model.settings, uses12Hour(clock, moment.locale()))
 		if (sameOptions(options, this.#model.options)) return false
 		const namesChanged = JSON.stringify(options.names) !== JSON.stringify(this.#model.options.names)
+		const includesChanged = JSON.stringify(options.includes) !== JSON.stringify(this.#model.options.includes)
 		this.#model.options = options
+		this.#moveLegacyInclude(options.includes)
+		if (includesChanged) this.#bringIn()
 		return namesChanged
+	}
+
+	/**
+	 * Moves the first version's single "Bring in a calendar" choice (Base and View) into the list, once,
+	 * so it shows and can be removed there. The calendars brought in don't change.
+	 */
+	#moveLegacyInclude(includes: Include[]): void {
+		if (this.#feed || !this.config?.get(OPTION.legacyIncludeBase)) return
+		this.config.set(OPTION.bringIn, includes.map(includeText))
+		this.config.set(OPTION.legacyIncludeBase, null)
+		this.config.set(OPTION.legacyIncludeView, null)
 	}
 
 	/** Works out the filter warning from this view's limit and filters and, when it can be found, the base file's filters. */
@@ -198,8 +350,8 @@ export class CalendarBasesView extends BasesView {
 			limit: own.limit ?? fromFile?.limit,
 			startNames: this.#model.options.names.start
 		})
-		const lists = vaultListWarning(this.#model.options.names.start, propertyNames(this.#model.settings.propertyNames).start)
-		this.#model.warning = [filter, lists].filter(Boolean).join(" ") || null
+		this.#ownWarning = filter
+		this.#showWarning()
 	}
 
 	/** Reads the base file's filters, and this view's own entry in it (matched by name). */

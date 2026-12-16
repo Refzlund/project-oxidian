@@ -13,9 +13,13 @@
 	  for this view: one list per field, empty = the vault's. The view reads its notes AND writes its
 	  edits with the result. Calendar Bases' own `startDate`/`endDate` keys (`note.start date`) count as
 	  the Start and End lists when those are empty, so a base set up for that plugin keeps working.
+	→ "Repeat every entry" and "Stop at" repeat every entry of the view (pattern.ts); "Bring in
+	  calendars" shows other bases' calendar views' entries beside this view's own (include.ts), one
+	  list item per calendar, written `path/to/Base.base#View`.
 */
 
 import { PROP, propertyNames, type CalendarSettings, type Field, type PropertyNames } from '@oxidian/calendar'
+import { readPattern, type Pattern } from './pattern'
 import type { WeekStart } from './weeks'
 
 /** Which of the three views. */
@@ -30,6 +34,12 @@ export const OPTION = {
 	firstHour: 'firstHour',
 	weekHeadings: 'weekHeadings',
 	colorBy: 'colorBy',
+	repeatAll: 'repeatAll',
+	repeatUntil: 'repeatUntil',
+	bringIn: 'bringIn',
+	/** The first version's single choice (2026-12-16), read and moved into `bringIn` by the view. */
+	legacyIncludeBase: 'includeBase',
+	legacyIncludeView: 'includeView',
 	propertiesPrefix: 'properties:',
 	/** Calendar Bases' keys, read only: a property id such as `note.start date`. */
 	legacyStart: 'startDate',
@@ -60,6 +70,18 @@ export interface ViewOptions {
 	colorBy: string | null
 	/** The property lists this view reads its notes with and writes its edits with. */
 	names: PropertyNames
+	/** How this view repeats every entry that doesn't repeat by itself; null for not at all. */
+	pattern: Pattern | null
+	/** Other calendars whose entries this view shows too, in the list's order. */
+	includes: Include[]
+}
+
+/** A calendar view in another base, brought into this one. */
+export interface Include {
+	/** The `.base` file, as the list item holds it: a path or a link (`People/Family.base`, `[[Family]]`). */
+	base: string
+	/** Its view's name; empty for the base's first view. */
+	view: string
 }
 
 /** One Bases option, as far as this file builds them (mirrors Obsidian's `BasesOptions`). */
@@ -93,6 +115,60 @@ export function optionSpecs(kind: CalendarKind): OptionSpec[] {
 		displayName: 'Properties',
 		items: VIEW_FIELDS.map((field) => ({ type: 'multitext' as const, key: `${OPTION.propertiesPrefix}${field}`, displayName: PROP[field], default: [] }))
 	})
+	out.push({
+		type: 'group',
+		displayName: 'Repeat every entry',
+		items: [
+			{ type: 'dropdown', key: OPTION.repeatAll, displayName: 'Repeat', default: '', options: REPEAT_ALL },
+			{ type: 'property', key: OPTION.repeatUntil, displayName: 'Stop at', placeholder: 'Never' }
+		]
+	})
+	out.push({
+		type: 'group',
+		displayName: BRING_IN_GROUP,
+		items: [{ type: 'multitext', key: OPTION.bringIn, displayName: BRING_IN_LABEL, default: [] }]
+	})
+	return out
+}
+
+/**
+ * The "Repeat every entry" choices. The saved value IS the rule in words, so a hand-edited base can hold
+ * any rule `Repeat` understands ("Every 2 years").
+ */
+const REPEAT_ALL: Record<string, string> = { '': "Don't", 'Every year': 'Every year', 'Every month': 'Every month', 'Every week': 'Every week', 'Every day': 'Every day' }
+
+/** The "Bring in calendars" group's title and its list's label, which option-suggest.ts finds it by. */
+export const BRING_IN_GROUP = 'Bring in calendars'
+export const BRING_IN_LABEL = 'Calendars'
+
+/**
+ * @description One "Bring in calendars" item as text: `path/to/Base.base#View`, or the path alone for
+ * the base's first view.
+ */
+export const includeText = (include: Include): string => (include.view ? `${include.base}#${include.view}` : include.base)
+
+/** One list item read back: everything after the LAST `#` is the view (a path may hold `#` in a folder name). */
+export function readIncludeText(text: string): Include | null {
+	const trimmed = text.trim().replace(/^!?\[\[|\]\]$/g, '')
+	if (!trimmed) return null
+	const hash = trimmed.lastIndexOf('#')
+	if (hash < 0) return { base: trimmed, view: '' }
+	const base = trimmed.slice(0, hash).trim()
+	return base ? { base, view: trimmed.slice(hash + 1).trim() } : null
+}
+
+/**
+ * @description The calendars a view brings in: its list, then the first version's single choice if it
+ * still has one, each once.
+ * @param list - the saved `bringIn` list
+ * @param legacyBase - the first version's `includeBase`
+ * @param legacyView - the first version's `includeView`
+ */
+export function readIncludes(list: unknown, legacyBase: unknown, legacyView: unknown): Include[] {
+	const items = (Array.isArray(list) ? list : typeof list === 'string' ? [list] : []).map((item) => (typeof item === 'string' ? readIncludeText(item) : null))
+	const legacy = typeof legacyBase === 'string' && legacyBase.trim() ? { base: legacyBase.trim(), view: typeof legacyView === 'string' ? legacyView.trim() : '' } : null
+	const out: Include[] = []
+	for (const include of [...items, legacy]) if (include && !out.some((o) => includeText(o) === includeText(include))) out.push(include)
 	return out
 }
 
@@ -152,7 +228,9 @@ export function readOptions(get: (key: string) => unknown, settings: CalendarSet
 		firstHour: Number.isFinite(hour) && get(OPTION.firstHour) !== null && get(OPTION.firstHour) !== undefined ? Math.min(23, Math.max(0, Math.round(hour))) : 7,
 		weekHeadings: get(OPTION.weekHeadings) === true || get(OPTION.weekHeadings) === 'true',
 		colorBy: typeof colorBy === 'string' && colorBy.trim() ? colorBy.trim() : null,
-		names: viewNames(get, settings)
+		names: viewNames(get, settings),
+		pattern: readPattern(get(OPTION.repeatAll), get(OPTION.repeatUntil)),
+		includes: readIncludes(get(OPTION.bringIn), get(OPTION.legacyIncludeBase), get(OPTION.legacyIncludeView))
 	}
 }
 
@@ -171,7 +249,9 @@ export function sameOptions(a: ViewOptions, b: ViewOptions): boolean {
 		a.firstHour === b.firstHour &&
 		a.weekHeadings === b.weekHeadings &&
 		a.colorBy === b.colorBy &&
-		JSON.stringify(a.names) === JSON.stringify(b.names)
+		JSON.stringify(a.names) === JSON.stringify(b.names) &&
+		JSON.stringify(a.pattern) === JSON.stringify(b.pattern) &&
+		JSON.stringify(a.includes) === JSON.stringify(b.includes)
 	)
 }
 

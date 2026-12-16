@@ -15,6 +15,7 @@ import { applyEdit, reportFailure } from './apply'
 import { undoNotice } from './history'
 import { deleteEventOccurrence, openEventEditor, type EditorContext } from './event-modal'
 import { QuickAddModal } from './quick-add-modal'
+import { refusesReadOnly } from './read-only'
 import { askScope } from './scope-modal'
 import type { CalendarSettingsSource } from './settings-source'
 
@@ -33,9 +34,13 @@ export function createCalendarHost(app: App, settings: CalendarSettingsSource, e
 		onSettingsChange: (fn) => settings.onChange(fn),
 		zone: deviceZone,
 		newEvent: (draft: NewEventDraft) => openEventEditor(editor, { kind: 'new', draft }),
-		editEvent: (entry: CalendarEntry, occurrence: Occurrence) => openEventEditor(editor, { kind: 'edit', entry, occurrence }),
-		moveEvent: (entry, occurrence, to, scope) => moveEvent(app, entry, occurrence, to, scope),
-		deleteOccurrence: (entry, occurrence) => deleteEventOccurrence(app, entry, occurrence, (properties) => pauseOccurrence(properties, occurrence).patch),
+		editEvent: (entry: CalendarEntry, occurrence: Occurrence) => {
+			if (!refusesReadOnly(entry)) openEventEditor(editor, { kind: 'edit', entry, occurrence })
+		},
+		moveEvent: async (entry, occurrence, to, scope) => !refusesReadOnly(entry) && moveEvent(app, entry, occurrence, to, scope),
+		deleteOccurrence: async (entry, occurrence) => {
+			if (!refusesReadOnly(entry)) await deleteEventOccurrence(app, entry, occurrence, (properties) => pauseOccurrence(properties, occurrence).patch)
+		},
 		quickAdd: (day?: Day, names?: PropertyNames) => new QuickAddModal(editor, day, names).open()
 	}
 }

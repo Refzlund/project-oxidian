@@ -6,6 +6,7 @@
 <script lang="ts">
 	import { addDays, daysBetween, parts, type Day } from '@oxidian/calendar'
 	import { clockText, shortMonth, timeText } from './format'
+	import EntryTitle from './EntryTitle.svelte'
 	import { icon } from './icon'
 	import InkPicture from './InkPicture.svelte'
 	import type { CalendarModel } from './model.svelte'
@@ -70,7 +71,7 @@
 		}
 		followPress(e, {
 			onTap: (p) => model.activate(s, p, root),
-			onDrag: ghostAt,
+			onDrag: s.entry.pattern ? undefined : ghostAt,
 			onDrop: (p) => {
 				const target = valueUnder(doc, p.clientX, p.clientY, 'data-oxc-day')
 				model.ghost = null
@@ -181,7 +182,7 @@
 					<span class="oxc-sr-only">{bar.shown.entry.event.title}, {timeText(o, model.options.hour12)}</span>
 					{#if !narrow}
 						{#if !o.allDay && !bar.continuesBefore && o.startMinutes !== null}<span class="oxc-time">{clockText(o.startMinutes, model.options.hour12)}</span>{/if}
-						<span class="oxc-title">{bar.shown.entry.event.title || '(No title)'}</span>
+						<span class="oxc-title"><EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} /></span>
 					{/if}
 				</div>
 			{/each}
@@ -205,7 +206,7 @@
 					{#if !narrow}
 						<span class="oxc-dot"></span>
 						<span class="oxc-time">{o.startMinutes === null ? '' : clockText(o.startMinutes, model.options.hour12)}</span>
-						<span class="oxc-title">{item.shown.entry.event.title || '(No title)'}</span>
+						<span class="oxc-title"><EntryTitle text={item.shown.entry.event.title || '(No title)'} style={item.shown.entry.style} /></span>
 						{#if item.shown.entry.event.location}<span class="oxc-pin" {@attach icon('lucide-map-pin')}></span>{/if}
 					{/if}
 				</div>

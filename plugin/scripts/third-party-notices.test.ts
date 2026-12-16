@@ -14,6 +14,10 @@ describe('third-party notices', () => {
 		expect(thirdPartyNotices.indexOf('*/')).toBe(thirdPartyNotices.length - 2)
 		expect(thirdPartyNotices).toContain('Copyright (c) 2026 Krishnan Adaikkappan')
 		expect(thirdPartyNotices).toContain('The above copyright notice and this permission notice shall be included in all')
+		// The calendar's flag font: Twemoji's art (CC-BY 4.0) and the polyfill's MIT notice.
+		expect(thirdPartyNotices).toContain('Copyright 2020 Twitter, Inc and')
+		expect(thirdPartyNotices).toContain('CC-BY 4.0')
+		expect(thirdPartyNotices).toContain('Copyright (c) 2022 TalkJS')
 	})
 
 	test('the build writes it after minifying (`postBanner`), where it survives', async () => {

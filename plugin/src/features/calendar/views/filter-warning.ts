@@ -70,17 +70,3 @@ export function filterWarning(source: FilterSource): string | null {
 	return parts.length ? parts.join(' ') : null
 }
 
-/**
- * @description The line a view shows when its Start list reads names the vault's list doesn't. Reminders, the
- * phone and its widgets read the vault's list, so without the line an event this view shows would silently
- * never ring. Null when the vault's list covers the view's.
- * @param viewStart - the view's Start list (its own names, then the vault's, then `Start`)
- * @param vaultStart - the vault's Start list
- */
-export function vaultListWarning(viewStart: readonly string[], vaultStart: readonly string[]): string | null {
-	const known = new Set(vaultStart.map((n) => n.toLowerCase()))
-	const extra = viewStart.filter((n) => !known.has(n.toLowerCase()))
-	if (!extra.length) return null
-	const quoted = extra.map((n) => `"${n}"`).join(', ')
-	return `Reminders and the phone don't read ${quoted}: add it under Settings → Project Oxidian → Calendar → Property names.`
-}
