@@ -66,7 +66,10 @@ that syncs with Oxidian, admins' devices install the update and sync brings it t
 	} else {
 		await $`git push origin next`.cwd(dir);
 	}
-	await $`gh release create ${version} ${join(root, 'dist/main.js')} ${join(root, 'manifest.json')} ${join(root, 'styles.css')} --repo ${PLUGIN_REPO} --target next --title ${`Project Oxidian ${version}`} --notes ${`Project Oxidian ${version}.`}`;
+	// Marked latest outright: devices update from `releases/latest`, and the same repository holds releases that
+	// aren't the plugin's (`ocr-assets-…`, marked not latest), which GitHub's own choice (by date and version) could
+	// otherwise prefer.
+	await $`gh release create ${version} ${join(root, 'dist/main.js')} ${join(root, 'manifest.json')} ${join(root, 'styles.css')} --repo ${PLUGIN_REPO} --target next --latest --title ${`Project Oxidian ${version}`} --notes ${`Project Oxidian ${version}.`}`;
 	console.log(`Released plugin ${version}: https://github.com/${PLUGIN_REPO}/releases/tag/${version}`);
 	console.log((await $`git log --oneline`.cwd(dir).text()).trim());
 } finally {
