@@ -793,7 +793,8 @@ impl TreeRow {
 /**
  * @description The parts of the tree row in slot `slot` (0: the top one on show) for a folder at `depth`:
  *   8 DIP + 16 per level in, then the chevron, the folder icon and the name 6 DIP apart, and the mode button
- *   8 DIP from the right.
+ *   8 DIP from the right. However deep the folder, its indent stops where 48 DIP are left for its name, so the
+ *   icons never reach the mode button.
  * @param width - the tree control's client width
  */
 pub fn tree_row(scale: f32, width: i32, slot: usize, depth: usize) -> TreeRow {
@@ -801,9 +802,10 @@ pub fn tree_row(scale: f32, width: i32, slot: usize, depth: usize) -> TreeRow {
     let height = px(TREE_ROW);
     let rect = Rect::at(0, slot as i32 * height, width, height);
     let centred = |size: i32, left: i32| Rect::at(left, rect.top + (height - size) / 2, size, size);
-    let chevron = centred(px(18.0), px(8.0 + 16.0 * depth as f32));
-    let icon = centred(px(14.0), chevron.right + px(6.0));
     let mode = centred(px(22.0), width - px(8.0) - px(22.0));
+    let deepest = mode.left - px(6.0 + 48.0 + 6.0 + 14.0 + 6.0 + 18.0);
+    let chevron = centred(px(18.0), px(8.0 + 16.0 * depth as f32).min(deepest).max(0));
+    let icon = centred(px(14.0), chevron.right + px(6.0));
     let text = Rect { left: icon.right + px(6.0), top: rect.top, right: (mode.left - px(6.0)).max(icon.right + px(6.0)), bottom: rect.bottom };
     TreeRow { rect, chevron, icon, text, mode }
 }
@@ -1258,8 +1260,11 @@ mod tests {
         assert_eq!([row.part(30), row.part(100), row.part(460)], [TreePart::Chevron, TreePart::Row, TreePart::Mode]);
         let wide = tree_row(1.5, 720, 0, 0);
         assert_eq!((wide.rect.height(), wide.mode.width(), wide.chevron.left), (45, 33, 12), "scaled");
-        let deep = tree_row(1.0, 120, 0, 9);
-        assert!(deep.text.right >= deep.text.left, "a folder too deep for its row still has a (empty) place for its name");
+        let deep = tree_row(1.0, 480, 0, 40);
+        assert!(deep.icon.right < deep.mode.left && deep.text.width() >= 48, "a very deep folder keeps room for its name, clear of the mode button");
+        assert_eq!(deep.chevron.left, tree_row(1.0, 480, 0, 60).chevron.left, "the indent stops growing");
+        let narrow = tree_row(1.0, 120, 0, 9);
+        assert!(narrow.chevron.left >= 0 && narrow.text.right >= narrow.text.left, "a row too narrow for anything still lays out");
     }
 
     #[test]

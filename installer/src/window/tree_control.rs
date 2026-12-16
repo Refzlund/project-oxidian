@@ -10,9 +10,11 @@
     → KEY: the model is the screen's own (`State::screen`), changed in place, so a rebuild for the quiet period,
       a new DPI or look keeps what is open, selected and chosen; nothing is read back from the control.
     → KEY (screen readers): the control's window text is always the selected row's description
-      (`FolderTree::describe`); Windows' default accessible object names a window by its text and announces
-      the change (EVENT_OBJECT_NAMECHANGE) as the selection moves. The menu is a real Windows menu, its
-      owner-drawn items named for screen readers through MSAAMENUINFO, the current one checked.
+      (`FolderTree::describe`, which puts the place, the mode and whether it is open in words), and Windows'
+      default accessible object takes the window text as the client's name (tested). WM_SETTEXT only reports
+      the window object's name change, so `refresh` reports the client's too, which is the focused one. That is
+      all: the tree is a plain client to a screen reader, with no tree role, levels or states of its own. The
+      menu is a real Windows menu, its owner-drawn items named through MSAAMENUINFO, the current one checked.
     → GOTCHA: TrackPopupMenuEx runs its own message loop until the menu closes, sending messages back here;
       no state borrow is held across it (the window's header GOTCHA).
 */
@@ -26,13 +28,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateSolidBrush, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint,
     HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows_sys::Win32::UI::Accessibility::{MSAA_MENU_SIG, MSAAMENUINFO};
+use windows_sys::Win32::UI::Accessibility::{MSAA_MENU_SIG, MSAAMENUINFO, NotifyWinEvent};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_CHECKED, ODS_SELECTED, ODT_MENU, SetScrollInfo, SetWindowTheme, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_APPS, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreatePopupMenu, DLGC_WANTARROWS, DLGC_WANTCHARS, DLGC_WANTMESSAGE, DefWindowProcW, DestroyMenu, GetClientRect, GetParent, GetScrollInfo, GetWindowTextLengthW,
+    CHILDID_SELF, CS_DBLCLKS, CreatePopupMenu, EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, PM_REMOVE, PeekMessageW, WM_CHAR, DLGC_WANTARROWS, DLGC_WANTCHARS, DLGC_WANTMESSAGE, DefWindowProcW, DestroyMenu, GetClientRect, GetParent, GetScrollInfo, GetWindowTextLengthW,
     GetWindowTextW, InsertMenuItemW, LoadCursorW, IDC_ARROW, MENUINFO, MENUITEMINFOW, MFS_CHECKED, MFT_OWNERDRAW, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIM_BACKGROUND,
     MIM_STYLE, MNS_NOCHECK, MSG, MSGF_MENU, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
     SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SPI_GETWHEELSCROLLLINES, SetMenuInfo, SetWindowTextW, SystemParametersInfoW, TPM_LEFTALIGN,
@@ -101,8 +103,14 @@ unsafe extern "system" fn close_stuck_menu(hwnd: HWND, _message: u32, id: usize,
     }
 }
 
+/** The stuck-menu timer's id on the tree (tests only). */
+#[cfg(test)]
+const STUCK_MENU_TIMER: usize = 79;
+
 #[cfg(test)]
 thread_local! {
+    /** Where the last menu was asked to open, in screen pixels. */
+    pub(super) static MENU_AT: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /** Keys a test presses in the next menu once it is open (after the window's own). */
     pub(super) static MENU_KEYS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -189,8 +197,9 @@ fn refresh(hwnd: HWND, follow: bool) {
     unsafe {
         SetScrollInfo(hwnd, SB_VERT, &info, 1);
         if window_text(hwnd) != name {
-            // Windows' default accessible object takes the window text as the name, and says it changed.
             SetWindowTextW(hwnd, wide(&name).as_ptr());
+            // The focused client object's name changed too (WM_SETTEXT only says so for the window object).
+            NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_CLIENT, CHILDID_SELF as i32);
         }
         InvalidateRect(hwnd, null(), 0);
     }
@@ -274,8 +283,10 @@ fn click(hwnd: HWND, x: i32, y: i32, double: bool) {
     }
 }
 
-/// A key: arrows, Home, End and the page keys move and open; Enter, Space and the menu key open the menu.
-fn key(hwnd: HWND, code: u16) -> bool {
+/// A key: arrows, Home, End and the page keys move and open; Enter, Space and the menu key open the menu, once
+/// per press (`repeat`: Windows' auto-repeat of a held key, which an Enter held from the screen before would
+/// otherwise turn into menu after menu).
+fn key(hwnd: HWND, code: u16, repeat: bool) -> bool {
     let key = match code {
         VK_UP => Key::Up,
         VK_DOWN => Key::Down,
@@ -286,6 +297,9 @@ fn key(hwnd: HWND, code: u16) -> bool {
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
         VK_RETURN | VK_SPACE | VK_APPS => {
+            if repeat {
+                return true;
+            }
             if let Some(node) = with_tree(|tree, _| (!tree.is_empty()).then_some(tree.selected)).flatten() {
                 menu(hwnd, node, None);
             }
@@ -365,6 +379,21 @@ fn hover(hwnd: HWND, at: Option<(i32, i32)>) {
  * @param at - the click, in screen pixels; None from the keyboard
  */
 fn menu(hwnd: HWND, node: usize, at: Option<POINT>) {
+    // The row must be on show to open under it (from the keyboard, it may have been scrolled away).
+    let page = page(hwnd);
+    with_tree(|tree, _| {
+        if tree.selected == node {
+            tree.scroll_to_selected(page);
+        }
+    });
+    refresh(hwnd, false);
+    if at.is_none() {
+        // The Enter or Space that opened it is also queued as a character, which the menu would take as an
+        // unknown shortcut and beep at.
+        let mut pending: MSG = unsafe { std::mem::zeroed() };
+        // SAFETY: removes our own control's queued characters into a zeroed MSG.
+        while unsafe { PeekMessageW(&mut pending, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE) } != 0 {}
+    }
     let Some(Some((current, slot, depth, palette, scale))) = with_tree(|tree, state| {
         let row = tree.rows().iter().position(|&r| r == node)?.checked_sub(tree.scroll)?;
         Some((tree.mode(node), row, tree.node(node).depth, state.theme.palette.clone(), state.scale()))
@@ -407,9 +436,13 @@ fn menu(hwnd: HWND, node: usize, at: Option<POINT>) {
             InsertMenuItemW(popup, index as u32, 1, &item);
         }
         let (x, y) = at.map_or((corner.x, far.y), |at| (at.x, at.y));
+        #[cfg(test)]
+        MENU_AT.with(|place| place.set((x, y)));
         let exclude = TPMPARAMS { cbSize: size_of::<TPMPARAMS>() as u32, rcExclude: RECT { left: corner.x, top: corner.y, right: far.x, bottom: far.y } };
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL;
         let picked = TrackPopupMenuEx(popup, flags, x, y, hwnd, if at.is_none() { &exclude } else { null() });
+        #[cfg(test)]
+        windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, STUCK_MENU_TIMER);
         DestroyMenu(popup);
         DeleteObject(brush as HGDIOBJ);
         picked
@@ -508,7 +541,7 @@ fn menu_shown(hwnd: HWND, popup: HWND) {
     // SAFETY: a timer on our own control, run by the menu's loop.
     #[cfg(test)]
     unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, 79, 5000, Some(close_stuck_menu))
+        windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, STUCK_MENU_TIMER, 5000, Some(close_stuck_menu))
     };
     #[cfg(feature = "screenshots")]
     if MENU_SHOT.with(|shot| shot.borrow().is_some()) {
@@ -682,7 +715,8 @@ unsafe extern "system" fn tree_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
             let enter = lparam != 0 && unsafe { (*(lparam as *const MSG)).message == WM_KEYDOWN && (*(lparam as *const MSG)).wParam == VK_RETURN as WPARAM };
             return (DLGC_WANTARROWS | DLGC_WANTCHARS | if enter { DLGC_WANTMESSAGE } else { 0 }) as LRESULT;
         }
-        WM_KEYDOWN if key(hwnd, wparam as u16) => {}
+        // Bit 30: the key was down already (auto-repeat).
+        WM_KEYDOWN if key(hwnd, wparam as u16, lparam & (1 << 30) != 0) => {}
         // Shift+F10 (the menu key is taken as a key first): the selected row's menu.
         WM_CONTEXTMENU => {
             if let Some(node) = with_tree(|tree, _| (!tree.is_empty()).then_some(tree.selected)).flatten() {

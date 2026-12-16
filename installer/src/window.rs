@@ -1882,7 +1882,7 @@ pub fn with_menu_open(shot: impl FnOnce(HWND) + 'static) {
 mod tests {
     use super::*;
     use crate::join_choices::{Folder, FolderChoice, Mode};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_RIGHT, VK_SPACE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_RIGHT, VK_SPACE, VK_UP};
 
     /// The folder question for `paths`, on demand where `demand` says.
     fn folders_form(paths: &[&str], demand: &[&str]) -> FoldersForm {
@@ -2121,6 +2121,229 @@ mod tests {
         let mut buffer = [0u16; 256];
         let read = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buffer[..read])
+    }
+
+    /// The folder tree as it is now on screen.
+    fn tree_now() -> FolderTree {
+        match with(|state| state.screen.clone()).flatten() {
+            Some(Screen::Folders(form)) => form.tree,
+            other => panic!("not the folder question: {other:?}"),
+        }
+    }
+
+    /// The paths the person chose for, with their modes.
+    fn chosen() -> Vec<(String, Mode)> {
+        tree_now().choices().into_iter().map(|choice| (choice.path, choice.mode)).collect()
+    }
+
+    /// The tree's scroll bar: (position, last row, rows on show).
+    fn scroll_bar(tree: HWND) -> (i32, i32, u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetScrollInfo, SB_VERT, SCROLLINFO, SIF_ALL};
+        let mut info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, nMin: 0, nMax: 0, nPage: 0, nPos: 0, nTrackPos: 0 };
+        unsafe { GetScrollInfo(tree, SB_VERT, &mut info) };
+        (info.nPos, info.nMax, info.nPage)
+    }
+
+    /// Lets a posted relayout happen, and gives back the (perhaps new) tree control.
+    fn settle(hwnd: HWND) -> HWND {
+        let until = Instant::now() + Duration::from_millis(100);
+        pump_until(hwnd, || Instant::now() > until);
+        input(Field::Folders)
+    }
+
+    /// Scrolled by the wheel and the scroll bar, a click on a row's mode icon chooses for the folder on show there;
+    /// from the keyboard the menu opens on a row scrolled away (scrolling it back), starts on the current mode
+    /// (Enter alone keeps it, from Demand and from Skip), and a held Enter or Space opens it only once.
+    #[test]
+    fn scrolled_rows_choose_their_own_folder_and_the_keyboard_menu_follows_the_selection() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_TOP, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WM_MOUSEWHEEL, WM_VSCROLL};
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        let names: Vec<String> = (0..20).map(|i| format!("F{i:02}")).collect();
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&names.iter().map(String::as_str).collect::<Vec<_>>(), &[])) });
+        let mut tree = input(Field::Folders);
+        let page = screens::TREE_ROWS_MAX as i32;
+        assert_eq!(scroll_bar(tree), (0, 19, page as u32), "20 rows, 8 on show");
+
+        // The wheel: down a notch scrolls by the person's setting, up a notch back.
+        let mut lines: u32 = 3;
+        unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &mut lines as *mut u32 as *mut _, 0) };
+        let notch = if lines == u32::MAX { page } else { (lines as i32).min(20 - page) };
+        let wheel = |delta: i16| unsafe { SendMessageW(tree, WM_MOUSEWHEEL, (delta as u16 as usize) << 16, 0) };
+        wheel(-120);
+        assert_eq!((tree_now().scroll as i32, scroll_bar(tree).0), (notch, notch), "down a notch");
+        wheel(120);
+        assert_eq!(tree_now().scroll, 0, "and up again");
+
+        // The scroll bar: lines and pages, never past the last page.
+        let bar = |code: i32| unsafe { SendMessageW(tree, WM_VSCROLL, code as usize, 0) };
+        bar(SB_LINEDOWN);
+        bar(SB_LINEDOWN);
+        assert_eq!(tree_now().scroll, 2);
+        bar(SB_PAGEDOWN);
+        assert_eq!(tree_now().scroll, 10);
+        bar(SB_PAGEDOWN);
+        assert_eq!((tree_now().scroll, scroll_bar(tree).0), (12, 12), "the last page");
+        bar(SB_LINEUP);
+        assert_eq!(tree_now().scroll, 11);
+
+        // A click on the third row's mode icon is F13's (11 + 2), not F02's: from no highlight, three down is "Don't keep".
+        menu_keys(&[VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN]);
+        click_mode(tree, 2);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+        let clicked = tree_control::MENU_AT.with(Cell::get);
+
+        // Scrolled away, Enter still opens F13's menu, under its row once scrolled back.
+        bar(SB_TOP);
+        assert_eq!(tree_now().scroll, 0, "premise: F13 is out of view");
+        menu_keys(&[VK_UP, VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Demand)], "from Don't keep, one up is On demand");
+        assert_eq!(tree_now().scroll, 13 + 1 - page as usize, "F13 is the last row on show");
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let row = screens::tree_row(1.0, client.right, page as usize - 1, 0);
+        let mut under = POINT { x: row.mode.left, y: row.rect.bottom };
+        unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(tree, &mut under) };
+        assert_eq!(tree_control::MENU_AT.with(Cell::get), (under.x, under.y), "under the row's mode icon");
+        assert_ne!(clicked, (under.x, under.y), "premise: the click's menu opened elsewhere, at the click");
+        tree = settle(hwnd);
+
+        // Enter alone keeps the current mode: the menu starts on it, from On demand and from Don't keep.
+        menu_keys(&[VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Demand)]);
+        menu_keys(&[VK_DOWN, VK_RETURN]);
+        press(hwnd, tree, VK_SPACE);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)], "Space opens it too");
+        tree = settle(hwnd);
+        menu_keys(&[VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+
+        // A held Enter or Space (Windows' repeat) opens no menu; the menu key and Shift+F10 do.
+        for key in [VK_RETURN, VK_SPACE] {
+            menu_keys(&[VK_UP, VK_RETURN]);
+            unsafe { SetFocus(tree) };
+            handle(hwnd, &MSG { hwnd: tree, message: WM_KEYDOWN, wParam: key as usize, lParam: 1 | (1 << 30), time: 0, pt: POINT { x: 0, y: 0 } });
+            assert!(tree_control::MENU_KEYS.with(|keys| !keys.borrow().is_empty()), "key {key:#x} held: no menu");
+            assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+        }
+        menu_keys(&[VK_ESCAPE]);
+        press(hwnd, tree, windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_APPS);
+        assert!(tree_control::MENU_KEYS.with(|keys| keys.borrow().is_empty()), "the menu key opens it");
+        menu_keys(&[VK_ESCAPE]);
+        unsafe { SendMessageW(tree, windows_sys::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU, tree as WPARAM, -1isize as LPARAM) };
+        assert!(tree_control::MENU_KEYS.with(|keys| keys.borrow().is_empty()), "Shift+F10 opens it");
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)], "Esc chose nothing");
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// The chevron opens and closes a folder without selecting it; a double click on a row does both; where a
+    /// folder without subfolders would have its chevron, a click selects it.
+    #[test]
+    fn the_chevron_and_a_double_click_open_and_close_and_a_leafs_chevron_place_selects() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDBLCLK, WM_LBUTTONDOWN};
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Archive", "Notes", "Notes/2024", "Work"], &[])) });
+        let tree = input(Field::Folders);
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let at = |rect: Rect| ((rect.top + rect.height() / 2) << 16 | (rect.left + rect.width() / 2)) as LPARAM;
+        let row = |slot: usize| screens::tree_row(1.0, client.right, slot, 0);
+
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(1).chevron)) };
+        assert!(tree_now().is_open(1) && tree_now().selected == 0, "Notes opens; the selection stays on Archive");
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(1).chevron)) };
+        assert!(!tree_now().is_open(1), "and closes");
+        unsafe { SendMessageW(tree, WM_LBUTTONDBLCLK, 0, at(row(1).text)) };
+        assert!(tree_now().is_open(1) && tree_now().selected == 1, "a double click opens it and selects it");
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(0).chevron)) };
+        assert_eq!(tree_now().selected, 0, "Archive has no subfolders: its chevron's place selects it");
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /** The name a screen reader reads for `hwnd`: its client object's `accName`, through Windows' own (oleacc). */
+    fn accessible_name(hwnd: HWND) -> String {
+        use windows_sys::Win32::Foundation::SysFreeString;
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::OBJID_CLIENT;
+        /** A VARIANT holding VT_I4 0: CHILDID_SELF. */
+        #[repr(C)]
+        struct Variant {
+            vt: u16,
+            reserved: [u16; 3],
+            value: [u64; 2],
+        }
+        /** IAccessible's vtable as far as get_accName: IUnknown (3), IDispatch (4), get_accParent, get_accChildCount,
+            get_accChild, then get_accName. */
+        #[repr(C)]
+        struct Vtable {
+            unknown: [usize; 2],
+            release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+            dispatch: [usize; 4],
+            parent_count_child: [usize; 3],
+            get_acc_name: unsafe extern "system" fn(*mut core::ffi::c_void, Variant, *mut *mut u16) -> i32,
+        }
+        const IID_IACCESSIBLE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x618736e0_3c3d_11cf_810c_00aa00389b71);
+        // SAFETY: Windows' own accessible object for our window, used through IAccessible's documented vtable
+        // layout and released after; the BSTR it hands back is freed.
+        unsafe {
+            CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+            let mut object: *mut core::ffi::c_void = null_mut();
+            assert_eq!(AccessibleObjectFromWindow(hwnd, OBJID_CLIENT as u32, &IID_IACCESSIBLE, &mut object), 0, "no accessible object");
+            let vtable = &**(object as *const *const Vtable);
+            let mut name: *mut u16 = null_mut();
+            let hr = (vtable.get_acc_name)(object, Variant { vt: 3, reserved: [0; 3], value: [0; 2] }, &mut name);
+            assert!(hr >= 0, "get_accName failed: {hr:#x}");
+            let text = if name.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count())) };
+            SysFreeString(name);
+            (vtable.release)(object);
+            text
+        }
+    }
+
+    thread_local! {
+        /** The name changes Windows reported for this thread's windows: (window, object id, child id). */
+        static NAME_CHANGES: std::cell::RefCell<Vec<(isize, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn name_changed(_hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, _event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, _time: u32) {
+        NAME_CHANGES.with(|changes| changes.borrow_mut().push((hwnd as isize, object, child)));
+    }
+
+    /// A screen reader hears the selected folder: the tree's accessible name is its description, and moving the
+    /// selection says the name changed, for the tree's client object (the one that has the focus).
+    #[test]
+    fn a_screen_reader_hears_the_selected_folder_and_when_it_changes() {
+        use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, WINEVENT_OUTOFCONTEXT};
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes", "Notes/2024", "Work"], &[])) });
+        let tree = input(Field::Folders);
+        assert_eq!(accessible_name(tree), "Notes: Keep on this device. Has subfolders, closed.");
+
+        let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        // SAFETY: an out-of-context hook on this thread's own events, removed below.
+        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, null_mut(), Some(name_changed), std::process::id(), thread, WINEVENT_OUTOFCONTEXT) };
+        assert!(!hook.is_null(), "premise: the hook is set");
+        press(hwnd, tree, VK_DOWN);
+        pump_until(hwnd, || NAME_CHANGES.with(|changes| !changes.borrow().is_empty()));
+        // A moment more, for any further event.
+        let until = Instant::now() + Duration::from_millis(200);
+        pump_until(hwnd, || Instant::now() > until);
+        unsafe { UnhookWinEvent(hook) };
+        let changes = NAME_CHANGES.with(|changes| changes.take());
+        assert!(changes.contains(&(tree as isize, OBJID_CLIENT, 0)), "the focused client object says its name changed: {changes:?}");
+        assert_eq!(accessible_name(tree), "Work: Keep on this device.");
+        unsafe { DestroyWindow(hwnd) };
     }
 
     /// Enter on the tree opens its menu and never presses Set up; Esc in the menu only closes the menu.

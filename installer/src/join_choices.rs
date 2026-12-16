@@ -281,8 +281,8 @@ mod tests {
         assert_eq!(chosen.folders, answers.folders, "the person's own choices, a subfolder's under its parent's kept; Library untouched");
         assert_eq!(chosen.quiet_days, None, "nothing on demand: no quiet period");
 
-        let odd = Answers { folders: vec![chose("Elsewhere", Mode::Skip), chose("Library", Mode::Skip), chose("library", Mode::Keep)], ..answers.clone() };
-        assert_eq!(choices(&asked, &odd).folders, [chose("Library", Mode::Skip)], "only folders that were offered, each once");
+        let odd = Answers { folders: vec![chose("Elsewhere", Mode::Skip), chose("Library", Mode::Skip), chose("Library", Mode::Keep)], ..answers.clone() };
+        assert_eq!(choices(&asked, &odd).folders, [chose("Library", Mode::Skip)], "only folders that were offered, each once (the first)");
 
         let on_demand = choices(&asked, &Answers { folders: vec![chose("Library", Mode::Demand)], quiet_days: 0, ..answers.clone() });
         assert_eq!(on_demand.quiet_days, Some(0), "0 (never) is a choice");

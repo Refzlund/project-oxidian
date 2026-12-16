@@ -75,9 +75,10 @@ pub enum Key {
 }
 
 /**
- * @description Whether the vault's Oxidian takes `path` as a folder choice: '/'-separated parts, none empty,
- *   hidden (starting with '.') or holding a '\', at most 1024 UTF-16 units (`VaultPathSchema`, and the
- *   plugin's `folderChoice`, which refuses a hidden path).
+ * @description Whether setup offers `path` as a folder to choose for: '/'-separated parts, none empty, hidden
+ *   (starting with '.') or holding a '\', at most 1024 UTF-16 units. Stricter than the plugin, whose
+ *   `folderChoice` (`VaultPathSchema`) refuses only a hidden first part, empty, '.' and '..' parts and longer
+ *   paths: the server hides hidden folders at any depth, and a `\` would be a second level on Windows.
  */
 pub fn usable_path(path: &str) -> bool {
     path.encode_utf16().count() <= 1024 && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains('\\'))
@@ -347,6 +348,7 @@ mod tests {
         let tree = FolderTree::new(&["Notes", "notes", ".obsidian", "Notes/.trash", "a\\b", "Notes//x", "", "Gone/Child", "Notes/Ok"].map(folder));
         assert_eq!(paths(&tree, &(0..tree.len()).collect::<Vec<_>>()), ["Notes", "Notes/Ok"]);
         assert!(!usable_path(&"x".repeat(1025)) && usable_path(&"x".repeat(1024)));
+        assert!(usable_path(&"\u{1F600}".repeat(512)) && !usable_path(&"\u{1F600}".repeat(513)), "counted in UTF-16 units, as the plugin counts");
     }
 
     #[test]
