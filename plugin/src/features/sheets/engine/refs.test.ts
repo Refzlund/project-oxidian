@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { maxRows } from '../address'
-import { adjustForStructure, formulaRanges, functionAt, normaliseFormula, renameSheet, shiftFormula } from './refs'
+import { adjustForStructure, formulaRanges, functionAt, normaliseFormula, relativeFormula, renameSheet, shiftFormula } from './refs'
 
 describe('shiftFormula', () => {
 	test('relative parts shift, `$` parts stay', () => {
@@ -21,6 +21,26 @@ describe('shiftFormula', () => {
 		expect(shiftFormula('="A1" & A1 & $tax & {{Budget:A1}}', 1, 0)).toBe('="A1" & A2 & $tax & {{Budget:A1}}')
 		expect(shiftFormula('$total =SUM(A1:A3)', 1, 0)).toBe('$total =SUM(A2:A4)')
 		expect(shiftFormula('A1 is text', 1, 0)).toBe('A1 is text')
+	})
+})
+
+describe('relativeFormula', () => {
+	test('references to its own sheet read as offsets from the cell; `$` parts as fixed rows and columns', () => {
+		expect(relativeFormula('=B5*2', 5, 2)).toBe('=R[-1]C[-1]*2')
+		expect(relativeFormula('=A2+B3', 1, 0)).toBe(relativeFormula('=A9+B10', 8, 0))
+		expect(relativeFormula('=$B$5+B$5+$B5', 4, 1)).toBe('=R4C1+R4C[0]+R[0]C1')
+	})
+
+	test('whole columns and rows as offset ranges', () => {
+		expect(relativeFormula('=SUM(A:A)', 0, 2)).toBe('=SUM(C[-2]:C[-2])')
+		expect(relativeFormula('=SUM(3:5)', 4, 0)).toBe('=SUM(R[-2]:R[0])')
+	})
+
+	test('other sheets, `{{…}}`, strings, function names and plain text kept as written, so rows apart stay apart', () => {
+		expect(relativeFormula('=Data!A9+LOG10(3)', 4, 1)).toBe('=Data!A9+LOG10(3)')
+		expect(relativeFormula('=Data!A5', 4, 1)).not.toBe(relativeFormula('=Data!A9', 8, 1))
+		expect(relativeFormula('="A1" & {{Budget:A1}}', 0, 0)).toBe('="A1" & {{Budget:A1}}')
+		expect(relativeFormula('A1 is text', 3, 3)).toBe('A1 is text')
 	})
 })
 

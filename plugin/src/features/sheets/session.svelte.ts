@@ -327,9 +327,11 @@ export class SheetSession {
 	/**
 	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
 	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
-	 * view is kept: the tab, the selection (following its cells where rows or columns were inserted, deleted,
-	 * moved or sorted, kept inside the grid and round whole merges), and the cell being typed in with what was
-	 * typed, which is written when the edit is committed (see `#editFollowing`). The history is kept
+	 * view is kept: the tab; the selection (with no draft open, following its cells best effort where rows or
+	 * columns were inserted, deleted or moved; with one open, a multi-cell selection kept only when all of it
+	 * stayed, else collapsed: `followedSelection`), kept inside the grid and round whole merges; and the cell
+	 * being typed in with what was typed, written when the edit is committed only if it is certainly still its
+	 * own cell (see `#editFollowing`). The history is kept
 	 * past a change of cells only (see `#keepHistory`), else cleared, as drawings do: undo must never write
 	 * an older sheet over work that arrived from another device.
 	 */
@@ -360,7 +362,7 @@ export class SheetSession {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
 			this.selection = selectionAtA1()
 		} else {
-			const followed = followedSelection(this.selection, shiftOn(shown))
+			const followed = followedSelection(this.selection, shiftOn(shown), !!editing)
 			// (Typing, a selection that had to collapse can't take Ctrl+Enter: `commitToSelection`.)
 			if (editing && followed.collapsed) this.#selectionLost = true
 			this.selection = keepSelection(followed.selection, this.gridInfo())
@@ -374,7 +376,7 @@ export class SheetSession {
 
 	/**
 	 * @description The cell being typed in, once another device's change has come in: on its own cell for
-	 * certain (`line-shift.ts`, rule v3: it stays, or follows a line found once before and once after), or the
+	 * certain (`line-shift.ts`, rule v4: it stays, or follows a line found once before and once after), or the
 	 * edit ends. Never written onto a cell that may be another record's.
 	 * @param editing - the edit going on
 	 * @param shift - what the arrival did to the cells of its sheet (`cellShift`)

@@ -7,14 +7,14 @@ import { deleteLines, insertLines, moveLines } from './structure'
 
 /** Rows of cells from A1 as a spreadsheet. */
 const table = (rows: readonly (readonly string[])[]) => spreadsheetWith(Object.fromEntries(rows.flatMap((cells, r) => cells.map((input, c) => [`${String.fromCharCode(65 + c)}${r + 1}`, input]))))
-/** Rule v3 for one cell: where it is now, or 'ended'. */
+/** Rule v4 for one cell: where it is now, or 'ended'. */
 const judged = (before: Spreadsheet, after: Spreadsheet, at: CellPosition) => {
 	const followed = cellShift(before, after, 's1').cell(at)
 	return 'at' in followed ? followed.at : 'ended'
 }
 const withCell = (spreadsheet: Spreadsheet, cell: string, change: Record<string, unknown>) => ({ ...spreadsheet, cells: spreadsheet.cells.map((c) => (c.cell === cell ? { ...c, ...change } : c)) })
 
-describe('rule v3: stay, follow or end, by position', () => {
+describe('rule v4: stay, follow or end, by position', () => {
 	const people = table([['ann', '30', 'oslo'], ['bob', '40', 'rome'], ['cat', '50', 'nice']])
 
 	test('STAY (2): its own row edited, neighbours unchanged; not when a neighbour changed too', () => {
@@ -45,8 +45,8 @@ describe('rule v3: stay, follow or end, by position', () => {
 	test('a range stays only when all its rows and columns stay; else the selection collapses to its active cell', () => {
 		const list = table(Array.from({ length: 10 }, (_, i) => [`p${i + 1}`]))
 		const selection = { ranges: [{ start: { row: 1, col: 1 }, end: { row: 2, col: 1 } }], active: { row: 1, col: 1 }, focus: { row: 2, col: 1 } }
-		expect(followedSelection(selection, cellShift(list, withCell(list, 'A9', { input: 'x' }), 's1'))).toEqual({ selection, collapsed: false })
-		const dragged = followedSelection(selection, cellShift(list, moveLines(list, 's1', 'row', 2, 1, 9), 's1'))
+		expect(followedSelection(selection, cellShift(list, withCell(list, 'A9', { input: 'x' }), 's1'), true)).toEqual({ selection, collapsed: false })
+		const dragged = followedSelection(selection, cellShift(list, moveLines(list, 's1', 'row', 2, 1, 9), 's1'), true)
 		expect(dragged).toEqual({ selection: { ranges: [{ start: { row: 1, col: 1 }, end: { row: 1, col: 1 } }], active: { row: 1, col: 1 }, focus: { row: 1, col: 1 } }, collapsed: true })
 	})
 
