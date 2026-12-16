@@ -106,6 +106,19 @@ describe('plain assignments', () => {
 		const answers = evaluateNote(scan('$x + 1 =\n\n$x = 2\n\n$x + 1 ='), context).answers.map((a) => 'value' in a.result)
 		expect(answers).toEqual([false, true])
 	})
+
+	test('maths on the very next line, as Live Preview shows it: the line declares and the maths asks', () => {
+		// Arthur's note (2026-12-16), no blank line between. Reading view pairs the two lines' `$` into one formula;
+		// Live Preview, where notes are written, reads maths within a line, so the first line is an assignment.
+		const note = '$a = 2\n$a^2+2=$\n'
+		const noteScan = scan(note)
+		expect(names(note)).toEqual(['a=2@plain'])
+		expect(noteScan.maths?.map((m) => note.slice(m.from, m.to))).toEqual(['$a^2+2=$'])
+		expect(values(note)).toEqual({ a: { value: 2 } })
+		expect(evaluateNote(noteScan, context).answers.map((a) => a.result)).toEqual([{ value: 6 }])
+		// Bold declares there as it always did, with the same answer.
+		expect(evaluateNote(scan('**$a = 2**\n$a^2+2=$\n'), context).answers.map((a) => a.result)).toEqual([{ value: 6 }])
+	})
 })
 
 describe('what stays prose', () => {
