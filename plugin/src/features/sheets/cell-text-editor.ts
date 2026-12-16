@@ -32,17 +32,26 @@
 	  would hold more characters than the editor, and every offset past the first break would point elsewhere
 	  (or outside the text: CodeMirror throws). The session takes such a cell's text with `\n` as its edit begins
 	  (`SheetSession.startEdit`); the editor shows any other text the same way (`withLineFeeds`).
-	→ NOTE: drawing maths needs the maths editor to take a cell's formulas from `cellMathsSpans` rather than from
-	  a note's parser (`cellMathsExtension`). Until then the editor shows the text alone, as the textarea did.
+	→ KEY: maths is the maths editor's own (`cellMathsExtension`), its formulas found by the sheet's rules
+	  (`cellMathsSpans`, the maths editor's `formulaSource`) and never by a note's parser. Each is drawn among
+	  the text, never as a block, which a cell has no lines for (`editsNote`): a `$$…$$` alone in a cell is
+	  drawn where it stands, so text typed before or after it stays on its line. `$$` typed anywhere starts a
+	  formula, at the cell's start too (`dollarStartsFormula`).
 */
 
 import { history, historyKeymap, redoDepth, standardKeymap, undoDepth } from '@codemirror/commands'
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
+import { Platform } from 'obsidian'
 import { commitField } from '../maths-editor/field-widget'
+import { formulaSource, type FormulaSource } from '../maths-editor/formula-state'
+import { startInlineFormula } from '../maths-editor/insert-maths'
+import { editsNote } from '../maths-editor/line-below-block'
+import { mathsEditorExtension } from '../maths-editor/live-preview'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import type { BraceEdit } from '../variables/brace-pairing'
+import { cellMathsSpans } from './cell-maths-spans'
 import { coloredRanges } from './formula-editing'
 import type { CommitKey } from './selection'
 
@@ -136,16 +145,33 @@ const contentAttributes = (label: string): Extension =>
 /** Marks a change the session made (`show`): it is the session's already, so it isn't told back to it. */
 const fromSession = Annotation.define<boolean>()
 
+/** A cell's formulas as the maths editor takes them (`formulaSource`): the sheet's own (`cellMathsSpans`). */
+const cellFormulas: FormulaSource = { formulas: cellMathsSpans }
+
 /**
- * @description The maths a cell's editor draws, while the maths editor may make fields in its window.
- * → NOTE: none yet. It will be the maths editor's own (`mathsEditorExtension`) once that can take a cell's
- *   formulas from `cellMathsSpans` instead of from a note's parser (its `formulaSource`, asked of the Maths
- *   session on 2026-12-16): the editor then draws them, ← and → enter them, and `$$` starts one.
+ * `$` typed right after a `$` starts an empty inline formula in their place, its field open, wherever a field
+ * would open (`startInlineFormula`): at the cell's start too, where a note's `$$` begins a display block, for
+ * which a cell has no lines. Not while an input method composes (a change under a composition breaks it).
+ */
+const dollarStartsFormula = EditorView.inputHandler.of(
+	(view, from, to, text) => text === '$' && from === to && !view.composing && view.state.sliceDoc(from - 1, from) === '$' && startInlineFormula(view, from - 1, from)
+)
+
+/**
+ * @description The maths a cell's editor draws, while the maths editor may make fields in its window (see the
+ * file note): the maths editor's own, its formulas the sheet's, ← and → entering them, and `$$` starting one.
+ * The editor holds no note (`editsNote`): no line below a block, and `$` typed into a new formula makes none.
  * @param editor - the maths editor as started (`cellMathsEditor`), or null where it makes no fields
+ * @returns the extension; none (the text alone) without the maths editor
  */
 export function cellMathsExtension(editor: StartedMathsEditor | null): Extension {
-	void editor
-	return []
+	if (!editor) return []
+	return [
+		formulaSource.of(cellFormulas),
+		editsNote.of(false),
+		mathsEditorExtension({ runtime: editor.runtime, mathsKeyboard: () => editor.mathsKeyboard(), mac: Platform.isMacOS, isLivePreview: () => true }),
+		dollarStartsFormula
+	]
 }
 
 /**

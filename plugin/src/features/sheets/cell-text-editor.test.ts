@@ -11,9 +11,11 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 useTestDom()
 const { EditorView } = await import('@codemirror/view')
 const { redo, undo } = await import('@codemirror/commands')
-const { cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
+const { cellMathsExtension, cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
 const { cellBraceKey } = await import('./cell-braces')
-const { runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+const { fieldsOf, focusLeaves, hostsOf, runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+const { spokenLatex } = await import('../maths-editor/name-speech')
+type Extension = import('@codemirror/state').Extension
 type CellTextEditor = import('./cell-text-editor').CellTextEditor
 type CellTextHost = import('./cell-text-editor').CellTextHost
 type View = InstanceType<typeof EditorView>
@@ -37,8 +39,9 @@ afterEach(() => {
 /**
  * @description An editor holding `text`, and what it told the sheet. The sheet takes the keys in `takes`
  * (as `onEditorKeyDown` takes Enter and Tab) and pairs braces as a cell does (`cellBraceKey`).
+ * @param maths - the maths it draws (`cellMathsExtension`); none by default
  */
-function editorWith(text: string, takes: readonly string[] = ['Enter', 'Tab', 'Escape']) {
+function editorWith(text: string, takes: readonly string[] = ['Enter', 'Tab', 'Escape'], maths?: Extension) {
 	const heard: string[] = []
 	const host: CellTextHost = {
 		edited: (now, from, to, change) => heard.push(`edited ${now} ${from}-${to} ${change}`),
@@ -58,7 +61,7 @@ function editorWith(text: string, takes: readonly string[] = ['Enter', 'Tab', 'E
 	const parent = doc.createElement('div')
 	body().appendChild(parent)
 	placed.push(parent)
-	const editor = cellTextEditor(parent, { text, label: 'Edit B2', readOnly: false, host })
+	const editor = cellTextEditor(parent, { text, label: 'Edit B2', readOnly: false, host, maths })
 	made.push(editor)
 	return { editor, view: editor.view, heard }
 }
@@ -450,6 +453,142 @@ describe('the keys of a maths field in the editor', () => {
 		field.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
 		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
 		expect(heard.filter((said) => said.startsWith('inField'))).toEqual(['inField true', 'inField false'])
+	})
+})
+
+describe('maths among the text', () => {
+	/** An editor holding `text` that draws a cell's maths, as the cell's editor does while the maths editor is on. */
+	const withMaths = (text: string) => editorWith(text, ['Enter', 'Tab', 'Escape'], cellMathsExtension({ runtime, mathsKeyboard: () => false }))
+
+	/** What the editor draws as maths: each formula as a screen reader hears it. */
+	const drawn = (view: View) => hostsOf(view).map((host) => host.firstElementChild?.getAttribute('aria-label'))
+
+	test('the owner’s three, `=$2+2$`, `$2+2$=` and `$2+2$ and text`, draw their formula as maths, the text as it is', () => {
+		for (const text of ['=$2+2$', '$2+2$=', '$2+2$ and text']) {
+			const { view } = withMaths(text)
+			expect([text, drawn(view), view.state.doc.toString()]).toEqual([text, [spokenLatex(runtime, '2+2')], text])
+		}
+	})
+
+	test('what the sheet reads as no maths is drawn as none: references, prices, text kept as text, maths across two `{{…}}`', () => {
+		for (const text of ['=$A$1+$B$2', '$5 and $6', '\'$x$', '{{Budget:$x}} and {{Budget:$y}}']) {
+			const { view } = withMaths(text)
+			expect([text, hostsOf(view).length]).toEqual([text, 0])
+		}
+	})
+
+	test('typed a key at a time, a formula is drawn as its closing `$` is typed, and stays drawn as the typing goes on', () => {
+		const { view } = withMaths('')
+		for (const key of '$2+2') type(view, key)
+		expect(hostsOf(view).length).toBe(0)
+		type(view, '$')
+		expect(drawn(view)).toEqual([spokenLatex(runtime, '2+2')])
+		for (const key of ' and') type(view, key)
+		expect([view.state.doc.toString(), drawn(view)]).toEqual(['$2+2$ and', [spokenLatex(runtime, '2+2')]])
+	})
+
+	test('← enters a formula at its end; → out of its end puts the caret after it, the formula drawn again', async () => {
+		const { view, heard } = withMaths('=$2+2$')
+		view.focus()
+		expect(key(view, 'ArrowLeft')).toBe(true)
+		const [field] = fieldsOf(view)
+		expect([field?.hasFocus(), field?.position === field?.lastOffset]).toEqual([true, true])
+		await keyInField(field, 'ArrowRight')
+		await focusLeaves(view, field)
+		expect([shown(view), fieldsOf(view).length, drawn(view)]).toEqual(['=$2+2$|', 0, [spokenLatex(runtime, '2+2')]])
+		expect(heard).toContain('leftField')
+	})
+
+	test('`$$` starts an empty formula, its field open, at the cell’s start and amid its text; typing fills it', async () => {
+		for (const [text, started, filled] of [
+			['', '${}$', '$x$'],
+			['Total ', 'Total ${}$', 'Total $x$'],
+			['=A1+', '=A1+${}$', '=A1+$x$']
+		]) {
+			const { view, heard } = withMaths(text)
+			type(view, '$')
+			type(view, '$')
+			const [field] = fieldsOf(view)
+			expect([text, view.state.doc.toString(), field?.hasFocus()]).toEqual([text, started, true])
+			await typeInField(field, 'x')
+			expect([text, view.state.doc.toString()]).toEqual([text, filled])
+			expect(heard.at(-1)).toStartWith(`edited ${filled} `)
+		}
+	})
+
+	test('`$$` stays as typed where no formula would be: after `\\$`, inside `{{…}}`, in text kept as text, read-only', () => {
+		for (const [text, at] of [
+			['Cost \\$', 7],
+			['{{Budget:$}}', 10],
+			['\'$', 2]
+		] as const) {
+			const { view } = withMaths(text)
+			view.dispatch({ selection: { anchor: at } })
+			type(view, '$')
+			expect([text, view.state.doc.toString(), fieldsOf(view).length]).toEqual([text, text.slice(0, at) + '$' + text.slice(at), 0])
+		}
+		const { editor, view } = withMaths('$')
+		editor.setReadOnly(true)
+		type(view, '$')
+		expect(view.state.doc.toString()).not.toContain('{}')
+	})
+
+	test('`$` typed over a selection, or while an input method composes, starts no formula', () => {
+		const selected = withMaths('$ab')
+		selected.view.dispatch({ selection: { anchor: 1, head: 3 } })
+		type(selected.view, '$')
+		expect([selected.view.state.doc.toString(), fieldsOf(selected.view).length]).toEqual(['$$', 0])
+		const composing = withMaths('Total $')
+		Object.defineProperty(composing.view, 'composing', { get: () => true, configurable: true })
+		type(composing.view, '$')
+		expect(composing.view.state.doc.toString()).toBe('Total $$')
+	})
+
+	test('`$` typed first into a new formula alone in the cell is the field’s: a cell has no lines for a display block', async () => {
+		const { view } = withMaths('')
+		type(view, '$')
+		type(view, '$')
+		await typeInField(fieldsOf(view)[0], '$')
+		expect([view.state.doc.toString().includes('\n'), fieldsOf(view).length]).toEqual([false, 1])
+	})
+
+	// Obsidian's editor for one table cell loses text typed after a lone `$$…$$` (drawn as a block, the caret has
+	// nowhere to go after it): a cell's formulas are drawn in the text, so the text goes where it is typed.
+	test('text typed before or after a formula that is the whole cell is kept, `$…$` and `$$…$$` alike, the formula drawn in the text', () => {
+		for (const formula of ['$x^2$', '$$x^2$$']) {
+			for (const [at, typed, after] of [
+				[formula.length, ' cm', `${formula} cm`],
+				[0, 'A ', `A ${formula}`]
+			] as const) {
+				const { view } = withMaths(formula)
+				expect([formula, hostsOf(view).map((host) => host.localName)]).toEqual([formula, ['span']])
+				view.dispatch({ selection: { anchor: at } })
+				for (const key of typed) type(view, key)
+				expect([formula, view.state.doc.toString(), hostsOf(view).map((host) => host.localName)]).toEqual([formula, after, ['span']])
+			}
+		}
+	})
+
+	test('Enter in a formula’s field commits what the field holds; Ctrl+Z in it undoes in the editor’s history', async () => {
+		const { view, heard } = withMaths('$x$')
+		view.focus()
+		key(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+1')
+		expect(view.state.doc.toString()).toBe('$x+1$')
+		await keyInField(field, 'z', { ctrlKey: true })
+		expect(view.state.doc.toString()).toBe('$x$')
+		await typeInField(fieldsOf(view)[0], '+2')
+		await keyInField(fieldsOf(view)[0], 'Enter')
+		expect([view.state.doc.toString(), heard.at(-1)]).toEqual(['$x+2$', 'commit enter'])
+	})
+
+	test('without the maths editor (off, or a pop-out window) the text is all there is', () => {
+		const { view } = editorWith('$x$ and $$y$$', ['Enter'], cellMathsExtension(null))
+		expect(hostsOf(view).length).toBe(0)
+		type(view, '$')
+		type(view, '$')
+		expect(view.state.doc.toString()).toBe('$x$ and $$y$$$$')
 	})
 })
 

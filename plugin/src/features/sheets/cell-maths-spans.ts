@@ -60,7 +60,9 @@ function mathsInText(text: string): Stretch[] {
 const overlaps = (a: Stretch, b: Stretch): boolean => a.from < b.to && b.from < a.to
 
 /**
- * @description A formula over its delimiters: `$$` opens display maths, `$` inline maths.
+ * @description A formula over its delimiters: `$$` opens display maths, `$` inline maths. Drawn in the text
+ * even alone in the cell (`inText`): a cell has no lines to give a block, and text typed beside a block would
+ * have nowhere to go.
  * @param text - the cell's text
  * @param from - where its opening delimiter starts
  * @param to - just after its closing delimiter
@@ -68,5 +70,5 @@ const overlaps = (a: Stretch, b: Stretch): boolean => a.from < b.to && b.from < 
 function formulaOver(text: string, from: number, to: number): Formula {
 	const display = text.startsWith('$$', from)
 	const delimiter = display ? 2 : 1
-	return { from, to, innerFrom: from + delimiter, innerTo: to - delimiter, display }
+	return { from, to, innerFrom: from + delimiter, innerTo: to - delimiter, display, inText: true }
 }

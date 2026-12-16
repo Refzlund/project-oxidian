@@ -65,12 +65,12 @@ describe('maths in text is what the grid draws', () => {
 describe('each formula’s parts', () => {
 	test('inline: the LaTeX between single dollars', () => {
 		const [formula] = cellMathsSpans('a $x^2$ b')
-		expect(formula).toEqual({ from: 2, to: 7, innerFrom: 3, innerTo: 6, display: false })
+		expect(formula).toEqual({ from: 2, to: 7, innerFrom: 3, innerTo: 6, display: false, inText: true })
 	})
 
 	test('display: the LaTeX between double dollars', () => {
 		const [formula] = cellMathsSpans('a $$x^2$$ b')
-		expect(formula).toEqual({ from: 2, to: 9, innerFrom: 4, innerTo: 7, display: true })
+		expect(formula).toEqual({ from: 2, to: 9, innerFrom: 4, innerTo: 7, display: true, inText: true })
 	})
 
 	// (Text's maths before an expression's: the two readers' lists are joined the other way round.)
