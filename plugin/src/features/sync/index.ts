@@ -311,6 +311,7 @@ export class SyncController {
 			throw e
 		}
 		await shared?.close()
+		this.bindings.resume()
 		await this.bindings.refresh()
 		this.emit()
 		if (welcomesSetupPairing(engine.newStore, state.joined, this.pairedHere, !!takeFrom)) void this.welcomeSetupPairing(engine, state)

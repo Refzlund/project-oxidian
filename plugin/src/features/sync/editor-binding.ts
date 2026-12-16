@@ -91,6 +91,10 @@ const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openT
  * → KEY: letting a note go: only an editor that LEFT the note (its tab now shows another, or it closed) closes it,
  *   which writes the document over the file. An editor still on the note releases it: the file is merged as any
  *   save, so a save Obsidian makes later is never overwritten by a queued write.
+ * → KEY: a pane in Reading mode is never bound, and is let go when it switches to Reading: its editor (hidden, still
+ *   holding the text it had) would take the document's text while the view's own copy didn't, and switching back
+ *   sets the editor to that copy, a change the binding would write into the document. Switching back binds it
+ *   again under the rule above (Obsidian's mode switch is a layout change, so a refresh follows).
  * → KEY: a note whose text holds a `\r` or starts with a BOM is never bound, and is let go if a change brings a
  *   `\r`: the editor shows its line breaks as `\n` and hides the BOM, so live edits would land at shifted places
  *   (and binding would rewrite the file). It syncs through its saves alone; Oxidian never rewrites it (Obsidian's
@@ -104,9 +108,16 @@ export class EditorBindings {
 	/** Notes whose editor holds typing not saved yet: bound at their next save (`fileSaved`). */
 	private readonly unsaved = new Set<string>()
 	/** Editors of a held note that don't show it yet: tries so far (see `BindingTimings.soonTries`). */
-	private readonly soon = new Map<EditorView, number>()
+	private soon = new WeakMap<EditorView, number>()
 	/** The one look-again timer, and when it fires. */
 	private timer: { id: number; at: number } | null = null
+	/**
+	 * Sync stopped (`unbindAll`) and not started again (`resume`): nothing binds. Nothing is looked at again either:
+	 * a bind under way at the stop checks `generation` after each wait, before it could set a timer.
+	 */
+	private stopped = false
+	/** Counts stops: a bind begun before one lets go of what it opened instead of binding it. */
+	private generation = 0
 
 	constructor(
 		private readonly app: App,
@@ -121,6 +132,8 @@ export class EditorBindings {
 	/** Matches bindings to what's open now: binds new notes, unbinds closed or switched ones. */
 	async refresh(): Promise<void> {
 		const engine = this.engine()
+		if (this.stopped) return
+		const generation = this.generation
 		const seen = new Set<EditorView>()
 		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
 			const view = leaf.view
@@ -129,13 +142,18 @@ export class EditorBindings {
 			if (!cm) continue
 			seen.add(cm)
 			const current = this.bound.get(cm)
+			// Reading mode: the editor stays on the note, hidden (see the class banner).
+			if (view.getMode() === 'preview') {
+				if (current) this.unbind(cm, current.path !== view.file.path)
+				continue
+			}
 			if (current?.path === view.file.path) continue
 			// The tab shows another note now (a rename keeps the binding's path in step, see `fileRenamed`).
 			if (current) this.unbind(cm, true)
 			if (engine && !this.pending.has(cm)) await this.bind(engine, view, cm, view.file.path)
+			if (this.generation !== generation) return
 		}
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
-		for (const cm of [...this.soon.keys()]) if (!seen.has(cm)) this.soon.delete(cm)
 	}
 
 	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
@@ -196,11 +214,15 @@ export class EditorBindings {
 	 */
 	private async bind(engine: SyncEngine, view: MarkdownView, cm: EditorView, path: string): Promise<void> {
 		this.pending.add(cm)
+		const generation = this.generation
+		/** The tab still shows this note, in an editing mode. */
+		const here = () => view.file?.path === path && view.getMode() !== 'preview'
 		let moved = false
 		try {
 			// RECOVER: a file that can't be read now isn't bound now; the next refresh tries again.
 			const disk = await this.app.vault.adapter.read(path).catch(() => null)
-			if (view.file?.path !== path) {
+			if (this.generation !== generation) return
+			if (!here()) {
 				moved = true
 				return
 			}
@@ -211,8 +233,10 @@ export class EditorBindings {
 			const clean = (doc: string | null) => shows(disk) || (doc !== null && shows(doc))
 			if (!clean(holder ? joinTexts(holder.live.segments()) : null)) return this.waitToBind(cm, path, !!holder)
 			const live = await engine.openNote(path)
-			if (view.file?.path !== path) {
-				// Switched to another note while this one opened: its editor holds that note's text, never this one's.
+			if (this.generation !== generation) return live?.release()
+			if (!here()) {
+				// Switched to another note (or to Reading) while this one opened: its editor holds that note's text,
+				// never this one's.
 				moved = true
 				live?.release()
 				return
@@ -341,11 +365,21 @@ export class EditorBindings {
 		this.bound.get(cm)?.undo?.stopCapturing()
 	}
 
-	/** Sync stops: every editor stays on its note, so each note is released, and nothing is looked at again. */
+	/**
+	 * Sync stops: every editor stays on its note, so each note is released; a bind still under way lets go of what
+	 * it opens, and nothing is looked at again until `resume`.
+	 */
 	unbindAll(): void {
+		this.stopped = true
+		this.generation++
 		for (const cm of [...this.bound.keys()]) this.unbind(cm, false)
 		if (this.timer) window.clearTimeout(this.timer.id)
 		this.timer = null
-		this.soon.clear()
+		this.soon = new WeakMap()
+	}
+
+	/** Sync started again after `unbindAll`: the next refresh binds. */
+	resume(): void {
+		this.stopped = false
 	}
 }

@@ -1781,12 +1781,10 @@ export class SyncEngine {
 			// An editor bound to the document: the document is the truth, written to the disk, and the editor's last,
 			// possibly older, save isn't read back in. One that never bound: the file may hold a save made since
 			// (queued behind this), so it's merged as any save, never written over. Either way a file missing now was
-			// deleted or moved meanwhile, and isn't written back. Then the path is looked at once more, so a delete
-			// made while it was open goes through.
+			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
+			// event does that (a look here would take a rename for a delete, and the rename for a new note).
 			this.enqueue(async () => {
 				await writeNote(this.ctx, fileId, undefined, bound, true);
-				const now = this.tree.byFile(fileId);
-				if (now) await this.syncPath(now.path);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
