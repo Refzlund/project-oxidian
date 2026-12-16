@@ -263,6 +263,31 @@ describe('starting over keeps what the folder proves', () => {
 		await again.engine.stop();
 	});
 
+	test('a kept note edited after the start over, before its first sync: the edit merges in, no copy, no text sent twice', async () => {
+		const { d, fs } = await onDemandDevice('Uma');
+		fs.put(FOLDER_ID_FILE, 'YetAnotherFolder12');
+		// The read of the server's log waits until the edit is made, so the note has no document here yet.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const holding: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).includes('/changes?')) await held;
+			return fetch(input, init);
+		}) as typeof fetch;
+		const engine = new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch: holding, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
+		const resets: unknown[] = [];
+		engine.on('folder-reset', (r) => resets.push(r));
+		await engine.start();
+		expect(resets).toHaveLength(1);
+		const before = laptop.fs.text('Notes/Note 3.md')!;
+		fs.put('Notes/Note 3.md', `${before}typed after the start over\n`);
+		engine.fileChanged('Notes/Note 3.md');
+		release();
+		await settle(engine);
+		expect(laptop.fs.text('Notes/Note 3.md')).toBe(`${before}typed after the start over\n`);
+		expect(await conflicts()).toEqual([]);
+		await engine.stop();
+	});
+
 	test("moving off a store shared with another device takes its choices and proven records: no conflict copies", async () => {
 		const { d, fs } = await onDemandDevice('Sam');
 		// The same person's other vault folder on this computer: a copy, paired as another device, on its own store.

@@ -254,6 +254,12 @@ export function vaultFolderName(name: string): string {
  * → KEY: a line only counts when the disk still PROVES it at import (a blob's size and modified time, a note's text
  *   hash). A line whose rename never happened, or a file edited since, is ignored: the engine then treats that path
  *   as it would without setup. A line that can't be read (a torn last line after a crash) is skipped.
+ * → KEY: at most ONE line per file id, and one per path (compared in any letter case). The engine ignores every
+ *   line of a file id or a path named twice, as it can't tell which is right. A setup run that resumes rewrites the
+ *   list with one line per file as it now stands.
+ * → GOTCHA: a file setup wrote at a path the server has since moved must not be left there. A resumed run that finds
+ *   one moves it to the server's path (or deletes it and downloads it again) before listing it. A file left at the
+ *   old path with no line is a stranger to the engine, which uploads it as a new file: a duplicate in the vault.
  */
 export const SETUP_SEED_FILE = '.oxidian/setup-seed.jsonl';
 

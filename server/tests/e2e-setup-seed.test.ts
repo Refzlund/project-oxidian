@@ -95,27 +95,52 @@ async function chunksOf(api: Api, chunks: { hash: string }[]): Promise<Uint8Arra
 	return out;
 }
 
-/** A network that records every request, and can hold the reads of the server's log until released. */
+/**
+ * A network that records every request; it can hold requests whose address contains `heldAt` (the reads of the
+ * server's log, by default) until released, and be cut off entirely (`offline`: every request fails, so no socket
+ * opens either, as its ticket comes over HTTP).
+ */
 function network() {
 	const requests: string[] = [];
 	let held: Promise<void> | null = null;
+	let heldAt = '/changes?';
 	let release = () => {};
+	const state = { offline: false };
 	const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = String(input);
 		requests.push(`${init?.method ?? 'GET'} ${url}`);
-		if (held && url.includes('/changes?')) await held;
+		if (state.offline) throw new TypeError('fetch failed (offline)');
+		if (held && url.includes(heldAt)) await held;
 		return fetch(input, init);
 	}) as typeof fetch;
 	return {
 		fetch: fetcher,
 		requests,
+		state,
 		chunkGets: () => requests.filter((r) => /^GET .*\/chunks\//.test(r)).length,
-		holdLog: () => void (held = new Promise((resolve) => (release = resolve))),
+		holdLog: (at = '/changes?') => {
+			heldAt = at;
+			held = new Promise((resolve) => (release = resolve));
+		},
 		releaseLog: () => {
 			held = null;
 			release();
 		}
 	};
+}
+
+/**
+ * What the plugin's editor binding does with an opened note: shows the document's text, and the person's save
+ * writes what the editor shows back to the disk before the editor closes.
+ */
+async function openAndSave(d: TestDevice, fs: MemoryFs, path: string, typed?: (shown: string) => string): Promise<string | null> {
+	const live = await d.engine.openNote(path);
+	if (!live) return null;
+	const shown = live.segments().map((t) => t.toString()).join('');
+	fs.put(path, typed ? typed(shown) : shown);
+	d.engine.fileChanged(path);
+	live.close();
+	return shown;
 }
 
 /** Records the engine's writes to the vault (its own `.oxidian/` folder aside) and its streamed reads. */
@@ -308,6 +333,50 @@ describe('a vault the setup program downloaded', () => {
 		await world.settle();
 		// Not recorded as synced, so it goes up as a file of its own rather than sitting here unsynced for good.
 		expect(arthur.fs.text('Docs/readme.txt')).toBe('read me\n');
+	}, 60_000);
+
+	test('a seeded note opened offline is not shown empty: nothing a save writes can empty it on any device', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		net.state.offline = true;
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+		await basia.engine.start();
+
+		// No document can be had: the note isn't opened (the binding looks again later), so no editor shows it empty.
+		expect(await openAndSave(basia, setup.fs, 'Notes/a.md')).toBeNull();
+		// Typed into the file meanwhile (the editor shows the disk): kept, and sent once the network is back.
+		setup.fs.put('Notes/crlf.md', 'zero\r\none\r\ntwo  \r\n\tthree');
+		basia.engine.fileChanged('Notes/crlf.md');
+		expect(await openAndSave(basia, setup.fs, 'Notes/crlf.md')).toBeNull();
+
+		net.state.offline = false;
+		basia.online = true;
+		await world.settle();
+		expect(conflicts(basia)).toEqual([]);
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
+		expect(setup.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
+		expect(arthur.fs.text('Notes/crlf.md')).toBe('zero\r\none\r\ntwo  \r\n\tthree');
+		expect(setup.fs.text('Notes/crlf.md')).toBe('zero\r\none\r\ntwo  \r\n\tthree');
+	}, 60_000);
+
+	test('a seeded note opened right after start, before the socket is up, shows its real text', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		// The socket's ticket waits, so the note can't be opened over it.
+		net.holdLog('/ticket');
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+		await online(basia);
+		expect(basia.engine.connected).toBe(false);
+
+		expect(await openAndSave(basia, setup.fs, 'Notes/a.md', (shown) => `${shown}gamma\n`)).toBe('alpha\nbeta\n');
+		expect(await openAndSave(basia, setup.fs, 'Notes/long.md')).toBe(LONG);
+		net.releaseLog();
+		await world.settle();
+		expect(conflicts(basia)).toEqual([]);
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\ngamma\n');
+		expect(arthur.fs.text('Notes/long.md')).toBe(LONG);
 	}, 60_000);
 
 	test("a list made for another device is ignored (and left), so the engine does what it would without one", async () => {

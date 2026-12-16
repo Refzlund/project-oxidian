@@ -304,7 +304,8 @@ export class SyncController {
 		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
-		if (welcomesSetupPairing(engine.newStore, state.joined, this.pairedHere)) void this.welcomeSetupPairing(engine, state)
+		// A store started over from a shared one (`takeFrom`) is a pairing moving house, not a new one.
+		if (welcomesSetupPairing(engine.newStore && !takeFrom, state.joined, this.pairedHere)) void this.welcomeSetupPairing(engine, state)
 	}
 
 	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */

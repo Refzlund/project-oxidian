@@ -353,7 +353,8 @@ export class SyncEngine {
 	/**
 	 * The keys of a store's records that this folder's disk proves (the file at the recorded path has the recorded
 	 * content; for a placeholder, the placeholder's): what may be kept, or taken, of a list that isn't this folder's
-	 * own. Notes' live state isn't kept with them: the engine fetches it again, as for a note it hasn't opened.
+	 * own. Notes' live state isn't kept with them (the engine fetches it again, as for a note it hasn't opened); their
+	 * agreed text is.
 	 * Nothing is changed.
 	 */
 	private async provenState(from: LocalStore): Promise<{ keys: Set<string>; proven: number }> {
@@ -364,6 +365,9 @@ export class SyncEngine {
 			if (!rec || !(await this.diskProves(rec))) continue;
 			proven++;
 			for (const key of recordKeys(rec)) keys.add(key);
+			// A note's agreed text is what its record's hash is of, which the disk just proved: kept with it, a disk edit
+			// made later merges against it (after the server's state is fetched) rather than against nothing.
+			if (rec.kind === 'note') keys.add(`text:${rec.fileId}`);
 		}
 		return { keys, proven };
 	}
@@ -1711,6 +1715,19 @@ export class SyncEngine {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 		}
 		if (this.tree.get(path)?.fileId !== fileId) return null;
+		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
+		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
+		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
+		// isn't opened: the binding tries again, and disk edits meanwhile go up through the scan.
+		if (!(await this.notes.hasState(fileId))) {
+			try {
+				await this.notes.sync(fileId);
+			} catch {
+				// RECOVER: `null` is "not synced yet" to the binding, which looks again shortly.
+				return null;
+			}
+			if (this.tree.get(path)?.fileId !== fileId) return null;
+		}
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);

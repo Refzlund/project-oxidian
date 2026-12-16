@@ -5,12 +5,14 @@
 	The Windows setup program can download a vault before Obsidian first opens, and lists every file it wrote in
 	`SETUP_SEED_FILE` (format and rules there). On the first start of that pairing the engine imports the list as
 	records of files already synced, so the replay of the server's log that follows treats them as its own:
-	unchanged ones are left alone (not even hashed), ones changed elsewhere meanwhile are updated in place, moved
+	unchanged ones are left alone (a blob isn't even hashed again), ones changed elsewhere meanwhile are updated in place, moved
 	ones moved, deleted ones deleted. Without the list each would be a stranger at a synced path: a note changed
 	elsewhere became a conflict copy, a deleted file came back as a new upload, a moved one was uploaded twice.
 
 	→ KEY: only into an EMPTY store (position 0, never imported before) of the very pairing the list names, and
 	  only lines the disk still proves. Anything else is ignored: the replay then does what it does without setup.
+	→ KEY: a file id or a path (in any letter case) named by more than one line is ignored altogether: which line is
+	  right can't be told without the server, and a wrong record costs a conflict copy where none costs nothing.
 	→ KEY: it runs before the join choices are applied, so a file the engine's own rule says this device skips is
 	  removed by that rule (never copied), whatever the setup program decided.
 	→ GOTCHA: a seeded note has a record and its agreed text, but no Yjs state: `NoteDocs.hasState` is false until
@@ -38,15 +40,38 @@ export async function importSetupSeed(ctx: Ctx, device: DeviceInfo): Promise<num
 	const seed = parseSetupSeed(await ctx.fs.readText(SETUP_SEED_FILE));
 	if (!seed || !samePairing(seed.header, device)) return 0;
 
+	const repeated = repeatedIn(seed.lines);
 	let recorded = 0;
 	for (const line of seed.lines) {
+		if (repeated.has(line.fileId) || repeated.has(pathKey(line.path))) continue;
+		// A record already here (taken from a shared store) is never replaced.
 		const known = ctx.tree.get(line.path) ?? ctx.tree.byFile(line.fileId);
 		if (known || !willSync(ctx, line.path)) continue;
 		if (await recordIfProven(ctx, line)) recorded++;
 	}
 	await ctx.store.set(SETUP_SEED_DONE, true);
-	await ctx.fs.remove(SETUP_SEED_FILE, false);
+	try {
+		await ctx.fs.remove(SETUP_SEED_FILE, false);
+	} catch (e) {
+		// REPORT: the records are in and the store is marked, so the list is never read again; a file left behind
+		// (locked by another program, say) costs nothing but its place in `.oxidian/`, which never syncs.
+		ctx.events.emit('error', { message: `Couldn't delete the setup program's file list: ${e instanceof Error ? e.message : String(e)}`, path: SETUP_SEED_FILE });
+	}
 	return recorded;
+}
+
+/** A path as a case-insensitive vault (Windows, macOS) tells paths apart. */
+const pathKey = (path: string) => `path:${path.toLowerCase()}`;
+
+/** @description The file ids and the paths (`pathKey`) more than one line names. */
+function repeatedIn(lines: readonly SetupSeedLine[]): Set<string> {
+	const seen = new Set<string>();
+	const repeated = new Set<string>();
+	for (const key of lines.flatMap((l) => [l.fileId, pathKey(l.path)])) {
+		if (seen.has(key)) repeated.add(key);
+		seen.add(key);
+	}
+	return repeated;
 }
 
 /** @description Whether the list's header names this pairing (servers compared without a trailing `/`). */
