@@ -1,4 +1,4 @@
-import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type Level, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/paths';
 import { Api } from './api';
@@ -46,6 +46,8 @@ const NOTE_HEADS_SERVER = '0.1.29';
 const PERSON_COLOR_SERVER = '0.1.32';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
+/** Store key: the ids of the files this person may only read (see `SyncEngine.mayOnlyRead`). */
+const READ_ONLY = 'read-only';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
 /** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
@@ -130,6 +132,11 @@ export class SyncEngine {
 	private readonly conn: Connection;
 	private readonly notes: NoteDocs;
 	private readonly tree: TreeStore;
+	/**
+	 * The notes and files this person may only read, by id (see `mayOnlyRead`), as the server last said: the level a
+	 * file arrived with, the level opening a note answered with, or a save refused as read-only. Kept in the store.
+	 */
+	private readOnly = new Set<string>();
 	private queue: Promise<void> = Promise.resolve();
 	private queued = 0;
 	private position = 0;
@@ -203,6 +210,7 @@ export class SyncEngine {
 		}
 		this.api.onRemoved = (removed) => this.events.emit('removed', removed);
 		this.notes.refused = (fileId, code) => this.enqueue(() => this.refusedNote(fileId, code));
+		this.notes.leveled = (fileId, level) => this.enqueue(() => this.learnLevel(fileId, level));
 		// Unsent edits that wouldn't merge onto a note's new segments: kept as a conflict copy, or, past a conflict
 		// cap (or with the note gone), in .oxidian/unsaved/ under a name of its own: never thrown away.
 		this.notes.layoutConflict = (fileId, text) =>
@@ -229,7 +237,12 @@ export class SyncEngine {
 		});
 		this.events.on('refused', ({ path, code }) => {
 			// Read-only files are the person's access, not a failure; anything else is.
-			if (code === 'forbidden') return;
+			if (code === 'forbidden') {
+				// A file synced here: the server has just said this person may only read it.
+				const fileId = this.tree.get(path)?.fileId;
+				if (fileId) this.enqueue(() => this.learnLevel(fileId, 'read'));
+				return;
+			}
 			this.problems++;
 			this.lastProblem = isErrorCode(code) ? ERROR_MESSAGES[code] : code;
 			this.progressOf.lastError = { message: this.lastProblem, path, at: clock.now() };
@@ -278,6 +291,7 @@ export class SyncEngine {
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			await this.checkFolder();
 			await this.tree.load();
+			this.readOnly = new Set((await this.ports.store.get<string[]>(READ_ONLY)) ?? []);
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
 			// Files the Windows setup program downloaded before Obsidian first opened: recorded as synced before the
@@ -943,6 +957,28 @@ export class SyncEngine {
 	waitingUnder(dir: string, only: (path: string) => boolean = () => true): boolean {
 		const inside = (p: string) => p.startsWith(dir.endsWith('/') ? dir : dir + '/') && only(p);
 		return [...this.progressOf.failed.keys()].some(inside) || [...this.retryRemote.values()].some((k) => inside(k.replace(/^hidden:/, '')));
+	}
+
+	/**
+	 * @description Whether the server last said this person may only read the file at `path` (synced here), without
+	 *   opening it: an editor that can't be bound live is kept from typing the server would refuse.
+	 * → GOTCHA: a level changed with nothing else about the file is never in the log; it's learned only when the note
+	 *   is next opened, a save of it is refused, or the file next changes. Until then this says what it said before.
+	 */
+	mayOnlyRead(path: string): boolean {
+		const rec = this.tree.get(path);
+		return !!rec && this.readOnly.has(rec.fileId);
+	}
+
+	/** Records the level the server gave this person on a file, and says so when it changed. */
+	private async learnLevel(fileId: string, level: Level): Promise<void> {
+		const only = level === 'read';
+		if (only === this.readOnly.has(fileId)) return;
+		if (only) this.readOnly.add(fileId);
+		else this.readOnly.delete(fileId);
+		await this.ports.store.set(READ_ONLY, [...this.readOnly]);
+		const path = this.tree.byFile(fileId)?.path;
+		if (path) this.events.emit('read-only', { path, readOnly: only });
 	}
 
 	/** Where a synced file is on this device, by the server's id, or null. */
@@ -2095,6 +2131,7 @@ export class SyncEngine {
 		if (entry.action === 'hidden') return this.lostAccess(entry.fileId);
 		const file = entry.file;
 		if (!syncs(classify(this.ctx, file.path))) return;
+		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
 		// "Not on this device": a file this device doesn't have isn't fetched there. One it has stays synced,
 		// wherever it moves (see device-modes.ts).
 		if (!this.tree.byFile(file.fileId) && modeFor(file.path, this.modes) === 'skip') return;
@@ -2141,6 +2178,8 @@ export class SyncEngine {
 		await this.ports.fs.remove(rec.path, false);
 		await this.tree.delete(rec.path);
 		await this.notes.drop(fileId, 'hidden');
+		// (Hygiene: a path no record holds is never read-only, so a hidden file's level only takes room.)
+		if (this.readOnly.delete(fileId)) await this.ports.store.set(READ_ONLY, [...this.readOnly]);
 		await this.ports.store.delete(`text:${fileId}`);
 		await this.ports.store.delete(`base:${fileId}`);
 		this.events.emit('file-removed', { path: rec.path, reason: 'hidden' });

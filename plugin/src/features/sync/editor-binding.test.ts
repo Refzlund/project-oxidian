@@ -143,7 +143,10 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 	})
 	const opened: { path: string; answer: (live: LiveNote | null) => void }[] = []
 	let reads = 0
-	const engine = { openNote: (p: string) => new Promise<LiveNote | null>((answer) => opened.push({ path: p, answer })) } as unknown as SyncEngine
+	const engine = {
+		openNote: (p: string) => new Promise<LiveNote | null>((answer) => opened.push({ path: p, answer })),
+		mayOnlyRead: () => false
+	} as unknown as SyncEngine
 	const app = {
 		workspace: { getLeavesOfType: () => eds.map(({ view }) => ({ view })) },
 		vault: {
@@ -1094,7 +1097,7 @@ describe("the note's level", () => {
 
 	/** A real editor showing `text` in a Markdown tab on Note.md (its file holds the same), with its bindings. */
 	function realTab(text: string, live: ReturnType<typeof levelNote>) {
-		const engine = { openNote: async () => live.note }
+		const engine = { openNote: async () => live.note, mayOnlyRead: () => false }
 		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Note.md' }, mode: 'source' }) as MarkdownView & {
 			mode: 'source' | 'preview'
 		}
@@ -1161,5 +1164,145 @@ describe("the note's level", () => {
 		live.setLevel('read')
 		expect(cm.state.readOnly).toBe(false)
 		cm.destroy()
+	})
+})
+
+describe("a reader's editor that isn't bound", () => {
+	/*
+		An editor that can't bind yet (a note with CRLF or a BOM, typing not saved yet, a second pane waiting) still
+		takes typing unless it's read-only; a reader's would then be refused at its save. The engine's `mayOnlyRead`
+		says, without opening the note, what the server last said: these use real editors, and a fake engine whose
+		answer the test sets.
+	*/
+
+	/** Real editors in Markdown tabs over `files`, an engine answering `mayOnlyRead` from `readers`, and the bindings. */
+	function readerTabs(files: Record<string, string>, shown: [path: string, editorText: string][], timings?: BindingTimings) {
+		const disk = new Map(Object.entries(files))
+		const readers = new Set<string>()
+		const notes = new Map<string, ReturnType<typeof liveNote>>()
+		const opened: string[] = []
+		const engine = {
+			openNote: async (path: string) => {
+				opened.push(path)
+				return notes.get(path)?.live ?? null
+			},
+			mayOnlyRead: (path: string) => readers.has(path)
+		}
+		const views = shown.map(([path]) => {
+			const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path }, mode: 'source' }) as MarkdownView & {
+				mode: 'source' | 'preview'
+			}
+			view.getMode = () => view.mode
+			return view
+		})
+		const app = {
+			workspace: { getLeavesOfType: () => views.map((view) => ({ view })) },
+			vault: { adapter: { read: async (p: string) => disk.get(p) ?? Promise.reject(new Error('missing')) } }
+		}
+		const bindings = new EditorBindings(app as never, () => engine as never, timings)
+		made.push(bindings)
+		const cms = shown.map(([, text], i) => {
+			const cm = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindings.extension()] }), parent: window.document.body as unknown as HTMLElement })
+			;(views[i] as unknown as { editor: unknown }).editor = { cm }
+			return cm
+		})
+		/** Types `text` at the end of editor `i`, as a person would (a user event, not the binding's own change). */
+		const type = (i: number, text: string) => cms[i].dispatch({ changes: { from: cms[i].state.doc.length, insert: text }, userEvent: 'input.type' })
+		const destroy = () => cms.forEach((cm) => cm.destroy())
+		return { disk, readers, notes, opened, bindings, views, cms, type, destroy }
+	}
+
+	/** A live note for `path` holding `text`, at `level`, handed out by the engine from then on. */
+	function serve(t: ReturnType<typeof readerTabs>, path: string, text: string, level: 'read' | 'edit') {
+		const n = liveNote(path, text)
+		;(n.live as { level: string }).level = level
+		t.notes.set(path, n)
+		return n
+	}
+
+	test('a note with CRLF or a BOM is never bound, and is read-only for a reader all the same', async () => {
+		for (const file of ['a\r\nb\r\n', '\uFEFFa\nb\n']) {
+			const t = readerTabs({ 'W.md': file, 'Mine.md': file }, [['W.md', 'a\nb\n'], ['Mine.md', 'a\nb\n']])
+			t.readers.add('W.md')
+			await t.bindings.refresh()
+			expect(t.opened).toEqual([])
+			expect(t.cms[0].state.readOnly).toBe(true)
+			// A note this person may edit stays writable.
+			expect(t.cms[1].state.readOnly).toBe(false)
+			t.destroy()
+		}
+	})
+
+	test('an editor waiting for its save is read-only for a reader; bound, the level opening gave governs', async () => {
+		const t = readerTabs({ 'N.md': 'one\n' }, [['N.md', 'one\ntyped']])
+		t.readers.add('N.md')
+		await t.bindings.refresh()
+		expect(t.opened).toEqual([])
+		expect(t.cms[0].state.readOnly).toBe(true)
+		// Its save: bound now, and the server's answer to opening (this person may edit, after all) wins.
+		t.disk.set('N.md', 'one\ntyped')
+		serve(t, 'N.md', 'one\ntyped', 'edit')
+		t.bindings.fileSaved('N.md')
+		expect(await eventually(() => t.opened.length === 1)).toBe(true)
+		await settle()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		t.destroy()
+	})
+
+	test('a second pane waiting while the first holds typing not saved is read-only for a reader', async () => {
+		const t = readerTabs({ 'N.md': 'one\n' }, [['N.md', 'one\n'], ['N.md', 'one\nzzz']], { soonMs: 2, soonTries: 3, openMs: 30, openTries: 1 })
+		serve(t, 'N.md', 'one\n', 'edit')
+		await t.bindings.refresh()
+		await settle()
+		// The first pane is bound; the second shows neither the file nor the document, and waits.
+		expect(t.opened).toEqual(['N.md'])
+		expect(t.cms[1].state.readOnly).toBe(false)
+		t.readers.add('N.md')
+		await t.bindings.refresh()
+		expect(t.cms[1].state.readOnly).toBe(true)
+		// The bound pane follows its note's own level, not the engine's guess.
+		expect(t.cms[0].state.readOnly).toBe(false)
+		t.destroy()
+	})
+
+	test('follows the level as the engine learns it, both ways', async () => {
+		const t = readerTabs({ 'W.md': 'a\r\nb\r\n' }, [['W.md', 'a\nb\n']])
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		t.readers.add('W.md')
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		t.readers.delete('W.md')
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		t.destroy()
+	})
+
+	test('a bound note let go when a change brings a \\r is read-only for a reader at once, before any refresh', async () => {
+		const t = readerTabs({ 'N.md': 'one\n' }, [['N.md', 'one\n']])
+		const n = serve(t, 'N.md', 'one\n', 'edit')
+		await t.bindings.refresh()
+		await settle()
+		expect(n.released).toEqual([])
+		t.readers.add('N.md')
+		n.segments()[0].insert(4, 'two\r\n')
+		await settle()
+		expect(n.released).toEqual(['N.md'])
+		expect(t.cms[0].state.readOnly).toBe(true)
+		t.destroy()
+	})
+
+	test('sync stopping leaves every editor writable: Oxidian no longer governs the note', async () => {
+		const t = readerTabs({ 'W.md': 'a\r\nb\r\n' }, [['W.md', 'a\nb\n']])
+		t.readers.add('W.md')
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		t.bindings.unbindAll()
+		expect(t.cms[0].state.readOnly).toBe(false)
+		// Started again: the next refresh makes it read-only again.
+		t.bindings.resume()
+		await t.bindings.refresh()
+		expect(t.cms[0].state.readOnly).toBe(true)
+		t.destroy()
 	})
 })

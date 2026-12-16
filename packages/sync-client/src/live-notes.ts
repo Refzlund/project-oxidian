@@ -90,6 +90,8 @@ export class NoteDocs {
 	private edited = new Map<string, number>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
+	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
+	leveled: (fileId: string, level: 'read' | 'edit') => void = () => {};
 	/** Whether the server takes one edit over several segments as one message (0.1.17+). */
 	batches = false;
 	/** Counts note bytes sent and received. */
@@ -645,6 +647,7 @@ export class NoteDocs {
 			live.level = msg.level;
 			live.opened = true;
 			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
+			this.leveled(msg.file, msg.level);
 			live.settle();
 			this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();

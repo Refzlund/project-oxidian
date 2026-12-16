@@ -101,9 +101,17 @@ const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openT
  *   `\r`: the editor shows its line breaks as `\n` and hides the BOM, so live edits would land at shifted places
  *   (and binding would rewrite the file). It syncs through its saves alone; Oxidian never rewrites it (Obsidian's
  *   own saves may).
+ * → KEY: a reader's editor is read-only whether or not it's bound. Bound, its note's level says so (`configure`);
+ *   not bound (never, as above, or waiting to bind), what the engine last heard of this person's level on the note
+ *   does (`mayOnlyRead`, which opens nothing), so typing the server would refuse is never taken. Bound, the note's
+ *   own level wins: it's the server's answer to this opening. While sync is stopped, no editor is kept read-only.
  */
 export class EditorBindings {
 	readonly compartment = new Compartment()
+	/** Holds the read-only guard of an editor not bound (see the class banner); bound, `compartment` decides. */
+	private readonly guardCompartment = new Compartment()
+	/** Editors the guard holds read-only now. */
+	private readonly guarded = new Set<EditorView>()
 	private readonly bound = new Map<EditorView, Binding>()
 	private readonly pending = new Set<EditorView>()
 	private readonly retries = new Map<string, number>()
@@ -128,7 +136,20 @@ export class EditorBindings {
 	) {}
 
 	extension(): Extension {
-		return this.compartment.of([])
+		return [this.compartment.of([]), this.guardCompartment.of([])]
+	}
+
+	/** Makes an editor not bound read-only (`on`) or not, when that changes. */
+	private guard(cm: EditorView, on: boolean): void {
+		if (on === this.guarded.has(cm)) return
+		if (on) this.guarded.add(cm)
+		else this.guarded.delete(cm)
+		try {
+			cm.dispatch({ effects: this.guardCompartment.reconfigure(on ? EditorState.readOnly.of(true) : []) })
+		} catch {
+			// the editor was already destroyed
+			this.guarded.delete(cm)
+		}
 	}
 
 	/** Matches bindings to what's open now: binds new notes, unbinds closed or switched ones. */
@@ -152,10 +173,13 @@ export class EditorBindings {
 			if (current?.path === view.file.path) continue
 			// The tab shows another note now (a rename keeps the binding's path in step, see `fileRenamed`).
 			if (current) this.unbind(cm, true)
+			// Not bound, or not yet: a reader's editor is read-only all the same (binding lifts it, see `bind`).
+			this.guard(cm, !!engine?.mayOnlyRead(view.file.path))
 			if (engine && !this.pending.has(cm)) await this.bind(engine, view, cm, view.file.path)
 			if (this.generation !== generation) return
 		}
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
+		for (const cm of [...this.guarded]) if (!seen.has(cm)) this.guarded.delete(cm)
 	}
 
 	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
@@ -259,6 +283,8 @@ export class EditorBindings {
 			}
 			this.soon.delete(cm)
 			const binding: Binding = { path, live, view, undo: null }
+			// Bound: the note's own level decides (`configure`), not the engine's last word on it.
+			this.guard(cm, false)
 			this.configure(cm, binding)
 			this.watchLineBreaks(cm, binding)
 			this.retries.delete(path)
@@ -363,6 +389,9 @@ export class EditorBindings {
 		}
 		binding.undo?.destroy()
 		if (left) return binding.live.close()
+		// Still on the note, not bound now: a reader's editor stays read-only without waiting for a refresh. (Sync
+		// stopping lets every guard go after its unbinds: `unbindAll`.)
+		this.guard(cm, !!this.engine()?.mayOnlyRead(binding.path))
 		// The document holds every change the editor made; what Obsidian last saved from it is the base its file is
 		// merged against, so an older save isn't taken for an edit (`lastSavedData`, set by each save and load).
 		// → GOTCHA: only while the view still shows this note. A view cleared on unloading holds null (its editor
@@ -392,6 +421,7 @@ export class EditorBindings {
 		this.stopped = true
 		this.generation++
 		for (const cm of [...this.bound.keys()]) this.unbind(cm, false)
+		for (const cm of [...this.guarded]) this.guard(cm, false)
 		if (this.timer) window.clearTimeout(this.timer.id)
 		this.timer = null
 		this.soon = new WeakMap()

@@ -298,6 +298,8 @@ export class SyncController {
 				)
 			),
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
+			// A reader's editor that isn't bound is kept read-only from what the engine knows (see EditorBindings).
+			engine.on('read-only', () => void this.bindings.refresh()),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
 			engine.on('note-created', () => {
 				void this.bindings.refresh()
