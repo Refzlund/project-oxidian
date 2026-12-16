@@ -5769,12 +5769,13 @@
 	{@const paper = part ? themeOf(part.paper) : paperOf(el, session.host)}
 	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
 	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, part ? part.paper : highlightPaperOf(el, session.host)) : null}
-	{@const clip = part ? `url(#${uid}-paper-${partId(el.id, part)})` : undefined}
+	<!-- (A part drawn whole, under the others, has no clip: `PaperPart.whole`.) -->
+	{@const clip = part && !part.whole ? `url(#${uid}-paper-${partId(el.id, part)})` : undefined}
 	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.)
 	     (A part's clip is on the group, but a highlighter's is on its own path: a clipped group would keep its
 	     blend from reaching the page.) -->
 	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1} clip-path={highlighter ? undefined : clip}>
-		{#if part}
+		{#if clip && part}
 			<clipPath id={`${uid}-paper-${partId(el.id, part)}`} clipPathUnits="userSpaceOnUse">
 				<path d={part.clip} clip-rule="evenodd" transform={highlighter ? untransformOf(el) : undefined} />
 			</clipPath>
@@ -6119,17 +6120,17 @@
 					{@const highlighting = tool === 'highlighter'}
 					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved; across
 					     a page's edge, split as it will be, each part clipped to its paper, `paper-split.ts`.) -->
-					{@const parts = paperSplit({ id: 'live', type: 'stroke', ...liveBounds(), points: [], size: livePenSize(), stroke: highlighting ? highlighterInk(style.stroke) : style.stroke, highlighter: highlighting })}
+					{@const parts = paperSplit({ id: 'live', type: 'stroke', ...liveBounds(), points: [], size: livePenSize(), stroke: highlighting ? highlighterInk(style.stroke) : style.stroke, highlighter: highlighting, brush: liveBrush() })}
 					{#each parts ?? [null] as part (part ? (part.paper ?? 'beside') : 'whole')}
 						{@const paper = part ? themeOf(part.paper) : session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
 						{@const highlight = part ? part.paper : session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null}
 						{@const ink = highlighting ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, highlight).fill : strokeCss(style.stroke)}
-						{#if part}
+						{#if part && !part.whole}
 							<clipPath id={`${uid}-live-paper-${part.paper ?? 'beside'}`} clipPathUnits="userSpaceOnUse">
 								<path d={part.clip} clip-rule="evenodd" />
 							</clipPath>
 						{/if}
-						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} clip-path={part ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
+						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
 					{/each}
 				{/if}
 			</g>

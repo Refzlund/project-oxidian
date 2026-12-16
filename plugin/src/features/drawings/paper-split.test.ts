@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { HighlightPaper } from '../../shared/highlight-colors'
 import type { Rect } from './geometry'
 import type { DrawingElement } from './model'
-import { areasIn, followsPaper, inkReach, paperParts, splitOf, themeOf, type PaperArea, type PaperPart } from './paper-split'
+import { areasIn, followsPaper, inkReach, opaqueInk, paperParts, splitOf, themeOf, type PaperArea, type PaperPart } from './paper-split'
 
 /*
 	Ink split at the paper's edge (`PDFs (design).md` → Following the theme): an element crossing a page's
@@ -179,5 +179,32 @@ describe('how an element is drawn', () => {
 	test("a stroke whose points stay on the page but whose ink reaches past its edge is split", () => {
 		// Its points end 1 short of the edge; 4 thick, its ink reaches 3 past it.
 		expect(papersOf(splitOf(stroke(100, 100, 499, 20, { size: 4 }), pages)!)).toEqual([null, 'light'])
+	})
+})
+
+describe('no seam where the parts meet', () => {
+	/** Which parts are drawn whole (no clip), in drawing order. */
+	const wholeOf = (parts: PaperPart[] | null) => parts?.map((p) => !!p.whole)
+
+	test('an opaque element’s first part is drawn whole, under the others, which keep their clips', () => {
+		const parts = splitOf(stroke(-50, 100, 100, 20), pages)
+		expect(papersOf(parts!)).toEqual([null, 'light'])
+		expect(wholeOf(parts)).toEqual([true, false])
+		// Across both pages and the gap between them: only the first is whole.
+		expect(wholeOf(splitOf(stroke(550, 100, 200, 20), pages))).toEqual([true, false, false])
+	})
+
+	test('a see-through one keeps every part clipped: drawn twice, it would show', () => {
+		for (const more of [{ highlighter: true, stroke: 'yellow' }, { stroke: 'red/50' }, { opacity: 0.5 }, { brush: 'pencil' }, { fill: 'blue' }, { fill: '#00ff00/50' }] as Partial<DrawingElement>[]) {
+			expect(wholeOf(splitOf(stroke(-50, 100, 100, 20, more), pages))).toEqual([false, false])
+		}
+	})
+
+	test('what counts as opaque ink', () => {
+		expect(opaqueInk(stroke(0, 0, 1, 1))).toBe(true)
+		expect(opaqueInk(stroke(0, 0, 1, 1, { stroke: 'red', fill: '#00ff00', brush: 'rough' } as Partial<DrawingElement>))).toBe(true)
+		expect(opaqueInk(stroke(0, 0, 1, 1, { fill: 'none' }))).toBe(true)
+		expect(opaqueInk({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1, stroke: 'blue' } as DrawingElement)).toBe(true)
+		expect(opaqueInk({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1, stroke: 'blue', fill: 'blue' } as DrawingElement)).toBe(false)
 	})
 })

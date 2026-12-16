@@ -17,6 +17,15 @@ import { isPath, isStroke, type DrawingElement } from './model'
 	  element's reach overlaps a page AND lies on more than one paper, or partly beside every page.
 	→ NOTE: elements with text (a text box, a label) aren't split: their text is laid out and measured in
 	  the DOM, which drawing it twice would do twice. They keep the paper under their centre.
+	→ GOTCHA: clips that only abut leave a seam: each part's edge pixel is part-covered, and two partial
+	  coverages composited one over the other let what's under show through (measured in Obsidian 1.15.1, dark
+	  theme, theme-coloured pages, a thick pen stroke across a page's edge at 137%: 173 in a stroke of 218, a
+	  grey line). So an element whose ink hides what's under it (`opaqueInk`) has its first part drawn WHOLE,
+	  unclipped, under the others (`PaperPart.whole`): the part over it covers it exactly, its edge pixel
+	  blending into ink, not into the page (measured after: 218, and 105 where light ink beside meets black on a
+	  white page, the exact blend). What's under shows only on the over part's own anti-aliased outline, a few
+	  levels, where the app's theme differs from the paper's (136 against 144). A see-through one keeps disjoint
+	  clips, as drawing it twice would show.
 	→ GOTCHA: a clip on a group isolates it, and the highlighter's blend then mixes with nothing (measured
 	  in Obsidian 1.15.1: green over red stayed green under `multiply`). So a highlighter's clip goes on its
 	  own path, inside its turned group, so its clip is turned back by the element's angle (`Drawing.svelte`).
@@ -36,6 +45,8 @@ export interface PaperPart {
 	 * with every overlapped page cut out (to be filled `evenodd`).
 	 */
 	clip: string
+	/** Drawn whole, its clip not applied, under the parts after it (the first part of an `opaqueInk` element). */
+	whole?: boolean
 }
 
 /** The theme a paper's named colours come from: sepia is a light paper. */
@@ -59,6 +70,21 @@ export function followsPaper(el: DrawingElement): boolean {
 	if (isPath(el)) return themed(el.stroke ?? 'default') || !!(el.startHead && el.startHead !== 'none') || !!(el.endHead && el.endHead !== 'none')
 	if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') return themed(el.stroke ?? 'default') || (el.fill !== undefined && themed(el.fill))
 	return false
+}
+
+/**
+ * Whether an element's ink hides what's under it wholly, so a drawing of it over another of it looks as one: not
+ * a highlighter (its blend), a faded element or colour (`red/50`), a named fill (a tint) or one faded, nor the
+ * pencil's grain.
+ */
+export function opaqueInk(el: DrawingElement): boolean {
+	if ((el.opacity ?? 1) < 1) return false
+	if (isStroke(el) && (el.highlighter || el.brush === 'pencil')) return false
+	if (el.fill !== undefined) {
+		const { base, alpha } = parseColor(el.fill)
+		if (base !== 'none' && (!base.startsWith('#') || alpha < 100)) return false
+	}
+	return parseColor(el.stroke ?? 'default').alpha >= 100
 }
 
 /**
@@ -140,10 +166,12 @@ export function paperParts(reach: Rect, areas: readonly PaperArea[]): PaperPart[
 
 /**
  * How an element is drawn over a host's paper: null to draw it once, as always (no paper, nothing that
- * follows it, or all of it on one paper or beside every page); else once per part, each clipped to it.
+ * follows it, or all of it on one paper or beside every page); else once per part, each clipped to it, except
+ * an opaque element's first part, drawn whole under the others (`opaqueInk`: no seam at the page's edge).
  */
 export function splitOf(el: DrawingElement, areas: readonly PaperArea[] | null | undefined): PaperPart[] | null {
 	if (!areas?.length || !followsPaper(el)) return null
 	const parts = paperParts(inkReach(el), areas)
-	return parts.length > 1 ? parts : null
+	if (parts.length < 2) return null
+	return opaqueInk(el) ? [{ ...parts[0], whole: true }, ...parts.slice(1)] : parts
 }
