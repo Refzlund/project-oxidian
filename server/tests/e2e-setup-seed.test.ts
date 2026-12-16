@@ -167,19 +167,25 @@ function watchDisk(fs: MemoryFs) {
 const visible = (fs: MemoryFs) => Object.fromEntries(Object.entries(snapshot(fs)).filter(([p]) => !p.startsWith('.oxidian/')));
 const conflicts = (d: TestDevice) => d.events.filter((e) => e.type === 'conflict');
 
-/** Every non-null `progress.pull` of `d` while `run` goes. */
+/**
+ * Every download run's count `d` showed while `run` went (`progress.pull`), read at the end of the run, whole: each
+ * run's count object is caught as the engine sets it, so no sample can miss its last file.
+ * → NOTE: reaches into the engine's private `progressOf`; the public `progress.pull` is a copy per call.
+ */
 async function pulls(d: TestDevice, run: () => Promise<void>): Promise<NonNullable<SyncProgress['pull']>[]> {
-	const seen: NonNullable<SyncProgress['pull']>[] = [];
-	const timer = setInterval(() => {
-		const pull = d.engine.progress.pull;
-		if (pull) seen.push(pull);
-	}, 1);
-	try {
-		await run();
-	} finally {
-		clearInterval(timer);
-	}
-	return seen;
+	const counts = new Set<{ view(): SyncProgress['pull'] }>();
+	const progress = (d.engine as unknown as { progressOf: { pull: { view(): SyncProgress['pull'] } | null } }).progressOf;
+	let current = progress.pull;
+	Object.defineProperty(progress, 'pull', {
+		configurable: true,
+		get: () => current,
+		set: (count) => {
+			current = count;
+			if (count) counts.add(count);
+		}
+	});
+	await run();
+	return [...counts].flatMap((c) => c.view() ?? []);
 }
 
 describe('a vault the setup program downloaded', () => {
@@ -221,12 +227,11 @@ describe('a vault the setup program downloaded', () => {
 		expect(visible(arthur.fs)).toEqual(before);
 		expect(arthur.fs.text('Notes/long.md')).toBe(LONG);
 
-		// The first sync's count never holds a blob setup wrote (no bytes at all): only the on-demand placeholder, and
-		// at most the notes (0 bytes each), which count only as far as the pull count's rule says they come down.
-		const notes = setup.lines.filter((l) => l.kind === 'note').length;
-		expect(seen.length).toBeGreaterThan(0);
-		expect(Math.max(...seen.map((p) => p.total))).toBeLessThanOrEqual(notes + 1);
-		expect(Math.max(...seen.map((p) => p.bytesTotal))).toBe(0);
+		// The first sync's count never holds a blob setup wrote (no bytes at all). It holds the on-demand placeholder,
+		// and each seeded note whose sync really received something (0 bytes each): a seeded note has no Yjs state
+		// yet, so every one with text comes down once; the empty one brings nothing.
+		const notes = setup.lines.filter((l) => l.kind === 'note' && l.size > 0).length;
+		expect(seen.map(({ total, done, bytesTotal }) => ({ total, done, bytesTotal }))).toEqual([{ total: notes + 1, done: notes + 1, bytesTotal: 0 }]);
 	}, 60_000);
 
 	test('changes made elsewhere before the first start are applied in place: edits, moves, deletes, new files', async () => {
