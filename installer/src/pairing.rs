@@ -13,7 +13,8 @@
       "Łukasz-PC" makes the whole pairing UTF-16 (`blink_value`).
     → KEY: tests/fixtures/pairing.json (scripts/pairing-fixture.ts) is the plugin's own `JSON.stringify` of a
       `newPairing(...)` state and Blink's bytes for it; `pairing_json` must equal it byte for byte.
-    → GOTCHA: the pairing holds the private key: every string of it is a `Zeroizing<String>`.
+    → GOTCHA: the pairing holds the private key: the strings and bytes this file makes of it are wiped when
+      dropped (`Zeroizing`). Copies made inside serde_json's escaping are not.
 */
 
 use serde::Serialize;

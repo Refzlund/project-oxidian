@@ -11,8 +11,9 @@
       base64url, no padding>,"x":<public key, base64url>,"ext":true,"key_ops":["sign"]}`, which WebCrypto also
       imports (`keysFrom`). tests/fixtures/device-keys.json holds one seed and what the plugin makes of it
       (scripts/device-keys-fixture.ts); the tests below assert the same bytes.
-    → KEY: the private key lives only in memory here, wiped when dropped (`ed25519-dalek`'s `zeroize`); every
-      string carrying it is a `Zeroizing<String>`, and `Debug` prints "<redacted>".
+    → KEY: the private key lives only in memory here, wiped when dropped (`ed25519-dalek`'s `zeroize`); the strings
+      this file makes of it are `Zeroizing<String>`, and `Debug` prints "<redacted>".
+    → NOTE: only setup's own copies are wiped: copies serde, the allocator or Windows make on the way are not.
 */
 
 use base64::Engine;

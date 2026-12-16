@@ -23,10 +23,21 @@
       overwritten: the ready vault's copy gets a seed line when it matches the snapshot's chunks, and is left alone
       when it doesn't. `.obsidian/community-plugins.json` from the server replaces the ready vault's unless it
       turns on YAOS (then the plugin decides, as when it joins by itself).
-    → KEY: resumable: a run finds the seed lines an earlier run wrote, keeps those the disk still proves, skips
-      their files, and removes `*.oxidian-part` leftovers.
+    → KEY: resumable, and never at the person's expense: a run finds the seed lines an earlier run wrote, keeps
+      those the disk still proves and skips their files, removes its own copies at paths the server moved or
+      deleted since, and removes `*.oxidian-part` leftovers. A file the person changed since setup wrote it (or any
+      file setup didn't write) is never replaced: it stays, with no seed line, and the plugin makes a conflict copy.
+    → KEY: the seed holds at most one line per file id and per path (in any letter case).
+    → GOTCHA: Windows compares names without case, the plugin's rules compare them exactly: `.OBSIDIAN/…`,
+      `.Oxidian/…` and `…/Project-Oxidian/main.js` are the same files on this disk, so setup compares its own names
+      (`.oxidian`, the config folder, Oxidian's code, data.json, the plugin list) without case, and leaves a path
+      whose first folder differs only in case to the plugin. An 8.3 short name (`OBSIDI~1`) could name the same
+      folder too: a component with `~` and a digit is left to the plugin.
     → GOTCHA: `to_lowercase` and JS `toLowerCase` can differ for rare characters (mode and case rules); the plugin
       imports the seed before it applies the join choices, so a drift costs a download, never a wrong file.
+      → NOTE: NTFS folds case by its own upcase table, not Unicode's: two names Rust lower-cases apart (σ and ς)
+      are one file there. Setup doesn't model that; such a pair is rare, and the second rename then replaces the
+      first, which the plugin's first pass corrects.
 */
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -35,7 +46,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -214,12 +225,18 @@ pub fn mode_for(path: &str, settings: &[FolderChoice]) -> Mode {
 /**
  * @description Whether every component of a vault path is a name Windows holds as it is: `vault_files::safe_part`,
  *   no `\`, not a reserved device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, also with ¹²³ and with any extension,
- *   CONIN$, CONOUT$), at most 255 UTF-16 units with setup's `.oxidian-part` added; and not itself a part file.
+ *   CONIN$, CONOUT$), no `~` and digit (a short name), at most 255 UTF-16 units with setup's `.oxidian-part` added;
+ *   and not itself a part file.
  */
 pub fn windows_safe(path: &str) -> bool {
     !path.is_empty()
         && !path.ends_with(PART)
-        && path.split('/').all(|part| crate::vault_files::safe_part(part) && !part.contains('\\') && !reserved(part) && part.encode_utf16().count() + PART.len() <= 255)
+        && path.split('/').all(|part| crate::vault_files::safe_part(part) && !part.contains('\\') && !reserved(part) && !short_name(part) && part.encode_utf16().count() + PART.len() <= 255)
+}
+
+/** @description A component that could be (or be read as) an 8.3 short name: `~` followed by a digit (`OBSIDI~1`). */
+fn short_name(part: &str) -> bool {
+    part.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
 }
 
 /** @description A name Windows keeps for a device, whatever its extension. */
@@ -293,8 +310,14 @@ impl Plan {
 
     /** @description The blobs' bytes (notes count 0, as the plugin's progress does). */
     pub fn blob_bytes(&self) -> u64 {
-        self.blobs.iter().chain(&self.own_code).map(|f| f.size).sum()
+        self.blobs.iter().chain(&self.own_code).fold(0u64, |sum, f| sum.saturating_add(f.size))
     }
+}
+
+/** @description Whether a path is one of Oxidian's code files, in any letter case (this disk ignores case). */
+fn is_own_code(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.strip_prefix(OWN_PLUGIN).and_then(|rest| rest.strip_prefix('/')).is_some_and(|name| OWN_CODE.contains(&name))
 }
 
 /**
@@ -310,7 +333,11 @@ pub fn plan(files: &[FileMeta], ctx: &PathContext, settings: &[FolderChoice]) ->
         if file.deleted || file.kind == FileKind::Other || !syncs(classify_path(&file.path, ctx)) || mode_for(&file.path, settings) != Mode::Keep {
             continue;
         }
-        if !windows_safe(&file.path) {
+        // A first folder that is `.oxidian` or the config folder in another letter case: the same folder on this disk,
+        // but not to the plugin's rules (see the file's header).
+        let first = file.path.split('/').next().unwrap_or_default();
+        let lookalike = (first.eq_ignore_ascii_case(".oxidian") || first.eq_ignore_ascii_case(&ctx.config_dir)) && first != ctx.config_dir;
+        if !windows_safe(&file.path) || lookalike {
             plan.invalid_names += 1;
             continue;
         }
@@ -318,7 +345,7 @@ pub fn plan(files: &[FileMeta], ctx: &PathContext, settings: &[FolderChoice]) ->
             plan.case_clashes += 1;
             continue;
         }
-        let own_code = file.path.strip_prefix(OWN_PLUGIN).and_then(|rest| rest.strip_prefix('/')).is_some_and(|name| OWN_CODE.contains(&name));
+        let own_code = is_own_code(&file.path);
         match file.kind {
             _ if own_code => plan.own_code.push(file.clone()),
             FileKind::Note => plan.notes.push(file.clone()),
@@ -352,18 +379,20 @@ pub fn content_hash(chunks: &[ChunkRef]) -> String {
 
 /**
  * @description Whether a blob's chunk list is the file the snapshot says: sizes adding up to its size and
- *   `content_hash` equal to its hash (Transfers.download's first check).
+ *   `content_hash` equal to its hash (Transfers.download's first check), and no chunk larger than a server stores
+ *   (a sum that would overflow is refused too, never wrapped).
  */
 pub fn chunks_match(meta: &FileMeta) -> bool {
-    meta.chunks.iter().map(|c| c.size).sum::<u64>() == meta.size && content_hash(&meta.chunks) == meta.hash
+    let total = meta.chunks.iter().try_fold(0u64, |sum, c| (c.size <= crate::vault_api::CHUNK_MAX).then(|| sum.checked_add(c.size)).flatten());
+    total == Some(meta.size) && content_hash(&meta.chunks) == meta.hash
 }
 
 /**
- * @description A file's write time as the plugin reads it: Node's `Math.round(mtimeMs)` (half a millisecond rounds
- *   up); 0 before 1970.
+ * @description A file's write time as the plugin reads it: Node's `Math.round(mtimeMs)`, computed as Node computes
+ *   `mtimeMs`, in a double (`sec * 1e3 + nsec / 1e6`), so its rounding is Node's; 0 before 1970.
  */
 pub fn mtime_ms(time: SystemTime) -> u64 {
-    time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| ((since.as_nanos() + 500_000) / 1_000_000) as u64)
+    time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| (since.as_secs() as f64 * 1e3 + f64::from(since.subsec_nanos()) / 1e6).round() as u64)
 }
 
 /** @description The write time to set from the snapshot's: only when 0 < mtime ≤ now + 1 day (else the OS's own). */
@@ -390,14 +419,21 @@ pub struct SeedHeader {
     pub made: u64,
 }
 
+/** What kind of file a seed line is for: the words the plugin's importer reads. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeedKind {
+    Blob,
+    Note,
+}
+
 /** One file setup wrote (design §3). */
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeedLine {
     pub file_id: String,
     pub path: String,
-    /** `blob` or `note`. */
-    pub kind: String,
+    pub kind: SeedKind,
     pub version: u64,
     /** A blob: its `contentHash`. A note: SHA-256 hex of the bytes written. */
     pub hash: String,
@@ -406,73 +442,143 @@ pub struct SeedLine {
     pub mtime: u64,
 }
 
-/** The seed file, appended to by every worker. */
+/**
+ * The seed file and every line in it, appended to by every worker.
+ * → KEY: at most one line per file id and per path (in any letter case): `append` refuses a second.
+ */
 struct Seed {
+    /** The seed file. */
+    path: PathBuf,
+    header: SeedHeader,
+    /** Every line now in the file. */
+    lines: Vec<SeedLine>,
+    /** `id:<file id>` and `path:<lower-cased path>` of every line. */
+    taken: HashSet<String>,
     file: File,
 }
 
 impl Seed {
-    /** @description Appends one line (one write: a crash leaves whole lines and at most one cut-off last line). */
+    /**
+     * @description Writes the header and `lines` as the whole seed (beside it, then renamed over it), and opens it
+     *   for appending. A line for a file id or path already written is dropped.
+     */
+    fn write(path: PathBuf, header: SeedHeader, lines: Vec<SeedLine>) -> std::io::Result<Seed> {
+        fs::create_dir_all(path.parent().expect("in .oxidian"))?;
+        let mut text = serde_json::to_string(&header).expect("serializes");
+        text.push('\n');
+        let mut taken = HashSet::new();
+        let mut kept = Vec::new();
+        for line in lines {
+            let (id, lower) = (format!("id:{}", line.file_id), format!("path:{}", line.path.to_lowercase()));
+            if taken.contains(&id) || taken.contains(&lower) {
+                continue;
+            }
+            text.push_str(&serde_json::to_string(&line).expect("serializes"));
+            text.push('\n');
+            taken.extend([id, lower]);
+            kept.push(line);
+        }
+        let staged = path.with_extension("jsonl-new");
+        fs::write(&staged, text)?;
+        fs::rename(&staged, &path)?;
+        let file = File::options().append(true).open(&path)?;
+        Ok(Seed { path, header, lines: kept, taken, file })
+    }
+
+    /** @description Keeps only the lines `keep` says (the file is rewritten whole). */
+    fn retain(self, keep: impl Fn(&SeedLine) -> bool) -> std::io::Result<Seed> {
+        let Seed { path, header, lines, file, .. } = self;
+        drop(file);
+        Seed::write(path, header, lines.into_iter().filter(|line| keep(line)).collect())
+    }
+
+    /**
+     * @description Appends one line (one write: a crash leaves whole lines and at most one cut-off last line).
+     * @throws when the file id or path already has a line (never written twice), or the write fails
+     */
     fn append(&mut self, line: &SeedLine) -> std::io::Result<()> {
+        let (id, lower) = (format!("id:{}", line.file_id), format!("path:{}", line.path.to_lowercase()));
+        if self.taken.contains(&id) || self.taken.contains(&lower) {
+            return Err(std::io::Error::other("a second seed line for one file or path"));
+        }
         let mut text = serde_json::to_string(line).expect("serializes");
         text.push('\n');
-        self.file.write_all(text.as_bytes())
+        self.file.write_all(text.as_bytes())?;
+        self.taken.extend([id, lower]);
+        self.lines.push(line.clone());
+        Ok(())
     }
 }
 
+/** What an earlier run's seed left, read at the start of this one. */
+struct Started {
+    seed: Seed,
+    /** Files already here as setup wrote them, for the snapshot's same file at the same path: not fetched again. */
+    already: HashSet<String>,
+    /** Setup's own earlier lines whose file is still as setup wrote it, by lower-cased path: those may be replaced. */
+    earlier: HashMap<String, SeedLine>,
+    /** Files setup wrote at a path the snapshot no longer lists for them (moved or gone on the server), removed. */
+    removed: u64,
+}
+
 /**
- * @description Starts the seed for this run: keeps the lines an earlier run wrote for this device that the disk
- *   still proves for the snapshot's same file (a blob's hash, size and time; a note's bytes' hash, size and time),
- *   rewritten whole (beside, then renamed over), so the plugin never meets a stale or doubled line.
- * @returns the open seed and the files already here, by file id
+ * @description Starts the seed for this run from an earlier run's, for this same pairing:
+ *   - a line whose file is still as setup wrote it (`matches_line`), for the snapshot's same file at the same
+ *     path, is kept and that file isn't fetched again (a blob also needs the snapshot's same hash);
+ *   - a file still as setup wrote it whose file moved or went on the server is removed, so the plugin never
+ *     uploads it again as a new file;
+ *   - a file the person changed since is left as it is, with no line: never replaced (`Shared::may_replace`; the
+ *     plugin then makes a conflict copy, nothing lost).
+ *   The seed is rewritten whole (beside, then renamed over), so the plugin never meets a stale or doubled line.
  */
-fn start_seed(vault: &Path, header: SeedHeader, by_id: &HashMap<&str, &FileMeta>) -> Result<(Seed, HashSet<String>)> {
+fn start_seed(vault: &Path, header: SeedHeader, by_id: &HashMap<&str, &FileMeta>) -> Result<Started> {
     let path = vault.join(SEED_FILE);
     let mut header = header;
-    let mut proven = Vec::new();
+    let (mut already, mut earlier, mut removed, mut kept) = (HashSet::new(), HashMap::new(), 0, Vec::new());
     if let Ok(text) = fs::read_to_string(&path) {
         let mut lines = text.lines();
-        let earlier = lines.next().and_then(|first| serde_json::from_str::<SeedHeader>(first).ok());
-        if let Some(earlier) = earlier.filter(|e| e.v == 1 && e.server == header.server && e.vault == header.vault && e.device_id == header.device_id) {
-            header.made = earlier.made;
-            for line in lines.filter_map(|l| serde_json::from_str::<SeedLine>(l).ok()) {
-                if by_id.get(line.file_id.as_str()).is_some_and(|meta| meta.path == line.path) && proves(vault, &line, by_id[line.file_id.as_str()]) {
-                    proven.push(line);
+        let first = lines.next().and_then(|first| serde_json::from_str::<SeedHeader>(first).ok());
+        if let Some(first) = first.filter(|e| e.v == 1 && e.server == header.server && e.vault == header.vault && e.device_id == header.device_id) {
+            header.made = first.made;
+            for line in lines.filter_map(|l| serde_json::from_str::<SeedLine>(l).ok()).filter(|l| windows_safe(&l.path)) {
+                let disk = on_disk(vault, &line.path);
+                if !matches_line(&disk, &line) {
+                    continue;
+                }
+                match by_id.get(line.file_id.as_str()) {
+                    Some(meta) if meta.path.to_lowercase() == line.path.to_lowercase() => {
+                        let same = meta.path == line.path && (line.kind == SeedKind::Note || line.hash == meta.hash);
+                        if same && already.insert(line.file_id.clone()) {
+                            kept.push(line.clone());
+                        }
+                        earlier.insert(line.path.to_lowercase(), line);
+                    }
+                    // Moved or gone on the server: setup's own copy at the old path goes.
+                    _ => {
+                        fs::remove_file(&disk).context("Couldn't tidy a file an earlier run of setup downloaded.")?;
+                        removed += 1;
+                    }
                 }
             }
         }
     }
-    let failed = "Couldn't write the list of files setup downloaded.";
-    fs::create_dir_all(path.parent().expect("in .oxidian")).context(failed)?;
-    let staged = path.with_extension("jsonl-new");
-    let mut text = serde_json::to_string(&header).expect("serializes");
-    text.push('\n');
-    for line in &proven {
-        text.push_str(&serde_json::to_string(line).expect("serializes"));
-        text.push('\n');
-    }
-    fs::write(&staged, text).context(failed)?;
-    fs::rename(&staged, &path).context(failed)?;
-    let file = File::options().append(true).open(&path).context(failed)?;
-    Ok((Seed { file }, proven.into_iter().map(|line| line.file_id).collect()))
+    let seed = Seed::write(path, header, kept).context("Couldn't write the list of files setup downloaded.")?;
+    Ok(Started { seed, already, earlier, removed })
 }
 
-/** @description Whether the disk still holds what a seed line says was written, for the snapshot's file now. */
-fn proves(vault: &Path, line: &SeedLine, meta: &FileMeta) -> bool {
-    let path = on_disk(vault, &line.path);
-    let Ok(stat) = fs::metadata(&path) else { return false };
+/**
+ * @description Whether the file at `disk` is still exactly what a seed line says setup wrote: the same size and
+ *   write time, and for a note the same bytes' hash. False when it is absent.
+ */
+fn matches_line(disk: &Path, line: &SeedLine) -> bool {
+    let Ok(stat) = fs::metadata(disk) else { return false };
     if !stat.is_file() || stat.len() != line.size || stat.modified().map(mtime_ms).ok() != Some(line.mtime) {
         return false;
     }
-    match meta.kind {
-        FileKind::Blob => line.kind == "blob" && line.hash == meta.hash,
-        // A note's version doesn't move with its text: the bytes are what is checked.
-        FileKind::Note => line.kind == "note" && fs::read(&path).is_ok_and(|bytes| sha256_hex(&bytes) == line.hash),
-        FileKind::Other => false,
-    }
+    line.kind == SeedKind::Blob || fs::read(disk).is_ok_and(|bytes| sha256_hex(&bytes) == line.hash)
 }
 
-/** @description A vault path on this computer. */
+/** @description A vault path on this computer (only ever for `windows_safe` paths: the plan's and proven lines'). */
 fn on_disk(vault: &Path, path: &str) -> PathBuf {
     path.split('/').fold(vault.to_path_buf(), |dir, part| dir.join(part))
 }
@@ -565,6 +671,16 @@ pub enum Ended {
     Skipped,
     /** No progress for `Tuning::stall`. */
     Stalled,
+    /** The server refused this device (401 or 403: signed out, or removed): see `Report::refusal`. */
+    Refused,
+}
+
+/** The server's refusal that ended a download. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    /** Its error word: `revoked` when this computer was removed from the vault meanwhile. */
+    pub code: Option<String>,
 }
 
 /** What the download did, for the finish screen. */
@@ -581,25 +697,67 @@ pub struct Report {
     pub case_clashes: usize,
     /** Files tried `Tuning::tries` times without success, or refused as damaged. */
     pub given_up: u64,
+    /** Files the person changed since an earlier run wrote them: left as they are (the plugin syncs them). */
+    pub kept_edits: u64,
+    /** Files an earlier run wrote that moved or went on the server since: removed. */
+    pub removed: u64,
+    /** Notes too large for setup's notes route (over 2 MiB of text): the plugin syncs them. */
+    pub large_notes: u64,
     /** The disk had no room for the attachments: notes only. */
     pub notes_only: bool,
     /** The server has no `notes/texts` (older than 0.1.33): attachments only. */
     pub notes_route_missing: bool,
     pub ended: Ended,
+    /** Why the server stopped the download, when it did (`Ended::Refused`). */
+    pub refusal: Option<Refusal>,
 }
 
 /** What a worker tells the coordinator. */
 enum Event {
     /** Bytes of an attachment arrived. */
     Bytes(u64),
-    /** A file is done (here, with or without a seed line). */
+    /** Bytes counted before were thrown away (a chunk tried again). */
+    Unbytes(u64),
+    /** A file is done (here, with its seed line). */
     File,
     /** A file was given up. */
     GaveUp,
+    /** A file the person changed was left as it is (or a YAOS plugin list wasn't written). */
+    Kept,
+    /** A note too large for the notes route: the plugin's. */
+    Large,
     /** The server has no notes route. */
     NoNotesRoute,
+    /** The server refused this device: everything stops. */
+    Refused(Refusal),
     /** Writing the seed failed: nothing more may be written. */
     SeedFailed(String),
+}
+
+/** How one file went. */
+enum Outcome {
+    /** It is here, with its seed line. */
+    Here,
+    /** The ready vault's own copy is here and stays (a plugin list turning on YAOS): done, with no line. */
+    ReadyVaults,
+    /** The download stopped first: nothing to count. */
+    Stopped,
+    /** What is there stays as it is. */
+    Kept,
+    /** Left to the plugin, and why. */
+    GaveUp(String),
+    /** The server refused this device. */
+    Refused(Refusal),
+    /** The seed couldn't be written. */
+    SeedFailed(String),
+}
+
+/** @description The refusal a 401 or 403 is (the device is signed out or removed); None for any other error. */
+fn refusal_of(error: &ApiError) -> Option<Refusal> {
+    match error {
+        ApiError::Status { status: status @ (401 | 403), code, .. } => Some(Refusal { status: *status, code: code.clone() }),
+        _ => None,
+    }
 }
 
 /** What every worker shares. */
@@ -608,12 +766,15 @@ struct Shared<'a> {
     vault: &'a Path,
     now_ms: u64,
     tuning: &'a Tuning,
-    seed: Mutex<Seed>,
+    /** The seed (taken out only between the two phases, to keep the plan's lines). */
+    seed: Mutex<Option<Seed>>,
+    /** Setup's own earlier lines still matching their file, by lower-cased path (see `start_seed`). */
+    earlier: HashMap<String, SeedLine>,
     stop: AtomicBool,
 }
 
 impl Shared<'_> {
-    /** @description Whether the download is stopping (Skip, a stall, a seed that can't be written). */
+    /** @description Whether the download is stopping (Skip, a stall, a refusal, a seed that can't be written). */
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -632,110 +793,155 @@ impl Shared<'_> {
     }
 
     /**
-     * @description Sets the write time, reads it back, appends the seed line, then renames the part into place.
-     * @returns false when the seed couldn't be written (the download must stop)
+     * @description Whether setup may put a file at `target`: nothing is there, or what is there is still exactly
+     *   what setup itself wrote at that path in an earlier run, or it is the ready vault's plugin list (which the
+     *   server's replaces). Anything else is the person's own and is never replaced.
      */
-    /// @param line - the seed line, its `size` and `mtime` still to be read from the part
-    /// @param mtime - the snapshot's write time for the file
-    fn finish(&self, part: &Path, target: &Path, mut line: SeedLine, mtime: f64, events: &mpsc::Sender<Event>) -> std::io::Result<bool> {
-        let file = File::options().write(true).open(part)?;
-        if let Some(time) = wanted_mtime(mtime, self.now_ms) {
-            file.set_modified(time)?;
+    fn may_replace(&self, target: &Path, path: &str) -> bool {
+        match fs::symlink_metadata(target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+            Ok(stat) if !stat.is_file() => false,
+            Ok(_) => self.earlier.get(&path.to_lowercase()).is_some_and(|line| matches_line(target, line)) || path.eq_ignore_ascii_case(PLUGIN_LIST),
         }
-        drop(file);
-        let stat = fs::metadata(part)?;
-        (line.size, line.mtime) = (stat.len(), mtime_ms(stat.modified()?));
-        if let Err(e) = self.seed.lock().expect("never poisoned: nothing panics holding it").append(&line) {
-            let _ = events.send(Event::SeedFailed(e.to_string()));
-            return Ok(false);
-        }
-        fs::rename(part, target)?;
-        Ok(true)
     }
 
-    /** @description Downloads one blob, trying up to `Tuning::tries` times; tells `events` how it went. */
-    fn blob(&self, meta: &FileMeta, events: &mpsc::Sender<Event>) {
-        let outcome = self.try_blob(meta, events);
+    /**
+     * @description Sets the write time, reads it back, checks the size, appends the seed line, then renames the part
+     *   into place, unless the target became the person's own meanwhile.
+     * @param line - the seed line, its `size` and `mtime` still to be read from the part
+     * @param size - the size the part must have
+     * @param mtime - the snapshot's write time for the file
+     */
+    fn finish(&self, part: &Path, target: &Path, mut line: SeedLine, size: u64, mtime: f64) -> Outcome {
+        let set = File::options().write(true).open(part).and_then(|file| match wanted_mtime(mtime, self.now_ms) {
+            Some(time) => file.set_modified(time),
+            None => Ok(()),
+        });
+        let stat = match set.and_then(|()| fs::metadata(part)) {
+            Ok(stat) => stat,
+            Err(e) => return Outcome::GaveUp(e.to_string()),
+        };
+        if stat.len() != size {
+            return Outcome::GaveUp(format!("{} bytes written where {size} were listed", stat.len()));
+        }
+        (line.size, line.mtime) = (stat.len(), stat.modified().map(mtime_ms).unwrap_or(0));
+        if !self.may_replace(target, &line.path) {
+            return Outcome::Kept;
+        }
+        let mut seed = self.seed.lock().expect("never poisoned: nothing panics holding it");
+        if let Err(e) = seed.as_mut().expect("open while downloading").append(&line) {
+            return Outcome::SeedFailed(e.to_string());
+        }
+        // Under the seed's lock: a line is only ever followed by its own rename.
+        match fs::rename(part, target) {
+            Ok(()) => Outcome::Here,
+            Err(e) => Outcome::GaveUp(e.to_string()),
+        }
+    }
+
+    /** @description Tells the coordinator how a file went, removing a part left behind. */
+    fn report(&self, what: &str, part: Option<&Path>, outcome: Outcome, events: &mpsc::Sender<Event>) {
+        if !matches!(outcome, Outcome::Here)
+            && let Some(part) = part
+        {
+            // RECOVER: nothing half-written stays beside the file (a later run would remove it anyway).
+            let _ = fs::remove_file(part);
+        }
         let event = match outcome {
-            Ok(true) => Event::File,
-            Ok(false) => return,
-            Err(e) => {
+            Outcome::Here | Outcome::ReadyVaults => Event::File,
+            Outcome::Stopped => return,
+            Outcome::Kept => Event::Kept,
+            Outcome::GaveUp(why) => {
                 // REPORT: the plugin fetches this file itself; the count reaches the finish screen.
-                eprintln!("[oxidian-setup] left {} to Oxidian: {e}", meta.file_id);
+                eprintln!("[oxidian-setup] left {what} to Oxidian: {why}");
                 Event::GaveUp
+            }
+            Outcome::Refused(refusal) => {
+                self.stop.store(true, Ordering::SeqCst);
+                Event::Refused(refusal)
+            }
+            Outcome::SeedFailed(why) => {
+                self.stop.store(true, Ordering::SeqCst);
+                Event::SeedFailed(why)
             }
         };
         let _ = events.send(event);
     }
 
-    /**
-     * @returns Ok(true) when the file is here; Ok(false) when the download stopped first (nothing to count);
-     *   Err when it was given up
-     */
-    fn try_blob(&self, meta: &FileMeta, events: &mpsc::Sender<Event>) -> std::result::Result<bool, String> {
-        if !chunks_match(meta) {
-            return Err("its chunk list doesn't add up to its size and hash".into());
-        }
+    /** @description Downloads one blob, trying a failed chunk up to `Tuning::tries` times. */
+    fn blob(&self, meta: &FileMeta, events: &mpsc::Sender<Event>) {
         let target = on_disk(self.vault, &meta.path);
         let part = part_of(&target);
-        let written = self.stream(meta, &part, events);
-        let done = match written {
-            Ok(true) => true,
-            other => {
-                // RECOVER: nothing half-written is left beside the file (a later run would remove it anyway).
-                let _ = fs::remove_file(&part);
-                return other;
-            }
-        };
-        // The server's plugin list turning on YAOS is never written: the ready vault's stays, and the plugin asks.
-        if meta.path == PLUGIN_LIST && turns_on_yaos(&part) {
-            fs::remove_file(&part).map_err(|e| e.to_string())?;
-            return Ok(done);
-        }
-        match self.finish(&part, &target, seed_line(meta, "blob", meta.version, meta.hash.clone()), meta.mtime, events) {
-            Ok(true) => Ok(true),
-            Ok(false) => Ok(false),
-            Err(e) => {
-                let _ = fs::remove_file(&part);
-                Err(e.to_string())
-            }
-        }
+        let outcome = self.try_blob(meta, &target, &part, events);
+        self.report(&meta.file_id, Some(&part), outcome, events);
     }
 
-    /** @description Streams every chunk into `part`, checking each; retries a failed chunk from where it began. */
-    fn stream(&self, meta: &FileMeta, part: &Path, events: &mpsc::Sender<Event>) -> std::result::Result<bool, String> {
-        if let Some(folder) = part.parent() {
-            fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    /** @description `blob`'s work: checks, streams, vetoes a YAOS plugin list, finishes. */
+    fn try_blob(&self, meta: &FileMeta, target: &Path, part: &Path, events: &mpsc::Sender<Event>) -> Outcome {
+        if !chunks_match(meta) {
+            return Outcome::GaveUp("its chunk list doesn't add up to its size and hash".into());
         }
-        let mut file = File::create(part).map_err(|e| e.to_string())?;
+        if !self.may_replace(target, &meta.path) {
+            return Outcome::Kept;
+        }
+        match self.stream(meta, part, events) {
+            Outcome::Here => {}
+            other => return other,
+        }
+        // The server's plugin list turning on YAOS is never written: the ready vault's stays, and the plugin asks.
+        if meta.path.eq_ignore_ascii_case(PLUGIN_LIST) && turns_on_yaos(part) {
+            return Outcome::ReadyVaults;
+        }
+        self.finish(part, target, seed_line(meta, SeedKind::Blob, meta.version, meta.hash.clone()), meta.size, meta.mtime)
+    }
+
+    /** @description Streams every chunk into `part`, checking each; a failed chunk is cut off and tried again. */
+    fn stream(&self, meta: &FileMeta, part: &Path, events: &mpsc::Sender<Event>) -> Outcome {
+        let opened = part.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(part));
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(e) => return Outcome::GaveUp(e.to_string()),
+        };
         let mut failures = 0;
         for chunk in &meta.chunks {
-            let start = file.metadata().map_err(|e| e.to_string())?.len();
+            let start = match file.metadata() {
+                Ok(stat) => stat.len(),
+                Err(e) => return Outcome::GaveUp(e.to_string()),
+            };
             loop {
                 if self.stopping() {
-                    return Ok(false);
+                    return Outcome::Stopped;
                 }
-                let mut sink = Hashing { file: &mut file, hasher: Sha256::new(), written: 0 };
+                let mut sink = Hashing { file: &mut file, hasher: Sha256::new(), written: 0, shared: self, events };
                 let fetched = self.source.chunk(&chunk.hash, chunk.size, &mut sink);
                 let (written, digest) = (sink.written, hex(&sink.hasher.finalize()));
                 let error = match fetched {
                     Ok(_) if written == chunk.size && digest == chunk.hash => break,
                     Ok(_) => ApiError::Malformed("a chunk whose size or hash isn't the listed one"),
-                    Err(ApiError::Sink(e)) => return Err(format!("couldn't write it: {e}")),
+                    Err(_) if self.stopping() => return Outcome::Stopped,
+                    Err(ApiError::Sink(e)) => return Outcome::GaveUp(format!("couldn't write it: {e}")),
                     Err(e) => e,
                 };
+                let _ = events.send(Event::Unbytes(written));
+                if let Some(refusal) = refusal_of(&error) {
+                    return Outcome::Refused(refusal);
+                }
                 failures += 1;
                 if failures >= self.tuning.tries || !(error.is_retryable() || matches!(error, ApiError::Malformed(_))) {
-                    return Err(error.to_string());
+                    return Outcome::GaveUp(error.to_string());
                 }
-                file.set_len(start).map_err(|e| e.to_string())?;
-                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+                // Back to where this chunk began: what came before it was checked.
+                if let Err(e) = file.set_len(start).and_then(|()| std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start))) {
+                    return Outcome::GaveUp(e.to_string());
+                }
                 self.wait(failures - 1, &error);
             }
-            let _ = events.send(Event::Bytes(chunk.size));
         }
-        file.sync_all().map_err(|e| e.to_string())?;
-        Ok(true)
+        match file.sync_all() {
+            Ok(()) => Outcome::Here,
+            Err(e) => Outcome::GaveUp(e.to_string()),
+        }
     }
 
     /** @description The notes worker: batches of up to 100 ids, one request at a time. */
@@ -749,31 +955,32 @@ impl Shared<'_> {
             let ids: Vec<String> = queue.drain(..take).collect();
             let answer = match self.source.note_texts(&ids) {
                 Ok(answer) => answer,
+                Err(e) if refusal_of(&e).is_some() => {
+                    self.report("the notes", None, Outcome::Refused(refusal_of(&e).expect("checked")), events);
+                    return;
+                }
                 Err(e) if e.status() == Some(404) => {
                     // An older server: the plugin writes every note.
                     let _ = events.send(Event::NoNotesRoute);
                     return;
                 }
                 Err(ApiError::TooLarge) if ids.len() > 1 => {
-                    // The first note (always sent) is larger than an answer setup reads: ask for it alone.
+                    // An answer larger than setup reads (a server keeps each under 4 MiB of text): ask one at a time.
                     ids.into_iter().rev().for_each(|id| queue.push_front(id));
                     alone = true;
                     continue;
                 }
                 Err(ApiError::TooLarge) => {
-                    // REPORT: a note too large for one answer; the plugin syncs it.
-                    eprintln!("[oxidian-setup] left note {} to Oxidian: too large for setup", ids[0]);
-                    let _ = events.send(Event::GaveUp);
+                    self.report(&ids[0], None, Outcome::GaveUp("too large for one answer".into()), events);
                     alone = false;
                     continue;
                 }
                 Err(e) => {
                     failures += 1;
                     if failures >= self.tuning.tries || !e.is_retryable() {
-                        eprintln!("[oxidian-setup] left {} notes to Oxidian: {e}", ids.len());
-                        ids.iter().for_each(|_| {
-                            let _ = events.send(Event::GaveUp);
-                        });
+                        for id in &ids {
+                            self.report(id, None, Outcome::GaveUp(e.to_string()), events);
+                        }
                         failures = 0;
                         continue;
                     }
@@ -787,17 +994,18 @@ impl Shared<'_> {
             for id in answer.later.into_iter().rev() {
                 queue.push_front(id);
             }
+            // Over the route's per-note cap (LIMITS.noteTextsNoteMax): never sent here; the plugin syncs them.
+            for _ in &answer.large {
+                let _ = events.send(Event::Large);
+            }
             for note in answer.notes {
                 let Some(meta) = by_id.get(note.file_id.as_str()) else { continue };
-                match self.write_note(meta, note.version, &note.bytes, events) {
-                    Ok(true) => {
-                        let _ = events.send(Event::File);
-                    }
-                    Ok(false) => return,
-                    Err(e) => {
-                        eprintln!("[oxidian-setup] left note {} to Oxidian: {e}", meta.file_id);
-                        let _ = events.send(Event::GaveUp);
-                    }
+                let target = on_disk(self.vault, &meta.path);
+                let part = part_of(&target);
+                let outcome = self.write_note(meta, note.version, &note.bytes, &target, &part);
+                self.report(&meta.file_id, Some(&part), outcome, events);
+                if self.stopping() {
+                    return;
                 }
             }
             // `missing` (gone, hidden, deleted, or not a note now): the plugin's replay handles each.
@@ -805,39 +1013,44 @@ impl Shared<'_> {
     }
 
     /** @description Writes one note's bytes through a part file, with its seed line. */
-    fn write_note(&self, meta: &FileMeta, version: u64, bytes: &[u8], events: &mpsc::Sender<Event>) -> std::io::Result<bool> {
-        let target = on_disk(self.vault, &meta.path);
-        let part = part_of(&target);
-        if let Some(folder) = part.parent() {
-            fs::create_dir_all(folder)?;
+    fn write_note(&self, meta: &FileMeta, version: u64, bytes: &[u8], target: &Path, part: &Path) -> Outcome {
+        if !self.may_replace(target, &meta.path) {
+            return Outcome::Kept;
         }
-        let written = File::create(&part).and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
-        let finished = written.and_then(|()| self.finish(&part, &target, seed_line(meta, "note", version, sha256_hex(bytes)), meta.mtime, events));
-        if !matches!(finished, Ok(true)) {
-            // RECOVER: nothing half-written stays beside the note.
-            let _ = fs::remove_file(&part);
+        let written = part.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(part)).and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
+        if let Err(e) = written {
+            return Outcome::GaveUp(e.to_string());
         }
-        finished
+        self.finish(part, target, seed_line(meta, SeedKind::Note, version, sha256_hex(bytes)), bytes.len() as u64, meta.mtime)
     }
 }
 
 /** @description A seed line for `meta`, its size and time not yet read from the disk. */
-fn seed_line(meta: &FileMeta, kind: &str, version: u64, hash: String) -> SeedLine {
-    SeedLine { file_id: meta.file_id.clone(), path: meta.path.clone(), kind: kind.into(), version, hash, size: 0, mtime: 0 }
+fn seed_line(meta: &FileMeta, kind: SeedKind, version: u64, hash: String) -> SeedLine {
+    SeedLine { file_id: meta.file_id.clone(), path: meta.path.clone(), kind, version, hash, size: 0, mtime: 0 }
 }
 
-/** A sink that hashes and counts what it passes to the file. */
-struct Hashing<'a> {
+/**
+ * A sink that hashes and counts what it passes to the file, reports the bytes as they come (so the stall check
+ * sees progress inside a 16 MiB chunk), and refuses to go on once the download is stopping (so Skip acts at once).
+ */
+struct Hashing<'a, 'b> {
     file: &'a mut File,
     hasher: Sha256,
     written: u64,
+    shared: &'a Shared<'b>,
+    events: &'a mpsc::Sender<Event>,
 }
 
-impl Write for Hashing<'_> {
+impl Write for Hashing<'_, '_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.shared.stopping() {
+            return Err(std::io::Error::other("the download is stopping"));
+        }
         let n = self.file.write(buf)?;
         self.hasher.update(&buf[..n]);
         self.written += n as u64;
+        let _ = self.events.send(Event::Bytes(n as u64));
         Ok(n)
     }
 
@@ -863,141 +1076,30 @@ fn same_as_listed(path: &Path, meta: &FileMeta) -> bool {
     }
     let mut buffer = Vec::new();
     meta.chunks.iter().all(|chunk| {
+        // chunks_match refused any chunk past CHUNK_MAX: at most 16 MiB here.
         buffer.resize(chunk.size as usize, 0);
         file.read_exact(&mut buffer).is_ok() && sha256_hex(&buffer) == chunk.hash
     })
 }
 
+/** One piece of work `drive` runs on a thread of its own. */
+type Job<'a> = &'a (dyn Fn(&mpsc::Sender<Event>) + Sync);
+
 /**
- * @description The "Files" step: plans, then downloads what this computer keeps, writing the seed as it goes.
- *   Oxidian's data.json comes first (its lines decide what syncs). Notes on one worker, attachments on
- *   `Tuning::workers`, smallest first. Resumes an earlier run's seed.
- * @param progress - (files done, files total, attachment bytes done, attachment bytes total), at most every 200 ms
- *   and at the end
- * @param skip - asked as often: true stops the download (the person pressed Skip); what is left is the plugin's
- * @returns what was done and left
- * @throws only when the seed can't be written at all (the vault's folder isn't writable)
+ * @description Runs each job on a thread and folds their events into `report` until all are done, calling
+ *   `progress` at most every 200 ms and stopping everything on Skip, on `Tuning::stall` with no event, on a
+ *   refusal or on a seed that can't be written.
+ * @returns the seed's write error, if there was one
  */
-pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, progress: &mut dyn FnMut(u64, u64, u64, u64), skip: &dyn Fn() -> bool) -> Result<Report> {
-    let by_id: HashMap<&str, &FileMeta> = snapshot.files.iter().filter(|f| !f.deleted).map(|f| (f.file_id.as_str(), f)).collect();
-    let header = SeedHeader { v: 1, server: options.device.server.clone(), vault: options.device.vault.clone(), device_id: options.device.device_id.clone(), made: options.now_ms };
-    let (seed, already) = start_seed(options.vault, header, &by_id)?;
-    // RECOVER: a leftover that can't be removed now is never listed by the plugin, and the next run tries again.
-    if let Err(e) = remove_parts(options.vault) {
-        eprintln!("[oxidian-setup] couldn't tidy earlier part files: {e}");
-    }
-    let shared = Shared { source, vault: options.vault, now_ms: options.now_ms, tuning: &options.tuning, seed: Mutex::new(seed), stop: AtomicBool::new(false) };
-
-    // Oxidian's data.json first, on this thread: the person's own exclusions and per-device lines.
+fn drive(shared: &Shared, report: &mut Report, jobs: &[Job], progress: &mut dyn FnMut(u64, u64, u64, u64), skip: &dyn Fn() -> bool) -> Option<String> {
     let (sender, receiver) = mpsc::channel();
-    let base = PathContext { config_dir: CONFIG_DIR.into(), device_files: device_files_of(CONFIG_DIR, &[]), ..PathContext::default() };
-    let data = plan(&snapshot.files, &base, options.settings).blobs.into_iter().find(|f| f.path == OWN_DATA);
-    let mut ctx = base;
-    if let Some(data) = &data {
-        if !already.contains(&data.file_id) {
-            shared.blob(data, &sender);
-        }
-        if let Some(settings) = fs::read(on_disk(options.vault, OWN_DATA)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) {
-            let lines = |key: &str| settings["sync"][key].as_str().map(setting_lines).unwrap_or_default();
-            ctx.exclusions = lines("exclusions");
-            ctx.device_files = device_files_of(CONFIG_DIR, &lines("deviceFiles"));
-        }
-    }
-    let mut plan = plan(&snapshot.files, &ctx, options.settings);
-    let invalid_names = plan.invalid_names;
-    let case_clashes = plan.case_clashes;
-
-    // Room for everything, or notes only.
-    let free = options.free_bytes.map_or_else(|| crate::win::free_space(options.vault).ok(), Some);
-    let notes_bytes: u64 = plan.notes.iter().map(|n| n.size).sum();
-    let notes_only = free.is_some_and(|free| plan.blob_bytes() + notes_bytes + SPARE_BYTES > free);
-    if notes_only {
-        plan.blobs.clear();
-        plan.own_code.retain(|f| on_disk(options.vault, &f.path).exists());
-    }
-
-    let files_total = plan.files();
-    let bytes_total = plan.blob_bytes();
-    let mut report = Report {
-        files_total,
-        files_done: 0,
-        bytes_total,
-        bytes_done: 0,
-        invalid_names,
-        case_clashes,
-        given_up: 0,
-        notes_only,
-        notes_route_missing: false,
-        ended: Ended::Finished,
-    };
-
-    // What is already here: an earlier run's (proven by its seed), data.json fetched above, and Oxidian's own code.
-    let data_id = data.as_ref().map(|d| d.file_id.clone());
-    let mut blobs: VecDeque<FileMeta> = VecDeque::new();
-    for file in plan.blobs.iter().chain(&plan.own_code) {
-        if already.contains(&file.file_id) {
-            report.files_done += 1;
-            report.bytes_done += file.size;
-        } else if data_id.as_ref() != Some(&file.file_id) {
-            blobs.push_back(file.clone());
-        }
-        // data.json, fetched above: its outcome is in the channel already.
-    }
-    // data.json's own outcome is in the channel already.
-    let notes: Vec<FileMeta> = plan.notes.iter().filter(|n| !already.contains(&n.file_id)).cloned().collect();
-    report.files_done += (plan.notes.len() - notes.len()) as u64;
-
-    // Oxidian's own code: the ready vault's copy, when it is the listed one, gets a line and isn't fetched;
-    // when it differs it is left as it is; only a missing one comes down.
-    let mut own_failed: Option<String> = None;
-    blobs.retain(|file| {
-        let is_own = plan.own_code.iter().any(|o| o.file_id == file.file_id);
-        let target = on_disk(options.vault, &file.path);
-        if !is_own || !target.exists() {
-            return true;
-        }
-        if same_as_listed(&target, file) {
-            let stat = fs::metadata(&target);
-            let line = stat.as_ref().ok().and_then(|stat| Some(SeedLine { file_id: file.file_id.clone(), path: file.path.clone(), kind: "blob".into(), version: file.version, hash: file.hash.clone(), size: stat.len(), mtime: mtime_ms(stat.modified().ok()?) }));
-            if let Some(line) = line
-                && let Err(e) = shared.seed.lock().expect("never poisoned").append(&line)
-            {
-                own_failed = Some(e.to_string());
-            }
-        }
-        report.files_done += 1;
-        report.bytes_done += file.size;
-        false
-    });
-    if let Some(e) = own_failed {
-        return Err(fail(format!("Couldn't write the list of files setup downloaded: {e}")));
-    }
-
-    let mut blobs: Vec<FileMeta> = blobs.into();
-    blobs.sort_by_key(|f| f.size);
-    let queue = Arc::new(Mutex::new(VecDeque::from(blobs)));
     let mut seed_error = None;
     std::thread::scope(|scope| {
-        let shared = &shared;
-        {
+        for job in jobs {
             let sender = sender.clone();
-            let notes = &notes;
-            scope.spawn(move || shared.notes(notes, &sender));
-        }
-        for _ in 0..options.tuning.workers.max(1) {
-            let (sender, queue) = (sender.clone(), queue.clone());
-            scope.spawn(move || {
-                loop {
-                    if shared.stopping() {
-                        return;
-                    }
-                    let Some(file) = queue.lock().expect("never poisoned").pop_front() else { return };
-                    shared.blob(&file, &sender);
-                }
-            });
+            scope.spawn(move || job(&sender));
         }
         drop(sender);
-
         let mut last_progress = Instant::now();
         let mut last_report = Instant::now() - Duration::from_secs(1);
         loop {
@@ -1005,13 +1107,19 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
                 Ok(event) => {
                     last_progress = Instant::now();
                     match event {
-                        Event::Bytes(bytes) => report.bytes_done += bytes,
+                        Event::Bytes(bytes) => report.bytes_done = report.bytes_done.saturating_add(bytes),
+                        Event::Unbytes(bytes) => report.bytes_done = report.bytes_done.saturating_sub(bytes),
                         Event::File => report.files_done += 1,
                         Event::GaveUp => report.given_up += 1,
+                        Event::Kept => report.kept_edits += 1,
+                        Event::Large => report.large_notes += 1,
                         Event::NoNotesRoute => report.notes_route_missing = true,
+                        Event::Refused(refusal) => {
+                            report.ended = Ended::Refused;
+                            report.refusal.get_or_insert(refusal);
+                        }
                         Event::SeedFailed(e) => {
-                            seed_error = Some(e);
-                            shared.stop.store(true, Ordering::SeqCst);
+                            seed_error.get_or_insert(e);
                         }
                     }
                 }
@@ -1026,17 +1134,156 @@ pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, pro
                 report.ended = Ended::Skipped;
                 shared.stop.store(true, Ordering::SeqCst);
             }
-            if !shared.stopping() && last_progress.elapsed() >= options.tuning.stall {
+            if !shared.stopping() && last_progress.elapsed() >= shared.tuning.stall {
                 report.ended = Ended::Stalled;
                 shared.stop.store(true, Ordering::SeqCst);
             }
         }
     });
-    progress(report.files_done, report.files_total, report.bytes_done, report.bytes_total);
-    if let Some(e) = seed_error {
-        return Err(fail(format!("Couldn't write the list of files setup downloaded: {e}")));
+    seed_error
+}
+
+/**
+ * @description The "Files" step: plans, then downloads what this computer keeps, writing the seed as it goes.
+ *   Oxidian's data.json comes first (its lines decide what syncs). Notes on one worker, attachments on
+ *   `Tuning::workers`, smallest first. Resumes an earlier run's seed, never replacing a file the person changed.
+ * @param progress - (files done, files total, attachment bytes done, attachment bytes total), at most every 200 ms
+ *   and at the end
+ * @param skip - asked as often: true stops the download (the person pressed Skip); what is left is the plugin's
+ * @returns what was done and left; a 401 or 403 ends it as `Ended::Refused` (`revoked`: this computer was removed)
+ * @throws only when the seed can't be written (the vault's folder isn't writable)
+ */
+pub fn download(snapshot: &Snapshot, source: &dyn Source, options: &Options, progress: &mut dyn FnMut(u64, u64, u64, u64), skip: &dyn Fn() -> bool) -> Result<Report> {
+    let by_id: HashMap<&str, &FileMeta> = snapshot.files.iter().filter(|f| !f.deleted).map(|f| (f.file_id.as_str(), f)).collect();
+    let header = SeedHeader { v: 1, server: options.device.server.clone(), vault: options.device.vault.clone(), device_id: options.device.device_id.clone(), made: options.now_ms };
+    let Started { seed, already, earlier, removed } = start_seed(options.vault, header, &by_id)?;
+    // RECOVER: a leftover that can't be removed now is never listed by the plugin, and the next run tries again.
+    if let Err(e) = remove_parts(options.vault) {
+        eprintln!("[oxidian-setup] couldn't tidy earlier part files: {e}");
     }
-    Ok(report)
+    let shared = Shared { source, vault: options.vault, now_ms: options.now_ms, tuning: &options.tuning, seed: Mutex::new(Some(seed)), earlier, stop: AtomicBool::new(false) };
+    let seed_failed = |e: String| fail(format!("Couldn't write the list of files setup downloaded: {e}"));
+    let mut report = Report {
+        files_total: 0,
+        files_done: 0,
+        bytes_total: 0,
+        bytes_done: 0,
+        invalid_names: 0,
+        case_clashes: 0,
+        given_up: 0,
+        kept_edits: 0,
+        removed,
+        large_notes: 0,
+        notes_only: false,
+        notes_route_missing: false,
+        ended: Ended::Finished,
+        refusal: None,
+    };
+
+    // Oxidian's data.json first, Skip and the stall check watching: the person's own exclusions and per-device lines.
+    let base = PathContext { config_dir: CONFIG_DIR.into(), device_files: device_files_of(CONFIG_DIR, &[]), ..PathContext::default() };
+    let data = plan(&snapshot.files, &base, options.settings).blobs.into_iter().find(|f| f.path.eq_ignore_ascii_case(OWN_DATA));
+    if let Some(data) = data.as_ref().filter(|d| !already.contains(&d.file_id)) {
+        (report.files_total, report.bytes_total) = (1, data.size);
+        let job = |events: &mpsc::Sender<Event>| shared.blob(data, events);
+        if let Some(e) = drive(&shared, &mut report, &[&job], progress, skip) {
+            return Err(seed_failed(e));
+        }
+    }
+    let mut ctx = base;
+    if let Some(data) = &data
+        && let Some(settings) = fs::read(on_disk(options.vault, &data.path)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    {
+        let lines = |key: &str| settings["sync"][key].as_str().map(setting_lines).unwrap_or_default();
+        ctx.exclusions = lines("exclusions");
+        ctx.device_files = device_files_of(CONFIG_DIR, &lines("deviceFiles"));
+    }
+    let mut plan = plan(&snapshot.files, &ctx, options.settings);
+    (report.invalid_names, report.case_clashes) = (plan.invalid_names, plan.case_clashes);
+
+    // Room for everything, or notes only.
+    let free = options.free_bytes.map_or_else(|| crate::win::free_space(options.vault).ok(), Some);
+    let notes_bytes = plan.notes.iter().fold(0u64, |sum, n| sum.saturating_add(n.size));
+    report.notes_only = free.is_some_and(|free| plan.blob_bytes().saturating_add(notes_bytes).saturating_add(SPARE_BYTES) > free);
+    if report.notes_only {
+        plan.blobs.clear();
+        plan.own_code.retain(|f| on_disk(options.vault, &f.path).exists());
+    }
+
+    // Only lines for files in the plan stay (a file left out now, by an exclusion or a case clash, is the plugin's),
+    // and data.json's, when it was fetched above.
+    let fetched_data = data.as_ref().filter(|d| !already.contains(&d.file_id));
+    let data_planned = fetched_data.is_some_and(|d| plan.blobs.iter().any(|f| f.file_id == d.file_id));
+    {
+        let planned: HashSet<&str> = plan.notes.iter().chain(&plan.blobs).chain(&plan.own_code).map(|f| f.file_id.as_str()).chain(fetched_data.map(|d| d.file_id.as_str())).collect();
+        let mut guard = shared.seed.lock().expect("never poisoned");
+        let seed = guard.take().expect("open");
+        *guard = Some(seed.retain(|line| planned.contains(line.file_id.as_str())).map_err(|e| seed_failed(e.to_string()))?);
+    }
+
+    // The totals: the plan, and data.json when it was fetched above though the plan now leaves it out. data.json's
+    // own outcome is counted already.
+    report.files_total = plan.files() + u64::from(fetched_data.is_some() && !data_planned);
+    report.bytes_total = plan.blob_bytes().saturating_add(if fetched_data.is_some() && !data_planned { fetched_data.map_or(0, |d| d.size) } else { 0 });
+    let mut blobs = Vec::new();
+    for file in plan.blobs.iter().chain(&plan.own_code) {
+        if already.contains(&file.file_id) {
+            report.files_done += 1;
+            report.bytes_done = report.bytes_done.saturating_add(file.size);
+        } else if fetched_data.is_none_or(|d| d.file_id != file.file_id) {
+            blobs.push(file.clone());
+        }
+    }
+    let notes: Vec<FileMeta> = plan.notes.iter().filter(|n| !already.contains(&n.file_id)).cloned().collect();
+    report.files_done += (plan.notes.len() - notes.len()) as u64;
+
+    // Oxidian's own code: the ready vault's copy, when it is the listed one, gets a line and isn't fetched; when it
+    // differs it is left as it is; only a missing one comes down.
+    let mut own_failed = None;
+    blobs.retain(|file| {
+        let is_own = plan.own_code.iter().any(|o| o.file_id == file.file_id);
+        let target = on_disk(options.vault, &file.path);
+        if !is_own || !target.exists() {
+            return true;
+        }
+        if same_as_listed(&target, file)
+            && let Ok(stat) = fs::metadata(&target)
+        {
+            let line = SeedLine { size: stat.len(), mtime: stat.modified().map(mtime_ms).unwrap_or(0), ..seed_line(file, SeedKind::Blob, file.version, file.hash.clone()) };
+            if let Err(e) = shared.seed.lock().expect("never poisoned").as_mut().expect("open").append(&line) {
+                own_failed.get_or_insert(e.to_string());
+            }
+        }
+        report.files_done += 1;
+        report.bytes_done = report.bytes_done.saturating_add(file.size);
+        false
+    });
+    if let Some(e) = own_failed {
+        return Err(seed_failed(e));
+    }
+    if report.ended != Ended::Finished {
+        // Skip, a stall or a refusal while data.json came: nothing more.
+        progress(report.files_done, report.files_total, report.bytes_done, report.bytes_total);
+        return Ok(report);
+    }
+
+    blobs.sort_by_key(|f| f.size);
+    let queue = Mutex::new(VecDeque::from(blobs));
+    let notes_job = |events: &mpsc::Sender<Event>| shared.notes(&notes, events);
+    let blob_job = |events: &mpsc::Sender<Event>| {
+        while !shared.stopping() {
+            let Some(file) = queue.lock().expect("never poisoned").pop_front() else { return };
+            shared.blob(&file, events);
+        }
+    };
+    let mut jobs: Vec<Job> = vec![&notes_job];
+    jobs.extend(std::iter::repeat_n(&blob_job as Job, options.tuning.workers.max(1)));
+    let seed_error = drive(&shared, &mut report, &jobs, progress, skip);
+    progress(report.files_done, report.files_total, report.bytes_done, report.bytes_total);
+    match seed_error {
+        Some(e) => Err(seed_failed(e)),
+        None => Ok(report),
+    }
 }
 
 #[cfg(test)]
@@ -1087,6 +1334,12 @@ mod tests {
             assert_eq!(classify_path(path, &ts_ctx()), class, "{path}");
         }
         assert!(!syncs(DeviceLocal) && !syncs(Skipped) && !syncs(Device) && syncs(Note) && syncs(Personal));
+
+        // An exclusion written with a trailing slash (`within`'s other branch): what is inside it, not itself.
+        let slash = PathContext { config_dir: ".obsidian".into(), exclusions: vec!["Big/".into()], ..PathContext::default() };
+        assert_eq!(classify_path("Big/a.png", &slash), Skipped);
+        assert_eq!(classify_path("Big", &slash), Binary);
+        assert_eq!(classify_path("Bigger/a.png", &slash), Binary);
     }
 
     /** "files that stay on each device" in paths/index.test.ts, verbatim. */
@@ -1140,12 +1393,12 @@ mod tests {
 
     #[test]
     fn windows_names() {
-        for good in ["a.md", "Notes/Plan (draft).md", "über/ß.md", "Comet.md", "COM10.md", "console.md", "lpt.md", ".obsidian/app.json", &"x".repeat(242)] {
+        for good in ["a.md", "a~b.md", "Notes/Plan (draft).md", "über/ß.md", "Comet.md", "COM10.md", "console.md", "lpt.md", ".obsidian/app.json", &"x".repeat(242)] {
             assert!(windows_safe(good), "{good:?}");
         }
         for bad in [
             "", "a/", "/a", "a//b", "a/./b", "a/../b", "a:b.md", "a\\b.md", "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b", "tab\there", "dot.", "space ", "Notes./a.md", "CON", "con.md", "Nul.tar.gz",
-            "x/AUX", "COM1.txt", "lpt9", "COM0", "com¹.md", "LPT³", "CONIN$", "conout$.log", "CON .txt", "x.oxidian-part", &"x".repeat(243),
+            "x/AUX", "COM1.txt", "lpt9", "COM0", "com¹.md", "LPT³", "CONIN$", "conout$.log", "CON .txt", "x.oxidian-part", &"x".repeat(243), "OBSIDI~1/x.md", "PROGRA~12.TXT",
         ] {
             assert!(!windows_safe(bad), "{bad:?}");
         }
@@ -1186,6 +1439,34 @@ mod tests {
     }
 
     #[test]
+    fn names_this_disk_reads_without_case_follow_setups_own_rules() {
+        let files = [
+            meta("1", ".Oxidian/setup-seed.jsonl", FileKind::Blob, b"x"),
+            meta("2", ".OBSIDIAN/community-plugins.json", FileKind::Blob, b"[]"),
+            meta("3", ".obsidian/plugins/Project-Oxidian/main.js", FileKind::Blob, b"code"),
+            meta("4", "OBSIDI~1/community-plugins.json", FileKind::Blob, b"[]"),
+        ];
+        let ctx = PathContext { config_dir: ".obsidian".into(), ..PathContext::default() };
+        let plan = plan(&files, &ctx, &[]);
+        assert_eq!(plan.invalid_names, 3, "the lookalikes and the short name are left to the plugin");
+        assert_eq!(plan.own_code.iter().map(|f| f.file_id.as_str()).collect::<Vec<_>>(), ["3"], "Oxidian's code in another case is still never overwritten");
+        assert!(plan.blobs.is_empty());
+    }
+
+    #[test]
+    fn sizes_that_would_overflow_are_refused_not_wrapped() {
+        let chunk = |size: u64| ChunkRef { hash: "0".repeat(64), size };
+        let wrapping = vec![chunk(u64::MAX), chunk(5)];
+        let meta = FileMeta { file_id: "f".into(), path: "a.bin".into(), kind: FileKind::Blob, version: 1, hash: content_hash(&wrapping), size: 4, mtime: 0.0, deleted: false, chunks: wrapping };
+        assert!(!chunks_match(&meta), "u64::MAX + 5 wraps to 4");
+        let big = vec![chunk(crate::vault_api::CHUNK_MAX + 1)];
+        let meta = FileMeta { hash: content_hash(&big), size: crate::vault_api::CHUNK_MAX + 1, chunks: big, ..meta };
+        assert!(!chunks_match(&meta), "a chunk larger than a server stores");
+        let plan = Plan { blobs: vec![FileMeta { size: u64::MAX, ..meta.clone() }, FileMeta { size: 7, ..meta }], ..Plan::default() };
+        assert_eq!(plan.blob_bytes(), u64::MAX, "saturates");
+    }
+
+    #[test]
     fn case_clashes_the_first_wins() {
         let mut names = Names::default();
         assert!(names.admit("Notes/a.md"));
@@ -1220,7 +1501,10 @@ mod tests {
     fn mtime_reads_as_nodes_math_round() {
         let at = |ns: u64| SystemTime::UNIX_EPOCH + Duration::from_nanos(ns);
         assert_eq!(mtime_ms(at(1_700_000_000_123_000_000)), 1_700_000_000_123);
-        assert_eq!(mtime_ms(at(1_700_000_000_123_499_900)), 1_700_000_000_123);
+        // Node's own answers (`Math.round(sec * 1e3 + nsec / 1e6)`): a double can't hold .4999 at this size.
+        assert_eq!(mtime_ms(at(1_700_000_000_123_499_900)), 1_700_000_000_124);
+        assert_eq!(mtime_ms(at(1_700_000_000_123_499_000)), 1_700_000_000_123);
+        assert_eq!(mtime_ms(at(1_000_499_900)), 1000, "small times keep the fraction");
         assert_eq!(mtime_ms(at(1_700_000_000_123_500_000)), 1_700_000_000_124, "half rounds up, as Math.round");
         assert_eq!(mtime_ms(SystemTime::UNIX_EPOCH - Duration::from_secs(1)), 0);
         let now = 1_800_000_000_000;
@@ -1234,13 +1518,14 @@ mod tests {
 
     /**
      * The seed's exact lines (tests/fixtures/setup-seed.jsonl): the plugin's importer (sync-client setup-seed.ts)
-     * parses this same file in its own test. Kills: a field renamed, reordered or dropped, a kind word changed.
+     * parses this same file in its own test. Kills: a field renamed, reordered or dropped, and `SeedKind`'s words
+     * changed (the lines below are built with the same type the download writes).
      */
     #[test]
     fn the_seed_lines_are_the_golden() {
         let header = SeedHeader { v: 1, server: "https://sync.example.com".into(), vault: "family".into(), device_id: "d_9x".into(), made: 1_765_584_000_000 };
-        let blob = SeedLine { file_id: "f1".into(), path: "Pics/Łódź café.png".into(), kind: "blob".into(), version: 3, hash: content_hash(&[]), size: 0, mtime: 1_700_000_000_123 };
-        let note = SeedLine { file_id: "f2".into(), path: "Notes/\"quoted\".md".into(), kind: "note".into(), version: 9, hash: sha256_hex("\u{feff}a\r\n".as_bytes()), size: 6, mtime: 1_700_000_000_124 };
+        let blob = SeedLine { file_id: "f1".into(), path: "Pics/Łódź café.png".into(), kind: SeedKind::Blob, version: 3, hash: content_hash(&[]), size: 0, mtime: 1_700_000_000_123 };
+        let note = SeedLine { file_id: "f2".into(), path: "Notes/\"quoted\".md".into(), kind: SeedKind::Note, version: 9, hash: sha256_hex("\u{feff}a\r\n".as_bytes()), size: 6, mtime: 1_700_000_000_124 };
         let text = [serde_json::to_string(&header).unwrap(), serde_json::to_string(&blob).unwrap(), serde_json::to_string(&note).unwrap()].join("\n") + "\n";
         assert_eq!(text, include_str!("../tests/fixtures/setup-seed.jsonl").replace("\r\n", "\n"));
     }
@@ -1296,18 +1581,31 @@ mod tests {
         note_calls: Mutex<Vec<Vec<String>>>,
         /** Each chunk takes this long. */
         slow: Duration,
+        /** Write half of this many chunks, then fail as a dropped connection. */
+        half: AtomicU32,
+        /** Every chunk request is refused: this device was removed (403 revoked). */
+        revoked: bool,
+        /** Note ids the route lists as `large` (over its per-note cap). */
+        large: Vec<String>,
     }
 
     impl Source for Fake {
         fn chunk(&self, hash: &str, expected: u64, sink: &mut dyn Write) -> std::result::Result<u64, ApiError> {
             self.chunk_calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(self.slow);
+            if self.revoked {
+                return Err(ApiError::Status { status: 403, code: Some("revoked".into()), retry_after: None });
+            }
             if self.down || self.flaky.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err(ApiError::Status { status: 503, code: None, retry_after: None });
             }
             let bytes = &self.chunks[hash];
             if bytes.len() as u64 > expected {
                 return Err(ApiError::Malformed("long"));
+            }
+            if self.half.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                sink.write_all(&bytes[..bytes.len() / 2]).map_err(ApiError::Sink)?;
+                return Err(ApiError::Network("the connection dropped".into()));
             }
             sink.write_all(bytes).map_err(ApiError::Sink)?;
             Ok(bytes.len() as u64)
@@ -1324,6 +1622,10 @@ mod tests {
             // Two notes per answer at most, the rest `later`, as the server's budget does.
             let mut answer = NoteTexts::default();
             for id in ids {
+                if self.large.contains(id) {
+                    answer.large.push(id.clone());
+                    continue;
+                }
                 match self.notes.get(id) {
                     Some(_) if answer.notes.len() == 2 => answer.later.push(id.clone()),
                     Some((version, bytes)) => answer.notes.push(NoteText { file_id: id.clone(), version: *version, bytes: bytes.clone() }),
@@ -1382,7 +1684,23 @@ mod tests {
         let (snapshot, fake) = world(&[("b1", "Pics/cat.png", &[7u8; 10]), ("b2", "Deep/er/x.bin", b"0123456789abcdefghij")], &[("n1", "Notes/a.md", note), ("n2", "b.md", ""), ("n3", "c.md", "c")]);
         let device = device();
         let (report, calls) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
-        assert_eq!(report, Report { files_total: 5, files_done: 5, bytes_total: 30, bytes_done: 30, invalid_names: 0, case_clashes: 0, given_up: 0, notes_only: false, notes_route_missing: false, ended: Ended::Finished });
+        let expected = Report {
+            files_total: 5,
+            files_done: 5,
+            bytes_total: 30,
+            bytes_done: 30,
+            invalid_names: 0,
+            case_clashes: 0,
+            given_up: 0,
+            kept_edits: 0,
+            removed: 0,
+            large_notes: 0,
+            notes_only: false,
+            notes_route_missing: false,
+            ended: Ended::Finished,
+            refusal: None,
+        };
+        assert_eq!(report, expected);
         assert_eq!(calls.last(), Some(&(5, 5, 30, 30)));
         assert_eq!(vault.read("Notes/a.md").unwrap(), note.as_bytes(), "the note's bytes exactly: BOM, CR, CRLF, no final newline");
         assert_eq!(vault.read("b.md").unwrap(), b"");
@@ -1396,7 +1714,7 @@ mod tests {
             assert_eq!(line.mtime, 1_700_000_000_123, "the snapshot's time, set and read back");
         }
         let a = seed.iter().find(|l| l.file_id == "n1").unwrap();
-        assert_eq!((a.kind.as_str(), a.version, a.hash.as_str()), ("note", 7, sha256_hex(note.as_bytes()).as_str()), "the answer's version; the bytes' hash");
+        assert_eq!((a.kind, a.version, a.hash.as_str()), (SeedKind::Note, 7, sha256_hex(note.as_bytes()).as_str()), "the answer's version; the bytes' hash");
         let header: SeedHeader = serde_json::from_str(fs::read_to_string(vault.0.join(SEED_FILE)).unwrap().lines().next().unwrap()).unwrap();
         assert_eq!((header.server.as_str(), header.vault.as_str(), header.device_id.as_str()), ("https://s.example", "family", "d"));
         assert!(fake.note_calls.lock().unwrap().iter().all(|ids| ids.len() <= NOTE_IDS_MAX));
@@ -1511,11 +1829,138 @@ mod tests {
         assert_eq!(seed.len(), 13, "one line per file: proven lines kept, none doubled");
         assert_eq!(seed.iter().map(|l| &l.file_id).collect::<HashSet<_>>().len(), 13);
 
-        // A file changed on disk since no longer proves: it comes down again.
+        // The person edits a file and a note setup wrote, then runs setup again: both edits stay, with no line
+        // (the plugin makes a conflict copy); nothing else changes.
         fs::write(on_disk(&vault.0, "f/0.bin"), b"edited!!").unwrap();
+        fs::write(on_disk(&vault.0, "n.md"), b"my own words").unwrap();
         let (third, _) = run(&snapshot, &fake, &options);
-        assert_eq!(third.files_done, 13);
-        assert_eq!(vault.read("f/0.bin").unwrap(), vec![0u8; 8]);
+        assert_eq!((third.files_done, third.kept_edits), (11, 2));
+        assert_eq!(vault.read("f/0.bin").unwrap(), b"edited!!", "the person's edit is kept");
+        assert_eq!(vault.read("n.md").unwrap(), b"my own words");
+        let lined: HashSet<String> = vault.seed().into_iter().map(|l| l.path).collect();
+        assert!(!lined.contains("f/0.bin") && !lined.contains("n.md") && lined.len() == 11);
+    }
+
+    #[test]
+    fn a_file_the_person_made_is_never_replaced() {
+        // Kills: a download renamed over a file setup didn't write (the target is checked, not only the seed).
+        let vault = Vault::new("theirs");
+        let (snapshot, fake) = world(&[("b", "Pics/b.bin", b"server!!")], &[("n", "n.md", "server")]);
+        fs::create_dir_all(vault.0.join("Pics")).unwrap();
+        fs::write(vault.0.join("Pics").join("b.bin"), b"mine").unwrap();
+        fs::write(vault.0.join("n.md"), b"mine too").unwrap();
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.kept_edits), (0, 2));
+        assert_eq!(vault.read("Pics/b.bin").unwrap(), b"mine");
+        assert_eq!(vault.read("n.md").unwrap(), b"mine too");
+        assert!(vault.seed().is_empty());
+        assert!(fs::read_dir(vault.0.join("Pics")).unwrap().count() == 1, "no part left beside it");
+    }
+
+    #[test]
+    fn a_file_moved_on_the_server_leaves_no_copy_at_its_old_path() {
+        let vault = Vault::new("moved");
+        let (mut snapshot, fake) = world(&[("a", "Old/a.bin", b"aaaa"), ("b", "Old/b.bin", b"bbbb"), ("c", "c.bin", b"cccc")], &[]);
+        let device = device();
+        let options = options(&vault.0, &device, &[]);
+        run(&snapshot, &fake, &options);
+        // Between runs: a and b move on the server, c is deleted; the person edited b at its old path.
+        fs::write(on_disk(&vault.0, "Old/b.bin"), b"BBBB").unwrap();
+        snapshot.files[0].path = "New/a.bin".into();
+        snapshot.files[1].path = "New/b.bin".into();
+        snapshot.files[2].deleted = true;
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!(report.removed, 2, "a's old copy and the deleted c, both as setup wrote them");
+        assert!(vault.read("Old/a.bin").is_none() && vault.read("c.bin").is_none());
+        assert_eq!(vault.read("Old/b.bin").unwrap(), b"BBBB", "edited: left, with no line");
+        assert_eq!(vault.read("New/a.bin").unwrap(), b"aaaa");
+        assert_eq!(vault.read("New/b.bin").unwrap(), b"bbbb");
+        let seed = vault.seed();
+        assert_eq!(seed.iter().map(|l| l.path.as_str()).collect::<HashSet<_>>(), HashSet::from(["New/a.bin", "New/b.bin"]), "one line per file and per path");
+    }
+
+    #[test]
+    fn a_chunk_cut_off_midway_is_cut_back_and_tried_again() {
+        // Kills: the cut-back before a retry removed (half a chunk would stay in the file before the retried one).
+        let vault = Vault::new("half");
+        let data = b"0123456789abcdefghij";
+        let (snapshot, fake) = world(&[("b", "b.bin", data)], &[]);
+        fake.half.store(3, Ordering::SeqCst);
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.given_up, report.bytes_done), (1, 0, 20), "bytes thrown away aren't counted");
+        assert_eq!(vault.read("b.bin").unwrap(), data);
+        assert_eq!(vault.seed()[0].size, 20);
+    }
+
+    #[test]
+    fn a_removed_device_stops_the_whole_download_at_once() {
+        let vault = Vault::new("revoked");
+        let blobs: Vec<(String, String, Vec<u8>)> = (0..30).map(|i| (format!("b{i}"), format!("{i}.bin"), vec![1; 8])).collect();
+        let refs: Vec<(&str, &str, &[u8])> = blobs.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_slice())).collect();
+        let (snapshot, mut fake) = world(&refs, &[]);
+        fake.revoked = true;
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!(report.ended, Ended::Refused);
+        assert_eq!(report.refusal, Some(Refusal { status: 403, code: Some("revoked".into()) }));
+        assert!(fake.chunk_calls.load(Ordering::SeqCst) <= 3, "one request per worker, not five per file");
+    }
+
+    #[test]
+    fn no_progress_for_the_stall_time_stops_it() {
+        // Kills: the stall check removed (a chunk that never comes would hold setup forever).
+        let vault = Vault::new("stall");
+        let (snapshot, mut fake) = world(&[("b", "b.bin", b"abcd")], &[]);
+        fake.slow = Duration::from_millis(1500);
+        let device = device();
+        let mut options = options(&vault.0, &device, &[]);
+        options.tuning.stall = Duration::from_millis(200);
+        let started = Instant::now();
+        let (report, _) = run(&snapshot, &fake, &options);
+        assert_eq!(report.ended, Ended::Stalled);
+        assert!(vault.read("b.bin").is_none());
+        assert!(started.elapsed() < Duration::from_millis(1400) || fake.chunk_calls.load(Ordering::SeqCst) == 1);
+    }
+
+    #[test]
+    fn skip_works_while_oxidians_settings_are_being_retried() {
+        let vault = Vault::new("skipdata");
+        let (snapshot, mut fake) = world(&[(OWN_DATA, OWN_DATA, b"{}"), ("b", "b.bin", b"abcd")], &[]);
+        fake.down = true;
+        let device = device();
+        let mut options = options(&vault.0, &device, &[]);
+        options.tuning.retry_base = Duration::from_secs(5);
+        let started = Instant::now();
+        let report = download(&snapshot, &fake, &options, &mut |_, _, _, _| {}, &|| started.elapsed() > Duration::from_millis(100)).unwrap();
+        assert_eq!(report.ended, Ended::Skipped);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), 1, "nothing else was asked for");
+    }
+
+    #[test]
+    fn large_notes_are_left_to_the_plugin() {
+        let vault = Vault::new("large");
+        let (snapshot, mut fake) = world(&[], &[("n1", "a.md", "a"), ("n2", "big.md", "big")]);
+        fake.large = vec!["n2".into()];
+        let device = device();
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.large_notes, report.given_up), (1, 1, 0));
+        assert!(vault.read("big.md").is_none());
+        assert_eq!(vault.seed().len(), 1);
+    }
+
+    #[test]
+    fn oxidians_settings_counted_once_even_when_they_exclude_themselves() {
+        // Kills: data.json counted as done but not in the total (done would pass the total).
+        let vault = Vault::new("selfexcluded");
+        let data = br#"{"sync":{"exclusions":".obsidian/plugins/project-oxidian/data.json"}}"#;
+        let (snapshot, fake) = world(&[(OWN_DATA, OWN_DATA, data), ("k", "k.bin", b"kkkk")], &[]);
+        let device = device();
+        let (report, calls) = run(&snapshot, &fake, &options(&vault.0, &device, &[]));
+        assert_eq!((report.files_done, report.files_total), (2, 2));
+        assert!(calls.iter().all(|(done, total, bytes, bytes_total)| done <= total && bytes <= bytes_total), "{calls:?}");
     }
 
     #[test]
@@ -1526,8 +1971,11 @@ mod tests {
         run(&snapshot, &fake, &options(&vault.0, &device, &[]));
         let other = DeviceInfo { device_id: "other".into(), ..device.clone() };
         let calls = fake.chunk_calls.load(Ordering::SeqCst);
-        run(&snapshot, &fake, &options(&vault.0, &other, &[]));
-        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), calls + 1, "fetched again: the earlier lines were another pairing's");
+        let (report, _) = run(&snapshot, &fake, &options(&vault.0, &other, &[]));
+        // Another pairing's lines prove nothing for this one: the file there is not setup's (for this pairing) to replace.
+        assert_eq!((report.kept_edits, report.files_done), (1, 0));
+        assert_eq!(fake.chunk_calls.load(Ordering::SeqCst), calls);
+        assert!(vault.seed().is_empty(), "no line from the other pairing survives");
         assert!(fs::read_to_string(vault.0.join(SEED_FILE)).unwrap().starts_with(r#"{"v":1,"server":"https://s.example","vault":"family","deviceId":"other""#));
     }
 

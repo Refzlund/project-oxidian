@@ -127,7 +127,8 @@ pub struct Journal {
     pub code: Zeroizing<String>,
     /** The vault's name, for the person. */
     pub vault_name: String,
-    /** The vault's folder on this computer. */
+    /** The vault's folder on this computer, as UTF-16 units: a Windows path need not be valid Unicode. */
+    #[serde(with = "wide_path")]
     pub folder: PathBuf,
     /** The vault's id in obsidian.json, chosen before the claim. */
     pub app_id: String,
@@ -140,6 +141,25 @@ pub struct Journal {
     /** The vault's ids for this device, from `claimed` on. */
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub device: Option<DeviceInfo>,
+}
+
+/** A path stored as its UTF-16 units, so any Windows path (a lone surrogate too) round-trips through JSON. */
+mod wide_path {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /** @description The path's UTF-16 units. */
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(path.as_os_str().encode_wide())
+    }
+
+    /** @description The path from its UTF-16 units. */
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Vec::<u16>::deserialize(deserializer).map(|units| PathBuf::from(OsString::from_wide(&units)))
+    }
 }
 
 impl std::fmt::Debug for Journal {
@@ -439,6 +459,7 @@ mod tests {
         assert_eq!(found.choices.to_choices().quiet_days, Some(14));
         assert_eq!(found.choices.to_choices().folders, [FolderChoice { path: "Archive".into(), mode: Mode::Skip }]);
         assert_eq!((found.code.as_str(), found.claim.device_name.as_str()), (CODE, "Łukasz-PC"));
+        assert_eq!(found.folder, Path::new(r"C:\Users\x\Documents\Family"));
         assert!(!format!("{found:?}").contains(CODE), "Debug is redacted");
         held.delete().unwrap();
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "no journal, no lock file");
@@ -486,6 +507,20 @@ mod tests {
         fs::remove_dir(&staged).unwrap();
         held.write(&first).unwrap();
         assert!(!staged.exists(), "renamed, not copied");
+    }
+
+    #[test]
+    fn a_folder_that_isnt_unicode_round_trips() {
+        // Kills: the folder stored as a JSON string (serde can't write a lone surrogate: setup would abort).
+        use std::os::windows::ffi::OsStringExt;
+        let dir = Dir::new("surrogate");
+        let keys = DeviceKeys::generate();
+        let folder = PathBuf::from(std::ffi::OsString::from_wide(&[b'C' as u16, b':' as u16, b'\\' as u16, 0xD800, b'x' as u16]));
+        let mut written = journal(&keys);
+        written.folder = folder.clone();
+        let (held, _) = hold(&dir.0);
+        held.write(&written).unwrap();
+        assert_eq!(held.read().unwrap().unwrap().folder, folder);
     }
 
     #[test]

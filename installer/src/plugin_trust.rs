@@ -208,7 +208,11 @@ fn changed() -> Stopped {
 
 /** The entries of one batch and the sentence for an Obsidian that is open. */
 struct Batch {
-    /** (LevelDB key, Blink value), in the order written. Values may hold a private key: wiped on drop. */
+    /**
+     * (LevelDB key, Blink value), in the order written. Values may hold a private key: setup's own copies (these,
+     * the planned batch, the record and the log read back) are wiped after use; the log on disk keeps it, as
+     * Obsidian's own write would.
+     */
     entries: Vec<(Vec<u8>, Vec<u8>)>,
     /** What to say when Obsidian holds the lock. */
     open: &'static str,

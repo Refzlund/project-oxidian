@@ -6,10 +6,11 @@
     version, claiming the invite, signing in, the snapshot, chunks and note texts. The same routes and bodies as
     the plugin's client (packages/sync-client/src/api.ts) and the server's router (server/src/http/router.ts).
 
-    → KEY: every call goes through `http::api_agent()`, which never follows a redirect: a session token or a join
-      code never reaches another address. Each carries `x-oxidian-protocol` (`PROTOCOL_VERSION`).
+    → KEY: every call goes through `http::api_agent()`, built here and never passed in, which never follows a
+      redirect: a session token or a join code never reaches another address. Each carries `x-oxidian-protocol`.
     → KEY: secrets (the join code, the private key, signatures, the session token) never reach an error, a log line
-      or `Debug`: an `ApiError` names a status code and the server's error word, nothing it was sent.
+      or `Debug`: an `ApiError` names a status code and the server's error word, nothing it was sent. Setup's own
+      copies of them are wiped when dropped; copies made inside serde, ureq and Windows' TLS are not.
     → KEY: signing in signs `oxidian/session/v1/<vault>/<device>/<at>`, and the server refuses an `at` more than 5
       minutes from its own clock (LIMITS.clockSkewMs). On a 401 setup takes the time from the answer's `Date`
       header and signs once more; the skew it measured is kept for the finish screen (sync needs the clock right).
@@ -47,10 +48,9 @@ pub const NOTE_IDS_MAX: usize = 100;
 const SNAPSHOT_MAX: u64 = 256 << 20;
 
 /**
- * The largest `notes/texts` answer setup reads. The server stops adding notes at 4 MiB of text
- * (`LIMITS.noteTextsBytes`; base64 makes that about 5.4 MiB), but always sends the first: a single note of up to
- * `noteLiveMax` characters (about 48 MiB of UTF-8) arrives alone. Past this the answer is `TooLarge`, and that note
- * is left to the plugin, which syncs it the usual way.
+ * The largest `notes/texts` answer setup reads. The server sends at most 4 MiB of text per answer
+ * (`LIMITS.noteTextsBytes`; base64 makes that about 5.4 MiB) and never a note over 2 MiB (`noteTextsNoteMax`: those
+ * are listed in `large`). Past this the answer is `TooLarge`: a server that broke its own budget.
  */
 const NOTE_TEXTS_MAX: u64 = 16 << 20;
 
@@ -248,6 +248,8 @@ pub struct NoteTexts {
     pub missing: Vec<String>,
     /** Ids past the answer's size budget: ask again. */
     pub later: Vec<String>,
+    /** Notes over the route's per-note cap (2 MiB of text): never sent here; the plugin syncs them. */
+    pub large: Vec<String>,
 }
 
 /*
@@ -322,8 +324,8 @@ impl<R: Read> Read for Capped<R> {
  * @description The server's version and protocol (`GET /api/health`). Needs no code and no key.
  * @param server - the server's origin
  */
-pub fn health(agent: &Agent, server: &str) -> Result<Health, ApiError> {
-    let response = agent.get(format!("{}/api/health", server.trim_end_matches('/'))).header("accept", "application/json").call().map_err(network)?;
+pub fn health(server: &str) -> Result<Health, ApiError> {
+    let response = crate::http::api_agent().get(format!("{}/api/health", server.trim_end_matches('/'))).header("accept", "application/json").call().map_err(network)?;
     if !response.status().is_success() {
         return Err(refusal(response));
     }
@@ -383,8 +385,11 @@ pub const CLAIM_TRIES: u32 = 6;
  *   again after `backoff`; anything else ends it at once.
  * @param server - the join target's origin; recorded in the pairing as it is (no trailing slash)
  * @param sleep - waits between tries (`std::thread::sleep` in setup; tests pass a recorder)
+ * @returns `NoAnswer` too for a 2xx whose body can't be read: the claim may have landed, and asking again with the
+ *   same key is safe (the server answers the same ids)
  */
-pub fn claim(agent: &Agent, server: &str, vault: &str, request: &ClaimRequest, sleep: &mut dyn FnMut(Duration)) -> Claimed {
+pub fn claim(server: &str, vault: &str, request: &ClaimRequest, sleep: &mut dyn FnMut(Duration)) -> Claimed {
+    let agent = crate::http::api_agent();
     let body = ClaimBody { code: request.code, person_name: request.person_name, device_name: request.device_name, public_key: request.public_key };
     let body = Zeroizing::new(serde_json::to_vec(&body).expect("strings always serialize"));
     let url = vault_url(server, vault, "claim");
@@ -397,9 +402,11 @@ pub fn claim(agent: &Agent, server: &str, vault: &str, request: &ClaimRequest, s
             .header("accept", "application/json")
             .send(&body[..])
             .map_err(network)
-            .and_then(|response| if response.status().is_success() { read_json::<ClaimAnswer>(response, SMALL_MAX, "the claim's answer") } else { Err(refusal(response)) });
+            .and_then(|response| if response.status().is_success() { Ok(read_json::<ClaimAnswer>(response, SMALL_MAX, "the claim's answer")) } else { Err(refusal(response)) });
         let error = match answered {
-            Ok(ids) => {
+            // The vault took the claim, but its answer didn't arrive whole: resumable, never a refusal.
+            Ok(Err(e)) => return Claimed::NoAnswer(e),
+            Ok(Ok(ids)) => {
                 let server = server.trim_end_matches('/').to_string();
                 return Claimed::Joined(DeviceInfo { server, vault: vault.to_string(), person_id: ids.person_id, device_id: ids.device_id });
             }
@@ -479,17 +486,14 @@ impl std::fmt::Debug for VaultApi {
 }
 
 impl VaultApi {
-    /**
-     * @param agent - `http::api_agent()` (never follows redirects)
-     * @param build - the version Oxidian's manifest in the ready vault names
-     */
-    pub fn new(agent: Agent, device: DeviceInfo, keys: DeviceKeys, build: String) -> VaultApi {
-        VaultApi::with_clock(agent, device, keys, build, Box::new(system_clock_ms))
+    /** @param build - the version Oxidian's manifest in the ready vault names */
+    pub fn new(device: DeviceInfo, keys: DeviceKeys, build: String) -> VaultApi {
+        VaultApi::with_clock(device, keys, build, Box::new(system_clock_ms))
     }
 
     /** `new`, with the clock signing in reads (tests set it wrong to see the `Date` correction). */
-    pub fn with_clock(agent: Agent, device: DeviceInfo, keys: DeviceKeys, build: String, clock: Clock) -> VaultApi {
-        VaultApi { agent, device, keys, build, clock, state: Mutex::new(SessionState { token: None, offset_ms: 0, skew_ms: None }) }
+    pub fn with_clock(device: DeviceInfo, keys: DeviceKeys, build: String, clock: Clock) -> VaultApi {
+        VaultApi { agent: crate::http::api_agent(), device, keys, build, clock, state: Mutex::new(SessionState { token: None, offset_ms: 0, skew_ms: None }) }
     }
 
     /** @description The pairing this client signs in as. */
@@ -653,7 +657,7 @@ impl VaultApi {
             let bytes = STANDARD.decode(note.utf8.as_bytes()).map_err(|_| ApiError::Malformed("a note text that isn't base64"))?;
             notes.push(NoteText { file_id: note.file_id, version: note.version, bytes });
         }
-        Ok(NoteTexts { notes, missing: answer.missing, later: answer.later })
+        Ok(NoteTexts { notes, missing: answer.missing, later: answer.later, large: answer.large })
     }
 }
 
@@ -671,6 +675,8 @@ struct NoteTextsAnswer {
     missing: Vec<String>,
     #[serde(default)]
     later: Vec<String>,
+    #[serde(default)]
+    large: Vec<String>,
 }
 
 /** One note in `notes/texts`'s answer. */
@@ -944,13 +950,12 @@ mod tests {
             assert_eq!(request.path, "/api/health");
             Reply::json(200, serde_json::json!({ "ok": true, "protocol": 1, "version": "0.1.33", "autoUpdate": false }))
         });
-        let agent = crate::http::api_agent();
-        assert_eq!(health(&agent, &format!("{}/", server.origin)).unwrap(), Health { version: "0.1.33".into(), protocol: 1 });
+        assert_eq!(health(&format!("{}/", server.origin)).unwrap(), Health { version: "0.1.33".into(), protocol: 1 });
         assert!(server.requests("/").iter().all(|r| r.header("authorization").is_none()));
 
         let old = TestServer::start(|_| Reply::json(404, serde_json::json!({ "error": "not-found" })));
-        assert_eq!(health(&agent, &old.origin).unwrap_err().status(), Some(404));
-        assert!(matches!(health(&agent, "http://127.0.0.1:1"), Err(ApiError::Network(_))), "nothing listens on port 1");
+        assert_eq!(health(&old.origin).unwrap_err().status(), Some(404));
+        assert!(matches!(health("http://127.0.0.1:1"), Err(ApiError::Network(_))), "nothing listens on port 1");
     }
 
     #[test]
@@ -964,7 +969,7 @@ mod tests {
             }
             Reply::json(302, serde_json::json!({})).with("location", &target)
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&server), DeviceKeys::from_seed(&[1; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[1; 32]), "0.2.1".into());
         assert_eq!(api.snapshot().unwrap_err().status(), Some(302));
         assert!(elsewhere.requests("/").is_empty(), "nothing reached the other address");
     }
@@ -979,7 +984,7 @@ mod tests {
             Reply::json(200, serde_json::json!({ "personId": "p1", "deviceId": "d9" }))
         });
         let request = ClaimRequest { code: CODE, person_name: None, device_name: "Łukasz-PC", public_key: "PUB=" };
-        let Claimed::Joined(joined) = claim(&crate::http::api_agent(), &format!("{}/", server.origin), VAULT, &request, &mut |_| panic!("no retry")) else {
+        let Claimed::Joined(joined) = claim(&format!("{}/", server.origin), VAULT, &request, &mut |_| panic!("no retry")) else {
             panic!("joined")
         };
         assert_eq!(joined, DeviceInfo { server: server.origin.clone(), vault: VAULT.into(), person_id: "p1".into(), device_id: "d9".into() }, "server without its trailing slash");
@@ -1009,7 +1014,7 @@ mod tests {
             });
             let mut slept = Vec::new();
             let request = ClaimRequest { code: CODE, person_name: Some("Ann"), device_name: "PC", public_key: "PUB=" };
-            let outcome = claim(&crate::http::api_agent(), &server.origin, VAULT, &request, &mut |wait| slept.push(wait.as_secs()));
+            let outcome = claim(&server.origin, VAULT, &request, &mut |wait| slept.push(wait.as_secs()));
             let got = match &outcome {
                 Claimed::Joined(_) => "joined",
                 Claimed::InviteUsed => "used",
@@ -1025,6 +1030,14 @@ mod tests {
                 assert!(!said.contains(CODE) && !said.contains("PUB="), "no secret in an error: {said}");
             }
         }
+    }
+
+    #[test]
+    fn a_claim_whose_answer_doesnt_arrive_whole_is_resumable() {
+        // Kills: a 2xx body that can't be read reported as a refusal (the claim may have landed).
+        let server = TestServer::start(|_| Reply::bytes(200, b"{\"personId\":".to_vec()).with("content-type", "application/json"));
+        let request = ClaimRequest { code: CODE, person_name: None, device_name: "PC", public_key: "PUB=" };
+        assert!(matches!(claim(&server.origin, VAULT, &request, &mut |_| panic!("not tried again")), Claimed::NoAnswer(_)));
     }
 
     #[test]
@@ -1046,7 +1059,7 @@ mod tests {
         let slow: Clock = Box::new(|| system_clock_ms() - 600_000);
         let keys = DeviceKeys::from_seed(&[2; 32]);
         let public = keys.public_key();
-        let api = VaultApi::with_clock(crate::http::api_agent(), device(&server), keys, "0.2.1".into(), slow);
+        let api = VaultApi::with_clock(device(&server), keys, "0.2.1".into(), slow);
         assert_eq!(api.snapshot().unwrap().head, 7);
         let sessions = server.requests("/api/vaults/family/session");
         assert_eq!(sessions.len(), 2, "signed once more, at the server's time");
@@ -1087,7 +1100,7 @@ mod tests {
             }
             Reply::json(200, serde_json::json!({ "files": [], "head": 1 }))
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&server), DeviceKeys::from_seed(&[3; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[3; 32]), "0.2.1".into());
         assert_eq!(api.snapshot().unwrap().head, 1, "a 401 signs in again and sends once more");
         assert_eq!(sessions.load(Ordering::SeqCst), 2);
         api.state.lock().unwrap().token = None;
@@ -1107,7 +1120,7 @@ mod tests {
             assert!(request.path.starts_with("/api/vaults/family/chunks/"));
             Reply::bytes(200, served.clone())
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&server), DeviceKeys::from_seed(&[4; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[4; 32]), "0.2.1".into());
         let hash = "a".repeat(64);
         let mut sink = Vec::new();
         assert_eq!(api.chunk(&hash, data.len() as u64, &mut sink).unwrap(), data.len() as u64);
@@ -1126,12 +1139,12 @@ mod tests {
             assert_eq!(request.json(), serde_json::json!({ "ids": ["n1", "n2", "n3"] }));
             // A BOM, a CR and a lone surrogate's replacement: bytes, not JSON text.
             let utf8 = STANDARD.encode("\u{feff}a\r\n\u{fffd}".as_bytes());
-            Reply::json(200, serde_json::json!({ "notes": [{ "fileId": "n1", "version": 4, "utf8": utf8 }], "missing": ["n2"], "later": ["n3"] }))
+            Reply::json(200, serde_json::json!({ "notes": [{ "fileId": "n1", "version": 4, "utf8": utf8 }], "missing": ["n2"], "later": ["n3"], "large": ["n4"] }))
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&server), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
         let texts = api.note_texts(&["n1".into(), "n2".into(), "n3".into()]).unwrap();
         assert_eq!(texts.notes, [NoteText { file_id: "n1".into(), version: 4, bytes: "\u{feff}a\r\n\u{fffd}".as_bytes().to_vec() }]);
-        assert_eq!((texts.missing, texts.later), (vec!["n2".to_string()], vec!["n3".to_string()]));
+        assert_eq!((texts.missing, texts.later, texts.large), (vec!["n2".to_string()], vec!["n3".to_string()], vec!["n4".to_string()]));
         assert!(!format!("{:?}", texts.notes[0]).contains('a'), "Debug shows no text");
 
         // One note too large for an answer setup reads: TooLarge, not retried (asking again gets the same).
@@ -1142,7 +1155,7 @@ mod tests {
             let utf8 = STANDARD.encode(vec![b'x'; (NOTE_TEXTS_MAX as usize / 4) * 3 + 3]);
             Reply::json(200, serde_json::json!({ "notes": [{ "fileId": "n1", "version": 1, "utf8": utf8 }], "missing": [], "later": [] }))
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&huge), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&huge), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
         let error = api.note_texts(&["n1".into()]).unwrap_err();
         assert!(matches!(error, ApiError::TooLarge) && !error.is_retryable(), "{error}");
 
@@ -1152,7 +1165,7 @@ mod tests {
             }
             Reply::json(404, serde_json::json!({ "error": "not-found" }))
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&old), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&old), DeviceKeys::from_seed(&[5; 32]), "0.2.1".into());
         assert_eq!(api.note_texts(&["n1".into()]).unwrap_err().status(), Some(404));
     }
 
@@ -1171,7 +1184,7 @@ mod tests {
                 ]}),
             )
         });
-        let api = VaultApi::new(crate::http::api_agent(), device(&server), DeviceKeys::from_seed(&[6; 32]), "0.2.1".into());
+        let api = VaultApi::new(device(&server), DeviceKeys::from_seed(&[6; 32]), "0.2.1".into());
         let snapshot = api.snapshot().unwrap();
         assert_eq!(snapshot.head, 42);
         let [blob, note, other] = snapshot.files.as_slice() else { panic!("three files") };
