@@ -22,9 +22,14 @@
 	  decorations over one range only one is drawn: the higher-precedence one, or at equal precedence the
 	  one registered first, which is Obsidian's (measured with CodeMirror 6.43 on happy-dom; Obsidian 1.15.1
 	  adds its Live Preview decorations at default precedence, before the plugins' extensions). So Oxidian's
-	  is `Prec.highest`. Obsidian's widget is then never drawn, so MathJax doesn't run for it either. A
-	  larger replacement wins over a smaller one inside it whatever their precedence, so a table's or
+	  is `Prec.highest`. Obsidian's replacement is then never drawn, so MathJax doesn't run for it either.
+	  But while the selection touches a `$$` formula (the caret at an edge), Obsidian draws its maths AFTER
+	  the formula instead, as a preview, which no replacement ending there hides: `obsidian-preview.ts` hides
+	  it. A larger replacement wins over a smaller one inside it whatever their precedence, so a table's or
 	  callout's widget would hide Oxidian's maths even where `blockRanges` missed it.
+	→ KEY: a block has an empty line below it while the cursor is right after it (always when it ends the
+	  note, as Obsidian's own has): the caret shows there, and what is typed or entered there goes on a new
+	  line after the block (`line-below-block.ts`).
 	→ GOTCHA: the keys are `Prec.highest` too: the formatting feature's Backspace and ← (`Prec.high`,
 	  registered earlier) would otherwise see them first.
 */
@@ -35,6 +40,8 @@ import { closeFloatingField, followFloatingField, hostOfFormula, MathsWidget, op
 import { blockField, blocksOf, drawnRange, formulaField, formulasOf } from './formula-state'
 import { noteLatex } from './contexts'
 import { formulaAt, type BlockRange, type Formula } from './formulas'
+import { enterBelowBlock, hasLineBelow, lineBeforeComposition, typingBelowBlock } from './line-below-block'
+import { hideObsidianPreviews } from './obsidian-preview'
 
 /** What the maths editor needs from its host. */
 export interface MathsEditorConfig extends MathsWidgetContext {
@@ -100,7 +107,10 @@ export function mathsDecorations(state: EditorState, config: MathsEditorConfig):
 		const floating = blockOf(blocksOf(state), formula)?.kind === 'callout'
 		const covered = selectionCovers(state, formula)
 		const widget = new MathsWidget(latexOf(state, formula), formula.display, block, covered, state.readOnly, config, floating)
-		ranges.push(Decoration.replace({ widget, block }).range(from, to))
+		// Not inclusive at its end, CodeMirror draws an empty line below a block, where the cursor right after
+		// it shows (`line-below-block.ts`).
+		const lineBelow = block && hasLineBelow(state, to)
+		ranges.push(Decoration.replace({ widget, block, ...(lineBelow ? { inclusiveEnd: false } : {}) }).range(from, to))
 	}
 	return Decoration.set(ranges, true)
 }
@@ -150,11 +160,15 @@ const floatingFields = ViewPlugin.define((view) => ({
  * @returns the extension to register
  */
 export function mathsEditorExtension(config: MathsEditorConfig): Extension {
+	const drawn = decorationField(config)
 	return [
 		mathsEditorConfig.of(config),
 		formulaField,
 		blockField,
-		Prec.highest(decorationField(config)),
+		Prec.highest(drawn),
+		hideObsidianPreviews(drawn),
+		typingBelowBlock(drawn),
+		lineBeforeComposition(drawn),
 		floatingFields,
 		Prec.highest(
 			keymap.of([
@@ -162,7 +176,8 @@ export function mathsEditorExtension(config: MathsEditorConfig): Extension {
 				{ key: 'ArrowLeft', run: (view) => enterFormula(view, 'before') },
 				// Deleting next to a formula enters it rather than deleting it whole (it is one atomic range).
 				{ key: 'Delete', run: (view) => enterFormula(view, 'after') },
-				{ key: 'Backspace', run: (view) => enterFormula(view, 'before') }
+				{ key: 'Backspace', run: (view) => enterFormula(view, 'before') },
+				{ key: 'Enter', run: (view) => enterBelowBlock(view, drawn) }
 			])
 		)
 	]
