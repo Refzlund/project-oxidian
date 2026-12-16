@@ -216,7 +216,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
                 Update::Step(Step::List, StepState::Waiting),
                 Update::Step(Step::Files, StepState::Running),
             ],
-            Some(("Downloading the vault's files: 1,234 of 5,678 \u{b7} 120 MB of 3.4 GB", Some(0.12))),
+            Some(("1,234 of 5,678 files \u{b7} 120 MB of 3.4 GB", Some(0.12))),
         ),
         ("done-joined-all", vec![Update::Show { ask: 18, screen: Screen::Done(joined_all) }], None),
         ("done-joined-partial", vec![Update::Show { ask: 19, screen: Screen::Done(joined_partial) }], None),

@@ -521,7 +521,7 @@ fn cancel_during_the_download_is_a_skip_and_the_join_goes_on() {
     assert!(fake.calls().iter().any(|c| c.starts_with("register")));
     assert!(fake.skipped.load(Ordering::SeqCst), "the download heard the Cancel as its Skip");
     assert!(!ui.progress.cancelled(), "the Cancel was taken back as a Skip");
-    assert_eq!(fake.shown.lock().unwrap().as_deref(), Some("Downloading the vault's files: 3 of 12"), "the download's own progress words");
+    assert_eq!(fake.shown.lock().unwrap().as_deref(), Some("3 of 12 files"), "the download's own progress words");
 }
 
 /// A Cancel given as the download ended was meant for the download too: a Skip of nothing, never a stop of the join.
@@ -751,10 +751,11 @@ fn the_gates_are_the_protocols_and_the_plugin_meets_its_own() {
 
 #[test]
 fn the_download_says_files_and_bytes_and_weighs_a_file_like_a_mib() {
-    assert_eq!(files_progress(0, 0, 0, 0), ("Downloading the vault's files: 0 of 0".to_string(), None));
-    assert_eq!(files_progress(1234, 5678, 0, 0), ("Downloading the vault's files: 1,234 of 5,678".to_string(), Some(1234.0 / 5678.0)));
+    assert_eq!(files_progress(0, 0, 0, 0), ("0 of 0 files".to_string(), None));
+    assert_eq!(files_progress(1234, 5678, 0, 0), ("1,234 of 5,678 files".to_string(), Some(1234.0 / 5678.0)));
     let (text, fraction) = files_progress(10, 30, 120 << 20, 3_650_722_201);
-    assert_eq!(text, "Downloading the vault's files: 10 of 30 \u{b7} 120 MB of 3.4 GB");
+    assert_eq!(text, "10 of 30 files \u{b7} 120 MB of 3.4 GB");
+    assert_eq!(files_progress(0, 1, 0, 0).0, "0 of 1 file");
     let whole = 30.0 + 3_650_722_201.0 / 1_048_576.0;
     assert!((fraction.unwrap() - (10.0 + 120.0) / whole).abs() < 1e-9);
 }

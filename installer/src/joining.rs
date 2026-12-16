@@ -641,11 +641,13 @@ fn download(ui: &dyn Ui, effects: &dyn Effects, journal: &Journal, build: &str) 
 }
 
 /**
- * @description What the "Files" step shows: "Downloading the vault's files: 1,234 of 5,678 · 120 MB of 3.4 GB" and
+ * @description What the "Files" step shows under its name: "1,234 of 5,678 files · 120 MB of 3.4 GB" (the step's
+ *   name says what downloads, so the line doesn't repeat it), and
  *   how far along, counting a file and a MiB alike (notes count no bytes, as the plugin's own count does).
  */
 pub fn files_progress(done: u64, total: u64, bytes_done: u64, bytes_total: u64) -> (String, Option<f64>) {
-    let mut text = format!("Downloading the vault's files: {} of {}", count(done), count(total));
+    let noun = if total == 1 { "file" } else { "files" };
+    let mut text = format!("{} of {} {noun}", count(done), count(total));
     if bytes_total > 0 {
         text.push_str(&format!(" \u{b7} {} of {}", size(bytes_done), size(bytes_total)));
     }
