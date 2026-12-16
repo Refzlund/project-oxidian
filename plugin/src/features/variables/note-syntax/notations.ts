@@ -6,8 +6,9 @@
 	(readers plus rules, see `grammar.ts`) and adds it here; nothing else changes.
 
 	→ KEY: one language (Tasks/One maths language): a note and a spreadsheet read every notation alike. A
-	  spreadsheet's grammar has one more, its cells, ranges and named ranges (`cells.ts`), which a note has none
-	  of: that is the only difference, and it changes no text both can read.
+	  spreadsheet's grammar has two more, its cells, ranges and named ranges (`cells.ts`), which a note has none
+	  of, and `$…$` maths as an operand (`formula-maths.ts`), which a note reads as maths already: those are the
+	  only differences, and they change no text both can read.
 	→ GOTCHA: every notation widens which prose counts as a calculation (Math Q10). Run the differential
 	  test (`differential.test.ts`) and look at what it reports before adding one.
 */
@@ -18,6 +19,7 @@ import { constants } from './constants'
 import { commaInNumber, core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
+import { formulaMaths, formulaMathsAt, type MathsSpan } from './formula-maths'
 import { fractions } from './fractions'
 import { imaginary } from './imaginary'
 import { notation } from './notation'
@@ -44,12 +46,30 @@ export function notations(): Notation[] {
 	return [core, arrays, equations, imaginary, fractions, units, dates, times, notation, percentages, words, constants, questionsInWords]
 }
 
-/** The tables of each place, built once, on first use (see `notations`). */
-const built: Partial<Record<MathsPlace, Grammar>> = {}
+/**
+ * The tables of each place, built once, on first use (see `notations`). `plain sheet` is a spreadsheet's without
+ * maths written in a formula: what `formula-maths.ts` checks a `$…$` against.
+ */
+const built: Partial<Record<MathsPlace | 'plain sheet', Grammar>> = {}
 
 /** The tables of a place, building them on the first call. */
-function tablesOf(place: MathsPlace): Grammar {
-	return (built[place] ??= grammar(place === 'sheet' ? [...notations(), cells] : notations()))
+function tablesOf(place: MathsPlace | 'plain sheet'): Grammar {
+	if (place === 'note') return (built.note ??= grammar(notations()))
+	if (place === 'plain sheet') return (built[place] ??= grammar([...notations(), cells]))
+	return (built.sheet ??= grammar([...notations(), cells, formulaMaths(plainSheetReaders)]))
+}
+
+/** A spreadsheet's token readers without maths written in a formula (`formula-maths.ts`, half 2 of its rule). */
+const plainSheetReaders = () => tablesOf('plain sheet').readers
+
+/**
+ * @description The `$…$` or `$$…$$` maths a spreadsheet formula holds at `at` (`formula-maths.ts`), for the
+ * spreadsheet's editing tokenizer, which must split a formula where the grammar does. Null when none starts there.
+ * @param text - the formula's text
+ * @param at - where a token starts
+ */
+export function formulaMathsIn(text: string, at: number): MathsSpan | null {
+	return formulaMathsAt(text, at, plainSheetReaders())
 }
 
 /** The tokens of maths in a note, or null when some stretch of `text` is no token. */

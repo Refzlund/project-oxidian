@@ -63,6 +63,11 @@ export type Token = { start: number; end: number } & (
 	| { kind: 'cell'; ref: ReferenceText }
 	/** A bare word: a spreadsheet's named range (`cells.ts`; only in a spreadsheet). */
 	| { kind: 'name'; name: string }
+	/**
+	 * A `$…$` or `$$…$$` formula written inside a spreadsheet formula (`=$\frac12$*2`; `formula-maths.ts`, only in a
+	 * spreadsheet): `latex` is what is between the dollar signs.
+	 */
+	| { kind: 'maths'; latex: string }
 )
 
 /** A stretch of a question in words that the question is about (`Oct 14` in `days until Oct 14`). */
@@ -112,9 +117,16 @@ export function tokenize(text: string, readers: readonly TokenReader[], from = 0
  * `stoppedAt`, the offset of the first stretch no reader reads (where a formula's parse error points).
  * @param readers - sorted by `order`
  * @param from - where to start (see `tokenize`)
+ * @param before - tokens already read before `from`, which the readers see as what came before (a reader reading
+ *   on from the middle of a text, `formula-maths.ts`); they lead the tokens returned
  */
-export function readTokens(text: string, readers: readonly TokenReader[], from = 0): { tokens: Token[]; stoppedAt: number | null } {
-	const tokens: Token[] = []
+export function readTokens(
+	text: string,
+	readers: readonly TokenReader[],
+	from = 0,
+	before: readonly Token[] = []
+): { tokens: Token[]; stoppedAt: number | null } {
+	const tokens: Token[] = [...before]
 	const source = sourceOf(text)
 	let at = from
 	while (at < text.length) {

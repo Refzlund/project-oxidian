@@ -739,6 +739,11 @@ function holdsNewText(text: string | undefined): boolean {
 	return node !== null && text !== undefined && holdsNewNotation(node, text)
 }
 
+/** Whether `=` text is a formula only in a spreadsheet's grammar: one reading a cell or a `$…$` maths operand. */
+function readsOnlyInSheet(text: string): boolean {
+	return text.trimStart().startsWith('=') && parseStrict(text.replace(/^\s*=/, '')) === null && parseFormula(text.trim()).ok
+}
+
 /** Whether a calculation or formula's text (a leading `=` allowed) reads as a lone value, which asks nothing (rule 24). */
 function asksNothing(text: string): boolean {
 	const node = parseStrict(text.replace(/^\s*=/, ''))
@@ -922,6 +927,9 @@ function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 			if (kind === 'queries' && !was && is && fromTime(is)) continue
 			// A lone value asks nothing now, with a `=` before it or ` =` after (`={1, 2}`, `=#N/A`: rule 24).
 			if (kind === 'queries' && was && !is && itemText(was).some(asksNothing)) continue
+			// An `=` line only a spreadsheet's grammar reads (`=$A$1`, `=$1+1$`): the old copy's `isFormula` asks the live
+			// spreadsheet parser, which has cells and `$…$` maths operands (`formula-maths.ts`); a note reads neither.
+			if (kind === 'queries' && was && !is && itemText(was).some(readsOnlyInSheet)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
 		}
 	}

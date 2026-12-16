@@ -83,6 +83,11 @@ export type Node = Span &
 		| { type: 'postfix'; op: string; operand: Node }
 		/** A value converted to a unit, `5 km to mi`. `unit` is as written, as for `unit`. */
 		| { type: 'convert'; operand: Node; unit: string }
+		/**
+		 * A `$…$` or `$$…$$` formula inside a spreadsheet's formula (`=$\frac12$*2`, `note-syntax/formula-maths.ts`):
+		 * the value its LaTeX works out to, as typed maths works it out. `latex` is what is between the dollar signs.
+		 */
+		| { type: 'maths'; latex: string }
 	)
 
 /**

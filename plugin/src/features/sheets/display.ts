@@ -20,6 +20,10 @@
 	→ KEY: typed maths (`$\frac12$`) is the number it works out to (`engine/typed-maths.ts`) but shows as
 	  written, drawn typeset: in the grid, copied as text, in CSV and in the values section (`shownValue`).
 	  Its number is what references, sorting, filters, raw CSV and xlsx use.
+	→ KEY: maths asking for its answer as a note's does (`$1+1=$`, typed maths by `askingLatex`; `$1+1$ =` and
+	  `$\frac12$ + 1 =`, calculations by `findQuery`) shows as written, its maths drawn typeset, with the answer
+	  after it in a note's answer colour (`ShownText.maths`). Its value is the answer, as a named cell's is: copied
+	  as text, in CSV and in the values section it is that value.
 */
 
 import { fillCss, strokeCss } from '../../shared/colors'
@@ -27,7 +31,7 @@ import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
 import { wholeMaths } from '../variables/inline'
 import { tokenize } from './engine/tokens'
-import { isTypedFormula } from './engine/typed-maths'
+import { asksTypedAnswer, isTypedFormula } from './engine/typed-maths'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
 import type { Workbook } from './engine/workbook'
@@ -97,12 +101,17 @@ export function effectiveFormat(cell: CellData | undefined, cellOf: (row: number
 export interface ShownText {
 	/** The value in its number format; for a named cell, its input as written (emphasis markers left out). */
 	text: string
-	/** A named cell ending in ` =`: its answer, shown after `text` in a note's answer colour. */
+	/** A named cell or a calculation ending in ` =`, or maths asking (`$1+1=$`): its answer, shown after `text` in a note's answer colour. */
 	answer?: string
 	/** The colour a custom format's `[Red]`-style tag gives the value. */
 	color?: ColorName
-	/** The input is shown as written, so it lines up and overflows as text and is never read as Markdown. */
+	/** The input is shown as written, so it lines up and overflows as text and is read as Markdown only with `maths`. */
 	written: boolean
+	/**
+	 * What is written holds `$…$` maths asking for its answer as a note's does (`$1+1=$`, `$1+1$ =`): it is drawn as
+	 * Markdown, so the maths is typeset, with `answer` after it, as a note shows it. Never a named cell's.
+	 */
+	maths?: true
 }
 
 /**
@@ -112,6 +121,9 @@ export interface ShownText {
  * @example shownText('$test = SUM(B4:B6) =', 6, undefined) // { text: '$test = SUM(B4:B6) =', answer: '6', written: true }
  */
 export function shownText(input: string | undefined, value: CellValue, format: NumberFormat | undefined): ShownText {
+	const answer = () => (isBusy(value) ? busyText(value) : shownInCell(value, format).text)
+	const asking = askingMaths(input, value)
+	if (asking !== null) return { text: asking, answer: answer(), written: true, maths: true }
 	const shape = splitInput(input)
 	if (!input || shape.kind !== 'formula' || (shape.name === undefined && !shape.query) || shape.braced) {
 		const { text, color } = isBusy(value) ? { text: busyText(value), color: undefined } : shownValue(input, value, format)
@@ -120,8 +132,18 @@ export function shownText(input: string | undefined, value: CellValue, format: N
 	const { start, end } = unwrapEmphasis(input)
 	// (`\$test =` is escaped against a note's inline maths; the `\` is no more shown than the emphasis.)
 	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
-	const answer = isBusy(value) ? busyText(value) : shownInCell(value, format).text
-	return shape.asks ? { text, answer, written: true } : { text, written: true }
+	if (!shape.asks) return { text, written: true }
+	// A calculation holding maths (`$1+1$ =`) draws it typeset; a named cell's written input never: `$x =` would read as a note's assignment.
+	return shape.query && holdsMaths(text) ? { text, answer: answer(), written: true, maths: true } : { text, answer: answer(), written: true }
+}
+
+/**
+ * Typed maths asking for its answer with an `=` of its own (`$1+1=$`, `asksTypedAnswer`) as written, while it has
+ * one: its number, or a job working it out. Null otherwise (`$f(x)=$` has no number: it is text, shown as such).
+ */
+function askingMaths(input: string | undefined, value: CellValue): string | null {
+	if (typeof value !== 'number' && !isBusy(value)) return null
+	return asksTypedAnswer(input) ? typedMaths(input) : null
 }
 
 /**
@@ -132,7 +154,8 @@ export function shownText(input: string | undefined, value: CellValue, format: N
  * @param locale - a BCP 47 tag for separators and date order; default the device's
  */
 export function shownValue(input: string | undefined, value: CellValue, format: NumberFormat | undefined, locale?: string): CellDisplay {
-	const maths = typeof value === 'number' ? typedMaths(input) : null
+	// (Maths asking for its answer is that answer as text, as a calculation's cell is.)
+	const maths = typeof value === 'number' && !asksTypedAnswer(input) ? typedMaths(input) : null
 	return maths === null ? shownInCell(value, format, locale) : { text: maths }
 }
 
@@ -196,13 +219,14 @@ export function shownAsMarkdown(input: string | undefined, text: string): boolea
 }
 
 /**
- * Whether the grid draws a cell's text as Markdown (`shownAsMarkdown`): text, or typed maths shown as written
- * whatever its number. Never a named cell's written input: `$x =` would read as a note's assignment.
+ * Whether the grid draws a cell's text as Markdown (`shownAsMarkdown`): text, typed maths shown as written
+ * whatever its number, and maths asking for its answer (`ShownText.maths`). Never a named cell's written input:
+ * `$x =` would read as a note's assignment.
  * @param input - the cell's input as written
  * @param shown - what the cell shows (`shownText`)
  */
 export function drawnAsMarkdown(input: string | undefined, value: CellValue, shown: ShownText): boolean {
-	if (shown.written) return false
+	if (shown.written) return shown.maths === true && shownAsMarkdown(input, shown.text)
 	const isText = typeof value === 'string' || (typeof value === 'number' && typedMaths(input) !== null)
 	return isText && shownAsMarkdown(input, shown.text)
 }

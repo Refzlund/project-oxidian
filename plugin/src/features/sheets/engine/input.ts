@@ -19,6 +19,9 @@
 	→ NOTE: a formula may end in ` =` (`$test =SUM(B4:B6) =`, the note's "show the result" form). It is
 	  no part of the expression. A plain formula shows its value anyway; a named cell, which shows what is
 	  written, then shows the answer after it too (`asks`, see `display.ts`).
+	→ NOTE: a `$…$` formula in an expression is maths, read by the grammar (`note-syntax/formula-maths.ts`): so
+	  `=$\frac12$*2` is a formula and `$1+1$ =` a calculation. A formula ending in an `=` of its own (`$1+1=$`)
+	  has no `=` outside it: it stays a literal, typed maths asking for its answer (`typed-maths.ts`).
 */
 
 import { isCellShaped } from '../address'

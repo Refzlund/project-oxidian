@@ -11,6 +11,8 @@
 	  parseTypedInput(text)       the same for text without emphasis: what a filter's condition reads
 	  calculateTypedInput(input)  `readTypedInput` that may ask jobs: the workbook's, in the cell's own watch
 	  canBeTypedMaths(input)      whether an input may be typed maths at all (the workbook reads those in a watch)
+	  askingLatex(text)           a formula asking for its answer with an `=` of its own (`$1+1=$`), as a note reads it
+	  formulaMathsValue(latex)    a `$…$` inside a `=` formula (`=$\frac12$*2`), worked out the same way
 
 	→ KEY: only the workbook asks the maths engine for typed maths, as a cell's own calculation with its budget
 	  (`calculateTypedInput`). Every other reader (a paste's or an import's "does this read back as text", a
@@ -37,15 +39,26 @@
 	  Q5). One that asked no job (FACTORINT's) stays text, as it always did.
 	→ GOTCHA: a cell's input is read again on every load, so a text cell that held exactly such a formula
 	  loads as its number.
+	→ KEY: a formula ending in an `=` of its own (`$1+1=$`) asks for its answer, by the note's rule
+	  (`equalsInMaths`): the cell is the number the formula before that `=` works out to, shown as written with
+	  the answer after it (`display.ts`). One with no number (`$f(x)=$`, how a definition starts) stays text, as a
+	  note shows no answer for it. (`$1+1$ =`, with the `=` after the maths, is a calculation: `input.ts` reads it
+	  with `findQuery`, its `$…$` read by `note-syntax/formula-maths.ts`.)
+	→ GOTCHA: so a text cell holding exactly such a formula with a number loads as that number too.
+	→ KEY: a `$…$` inside a `=` formula (`=$1+1$`, `=$\frac12$*2`; `note-syntax/formula-maths.ts` finds it) is
+	  worked out here too (`formulaMathsValue`), reading nothing, in the formula's own job watch; there a value
+	  with no plain number (a unit, a complex number, EXACTLY's fraction) is the formula's value as it is, and an
+	  error is the formula's error, as anything in a `=` formula is.
 */
 
-import { defaultJobBudget, jobWatch, watching } from '../../math/jobs'
+import { defaultJobBudget, jobWatch, watching, type JobWatch } from '../../math/jobs'
 import { exactToNumber } from '../../math/kinds/exact'
 import { isRich } from '../../math/value'
-import { pendingJob, type Resolver } from '../../variables/expression'
+import { pendingJob, type Resolver, type Result } from '../../variables/expression'
 import { wholeMaths } from '../../variables/inline'
-import { calculateLatex } from '../../variables/latex/calculate'
+import { calculateLatex, equalsInMaths } from '../../variables/latex/calculate'
 import { toEngineValue } from '../../variables/value-crossing'
+import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { busyError, type BusyError } from '../model'
 import { functionDefinitions } from './functions/registry'
 import { readLiteral, unwrapEmphasis } from './input'
@@ -174,15 +187,55 @@ const unknownsToRead: Resolver = { ...nothingToRead, isAssigned: () => false }
 export const canBeTypedMaths = (input: string): boolean => input.includes('$')
 
 /**
+ * @description The LaTeX a typed formula asks the answer of with an `=` of its own at its end (`$1+1=$`), by the
+ * note's own rule (`equalsInMaths`: `$x \le=$`, `$a==$` and `$:=$` ask nothing), without that `=`; null for text
+ * that is no such formula. A note shows the answer after the formula; so does a cell (`display.ts` `shownText`).
+ * @param text - typed input without emphasis, trimmed
+ * @example askingLatex('$1+1=$') // '1+1'
+ * @example askingLatex('$1+1$') // null
+ */
+export function askingLatex(text: string): string | null {
+	if (!/=\s*\$+$/.test(text)) return null
+	const latex = wholeMaths(text)
+	if (latex === null) return null
+	const region = { from: 0, to: text.length, latex, display: text.startsWith('$$') }
+	return equalsInMaths(text, region)?.expression ?? null
+}
+
+/**
+ * @description Whether a cell's input is typed maths asking for its answer (`askingLatex`), inside any emphasis
+ * round it (`**$1+1=$**`): the cell is the answer's number and shows the formula with the answer after it.
+ * @param input - the cell's input as stored
+ */
+export function asksTypedAnswer(input: string | undefined): boolean {
+	if (!input?.includes('=')) return false
+	const { start, end } = unwrapEmphasis(input)
+	return askingLatex(input.slice(start, end).trim()) !== null
+}
+
+/**
  * The number typed maths works out to; `#BUSY!` with the job while a maths job works its answer out (or,
- * past `budget`, would); null when the text isn't wholly maths or has no plain number for an answer.
+ * past `budget`, would); null when the text isn't wholly maths or has no plain number for an answer. A formula
+ * asking with an `=` of its own (`$1+1=$`, `askingLatex`) is its answer's number, as a note shows it; one with no
+ * number for an answer (`$f(x)=$`, the start of a definition) stays text, as a note shows no answer for it.
  * @param budget - how many maths jobs it may post
  */
 function typedMathsValue(text: string, budget: number): number | BusyError | null {
-	const latex = wholeMaths(text)
+	const latex = askingLatex(text) ?? wholeMaths(text)
 	if (latex === null) return null
 	const watch = jobWatch(budget)
 	const result = watching(watch, () => calculateLatex(latex, nothingToRead))
+	return plainAnswer(result, watch, latex)
+}
+
+/**
+ * @description The number a cell's maths answers, by typed maths' rule; `#BUSY!` while a job works it out; null
+ * when the answer is no plain number (an error, a unit, a complex number, an exact fraction EXACTLY asked for).
+ * @param result - what `calculateLatex` gave
+ * @param watch - the watch it was worked out in, which says whether it asked a job
+ * @param latex - the LaTeX worked out, which says whether it asked for EXACTLY
+ */
+function plainAnswer(result: Result, watch: JobWatch, latex: string): number | BusyError | null {
 	const job = pendingJob(result)
 	if (job) return busyError(job, 'error' in result ? result.error : '')
 	if (!('value' in result)) return null
@@ -191,4 +244,27 @@ function typedMathsValue(text: string, budget: number): number | BusyError | nul
 	// An exact answer a job gave, not asked for, is its number; one asked for stays text (a cell's number can't hold it).
 	const unasked = watch.asked.size > 0 && !/EXACTLY/i.test(latex)
 	return isRich(result.value) && result.value.kind === 'exact' && unasked ? exactToNumber(result.value) : null
+}
+
+/**
+ * What maths written in a `=` formula reads: nothing, as typed maths (`nothingToRead`), in words that say where.
+ */
+const nothingInFormula: Resolver = {
+	variable: (name) => ({ error: `${name} has no value: maths between $ signs in a cell reads no variables` }),
+	reference: () => ({ error: 'Maths between $ signs in a cell reads no references' })
+}
+
+/**
+ * @description The value of maths written in a `=` formula (a `maths` node, `=$\frac12$*2`), worked out as typed
+ * maths works out a cell (`calculateLatex`, reading nothing) in the job watch the formula is calculated in, so a
+ * job still working makes the cell `#BUSY!` and wait. Its plain number where typed maths has one (`plainAnswer`);
+ * otherwise what the maths answered, as a `=` formula holds it (a unit, a complex number, an exact fraction), or
+ * its error, saying why.
+ * @param volatile - what RAND and NOW read: the formula's own cell's, so the maths draws as the formula does
+ * @example formulaMathsValue('1+1', source) // 2
+ */
+export function formulaMathsValue(latex: string, volatile: VolatileSource): Value {
+	const watch = jobWatch()
+	const result = watching(watch, () => withVolatile(volatile, () => calculateLatex(latex, nothingInFormula)))
+	return plainAnswer(result, watch, latex) ?? toEngineValue(result)
 }

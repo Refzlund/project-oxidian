@@ -57,6 +57,14 @@
 	{#if job.state === 'gave-up'}{' '}<span {@attach (slot) => slot.replaceChildren(tryAgainButton(job))}></span>{/if}
 {/snippet}
 
+<!-- An answer after its ` =`, in the colour and weight of a note's answer; muted while it is worked out. -->
+{#snippet answerAfter(answer: string, pending: JobRef | null)}
+	{' '}{#if pending}<span class="oxidian-sheet-pending">{answer}{@render tryAgain(pending)}</span
+		>{:else}<span class="oxidian-sheet-answer" style="color: var(--oxidian-answer-color, var(--color-orange)); font-weight: 600; font-variant-numeric: tabular-nums"
+			>{answer}</span
+		>{/if}
+{/snippet}
+
 {#snippet emphasized(marks: readonly EmphasisMark[], at: number, content: Snippet)}
 	{#if at >= marks.length}{@render content()}{:else if marks[at] === 'highlight'}<mark>{@render emphasized(marks, at + 1, content)}</mark
 		>{:else if marks[at] === 'strike'}<del>{@render emphasized(marks, at + 1, content)}</del
@@ -98,16 +106,22 @@
 					{#if cell.pending && cell.answer === null}
 						<!-- An answer still being worked out: "working…" or "gave up", muted, as in a note. -->
 						<span class="oxidian-sheet-text oxidian-sheet-pending">{cell.text}{@render tryAgain(cell.pending)}</span>
+					{:else if cell.markdown && cell.answer !== null}
+						<!-- Maths asking for its answer (`$1+1=$`): drawn typeset, the answer after it, as a note shows it. -->
+						{#snippet answer()}{@render answerAfter(cell.answer ?? '', cell.pending)}{/snippet}
+						<span class="oxidian-sheet-text"
+							><span class="oxidian-sheet-md" {@attach cellText(view.markdown, wrapInEmphasis(cell.text, cell.emphasis))}></span>{@render emphasized(
+								emphasisLayers(cell.emphasis),
+								0,
+								answer
+							)}</span
+						>
 					{:else if cell.markdown}
 						<!-- (The emphasis goes back round the text, so Obsidian renders it as it would in a note.) -->
 						<span class={['oxidian-sheet-text', 'oxidian-sheet-md']} {@attach cellText(view.markdown, wrapInEmphasis(cell.typeset ?? cell.text, cell.emphasis), cell.text)}></span>
 					{:else}
-						{#snippet written()}{cell.text}{#if cell.answer !== null}
-								<!-- A named cell's answer after its ` =`, in the colour and weight of a note's answer. -->
-								{' '}{#if cell.pending}<span class="oxidian-sheet-pending">{cell.answer}{@render tryAgain(cell.pending)}</span
-									>{:else}<span class="oxidian-sheet-answer" style="color: var(--oxidian-answer-color, var(--color-orange)); font-weight: 600; font-variant-numeric: tabular-nums"
-										>{cell.answer}</span
-									>{/if}{/if}{/snippet}
+						<!-- A named cell's or a calculation's answer after its ` =`. -->
+						{#snippet written()}{cell.text}{#if cell.answer !== null}{@render answerAfter(cell.answer, cell.pending)}{/if}{/snippet}
 						<span class="oxidian-sheet-text">{@render emphasized(emphasisLayers(cell.emphasis), 0, written)}</span>
 					{/if}
 					{#if cell.source}

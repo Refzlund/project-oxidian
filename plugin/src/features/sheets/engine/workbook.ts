@@ -68,7 +68,7 @@ import { comparesAtTop, expressionText, splitInput, type InputShape } from './in
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
-import { calculateTypedValue, canBeTypedMaths, isTypedFormula, readTypedInput } from './typed-maths'
+import { calculateTypedValue, canBeTypedMaths, formulaMathsValue, isTypedFormula, readTypedInput } from './typed-maths'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { err, isRange, sameValue, simplify, solutionsColumn, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
@@ -1457,6 +1457,8 @@ export class Workbook {
 				if (risksMarkdown(value)) cell().readsOutsideText = true
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
+			// The maths is the cell's own calculation, so RAND and NOW in it draw as the cell's do.
+			maths: (latex) => formulaMathsValue(latex, book.cellVolatile),
 			isUnknown: (name) => {
 				// A named cell is never an unknown (a template reading its own name owns it too).
 				if (book.ownerOf(name)) return false

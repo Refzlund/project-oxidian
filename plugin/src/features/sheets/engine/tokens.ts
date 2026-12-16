@@ -14,10 +14,13 @@
 	  followed by `(` is always a function name.
 	→ GOTCHA: `$Q1` is a cell and `$tax` a variable ("One formula language", point 4): a `$`
 	  word is a reference whenever it reads as one, otherwise a variable.
+	→ KEY: a `$…$` the grammar reads as maths (`=$\frac12$*2`, `note-syntax/formula-maths.ts`) is one `maths`
+	  token, found by the grammar's own rule, so nothing edits a letter inside it as a reference.
 */
 
 import { columnIndex, maxCols, maxRows } from '../address'
 import type { CellError } from '../model'
+import { formulaMathsIn } from '../../variables/note-syntax/notations'
 import { variableNameSource } from '../../variables/reference'
 import type { ReferencePart, ReferenceText } from './reference-text'
 
@@ -36,6 +39,8 @@ export type Token = { start: number; end: number; text: string } & (
 	| { kind: 'variable'; name: string }
 	/** `{{…}}` (`braced`), or `Note:A1:B2` written without braces; `raw` is the text inside. */
 	| { kind: 'external'; raw: string; braced: boolean }
+	/** A `$…$` or `$$…$$` formula inside the formula (`=$\frac12$*2`): `latex` is what is between the dollar signs. */
+	| { kind: 'maths'; latex: string }
 	| { kind: 'operator'; op: Operator }
 	| { kind: 'punctuation'; char: '(' | ')' | '{' | '}' | ',' | ';' }
 	| { kind: 'invalid' }
@@ -109,6 +114,12 @@ function readToken(text: string, i: number): Token {
 		return { ...span(i + number[0].length), kind: 'number', value: Number(number[0]) }
 	}
 
+	if (char === '$') {
+		// Maths before a reference or variable, by the grammar's own rule (`note-syntax/formula-maths.ts`), which
+		// takes only a `$…$` no reading of the formula got past: `$A$1` and `$tax*$rate` stay as they were.
+		const maths = formulaMathsIn(text, i)
+		if (maths) return { ...span(maths.end), kind: 'maths', latex: maths.latex }
+	}
 	if (char === '$' || (char === '\\' && next === '$')) {
 		const at = char === '\\' ? i + 1 : i
 		const reference = matchReference(text, at)

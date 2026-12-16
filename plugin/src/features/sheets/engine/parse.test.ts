@@ -49,6 +49,8 @@ function shape(node: Node): string {
 		case 'prefix':
 		case 'postfix':
 			return `${node.type}(${node.op} ${shape(node.operand)})`
+		case 'maths':
+			return `maths(${node.latex})`
 	}
 }
 

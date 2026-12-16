@@ -91,6 +91,14 @@ export interface EvalContext {
 	isUnknown?(name: string): boolean
 	/** Exact mode (inside EXACTLY): a function answers through its `exact` implementation where it has one. */
 	readonly exact?: boolean
+	/**
+	 * The value of maths written in a formula (a `maths` node, `=$\frac12$*2`), worked out as typed maths in a cell
+	 * is (`typed-maths.ts` `formulaMathsValue`). Absent outside a workbook (a note draws its `$…$` as maths and
+	 * calculates it its own way), where such a node is an error saying so.
+	 * → NOTE: a method of the context rather than an import here: importing `typed-maths.ts` into this module closed
+	 *   an import cycle that loaded `variables/query.ts` before a binding it reads at load time (`readsTrees`).
+	 */
+	maths?(latex: string): Value
 }
 
 /** Evaluates a syntax tree in a context. Never throws for formula problems: they come back as error values. */
@@ -150,8 +158,13 @@ export function evaluate(node: Node, ctx: EvalContext): Value {
 		case 'postfix':
 		case 'convert':
 			return notationValue(node, evaluate(node.operand, ctx))
+		case 'maths':
+			return ctx.maths ? ctx.maths(node.latex) : err('#VALUE!', mathsOnlyInCells)
 	}
 }
+
+/** Why maths written in a formula has no value outside a spreadsheet's cells (`EvalContext.maths`). */
+const mathsOnlyInCells = 'Maths between $ signs is worked out in a spreadsheet cell only'
 
 /**
  * Why ∞ has no answer outside a comparison. Without it, `∞ + 1` would join the two as text, as `+` does with
