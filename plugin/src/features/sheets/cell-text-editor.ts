@@ -159,11 +159,19 @@ const readOnlyState = (on: boolean): Extension => [EditorState.readOnly.of(on), 
 
 /**
  * @description The editor's content attributes: its label and what a phone keyboard should do (no capitals,
- * no corrections, a Done key), as the textarea had them.
+ * no corrections, a Done key), as the textarea had them. The label is for a screen reader only: Obsidian shows
+ * any `aria-label` as a hover tooltip, which would cover the cell being typed in ("Edit B2"), so it opts out.
  * @param label - what a screen reader calls it
  */
 const contentAttributes = (label: string): Extension =>
-	EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', enterkeyhint: 'done' })
+	EditorView.contentAttributes.of({
+		'aria-label': label,
+		style: '--no-tooltip: true',
+		spellcheck: 'false',
+		autocorrect: 'off',
+		autocapitalize: 'off',
+		enterkeyhint: 'done'
+	})
 
 /** Marks a change the session made (`show`): it is the session's already, so it isn't told back to it. */
 const fromSession = Annotation.define<boolean>()

@@ -148,6 +148,14 @@ describe('the text', () => {
 		expect(view.contentDOM.getAttribute('aria-label')).toBe('Edit C3')
 	})
 
+	test('Obsidian shows no tooltip of that label on hover, over the cell being typed in: the text opts out with `--no-tooltip` (mutant: no opt-out)', () => {
+		const { editor, view } = editorWith('x')
+		const noTooltip = () => window.getComputedStyle(view.contentDOM as never).getPropertyValue('--no-tooltip').trim()
+		expect([view.contentDOM.getAttribute('aria-label'), noTooltip()]).toEqual(['Edit B2', 'true'])
+		editor.setLabel('Edit C3')
+		expect([view.contentDOM.getAttribute('aria-label'), noTooltip()]).toEqual(['Edit C3', 'true'])
+	})
+
 	// (A CSV from Windows keeps `\r\n` in a cell; CodeMirror holds every line break as `\n`.)
 	test('a cell’s `\r\n` line breaks are held as `\n`, its caret within the text', () => {
 		const { editor, view } = editorWith('a\r\nb')
