@@ -5111,6 +5111,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	gap: var(--size-4-2);
 }
 
+/* A PDF's download, once sync downloads it: a bar under its words, as sync's own status shows its progress. */
+.oxidian-pdf-download-progress {
+	width: min(320px, 80%);
+}
+
 /* The pages (`render/page-layer.ts`): one world, moved by the editor's camera; only pages near the view exist. */
 .oxidian-pdf-pages {
 	position: absolute;

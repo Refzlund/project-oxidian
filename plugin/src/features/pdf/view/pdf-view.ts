@@ -24,7 +24,7 @@ import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
 import { readOwnNotes, readPageLabelsFor } from '../own/read'
-import { showWhileDownloading } from './download-status'
+import { showWhileDownloading, type DownloadStatus } from './download-status'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination, TooManyPdfsOpen } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
@@ -599,10 +599,10 @@ export class PdfEditor extends Component {
 		const engine = this.plugin.sync?.engine
 		const placeholder = engine?.placeholderOf(file.path)
 		if (engine && placeholder) {
-			// Its size, and what sync does first while the download waits for it (sync reports no progress of a
-			// download itself: `download-status.ts`).
-			const show = (text: string) => {
-				if (current()) this.#showStatus(text)
+			// Its size and what sync does first while the download waits, then a bar once sync downloads it
+			// (`download-status.ts`).
+			const show = (status: DownloadStatus) => {
+				if (current()) this.#showDownload(status)
 			}
 			const progress = () => this.plugin.sync?.progress ?? null
 			if (!(await showWhileDownloading(show, file.path, placeholder.size, progress, engine.downloadNow(file.path)))) {
@@ -801,6 +801,13 @@ export class PdfEditor extends Component {
 		if (!actions.length) return
 		const row = this.#status.createDiv({ cls: 'oxidian-pdf-status-actions' })
 		for (const [label, run] of actions) row.createEl('button', { text: label }).addEventListener('click', run)
+	}
+
+	/** Says how a PDF's download is going (`download-status.ts`): its words, and a bar once sync downloads it. */
+	#showDownload(status: DownloadStatus): void {
+		this.#showStatus(status.text)
+		if (status.fraction === null) return
+		this.#status.createEl('progress', { cls: 'oxidian-pdf-download-progress', attr: { max: '1', value: String(status.fraction), 'aria-label': 'Download progress' } })
 	}
 
 	#hideStatus(): void {

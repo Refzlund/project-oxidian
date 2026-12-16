@@ -61,10 +61,10 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, 
 	  waiting for it, or knew it with a block, or knew it without one and the text is just its frontmatter
 	  (`#mayBePlaceholder`): sync's queue is asked first (`#notHere`, `#fetchMissing`), and its answer comes
 	  after any eviction or move it holds. The placeholder keeps the note's properties, so they prove nothing.
-	→ NOTE: opening the PDF tells sync its notes are in use (`markUsed`), one mark after another, so sync's
-	  clean-up of unused files usually leaves them while the PDF is open. Not always: a clean-up that is running
-	  when they are marked writes back the marks it read before, and the PDF may stay open past sync's quiet
-	  period. A note cleared while open is waited for, never lost. Ink not saved yet can't be written then, and
+	→ NOTE: opening the PDF tells sync its notes are in use (`markUsed`), and sync keeps every mark, so its
+	  clean-up of unused files leaves them while the PDF is open, unless the PDF stays open past sync's quiet
+	  period, or the clean-up was clearing a note at the moment it was opened. A note cleared while open is
+	  waited for, never lost. Ink not saved yet can't be written then, and
 	  if the PDF closes before the note is back, it goes to a copy beside the note, said by the closing view
 	  (`#keepUnsaved`): kept, but not in the note.
 	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on

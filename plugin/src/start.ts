@@ -23,6 +23,7 @@ import { registerMath } from './features/math'
 import { registerMathsEditor } from './features/maths-editor'
 import { registerNotebookNavigator } from './features/notebook-navigator'
 import { registerPdf } from './features/pdf'
+import { registerPdfSyncMerge } from './features/pdf/store/sync-merge'
 import { registerPlots } from './features/plots'
 import { registerSheets } from './features/sheets'
 import { registerSync } from './features/sync'
@@ -72,6 +73,8 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerPdf(plugin, variables)
 	registerAutoScroll(plugin)
 	plugin.sync = registerSync(plugin)
+	// (After sync, whose merges it registers in; before sync's engine starts, on layout ready.)
+	registerPdfSyncMerge(plugin)
 	plugin.comments = registerComments(plugin)
 	registerNoteComments(plugin)
 	plugin.updates = registerUpdates(plugin)

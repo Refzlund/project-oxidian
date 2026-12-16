@@ -1,11 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import type { SyncProgress } from '@oxidian/sync-client'
-import { downloadStatus, showWhileDownloading } from './download-status'
+import { downloadStatus as statusOf, showWhileDownloading, type DownloadStatus } from './download-status'
 
 /*
-	What the PDF view says while sync downloads a PDF it keeps on demand. Sync reports no progress for one
-	file's download, so the view says the PDF's size and, honestly, what sync does first: its one queue runs that
-	before the download.
+	What the PDF view says while sync downloads a PDF it keeps on demand: the PDF's size and what sync does first
+	(its one queue runs that before the download), then a bar once sync names the PDF as the file it downloads.
 */
 
 /** Sync's progress, idle, with what a case changes. */
@@ -28,6 +27,16 @@ const progress = (changed: Partial<SyncProgress> = {}): SyncProgress => ({
 })
 
 const size = 40 * 1_048_576
+
+/** What the view says, in words alone, where no bar is shown. */
+const downloadStatus = (...args: Parameters<typeof statusOf>) => {
+	const status = statusOf(...args)
+	expect(status.fraction).toBeNull()
+	return status.text
+}
+
+/** Shown statuses, as `text` or `text | fraction` when a bar is shown. */
+const said = (status: DownloadStatus) => (status.fraction === null ? status.text : `${status.text} | ${status.fraction}`)
 
 describe('what the view says while a PDF downloads', () => {
 	test('its size, without sync to ask or while sync does nothing else', () => {
@@ -54,13 +63,52 @@ describe('what the view says while a PDF downloads', () => {
 	})
 })
 
+describe('the bar, once sync downloads the PDF itself', () => {
+	const downloading = (bytesDone: number, path = 'Paper.pdf', bytesTotal = size) => progress({ current: path, file: { path, bytesDone, bytesTotal } })
+
+	test('how much is here, in megabytes and percent', () => {
+		expect(statusOf('Paper.pdf', size, downloading(0))).toEqual({ text: 'Downloading… 0.0 MB of 40 MB (0%)', fraction: 0 })
+		expect(statusOf('Paper.pdf', size, downloading(12 * 1_048_576))).toEqual({ text: 'Downloading… 12 MB of 40 MB (30%)', fraction: 0.3 })
+		expect(statusOf('Paper.pdf', size, downloading(size))).toEqual({ text: 'Downloading… 40 MB of 40 MB (100%)', fraction: 1 })
+		// By the size sync downloads, which may differ from what the placeholder recorded.
+		expect(statusOf('Paper.pdf', size, downloading(1_048_576, 'Paper.pdf', 4 * 1_048_576))).toEqual({ text: 'Downloading… 1.0 MB of 4.0 MB (25%)', fraction: 0.25 })
+	})
+
+	test('only for this PDF: another file downloading is something sync does first', () => {
+		expect(downloadStatus('Paper.pdf', size, downloading(5, 'Other.pdf'))).toBe('Downloading… (40 MB) · first, sync finishes Other.pdf')
+		// A file of no size (a note sync brings down whole) has no bar to show.
+		expect(downloadStatus('Paper.pdf', size, downloading(0, 'Paper.pdf', 0))).toBe('Downloading… (40 MB)')
+	})
+
+	test('the bar wins over a pass sync was making: the download runs now', () => {
+		const both = { ...downloading(20 * 1_048_576), scan: { done: 3, total: 12, bytesDone: 0, bytesTotal: 0 } }
+		expect(statusOf('Paper.pdf', size, both).fraction).toBe(0.5)
+	})
+})
+
 describe('following a download', () => {
+	test('the words before, then the bar as the bytes come in', async () => {
+		const shown: string[] = []
+		let now = progress({ current: 'Notes/A.md' })
+		let finish: (done: boolean) => void = () => {}
+		const download = new Promise<boolean>((resolve) => (finish = resolve))
+		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, download, 5)
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+		now = progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: 0, bytesTotal: size } })
+		await settle()
+		now = progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: size / 2, bytesTotal: size } })
+		await settle()
+		finish(true)
+		await following
+		expect(shown).toEqual(['Downloading… (40 MB) · first, sync finishes A.md', 'Downloading… 0.0 MB of 40 MB (0%) | 0', 'Downloading… 20 MB of 40 MB (50%) | 0.5'])
+	})
+
 	test('says it at once, again as sync moves on, and stops when the download is done', async () => {
 		const shown: string[] = []
 		let now = progress({ current: 'Notes/A.md' })
 		let finish: (done: boolean) => void = () => {}
 		const download = new Promise<boolean>((resolve) => (finish = resolve))
-		const following = showWhileDownloading((text) => shown.push(text), 'Paper.pdf', size, () => now, download, 5)
+		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, download, 5)
 		expect(shown).toEqual(['Downloading… (40 MB) · first, sync finishes A.md'])
 		now = progress()
 		await new Promise((resolve) => setTimeout(resolve, 20))
@@ -78,7 +126,7 @@ describe('following a download', () => {
 	test('a failed download stops it too, and its answer is passed on', async () => {
 		const shown: string[] = []
 		let now: SyncProgress | null = null
-		expect(await showWhileDownloading((text) => shown.push(text), 'Paper.pdf', size, () => now, Promise.resolve(false), 5)).toBe(false)
+		expect(await showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, Promise.resolve(false), 5)).toBe(false)
 		expect(shown).toEqual(['Downloading… (40 MB)'])
 		now = progress({ current: 'Notes/B.md' })
 		await new Promise((resolve) => setTimeout(resolve, 20))
