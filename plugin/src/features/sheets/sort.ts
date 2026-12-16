@@ -12,13 +12,13 @@
 	  expression…), as `math/coerce.ts` says. Converting mixed units first waits for unit conversion.
 */
 
-import { formatCell, parseCell, type CellRange } from './address'
-import { shiftFormula } from './engine/refs'
+import type { CellRange } from './address'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
 import { exactText } from '../math/value-text'
 import { compareText } from './engine/values'
-import { isCellError, type CellData, type CellValue, type Spreadsheet } from './model'
+import { isCellError, type CellValue, type Spreadsheet } from './model'
+import { reorderRows } from './structure'
 
 /** One column to sort by. */
 export interface SortKey {
@@ -47,20 +47,11 @@ export function sortRange(spreadsheet: Spreadsheet, sheetId: string, range: Cell
 			}
 			return a.row - b.row
 		})
-	const newRow = new Map(sorted.map((entry, i) => [entry.row, first + i]))
 	if (sorted.every((entry, i) => entry.row === first + i)) return spreadsheet
-
-	const cells = spreadsheet.cells.map((cell): CellData => {
-		if (cell.sheet !== sheetId) return cell
-		const at = parseCell(cell.cell)
-		if (!at || at.col < range.start.col || at.col > range.end.col) return cell
-		const to = newRow.get(at.row)
-		if (to === undefined || to === at.row) return cell
-		const next: CellData = { ...cell, cell: formatCell({ row: to, col: at.col }) }
-		if (cell.input) next.input = shiftFormula(cell.input, to - at.row, 0)
-		return next
-	})
-	return { ...spreadsheet, cells }
+	// Each row's place after the sort, by its place before.
+	const order: number[] = []
+	sorted.forEach((entry, i) => (order[entry.row - first] = first + i))
+	return reorderRows(spreadsheet, sheetId, first, [range.start.col, range.end.col], order)
 }
 
 /** A value as sort reads it: a rich value as the number it stands for, else as its exact text; others as they are. */

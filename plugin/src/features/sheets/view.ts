@@ -22,6 +22,9 @@
 	→ KEY: comment threads live in the note's comments section and are written by `writeComments`, in turn
 	  with saves (`#serial`): unsaved cell changes go out in their own save first, so a reply is never held
 	  back by them; only a thread's anchor (created or deleted) is saved together with its lines.
+	→ KEY: bound live, structural changes made here go out beside the text (`liveOps`), and those another
+	  device made at the same moment as this device's own edits move the edits to their records when they
+	  arrive (`#takeIn` → `own-changes.ts`), before the merged text is shown.
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -29,7 +32,7 @@ import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
-import { refreshLiveViews, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { merge3 } from '@oxidian/content'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
@@ -40,6 +43,8 @@ import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet } from './mount'
+import { OwnChanges } from './own-changes'
+import type { SheetOp } from './sheet-ops'
 import { writeSheetWithValues } from './note-values'
 import { followSheetRename } from './rename-links'
 import { anchorCell } from './sheet-charts'
@@ -91,6 +96,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	/** The comments on the cells, once the view is open and comments are set up (`comment-host.ts`). */
 	#comments: SheetComments | null = null
 	#detachComments: (() => void) | null = null
+	/** This device's recent edits and structural changes while bound live, for other devices' changes to move (`own-changes.ts`). */
+	readonly #own = new OwnChanges()
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -128,7 +135,7 @@ export class SheetView extends TextFileView implements LiveHost {
 				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
 				app: this.app
 			},
-			() => this.#changed()
+			(next) => this.#changed(next)
 		)
 		this.#applyOptions()
 		this.scope = new Scope(this.app.scope)
@@ -193,6 +200,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#session.file = path
 		this.#session.path = path
 		this.#session.load(readSheetNote(data).spreadsheet, fresh)
+		this.#own.seen(this.#session.spreadsheet)
 		const pending = this.#pendingSubpath
 		this.#pendingSubpath = null
 		// (Only for the note the link opened: never carried over to the next note shown here.)
@@ -382,7 +390,10 @@ export class SheetView extends TextFileView implements LiveHost {
 		return this.#session
 	}
 
-	#changed() {
+	/** A change made here: `next` is the spreadsheet it made. */
+	#changed(next: Spreadsheet) {
+		// (Kept only while bound live and writable: a change that isn't sent races nothing.)
+		if (this.#live && !this.#live.readOnly) this.#own.changed(next)
 		this.#dirty = true
 		this.#pending = true
 		this.requestSave()
@@ -400,15 +411,16 @@ export class SheetView extends TextFileView implements LiveHost {
 		return this.data
 	}
 
-	liveIncoming(text: string): boolean {
+	liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean {
 		this.#writeData()
 		if (text === this.data) {
 			this.#onDisk = text
 			this.#pending = false
-			return false
+			// (Another device's structural changes may still move this device's own edits.)
+			if (!arrived) return false
 		}
-		if (text !== this.#onDisk) {
-			this.#takeIn(text)
+		if (text !== this.#onDisk || arrived) {
+			this.#takeIn(text, arrived)
 			// The disk follows (other notes read its values), though nothing here changed.
 			this.requestSave()
 		}
@@ -418,11 +430,18 @@ export class SheetView extends TextFileView implements LiveHost {
 	liveSent(text: string): void {
 		this.#onDisk = text
 		this.#pending = this.#dirty
+		this.#own.sent()
+	}
+
+	liveOps(): SheetOp[] {
+		return this.#own.take()
 	}
 
 	liveAttach(link: LiveLink | null): void {
 		this.#live = link
 		this.#session.live = link
+		// (Bound afresh, or let go: nothing made before races what comes now.)
+		this.#own.reset(this.#session.spreadsheet)
 		if (link) return
 		// Back to the disk as the base: whatever differs from it is saved.
 		this.#onDisk = this.#diskText
@@ -501,6 +520,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#dirty = true
 			this.#writeData()
 		}
+		this.#own.seen(this.#session.spreadsheet)
 		this.#pending = true
 		this.#comments?.textChanged()
 		live.changed()
@@ -509,12 +529,15 @@ export class SheetView extends TextFileView implements LiveHost {
 	/**
 	 * Takes in another version of the note (`text`, read from disk or arrived live), merging it cell by cell
 	 * with changes here not saved (or sent) yet; `text` becomes the base. Call with `data` written.
+	 * @param arrived - other devices' structural changes that came with it (live): this device's own edits they raced
+	 *   follow their records, written here and sent on as this device's change (`own-changes.ts`)
 	 */
-	#takeIn(text: string) {
+	#takeIn(text: string, arrived?: readonly LiveArrival[]) {
 		this.#noticeHandEditedValues(text)
 		const session = this.#session
 		const ours = session.spreadsheet
-		const theirs = readSheetNote(text).spreadsheet
+		const fix = arrived ? this.#own.arrived(arrived, text) : null
+		const theirs = fix?.theirs ?? readSheetNote(text).spreadsheet
 		let next: Spreadsheet
 		if (!this.#pending) {
 			next = theirs
@@ -527,10 +550,20 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#dirty = true
 			this.requestSave()
 		}
+		if (fix) {
+			const placed = this.#own.place(fix, next)
+			next = placed.spreadsheet
+			for (const message of placed.notices) new Notice(`Oxidian: ${message}`)
+			// What this device shows now differs from the note's text: it goes out as this device's change.
+			this.#dirty = true
+			this.#pending = true
+			this.requestSave()
+		}
 		this.#onDisk = text
 		// Only frontmatter or text around the sheet changed (such as the saved `variables`, or a comment
 		// thread's lines): the sheet and its undo history stay as they are.
 		if (serializeSheet(next) !== serializeSheet(ours)) session.load(next, false)
+		this.#own.seen(session.spreadsheet)
 		if (this.#dirty) this.#writeData()
 		this.#comments?.textChanged()
 	}

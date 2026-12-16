@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as Y from 'yjs';
-import { LiveText, type LiveTextView } from './live-text';
+import { LIVE_OPS_KEY, LiveText, type ArrivedOp, type LiveTextView } from './live-text';
 import type { LiveNote } from './live-notes';
 
 /** A view that records what it was handed and holds its text as is. */
@@ -48,9 +48,11 @@ function swappingNote(text: string) {
 	return {
 		note: note as unknown as LiveNote,
 		swap: () => (doc = null),
-		whole: (t: string) => {
+		/** The note whole again with `t`; `before` may add to the new document before anyone is told. */
+		whole: (t: string, before?: (doc: Y.Doc) => void) => {
 			doc = new Y.Doc();
 			doc.getText('content').insert(0, t);
+			before?.(doc);
 			for (const fn of layout) fn();
 		}
 	};
@@ -80,5 +82,193 @@ test('a local change made while the note is mid-swap is sent once it is whole, n
 	n.whole('a\n');
 	await Bun.sleep(0);
 	expect(n.note.segments()[0].toString()).toBe('a\nb\n');
+	live.close();
+});
+
+/*
+	Structural changes beside the text (`LiveTextView.ops`): two devices, each its own copy of the note's document,
+	whose updates are passed on by hand (`deliver`), so what each had received when it made a change is exact.
+*/
+
+/** A view that carries structural changes: `made` queues them, `got` records each text and the changes that came with it. */
+function carryingView(text = '') {
+	const view = {
+		text_: text,
+		made: [] as Record<string, unknown>[],
+		got: [] as { text: string; ops?: readonly ArrivedOp[] }[],
+		text() {
+			return view.text_;
+		},
+		incoming(t: string, ops?: readonly ArrivedOp[]) {
+			view.got.push({ text: t, ops });
+			view.text_ = t;
+			return false;
+		},
+		sent() {},
+		ops() {
+			return view.made.splice(0);
+		}
+	};
+	return view;
+}
+
+/** A note in the segments `docs` (one, unless several are given). */
+function noteOf(...docs: Y.Doc[]): LiveNote {
+	const texts = () => docs.map((d) => d.getText('content'));
+	return { fileId: 'f', doc: docs[0], text: texts()[0], segments: texts, keys: () => docs.map((_, i) => (i ? `f~${i}` : 'f')), onLayout() {}, awareness: null as never, level: 'edit', onClosed() {}, close() {} } as LiveNote;
+}
+
+/** Two devices with the same document; each one's view and binding. */
+function twoDevices(text: string) {
+	const a = new Y.Doc();
+	a.getText('content').insert(0, text);
+	const b = new Y.Doc();
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	const viewA = carryingView(text);
+	const viewB = carryingView(text);
+	return { a, b, viewA, viewB, liveA: new LiveText(noteOf(a), viewA), liveB: new LiveText(noteOf(b), viewB) };
+}
+
+/** Passes on to `to` everything `from` has that it lacks. */
+const deliver = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+
+/** The structural changes handed to a view so far. */
+const handed = (view: ReturnType<typeof carryingView>) => view.got.flatMap((g) => g.ops ?? []);
+
+test('a structural change goes into the document in the same update as the text it rewrote', () => {
+	const { a, viewA, liveA } = twoDevices('x\n');
+	const updates: Uint8Array[] = [];
+	a.on('update', (update: Uint8Array) => updates.push(update));
+	viewA.text_ = 'y\n';
+	viewA.made.push({ id: 'op1' });
+	liveA.sync();
+	expect(updates).toHaveLength(1);
+	// Another device that gets that one update has both.
+	const fresh = new Y.Doc();
+	Y.applyUpdate(fresh, Y.encodeStateAsUpdate(a));
+	expect(fresh.getText('content').toString()).toBe('y\n');
+	expect((fresh.getArray(LIVE_OPS_KEY).toArray() as { op: unknown }[]).map((e) => e.op)).toEqual([{ id: 'op1' }]);
+});
+
+test("a change is handed over with how many of this device's latest sends its author hadn't received", () => {
+	const { a, b, viewA, viewB, liveA, liveB } = twoDevices('x\n');
+	viewA.text_ = 'x\nfirst\n';
+	liveA.sync();
+	deliver(a, b);
+	viewA.text_ = 'x\nfirst\nsecond\n';
+	liveA.sync();
+	// Basia's change: made having received Arthur's first send, not his second.
+	viewB.made.push({ id: 'b1' });
+	viewB.text_ = `${viewB.text_}b\n`;
+	liveB.sync();
+	deliver(b, a);
+	expect(handed(viewA)).toEqual([{ op: { id: 'b1' }, unseen: 1, gap: false }]);
+	// One made after receiving both raced neither.
+	deliver(a, b);
+	viewB.made.push({ id: 'b2' });
+	liveB.sync();
+	deliver(b, a);
+	expect(handed(viewA).at(-1)).toEqual({ op: { id: 'b2' }, unseen: 0, gap: false });
+});
+
+test('a send that only removed text counts as not received until something sent after it was', () => {
+	const { a, b, viewA, viewB, liveA, liveB } = twoDevices('x\ngone\n');
+	viewA.text_ = 'x\n';
+	liveA.sync();
+	deliver(a, b);
+	// Received, but the clock can't say so: taken as raced (harmless, see `LiveText.unseen`).
+	viewB.made.push({ id: 'b1' });
+	liveB.sync();
+	deliver(b, a);
+	expect(handed(viewA).at(-1)?.unseen).toBe(1);
+	viewA.text_ = 'x\nnew\n';
+	liveA.sync();
+	deliver(a, b);
+	viewB.made.push({ id: 'b2' });
+	liveB.sync();
+	deliver(b, a);
+	expect(handed(viewA).at(-1)).toEqual({ op: { id: 'b2' }, unseen: 0, gap: false });
+});
+
+test("an author's change whose earlier ones were pruned before they arrived says so", () => {
+	const { a, b, viewA, viewB, liveB } = twoDevices('x\n');
+	for (let i = 1; i <= 12; i++) {
+		viewB.made.push({ id: `b${i}` });
+		liveB.sync();
+	}
+	// (Each binding keeps its own last 10: the first two never reach Arthur.)
+	expect(b.getArray(LIVE_OPS_KEY).length).toBe(10);
+	deliver(b, a);
+	const got = handed(viewA);
+	expect(got.map((g) => g.op.id)).toEqual(['b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10', 'b11', 'b12']);
+	expect(got.map((g) => g.gap)).toEqual([true, false, false, false, false, false, false, false, false, false]);
+});
+
+test('the array keeps at most 50 entries, the oldest going first', () => {
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, 'x\n');
+	const lives = Array.from({ length: 6 }, () => carryingView('x\n')).map((view) => ({ view, live: new LiveText(noteOf(doc), view) }));
+	for (const { view, live } of lives) {
+		for (let i = 0; i < 10; i++) {
+			view.made.push({ id: `op${i}` });
+			live.sync();
+		}
+	}
+	expect(doc.getArray(LIVE_OPS_KEY).length).toBe(50);
+});
+
+test('a note in several segments carries no structural changes, and is handed none', () => {
+	const first = new Y.Doc();
+	first.getText('content').insert(0, 'x\n');
+	const second = new Y.Doc();
+	second.getText('content').insert(0, 'y\n');
+	// Another device's entry, as if written while the note was in one segment.
+	first.getArray(LIVE_OPS_KEY).push([{ author: 'other', seq: 1, op: { id: 'o1' }, seen: Y.encodeStateVector(first) }]);
+	const view = carryingView('x\ny\n');
+	const live = new LiveText(noteOf(first, second), view);
+	first.getArray(LIVE_OPS_KEY).push([{ author: 'other', seq: 2, op: { id: 'o2' }, seen: Y.encodeStateVector(first) }]);
+	view.made.push({ id: 'mine' });
+	view.text_ = 'x\ny\nz\n';
+	live.sync();
+	expect(first.getArray(LIVE_OPS_KEY).length).toBe(2);
+	expect(handed(view)).toEqual([]);
+	expect(first.getText('content').toString() + second.getText('content').toString()).toBe('x\ny\nz\n');
+});
+
+test('a view that carries no structural changes never touches the array', () => {
+	const doc = new Y.Doc();
+	doc.getText('content').insert(0, 'x\n');
+	const view = recordingView('x\n');
+	const live = new LiveText(noteOf(doc), view);
+	view.text_ = 'x\ny\n';
+	live.sync();
+	expect(doc.share.has(LIVE_OPS_KEY)).toBe(false);
+});
+
+test("after the note's documents are started again from text, what the new ones hold is history, never handed over", async () => {
+	const n = swappingNote('a\n');
+	const view = carryingView('a\n');
+	const live = new LiveText(n.note, view);
+	n.swap();
+	// (The server's new document holds an entry from before: not a change made now.)
+	n.whole('a\n', (doc) => doc.getArray(LIVE_OPS_KEY).push([{ author: 'other', seq: 5, op: { id: 'old' }, seen: new Uint8Array([0]) }]));
+	await Bun.sleep(0);
+	n.note.segments()[0].insert(0, 'b\n');
+	await Bun.sleep(0);
+	expect(handed(view)).toEqual([]);
+	live.close();
+});
+
+test("a structural change made after the note's documents were started again with the same text is still carried", async () => {
+	const n = swappingNote('a\n');
+	const view = carryingView('a\n');
+	const live = new LiveText(n.note, view);
+	n.swap();
+	n.whole('a\n');
+	await Bun.sleep(0);
+	view.made.push({ id: 'after' });
+	view.text_ = 'a\nb\n';
+	live.sync();
+	expect((n.note.segments()[0].doc!.getArray(LIVE_OPS_KEY).toArray() as { op: unknown }[]).map((e) => e.op)).toEqual([{ id: 'after' }]);
 	live.close();
 });

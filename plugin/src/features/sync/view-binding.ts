@@ -102,11 +102,14 @@ export class ViewBindings {
 		const link = (): LiveLink => ({ changed: () => live?.changed(), awareness: note.awareness, readOnly: note.level === 'read' })
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
 		host.liveAttach(link())
+		// (Structural changes go beside the text only for a view that makes them: `liveOps`.)
+		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		live = new LiveText(note, {
 			text: () => host.liveText(),
-			incoming: (text) => host.liveIncoming(text),
+			incoming: (text, arrived) => host.liveIncoming(text, arrived),
 			sent: (text) => host.liveSent(text),
-			valid: () => host.liveFile() === path
+			valid: () => host.liveFile() === path,
+			...ops
 		})
 		this.bound.set(host, { path, live })
 		// (The note's own list: still called after this view moved on, while another pane keeps the note open.)

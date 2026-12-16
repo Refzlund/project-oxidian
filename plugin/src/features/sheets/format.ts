@@ -188,16 +188,16 @@ export function parseSheet(source: string): Spreadsheet {
 			// A later line for the same cell is dropped, not kept as broken: two people changing one cell at the
 			// same moment leave both versions as whole lines (see `LiveText`), and the first is the one every
 			// device reads; kept, the other would stay in the note for good. Drawings do the same with ids.
-			if (firstOf(seen, `cell:${cell.sheet}!${cell.cell}`)) cells.push({ line, cell })
+			if (firstOf(seen, recordKey('cell', value)!)) cells.push({ line, cell })
 			continue
 		}
 		if (kind === 'sheet') {
-			if (firstOf(seen, `sheet:${value.sheet}`)) sheets.push(value as SheetData)
+			if (firstOf(seen, recordKey(kind, value)!)) sheets.push(value as SheetData)
 			else broken.push(line)
 			continue
 		}
 		if (kind === 'name') {
-			if (firstOf(seen, `name:${(value.name as string).toLowerCase()}`)) names.push(value as NamedRangeData)
+			if (firstOf(seen, recordKey(kind, value)!)) names.push(value as NamedRangeData)
 			else broken.push(line)
 			continue
 		}
@@ -207,7 +207,7 @@ export function parseSheet(source: string): Spreadsheet {
 			// overwrite (from a newer version) is kept whole in `broken` rather than losing that key.
 			const { plot, source, on, ...rest } = value
 			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
-			if (!clashes && firstOf(seen, `chart:${plot}`)) charts.push({ line, chart: { ...rest, chart: plot as string, sheet: on as string, definition: plotDefinition(source as string) } as SheetChartData })
+			if (!clashes && firstOf(seen, recordKey(kind, value)!)) charts.push({ line, chart: { ...rest, chart: plot as string, sheet: on as string, definition: plotDefinition(source as string) } as SheetChartData })
 			else broken.push(line)
 			continue
 		}
@@ -215,11 +215,11 @@ export function parseSheet(source: string): Spreadsheet {
 			// A PDF part is held as a chart too, read and kept whole on a clash as a plot is.
 			const { pdfPart, link, on, ...rest } = value
 			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
-			if (!clashes && firstOf(seen, `chart:${pdfPart}`)) charts.push({ line, chart: { ...rest, chart: pdfPart as string, sheet: on as string, definition: pdfPartDefinition(link as string) } as SheetChartData })
+			if (!clashes && firstOf(seen, recordKey(kind, value)!)) charts.push({ line, chart: { ...rest, chart: pdfPart as string, sheet: on as string, definition: pdfPartDefinition(link as string) } as SheetChartData })
 			else broken.push(line)
 			continue
 		}
-		if (firstOf(seen, `chart:${value.chart}`)) charts.push({ line, chart: value as SheetChartData })
+		if (firstOf(seen, recordKey(kind, value)!)) charts.push({ line, chart: value as SheetChartData })
 		else broken.push(line)
 	}
 
@@ -273,7 +273,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 				(a.at?.col ?? Infinity) - (b.at?.col ?? Infinity) ||
 				compareText(a.cell.cell, b.cell.cell)
 		)
-	for (const { cell } of cells) lines.push(line(cell, cellKeys))
+	for (const { cell } of cells) lines.push(cellLine(cell)!)
 
 	// (Kept as they were but for a `<%`, as `noteJson` writes it: a newer version's line could hold one, and a
 	// note made from this sheet would hand it to Templater.)
@@ -342,6 +342,34 @@ function lineKind(value: unknown): LineKind | null {
 	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
 	return null
+}
+
+/**
+ * The record a line of a known kind holds, as duplicates are told apart (`cell:s1!B5`, `sheet:s1`,
+ * `name:total`, `chart:c1`; a plot or a PDF part is a chart), or null for the header.
+ */
+function recordKey(kind: LineKind, value: Json): string | null {
+	if (kind === 'header') return null
+	if (kind === 'cell') return cellRecordKey(value.sheet as string, formatCell(parseCell(value.cell as string)!))
+	if (kind === 'sheet') return `sheet:${value.sheet}`
+	if (kind === 'name') return `name:${(value.name as string).toLowerCase()}`
+	return `chart:${kind === 'plot' ? value.plot : kind === 'pdfPart' ? value.pdfPart : value.chart}`
+}
+
+/** A cell's record key (see `recordKey`). */
+export const cellRecordKey = (sheet: string, address: string): string => `cell:${sheet}!${address}`
+
+/** The record a block line holds (see `recordKey`), or null: the header, or a line that holds none (kept as broken). */
+export function lineKey(line: string): string | null {
+	const value = parseJson(line.trim())
+	const kind = lineKind(value)
+	return kind && isRecord(value) ? recordKey(kind, value) : null
+}
+
+/** A cell's line in the block, exactly as `serializeSheet` writes it, or null when it isn't written (nothing beyond its address). */
+export function cellLine(cell: CellData): string | null {
+	const written = withoutEmptyComments(cell)
+	return hasContent(written) ? line(written, cellKeys) : null
 }
 
 /** Records `key` in `seen`; true when it wasn't there yet. */

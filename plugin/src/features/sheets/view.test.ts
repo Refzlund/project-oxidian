@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
 import type { CommentsStore as Store } from '../comments/store.svelte'
-import { parseCell } from './address'
+import { formatCell, parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
@@ -566,30 +566,50 @@ const Y = await import('yjs')
 const { LiveText } = await import('@oxidian/sync-client')
 
 describe('two people in one spreadsheet, live', () => {
+	/** How one person's device binds: `carries: false` is an older version, which carries no structural changes beside the text. */
+	interface Device {
+		carries?: boolean
+	}
+
 	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
-	async function person(text: string, doc: InstanceType<typeof Y.Doc>) {
+	async function person(text: string, doc: InstanceType<typeof Y.Doc>, { carries = true }: Device = {}) {
 		const opened = await openView({ Budget: text }, 'Budget')
 		const ytext = doc.getText('content')
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
-		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Budget.md' })
+		// (As `ViewBindings` binds it; an older version's binding has no `ops`, so nothing goes beside the text or comes from it.)
+		const ops = carries ? { ops: () => view.liveOps() } : {}
+		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t, arrived) => view.liveIncoming(t, arrived), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Budget.md', ...ops })
 		return { ...opened, doc, ytext, live }
 	}
 
-	/** Two people with the same starting document (the server's), whose updates reach each other after `ms`. */
-	async function pair(text: string, ms = 3) {
+	/**
+	 * Two people with the same starting document (the server's), whose updates reach each other after `ms`. While
+	 * `offline()`, each one's updates wait, in order, until `online()`.
+	 */
+	async function pair(text: string, ms = 3, devices: { a?: Device; b?: Device } = {}) {
 		const first = new Y.Doc()
 		first.getText('content').insert(0, text)
 		const second = new Y.Doc()
 		Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
+		const held: (() => void)[] = []
+		let away = false
 		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
 			from.on('update', (update: Uint8Array, origin: unknown) => {
-				if (origin !== 'net') setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (origin === 'net') return
+				const deliver = () => setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+				if (away) held.push(deliver)
+				else deliver()
 			})
 		relay(first, second)
 		relay(second, first)
-		return { a: await person(text, first), b: await person(text, second) }
+		const offline = () => void (away = true)
+		const online = () => {
+			away = false
+			for (const deliver of held.splice(0)) deliver()
+		}
+		return { a: await person(text, first, devices.a), b: await person(text, second, devices.b), offline, online }
 	}
 
 	const cells = (s: { session: SessionStandIn }) => Object.fromEntries(s.session.spreadsheet.cells.map((c) => [c.cell, c.input]))
@@ -609,6 +629,181 @@ describe('two people in one spreadsheet, live', () => {
 			expect(byCell.A6).toBe("name5")
 			expect(byCell.B6).toBe('for name5')
 			expect(Object.values(byCell)).toContain('for name5')
+		}
+	})
+
+	/** Names in A1:A6, each a record; with `values`, its value beside it in B (`v1`…). */
+	const records = (values = false) => noteText(Object.fromEntries([1, 2, 3, 4, 5, 6].flatMap((n) => [[`A${n}`, `name${n}`], ...(values ? [[`B${n}`, `v${n}`]] : [])])))
+
+	/** Every row's cells by column letter, keyed by the name in its A cell: where each record's cells are. */
+	const byRecord = (side: { session: SessionStandIn }) => {
+		const rows = new Map<number, Record<string, string>>()
+		for (const { cell, input } of side.session.spreadsheet.cells) {
+			const at = parseCell(cell)!
+			rows.set(at.row, { ...rows.get(at.row), [cell.replace(/\d+$/, '')]: input ?? '' })
+		}
+		return Object.fromEntries([...rows.values()].filter((row) => row.A).map(({ A, ...rest }) => [A, rest]))
+	}
+
+	/** One of `pair`'s people. */
+	type Person = Awaited<ReturnType<typeof pair>>['a']
+
+	/** Arthur's change and Basia's at the same moment; then their updates meet. Both end with the same text. */
+	async function race(start: string, arthur: (a: Person) => void, basia: (b: Person) => void, devices: { a?: Device; b?: Device } = {}) {
+		const people = await pair(start, 20, devices)
+		arthur(people.a)
+		basia(people.b)
+		await Bun.sleep(200)
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		return people
+	}
+
+	test('a cell committed while someone deletes a row above it stays with its record, on both sides', async () => {
+		const { deleteLines } = await import('./structure')
+		const { a, b } = await race(records(), (a) => a.session.apply((s) => deleteLines(s, 's1', 'row', 2, 1)), (b) => b.session.type('B5', 'for name5'))
+		for (const side of [a, b]) {
+			expect(byRecord(side).name5).toEqual({ B: 'for name5' })
+			expect(cells(side).A4).toBe('name5')
+		}
+	})
+
+	test('a cell committed while someone moves its row up stays with its record, on both sides', async () => {
+		const { moveLines } = await import('./structure')
+		const { a, b } = await race(records(), (a) => a.session.apply((s) => moveLines(s, 's1', 'row', 4, 1, 3)), (b) => b.session.type('B5', 'for name5'))
+		for (const side of [a, b]) {
+			expect(cells(side)).toMatchObject({ A4: 'name5', B4: 'for name5', A5: 'name4' })
+			expect(cells(side).B5).toBeUndefined()
+		}
+	})
+
+	test('a cell committed while someone sorts the range holding its record stays with its record, on both sides', async () => {
+		const { sortRange } = await import('./sort')
+		const range = { start: { row: 0, col: 0 }, end: { row: 5, col: 2 } }
+		const sorted = (s: Spreadsheet) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null)
+		const { a, b } = await race(records(true), (a) => a.session.apply(sorted), (b) => b.session.type('C5', 'for name5'))
+		for (const side of [a, b]) {
+			expect(cells(side).A2).toBe('name5')
+			expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'for name5' })
+			expect(byRecord(side).name4).toEqual({ B: 'v4' })
+		}
+	})
+
+	test('a cell committed while someone inserts a column left of it stays with its record, on both sides', async () => {
+		const { insertLines } = await import('./structure')
+		const { a, b } = await race(records(true), (a) => a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1)), (b) => b.session.type('C5', 'for name5'))
+		for (const side of [a, b]) {
+			expect(byRecord(side).name5).toEqual({ C: 'v5', D: 'for name5' })
+			expect(byRecord(side).name4).toEqual({ C: 'v4' })
+		}
+	})
+
+	test('a cell committed in a row someone deletes at the same moment is written nowhere, and its author is told', async () => {
+		const { deleteLines } = await import('./structure')
+		const told = notices.length
+		const { a, b } = await race(records(), (a) => a.session.apply((s) => deleteLines(s, 's1', 'row', 4, 1)), (b) => b.session.type('B5', 'for the deleted name5'))
+		for (const side of [a, b]) {
+			expect(Object.values(cells(side))).not.toContain('for the deleted name5')
+			expect(cells(side)).toMatchObject({ A4: 'name4', A5: 'name6' })
+		}
+		expect(notices.slice(told).filter((n) => n.includes("wasn't saved: for the deleted name5"))).toHaveLength(1)
+	})
+
+	test("a cell the inserting person had already received moves with their insert and is left there (guard: only raced edits move)", async () => {
+		const { insertLines } = await import('./structure')
+		// B4 and Basia's B5 read the same: put back twice, B5 would lose the copy the insert moved down from B4.
+		const { a, b } = await pair(noteText({ ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`A${n}`, `name${n}`])), B4: 'yes' }), 20)
+		b.session.type('B5', 'yes')
+		await Bun.sleep(80)
+		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		await Bun.sleep(150)
+		expect(a.ytext.toString()).toBe(b.ytext.toString())
+		for (const side of [a, b]) expect(byRecord(side)).toMatchObject({ name4: { B: 'yes' }, name5: { B: 'yes' } })
+	})
+
+	test("a cell whose record's new place someone else wrote at the same moment keeps theirs, and its author is told (guard: never written over)", async () => {
+		const { insertLines } = await import('./structure')
+		const told = notices.length
+		// (Arthur's value goes out in the same send as his insert, so it is as new to Basia as the insert is.)
+		const arthur = (a: Person) => {
+			a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+			a.session.type('B6', "Arthur's")
+		}
+		const { a, b } = await race(records(), arthur, (b) => b.session.type('B5', "Basia's"))
+		for (const side of [a, b]) {
+			expect(byRecord(side).name5).toEqual({ B: "Arthur's" })
+			expect(Object.values(cells(side))).not.toContain("Basia's")
+		}
+		expect(notices.slice(told).filter((n) => n.includes("wasn't saved: Basia's"))).toHaveLength(1)
+	})
+
+	test('two people changing the rows at the same moment both end with one of the two changes, every value beside its record, and the other is told', async () => {
+		const { deleteLines, insertLines } = await import('./structure')
+		const told = notices.length
+		const start = records(true)
+		const people = await pair(start, 20)
+		people.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		people.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
+		await Bun.sleep(250)
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const before = readSheetNote(start).spreadsheet
+		const byAddress = (s: Spreadsheet) => Object.fromEntries(s.cells.map((c) => [c.cell, c.input]))
+		expect([byAddress(insertLines(before, 's1', 'row', 2, 1)), byAddress(deleteLines(before, 's1', 'row', 3, 1))]).toContainEqual(cells(people.a))
+		expect(cells(people.b)).toEqual(cells(people.a))
+		expect(notices.slice(told).filter((n) => n.includes('was undone'))).toHaveLength(1)
+	})
+
+	test('what the one whose row change is undone typed after it goes too, and they are told; the other keeps theirs', async () => {
+		const { deleteLines, insertLines } = await import('./structure')
+		const told = notices.length
+		const people = await pair(records(), 20)
+		// Each types beside name5 as their own change left it: row 6 after the insert, row 4 after the deletion.
+		people.a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		people.a.session.type('B6', 'by Arthur')
+		people.b.session.apply((s) => deleteLines(s, 's1', 'row', 3, 1))
+		people.b.session.type('B4', 'by Basia')
+		await Bun.sleep(250)
+		expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+		const kept = Object.values(cells(people.a)).filter((input): input is string => !!input?.startsWith('by '))
+		expect(kept).toHaveLength(1)
+		expect(byRecord(people.a).name5).toEqual({ B: kept[0] })
+		expect(cells(people.b)).toEqual(cells(people.a))
+		const lost = kept[0] === 'by Arthur' ? 'by Basia' : 'by Arthur'
+		expect(notices.slice(told).filter((n) => n.includes(`wasn't saved: ${lost}`))).toHaveLength(1)
+	})
+
+	test('with a device of an older version on either side, the race ends as it did before', async () => {
+		const { insertLines } = await import('./structure')
+		const ending = async (devices: { a?: Device; b?: Device }) => cells((await race(records(), (a) => a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1)), (b) => b.session.type('B5', 'for name5'), devices)).a)
+		const before = await ending({ a: { carries: false }, b: { carries: false } })
+		// (Before: the value stays at B5, beside name4, which took name5's place.)
+		expect(before).toMatchObject({ A5: 'name4', B5: 'for name5' })
+		expect(await ending({ a: { carries: false } })).toEqual(before)
+		expect(await ending({ b: { carries: false } })).toEqual(before)
+	})
+
+	test('edits made offline while the other person inserted a row and sorted each end beside their record when the two meet', async () => {
+		const { insertLines } = await import('./structure')
+		const { sortRange } = await import('./sort')
+		const people = await pair(records(), 5)
+		const { a, b } = people
+		people.offline()
+		b.session.type('B5', 'by name5')
+		await Bun.sleep(10)
+		b.session.type('C3', 'by name3')
+		await Bun.sleep(10)
+		b.session.type('B2', 'by name2')
+		a.session.apply((s) => insertLines(s, 's1', 'row', 2, 1))
+		await Bun.sleep(10)
+		const range = { start: { row: 0, col: 0 }, end: { row: 6, col: 2 } }
+		a.session.apply((s) => sortRange(s, 's1', range, [{ col: 0, descending: true }], false, (row, col) => s.cells.find((c) => c.cell === formatCell({ row, col }))?.input ?? null))
+		await Bun.sleep(10)
+		people.online()
+		await Bun.sleep(200)
+		expect(a.ytext.toString()).toBe(b.ytext.toString())
+		for (const side of [a, b]) {
+			expect(cells(side).A1).toBe('name6')
+			expect(byRecord(side)).toMatchObject({ name5: { B: 'by name5' }, name3: { C: 'by name3' }, name2: { B: 'by name2' } })
+			expect(Object.values(byRecord(side)).flatMap((row) => Object.values(row))).toHaveLength(3)
 		}
 	})
 

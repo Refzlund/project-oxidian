@@ -1,0 +1,73 @@
+/*
+	──────────────────────────────
+	  Doing a structural change again
+	──────────────────────────────
+	Another device's structural change (`sheet-ops.ts`), done again here with the very functions its author's
+	command used, so the result is the same to the letter: on a whole spreadsheet, or on one cell alone to learn
+	where it went and what its formula became.
+
+	→ KEY: one cell alone moves, and its formula is rewritten, as it would be among all the others: each change
+	  here reads only the cell's own address and formula and the sheets' names (`changeLines`, `moveCells`,
+	  `reorderRows`). The one difference: a row moved onto a cell holding comments gives the moved cell those
+	  comments too (`moveCells`), which alone it can't.
+*/
+
+import { cellLine, lineKey, serializeSheet } from './format'
+import type { CellData, Spreadsheet } from './model'
+import type { LineOp } from './sheet-ops'
+import { deleteLines, insertLines, moveLines, reorderRows } from './structure'
+
+/** `spreadsheet` with `op` done to it, as its author's command did it. Its sheet must be there. */
+export function replayOp(spreadsheet: Spreadsheet, op: LineOp): Spreadsheet {
+	if (op.kind === 'rows') return reorderRows(spreadsheet, op.sheet, op.first, op.cols, op.order)
+	if (op.kind === 'move') return moveLines(spreadsheet, op.sheet, op.axis, op.at, op.count, op.to)
+	return op.count > 0 ? insertLines(spreadsheet, op.sheet, op.axis, op.at, op.count) : deleteLines(spreadsheet, op.sheet, op.axis, op.at, -op.count)
+}
+
+/**
+ * Where `op` takes one cell, and what it makes of it (its formula's references rewritten), or null when it
+ * deletes it.
+ * @param sheets - the spreadsheet whose sheets (their ids and names) the change is done among; its cells don't matter
+ */
+export function movedCell(sheets: Spreadsheet, cell: CellData, op: LineOp): CellData | null {
+	const alone: Spreadsheet = { ...sheets, cells: [cell], names: [], charts: [], broken: [] }
+	return replayOp(alone, op).cells.find((c) => c.sheet === cell.sheet) ?? null
+}
+
+/** Where `op` takes the cell at `address` on `sheet` (null: deleted). */
+export function movedAddress(sheets: Spreadsheet, sheet: string, address: string, op: LineOp): string | null {
+	return movedCell(sheets, { sheet, cell: address }, op)?.cell ?? null
+}
+
+/** Whether two cells (or none) say the same, as their lines in the block do: a cell with nothing in it is none. */
+export function sameCell(a: CellData | null | undefined, b: CellData | null | undefined): boolean {
+	return (a ? cellLine(a) : null) === (b ? cellLine(b) : null)
+}
+
+/** The lines a spreadsheet's block holds, by the record each holds (`lineKey`): the header and broken lines left out. */
+export function linesByRecord(spreadsheet: Spreadsheet): Map<string, string> {
+	const lines = new Map<string, string>()
+	for (const line of serializeSheet(spreadsheet).split('\n')) {
+		const key = lineKey(line)
+		if (key) lines.set(key, line)
+	}
+	return lines
+}
+
+/**
+ * A hash of the whole spreadsheet as its block writes it (cyrb53): two devices holding the same spreadsheet get the
+ * same, so a change can be done again here only on the spreadsheet its author made it on.
+ */
+export function sheetHash(spreadsheet: Spreadsheet): string {
+	const text = serializeSheet(spreadsheet)
+	let h1 = 0xdeadbeef
+	let h2 = 0x41c6ce57
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i)
+		h1 = Math.imul(h1 ^ code, 2654435761)
+		h2 = Math.imul(h2 ^ code, 1597334677)
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}

@@ -12,10 +12,41 @@
 	  the same moment get a deterministic winner, not letters of both mixed.
 	→ GOTCHA: every incoming text is handed over synchronously, before anything else runs, so the view's base
 	  is always the document's text when it next sends: its diff then can't undo an edit it never saw.
+	→ KEY: a view may also carry STRUCTURAL changes beside its text (`LiveTextView.ops`). Inserting a row in a
+	  spreadsheet rewrites the address of every cell line below it, so an edit another device made at the same
+	  moment, merged by Yjs, lands beside the wrong record. Each such change goes into the `live-ops` array of the
+	  note's first segment document IN THE SAME TRANSACTION as the text it rewrote, so one update carries both,
+	  with the document's state vector as the view's text had it when the change was made (`seen`). A device
+	  receiving it learns how many of its own latest sends the author hadn't seen (`ArrivedOp.unseen`): the edits
+	  in those were made at the same moment, against the text before the change, and the view, which knows
+	  exactly which edits were its own, moves them.
+	→ GOTCHA: carried only for a note in ONE segment. A later segment's document has its own client id and
+	  clocks, which `seen` doesn't cover, so a note in several segments carries none and its view merges texts
+	  alone, as before. A server rebuild from text (a split, a new epoch) starts documents without the array:
+	  `onLayout` starts the bookkeeping afresh, and nothing older is handed over.
 */
 
-import { joinTexts, setSegmentsText } from '@oxidian/notes';
+import { joinTexts, setSegmentsText, Y } from '@oxidian/notes';
 import type { LiveNote } from './live-notes';
+
+/** The array, in a note's first segment document, that carries views' structural changes beside its text. */
+export const LIVE_OPS_KEY = 'live-ops';
+
+/** A view's structural change, as it goes into the document: plain JSON, opaque to the binding. */
+export type LiveOp = Record<string, unknown>;
+
+/** Another device's structural change, as handed to the view (`LiveTextView.incoming`). */
+export interface ArrivedOp {
+	/** The change, as its author's view made it. */
+	op: LiveOp;
+	/**
+	 * How many of this binding's latest sends (`LiveTextView.sent`) its author had NOT received when making it:
+	 * the edits in those were made at the same moment as it, against the text before it.
+	 */
+	unseen: number;
+	/** Some of its author's earlier changes never reached this binding (pruned before they could): what they did is unknown. */
+	gap: boolean;
+}
 
 /** What a view that shows a note (not as text) gives the binding. */
 export interface LiveTextView {
@@ -24,9 +55,10 @@ export interface LiveTextView {
 	/**
 	 * Another device's text of the note arrived (or the document's text at binding). The view merges it into
 	 * what it shows, keeping its own changes not yet sent, and takes `text` as its new base.
+	 * @param ops - other devices' structural changes that arrived with it, oldest first (only for a view with `ops`)
 	 * @returns whether the view still holds changes `text` lacks (they are then sent at once)
 	 */
-	incoming(text: string): boolean;
+	incoming(text: string, ops?: readonly ArrivedOp[]): boolean;
 	/** The document now holds `text`, this view's own changes included: its new base. */
 	sent(text: string): void;
 	/**
@@ -34,7 +66,38 @@ export interface LiveTextView {
 	 * go), nothing more goes either way: its text would be the other note's.
 	 */
 	valid?(): boolean;
+	/**
+	 * The structural changes the view made since it was last asked, each to go into the document beside the text
+	 * it rewrote (see the section note). Asked before every text is taken in and before every send. A view
+	 * without it never touches the array, and is never handed changes.
+	 */
+	ops?(): LiveOp[];
 }
+
+/** One entry of the array. */
+interface OpEntry {
+	/** The binding that made it (a random name per `LiveText`), and its count there: 1, 2, 3… */
+	author: string;
+	seq: number;
+	/** The view's change. */
+	op: LiveOp;
+	/** The first segment document's state vector as the view's text had it when the change was made. */
+	seen: Uint8Array;
+}
+
+/** Each binding keeps its own last this many entries; the array keeps at most `KEPT_ALL`, the oldest going first. */
+const KEPT_OWN = 10;
+const KEPT_ALL = 50;
+/** Sends remembered for `ArrivedOp.unseen`: past this, an edit is taken as seen by everyone. */
+const KEPT_SENDS = 200;
+
+const isEntry = (value: unknown): value is OpEntry => {
+	const entry = value as Partial<OpEntry> | null;
+	return typeof entry?.author === 'string' && typeof entry.seq === 'number' && entry.seen instanceof Uint8Array && typeof entry.op === 'object' && entry.op !== null;
+};
+
+/** An entry's identity: its author and count. */
+const entryKey = (entry: OpEntry): string => `${entry.author}:${entry.seq}`;
 
 /**
  * One view bound to one open note. Call `changed()` on every local change; `close()` when the view lets the
@@ -48,6 +111,19 @@ export class LiveText {
 	private stops: (() => void)[] = [];
 	private queued = false;
 	private closed = false;
+	/** This binding's name in the array, and how many entries it has made. */
+	private readonly author = Math.random().toString(36).slice(2, 12);
+	private seq = 0;
+	/** Structural changes taken from the view, with what it had seen, waiting for the next send. */
+	private outbox: OpEntry[] = [];
+	/** The first segment document's state vector when `base` was last its text; null while not known. */
+	private baseState: Uint8Array | null = null;
+	/** This binding's latest sends: the first segment's client id, and its clock before and after each. */
+	private sends: { client: number; start: number; end: number }[] = [];
+	/** Entries already handed over (or there when bound), by `entryKey`. */
+	private readonly known = new Set<string>();
+	/** The last count seen from each author. */
+	private readonly lastSeq = new Map<string, number>();
 
 	constructor(
 		readonly note: LiveNote,
@@ -56,9 +132,13 @@ export class LiveText {
 		// (Bound mid-swap, the base is empty until the note is whole again: `onLayout` then hands its text over.)
 		const whole = note.ready?.() !== false;
 		this.base = whole ? joinTexts(note.segments()) : '';
+		this.startOps();
+		if (whole) this.baseState = this.stateNow();
 		this.watch();
 		note.onLayout(() => {
 			if (this.closed) return;
+			// Other documents: what the old ones' clocks said means nothing in them.
+			this.startOps();
 			this.watch();
 			this.schedule();
 		});
@@ -86,16 +166,23 @@ export class LiveText {
 	}
 
 	/**
-	 * Hands the document's text to the view when it moved on since the view's base.
+	 * Hands the document's text to the view when it moved on since the view's base, with any structural
+	 * changes that arrived.
 	 * @returns whether the view then holds changes the document lacks
 	 */
 	private take(): boolean {
 		// Mid-swap (the note started again from the server): nothing to read yet; `onLayout` brings us back.
 		if (this.note.ready?.() === false) return false;
+		// The view's own changes so far were made against the base this replaces.
+		this.collect();
 		const now = joinTexts(this.note.segments());
-		if (now === this.base) return false;
+		const arrived = this.arrivals();
+		// The view's base is the document's text either way: what the document holds now is what it has seen (and
+		// after a layout change, the first state it is known to have).
+		this.baseState = this.stateNow();
+		if (now === this.base && !arrived.length) return false;
 		this.base = now;
-		return this.view.incoming(now);
+		return this.view.incoming(now, arrived.length ? arrived : undefined);
 	}
 
 	close(): void {
@@ -106,13 +193,31 @@ export class LiveText {
 		this.note.close();
 	}
 
-	/** Writes the view's text into the document (its base is the document's text: see the GOTCHA above). */
+	/**
+	 * Writes the view's text into the document (its base is the document's text: see the GOTCHA above), with its
+	 * structural changes beside it in the same transaction.
+	 */
 	private push(): void {
 		if (this.note.ready?.() === false) return;
+		this.collect();
 		const text = this.view.text();
-		if (this.readOnly || text === this.base) return;
-		setSegmentsText(this.note.segments(), text, this.origin, true);
-		this.base = joinTexts(this.note.segments());
+		if (this.readOnly) this.outbox = [];
+		if (this.readOnly || (text === this.base && !this.outbox.length)) return;
+		const segments = this.note.segments();
+		const first = segments[0].doc!;
+		const client = first.clientID;
+		const start = Y.getState(first.store, client);
+		// One transaction: the text the changes rewrote and the changes themselves reach everyone in one update.
+		first.transact(() => {
+			setSegmentsText(segments, text, this.origin, true);
+			this.send();
+		}, this.origin);
+		const textChanged = text !== this.base;
+		this.base = joinTexts(segments);
+		this.baseState = this.stateNow();
+		if (!textChanged) return;
+		this.sends.push({ client, start, end: Y.getState(first.store, client) });
+		if (this.sends.length > KEPT_SENDS) this.sends.shift();
 		this.view.sent(this.base);
 	}
 
@@ -140,5 +245,110 @@ export class LiveText {
 			this.stops.push(() => doc.off('update', fn));
 		}
 	}
-}
 
+	// ── Structural changes beside the text (see the section note) ──
+
+	/** The array, when the view carries changes and the note is whole and in one segment; else null. */
+	private opsArray(): Y.Array<unknown> | null {
+		if (!this.view.ops || this.note.ready?.() === false) return null;
+		const segments = this.note.segments();
+		return segments.length === 1 ? segments[0].doc!.getArray(LIVE_OPS_KEY) : null;
+	}
+
+	/** The first segment document's state vector now, when the view carries changes (else null: nothing reads it). */
+	private stateNow(): Uint8Array | null {
+		return this.opsArray() ? Y.encodeStateVector(this.note.segments()[0].doc!) : null;
+	}
+
+	/**
+	 * Starts the bookkeeping afresh (bound, or other documents after a layout change): what the array holds now is
+	 * history, never handed over, and the view's changes made before were made against a text this binding never had.
+	 */
+	private startOps(): void {
+		this.sends = [];
+		this.outbox = [];
+		this.known.clear();
+		this.lastSeq.clear();
+		this.baseState = null;
+		this.view.ops?.();
+		const array = this.opsArray();
+		if (array) for (const entry of array.toArray()) if (isEntry(entry)) this.remember(entry);
+	}
+
+	/** Takes the view's new structural changes for the next send, each with the state its text had when it was made. */
+	private collect(): void {
+		const ops = this.view.ops?.();
+		// Not carried (a reader's, a note in several segments, or made before the base was known): merged as text only.
+		if (!ops?.length || this.readOnly || !this.baseState || !this.opsArray()) return;
+		for (const op of ops) this.outbox.push({ author: this.author, seq: ++this.seq, op, seen: this.baseState });
+	}
+
+	/** Adds the waiting entries to the array and prunes it: inside the send's transaction. */
+	private send(): void {
+		const entries = this.outbox;
+		this.outbox = [];
+		const array = this.opsArray();
+		if (!array || !entries.length) return;
+		array.push(entries);
+		for (const entry of entries) this.remember(entry);
+		const all = array.toArray();
+		const own = all.flatMap((entry, i) => (isEntry(entry) && entry.author === this.author ? [i] : []));
+		const drop = new Set(own.slice(0, Math.max(0, own.length - KEPT_OWN)));
+		for (let i = 0; i < all.length && all.length - drop.size > KEPT_ALL; i++) drop.add(i);
+		for (const i of [...drop].sort((a, b) => b - a)) array.delete(i, 1);
+	}
+
+	/** Entries of other bindings not handed over yet, oldest first, each with what its author had seen. */
+	private arrivals(): ArrivedOp[] {
+		const array = this.opsArray();
+		if (!array) return [];
+		const present = new Set<string>();
+		const arrived: ArrivedOp[] = [];
+		for (const entry of array.toArray()) {
+			if (!isEntry(entry)) continue;
+			const key = entryKey(entry);
+			present.add(key);
+			if (this.known.has(key)) continue;
+			const gap = entry.seq !== (this.lastSeq.get(entry.author) ?? 0) + 1;
+			this.remember(entry);
+			if (entry.author === this.author) continue;
+			const unseen = this.unseen(entry.seen);
+			// A state vector that doesn't read: which edits it raced can't be told, so the view merges it as text alone.
+			if (unseen === null) console.warn(`[Oxidian] Live note: ignored another device's structural change whose state can't be read (${key})`);
+			else arrived.push({ op: entry.op, unseen, gap });
+		}
+		// (Pruned entries never come back: forgetting them keeps this as small as the array.)
+		for (const key of this.known) if (!present.has(key)) this.known.delete(key);
+		return arrived;
+	}
+
+	/** Notes an entry as handed over (or history), and its author's count. */
+	private remember(entry: OpEntry): void {
+		this.known.add(entryKey(entry));
+		this.lastSeq.set(entry.author, Math.max(this.lastSeq.get(entry.author) ?? 0, entry.seq));
+	}
+
+	/**
+	 * How many of this binding's latest sends a device whose document had `seen` had not received, or null when
+	 * `seen` isn't a state vector.
+	 */
+	private unseen(seen: Uint8Array): number | null {
+		let state: Map<number, number>;
+		try {
+			state = Y.decodeStateVector(seen);
+		} catch (error) {
+			if (error instanceof Error) return null;
+			throw error;
+		}
+		let count = 0;
+		for (let i = this.sends.length - 1; i >= 0; i--) {
+			const { client, start, end } = this.sends[i];
+			const had = state.get(client) ?? 0;
+			// → GOTCHA: a send that only deleted text adds nothing to the clock. It counts as received once something
+			//   sent after it was; until then, as not (a removal moved again harmlessly beats one left behind).
+			if (end > start ? had >= end : had > start) break;
+			count++;
+		}
+		return count;
+	}
+}

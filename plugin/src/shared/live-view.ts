@@ -27,18 +27,37 @@ export interface LiveLink {
 	readonly readOnly: boolean
 }
 
+/**
+ * Another device's structural change, as the binding hands it over (`ArrivedOp` in sync-client): the change as its
+ * view made it, how many of this view's latest sends its author hadn't received, and whether some of its author's
+ * earlier ones never arrived.
+ */
+export interface LiveArrival {
+	op: unknown
+	unseen: number
+	gap: boolean
+}
+
 /** What a view implements to be bound live (see `LiveTextView` in sync-client, which these feed). */
 export interface LiveHost {
 	/** The path of the note whose text the view has loaded, or null before it has read one (or after letting it go). */
 	liveFile(): string | null
 	/** The note's whole text as the view has it now, every local change written in. */
 	liveText(): string
-	/** Another device's text arrived: merge it in, keeping local changes not yet sent; returns whether any remain. */
-	liveIncoming(text: string): boolean
+	/**
+	 * Another device's text arrived (with the structural changes that came with it, for a view with `liveOps`):
+	 * merge it in, keeping local changes not yet sent; returns whether any remain.
+	 */
+	liveIncoming(text: string, arrived?: readonly LiveArrival[]): boolean
 	/** The live document now holds `text`, this view's changes included. */
 	liveSent(text: string): void
 	/** Bound (a link) or let go (null). */
 	liveAttach(link: LiveLink | null): void
+	/**
+	 * The structural changes made since last asked, to go beside the text (`LiveTextView.ops`). Optional: a view
+	 * without it merges texts alone.
+	 */
+	liveOps?(): Record<string, unknown>[]
 }
 
 /** Whether a view can be bound live. */

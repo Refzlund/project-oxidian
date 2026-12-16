@@ -1,0 +1,113 @@
+/*
+	──────────────────────────────
+	   Own edits, put where they go
+	──────────────────────────────
+	Puts right what Yjs merged when another device's structural change met this device's own edits made at the
+	same moment (`own-changes.ts` decides which edits, and where their records went). Pure: the note's text and
+	spreadsheets in, the spreadsheet to show out.
+
+	→ KEY: the own line comes out of the TEXT, by its exact string, before the spreadsheet is read. The change's
+	  author may have a line for the same cell beside it, and the parser keeps whichever comes first
+	  (`parseSheet`), so what is left there once the own line is out is the author's, whichever came first. A twin
+	  of the own line left there is the author's too, and stays.
+	→ KEY: never written beside another record. An edit goes where its record went only when that cell holds what
+	  the author's change put there (nobody else wrote it since); otherwise, or when its record was deleted, it
+	  ends (`placeMoves` → `lost`) and the person is told, as for a draft (`line-shift.ts`).
+	→ KEY: an own line not found where it was put means someone rewrote it after seeing it: that edit isn't moved.
+*/
+
+import { cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
+import type { CellData, Spreadsheet } from './model'
+import { sameCell } from './op-replay'
+
+/** One cell's own edits, to follow their record to where another device's change took it. */
+export interface CellMove {
+	sheet: string
+	/** Where the edits were made. */
+	from: string
+	/** The line of the last of them sent, in the note's text there (null: none sent, or it cleared the cell). */
+	line: string | null
+	/** Where the record is now (null: deleted, or the rows it was on undone). */
+	to: string | null
+	/** What to write there. */
+	value: CellData | null
+	/** What the change's author has there, unless someone else wrote to it since. */
+	expected: CellData | null
+	/** Ends because this device's own structural change it was made on is undone (`Undo`), not because of the arriving one. */
+	undone?: boolean
+}
+
+/** This device's own structural change, undone: it lost to another device's made at the same moment (`own-changes.ts`). */
+export interface Undo {
+	/** Each record it wrote: this device's line for it in the text (null: it removed the record). */
+	mine: ReadonlyMap<string, string | null>
+	/** The lines of the spreadsheet as the winning change made it from the same start, by record. */
+	restore: ReadonlyMap<string, string>
+}
+
+/**
+ * The note's spreadsheet with this device's own lines taken out of its text: those of `moves` (each by its exact
+ * string, where it was put), then those `undo` names, putting the winner's line back where no line is left.
+ * @returns the spreadsheet, and the moves whose line was found (or that had none to find)
+ */
+export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: Undo | null): { spreadsheet: Spreadsheet; moves: CellMove[] } {
+	const block = readSheetNote(text).block
+	if (!block) return { spreadsheet: readSheetNote(text).spreadsheet, moves: [] }
+	const lines = block.source.split('\n').map((line) => ({ line, key: lineKey(line), gone: false }))
+	const byKey = new Map<string, typeof lines>()
+	for (const entry of lines) if (entry.key) byKey.set(entry.key, [...(byKey.get(entry.key) ?? []), entry])
+	/** Takes one line for `key` reading exactly `line` out; false when there is none. */
+	const take = (key: string, line: string): boolean => {
+		const found = byKey.get(key)?.find((entry) => !entry.gone && entry.line.trim() === line)
+		if (found) found.gone = true
+		return !!found
+	}
+
+	const kept = moves.filter((move) => !move.line || take(cellRecordKey(move.sheet, move.from), move.line))
+	for (const [key, line] of undo?.mine ?? []) {
+		if (line) take(key, line)
+		const restored = undo!.restore.get(key)
+		if (!restored || byKey.get(key)?.some((entry) => !entry.gone)) continue
+		const entry = { line: restored, key, gone: false }
+		lines.push(entry)
+		byKey.set(key, [entry])
+	}
+	const source = lines.flatMap((entry) => (entry.gone ? [] : [entry.line])).join('\n')
+	return { spreadsheet: parseSheet(source), moves: kept }
+}
+
+/**
+ * Writes own edits where their records went (see the section note). First every one is taken from where it was
+ * made (that cell gets what `theirs`, the text's spreadsheet without the own lines, has there), so a move's
+ * target may be another's starting place.
+ * @param next - what the view is about to show: `theirs`, with the view's unsent changes merged in
+ * @returns what to show, and the moves written (or already there) and those that ended
+ */
+export function placeMoves(next: Spreadsheet, theirs: Spreadsheet, moves: readonly CellMove[]): { spreadsheet: Spreadsheet; moved: CellMove[]; lost: CellMove[] } {
+	let out = next
+	for (const move of moves) out = withCell(out, move.sheet, move.from, cellAt(theirs, move.sheet, move.from))
+	const moved: CellMove[] = []
+	const lost: CellMove[] = []
+	for (const move of moves) {
+		const now = move.to === null ? undefined : cellAt(out, move.sheet, move.to)
+		if (move.to === null) lost.push(move)
+		else if (sameCell(now, move.value)) moved.push(move)
+		else if (!sameCell(now, move.expected)) lost.push(move)
+		else {
+			out = withCell(out, move.sheet, move.to, move.value)
+			moved.push(move)
+		}
+	}
+	return { spreadsheet: out, moved, lost }
+}
+
+/** The cell at `address` on `sheet`. */
+const cellAt = (spreadsheet: Spreadsheet, sheet: string, address: string): CellData | undefined => spreadsheet.cells.find((c) => c.sheet === sheet && c.cell === address)
+
+/** `spreadsheet` with the cell at `address` on `sheet` replaced by `cell` (none: removed); the same spreadsheet when it already says that. */
+function withCell(spreadsheet: Spreadsheet, sheet: string, address: string, cell: CellData | null | undefined): Spreadsheet {
+	if (sameCell(cellAt(spreadsheet, sheet, address), cell)) return spreadsheet
+	const cells = spreadsheet.cells.filter((c) => !(c.sheet === sheet && c.cell === address))
+	if (cell) cells.push({ ...cell, sheet, cell: address })
+	return { ...spreadsheet, cells }
+}

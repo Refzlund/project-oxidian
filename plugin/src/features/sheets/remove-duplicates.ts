@@ -13,9 +13,9 @@
 	  references shifting with its row. Cells outside the range's columns stay put.
 */
 
-import { formatCell, parseCell, type CellRange } from './address'
-import { shiftFormula } from './engine/refs'
-import type { CellData, Spreadsheet } from './model'
+import type { CellRange } from './address'
+import type { Spreadsheet } from './model'
+import { reorderRows } from './structure'
 
 /** What "Remove duplicates" was asked. */
 export interface DuplicateChoice {
@@ -66,29 +66,11 @@ export function removeDuplicateRows(spreadsheet: Spreadsheet, sheetId: string, r
 	const remaining = total - gone.size
 	if (!gone.size) return { spreadsheet, removed: 0, remaining }
 
-	// Each kept row's new place: the rows above it that went close up under it.
-	const newRow = new Map<number, number>()
+	// Each row's new place (-1: it goes): the rows above it that went close up under it.
+	const order: number[] = []
 	let next = first
-	for (let row = first; row <= range.end.row; row++) if (!gone.has(row)) newRow.set(row, next++)
-
-	const cells: CellData[] = []
-	for (const cell of spreadsheet.cells) {
-		const at = cell.sheet === sheetId ? parseCell(cell.cell) : null
-		if (!at || at.col < range.start.col || at.col > range.end.col || at.row < first || at.row > range.end.row) {
-			cells.push(cell)
-			continue
-		}
-		const to = newRow.get(at.row)
-		if (to === undefined) continue
-		if (to === at.row) {
-			cells.push(cell)
-			continue
-		}
-		const moved: CellData = { ...cell, cell: formatCell({ row: to, col: at.col }) }
-		if (cell.input) moved.input = shiftFormula(cell.input, to - at.row, 0)
-		cells.push(moved)
-	}
-	return { spreadsheet: { ...spreadsheet, cells }, removed: gone.size, remaining }
+	for (let row = first; row <= range.end.row; row++) order.push(gone.has(row) ? -1 : next++)
+	return { spreadsheet: reorderRows(spreadsheet, sheetId, first, [range.start.col, range.end.col], order), removed: gone.size, remaining }
 }
 
 /** "Removed 3 duplicate rows, 12 remain", the notice after removing duplicates. */

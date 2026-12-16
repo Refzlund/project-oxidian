@@ -10,23 +10,27 @@
 	→ KEY: references are rewritten by the engine (`engine/refs.ts`); this module only says what
 	  moved. Range text stored outside formulas goes through the same rewrite (`rewriteRangeText`).
 	→ NOTE: `{{Budget:A1}}` in other notes isn't rewritten: like a link to a heading, it names a place.
+	→ KEY: every change here notes what it did on the spreadsheet it returns (`madeBy`), so a live view can carry
+	  it beside the note's text and another device's edit made at the same moment can follow its record
+	  (`own-changes.ts`). A sort or "Remove duplicates" moves its rows through `reorderRows` for the same reason.
 */
 
 import { formatCell, maxCols, maxRows, parseCell, parseRange, type CellPosition, type CellRange } from './address'
-import { adjustForStructure, type StructureChange } from './engine/refs'
+import { adjustForStructure, shiftFormula, type StructureChange } from './engine/refs'
 import { sheetById } from './edit'
 import { moveCells } from './move'
 import type { CellData, SheetChartData, SheetData, Spreadsheet } from './model'
 import { rewriteRangeText, withRewrittenRanges } from './relocate'
+import { madeBy } from './sheet-ops'
 
 /** Inserts `count` empty rows or columns before index `at` (0-based). */
 export function insertLines(spreadsheet: Spreadsheet, sheetId: string, axis: 'row' | 'col', at: number, count: number): Spreadsheet {
-	return count > 0 ? changeLines(spreadsheet, sheetId, axis, at, count) : spreadsheet
+	return count > 0 ? madeBy(changeLines(spreadsheet, sheetId, axis, at, count), spreadsheet, { kind: 'lines', sheet: sheetId, axis, at, count }) : spreadsheet
 }
 
 /** Deletes `count` rows or columns starting at index `at`, with their cells. */
 export function deleteLines(spreadsheet: Spreadsheet, sheetId: string, axis: 'row' | 'col', at: number, count: number): Spreadsheet {
-	return count > 0 ? changeLines(spreadsheet, sheetId, axis, at, -count) : spreadsheet
+	return count > 0 ? madeBy(changeLines(spreadsheet, sheetId, axis, at, -count), spreadsheet, { kind: 'lines', sheet: sheetId, axis, at, count: -count }) : spreadsheet
 }
 
 /**
@@ -37,7 +41,30 @@ export function deleteLines(spreadsheet: Spreadsheet, sheetId: string, axis: 'ro
 export function moveLines(spreadsheet: Spreadsheet, sheetId: string, axis: 'row' | 'col', at: number, count: number, to: number): Spreadsheet {
 	if (count <= 0 || to === at || to < 0) return spreadsheet
 	const moved = linesMoved(spreadsheet, sheetId, axis, at, count, to)
-	return carryLineLooks(moved, sheetId, axis, sheetById(spreadsheet, sheetId), at, count, to)
+	return madeBy(carryLineLooks(moved, sheetId, axis, sheetById(spreadsheet, sheetId), at, count, to), spreadsheet, { kind: 'move', sheet: sheetId, axis, at, count, to })
+}
+
+/**
+ * Moves rows within some columns, as a sort or "Remove duplicates" does: in columns `cols` (inclusive), row
+ * `first + i` goes to row `order[i]`, or is deleted where that is -1. Cells move with their styles, and a formula
+ * with its row, its relative references shifting as when copied. Cells outside those columns or rows stay put,
+ * and nothing else (references to the cells, merges, sizes) follows, as in Sheets.
+ */
+export function reorderRows(spreadsheet: Spreadsheet, sheetId: string, first: number, cols: readonly [number, number], order: readonly number[]): Spreadsheet {
+	const cells: CellData[] = []
+	for (const cell of spreadsheet.cells) {
+		const at = cell.sheet === sheetId ? parseCell(cell.cell) : null
+		const to = at && at.col >= cols[0] && at.col <= cols[1] ? order[at.row - first] : undefined
+		if (!at || to === undefined || to === at.row) {
+			cells.push(cell)
+			continue
+		}
+		if (to < 0) continue
+		const moved: CellData = { ...cell, cell: formatCell({ row: to, col: at.col }) }
+		if (cell.input) moved.input = shiftFormula(cell.input, to - at.row, 0)
+		cells.push(moved)
+	}
+	return madeBy({ ...spreadsheet, cells }, spreadsheet, { kind: 'rows', sheet: sheetId, first, cols: [cols[0], cols[1]], order: [...order] })
 }
 
 /** The cells part of `moveLines`: an insertion, a cut and paste, and a deletion. */
