@@ -1,5 +1,5 @@
 import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type TextMarkStyle, type UserPoint } from '../core/types'
-import type { PdfTextSelection } from './text-selection'
+import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 /*
 	──────────────────────────────
@@ -9,8 +9,11 @@ import type { PdfTextSelection } from './text-selection'
 	`highlight` per page the selection touches, stored as user-space rectangles per line, with its quote and
 	Obsidian's `selection=` numbers. Pure, so it's tested without the view.
 
-	→ KEY: marking text that is already highlighted exactly (same page, same `selection=`) changes that
-	  highlight's colour and style rather than stacking a second one on it.
+	→ KEY: marking text that already has a mark in the same style exactly (same page, same `selection=`)
+	  recolours that mark rather than stacking a second one on it. A mark in ANOTHER style on the same words is
+	  left alone, and the new one is made beside it: a stretch may hold a highlight, an underline, a
+	  strikethrough and a squiggle at once (Arthur, 2026-12-16: "a yellow highlight, a red underline, etc.").
+	  A comment's colourless highlight counts as a plain highlight, so highlighting commented words colours it.
 	→ NOTE: `style` is written only when it isn't a plain highlight, as the design's companion note shows.
 */
 
@@ -21,15 +24,16 @@ const look = (colour: string, style: TextMarkStyle) => ({ color: colour, ...(sty
 const sameNumbers = (a: readonly number[] | undefined, b: readonly number[]) => !!a && a.length === b.length && a.every((n, i) => n === b[i])
 
 /**
- * The companion with a selection marked: a highlight per page part, or the existing exact highlight restyled.
- * @param newId - makes ids for new highlights
- * @returns the new companion, and the ids of the highlights marked (made or restyled), in page order
+ * The companion with a selection marked: a mark per page part, or the existing mark in that style on exactly
+ * those words recoloured (see the file's notes).
+ * @param newId - makes ids for new marks
+ * @returns the new companion, and the ids of the marks made or recoloured, in page order
  */
 export function markSelection(companion: Companion, selection: PdfTextSelection, colour: string, style: TextMarkStyle, newId: () => string): { companion: Companion; ids: string[] } {
 	const ids: string[] = []
 	let annotations: Annotation[] = companion.annotations
 	for (const part of selection.parts) {
-		const existing = annotations.find((a): a is HighlightAnnotation => a.type === 'highlight' && !a.unplaced && a.page === part.page && !!part.selection && sameNumbers((a as HighlightAnnotation).selection, part.selection))
+		const existing = annotations.find((a): a is HighlightAnnotation => a.type === 'highlight' && !a.unplaced && a.page === part.page && ((a as HighlightAnnotation).style ?? 'highlight') === style && !!part.selection && sameNumbers((a as HighlightAnnotation).selection, part.selection))
 		if (existing) {
 			ids.push(existing.id)
 			annotations = annotations.map((a) => {
@@ -70,44 +74,118 @@ const atOrBefore = (span: number, offset: number, span2: number, offset2: number
 /** Whether a `selection=` range holds another: it begins at or before it and ends at or after it. */
 const holds = (outer: readonly number[], inner: readonly number[]) => atOrBefore(outer[0], outer[1], inner[0], inner[1]) && atOrBefore(inner[2], inner[3], outer[2], outer[3])
 
+/** The four text mark styles, in the pop-up's order. */
+export const textMarkStyles: readonly TextMarkStyle[] = ['highlight', 'underline', 'strike', 'squiggly']
+
+/** A text mark's style (a plain highlight is stored without one). */
+export const styleOf = (mark: HighlightAnnotation): TextMarkStyle => mark.style ?? 'highlight'
+
 /**
- * @description The marks that cover all of selected text now: on each page it touches, the topmost shown highlight
- *   whose `selection=` range holds the part. Null when some of the text has no mark. A deleted mark, or one the
- *   view hides, covers nothing.
+ * Whether a shown text mark lies on a part's words, on its page: its `selection=` range holds the part's. A part
+ * without numbers (a mark stored without them, clicked) has only the marks on its very lines.
+ */
+function onPart(mark: Annotation, part: PdfSelectionPart): mark is HighlightAnnotation {
+	if (!isShownHighlight(mark) || mark.unplaced || mark.page !== part.page) return false
+	if (part.selection) return !!mark.selection && holds(mark.selection, part.selection)
+	return JSON.stringify(mark.quads) === JSON.stringify(part.quads)
+}
+
+/**
+ * @description The marks that cover all of selected text now: on each page it touches, the topmost shown text
+ *   mark (in `style`, when given) whose words hold the part's. Null when some of the text has no such mark. A
+ *   deleted mark, or one the view hides, covers nothing.
  * @param annotations - the companion's annotations the person can see now (a comment's own highlight never counts)
  */
-export function coveringMarks(annotations: readonly Annotation[], selection: PdfTextSelection): HighlightAnnotation[] | null {
+export function coveringMarks(annotations: readonly Annotation[], selection: PdfTextSelection, style?: TextMarkStyle): HighlightAnnotation[] | null {
 	const covering: HighlightAnnotation[] = []
 	for (const part of selection.parts) {
-		const numbers = part.selection
-		if (!numbers) return null
 		// (The topmost: the last drawn.)
-		const mark = [...annotations].reverse().find((a): a is HighlightAnnotation => isShownHighlight(a) && !a.unplaced && a.page === part.page && !!a.selection && holds(a.selection, numbers))
+		const mark = [...annotations].reverse().find((a): a is HighlightAnnotation => onPart(a, part) && (!style || styleOf(a as HighlightAnnotation) === style))
 		if (!mark) return null
 		covering.push(mark)
 	}
 	return covering.length ? covering : null
 }
 
+/** Every shown text mark in a style lying on any of selected text's words (`onPart`): what its lit style button takes off. */
+export function marksOn(annotations: readonly Annotation[], selection: PdfTextSelection, style: TextMarkStyle): HighlightAnnotation[] {
+	return annotations.filter((a): a is HighlightAnnotation => selection.parts.some((part) => onPart(a, part)) && styleOf(a as HighlightAnnotation) === style)
+}
+
 /**
- * @description The look selected text has now, which the selection pop-up shows picked: the colour and style of
- *   the marks covering it (`coveringMarks`). Null for either when some of the text has no mark, or its marks
- *   differ in it.
- * @param annotations - the companion's annotations the person can see now
+ * The marks on exactly selected text's words: on each page, the topmost shown text mark with the part's
+ * `selection=` numbers (or, for a part without them, its lines). Null when some part has none.
  */
-export function litLook(annotations: readonly Annotation[], selection: PdfTextSelection): { colour: string | null; style: TextMarkStyle | null } {
-	const covering = coveringMarks(annotations, selection)
-	if (!covering) return { colour: null, style: null }
-	const colours = new Set(covering.map((m) => m.color))
-	const styles = new Set(covering.map((m) => m.style ?? 'highlight'))
-	return { colour: colours.size === 1 ? covering[0].color : null, style: styles.size === 1 ? (covering[0].style ?? 'highlight') : null }
+export function exactMarks(annotations: readonly Annotation[], selection: PdfTextSelection): HighlightAnnotation[] | null {
+	const marks: HighlightAnnotation[] = []
+	for (const part of selection.parts) {
+		const exact = (a: Annotation) => onPart(a, part) && (part.selection ? sameNumbers((a as HighlightAnnotation).selection, part.selection) : true)
+		const mark = [...annotations].reverse().find((a): a is HighlightAnnotation => exact(a))
+		if (!mark) return null
+		marks.push(mark)
+	}
+	return marks.length ? marks : null
+}
+
+/** What the selection pop-up shows lit over words (`stretchLook`). */
+export interface StretchLook {
+	/**
+	 * The colour ringed, which a style button marks in: the colour of the marks the pop-up is on, or, on selected
+	 * text, the one colour every mark covering it has. Null when there is none, or they differ.
+	 */
+	colour: string | null
+	/** Each style all of the words are covered by (`coveringMarks`), with its marks' colour (null when they differ). */
+	styles: Partial<Record<TextMarkStyle, string | null>>
+}
+
+/** The one colour a list of marks has; null for none or several. */
+const sharedColour = (marks: readonly HighlightAnnotation[]): string | null => {
+	const colours = new Set(marks.map((m) => m.color))
+	return colours.size === 1 ? marks[0].color : null
+}
+
+/**
+ * @description What the selection pop-up shows lit over words now (design → Text highlights): each style the words
+ *   are covered by, in its marks' colour, and the colour ringed.
+ * @param annotations - the companion's annotations the person can see now
+ * @param focus - the marks the pop-up is on (made from it last, or clicked); none over selected text
+ */
+export function stretchLook(annotations: readonly Annotation[], selection: PdfTextSelection, focus: readonly HighlightAnnotation[]): StretchLook {
+	const styles: StretchLook['styles'] = {}
+	const covering: HighlightAnnotation[] = []
+	for (const style of textMarkStyles) {
+		const marks = coveringMarks(annotations, selection, style)
+		if (!marks) continue
+		styles[style] = sharedColour(marks)
+		covering.push(...marks)
+	}
+	return { colour: sharedColour(focus.length ? focus : covering), styles }
+}
+
+/**
+ * The other shown text marks on exactly a mark's words, on its page: the same `selection=` numbers, or, for a mark
+ * without them, the same lines. They move with it when its ends are dragged.
+ */
+export function stretchMates(annotations: readonly Annotation[], mark: HighlightAnnotation): HighlightAnnotation[] {
+	const lines = JSON.stringify(mark.quads)
+	return annotations.filter(
+		(a): a is HighlightAnnotation => a.id !== mark.id && isShownHighlight(a) && !a.unplaced && a.page === mark.page && (mark.selection ? sameNumbers(a.selection, mark.selection) : !a.selection && JSON.stringify(a.quads) === lines)
+	)
 }
 
 /** A highlight as the selection pop-up's items get it: one part, its words, the highlight itself. */
 export function highlightSelection(highlight: HighlightAnnotation): PdfTextSelection {
+	return marksSelection([highlight])
+}
+
+/**
+ * Text marks (one per page, as one selection marked makes them) as the selection pop-up's items get them: a part
+ * and the words of each, and the mark itself when there is one only (`PdfTextSelection.highlight`).
+ */
+export function marksSelection(marks: readonly HighlightAnnotation[]): PdfTextSelection {
 	return {
-		parts: [{ page: highlight.page, ...(highlight.selection ? { selection: highlight.selection } : {}), quads: highlight.quads, quote: highlight.quote }],
-		text: highlight.quote.exact,
-		highlight
+		parts: marks.map((mark) => ({ page: mark.page, ...(mark.selection ? { selection: mark.selection } : {}), quads: mark.quads, quote: mark.quote })),
+		text: marks.map((mark) => mark.quote.exact).join(' '),
+		...(marks.length === 1 ? { highlight: marks[0] } : {})
 	}
 }

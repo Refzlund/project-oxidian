@@ -1,7 +1,8 @@
 <!--
-	The pop-up over text selected on the pages, or over a highlight clicked (design → Text highlights): the
-	colours (1–6 pick the first six), the four styles, the items features add (copy quote, copy link, search
-	vault, …) and, for a highlight, delete. Over a cleared area or a redaction mark clicked, what it is and
+	The pop-up over text selected on the pages, or over text marks (clicked, or just made from it; design → Text
+	highlights): the colours (1–6 pick the first six), the four styles (each lit one with its marks' colour
+	under it, so a yellow highlight and a red underline show at once), the items features add (copy quote, copy
+	link, search vault, …) and, for marks, delete. Over a cleared area or a redaction mark clicked, what it is and
 	delete. State lives in `selection-popup.svelte.ts`; this is markup and wiring only.
 -->
 <script lang="ts">
@@ -39,7 +40,12 @@
 	const keep = (e: Event) => e.preventDefault()
 
 	/** What the pop-up is over, for its title. */
-	const title = $derived(popup.area ? (popup.area.type === 'cover' ? 'Cleared area' : 'Marked for redaction') : popup.selection?.highlight ? 'Highlight' : 'Selected text')
+	const title = $derived(popup.area ? (popup.area.type === 'cover' ? 'Cleared area' : 'Marked for redaction') : popup.focus.length ? 'Highlight' : 'Selected text')
+
+	/** A lit style's label: its marks' colour said too, as the bar under it shows it. */
+	function styleLabel(label: string, colour: string | null | undefined): string {
+		return colour ? `${label} (${colour.startsWith('#') ? colour : colour[0].toUpperCase() + colour.slice(1)})` : label
+	}
 </script>
 
 {#if (popup.selection || popup.area) && popup.anchor}
@@ -86,15 +92,25 @@
 			</div>
 			<div class="oxidian-pdf-popup-row">
 				{#each styles as [style, iconName, label] (style)}
-					<button type="button" class={['clickable-icon', { 'is-active': popup.style === style }]} aria-label={label} aria-pressed={popup.style === style} onclick={() => popup.actions.pickStyle(style)} {@attach icon(iconName)}></button>
+					{@const lit = style in popup.styles}
+					{@const colour = popup.styles[style]}
+					<button
+						type="button"
+						class={['clickable-icon', 'oxidian-pdf-style', { 'is-active': lit, 'has-colour': !!colour }]}
+						style:--oxidian-pdf-swatch={colour ? strokeCss(colour) : null}
+						aria-label={styleLabel(label, colour)}
+						aria-pressed={lit}
+						onclick={() => popup.actions.pickStyle(style)}
+						{@attach icon(iconName)}
+					></button>
 				{/each}
-				{#if popup.items.length || popup.selection.highlight}
+				{#if popup.items.length || popup.focus.length}
 					<span class="oxidian-pdf-popup-divider" aria-hidden="true"></span>
 				{/if}
 				{#each popup.items as item (item.id)}
 					<button type="button" class="clickable-icon" aria-label={item.label} onclick={() => popup.actions.run(item)} {@attach icon(item.icon)}></button>
 				{/each}
-				{#if popup.selection.highlight}
+				{#if popup.focus.length}
 					<button type="button" class="clickable-icon" aria-label="Delete highlight (Delete)" onclick={() => popup.actions.remove()} {@attach icon('lucide-trash-2')}></button>
 				{/if}
 			</div>

@@ -385,8 +385,12 @@ export interface EditorInfo {
 	editor?: { cm?: unknown }
 }
 
-/** Where drawings put Obsidian's editor for their texts, whose text isn't a note (though their file is one). */
-const drawingSelector = '.oxidian-drawing-view, .oxidian-drawing-inline, .oxidian-drawing-embed, .oxidian-drawing-md'
+/**
+ * Where drawings put Obsidian's editor for their texts, whose text isn't a note (though their file is one).
+ * `.oxidian-drawing-editor` is every drawing editor's own root (`Drawing.svelte`), whatever its host: a PDF
+ * embed edited in place has none of the hosts' classes, and its text boxes' file is the companion note.
+ */
+const drawingSelector = '.oxidian-drawing-editor, .oxidian-drawing-view, .oxidian-drawing-inline, .oxidian-drawing-embed, .oxidian-drawing-md'
 
 /**
  * The editor whose note holds the section for `view`'s marks: `view` itself for a note, the note around it

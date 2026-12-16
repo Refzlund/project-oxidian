@@ -1181,6 +1181,11 @@ body.theme-dark {
 :where(.oxidian-on-paper) {
 	--text-normal: var(--color-base-100);
 	--text-muted: var(--color-base-70);
+	--text-faint: var(--color-base-50);
+	/* A text box being typed on a page (`Drawing.svelte`): its caret and selection in the paper's colours too, as
+	   Obsidian has them (a light theme's selection is fainter; `.theme-dark`'s own wins on dark paper). */
+	--caret-color: var(--text-normal);
+	--text-selection: color-mix(in oklch, var(--interactive-accent) 20%, transparent);
 	--interactive-accent: var(--color-accent-1);
 	--background-primary: var(--color-base-00);
 }
@@ -5815,6 +5820,23 @@ button.oxidian-pdf-cleared-marker.is-active {
 .oxidian-pdf-popup .clickable-icon.is-active {
 	color: var(--interactive-accent);
 	background: var(--background-modifier-hover);
+}
+
+/* A lit style: a bar in its marks' colour under the icon, so several marks on the same words show their colours
+   at once (a yellow highlight, a red underline). Lit stays said by `aria-pressed` and the button's own look. */
+.oxidian-pdf-popup .oxidian-pdf-style {
+	position: relative;
+}
+
+.oxidian-pdf-popup .oxidian-pdf-style.has-colour::after {
+	content: '';
+	position: absolute;
+	left: 6px;
+	right: 6px;
+	bottom: 2px;
+	height: 3px;
+	border-radius: 2px;
+	background: var(--oxidian-pdf-swatch);
 }
 
 .oxidian-pdf-popup-divider {

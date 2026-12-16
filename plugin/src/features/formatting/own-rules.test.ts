@@ -68,6 +68,13 @@ describe("a drawing text box's own rules", () => {
 		expect(ownRulesEditor(note.contentDOM)).toBeNull()
 	})
 
+	test("in a PDF embed edited in place (no drawing host's class around it), the drawing editor's root stops it", () => {
+		const note = editorIn(window.document.body as unknown as Element, 'Note')
+		const pdf = div(div(div(note.dom, 'oxidian-pdf-embed is-editing'), 'oxidian-pdf-embed-editor oxidian-pdf-view oxidian-pdf-embed-view'), 'oxidian-pdf-editor')
+		const box = editorIn(div(div(pdf, 'oxidian-drawing-editor'), 'oxidian-drawing-md-editor'))
+		expect(ownRulesEditor(box.contentDOM)).toBe(box)
+	})
+
 	test('outside a drawing there is none', () => {
 		const note = editorIn(window.document.body as unknown as Element, 'Note')
 		expect(ownRulesEditor(note.contentDOM)).toBeNull()

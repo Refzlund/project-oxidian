@@ -49,7 +49,8 @@
 		update as updateElements,
 		type AttachTargets,
 		type HostStep,
-		deleteWithHostMarks
+		deleteWithHostMarks,
+		TextEditStep
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
@@ -468,6 +469,8 @@
 	// (Its undo and redo tell the comments which pins they take away and bring back.)
 	const history = new DrawingHistory(() => host.comments)
 	let historyVersion = $state(0)
+	/** The undo step of the text being edited, held until editing ends (`TextEditStep`). */
+	const textStep = new TextEditStep(history)
 	const palm = new PalmRejection(untrack(() => session.options.palmRejection))
 	/**
 	 * Who can long-press the canvas for its menu: a finger, unless palm rejection has seen a pen (a resting
@@ -525,9 +528,9 @@
 		// (Nothing in hand: what arrived is shown as it is, its own order and all.)
 		const idle = !gesture && !editing && elements === lastSaved.elements
 		const before = gesture && 'before' in gesture ? gesture.before : null
-		const held = takeRemote({ elements, gestureBefore: before, editBefore }, history, lastSaved.elements, next.elements, { pinned: heldByGesture(), editing })
+		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned: heldByGesture(), editing })
 		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
-		editBefore = held.editBefore
+		textStep.before = held.editBefore
 		elements = idle ? next.elements : held.elements
 		lastSaved = next
 		historyVersion++
@@ -581,7 +584,7 @@
 	/** Records the state before a change, for undo (nothing while read-only: there's nothing to undo). */
 	function remember(before = elements) {
 		if (readOnly) return
-		history.push(before)
+		textStep.record(editing, before)
 		historyVersion++
 	}
 
@@ -589,9 +592,11 @@
 		if (readOnly) return
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
 		chartEditRemembered = false
-		remember(before)
 		// (Pins follow what they're on: gone with it, or their saved `x`/`y` kept up to date: `comment-pins.ts`.)
-		elements = followTargets(settled(next), before)
+		const after = followTargets(settled(next), before)
+		// (A colour picked for a text box being placed is part of placing it: no step of its own.)
+		if (textStep.change(editing, before, after)) historyVersion++
+		elements = after
 		save()
 		rememberTouchedLine(before, elements)
 	}
@@ -792,6 +797,13 @@
 
 	function undo() {
 		if (readOnly) return
+		// A text box placed and still being typed in is finished first: left empty, it just goes, and that is the
+		// undo; with text, the step undone is its own. (Undone while open, it came back empty with Redo.)
+		if (editing && textStep.placing(editing)) {
+			const id = editing
+			finishEditing()
+			if (!elements.some((x) => x.id === id)) return
+		}
 		const previous = history.undo(elements)
 		if (!previous) return
 		// (The chart editor's next change is a step of its own.)
@@ -806,6 +818,7 @@
 
 	function redo() {
 		if (readOnly) return
+		textStep.settle(editing)
 		const next = history.redo(elements)
 		if (!next) return
 		chartEditRemembered = false
@@ -819,6 +832,7 @@
 	function hostRecordStep(step: HostStep) {
 		if (readOnly) return
 		chartEditRemembered = false
+		textStep.settle(editing)
 		history.pushStep(step)
 		historyVersion++
 	}
@@ -1063,7 +1077,7 @@
 	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
 		if (gesture) cancelGesture()
 		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
-		;({ elements, editBefore } = relocateHeld({ elements, editBefore }, history, move))
+		;({ elements, editBefore: textStep.before } = relocateHeld({ elements, editBefore: textStep.before }, history, move))
 	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {
@@ -1566,11 +1580,7 @@
 					labelLine(hit, world, e)
 					return
 				}
-				const at = snapPoint(world, e)
-				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
-				remember()
-				elements = [...elements, el]
-				startEditing(el.id, true)
+				placeText(snapPoint(world, e))
 				return
 			}
 			case 'pen':
@@ -2113,13 +2123,7 @@
 			startEditing(hit.id, false, e)
 			return
 		}
-		if (!hit) {
-			const at = snapPoint(world, e)
-			const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
-			remember()
-			elements = [...elements, el]
-			startEditing(el.id, true)
-		}
+		if (!hit && host.textOnDoubleClick !== false) placeText(snapPoint(world, e))
 	}
 
 	/** When a task was last ticked (`performance.now()`): a double-click right after isn't for editing. */
@@ -2218,11 +2222,6 @@
 	// ── Text ───────────────────────────────────────────────────────────────────
 
 	let newTextId: string | null = null
-	/**
-	 * The drawing as editing an existing text began: its undo step, taken only if the text changes (a click
-	 * on an idea edits it, and reading one shouldn't fill the undo history or clear redo).
-	 */
-	let editBefore: DrawingElement[] | null = null
 
 	/**
 	 * Starts editing an element's text. `clicked` is where it was clicked (or double-clicked) to edit it, in
@@ -2235,12 +2234,30 @@
 		// The hidden editor formatting the selected text goes first: closed after the new editor has focus,
 		// letting go of Obsidian's active editor could take the focus with it (typing then went nowhere).
 		closeFormatter()
-		editBefore = isNew ? null : elements
+		// (Its undo step, taken only if the text changes: a click on an idea edits it, and reading one shouldn't fill
+		// the undo history or clear redo. A new one's was taken as it was made.)
+		textStep.begin(id, isNew ? null : elements)
 		newTextId = isNew ? id : null
 		editing = id
 		editText = el.text ?? ''
 		selected = new Set([id])
 		tool = 'select'
+	}
+
+	/**
+	 * Places a new, empty text box at `at` (world units) and edits it (the Text tool's click, a double-click on
+	 * empty canvas). Its undo step waits until editing ends: one left empty, or only white space, goes as if it
+	 * had never been placed, with no step to undo and redo kept, even after a colour was picked for it while it
+	 * was typed in (`TextEditStep`).
+	 */
+	function placeText(at: Point) {
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
+		const before = elements
+		elements = [...elements, el]
+		startEditing(el.id, true)
+		// (The drawing without it: the step taken once it has text, kept up to date through changes made elsewhere
+		// and pages moving under it.)
+		textStep.begin(el.id, before, true)
 	}
 
 	/** Edits a line's label; a line without one gets one where it was clicked. */
@@ -2259,20 +2276,31 @@
 		const id = editing
 		if (!id) return
 		editing = null
-		const before = editBefore
-		editBefore = null
 		// (A text left with no words but its rules, as a table emptied by hand, is empty: its rules go with it.)
 		const typed = editText.replace(/\s+$/, '')
 		const text = hasWords(typed) ? typed : ''
 		const el = elements.find((x) => x.id === id)
-		if (!el) return
+		if (!el) {
+			textStep.end(id, 'same')
+			return
+		}
 		const typedEmbed = embedFromText(el, text)
+		const emptied = el.type === 'text' && !text.trim()
 		// (An existing text left as it was: no undo step, nothing to save. One that becomes an embed changed.)
-		const unchanged = !typedEmbed && (el.text ?? '').replace(/\s+$/, '') === text && !(el.type === 'text' && !text.trim())
+		const unchanged = !typedEmbed && (el.text ?? '').replace(/\s+$/, '') === text && !emptied
+		const end = textStep.end(id, emptied ? 'emptied' : unchanged ? 'same' : 'changed')
 		const mind = mindOf(el)
-		if (el.type === 'text' && !text.trim()) {
+		if (emptied) {
 			elements = elements.filter((x) => x.id !== id)
 			selected = new Set()
+			// Placed and left empty: gone as if never placed. No undo step, and nothing to save unless it was saved
+			// meanwhile (a style picked for it while typing).
+			if (end.vanished) {
+				newTextId = null
+				historyVersion++
+				if (lastSaved.elements.some((x) => x.id === id)) save()
+				return
+			}
 		} else if (typedEmbed) {
 			// (A text holding only `![[Note]]` or `![caption](url)`: the embed it names, as if inserted.)
 			elements = reroute(elements.map((x) => (x.id === id ? typedEmbed : x)))
@@ -2292,10 +2320,8 @@
 			elements = elements.map((x) => (x.id === id ? next : x))
 		}
 		newTextId = null
-		if (before) {
-			if (unchanged) return
-			remember(before)
-		}
+		if (end.untouched) return
+		if (end.step) remember(end.step)
 		save()
 	}
 
@@ -6311,8 +6337,10 @@
 			{@const onLine = isPath(el)}
 			{@const tl = onLine ? screen(pointAlong(lineOf(el), labelAtOf(el))) : screen({ x: el.x, y: el.y })}
 			{@const fontSize = el.fontSize ?? (isLabel ? 16 : 20)}
+			<!-- (Over a host's paper, a PDF's page, in the paper's colours as it's drawn once done (`paperOf`): its
+			     text, caret and selection, readable on white paper in a dark theme.) -->
 			<div
-				class={['oxidian-drawing-textbox', isLabel ? 'is-label' : 'is-text', { 'is-line-label': onLine }, `is-${el.align ?? (isLabel ? 'center' : 'left')}`, `is-v-${isLabel ? (el.valign ?? 'middle') : 'top'}`]}
+				class={['oxidian-drawing-textbox', paperClass(paperOf(el, session.host)), isLabel ? 'is-label' : 'is-text', { 'is-line-label': onLine }, `is-${el.align ?? (isLabel ? 'center' : 'left')}`, `is-v-${isLabel ? (el.valign ?? 'middle') : 'top'}`]}
 				style:left={`${tl.x}px`}
 				style:top={`${tl.y}px`}
 				style:width={`${(onLine ? labelMaxWidth : isLabel || el.angle ? Math.max(1, el.w) : Math.max(80, el.w)) * camera.zoom}px`}
