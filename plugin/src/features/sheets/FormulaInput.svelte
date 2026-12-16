@@ -1,9 +1,10 @@
 <!--
 	A cell's text being typed, or shown: the cell's editor and the formula bar each put one on the page, a
 	CodeMirror editor of the sheet's own (`cell-text-editor.ts`), holding the edit's text, or in the bar the
-	active cell's input while nothing is typed. Whichever place the session says has the typing takes the
-	focus. Puts the editor on the page and keeps it showing the session's text and caret; what it reports goes to
-	the session through the grid's input (`editor-host.ts`).
+	active cell's input while nothing is typed, its maths drawn as maths while the maths editor is on. Whichever
+	place the session says has the typing takes the focus: in the field of a cell's one formula as the edit opens
+	(`math-cell.ts`). Puts the editor on the page and keeps it showing the session's text and caret; what it
+	reports goes to the session through the grid's input (`editor-host.ts`).
 -->
 <script lang="ts">
 	import { untrack } from 'svelte'
@@ -11,7 +12,7 @@
 	import { cellMathsExtension, cellTextEditor, type CellTextEditor } from './cell-text-editor'
 	import { editorHost } from './editor-host'
 	import type { GridInput } from './grid-input'
-	import { cellMathsEditor } from './math-cell'
+	import { cellMathsEditor, cellPalette } from './math-cell'
 	import type { SheetSession } from './session.svelte'
 
 	let {
@@ -43,18 +44,21 @@
 	 * @returns what takes it off again
 	 */
 	function mountEditor(box: HTMLElement) {
+		const maths = cellMathsEditor(startedMathsEditor(), box.ownerDocument)
 		const made = untrack(() =>
 			cellTextEditor(box, {
 				text,
 				label,
 				readOnly: session.readOnly,
 				host: editorHost(input, place),
-				maths: cellMathsExtension(cellMathsEditor(startedMathsEditor(), box.ownerDocument))
+				maths: cellMathsExtension(maths)
 			})
 		)
 		const forget = untrack(() => input.useEditor(place, made))
+		const stopPalette = cellPalette(maths, made.view)
 		editor = made
 		return () => {
+			stopPalette()
 			forget()
 			made.destroy()
 		}
@@ -71,12 +75,17 @@
 		if (shown) untrack(() => shown.show(value, caret, caretEnd, typing))
 	})
 
-	// The place where typing goes has the focus (in its text, or in a maths field in it).
+	// The place where typing goes has the focus (in its text, or in a maths field in it): in the field of a formula
+	// that is its whole text, where a double-click landed or at the formula's end. (It takes the focus from outside
+	// only as an edit opens: a cell holding one formula opens in its field. A key typed on the grid is never one.)
 	$effect(() => {
 		const shown = editor
 		if (!mine || !shown) return
 		const dom = shown.view.dom
-		if (!dom.contains(dom.ownerDocument.activeElement)) untrack(() => shown.focus())
+		if (dom.contains(dom.ownerDocument.activeElement)) return
+		untrack(() => {
+			if (!shown.openFormula(session.takePress())) shown.focus()
+		})
 	})
 
 	$effect(() => {

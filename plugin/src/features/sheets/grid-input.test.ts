@@ -59,11 +59,10 @@ describe('a double-click on a cell', () => {
 	test('on a cell of text, no field takes the press; moving the typing to the formula bar drops it, so no field there opens at it (mutant: a stale press kept)', () => {
 		const { session, input } = open({ B2: 'abc' })
 		input.onDoubleClick({ clientX: 180, clientY: 60, target: null } as unknown as MouseEvent)
+		// (Premise: the edit opened with the press.)
+		expect(session.editing?.press).toEqual({ x: 180, y: 60 })
 		session.editIn('bar')
 		expect(session.editing && 'press' in session.editing).toBe(false)
-		// A move made by a press carries its own.
-		session.editIn('cell', { x: 5, y: 6 })
-		expect(session.editing?.press).toEqual({ x: 5, y: 6 })
 	})
 })
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 
 /*
@@ -13,7 +13,9 @@ const { EditorView } = await import('@codemirror/view')
 const { redo, undo } = await import('@codemirror/commands')
 const { cellMathsExtension, cellTextEditor, fieldKey, leavingField, textChange } = await import('./cell-text-editor')
 const { cellBraceKey } = await import('./cell-braces')
-const { fieldsOf, focusLeaves, hostsOf, runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+const { fieldsOf, focusLeaves, hostsOf, pressInField, runtime, keyInField, typeInField } = await import('../maths-editor/test-editor')
+const { latexSuggest, latexSuggestClass } = await import('../maths-editor/latex-dropdown')
+const { functionsStartingWith } = await import('./engine/functions/registry')
 const { spokenLatex } = await import('../maths-editor/name-speech')
 type Extension = import('@codemirror/state').Extension
 type CellTextEditor = import('./cell-text-editor').CellTextEditor
@@ -370,82 +372,84 @@ describe('the keys of a maths field in the editor', () => {
 		field.setValue(latex, { silenceNotifications: true, mode: 'math' })
 		field.focus()
 		made.heard.length = 0
-		return { ...made, field }
+		/** What the editor told the sheet the field did: commits, a cancel, leaving it (not the focus moving, which `focus` tests have). */
+		const said = () => made.heard.filter((told) => /^(commit|cancel|leftField)/.test(told))
+		return { ...made, field, said }
 	}
 
 	test('Enter commits; Shift+Enter commits going up; neither reaches the field', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		const reached: string[] = []
 		field.addEventListener('keydown', (event) => reached.push(event.key))
 		await keyInField(field, 'Enter')
 		await keyInField(field, 'Enter', { shiftKey: true })
-		expect(heard).toEqual(['commit enter', 'commit shift-enter'])
+		expect(said()).toEqual(['commit enter', 'commit shift-enter'])
 		expect(reached).toEqual([])
 	})
 
 	test('Escape drops the edit', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		await keyInField(field, 'Escape')
-		expect(heard).toEqual(['cancel'])
+		expect(said()).toEqual(['cancel'])
 	})
 
 	test('in LaTeX entry, Enter and Escape are the field’s', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		await typeInField(field, '\\fr')
 		expect(field.mode).toBe('latex')
 		await keyInField(field, 'Escape')
-		expect(heard).toEqual([])
+		expect(said()).toEqual([])
 	})
 
 	test('Tab goes through the boxes, and out of the last one commits and moves on', async () => {
-		const { field, heard } = await withField('\\frac{}{}')
+		const { field, said } = await withField('\\frac{}{}')
 		field.position = 0
 		await keyInField(field, 'Tab')
 		await keyInField(field, 'Tab')
-		expect(heard).toEqual([])
+		expect(said()).toEqual([])
 		await keyInField(field, 'Tab')
-		expect(heard).toEqual(['commit tab'])
+		expect(said()).toEqual(['commit tab'])
 	})
 
 	test('Shift+Tab out of the first box commits and moves back', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		field.position = 0
 		await keyInField(field, 'Tab', { shiftKey: true })
-		expect(heard).toEqual(['commit shift-tab'])
+		expect(said()).toEqual(['commit shift-tab'])
 	})
 
 	test('→ past the end leaves the field for the text beside it (the maths editor puts the caret there)', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		const outs: string[] = []
 		field.addEventListener('move-out', (event) => outs.push((event as CustomEvent<{ direction: string }>).detail.direction))
 		field.position = field.lastOffset
 		await keyInField(field, 'ArrowRight')
-		expect(heard).toEqual(['leftField'])
+		expect(said()).toEqual(['leftField'])
 		expect(outs).toEqual(['forward'])
 	})
 
 	test('↑ and ↓ stay in the formula: the maths editor never hears them leave', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		const outs: string[] = []
 		field.addEventListener('move-out', (event) => outs.push((event as CustomEvent<{ direction: string }>).detail.direction))
 		await keyInField(field, 'ArrowUp')
 		await keyInField(field, 'ArrowDown')
-		expect(heard).toEqual([])
+		expect(said()).toEqual([])
 		expect(outs).toEqual([])
 	})
 
 	test('the maths keyboard’s ⏎ (MathLive’s `change`, the field focused) commits', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		field.hasFocus = () => true
 		field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
-		expect(heard).toEqual(['commit enter'])
+		expect(said()).toEqual(['commit enter'])
 	})
 
 	test('a `change` as the field loses the focus is no commit (the blur decides)', async () => {
-		const { field, heard } = await withField('x')
+		const { field, said } = await withField('x')
 		field.hasFocus = () => false
 		field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
-		expect(heard).toEqual([])
+		expect(said()).toEqual([])
 	})
 
 	test('a field taking the focus, and losing it to the text, is told', async () => {
@@ -583,12 +587,107 @@ describe('maths among the text', () => {
 		expect([view.state.doc.toString(), heard.at(-1)]).toEqual(['$x+2$', 'commit enter'])
 	})
 
+	test('an edit ending from a field leaves the focus in the text: the field, going as the editor shows the next cell, gives none back (mutant: the field kept the focus)', async () => {
+		for (const ends of ['Enter', 'Escape', 'Tab', 'the maths keyboard’s ⏎']) {
+			const { editor, view, heard } = withMaths('$x$')
+			expect(editor.openFormula(null)).toBe(true)
+			const [field] = fieldsOf(view)
+			if (ends === 'the maths keyboard’s ⏎') field.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event)
+			else await keyInField(field, ends)
+			// (Premise: the edit ended.)
+			expect([ends, heard.some((said) => said === 'cancel' || said.startsWith('commit'))]).toEqual([ends, true])
+			const after = heard.length
+			// (As the formula bar shows the next cell once the edit is over: its history forgotten, the formula and its field gone.)
+			editor.show('area', 0, 0, false)
+			await settle()
+			expect([ends, view.state.doc.toString(), heard.slice(after)]).toEqual([ends, 'area', []])
+		}
+	})
+
+	test('an empty formula committed from its field leaves nothing: `$$`, Enter (mutant: `${}$` kept)', async () => {
+		const { view, heard } = withMaths('Total ')
+		type(view, '$')
+		type(view, '$')
+		await keyInField(fieldsOf(view)[0], 'Enter')
+		expect([view.state.doc.toString(), heard.at(-1)]).toEqual(['Total ', 'commit enter'])
+	})
+
+	test('a field holding only boxes, or a display formula, stays as written', async () => {
+		const { editor, view } = withMaths('$\\frac{}{}$')
+		editor.openFormula(null)
+		await keyInField(fieldsOf(view)[0], 'Enter')
+		expect(view.state.doc.toString()).toBe('$\\frac{}{}$')
+	})
+
+	test('opening the formula that is the whole text: at its end, or where a press landed across it; never in other text', () => {
+		const { editor, view } = withMaths('$x+1$')
+		expect(editor.openFormula(null)).toBe(true)
+		const [field] = fieldsOf(view)
+		expect([field.hasFocus(), field.position === field.lastOffset]).toEqual([true, true])
+		for (const text of ['$x$ cm', '=$x$', 'x', '$x$ and $y$']) {
+			const other = withMaths(text)
+			expect([text, other.editor.openFormula(null), fieldsOf(other.view).length]).toEqual([text, false, 0])
+		}
+		expect(editorWith('$x$').editor.openFormula(null)).toBe(false)
+	})
+
+	test('a press asks for the caret across only, on the field’s middle line (the press was on the grid’s drawing)', () => {
+		const asked: [number, number][] = []
+		const stop = runtime.configureField((field) => {
+			field.getOffsetFromPoint = (x: number, y: number) => {
+				asked.push([x, y])
+				return 1
+			}
+		})
+		try {
+			const { editor, view } = withMaths('$x+1$')
+			const host = hostsOf(view)[0]
+			host.getBoundingClientRect = () => ({ top: 100, left: 0, width: 50, height: 20, right: 50, bottom: 120, x: 0, y: 100, toJSON() {} }) as DOMRect
+			expect(editor.openFormula({ x: 33, y: 9 })).toBe(true)
+			expect([asked, fieldsOf(view)[0].position]).toEqual([[[33, 110]], 1])
+		} finally {
+			stop()
+		}
+	})
+
 	test('without the maths editor (off, or a pop-out window) the text is all there is', () => {
 		const { view } = editorWith('$x$ and $$y$$', ['Enter'], cellMathsExtension(null))
 		expect(hostsOf(view).length).toBe(0)
 		type(view, '$')
 		type(view, '$')
 		expect(view.state.doc.toString()).toBe('$x$ and $$y$$$$')
+	})
+})
+
+describe('the LaTeX list in a cell’s field', () => {
+	// Every field the plugin makes has the list (`index.ts`).
+	let stop = () => {}
+	beforeAll(() => {
+		stop = runtime.configureField(latexSuggest({ runtime, functions: functionsStartingWith }))
+	})
+	afterAll(() => stop())
+	afterEach(() => {
+		for (const left of doc.body.querySelectorAll(`.${latexSuggestClass}`)) left.remove()
+	})
+	const dropdown = () => !!doc.body.querySelector(`.${latexSuggestClass}`)
+
+	test('Enter picks from it without committing the cell; Escape closes it without dropping the edit; then Enter commits', async () => {
+		const { editor, view, heard } = editorWith('$x$', ['Enter', 'Tab', 'Escape'], cellMathsExtension({ runtime, mathsKeyboard: () => false }))
+		editor.openFormula(null)
+		const [field] = fieldsOf(view)
+		heard.length = 0
+		await typeInField(field, '+\\fr')
+		pressInField(field, 'Enter')
+		await settle()
+		expect([field.getValue('latex').includes('\\frac'), heard.filter((said) => said.startsWith('commit'))]).toEqual([true, []])
+		pressInField(field, ' ', { ctrlKey: true })
+		expect(dropdown()).toBe(true)
+		pressInField(field, 'Escape')
+		await settle()
+		expect([dropdown(), field.mode, heard.filter((said) => said === 'cancel' || said.startsWith('commit'))]).toEqual([false, 'math', []])
+		// (The cell's own Enter, once the list is closed: what the first check would have seen.)
+		await keyInField(field, 'Enter')
+		expect(heard.at(-1)).toBe('commit enter')
 	})
 })
 
