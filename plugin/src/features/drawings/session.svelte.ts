@@ -407,7 +407,7 @@ export class DrawingSession {
 	chartContext: NoteDataContext | null = $state.raw(null)
 	/** A frame to show (fit into view) as soon as the drawing is there: a link to `Drawing#Frame`. */
 	pendingFrame: string | null = $state(null)
-	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
+	/** Sync needs attention (offline, paused, files left out) or runs a big download: shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
 	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
 	live: LiveLink | null = $state.raw(null)

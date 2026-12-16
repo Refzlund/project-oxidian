@@ -10,6 +10,13 @@ import type { Progress } from './progress';
 /** Changes that came from the server; everything else is ours and gets sent. */
 export const REMOTE = Symbol('remote');
 
+/**
+ * Store key: the notes with edits made here that the server may not have yet (`[fileId, edit count]`), kept until
+ * a welcome's count passes them. A note listed here may hold text on this disk and in its agreed text that the
+ * server never got.
+ */
+export const EDITED_NOTES = 'edited-notes';
+
 export interface LiveNote {
 	fileId: string;
 	/** The first segment as it is now (a note in one segment: the whole note). */
@@ -28,6 +35,11 @@ export interface LiveNote {
 	onLayout(fn: () => void): void;
 	awareness: Awareness;
 	level: 'read' | 'edit';
+	/**
+	 * Whether the server has answered this opening (since the last reconnect): until then `level` is a default
+	 * ('edit'), not the server's word.
+	 */
+	readonly answered?: boolean;
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
 	/**
@@ -35,7 +47,18 @@ export interface LiveNote {
 	 * offline, or before the socket connected), or say otherwise after a reconnect.
 	 */
 	onLevel?(fn: () => void): void;
+	/**
+	 * The editor is done with the note it was bound to: the document is written over the file. This opening's
+	 * `onLayout`, `onClosed` and `onLevel` callbacks are dropped (as on `release`).
+	 */
 	close(): void;
+	/**
+	 * Lets the note go while its editor stays on it (it was opened, then not bound; or a bound editor was let go):
+	 * the document is never written over the file, which may hold a save made meanwhile; it's merged in as any save.
+	 * `base`: from a bound editor, the text Obsidian last saved from it, merged against instead of the text agreed
+	 * before it opened (the document holds every change since, so an older save isn't taken for an edit).
+	 */
+	release(base?: string): void;
 }
 
 interface Live {
@@ -72,6 +95,8 @@ export class NoteDocs {
 	private edited = new Map<string, number>();
 	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
 	refused: (fileId: string, code?: string) => void = () => {};
+	/** Called with the level the server gave this person on a note it opened (every "opened", changed or not). */
+	leveled: (fileId: string, level: 'read' | 'edit') => void = () => {};
 	/** Whether the server takes one edit over several segments as one message (0.1.17+). */
 	batches = false;
 	/** Counts note bytes sent and received. */
@@ -106,7 +131,7 @@ export class NoteDocs {
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
 	async load(): Promise<void> {
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
-		for (const [id, n] of (await this.store.get<[string, number][]>('edited-notes')) ?? []) this.edited.set(id, n);
+		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -141,7 +166,7 @@ export class NoteDocs {
 
 	private saveEdited(): void {
 		const entries = [...this.edited];
-		this.saving = this.saving.then(() => this.store.set('edited-notes', entries));
+		this.saving = this.saving.then(() => this.store.set(EDITED_NOTES, entries));
 	}
 
 	/** One segment's document (a note in one segment: keyed by its file id). */
@@ -169,6 +194,19 @@ export class NoteDocs {
 	async setLayout(fileId: string, layout: Layout): Promise<void> {
 		this.layouts.set(fileId, layout);
 		await this.store.set(`layout:${fileId}`, layout);
+	}
+
+	/**
+	 * @description Whether this device holds any of a note's Yjs state, loaded or saved. A note it has a record of but
+	 *   never synced (its file list was imported from the setup program, or kept through a folder reset) has none,
+	 *   and `texts` would read it as an EMPTY document. Loads nothing and saves nothing.
+	 */
+	async hasState(fileId: string): Promise<boolean> {
+		for (const key of (await this.layoutOf(fileId)).keys) {
+			const loaded = this.docs.get(key);
+			if (loaded ? loaded.store.clients.size > 0 : hasContent((await this.store.get<Uint8Array>(`doc:${key}`)) ?? NO_UPDATE)) return true;
+		}
+		return false;
 	}
 
 	/** A note's segments, in order. */
@@ -259,6 +297,11 @@ export class NoteDocs {
 		this.scheduleFlush();
 	}
 
+	/** Resolves once every document, edit count and edited-notes list queued so far is in the store. */
+	saved(): Promise<void> {
+		return this.saving;
+	}
+
 	/** A note's whole text, its segments joined. */
 	async text(fileId: string): Promise<string> {
 		return joinTexts(await this.texts(fileId));
@@ -266,17 +309,33 @@ export class NoteDocs {
 
 	/**
 	 * Two-way catch-up over HTTP, segment by segment: take what the server has, send what it lacks. When the
-	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way.
+	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way, and
+	 * `changed`: whether the server's answer changed the note here (text added or removed that this device
+	 * didn't have).
+	 * → GOTCHA: the bytes received don't say that. The server answers with every deletion the note ever had, whatever
+	 *   this device already holds, so any note once edited by a deletion "receives" bytes on every sync: its own
+	 *   upload read back, a note only moved. Only the document's own update event tells a real change.
 	 */
-	async sync(fileId: string): Promise<{ received: number; sent: number }> {
-		const traffic = { received: 0, sent: 0 };
+	async sync(fileId: string): Promise<{ received: number; sent: number; changed: boolean }> {
+		const traffic = { received: 0, sent: 0, changed: false };
+		// An edit made while the requests are out may have missed what went up: the note stays dirty then.
+		const editedBefore = this.edited.get(fileId);
+		const changed = (_update: Uint8Array, origin: unknown) => {
+			if (origin === REMOTE) traffic.changed = true;
+		};
 		for (let attempt = 0; ; attempt++) {
 			try {
 				for (const key of (await this.layoutOf(fileId)).keys) {
 					const doc = await this.doc(key);
 					const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
 					const theirs = fromBase64(state.update);
-					Y.applyUpdate(doc, theirs, REMOTE);
+					// Yjs reports an update only for items or deletions the document didn't have.
+					doc.on('update', changed);
+					try {
+						Y.applyUpdate(doc, theirs, REMOTE);
+					} finally {
+						doc.off('update', changed);
+					}
 					const ours = Y.encodeStateAsUpdate(doc, fromBase64(state.sv));
 					if (hasContent(ours)) await this.api.noteUpdate(key, toBase64(ours));
 					if (hasContent(theirs)) traffic.received += theirs.length;
@@ -285,10 +344,16 @@ export class NoteDocs {
 				break;
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'old-epoch') || attempt >= 3) throw e;
-				await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+				// The new segments' state comes down here: received, and a change when the text here changed with it (a
+				// note this device had only a record of gets all of its text this way when the server keeps it in
+				// several segments; a split of a note already here changes nothing).
+				const adopted = await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+				traffic.received += adopted.received;
+				traffic.changed ||= adopted.changed;
 			}
 		}
-		this.dirty.delete(fileId);
+		if (this.edited.get(fileId) === editedBefore) this.dirty.delete(fileId);
+		else this.scheduleFlush();
 		if (this.progress) {
 			this.progress.downloaded.bytes += traffic.received;
 			this.progress.uploaded.bytes += traffic.sent;
@@ -301,17 +366,25 @@ export class NoteDocs {
 	 * new segments are fetched; edits made here and not sent are moved onto them by a three-way text merge
 	 * against the last agreed text, and on a clash the server's text wins and ours is handed to `layoutConflict`.
 	 * Nothing needs the whole note's history, only the segments that changed.
+	 * @returns the bytes of the server's state received for the new segments, and whether the note's text here
+	 *   changed with them (`sync`'s `changed`)
 	 */
-	async adoptLayout(fileId: string, layout: Layout): Promise<void> {
+	async adoptLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
 		const old = await this.layoutOf(fileId);
-		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return;
+		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return { received: 0, changed: false };
+		// → GOTCHA: documents this device never had state for read as empty text, which is no edit of ours: merging
+		//   that against the agreed text (seeded from the setup program's list) would delete the whole note.
+		const hadState = await this.hasState(fileId);
 		const oldText = joinTexts(await Promise.all(old.keys.map(async (k) => textOf(await this.doc(k)))));
 		const agreed = await this.store.get<string>(`text:${fileId}`);
+		let received = 0;
 		for (const key of layout.keys) {
 			if (old.keys.includes(key)) continue;
 			const doc = await this.doc(key);
 			const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
-			Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
+			const theirs = fromBase64(state.update);
+			Y.applyUpdate(doc, theirs, REMOTE);
+			if (hasContent(theirs)) received += theirs.length;
 		}
 		await this.setLayout(fileId, layout);
 		for (const key of old.keys) {
@@ -323,12 +396,13 @@ export class NoteDocs {
 		}
 		const texts = layout.keys.map((k) => textOf(this.docs.get(k)!));
 		const newText = joinTexts(texts);
-		if (oldText !== newText && agreed !== undefined && oldText !== agreed) {
+		if (hadState && oldText !== newText && agreed !== undefined && oldText !== agreed) {
 			const merged = merge3(agreed, oldText, newText);
 			if ('text' in merged) setSegmentsText(texts, merged.text, 'rebase');
 			else this.layoutConflict(fileId, oldText);
 		}
-		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
+		return { received, changed: newText !== oldText };
 	}
 
 	/** After an edit here: soon, whether a segment grew past twice the target (split) or shrank to little (join). */
@@ -402,7 +476,7 @@ export class NoteDocs {
 			await this.store.delete(`doc:${k}`);
 		}
 		if (typed !== before) setSegmentsText(docs.map((d) => textOf(d)), typed, 'rebase');
-		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
 	}
 
 	/** The name and colour this device's cursors carry. */
@@ -471,6 +545,32 @@ export class NoteDocs {
 		const entry = live;
 		let closed = false;
 		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
+		// This opening's callbacks: taken off the note when it ends, since another opening may keep the note live
+		// (a pane bound again, after a split or a switch to Reading and back, would otherwise leave its old ones).
+		// → GOTCHA: a callback can end its opening (an editor let go), so the lists are run over copies.
+		const offs: (() => void)[] = [];
+		const listen = <F>(list: F[], fn: F) => {
+			list.push(fn);
+			offs.push(() => {
+				const at = list.indexOf(fn);
+				if (at >= 0) list.splice(at, 1);
+			});
+		};
+		const end = () => {
+			if (closed) return;
+			closed = true;
+			for (const off of offs) off();
+			if (--entry.refs > 0) return;
+			// Its last edits go before the server is told it closed.
+			this.sendNow(fileId);
+			removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
+			entry.awareness.destroy();
+			entry.presence.destroy();
+			this.live.delete(fileId);
+			this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
+			this.dirty.add(fileId);
+			this.scheduleFlush();
+		};
 		return {
 			fileId,
 			get doc() {
@@ -482,27 +582,19 @@ export class NoteDocs {
 			segments: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.map((k) => textOf(this.docs.get(k)!)),
 			ready: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.every((k) => this.docs.has(k)),
 			keys: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys,
-			onLayout: (fn) => entry.layoutChanged.push(fn),
+			onLayout: (fn) => listen(entry.layoutChanged, fn),
 			awareness: entry.awareness,
 			get level() {
 				return entry.level;
 			},
-			onClosed: (fn) => entry.closed.push(fn),
-			onLevel: (fn) => entry.levelChanged.push(fn),
-			close: () => {
-				if (closed) return;
-				closed = true;
-				if (--entry.refs > 0) return;
-				// Its last edits go before the server is told it closed.
-				this.sendNow(fileId);
-				removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
-				entry.awareness.destroy();
-				entry.presence.destroy();
-				this.live.delete(fileId);
-				this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
-				this.dirty.add(fileId);
-				this.scheduleFlush();
-			}
+			get answered() {
+				return entry.opened;
+			},
+			onClosed: (fn) => listen(entry.closed, fn),
+			onLevel: (fn) => listen(entry.levelChanged, fn),
+			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
+			close: end,
+			release: end
 		} as LiveNote;
 	}
 
@@ -523,6 +615,8 @@ export class NoteDocs {
 
 	handle(msg: ServerMessage): void {
 		if (msg.t === 'layout') {
+			// An open note's new segments, over the socket: not counted as a download (`SyncProgress.pull` counts what
+			// reads of the log bring, and a note open here follows the server live, outside them).
 			const live = this.live.get(msg.file);
 			void this.adoptLayout(msg.file, { layout: msg.layout, keys: msg.keys }).then(() => {
 				if (!this.live.get(msg.file)) return;
@@ -560,7 +654,8 @@ export class NoteDocs {
 			const levelWas = live.level;
 			live.level = msg.level;
 			live.opened = true;
-			if (msg.level !== levelWas) for (const fn of live.levelChanged) fn();
+			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
+			this.leveled(msg.file, msg.level);
 			live.settle();
 			this.dirty.delete(msg.file);
 			const local = live.awareness.getLocalState();
@@ -570,7 +665,7 @@ export class NoteDocs {
 			const live = this.live.get(msg.file);
 			if (!live) return;
 			live.opened = false;
-			for (const fn of live.closed) fn(msg.reason);
+			for (const fn of [...live.closed]) fn(msg.reason);
 		} else if (msg.t === 'error' && msg.file && this.live.has(msg.file)) {
 			// The server refused an edit to an open note. Edits it can never take (no edit access, too large) are
 			// kept aside and the note goes back to the server's text; anything else is sent again by catching up.
@@ -649,14 +744,14 @@ export class NoteDocs {
 		if (live) {
 			live.opened = false;
 			this.sendOpen(fileId);
-			for (const fn of live.layoutChanged) fn();
+			for (const fn of [...live.layoutChanged]) fn();
 		}
 	}
 
 	/** Forgets a note entirely: it was deleted, or this person lost access. */
 	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
 		const live = this.live.get(fileId);
-		if (live) for (const fn of live.closed) fn(reason);
+		if (live) for (const fn of [...live.closed]) fn(reason);
 		this.live.delete(fileId);
 		const layout = await this.layoutOf(fileId);
 		for (const key of layout.keys) {
@@ -749,7 +844,12 @@ export class NoteDocs {
 			this.markWanted = false;
 			this.markingHttp = this.api
 				.mark(n)
-				.then(() => (this.markSent = Math.max(this.markSent, n)))
+				.then(() => {
+					this.markSent = Math.max(this.markSent, n);
+					// The server has every edit up to here: those notes have nothing left to send.
+					for (const [id, made] of this.edited) if (made <= n) this.edited.delete(id);
+					this.saveEdited();
+				})
 				.catch(() => {})
 				.finally(() => (this.markingHttp = null));
 			return;
@@ -792,4 +892,5 @@ export class NoteDocs {
 }
 
 /** An update that carries nothing encodes as two zero bytes. */
+const NO_UPDATE = new Uint8Array(2);
 const hasContent = (update: Uint8Array) => !(update.length <= 2 && update.every((b) => b === 0));

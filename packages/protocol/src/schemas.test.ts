@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ERROR_MESSAGES, parse, ReminderStatusRequest, statusFor, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
+import { ERROR_MESSAGES, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
 import { protocolJsonSchema } from '../scripts/json-schema';
 
 const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
@@ -81,4 +81,13 @@ test('schema.json is up to date with the schemas', async () => {
 		'delete-note',
 		'ink'
 	]);
+});
+
+test('notes/texts: a note small enough to send always fits an empty answer, and an answer stays far under the 32 MiB RPC limit', () => {
+	// The route has no "first note always goes in" exception: it relies on this.
+	expect(LIMITS.noteTextsNoteMax).toBeLessThanOrEqual(LIMITS.noteTextsBytes);
+	// An answer carries at most the budget of text, as base64 (4 characters per 3 bytes).
+	expect((LIMITS.noteTextsBytes * 4) / 3).toBeLessThan(16 * 1024 * 1024);
+	expect(parse(NoteTextsRequest, { ids: Array.from({ length: LIMITS.noteTextsBatch }, () => 'a') })).not.toBeNull();
+	expect(parse(NoteTextsRequest, { ids: Array.from({ length: LIMITS.noteTextsBatch + 1 }, () => 'a') })).toBeNull();
 });

@@ -177,7 +177,7 @@ export function versionProblem(version: string, published: string[]): string | n
 	// The app ignores a suffix, so phones on `0.2.0-beta` would never be offered `0.2.0`.
 	if (!/^\d+\.\d+\.\d+$/.test(version)) return `Version ${version} isn't plain numbers (like 0.2.0). The app ignores anything after a "-", so phones on it would never be offered the plain version. Set a plain version in tauri.conf.json.`
 	const notOlder = published.find((tag) => compareVersions(version, tag) <= 0)
-	if (notOlder) return `${notOlder} is already published, and ${version} isn't newer. Raise the version in tauri.conf.json: an older release would become the README's download while the phones ignore it.`
+	if (notOlder) return `${notOlder} is already published, and ${version} isn't newer. Add a changeset for @oxidian/app and let the Version workflow raise it ("bun changeset"): an older release would become the README's download while the phones ignore it.`
 	return null
 }
 

@@ -12,6 +12,7 @@ import {
 	type LogEntry,
 	type OpenInvite,
 	type NoteHead,
+	type NoteTextsAnswer,
 	type PathSetting,
 	type Person,
 	type PersonNotice,
@@ -266,6 +267,12 @@ export class Api {
 
 	/** Notes' frontmatter blocks (at most 200 a call), for on-demand placeholders (servers 0.1.28+). */
 	noteHeads = (ids: string[]) => this.authed<{ heads: NoteHead[] }>('notes/heads', { method: 'POST', body: JSON.stringify({ ids }) }).then((r) => r.heads);
+
+	/**
+	 * Notes' whole texts as UTF-8 bytes (base64), at most `LIMITS.noteTextsBatch` ids a call (servers 0.1.33+). The
+	 * engine never needs it (it syncs Yjs state); it is the setup program's download, called here by its tests.
+	 */
+	noteTexts = (ids: string[]) => this.authed<NoteTextsAnswer>('notes/texts', { method: 'POST', body: JSON.stringify({ ids }) });
 
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);

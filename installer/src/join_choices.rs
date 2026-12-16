@@ -3,7 +3,7 @@
        What the person chose
     ──────────────────────────────
     The questions setup asks a newcomer before the long work starts (their name, this computer's name,
-    what this computer keeps of each top-level folder) and how the answers reach the vault: as optional
+    what this device keeps of each folder, at any depth) and how the answers reach the vault: as optional
     fields of the ready vault's `.oxidian/join.json`, which the vault's own Oxidian reads on its first start
     and applies before anything syncs. The contract is `JOIN_FILE` in packages/protocol/src/join.ts
     (`JoinChoices`); the plugin's `joinFileChoices` checks each field on its own and ignores a bad one.
@@ -52,12 +52,12 @@ impl Mode {
     /** Every mode, in the order the choice lists them. */
     pub const ALL: [Mode; 3] = [Mode::Keep, Mode::Demand, Mode::Skip];
 
-    /** @description The choice's words on screen. */
-    pub fn label(self) -> &'static str {
+    /** @description The choice's words on screen: the plugin's own (`MODE_CHOICES` in its sharing/device-choice.ts). */
+    pub fn title(self) -> &'static str {
         match self {
-            Mode::Keep => "Keep on this computer",
-            Mode::Demand => "Download when opened",
-            Mode::Skip => "Don't sync",
+            Mode::Keep => "Keep on this device",
+            Mode::Demand => "On demand on this device",
+            Mode::Skip => "Don't keep on this device",
         }
     }
 
@@ -81,15 +81,17 @@ pub fn quiet_label(days: u32) -> String {
     }
 }
 
-/** One top-level folder of the vault as the server offered it (`JoinFolder`). */
+/** One folder of the vault, at any depth, as the server offered it (`JoinFolder`). */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
-    /** Its name exactly as the server sent it: the `path` written back. */
-    pub name: String,
+    /** Its path inside the vault, '/'-separated, exactly as the server sent it: the `path` written back. */
+    pub path: String,
     /** Files in it, at any depth, that this person would get. */
     pub files: u64,
     /** Their size in bytes, notes not counted (the server knows no size for them). */
     pub bytes: u64,
+    /** Some of its subfolders were left out of the list (the server's 500-folder cap): they follow its choice. */
+    pub more: bool,
 }
 
 /** What setup asks before the long work, built from the code's kind and the server's `/folders` answer. */
@@ -110,8 +112,8 @@ pub struct Questions {
 pub struct Answers {
     pub person_name: Option<String>,
     pub device_name: Option<String>,
-    /** One mode per `Questions::folders`, in their order. */
-    pub modes: Vec<Mode>,
+    /** The person's own choices only (an untouched folder is kept), parents before children (`FolderTree::choices`). */
+    pub folders: Vec<FolderChoice>,
     pub quiet_days: u32,
 }
 
@@ -153,14 +155,23 @@ pub fn questions(vault: &str, person: bool, folders: Option<Vec<Folder>>, comput
 }
 
 /**
- * @description The join file fields for `answers`: a person name only for a person code, the folders only
- *   when they were asked about (every one, with its mode), the quiet period only when a folder downloads
- *   when opened. A name that isn't usable is left out (the plugin then asks, or uses the computer's name).
+ * @description The join file fields for `answers`: a person name only for a person code, the folder choices
+ *   the person made for folders they were asked about (each once, in their order), the quiet period only when
+ *   a folder is on demand. A name that isn't usable is left out (the plugin then asks, or uses the computer's
+ *   name).
  */
 pub fn choices(questions: &Questions, answers: &Answers) -> Choices {
     let person_name = if questions.ask_person { answers.person_name.as_deref().and_then(clean_name) } else { None };
-    // At most `FOLDERS_MAX`: the server's offer is cut there (join_server.rs, `folder_offer`).
-    let folders: Vec<FolderChoice> = questions.folders.iter().zip(&answers.modes).map(|(folder, mode)| FolderChoice { path: folder.name.clone(), mode: *mode }).collect();
+    let mut seen = std::collections::HashSet::new();
+    // At most `FOLDERS_MAX`, as there are at most that many folders: the server's offer is cut there
+    // (join_server.rs, `folder_offer`).
+    let folders: Vec<FolderChoice> = answers
+        .folders
+        .iter()
+        .filter(|choice| questions.folders.iter().any(|folder| folder.path == choice.path) && seen.insert(choice.path.to_lowercase()))
+        .take(FOLDERS_MAX)
+        .cloned()
+        .collect();
     let on_demand = folders.iter().any(|folder| folder.mode == Mode::Demand);
     Choices {
         person_name,
@@ -221,8 +232,12 @@ mod tests {
 
     const SERVER_FILE: &str = "{\n\t\"server\": \"https://sync.example.com\",\n\t\"vault\": \"family\",\n\t\"code\": \"AbCd1234efGH\",\n\t\"vaultName\": \"Family\"\n}";
 
-    fn folder(name: &str) -> Folder {
-        Folder { name: name.into(), files: 2, bytes: 0 }
+    fn folder(path: &str) -> Folder {
+        Folder { path: path.into(), files: 2, bytes: 0, more: false }
+    }
+
+    fn chose(path: &str, mode: Mode) -> FolderChoice {
+        FolderChoice { path: path.into(), mode }
     }
 
     #[test]
@@ -258,17 +273,20 @@ mod tests {
 
     #[test]
     fn choices_carry_only_what_was_asked() {
-        let asked = Questions { vault: "Family".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Library")] };
-        let answers = Answers { person_name: Some(" Basia ".into()), device_name: Some("".into()), modes: vec![Mode::Skip, Mode::Keep], quiet_days: 3 };
+        let asked = Questions { vault: "Family".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Archive/2024"), folder("Library")] };
+        let answers = Answers { person_name: Some(" Basia ".into()), device_name: Some("".into()), folders: vec![chose("Archive", Mode::Skip), chose("Archive/2024", Mode::Keep)], quiet_days: 3 };
         let chosen = choices(&asked, &answers);
         assert_eq!(chosen.person_name.as_deref(), Some("Basia"));
         assert_eq!(chosen.device_name, None, "an emptied device name: the plugin uses the computer's name");
-        assert_eq!(chosen.folders, vec![FolderChoice { path: "Archive".into(), mode: Mode::Skip }, FolderChoice { path: "Library".into(), mode: Mode::Keep }]);
-        assert_eq!(chosen.quiet_days, None, "no folder downloads when opened: no quiet period");
+        assert_eq!(chosen.folders, answers.folders, "the person's own choices, a subfolder's under its parent's kept; Library untouched");
+        assert_eq!(chosen.quiet_days, None, "nothing on demand: no quiet period");
 
-        let on_demand = choices(&asked, &Answers { modes: vec![Mode::Demand, Mode::Keep], quiet_days: 0, ..answers.clone() });
+        let odd = Answers { folders: vec![chose("Elsewhere", Mode::Skip), chose("Library", Mode::Skip), chose("Library", Mode::Keep)], ..answers.clone() };
+        assert_eq!(choices(&asked, &odd).folders, [chose("Library", Mode::Skip)], "only folders that were offered, each once (the first)");
+
+        let on_demand = choices(&asked, &Answers { folders: vec![chose("Library", Mode::Demand)], quiet_days: 0, ..answers.clone() });
         assert_eq!(on_demand.quiet_days, Some(0), "0 (never) is a choice");
-        let too_long = choices(&asked, &Answers { modes: vec![Mode::Demand, Mode::Keep], quiet_days: 400, ..answers.clone() });
+        let too_long = choices(&asked, &Answers { folders: vec![chose("Archive/2024", Mode::Demand)], quiet_days: 400, ..answers.clone() });
         assert_eq!(too_long.quiet_days, Some(QUIET_DAYS_MAX), "held to what the plugin takes");
 
         let device = Questions { ask_person: false, ..asked.clone() };
@@ -307,6 +325,15 @@ mod tests {
         assert_eq!(Mode::ALL.map(|m| serde_json::to_value(m).unwrap()), ["keep", "demand", "skip"].map(Value::from));
         assert_eq!(Mode::from_word("demand"), Some(Mode::Demand));
         assert_eq!(Mode::from_word("Keep"), None);
+
+        // The plugin's own words for the modes, read from its source so a change there fails here.
+        let plugin = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/src/features/sync/sharing/device-choice.ts")).unwrap();
+        for mode in Mode::ALL {
+            let word = serde_json::to_value(mode).unwrap();
+            let line = format!("{{ mode: {}, title: {}", serde_json::to_string(&word).unwrap().replace('"', "'"), serde_json::to_string(mode.title()).unwrap());
+            let line = if mode == Mode::Skip { line } else { line.replace('"', "'") };
+            assert!(plugin.contains(&line), "{line} isn't in the plugin's MODE_CHOICES");
+        }
     }
 
     /**

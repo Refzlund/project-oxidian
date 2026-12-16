@@ -19,7 +19,7 @@ import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type Device
 import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -28,8 +28,8 @@ import { pluginCodeDir } from '@oxidian/paths'
 import { PluginSync } from './plugin-sync'
 import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
 import type { NoteText } from './rules'
-import { describe } from './status-text'
-import { SyncStatusBar } from './status'
+import { bigDownload, describe } from './status-text'
+import { SyncProgressNotice, SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
@@ -140,6 +140,14 @@ export class SyncController {
 		}
 		plugin.registerEvent(app.workspace.on('file-open', refresh))
 		plugin.registerEvent(app.workspace.on('layout-change', refresh))
+		// An editor waiting for its typing to be saved binds once the save is on disk (see EditorBindings).
+		plugin.registerEvent(app.vault.on('modify', (file) => this.bindings.fileSaved(file.path)))
+		plugin.registerEvent(
+			app.vault.on('rename', (file, oldPath) => {
+				this.bindings.fileRenamed(oldPath, file.path)
+				this.views.fileRenamed(oldPath, file.path)
+			})
+		)
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
@@ -233,6 +241,7 @@ export class SyncController {
 		})
 		this.pluginSync = pluginSync
 		let admin: boolean | null = null
+		let wasConnected = false
 		pluginSync.watchLocal(() => {
 			// A plugin installed, updated, enabled or removed here goes out within seconds, not at the next rescan
 			// (after Obsidian's own delayed save, about a second).
@@ -249,7 +258,12 @@ export class SyncController {
 		this.offEngine = [
 			offerSelfUpdates(engine, this.plugin),
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
-			engine.on('status', ({ state }) => this.setState(state)),
+			engine.on('status', ({ state, connected }) => {
+				this.setState(state)
+				// Editors whose note couldn't be opened (offline, not synced yet) bind once sync connects.
+				if (connected && !wasConnected && this.bindings.waiting) void this.bindings.refresh()
+				wasConnected = connected
+			}),
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
 			engine.on('file-removed', ({ path }) => new Notice(`${path} is no longer shared with you.`)),
 			engine.on('paused', ({ deletes }) => {
@@ -289,6 +303,8 @@ export class SyncController {
 				)
 			),
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
+			// A reader's editor that isn't bound is kept read-only from what the engine knows (see EditorBindings).
+			engine.on('read-only', () => void this.bindings.refresh()),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
 			engine.on('note-created', () => {
 				void this.bindings.refresh()
@@ -317,12 +333,38 @@ export class SyncController {
 			throw e
 		}
 		await shared?.close()
+		this.bindings.resume()
 		await this.bindings.refresh()
 		await this.views.refresh()
 		this.emit()
+		if (welcomesSetupPairing(engine.newStore, state.joined, this.pairedHere, !!takeFrom)) void this.welcomeSetupPairing(engine, state)
+	}
+
+	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
+	private pairedHere = false
+
+	/**
+	 * The first start of a pairing the setup program made: the welcome and the recovery-link reminder the plugin's
+	 * own join gives (see `join`). Never throws.
+	 */
+	private async welcomeSetupPairing(engine: SyncEngine, state: DeviceState): Promise<void> {
+		// RECOVER: without an answer the welcome just doesn't name the person.
+		const me = await this.whoAmI().catch(() => null)
+		new Notice(setupWelcomeMessage(state.deviceName, me?.name))
+		await this.remindRecoveryLink(engine)
+	}
+
+	/** Tells the person when they have no recovery link (a recovery link works once). Never throws. */
+	private async remindRecoveryLink(engine: SyncEngine | null): Promise<void> {
+		// RECOVER: an unanswered check says nothing; the Recovery section in settings shows the same.
+		const recovery = await engine?.api.recovery().catch(() => null)
+		if (recovery && recovery.created === null)
+			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
 	}
 
 	async stop(): Promise<void> {
+		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
+		this.progressNotice.close()
 		this.pluginSync?.unload()
 		this.pluginSync = null
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
@@ -380,9 +422,7 @@ export class SyncController {
 		)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
-		const recovery = await this.engine?.api.recovery().catch(() => null)
-		if (recovery && recovery.created === null)
-			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
+		await this.remindRecoveryLink(this.engine)
 	}
 
 	// ── A ready vault's join file (see join-file.ts) ──
@@ -682,11 +722,56 @@ export class SyncController {
 		return me ? { name: me.name, admin: !!me.admin } : null
 	}
 
+	/** The big download views without a status bar announce now (see `bigDownload`): its size as it started. */
+	private announced: number | null = null
+
+	/**
+	 * A big download running now, by its size as it started, or null: views listen through `onChange`. Never on a
+	 * phone: there the progress notice says it already, and one notice is enough.
+	 */
+	get bigDownload(): number | null {
+		return this.isMobile ? null : this.announced
+	}
+
+	/** Whether this is a phone or tablet, which has no status bar. Tests replace it. */
+	isMobile = Platform.isMobile
+	/** On a phone, where a big download's count shows instead of in the status bar. */
+	private readonly progressNotice = new SyncProgressNotice()
+
 	private showProgress(): void {
 		const progress = this.progress
 		const state = this.device
-		if (!progress || !state) return
-		this.status.show(this.state, describe(progress, state.device.server, Date.now()).short)
+		if (!progress || !state) {
+			this.progressNotice.close()
+			this.announce(null)
+			return
+		}
+		const text = describe(progress, state.device.server, Date.now())
+		this.status.show(this.state, text.short, text.beside)
+		const big = bigDownload(progress)
+		if (this.isMobile) this.showOnPhone(progress, big, text.short)
+		this.announce(big)
+	}
+
+	/**
+	 * A phone's progress notice: open while a big download runs, and still there (saying why) while it waits to go
+	 * on: offline, or its read cut off by the server, to be tried again. Closed once it's over.
+	 */
+	private showOnPhone(progress: SyncProgress, big: number | null, words: string): void {
+		const waiting = progress.state === 'offline' || progress.incomplete.pullFailed !== null
+		if (big !== null) this.progressNotice.show(words)
+		else if (waiting) this.progressNotice.keep(words)
+		else this.progressNotice.close()
+	}
+
+	/**
+	 * Tells listeners when a big download starts or ends, never when its count moves: its total can grow by a
+	 * file or two (made meanwhile), and a view would show its notice again for each.
+	 */
+	private announce(big: number | null): void {
+		if ((big === null) === (this.announced === null)) return
+		this.announced = big
+		this.emit()
 	}
 
 	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */
@@ -713,13 +798,17 @@ export class SyncController {
 	}
 
 	private async paired(state: DeviceState): Promise<void> {
+		this.pairedHere = true
 		saveDevice(this.plugin.app, newPairing(state))
 		await this.start()
 	}
 
 	private setState(state: SyncState): void {
 		this.state = state
-		this.status.show(state)
+		// With the engine's count, as each second's refresh shows it: the plain label would blank a long sync's
+		// words beside the icon until the next refresh.
+		if (state !== 'off' && this.progress && this.device) this.showProgress()
+		else this.status.show(state)
 		this.emit()
 	}
 

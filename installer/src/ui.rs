@@ -47,13 +47,19 @@ pub enum Step {
     Vault,
     /** Installing Obsidian when this computer has none, or updating it when it is older than the newest. */
     Obsidian,
-    /** Writing the vault's files and adding it to Obsidian's vault list. */
+    /** Joining before Obsidian opens: writing the vault's folder, this computer's key, claiming the invite. */
+    Join,
+    /** Downloading the vault's files before Obsidian opens (Cancel here means Skip: the rest comes later). */
+    Files,
+    /** Adding the vault to Obsidian's vault list (today's flow: writing its files first). */
     List,
 }
 
 impl Step {
     /** Every step, in order. */
-    pub const ALL: [Step; 4] = [Step::Link, Step::Vault, Step::Obsidian, Step::List];
+    pub const ALL: [Step; 6] = [Step::Link, Step::Vault, Step::Obsidian, Step::Join, Step::Files, Step::List];
+    /** The steps of a run that leaves joining to Oxidian (today's flow): no Join, no Files. */
+    pub const PLAIN: [Step; 4] = [Step::Link, Step::Vault, Step::Obsidian, Step::List];
 }
 
 /** Where a step is. */
@@ -128,19 +134,76 @@ pub struct Finished {
     pub trust_failed: Option<String>,
     /** Why the person's answers (name, folders) couldn't be added to the vault's join file, when they couldn't. */
     pub answers_lost: Option<String>,
+    /** What setup downloaded, when it joined the vault itself before Obsidian opens; None when Oxidian joins. */
+    pub synced: Option<Synced>,
+}
+
+/** What the "Files" step brought, for the finish screen (setup joined the vault itself). */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Synced {
+    /**
+     * The files this computer keeps: those setup set out to download, and those it left to Oxidian because their
+     * names clash on this disk (counted as not here); None when it couldn't get the vault's list.
+     */
+    pub files_total: Option<u64>,
+    /** How many of them are here now. */
+    pub files_here: u64,
+    /** Files this computer keeps whose names Windows can't hold. */
+    pub invalid_names: usize,
+    /** Files setup found in the vault already and left as they were (Oxidian syncs them). */
+    pub left_in_place: u64,
+    /**
+     * The disk had no room for the attachments: setup downloaded the notes only (and Oxidian's own files). The finish
+     * then names no count, only that the notes are here (`files_text`) and that the rest wasn't (`space_text`).
+     */
+    pub notes_only: bool,
+    /**
+     * How far this computer's clock is from the server's, in milliseconds (positive: the computer is behind), when
+     * it is far enough off that sync is about to fail (`vault_api::CLOCK_SKEW_WARN_MS`).
+     */
+    pub clock_skew_ms: Option<i64>,
 }
 
 /** The caption over the server's address, the one line the server can't word. */
 pub const SERVER_CAPTION: &str = "The vault's server";
 /** What Set up will do, under the first question. */
-pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
+pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose with as many of its files as it can download, and opens it in Obsidian, ready to sync.";
 
 /** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
 pub const TRUST_CHOICE: &str = "Trust author and enable plugins";
 pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault by itself.";
+/** `TRUST_WHY` once setup joined the vault itself: Oxidian is already paired, and only needs turning on. */
+pub const TRUST_WHY_JOINED: &str = "That turns on Oxidian, which then keeps the vault in sync.";
 /** The finish screen's note instead of the three above, once setup turned the plugins on itself. */
 pub const PLUGINS_ON: &str = "The vault's plugins are on, so Obsidian won't ask about them: Oxidian joins the vault by itself when Obsidian opens.";
+/** `PLUGINS_ON` once setup joined the vault itself. */
+pub const PLUGINS_ON_JOINED: &str = "The vault's plugins are on, so Obsidian won't ask about them: Oxidian keeps the vault in sync from the moment Obsidian opens.";
+
+/** @description `n` with a comma between thousands, as the finish screen and the download's progress write it: "5,678". */
+pub fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/** @description A size as the screens write it: "820 KB", "3.4 MB", "120 MB", "1.2 GB" (one decimal under 10). */
+pub fn size(bytes: u64) -> String {
+    let (value, unit) = match bytes {
+        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
+        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
+        b => ((b as f64 / 1024.0).max(1.0), "KB"),
+    };
+    let value = if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+    format!("{value} {unit}")
+}
+
 
 /** The first screen's box, and the note under it (both from the person who knows plugin_trust.rs). */
 pub const TRUST_BOX: &str = "Turn on this vault's plugins, so Obsidian doesn't ask whether to trust them";
@@ -178,16 +241,80 @@ pub fn close_obsidian_why(updating: bool) -> &'static str {
 impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
-        let trust = if self.plugins_on { PLUGINS_ON.to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}") };
+        let trust = if self.plugins_on { self.plugins_on_text().to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {}", self.trust_why()) };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        let warnings = [self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
-        let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(warnings.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
+        let notes = [self.files_text(), self.invalid_names_text(), self.left_in_place_text(), self.space_text(), self.clock_text(), self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
+        let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(notes.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
         parts.join("\n\n")
     }
 
     /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
     pub fn warns(&self) -> bool {
-        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some() || self.answers_lost.is_some()
+        let clock = self.synced.as_ref().is_some_and(|synced| synced.clock_skew_ms.is_some() || synced.notes_only);
+        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some() || self.answers_lost.is_some() || clock
+    }
+
+    /** @description Why to choose Trust in Obsidian's question: Oxidian joins, or (setup joined) keeps it in sync. */
+    pub fn trust_why(&self) -> &'static str {
+        if self.synced.is_some() { TRUST_WHY_JOINED } else { TRUST_WHY }
+    }
+
+    /** @description The note once the plugins are on: Oxidian joins, or (setup joined) keeps it in sync. */
+    pub fn plugins_on_text(&self) -> &'static str {
+        if self.synced.is_some() { PLUGINS_ON_JOINED } else { PLUGINS_ON }
+    }
+
+    /**
+     * @description How many of the vault's files are here: "All 5,678 files are here." or "5,000 of 5,678 files are
+     *   here; Oxidian downloads the rest when Obsidian opens." None when setup didn't join the vault itself, or there
+     *   was nothing for this computer to keep.
+     */
+    pub fn files_text(&self) -> Option<String> {
+        let synced = self.synced.as_ref()?;
+        let Some(total) = synced.files_total else { return Some("Oxidian downloads whatever of the vault's files isn't here yet when Obsidian opens.".to_string()) };
+        let things = |n: u64| if n == 1 { "1 file".to_string() } else { format!("{} files", count(n)) };
+        match (total, synced.files_here.min(total)) {
+            (0, _) => None,
+            // Notes only (no room): the count also holds Oxidian's own files, so none is named; `space_text` warns.
+            (total, here) if synced.notes_only && here == total => Some("The vault's notes are here.".to_string()),
+            (1, 1) => Some("The vault's 1 file is here.".to_string()),
+            (total, here) if here == total => Some(format!("All {} are here.", things(total))),
+            (total, here) => Some(format!("{} of {} are here; Oxidian downloads the rest when Obsidian opens.", count(here), things(total))),
+        }
+    }
+
+    /** @description "12 files have names Windows can't use."; None when every name is one Windows can hold. */
+    pub fn invalid_names_text(&self) -> Option<String> {
+        match self.synced.as_ref()?.invalid_names {
+            0 => None,
+            1 => Some("1 file has a name Windows can't use.".to_string()),
+            n => Some(format!("{} files have names Windows can't use.", count(n as u64))),
+        }
+    }
+
+    /** @description "3 files were already here and were left as they were; …"; None when setup found none. */
+    pub fn left_in_place_text(&self) -> Option<String> {
+        let n = self.synced.as_ref()?.left_in_place;
+        let (files, left, them) = if n == 1 { ("1 file was".to_string(), "it was", "it") } else { (format!("{} files were", count(n)), "they were", "them") };
+        (n > 0).then(|| format!("{files} already here and left as {left}; Oxidian syncs {them} when Obsidian opens."))
+    }
+
+    /** @description That the disk had no room for the vault's attachments; None when it had. */
+    pub fn space_text(&self) -> Option<String> {
+        self.synced.as_ref().filter(|synced| synced.notes_only).map(|_| {
+            "This computer's disk hasn't room for the vault's pictures and other attachments, so setup downloaded only its notes. Make room on the disk: Oxidian downloads the rest when Obsidian opens.".to_string()
+        })
+    }
+
+    /** @description That this computer's clock is off and sync needs it right; None when it is near enough. */
+    pub fn clock_text(&self) -> Option<String> {
+        let skew = self.synced.as_ref()?.clock_skew_ms?;
+        let minutes = (skew.unsigned_abs() + 30_000) / 60_000;
+        let way = if skew > 0 { "behind" } else { "ahead of" };
+        let amount = if minutes == 1 { "1 minute".to_string() } else { format!("{} minutes", count(minutes)) };
+        Some(format!(
+            "This computer's clock is {amount} {way} the vault's server, and Oxidian can't sync until it is right. In Windows' Settings, under Time & language, turn on \u{ab}Set time automatically\u{bb}."
+        ))
     }
 
     /** @description That Oxidian asks again what setup couldn't save, and why; None when the answers were saved. */
@@ -246,7 +373,14 @@ pub trait Ui: Sync {
      */
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>>;
 
-    /** @description A step started, finished, or wasn't needed. */
+    /**
+     * @description The steps this run shows, in order, under «vault» (the steps screen's heading). Called when the
+     *   work starts and again when the run changes course (setup joins the vault itself, or leaves it to Oxidian);
+     *   a step already shown keeps its state. Until it is called the window shows `Step::PLAIN`.
+     */
+    fn plan(&self, vault: &str, steps: &[Step]);
+
+    /** @description A step started, finished, or wasn't needed; only for a step of the last `plan`. */
     fn step(&self, step: Step, state: StepState);
 
     /** @description Where the running step reports its progress and hears about Cancel. */
@@ -345,6 +479,15 @@ impl Progress {
         }
     }
 
+    /**
+     * @description Takes back a Cancel the person gave, for a step where Cancel means "stop this part and go on"
+     *   (the download's Skip): Cancel is refused again from here, until the flow opens it once more.
+     * @returns whether a Cancel was given
+     */
+    pub fn take_cancel(&self) -> bool {
+        self.cancel.compare_exchange(CANCELLED, CANCEL_CLOSED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
     /** @description Whether Cancel would be honoured now (the screen enables its Cancel button by it). */
     pub fn cancellable(&self) -> bool {
         self.cancel.load(Ordering::Acquire) == CANCEL_OPEN
@@ -403,9 +546,13 @@ impl Ui for Unattended {
 
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
         let answers = unattended_answers(questions, |name| std::env::var(name).ok())?;
-        let names: Vec<String> = questions.folders.iter().map(|f| f.name.clone()).collect();
+        let names: Vec<String> = questions.folders.iter().map(|f| f.path.clone()).collect();
         self.log("questions", &format!("person name asked: {}, folders: {names:?} → {answers:?}", questions.ask_person));
         Ok(answers)
+    }
+
+    fn plan(&self, _vault: &str, steps: &[Step]) {
+        self.log("steps", &format!("{steps:?}"));
     }
 
     fn step(&self, step: Step, state: StepState) {
@@ -444,8 +591,8 @@ impl Ui for Unattended {
 
 /**
  * @description Unattended answers from the environment, for tests: `OXIDIAN_SETUP_PERSON_NAME`,
- *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder name → "keep" | "demand" |
- *   "skip"; a folder not named is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
+ *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder path → "keep" | "demand" |
+ *   "skip"; a folder not named follows its parent, a top-level one is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
  *   nothing is asked, so join.json stays as the server wrote it.
  * @param var - reads one variable
  * @throws when OXIDIAN_SETUP_FOLDERS or OXIDIAN_SETUP_QUIET_DAYS can't be read (a broken test, said loudly)
@@ -459,16 +606,18 @@ fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String
         Some(json) => serde_json::from_str(&json).map_err(|e| fail(format!("OXIDIAN_SETUP_FOLDERS isn't a JSON object of folder → mode: {e}")))?,
         None => Default::default(),
     };
-    let mut modes = Vec::new();
-    for folder in &questions.folders {
-        let word = chosen.get(&folder.name).map_or("keep", String::as_str);
-        modes.push(Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
+    // Chosen as the window would, parents first (the tree's order), so a choice that only repeats what its
+    // folder follows anyway is dropped, as it is there.
+    let mut tree = crate::folder_tree::FolderTree::new(&questions.folders);
+    for index in 0..tree.len() {
+        let Some(word) = chosen.get(&tree.node(index).path) else { continue };
+        tree.choose(index, Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
     }
     let quiet_days = match var("OXIDIAN_SETUP_QUIET_DAYS") {
         Some(days) => days.parse().map_err(|_| fail(format!("OXIDIAN_SETUP_QUIET_DAYS: {days:?} isn't a number of days")))?,
         None => QUIET_DAYS_DEFAULT,
     };
-    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), modes, quiet_days }))
+    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), folders: tree.choices(), quiet_days }))
 }
 
 /**
@@ -504,6 +653,25 @@ mod tests {
         progress.open_cancel();
         assert!(progress.cancelled(), "a taken Cancel stays taken");
         assert!(matches!(progress.close_cancel(), Err(crate::failure::Failure::Cancelled)), "and closing reports it");
+    }
+
+    /// The download's Skip: a Cancel given while it runs is taken back, so the steps after it go on, and Cancel
+    /// works again once the flow opens it.
+    #[test]
+    fn a_cancel_taken_back_is_a_skip_and_cancel_opens_again() {
+        let progress = Progress::default();
+        assert!(!progress.take_cancel(), "nothing given");
+        progress.open_cancel();
+        assert!(!progress.take_cancel(), "open, but nothing given");
+        assert!(progress.cancellable());
+        assert!(progress.request_cancel());
+        assert!(progress.take_cancel());
+        assert!(!progress.cancelled() && progress.stop_if_cancelled().is_ok(), "taken back: the run goes on");
+        assert!(!progress.cancellable() && !progress.request_cancel(), "refused until the flow opens it again");
+        assert!(!progress.take_cancel(), "taken once");
+        progress.open_cancel();
+        assert!(progress.request_cancel());
+        assert!(matches!(progress.close_cancel(), Err(crate::failure::Failure::Cancelled)), "a later Cancel is a Cancel again");
     }
 
     /// A Cancel clicked at the very moment the flow closes Cancel is either reported by `close_cancel` or
@@ -547,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
-        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None };
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None };
         assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
         assert!(!finished.warns() && !finished.plain().contains("obsidian.md"));
@@ -582,9 +750,60 @@ mod tests {
         assert!(finished.warns() && finished.plain().contains("Oxidian asks your name again when it starts. Couldn't write the join file."));
     }
 
+    #[test]
+    fn counts_and_sizes_are_written_as_the_screens_write_them() {
+        assert_eq!([count(0), count(999), count(1_000), count(5_678), count(1_234_567)], ["0", "999", "1,000", "5,678", "1,234,567"]);
+        assert_eq!([size(0), size(500), size(3_400_000), size(120 << 20), size(3_650_722_201)], ["1.0 KB", "1.0 KB", "3.2 MB", "120 MB", "3.4 GB"]);
+    }
+
+    /// The joined finish: how many files are here (all, some, none known), names Windows can't hold, the clock;
+    /// and the trust words for an Oxidian already paired. Today's finish says none of it.
+    #[test]
+    fn a_joined_finish_says_what_came_down_and_what_is_left() {
+        let synced = |total: Option<u64>, here: u64| Some(Synced { files_total: total, files_here: here, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None });
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None, synced: None };
+        assert_eq!((finished.files_text(), finished.invalid_names_text(), finished.clock_text()), (None, None, None), "today's flow: Oxidian joins");
+        assert!(finished.plain().ends_with(TRUST_WHY));
+
+        finished.synced = synced(Some(5678), 5678);
+        assert_eq!(finished.files_text().as_deref(), Some("All 5,678 files are here."));
+        assert!(finished.plain().ends_with(TRUST_WHY_JOINED) && !finished.warns(), "{}", finished.plain());
+        finished.synced = synced(Some(5678), 5000);
+        assert_eq!(finished.files_text().as_deref(), Some("5,000 of 5,678 files are here; Oxidian downloads the rest when Obsidian opens."));
+        finished.synced = synced(Some(1), 1);
+        assert_eq!(finished.files_text().as_deref(), Some("The vault's 1 file is here."));
+        finished.synced = synced(Some(2), 0);
+        assert_eq!(finished.files_text().as_deref(), Some("0 of 2 files are here; Oxidian downloads the rest when Obsidian opens."));
+        finished.synced = synced(Some(0), 0);
+        assert_eq!(finished.files_text(), None, "nothing for this computer to keep: no line");
+        finished.synced = synced(None, 0);
+        assert!(finished.files_text().unwrap().contains("when Obsidian opens"));
+
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 12, left_in_place: 2, notes_only: false, clock_skew_ms: Some(7 * 60_000 + 20_000) });
+        assert_eq!(finished.left_in_place_text().as_deref(), Some("2 files were already here and left as they were; Oxidian syncs them when Obsidian opens."));
+        assert_eq!(finished.invalid_names_text().as_deref(), Some("12 files have names Windows can't use."));
+        let clock = finished.clock_text().unwrap();
+        assert!(clock.starts_with("This computer's clock is 7 minutes behind the vault's server"), "{clock}");
+        assert!(finished.warns() && finished.plain().contains(&clock));
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 1, left_in_place: 1, notes_only: false, clock_skew_ms: Some(-60_000) });
+        assert_eq!(finished.left_in_place_text().as_deref(), Some("1 file was already here and left as it was; Oxidian syncs it when Obsidian opens."));
+        assert_eq!(finished.invalid_names_text().as_deref(), Some("1 file has a name Windows can't use."));
+        assert!(finished.clock_text().unwrap().starts_with("This computer's clock is 1 minute ahead of the vault's server"));
+
+        // No room for the attachments: the counts are notes, and a warning says what to do.
+        finished.synced = Some(Synced { files_total: Some(1040), files_here: 1040, invalid_names: 0, left_in_place: 0, notes_only: true, clock_skew_ms: None });
+        assert_eq!(finished.files_text().as_deref(), Some("The vault's notes are here."));
+        assert!(finished.space_text().unwrap().contains("downloaded only its notes") && finished.warns());
+        finished.synced = Some(Synced { files_total: Some(3), files_here: 3, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None });
+        assert_eq!(finished.space_text(), None);
+
+        finished.plugins_on = true;
+        assert!(finished.plain().ends_with(PLUGINS_ON_JOINED));
+    }
+
     fn asked(person: bool) -> Questions {
-        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
-        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes")] }
+        let folder = |path: &str| crate::join_choices::Folder { path: path.into(), files: 1, bytes: 0, more: false };
+        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes"), folder("Notes/2024")] }
     }
 
     #[test]
@@ -594,12 +813,14 @@ mod tests {
 
         let env = |name: &str| match name {
             "OXIDIAN_SETUP_PERSON_NAME" => Some("Basia".to_string()),
-            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Archive":"skip"}"#.to_string()),
+            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Notes/2024":"skip","Archive":"skip","Notes":"keep"}"#.to_string()),
             "OXIDIAN_SETUP_QUIET_DAYS" => Some("14".to_string()),
             _ => None,
         };
         let answers = unattended_answers(&asked(true), env).unwrap().unwrap();
-        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), modes: vec![Mode::Skip, Mode::Keep], quiet_days: 14 });
+        let chose = |path: &str, mode| crate::join_choices::FolderChoice { path: path.into(), mode };
+        let folders = vec![chose("Archive", Mode::Skip), chose("Notes/2024", Mode::Skip)];
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), folders, quiet_days: 14 }, "Notes: keep is the default, so it isn't written");
 
         let bad = |name: &str| (name == "OXIDIAN_SETUP_FOLDERS").then(|| r#"{"Archive":"later"}"#.to_string());
         assert!(unattended_answers(&asked(false), bad).is_err(), "a mistyped mode fails the test run loudly");

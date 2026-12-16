@@ -23,7 +23,7 @@
 
 	const form = new SearchableForm(() => input.pages, ocrPlace()?.languages ?? '')
 	const run = new ToolRun()
-	/** Its files aren't published yet (`ocr/assets.ts`): the dialog says so and reads nothing. */
+	/** Its files are pinned whole (`ocr/assets.ts`); otherwise the dialog says so and reads nothing. */
 	const available = ocrAvailable()
 
 	const notes = $derived([

@@ -39,7 +39,7 @@ describe('the PDFs settings page', () => {
 			const description = page.lastIndexOf('description=', control)
 			const read = new RegExp(`\\bpdf\\??\\.${key}\\b`).test(code)
 			const text = page.slice(description, control)
-			// A claim chosen at run time by an availability check (OCR, until its files are published) stays true.
+			// A claim chosen at run time by an availability check (OCR's `ocrAvailable()`) stays true.
 			const checked = /\w+Available\(\)\s*\?/.test(text)
 			if (read && !checked && /available yet/.test(text)) claims.push(key)
 		}

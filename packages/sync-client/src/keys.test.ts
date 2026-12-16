@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { fromBase64, utf8, verifyEd25519 } from '@oxidian/protocol';
-import { generateKeys, keysFrom, resetEd25519Probe } from './keys';
+import { fromBase64, sessionChallenge, utf8, verifyEd25519 } from '@oxidian/protocol';
+import { generateKeys, keysFrom, keysFromSeed, resetEd25519Probe } from './keys';
 
 /**
  * Device keys on runtimes with and without WebCrypto's Ed25519 (Obsidian on an old Electron has none). The server
@@ -125,5 +125,52 @@ describe('device keys', () => {
 		// No reset here: the failed probe must not be remembered, so WebCrypto is asked (and answers) again.
 		const stored = await generateKeys();
 		expect((await signWatched(stored)).native).toBe(true);
+	});
+});
+
+/**
+ * The key fixture the Windows setup program's tests assert too (`installer/tests/fixtures/device-keys.json`, made
+ * with these keys): a seed, the stored keys it makes, and a session signature. Setup signs in and stores the pairing
+ * with its own Ed25519 code, so these bytes are where the two must agree.
+ * → NOTE: a copy, until the installer's file is on the same branch; the test below then holds the two equal.
+ */
+const FIXTURE = 'device-keys.fixture.json';
+const fixture = (await Bun.file(new URL(FIXTURE, import.meta.url)).json()) as {
+	seedHex: string;
+	publicKey: string;
+	privateKey: JsonWebKey;
+	privateKeyJson: string;
+	challenge: { vault: string; device: string; at: number; text: string };
+	signature: string;
+};
+
+describe("the setup program's key fixture", () => {
+	const seed = Uint8Array.from(fixture.seedHex.match(/../g)!.map((h) => parseInt(h, 16)));
+	const stored = { publicKey: fixture.publicKey, privateKey: fixture.privateKey };
+	const { vault, device, at, text } = fixture.challenge;
+
+	test('the seed makes exactly the stored keys, the JWK in the same field order', () => {
+		const made = keysFromSeed(seed);
+		expect(made.publicKey).toBe(fixture.publicKey);
+		expect(JSON.stringify(made.privateKey)).toBe(fixture.privateKeyJson);
+		expect(JSON.stringify(fixture.privateKey)).toBe(fixture.privateKeyJson);
+	});
+
+	test('the session signature is the one the setup program makes, through WebCrypto and without it', async () => {
+		expect(new TextDecoder().decode(sessionChallenge(vault, device, at))).toBe(text);
+		expect(await keysFrom(stored).sign(sessionChallenge(vault, device, at))).toBe(fixture.signature);
+		const restore = withoutNativeEd25519();
+		try {
+			expect(await keysFrom(stored).sign(sessionChallenge(vault, device, at))).toBe(fixture.signature);
+		} finally {
+			restore();
+		}
+		expect(await verifyEd25519(fixture.publicKey, sessionChallenge(vault, device, at), fixture.signature)).toBe(true);
+	});
+
+	test("the copy equals the installer's fixture, once that is on this branch", async () => {
+		const installer = Bun.file(new URL('../../../installer/tests/fixtures/device-keys.json', import.meta.url));
+		if (!(await installer.exists())) return;
+		expect(await Bun.file(new URL(FIXTURE, import.meta.url)).json()).toEqual(await installer.json());
 	});
 });

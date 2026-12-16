@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, SyncError, type JoinInfo } from '@oxidian/protocol'
+import { JOIN_CHOICES_PLUGIN, JOIN_FILE, olderVersion, SETUP_PENDING_FILE, SETUP_SYNC_PLUGIN, SyncError, type JoinInfo } from '@oxidian/protocol'
 import manifest from '../../../manifest.json'
 import type { DeviceState } from './device-store'
 import { inviteLink } from './invite'
@@ -14,8 +14,11 @@ import {
 	planJoinFile,
 	readJoinFile,
 	runJoinFile,
+	setupPendingMessage,
+	setupWelcomeMessage,
 	tidyJoinFile,
 	unusableJoinMessage,
+	welcomesSetupPairing,
 	type InfoFetch,
 	type JoinFilePorts
 } from './join-file'
@@ -109,6 +112,8 @@ describe('asking the server about the code', () => {
 /** A vault with (or without) a join file, a device store, and a record of everything the steps did. */
 function world(opts: {
 	joinFile?: string | null
+	/** The setup program's pending marker (absent: none). */
+	pending?: string
 	paired?: { server: string; vault: string } | null
 	answer?: Response
 	joinFails?: unknown
@@ -118,6 +123,7 @@ function world(opts: {
 }) {
 	const files = new Map<string, string>()
 	if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
+	if (opts.pending !== undefined) files.set(SETUP_PENDING_FILE, opts.pending)
 	let stored: unknown = opts.paired
 		? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
 		: null
@@ -161,6 +167,52 @@ function world(opts: {
 	}
 	return { ports, files, did, askedNames, sticky }
 }
+
+describe("the setup program's unfinished join", () => {
+	const pending = JSON.stringify({ server: file.server, vault: file.vault, vaultName: 'Family' })
+
+	test('with no pairing and no join file, the person is told to run setup again, and asked nothing else', async () => {
+		const { ports, files, did, sticky } = world({ joinFile: null, pending })
+		await runJoinFile(ports)
+		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [setupPendingMessage('Family')], removed: [] })
+		expect(sticky).toEqual([true])
+		expect(did.told[0]).toContain('run the setup program again')
+		// The marker is setup's to delete.
+		expect(files.has(SETUP_PENDING_FILE)).toBe(true)
+	})
+
+	test('an unreadable marker still says so, without a name', async () => {
+		const { ports, did } = world({ joinFile: null, pending: 'not json' })
+		await runJoinFile(ports)
+		expect(did.told).toEqual([setupPendingMessage()])
+	})
+
+	test('a paired device, or one without the marker, hears nothing', async () => {
+		for (const opts of [{ joinFile: null, pending, paired: { server: file.server, vault: file.vault } }, { joinFile: null }]) {
+			const { ports, did } = world(opts)
+			await runJoinFile(ports)
+			expect(did.told).toEqual([])
+		}
+	})
+})
+
+describe("the first start of the setup program's pairing", () => {
+	test('welcomes only a joined pairing on its first start that this plugin did not make itself', () => {
+		expect(welcomesSetupPairing(true, true, false, false)).toBe(true)
+		// The plugin's own join already welcomed (or asked); a later start, or the vault's first device, says nothing.
+		expect(welcomesSetupPairing(true, true, true, false)).toBe(false)
+		expect(welcomesSetupPairing(false, true, false, false)).toBe(false)
+		expect(welcomesSetupPairing(true, false, false, false)).toBe(false)
+		expect(welcomesSetupPairing(true, undefined, false, false)).toBe(false)
+		// A pairing moved off a store it shared with another device (its own new store) isn't new to the person.
+		expect(welcomesSetupPairing(true, true, false, true)).toBe(false)
+	})
+
+	test('the welcome names the person when known, and the device', () => {
+		expect(setupWelcomeMessage('BASIA-PC', 'Basia')).toBe('Welcome, Basia! This device ("BASIA-PC") has joined the vault. Sync is catching up with it now.')
+		expect(setupWelcomeMessage('BASIA-PC')).toStartWith('Oxidian: this device ("BASIA-PC")')
+	})
+})
 
 describe('the join file at startup, through the steps the plugin runs', () => {
 	test('a joined device never uses the file: it asks no server and joins nothing', async () => {
@@ -395,5 +447,9 @@ describe('joining with an invite keeps the join file\'s choices with the pairing
 
 	test("this plugin's own version takes the choices, so the server's gate lets a vault running it through", () => {
 		expect(olderVersion(manifest.version, JOIN_CHOICES_PLUGIN)).toBe(false)
+	})
+
+	test("this plugin's own version imports the setup program's file list, so setup may download a vault running it", () => {
+		expect(olderVersion(manifest.version, SETUP_SYNC_PLUGIN)).toBe(false)
 	})
 })

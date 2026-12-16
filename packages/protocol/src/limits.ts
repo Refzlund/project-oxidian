@@ -53,6 +53,15 @@ export const LIMITS = {
 	 * carries every segment in one commit, which has to fit through the Worker and the Durable Object's call limits.
 	 */
 	noteLiveMax: 16 * 1024 * 1024,
+	/**
+	 * `POST notes/texts` (the setup program's note download): most ids one request may name; the UTF-8 bytes of
+	 * note text one answer carries before the rest go to `later`; and the largest
+	 * note it sends at all, in UTF-8 bytes: a larger one is listed in `large` and left for Oxidian to fetch in
+	 * segments. Together they keep an answer, and the Durable Object building it, far under its 128 MB.
+	 */
+	noteTextsBatch: 100,
+	noteTextsBytes: 4 * 1024 * 1024,
+	noteTextsNoteMax: 2 * 1024 * 1024,
 	/** Memory budget for loaded note segments on the server, in bytes. */
 	noteMemoryBudget: 32 * 1024 * 1024,
 	/** Updates stored for a note before it's compacted into one. */
@@ -71,7 +80,12 @@ export const LIMITS = {
 	 */
 	demandDays: 7,
 	demandDaysMax: 90,
-	/** Most folders the setup program is offered (`/join/…/folders`) and most `folders` choices a join file carries. */
+	/**
+	 * Most folders the setup program is offered (`/join/…/folders`, with or without `?nested=1`) and most `folders`
+	 * choices a join file carries: one number, so a choice for every folder offered fits.
+	 * → NOTE: not raised for the nested tree: a vault's copy of Oxidian drops the choices past its own build's number
+	 *   (those folders are then kept), so a larger offer would quietly lose choices on every copy already out.
+	 */
 	joinFoldersMax: 500,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,

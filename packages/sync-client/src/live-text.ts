@@ -143,8 +143,8 @@ const isEntry = (value: unknown): value is OpEntry => {
 const entryKey = (entry: OpEntry): string => `${entry.author}:${entry.seq}`;
 
 /**
- * One view bound to one open note. Call `changed()` on every local change; `close()` when the view lets the
- * note go (it also closes the `LiveNote`).
+ * One view bound to one open note. Call `changed()` on every local change; `close()` when the view leaves the
+ * note, or `release()` when it lets the note go but stays on it (each also ends the `LiveNote` the same way).
  */
 export class LiveText {
 	/** The origin of this binding's own writes to the document: everything else is someone else's. */
@@ -236,12 +236,27 @@ export class LiveText {
 		return more;
 	}
 
+	/** The view left the note (it shows another, or closed): the note is closed, its document written over the file. */
 	close(): void {
-		if (this.closed) return;
+		if (this.end()) this.note.close();
+	}
+
+	/**
+	 * @description The view stays on the note but lets it go (sync stopped, the server closed it): the note is
+	 *   released, so the file is merged as a save and a save the view makes later is never overwritten.
+	 * @param base - what the file is merged against instead of the text agreed before it opened (see `LiveNote.release`)
+	 */
+	release(base?: string): void {
+		if (this.end()) this.note.release(base);
+	}
+
+	/** Stops listening, once: whether this was the first time. */
+	private end(): boolean {
+		if (this.closed) return false;
 		this.closed = true;
 		for (const stop of this.stops) stop();
 		this.stops = [];
-		this.note.close();
+		return true;
 	}
 
 	/**

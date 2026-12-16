@@ -214,7 +214,7 @@ export class SheetSession {
 	version = $state(0)
 	/** Goes up whenever undo or redo may have become possible or impossible. */
 	historyVersion = $state(0)
-	/** Sync needs attention: shown at the top. */
+	/** Sync needs attention, or runs a big download: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
 	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
 	live: LiveLink | null = $state.raw(null)

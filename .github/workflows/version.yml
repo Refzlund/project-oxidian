@@ -1,0 +1,99 @@
+# ──────────────────────────────
+#   Version: apply changesets on next
+# ──────────────────────────────
+# Each change that should ship adds a changeset (`bun changeset`: which packages, patch/minor/major, one line
+# on what changed). When one lands on `next`, this raises those packages' versions (and the packages that
+# depend on them), writes their CHANGELOG.md, copies the versions into the files the builds read
+# (scripts/versions.ts) and commits "Version packages" to `next`.
+#
+# → KEY: what follows a raised version is unchanged. A raised server version publishes the server: this
+#   commit is pushed with GITHUB_TOKEN, which starts no workflow by itself, so this starts "Server release"
+#   when the server's version rose. The app, plugin and setup program are still released by hand, now from
+#   a version that is already raised.
+# → GOTCHA: a direct commit, not Changesets' usual "Version packages" pull request: the repository doesn't
+#   let Actions open pull requests, and work lands on `next` directly.
+# → Packages install with --ignore-scripts, so no install script runs beside the token that can push to `next`.
+#   The Changesets CLI itself still runs in this job: unlike the release workflows, it isn't split into a job
+#   without secrets and one that pushes.
+
+name: Version
+
+on:
+  push:
+    branches: [next]
+    paths:
+      - .changeset/**
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: version
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: next
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      - name: Install packages
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Raise versions
+        id: raise
+        run: |
+          server_before="$(jq -r .version server/package.json)"
+          if [ -z "$(find .changeset -name '*.md' ! -name README.md)" ]; then
+            echo "No changesets waiting."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bun run version
+          bun scripts/versions.ts --check
+          bun test ./scripts
+          # Files generated from a version (packages/protocol/schema.json) are checked here, before the commit.
+          bun test --cwd packages
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r .version server/package.json)" != "$server_before" ]; then
+            echo "server=true" >> "$GITHUB_OUTPUT"
+          fi
+          git status --short
+
+      - name: Commit to next
+        if: steps.raise.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          summary="$(git diff --cached --name-only -- '*package.json' | xargs -r -n1 sh -c 'printf "%s %s\n" "$(jq -r .name "$0")" "$(jq -r .version "$0")"' | grep -v '^oxidian ' | sort)"
+          git commit --quiet -m "Version packages" -m "$summary"
+          # git asks gh for the token (from the environment), so it is never on a command line or in a file.
+          gh auth setup-git
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          # Someone may have pushed meanwhile: rebase onto them and try again.
+          for attempt in 1 2 3; do
+            if git push --quiet "$remote" HEAD:next; then echo "$summary"; exit 0; fi
+            git pull --quiet --rebase "$remote" next
+          done
+          echo "::error::Couldn't push the version commit to next."
+          exit 1
+
+      - name: Start the server release
+        if: steps.raise.outputs.server == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run server-release.yml --ref next

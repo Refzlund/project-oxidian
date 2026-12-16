@@ -39,7 +39,7 @@ try {
 		// A change under a version already published would never show as "update available".
 		const published = init ? '' : (await $`git log --format=%s`.cwd(dir).text());
 		if (published.split('\n').includes(`Server ${SERVER_VERSION}`)) {
-			throw new Error(`Server ${SERVER_VERSION} is already published with different files: bump SERVER_VERSION in packages/protocol first.`);
+			throw new Error(`Server ${SERVER_VERSION} is already published with different files: add a changeset for @oxidian/server ("bun changeset") first.`);
 		}
 		await $`git commit -m ${`Server ${SERVER_VERSION}`}`.cwd(dir).quiet();
 		if (init) {

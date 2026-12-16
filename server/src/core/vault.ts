@@ -16,6 +16,7 @@ import {
 	type FileBuilds,
 	type InviteKind,
 	type JoinFolders,
+	type JoinNestedFolders,
 	type JoinInfo,
 	type OpenInvite,
 	type CommitResult,
@@ -23,6 +24,7 @@ import {
 	type Level,
 	type LogEntry,
 	type NoteHead,
+	type NoteTextsAnswer,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -48,11 +50,14 @@ import { NoteSegments } from './segments';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { inFolders, People, type Joined } from './people';
-import { topFolders } from './join-folders';
+import { nestedFolders, topFolders } from './join-folders';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
-/** How long a `joinFolders` answer is kept for its code (the setup program asks once or twice per install). */
+/** How long a `joinFolders` answer is kept for its code and shape (the setup program asks once or twice per install). */
 const JOIN_FOLDERS_MS = 60_000;
+
+/** Note text as the bytes a device writes to disk (WHATWG UTF-8: a lone surrogate becomes EF BF BD, as Node writes it). */
+const UTF8 = new TextEncoder();
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
 export { OXIDIAN_PLUGIN_ID };
@@ -438,6 +443,9 @@ export class VaultCore {
 
 	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, vault?: string, recoveryHash?: string, phone?: boolean): Joined {
 		if (vault) this.rememberVault(vault);
+		// The same device claiming again (its first answer was lost): the same ids, and nobody is told twice.
+		const again = this.people.claimedBefore(code, publicKey, recoveryHash, phone === true);
+		if (again) return again;
 		const joined = this.sql.tx(() => {
 			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash, phone === true);
 			this.sharing.addPerson(j.personId);
@@ -487,11 +495,50 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const heads: NoteHead[] = [];
 		for (const fileId of fileIds) {
-			const row = getFile(this.sql, fileId);
-			if (!row || row.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') continue;
-			heads.push({ fileId, version: row.version, head: frontmatterBlock(this.segments.text(fileId)) });
+			const seen = this.visibleNote(reader, fileId);
+			if (seen) heads.push({ fileId, version: seen.row.version, head: frontmatterBlock(this.segments.text(fileId)) });
 		}
 		return heads;
+	}
+
+	/**
+	 * @description Notes' whole texts as UTF-8 bytes, for the setup program's download before Obsidian opens. The
+	 *   same access as `noteHeads`. The text is the one every device writes to disk once it syncs the note (all
+	 *   segments joined), so the bytes are equal to that file's.
+	 * @param p - the signed-in caller (a full device)
+	 * @param fileIds - up to `LIMITS.noteTextsBatch` ids, answered in this order (a repeated id once)
+	 * @returns `notes` (base64 of the UTF-8 bytes, see `NoteTextsAnswerSchema`); `missing`: ids that aren't a live
+	 *   note the caller may see; `large`: notes over `LIMITS.noteTextsNoteMax` bytes, never sent here; `later`: the
+	 *   ids left once the answer holds `LIMITS.noteTextsBytes` of text (a note fits an empty answer: the cap is smaller).
+	 * @example noteTexts(p, ['a', 'b']) // { notes: [{ fileId: 'a', version: 3, utf8: 'aGk=' }], missing: ['b'], large: [], later: [] }
+	 */
+	noteTexts(p: Principal, fileIds: string[]): NoteTextsAnswer {
+		const reader = this.people.authorize(p);
+		const answer: NoteTextsAnswer = { notes: [], missing: [], large: [], later: [] };
+		const ids = [...new Set(fileIds)];
+		let bytes = 0;
+		for (const [i, fileId] of ids.entries()) {
+			const seen = this.visibleNote(reader, fileId);
+			if (!seen) {
+				answer.missing.push(fileId);
+				continue;
+			}
+			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too; one
+			// stored in segments is known as that before it is loaded whole (one stored as a single segment is read).
+			const text = this.segments.textUpTo(fileId, LIMITS.noteTextsNoteMax);
+			const utf8 = text === null ? null : UTF8.encode(text);
+			if (!utf8 || utf8.length > LIMITS.noteTextsNoteMax) {
+				answer.large.push(fileId);
+				continue;
+			}
+			if (bytes + utf8.length > LIMITS.noteTextsBytes) {
+				answer.later = ids.slice(i);
+				break;
+			}
+			bytes += utf8.length;
+			answer.notes.push({ fileId, version: seen.row.version, utf8: toBase64(utf8) });
+		}
+		return answer;
 	}
 
 	/**
@@ -970,17 +1017,21 @@ export class VaultCore {
 
 	/**
 	 * Before sign-in, for the setup program holding a usable code: the vault's top-level folders as the device
-	 * joining with it would get them (`JoinFolders`). Null when the code can't be used (as `peekInvite`: never a
-	 * widget or recovery code, nor a removed person's link).
+	 * joining with it would get them (`JoinFolders`), or with `nested` its folders at every depth
+	 * (`JoinNestedFolders`). Null when the code can't be used (as `peekInvite`: never a widget or recovery code, nor
+	 * a removed person's link).
 	 *
 	 * → KEY: the answer goes to whoever holds the code, and the code's MAKER always does. So it names only what
 	 *   both the joiner and the maker may see: a person code gets what a newcomer sees now (files still in their
 	 *   first wait count as hidden) that the maker sees too; a device code is answered only when its maker made it
 	 *   for themselves (an admin's code for someone else's device would show the admin that person's own folders).
-	 * → NOTE: worked out over the whole vault, so an answer is kept for `JOIN_FOLDERS_MS` per code.
+	 *   The files are filtered BEFORE folders are counted, so a subfolder holding only what one of them can't see is
+	 *   never named, at any depth.
+	 * → NOTE: worked out over the whole vault, so an answer is kept for `JOIN_FOLDERS_MS` per code and shape.
+	 * @param nested - true for every depth; anything else (an older Worker sends nothing) for the top level only
 	 * @throws SyncError('forbidden') for a device code made for someone else
 	 */
-	joinFolders(code: string): JoinFolders | null {
+	joinFolders(code: string, nested?: unknown): JoinFolders | JoinNestedFolders | null {
 		const info = this.peekInvite(code);
 		const maker = info ? this.people.inviteMaker(code) : null;
 		const makerReader = maker ? this.people.readerFor(maker) : null;
@@ -989,7 +1040,9 @@ export class VaultCore {
 
 		const now = this.now();
 		for (const [key, kept] of this.joinFoldersKept) if (kept.until <= now) this.joinFoldersKept.delete(key);
-		const kept = this.joinFoldersKept.get(code);
+		const tree = nested === true;
+		const keptKey = `${tree ? 'tree' : 'top'} ${code}`;
+		const kept = this.joinFoldersKept.get(keptKey);
 		if (kept) return kept.answer;
 
 		const seen =
@@ -1002,13 +1055,16 @@ export class VaultCore {
 				: this.sql
 						.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND (scope = 'vault' OR owner = ?)", makerReader.person)
 						.filter((row) => this.sharing.level(makerReader, row) !== 'hidden');
-		const answer = { folders: topFolders(seen) };
-		this.joinFoldersKept.set(code, { answer, until: now + JOIN_FOLDERS_MS });
+		const answer = { folders: tree ? nestedFolders(seen) : topFolders(seen) };
+		this.joinFoldersKept.set(keptKey, { answer, until: now + JOIN_FOLDERS_MS });
 		return answer;
 	}
 
-	/** `joinFolders` answers by code, each until a moment (ms). Memory only: a restarted vault works them out again. */
-	private readonly joinFoldersKept = new Map<string, { answer: JoinFolders; until: number }>();
+	/**
+	 * `joinFolders` answers by shape and code (`top <code>` / `tree <code>`), each until a moment (ms). Memory only:
+	 * a restarted vault works them out again.
+	 */
+	private readonly joinFoldersKept = new Map<string, { answer: JoinFolders | JoinNestedFolders; until: number }>();
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
 	setRecovery(p: Principal, hash: string): { created: number } {
@@ -1489,11 +1545,20 @@ export class VaultCore {
 	}
 
 	private readable(reader: Reader, fileId: string) {
+		const seen = this.visibleNote(reader, fileId);
+		if (!seen) throw new SyncError('not-found');
+		return seen.level;
+	}
+
+	/**
+	 * A live note the reader may see, with their level: null for an unknown or deleted file, one kept whole (a
+	 * blob), or one hidden from them. Every route that hands out a note's text asks this, so they agree.
+	 */
+	private visibleNote(reader: Reader, fileId: string): { row: FileRow; level: Exclude<Level, 'hidden'> } | null {
 		const row = getFile(this.sql, fileId);
-		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
+		if (!row || row.deleted || row.kind !== 'note') return null;
 		const level = this.sharing.level(reader, row);
-		if (level === 'hidden') throw new SyncError('not-found');
-		return level;
+		return level === 'hidden' ? null : { row, level };
 	}
 
 	private levelOf(conn: Conn, row: FileRow) {

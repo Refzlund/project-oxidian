@@ -25,6 +25,18 @@ export function formatAgo(at: number, now: number): string {
 	return new Date(at).toLocaleString()
 }
 
+/**
+ * From how much work a sync run shows its count beside the status bar icon: fewer files than this, and smaller,
+ * go by in a moment, and the icon alone (its tooltip has the count) says enough.
+ */
+export const LOTS = { files: 20, bytes: 50 * 1024 ** 2 }
+
+/**
+ * From how many files a download is announced where there's no status bar (drawings, spreadsheets, phones). More
+ * than `LOTS`: there it's a notice over the person's work, so only for a long wait such as a first sync.
+ */
+export const BIG_DOWNLOAD = 200
+
 export interface StatusText {
 	connection: string
 	/** What it's doing, in a sentence. */
@@ -34,8 +46,23 @@ export interface StatusText {
 	transferred: string
 	synced: string
 	problem: string | null
-	/** Short, for the status bar. */
+	/** Short, for the status bar's tooltip. */
 	short: string
+	/** Shown beside the status bar icon while a run has `LOTS` to do (then the same as `short`); null: the icon alone. */
+	beside: string | null
+}
+
+/** Whether a run of `total` files and `bytes` is long enough to show its count beside the status bar icon. */
+const isLots = (total: number, bytes: number) => total >= LOTS.files || bytes >= LOTS.bytes
+
+/**
+ * The size of a download to announce where there's no status bar (drawings, spreadsheets, phones): its file count
+ * while one of at least `BIG_DOWNLOAD` files runs online whose total is known (a first sync's is from its
+ * start), else null. The count can still grow by a file or two made meanwhile: announce on whether there is one,
+ * not on its count.
+ */
+export function bigDownload(p: SyncProgress): number | null {
+	return p.state === 'syncing' && p.pull && !p.pull.more && p.pull.total >= BIG_DOWNLOAD ? p.pull.total : null
 }
 
 /** Everything the settings and the status bar say about sync, from one progress snapshot. */
@@ -46,6 +73,7 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 	let activity: string
 	let fraction: number | null = null
 	let short: string
+	let beside: string | null = null
 	if (p.state === 'paused') {
 		activity = 'Paused: many files are missing on this device. Nothing is deleted on the server until you confirm.'
 		short = 'Sync paused: see Oxidian settings'
@@ -55,6 +83,22 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		const size = p.scan.bytesTotal > 0 ? `, ${formatBytes(p.scan.bytesDone)} of ${formatBytes(p.scan.bytesTotal)}` : ''
 		activity = `Sending this device's new and changed files: ${count(p.scan.done)} of ${count(p.scan.total)}${size} (${Math.floor(fraction * 100)}%)`
 		short = `Syncing: ${count(p.scan.done)} of ${count(p.scan.total)} files`
+		if (isLots(p.scan.total, p.scan.bytesTotal)) beside = short
+	} else if (p.pull && p.state === 'syncing') {
+		// Only while syncing: offline, nothing comes down, and saying so matters more than the count.
+		const { done, total, bytesDone, bytesTotal, more } = p.pull
+		// By count: notes come with no size, so the bytes are the attachments' alone.
+		const size = bytesTotal > 0 ? `, ${formatBytes(bytesDone)} of ${formatBytes(bytesTotal)}` : ''
+		if (more) {
+			// The total so far: the server's log is read a page at a time, so it can only grow.
+			activity = `Receiving new and changed files from the server: ${count(done)} of ${count(total)}${size}, and more to come`
+			short = `Syncing: ${count(done)} of ${count(total)}+ files`
+		} else {
+			fraction = done / total
+			activity = `Receiving new and changed files from the server: ${count(done)} of ${count(total)}${size} (${Math.floor(fraction * 100)}%)`
+			short = `Syncing: ${count(done)} of ${count(total)} files`
+		}
+		if (isLots(total, bytesTotal)) beside = short
 	} else if (behind > 0 && p.state === 'syncing') {
 		activity = `Receiving changes from the server: ${count(behind)} left`
 		short = 'Syncing: receiving changes'
@@ -81,5 +125,5 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 	const transferred = `Sent ${count(p.uploaded.files)} file${p.uploaded.files === 1 ? '' : 's'} (${formatBytes(p.uploaded.bytes)}) · received ${count(p.downloaded.files)} (${formatBytes(p.downloaded.bytes)})`
 	const synced = `${count(p.synced)} file${p.synced === 1 ? '' : 's'} on this device in sync with the server`
 	const problem = p.lastError ? `${p.lastError.path ? `${p.lastError.path}: ` : ''}${p.lastError.message} (${formatAgo(p.lastError.at, now)})` : null
-	return { connection, activity, fraction, transferred, synced, problem, short }
+	return { connection, activity, fraction, transferred, synced, problem, short, beside }
 }

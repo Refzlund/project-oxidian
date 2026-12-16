@@ -63,10 +63,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
+mod tree_control;
+
 use crate::failure::{Failure, Result};
+use crate::folder_tree::FolderTree;
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
-use crate::join_choices::{Answers, Mode, QUIET_DAYS_DEFAULT, Questions};
-use crate::screens::{self, Action, Decision, Field, Fit, FolderRow, FoldersForm, Font, Ink, Input, InputKind, Label, Measure, NamesForm, Piece, Screen, Shape, Stripe, Surface, Value, View};
+use crate::join_choices::{Answers, QUIET_DAYS_DEFAULT, Questions};
+use crate::screens::{self, Action, Decision, Field, Fit, FoldersForm, Font, Ink, Input, InputKind, Label, Measure, NamesForm, Piece, Screen, Shape, Stripe, Surface, Value, View};
 use crate::ui::{Choice, CloseAnswer, Finished, Offer, Progress, Step, StepState, Ui};
 use crate::win::wide;
 
@@ -90,6 +93,8 @@ const FIRST_ID: usize = 100;
 pub enum Update {
     /** Show a screen. `ask`: the question's number (0 for a screen that asks nothing). */
     Show { ask: u32, screen: Screen },
+    /** The steps this run shows, under the vault's name (`Ui::plan`). */
+    Plan { vault: String, steps: Vec<Step> },
     Step(Step, StepState),
     /** The close question moves on (Close Obsidian was chosen, or it didn't close): show that, and take answers again. */
     Closing(screens::CloseState),
@@ -115,7 +120,8 @@ struct Reply {
 
 /** How waiting for an answer ended. */
 enum Waited {
-    Answer(Reply),
+    /** Boxed: a screen (the finish's counts among it) makes a reply far larger than the other variants. */
+    Answer(Box<Reply>),
     TimedOut,
     /** The window is gone: treated as Cancel. */
     Gone,
@@ -161,7 +167,7 @@ impl Shell {
                 Some(deadline) => replies.recv_timeout(deadline.saturating_duration_since(Instant::now())),
             };
             match reply {
-                Ok(reply) if reply.ask == ask => return Waited::Answer(reply),
+                Ok(reply) if reply.ask == ask => return Waited::Answer(Box::new(reply)),
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => return Waited::TimedOut,
                 Err(RecvTimeoutError::Disconnected) => return Waited::Gone,
@@ -173,7 +179,7 @@ impl Shell {
     fn ask(&self, screen: Screen) -> Option<Reply> {
         let ask = self.show_question(screen);
         match self.wait(ask, None) {
-            Waited::Answer(reply) => Some(reply),
+            Waited::Answer(reply) => Some(*reply),
             Waited::TimedOut | Waited::Gone => None,
         }
     }
@@ -205,22 +211,26 @@ impl Ui for Shell {
     }
 
     fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
-        let more = !questions.folders.is_empty();
+        let tree = FolderTree::new(&questions.folders);
+        let more = !tree.is_empty();
         let names = NamesForm { vault: questions.vault.clone(), ask_person: questions.ask_person, person: String::new(), device: questions.device_name.clone(), missing: false, more };
         let Some(Reply { action: Action::Continue | Action::SetUp, screen: Some(Screen::Names(names)), .. }) = self.ask(Screen::Names(names)) else {
             return Err(Failure::Cancelled);
         };
-        let mut answers = Answers { person_name: questions.ask_person.then(|| names.person.clone()), device_name: Some(names.device), modes: Vec::new(), quiet_days: QUIET_DAYS_DEFAULT };
+        let mut answers = Answers { person_name: questions.ask_person.then(|| names.person.clone()), device_name: Some(names.device), folders: Vec::new(), quiet_days: QUIET_DAYS_DEFAULT };
         if more {
-            let rows = questions.folders.iter().map(|f| FolderRow { name: f.name.clone(), files: f.files, bytes: f.bytes, mode: Mode::Keep }).collect();
-            let form = FoldersForm { vault: questions.vault.clone(), rows, quiet_days: QUIET_DAYS_DEFAULT, page: 0 };
+            let form = FoldersForm { vault: questions.vault.clone(), tree, quiet_days: QUIET_DAYS_DEFAULT };
             let Some(Reply { action: Action::SetUp, screen: Some(Screen::Folders(form)), .. }) = self.ask(Screen::Folders(form)) else {
                 return Err(Failure::Cancelled);
             };
-            answers.modes = form.rows.iter().map(|row| row.mode).collect();
+            answers.folders = form.tree.choices();
             answers.quiet_days = form.quiet_days;
         }
         Ok(Some(answers))
+    }
+
+    fn plan(&self, vault: &str, steps: &[Step]) {
+        self.post(Update::Plan { vault: vault.to_string(), steps: steps.to_vec() });
     }
 
     fn step(&self, step: Step, state: StepState) {
@@ -243,7 +253,7 @@ impl Ui for Shell {
             self.post(Update::Closing(screens::CloseState::Closing));
         }
         match self.wait(ask, Some(wait)) {
-            Waited::Answer(Reply { action: Action::CloseObsidian, .. }) => {
+            Waited::Answer(reply) if reply.action == Action::CloseObsidian => {
                 self.closing.store(true, Ordering::Relaxed);
                 CloseAnswer::CloseIt
             }
@@ -306,12 +316,14 @@ pub fn pump() {
     }
 }
 
-/// One message of the loop: Enter and Esc go to the screen (`press_key`), unless an open list takes them;
-/// Tab and the other dialog keys to Windows' dialog handling; the rest to its window.
+/// One message of the loop: Enter and Esc go to the screen (`press_key`), unless an open list takes them (or,
+/// for Enter, the folder tree, where it opens the mode menu); Tab and the other dialog keys to Windows' dialog
+/// handling; the rest to its window.
 fn handle(main: HWND, message: &MSG) {
     if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) && !list_is_open(message.hwnd) {
         let key = message.wParam as u16;
-        if key == VK_RETURN || key == VK_ESCAPE {
+        let tree_enter = key == VK_RETURN && matches!(input_of(message.hwnd), Some((_, InputClass::Tree)));
+        if (key == VK_RETURN || key == VK_ESCAPE) && !tree_enter {
             // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
             // one screen must not also answer the next.
             if message.lParam & (1 << 30) == 0 {
@@ -369,6 +381,8 @@ enum InputClass {
     Choice,
     /** A checkbox (a real one, so screen readers hear one; painted through custom draw). */
     Check,
+    /** The folder tree (tree_control.rs), which changes the screen itself and so is never read back. */
+    Tree,
 }
 
 impl Control {
@@ -415,9 +429,10 @@ struct State {
     /** The number of the question on screen (0: none), and whether it was answered already. */
     ask: u32,
     answered: bool,
-    /** The vault's name (from the first question), for the steps' heading. */
+    /** The vault's name (from the first question, or the flow's plan), for the steps' heading. */
     vault: String,
-    steps: [StepState; 4],
+    /** The steps this run shows, in order, and where each is (`Ui::plan`; `Step::PLAIN` until then). */
+    steps: Vec<(Step, StepState)>,
     view: View,
     controls: Vec<Control>,
     /** The progress text shown now (its version), and whether Cancel is shown enabled. */
@@ -646,6 +661,7 @@ fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: O
             ..std::mem::zeroed()
         };
         RegisterClassExW(&wc);
+        tree_control::register();
         // Created where the mouse is, so it opens on the monitor the person is looking at.
         let mut cursor = POINT { x: 0, y: 0 };
         GetCursorPos(&mut cursor);
@@ -684,7 +700,7 @@ fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: O
         ask: 0,
         answered: false,
         vault: String::new(),
-        steps: [StepState::Done, StepState::Waiting, StepState::Waiting, StepState::Waiting],
+        steps: Step::PLAIN.iter().map(|&step| (step, if step == Step::Link { StepState::Done } else { StepState::Waiting })).collect(),
         view: View { labels: Vec::new(), buttons: Vec::new(), inputs: Vec::new(), first_field: None, shapes: Vec::new(), primary: None, escape: None, height: 0 },
         controls: Vec::new(),
         shown_text: u32::MAX,
@@ -736,44 +752,71 @@ fn set_window_icons(hwnd: HWND) {
     ──────────────────────────────
 */
 
+/** What applying an update leaves to do. */
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    /** Lay the screen out again. */
+    Rebuild,
+    /** Nothing shows differently yet (a plan made before the steps are on screen). */
+    Nothing,
+    /** The flow ended: close the window. */
+    Close,
+}
+
 /** @description Applies an update from the flow (or, for screenshots, from shots.rs). */
 pub fn apply(update: Update) {
     let Some(hwnd) = with(|state| state.hwnd) else { return };
-    let rebuild = with(|state| match update {
+    let after = with(|state| match update {
         Update::Show { ask, screen } => {
             if let Screen::Welcome(offer) = &screen {
                 state.vault = offer.vault.clone();
             }
             (state.ask, state.answered) = (ask, false);
             state.screen = Some(screen);
-            true
+            After::Rebuild
+        }
+        Update::Plan { vault, steps } => {
+            let was = std::mem::take(&mut state.steps);
+            let state_of = |step: Step| was.iter().find(|(s, _)| *s == step).map_or(StepState::Waiting, |(_, state)| *state);
+            state.steps = steps.into_iter().map(|step| (step, state_of(step))).collect();
+            state.vault = vault;
+            // Shown at once only when the steps are already on screen; otherwise the next step shows them.
+            match &mut state.screen {
+                Some(Screen::Working { vault, steps, .. }) => {
+                    (*vault, *steps) = (state.vault.clone(), state.steps.clone());
+                    After::Rebuild
+                }
+                _ => After::Nothing,
+            }
         }
         Update::Step(step, step_state) => {
-            let index = Step::ALL.iter().position(|s| *s == step).expect("every step is listed");
-            state.steps[index] = step_state;
+            // A step outside the plan isn't shown (the flow's tests check it never reports one).
+            if let Some(entry) = state.steps.iter_mut().find(|(s, _)| *s == step) {
+                entry.1 = step_state;
+            }
             let cancelling = matches!(state.screen, Some(Screen::Working { cancelling: true, .. }));
-            state.screen = Some(Screen::Working { vault: state.vault.clone(), steps: state.steps, cancelling });
+            state.screen = Some(Screen::Working { vault: state.vault.clone(), steps: state.steps.clone(), cancelling });
             state.ask = 0;
-            true
+            After::Rebuild
         }
         Update::Closing(closing) => {
             state.answered = false;
             let updating = matches!(state.screen, Some(Screen::CloseObsidian { updating: true, .. }));
             state.screen = Some(Screen::CloseObsidian { closing, updating });
-            true
+            After::Rebuild
         }
         Update::Finished(code) => {
             state.exit = Some(code);
-            false
+            After::Close
         }
     });
-    match rebuild {
-        Some(true) => rebuild_controls(hwnd, Focus::Initial),
+    match after {
+        Some(After::Rebuild) => rebuild_controls(hwnd, Focus::Initial),
         // SAFETY: our own window; WM_DESTROY ends the message loop.
-        Some(false) => unsafe {
+        Some(After::Close) => unsafe {
             DestroyWindow(hwnd);
         },
-        None => {}
+        Some(After::Nothing) | None => {}
     }
 }
 
@@ -924,15 +967,20 @@ fn create_input(parent: HWND, input: &Input, id: usize) -> Control {
             unsafe { SendMessageW(child, BM_SETCHECK, if *checked { BST_CHECKED as usize } else { 0 }, 0) };
             (child, InputClass::Check, label.clone())
         }
+        InputKind::Tree { .. } => {
+            let child = create_child(parent, tree_control::CLASS, "", WS_TABSTOP | WS_VSCROLL, input.rect, id);
+            tree_control::created(child);
+            (child, InputClass::Tree, String::new())
+        }
     };
     Control::Input { hwnd: child, field: input.field, class, surface: input.surface, label }
 }
 
-/// What an input holds now.
-fn read_input(hwnd: HWND, class: InputClass) -> Value {
+/// What an input holds now; None for the folder tree, which changes the screen itself.
+fn read_input(hwnd: HWND, class: InputClass) -> Option<Value> {
     // SAFETY: plain reads of our own controls; the buffer is as long as the text plus its NUL.
     unsafe {
-        match class {
+        Some(match class {
             InputClass::Text => {
                 let mut buffer = vec![0u16; GetWindowTextLengthW(hwnd).max(0) as usize + 1];
                 let read = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32).max(0) as usize;
@@ -940,7 +988,8 @@ fn read_input(hwnd: HWND, class: InputClass) -> Value {
             }
             InputClass::Choice => Value::Chosen(SendMessageW(hwnd, CB_GETCURSEL, 0, 0).max(0) as usize),
             InputClass::Check => Value::Checked(SendMessageW(hwnd, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED),
-        }
+            InputClass::Tree => return None,
+        })
     }
 }
 
@@ -960,7 +1009,7 @@ fn sync_inputs() {
         return;
     };
     // Read with no borrow held (see the header's GOTCHA), then put in.
-    let values: Vec<(Field, Value)> = inputs.into_iter().map(|(hwnd, field, class)| (field, read_input(hwnd, class))).collect();
+    let values: Vec<(Field, Value)> = inputs.into_iter().filter_map(|(hwnd, field, class)| Some((field, read_input(hwnd, class)?))).collect();
     with(|state| {
         if let Some(screen) = &mut state.screen {
             for (field, value) in values {
@@ -991,21 +1040,24 @@ fn input_changed(hwnd: HWND, control: HWND, field: Field, class: InputClass, cod
             }
         }
         (InputClass::Check, 0) => sync_inputs(),
-        (InputClass::Text, EN_SETFOCUS | EN_KILLFOCUS) => {
-            let frame = with(|state| {
-                state.view.shapes.iter().find_map(|shape| match shape {
-                    Shape::Field { rect, field: f } if *f == field => Some(*rect),
-                    _ => None,
-                })
-            })
-            .flatten();
-            if let Some(rect) = frame {
-                let rect = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-                // SAFETY: our own window.
-                unsafe { InvalidateRect(hwnd, &rect, 0) };
-            }
-        }
+        (InputClass::Text, EN_SETFOCUS | EN_KILLFOCUS) => invalidate_frame(hwnd, field),
         _ => {}
+    }
+}
+
+/// Repaints the frame `field` sits in (its edge shows whether it has the focus).
+fn invalidate_frame(hwnd: HWND, field: Field) {
+    let frame = with(|state| {
+        state.view.shapes.iter().find_map(|shape| match shape {
+            Shape::Field { rect, field: f } if *f == field => Some(*rect),
+            _ => None,
+        })
+    })
+    .flatten();
+    if let Some(rect) = frame {
+        let rect = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(hwnd, &rect, 0) };
     }
 }
 
@@ -1102,6 +1154,17 @@ fn create_child(parent: HWND, class: &str, text: &str, style: u32, rect: Rect, i
 
 /// Follows the running step: its text, whether Cancel is allowed; and moves the spinner and bar on.
 fn tick(hwnd: HWND) {
+    // A Cancel the flow took back (the download's Skip): the button is Cancel (or Skip) again.
+    let taken_back = with(|state| match &mut state.screen {
+        Some(Screen::Working { cancelling, .. }) if *cancelling && !state.progress.cancelled() => {
+            *cancelling = false;
+            true
+        }
+        _ => false,
+    });
+    if taken_back == Some(true) {
+        rebuild_controls(hwnd, Focus::Initial);
+    }
     let Some((text, enable, animated)) = with(|state| {
         let (version, text) = state.progress.text();
         let live = state.controls.iter().find_map(|control| match control {
@@ -1182,7 +1245,8 @@ fn press_key(hwnd: HWND, enter: bool) {
 /** What a click leads to, decided under the state's borrow and carried out after it. */
 enum Outcome {
     Nothing,
-    Reply(Reply),
+    /** Boxed: a reply carries its screen, far larger than the other outcomes. */
+    Reply(Box<Reply>),
     Pick { ask: u32, start: PathBuf, vault: String },
     Rebuild(Focus),
     Close,
@@ -1226,16 +1290,9 @@ fn act(hwnd: HWND, action: Action) {
                 }
                 _ => Outcome::Nothing,
             },
-            Decision::Turn(later) => match screen {
-                Screen::Folders(form) => {
-                    form.page = if later { (form.page + 1).min(form.pages() - 1) } else { form.page.saturating_sub(1) };
-                    Outcome::Rebuild(Focus::Field(Field::Folder(form.page * screens::FOLDERS_PER_PAGE)))
-                }
-                _ => Outcome::Nothing,
-            },
             Decision::Answer => {
                 state.answered = true;
-                Outcome::Reply(Reply { ask: state.ask, action, folder: None, screen: Some(screen.clone()) })
+                Outcome::Reply(Box::new(Reply { ask: state.ask, action, folder: None, screen: Some(screen.clone()) }))
             }
         }
     })
@@ -1243,7 +1300,7 @@ fn act(hwnd: HWND, action: Action) {
 
     match outcome {
         Outcome::Nothing => {}
-        Outcome::Reply(reply) => send(reply),
+        Outcome::Reply(reply) => send(*reply),
         Outcome::Rebuild(focus) => rebuild_controls(hwnd, focus),
         // SAFETY: our own window.
         Outcome::Close => unsafe {
@@ -1849,9 +1906,42 @@ pub fn showing() -> Option<(String, Option<HWND>)> {
     .flatten()
 }
 
+/**
+ * @description Opens the folder tree's mode menu for its selected folder, as Enter would, and calls `shot` with the
+ *   menu's window once it has settled; the menu then closes. Returns when it has.
+ */
+#[cfg(feature = "screenshots")]
+pub fn with_menu_open(shot: impl FnOnce(HWND) + 'static) {
+    let tree = with(|state| {
+        state.controls.iter().find_map(|control| match control {
+            Control::Input { hwnd, class: InputClass::Tree, .. } => Some(*hwnd),
+            _ => None,
+        })
+    })
+    .flatten();
+    let Some(tree) = tree else { return };
+    tree_control::MENU_SHOT.with(|pending| *pending.borrow_mut() = Some(Box::new(shot)));
+    // SAFETY: our own control, sent Enter as the keyboard would; it returns once the menu has closed.
+    unsafe { SendMessageW(tree, WM_KEYDOWN, VK_RETURN as WPARAM, 0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::join_choices::{Folder, FolderChoice, Mode};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_RIGHT, VK_SPACE, VK_UP};
+
+    /// The folder question for `paths`, on demand where `demand` says.
+    fn folders_form(paths: &[&str], demand: &[&str]) -> FoldersForm {
+        let folders: Vec<Folder> = paths.iter().map(|path| Folder { path: path.to_string(), files: 1, bytes: 0, more: false }).collect();
+        let mut tree = FolderTree::new(&folders);
+        for index in 0..tree.len() {
+            if demand.contains(&tree.node(index).path.as_str()) {
+                tree.choose(index, Mode::Demand);
+            }
+        }
+        FoldersForm { vault: "V".into(), tree, quiet_days: 7 }
+    }
 
     /// The controls rebuild_controls makes for `screen` in a window that is never shown (so it takes neither
     /// the screen nor the foreground), and which of them would get the focus.
@@ -1874,11 +1964,54 @@ mod tests {
 
     #[test]
     fn the_steps_and_the_link_check_give_the_focus_to_the_window_not_to_cancel() {
-        let working = Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling: false };
+        let working = Screen::Working { vault: "V".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting]).collect(), cancelling: false };
         assert_eq!(focus_on(working), None);
         assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
         assert_eq!(focus_on(Screen::Welcome(offer)).as_deref(), Some("SetUp"));
+    }
+
+    /// The flow plans its steps while a question is still on screen (main.rs does, before its first step): the
+    /// window stays, with the question; the next step shows the planned steps, each as far as it got; a Skip the
+    /// flow took back reads Skip again; a later plan drops what the run no longer does.
+    #[test]
+    fn a_plan_keeps_the_window_and_shapes_the_steps() {
+        on_hidden_desktop();
+        let (replies, _) = channel();
+        let progress = Arc::new(Progress::default());
+        let hwnd = open(replies, Inbox::default(), progress.clone(), Some((false, 96)));
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
+        apply(Update::Show { ask: 1, screen: Screen::Welcome(offer) });
+        apply(Update::Plan { vault: "Family".into(), steps: Step::ALL.to_vec() });
+        assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) }, 0, "a plan never closes the window");
+        assert!(matches!(with(|state| state.screen.clone()).flatten(), Some(Screen::Welcome(_))), "the question stays");
+
+        apply(Update::Step(Step::Files, StepState::Running));
+        let working = || match with(|state| state.screen.clone()).flatten() {
+            Some(Screen::Working { vault, steps, cancelling }) => (vault, steps, cancelling),
+            other => panic!("the steps, not {other:?}"),
+        };
+        let cancel_label = || with(|state| state.view.buttons.iter().find(|b| b.action == Action::Cancel).map(|b| b.label.clone())).flatten();
+        let (vault, steps, _) = working();
+        assert_eq!(vault, "Family");
+        let expected: Vec<(Step, StepState)> = Step::ALL.iter().map(|&s| (s, match s { Step::Link => StepState::Done, Step::Files => StepState::Running, _ => StepState::Waiting })).collect();
+        assert_eq!(steps, expected);
+        assert_eq!(cancel_label().as_deref(), Some("Skip"));
+
+        // The person presses Skip; the flow takes it back and the download stops; the button reads Skip again.
+        progress.open_cancel();
+        act(hwnd, Action::Cancel);
+        assert!(working().2 && cancel_label().as_deref() == Some("Skipping\u{2026}"));
+        assert!(progress.take_cancel());
+        tick(hwnd);
+        assert!(!working().2, "taken back");
+        assert_eq!(cancel_label().as_deref(), Some("Skip"));
+
+        apply(Update::Plan { vault: "Family".into(), steps: Step::PLAIN.to_vec() });
+        let (_, steps, _) = working();
+        assert_eq!(steps.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Step::PLAIN, "Join and Files dropped at once");
+        assert_eq!(steps[0], (Step::Link, StepState::Done), "states kept");
+        unsafe { DestroyWindow(hwnd) };
     }
 
     /// The name question starts in the name, so the person can type at once; the folder question in its first list.
@@ -1887,8 +2020,7 @@ mod tests {
         let names = NamesForm { vault: "V".into(), ask_person: true, person: String::new(), device: "PC".into(), missing: false, more: true };
         assert_eq!(focus_on(Screen::Names(names.clone())).as_deref(), Some("PersonName"));
         assert_eq!(focus_on(Screen::Names(NamesForm { ask_person: false, ..names })).as_deref(), Some("DeviceName"));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
-        assert_eq!(focus_on(Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 })).as_deref(), Some("Folder(0)"));
+        assert_eq!(focus_on(Screen::Folders(folders_form(&["Notes"], &[]))).as_deref(), Some("Folders"), "the folder question in its tree");
     }
 
     /// What the window reads back from its controls is what the screen was laid out with: a tick, a name and a
@@ -1897,26 +2029,26 @@ mod tests {
     fn the_inputs_read_back_what_they_were_given() {
         let (replies, _) = channel();
         let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Skip }, FolderRow { name: "Library".into(), files: 1, bytes: 0, mode: Mode::Demand }];
+        let folders = FoldersForm { quiet_days: 30, ..folders_form(&["Notes", "Library"], &["Library"]) };
         let names = NamesForm { vault: "V".into(), ask_person: true, person: "Basia \u{1F600}".into(), device: "PC".into(), missing: false, more: true };
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: true, more: true };
-        for screen in [Screen::Names(names), Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 30, page: 0 }), Screen::Welcome(offer)] {
+        for screen in [Screen::Names(names), Screen::Folders(folders), Screen::Welcome(offer)] {
             let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
             let (controls, _) = create_controls(hwnd, &view, Focus::Initial);
             // A screen emptied of every answer, then filled from the controls alone.
             let mut read = screen.clone();
             match &mut read {
                 Screen::Names(form) => (form.person, form.device) = (String::new(), String::new()),
-                Screen::Folders(form) => {
-                    form.quiet_days = 7;
-                    form.rows.iter_mut().for_each(|row| row.mode = Mode::Keep);
-                }
+                // The tree isn't read back: it changes the screen itself (tree_control.rs).
+                Screen::Folders(form) => form.quiet_days = 7,
                 Screen::Welcome(offer) => offer.trust = false,
                 _ => {}
             }
             for control in &controls {
-                if let Control::Input { hwnd, field, class, .. } = control {
-                    screens::set_value(&mut read, *field, read_input(*hwnd, *class));
+                if let Control::Input { hwnd, field, class, .. } = control
+                    && let Some(value) = read_input(*hwnd, *class)
+                {
+                    screens::set_value(&mut read, *field, value);
                 }
             }
             assert_eq!(read, screen);
@@ -1984,14 +2116,15 @@ mod tests {
     /// reads every input back as it answers).
     #[test]
     fn what_the_person_ticks_types_and_chooses_reaches_the_flow() {
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         on_hidden_desktop();
         let (replies_tx, replies_rx) = channel();
         let (inbox, progress) = (Inbox::default(), Arc::new(Progress::default()));
         let hwnd = open(replies_tx, inbox.clone(), progress.clone(), Some((false, 96)));
         let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
         let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
-        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
-        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: vec![folder("Archive"), folder("Library"), folder("Notes")] };
+        let folder = |path: &str| Folder { path: path.into(), files: 1, bytes: 0, more: false };
+        let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: ["Archive", "Library", "Notes", "Notes/2024"].map(folder).to_vec() };
 
         let (choice, answers) = std::thread::scope(|scope| {
             let flow = scope.spawn(|| {
@@ -2013,11 +2146,24 @@ mod tests {
                 click(Action::Continue);
 
                 pump_until(hwnd, showing("Folders"));
-                // No notification: as if the list changed and its message never came.
-                unsafe {
-                    SendMessageW(input(Field::Folder(0)), CB_SETCURSEL, 2, 0);
-                    SendMessageW(input(Field::Folder(1)), CB_SETCURSEL, 1, 0);
+                // The keyboard: to Notes, open it, into 2024, and its menu: from Keep (highlighted) down twice to
+                // "Don't keep on this device".
+                let tree = input(Field::Folders);
+                for key in [VK_END, VK_RIGHT, VK_RIGHT] {
+                    press(hwnd, tree, key);
                 }
+                menu_keys(&[VK_DOWN, VK_DOWN, VK_RETURN]);
+                press(hwnd, tree, VK_RETURN);
+                assert_eq!(window_text(tree), "2024 in Notes: Don't keep on this device.", "a screen reader hears the choice");
+
+                // The mouse: Library's mode icon, then "On demand on this device" (the second item).
+                menu_keys(&[VK_DOWN, VK_DOWN, VK_RETURN]);
+                click_mode(tree, 1);
+                // On demand shows the quiet period: the screen is laid out again, the tree made anew with the focus.
+                pump_until(hwnd, || with(|state| state.controls.iter().any(|c| matches!(c, Control::Input { field: Field::QuietDays, .. })))== Some(true));
+                let tree = input(Field::Folders);
+                assert_eq!(unsafe { GetFocus() }, tree, "the focus stays in the tree");
+                assert_eq!(window_text(tree), "Library: On demand on this device.");
                 click(Action::SetUp);
             });
             if let Err(failed) = person {
@@ -2033,7 +2179,286 @@ mod tests {
 
         assert_eq!(choice, Choice::SetUp { trust: true });
         let answers = answers.expect("answered").expect("asked");
-        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("Desk".into()), modes: vec![Mode::Skip, Mode::Demand, Mode::Keep], quiet_days: QUIET_DAYS_DEFAULT });
+        let folders = vec![FolderChoice { path: "Library".into(), mode: Mode::Demand }, FolderChoice { path: "Notes/2024".into(), mode: Mode::Skip }];
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("Desk".into()), folders, quiet_days: QUIET_DAYS_DEFAULT }, "only what was chosen, parents first");
+    }
+
+    /// Presses `key` on `control`, as the message loop would get it.
+    fn press(main: HWND, control: HWND, key: u16) {
+        unsafe { SetFocus(control) };
+        handle(main, &MSG { hwnd: control, message: WM_KEYDOWN, wParam: key as usize, lParam: 1, time: 0, pt: POINT { x: 0, y: 0 } });
+    }
+
+    /// Held by every test that opens a mode menu: Windows tracks one menu at a time, so a second one opened on
+    /// another test's thread closes the first and leaves its keys unread.
+    static MENUS: Mutex<()> = Mutex::new(());
+
+    /// The keys the next mode menu gets once it is open.
+    fn menu_keys(keys: &[u16]) {
+        tree_control::MENU_KEYS.with(|script| *script.borrow_mut() = keys.to_vec());
+    }
+
+    /// Clicks the mode icon of the row in `slot` (0: the top one on show).
+    fn click_mode(tree: HWND, slot: usize) {
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let icon = screens::tree_row(1.0, client.right, slot, 0).mode;
+        let at = ((icon.top + icon.height() / 2) << 16) | (icon.left + icon.width() / 2);
+        unsafe { SendMessageW(tree, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN, 0, at as LPARAM) };
+    }
+
+    fn window_text(hwnd: HWND) -> String {
+        let mut buffer = [0u16; 256];
+        let read = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buffer[..read])
+    }
+
+    /// The folder tree as it is now on screen.
+    fn tree_now() -> FolderTree {
+        match with(|state| state.screen.clone()).flatten() {
+            Some(Screen::Folders(form)) => form.tree,
+            other => panic!("not the folder question: {other:?}"),
+        }
+    }
+
+    /// The paths the person chose for, with their modes.
+    fn chosen() -> Vec<(String, Mode)> {
+        tree_now().choices().into_iter().map(|choice| (choice.path, choice.mode)).collect()
+    }
+
+    /// The tree's scroll bar: (position, last row, rows on show).
+    fn scroll_bar(tree: HWND) -> (i32, i32, u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetScrollInfo, SB_VERT, SCROLLINFO, SIF_ALL};
+        let mut info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, nMin: 0, nMax: 0, nPage: 0, nPos: 0, nTrackPos: 0 };
+        unsafe { GetScrollInfo(tree, SB_VERT, &mut info) };
+        (info.nPos, info.nMax, info.nPage)
+    }
+
+    /// Lets a posted relayout happen, and gives back the (perhaps new) tree control.
+    fn settle(hwnd: HWND) -> HWND {
+        let until = Instant::now() + Duration::from_millis(100);
+        pump_until(hwnd, || Instant::now() > until);
+        input(Field::Folders)
+    }
+
+    /// Scrolled by the wheel and the scroll bar, a click on a row's mode icon chooses for the folder on show there;
+    /// from the keyboard the menu opens on a row scrolled away (scrolling it back), starts on the current mode
+    /// (Enter alone keeps it, from Demand and from Skip), and a held Enter or Space opens it only once.
+    #[test]
+    fn scrolled_rows_choose_their_own_folder_and_the_keyboard_menu_follows_the_selection() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_TOP, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WM_MOUSEWHEEL, WM_VSCROLL};
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        let names: Vec<String> = (0..20).map(|i| format!("F{i:02}")).collect();
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&names.iter().map(String::as_str).collect::<Vec<_>>(), &[])) });
+        let mut tree = input(Field::Folders);
+        let page = screens::TREE_ROWS_MAX as i32;
+        assert_eq!(scroll_bar(tree), (0, 19, page as u32), "20 rows, 8 on show");
+
+        // The wheel: down a notch scrolls by the person's setting, up a notch back.
+        let mut lines: u32 = 3;
+        unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &mut lines as *mut u32 as *mut _, 0) };
+        let notch = if lines == u32::MAX { page } else { (lines as i32).min(20 - page) };
+        let wheel = |delta: i16| unsafe { SendMessageW(tree, WM_MOUSEWHEEL, (delta as u16 as usize) << 16, 0) };
+        wheel(-120);
+        assert_eq!((tree_now().scroll as i32, scroll_bar(tree).0), (notch, notch), "down a notch");
+        wheel(120);
+        assert_eq!(tree_now().scroll, 0, "and up again");
+
+        // The scroll bar: lines and pages, never past the last page.
+        let bar = |code: i32| unsafe { SendMessageW(tree, WM_VSCROLL, code as usize, 0) };
+        bar(SB_LINEDOWN);
+        bar(SB_LINEDOWN);
+        assert_eq!(tree_now().scroll, 2);
+        bar(SB_PAGEDOWN);
+        assert_eq!(tree_now().scroll, 10);
+        bar(SB_PAGEDOWN);
+        assert_eq!((tree_now().scroll, scroll_bar(tree).0), (12, 12), "the last page");
+        bar(SB_LINEUP);
+        assert_eq!(tree_now().scroll, 11);
+
+        // A click on the third row's mode icon is F13's (11 + 2), not F02's: from no highlight, three down is "Don't keep".
+        menu_keys(&[VK_DOWN, VK_DOWN, VK_DOWN, VK_RETURN]);
+        click_mode(tree, 2);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+        let clicked = tree_control::MENU_AT.with(Cell::get);
+
+        // Scrolled away, Enter still opens F13's menu, under its row once scrolled back.
+        bar(SB_TOP);
+        assert_eq!(tree_now().scroll, 0, "premise: F13 is out of view");
+        menu_keys(&[VK_UP, VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Demand)], "from Don't keep, one up is On demand");
+        assert_eq!(tree_now().scroll, 13 + 1 - page as usize, "F13 is the last row on show");
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let row = screens::tree_row(1.0, client.right, page as usize - 1, 0);
+        let mut under = POINT { x: row.mode.left, y: row.rect.bottom };
+        unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(tree, &mut under) };
+        assert_eq!(tree_control::MENU_AT.with(Cell::get), (under.x, under.y), "under the row's mode icon");
+        assert_ne!(clicked, (under.x, under.y), "premise: the click's menu opened elsewhere, at the click");
+        tree = settle(hwnd);
+
+        // Enter alone keeps the current mode: the menu starts on it, from On demand and from Don't keep.
+        menu_keys(&[VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Demand)]);
+        menu_keys(&[VK_DOWN, VK_RETURN]);
+        press(hwnd, tree, VK_SPACE);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)], "Space opens it too");
+        tree = settle(hwnd);
+        menu_keys(&[VK_RETURN]);
+        press(hwnd, tree, VK_RETURN);
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+
+        // A held Enter or Space (Windows' repeat) opens no menu; the menu key and Shift+F10 do.
+        for key in [VK_RETURN, VK_SPACE] {
+            menu_keys(&[VK_UP, VK_RETURN]);
+            unsafe { SetFocus(tree) };
+            handle(hwnd, &MSG { hwnd: tree, message: WM_KEYDOWN, wParam: key as usize, lParam: 1 | (1 << 30), time: 0, pt: POINT { x: 0, y: 0 } });
+            assert!(tree_control::MENU_KEYS.with(|keys| !keys.borrow().is_empty()), "key {key:#x} held: no menu");
+            assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)]);
+        }
+        menu_keys(&[VK_ESCAPE]);
+        press(hwnd, tree, windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_APPS);
+        assert!(tree_control::MENU_KEYS.with(|keys| keys.borrow().is_empty()), "the menu key opens it");
+        menu_keys(&[VK_ESCAPE]);
+        unsafe { SendMessageW(tree, windows_sys::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU, tree as WPARAM, -1isize as LPARAM) };
+        assert!(tree_control::MENU_KEYS.with(|keys| keys.borrow().is_empty()), "Shift+F10 opens it");
+        assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)], "Esc chose nothing");
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// The chevron opens and closes a folder without selecting it; a double click on a row does both; where a
+    /// folder without subfolders would have its chevron, a click selects it.
+    #[test]
+    fn the_chevron_and_a_double_click_open_and_close_and_a_leafs_chevron_place_selects() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDBLCLK, WM_LBUTTONDOWN};
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Archive", "Notes", "Notes/2024", "Work"], &[])) });
+        let tree = input(Field::Folders);
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(tree, &mut client) };
+        let at = |rect: Rect| ((rect.top + rect.height() / 2) << 16 | (rect.left + rect.width() / 2)) as LPARAM;
+        let row = |slot: usize| screens::tree_row(1.0, client.right, slot, 0);
+
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(1).chevron)) };
+        assert!(tree_now().is_open(1) && tree_now().selected == 0, "Notes opens; the selection stays on Archive");
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(1).chevron)) };
+        assert!(!tree_now().is_open(1), "and closes");
+        unsafe { SendMessageW(tree, WM_LBUTTONDBLCLK, 0, at(row(1).text)) };
+        assert!(tree_now().is_open(1) && tree_now().selected == 1, "a double click opens it and selects it");
+        unsafe { SendMessageW(tree, WM_LBUTTONDOWN, 0, at(row(0).chevron)) };
+        assert_eq!(tree_now().selected, 0, "Archive has no subfolders: its chevron's place selects it");
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /** The name a screen reader reads for `hwnd`: its client object's `accName`, through Windows' own (oleacc). */
+    fn accessible_name(hwnd: HWND) -> String {
+        use windows_sys::Win32::Foundation::SysFreeString;
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::OBJID_CLIENT;
+        /** A VARIANT holding VT_I4 0: CHILDID_SELF. */
+        #[repr(C)]
+        struct Variant {
+            vt: u16,
+            reserved: [u16; 3],
+            value: [u64; 2],
+        }
+        /** IAccessible's vtable as far as get_accName: IUnknown (3), IDispatch (4), get_accParent, get_accChildCount,
+            get_accChild, then get_accName. */
+        #[repr(C)]
+        struct Vtable {
+            unknown: [usize; 2],
+            release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+            dispatch: [usize; 4],
+            parent_count_child: [usize; 3],
+            get_acc_name: unsafe extern "system" fn(*mut core::ffi::c_void, Variant, *mut *mut u16) -> i32,
+        }
+        const IID_IACCESSIBLE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x618736e0_3c3d_11cf_810c_00aa00389b71);
+        // SAFETY: Windows' own accessible object for our window, used through IAccessible's documented vtable
+        // layout and released after; the BSTR it hands back is freed.
+        unsafe {
+            CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+            let mut object: *mut core::ffi::c_void = null_mut();
+            assert_eq!(AccessibleObjectFromWindow(hwnd, OBJID_CLIENT as u32, &IID_IACCESSIBLE, &mut object), 0, "no accessible object");
+            let vtable = &**(object as *const *const Vtable);
+            let mut name: *mut u16 = null_mut();
+            let hr = (vtable.get_acc_name)(object, Variant { vt: 3, reserved: [0; 3], value: [0; 2] }, &mut name);
+            assert!(hr >= 0, "get_accName failed: {hr:#x}");
+            let text = if name.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count())) };
+            SysFreeString(name);
+            (vtable.release)(object);
+            text
+        }
+    }
+
+    thread_local! {
+        /** The name changes Windows reported for this thread's windows: (window, object id, child id). */
+        static NAME_CHANGES: std::cell::RefCell<Vec<(isize, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn name_changed(_hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, _event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, _time: u32) {
+        NAME_CHANGES.with(|changes| changes.borrow_mut().push((hwnd as isize, object, child)));
+    }
+
+    /// A screen reader hears the selected folder: the tree's accessible name is its description, and moving the
+    /// selection says the name changed, for the tree's client object (the one that has the focus).
+    #[test]
+    fn a_screen_reader_hears_the_selected_folder_and_when_it_changes() {
+        use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, WINEVENT_OUTOFCONTEXT};
+        on_hidden_desktop();
+        let (replies_tx, _replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes", "Notes/2024", "Work"], &[])) });
+        let tree = input(Field::Folders);
+        assert_eq!(accessible_name(tree), "Notes: Keep on this device. Has subfolders, closed.");
+
+        let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        // SAFETY: an out-of-context hook on this thread's own events, removed below.
+        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, null_mut(), Some(name_changed), std::process::id(), thread, WINEVENT_OUTOFCONTEXT) };
+        assert!(!hook.is_null(), "premise: the hook is set");
+        press(hwnd, tree, VK_DOWN);
+        pump_until(hwnd, || NAME_CHANGES.with(|changes| !changes.borrow().is_empty()));
+        // A moment more, for any further event.
+        let until = Instant::now() + Duration::from_millis(200);
+        pump_until(hwnd, || Instant::now() > until);
+        unsafe { UnhookWinEvent(hook) };
+        let changes = NAME_CHANGES.with(|changes| changes.take());
+        assert!(changes.contains(&(tree as isize, OBJID_CLIENT, 0)), "the focused client object says its name changed: {changes:?}");
+        assert_eq!(accessible_name(tree), "Work: Keep on this device.");
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// Enter on the tree opens its menu and never presses Set up; Esc in the menu only closes the menu.
+    #[test]
+    fn enter_on_the_tree_opens_its_menu_and_esc_there_only_closes_it() {
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        on_hidden_desktop();
+        let (replies_tx, replies_rx) = channel();
+        let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes", "Notes/2024"], &[])) });
+        let tree = input(Field::Folders);
+        for key in [VK_RETURN, VK_SPACE] {
+            menu_keys(&[VK_ESCAPE]);
+            press(hwnd, tree, key);
+            assert!(tree_control::MENU_KEYS.with(|script| script.borrow().is_empty()), "key {key:#x}: the menu opened (and took its keys)");
+            assert!(replies_rx.try_recv().is_err(), "key {key:#x}: the screen was answered");
+            assert!(with(|state| state.screen.is_some() && state.exit.is_none()) == Some(true), "setup goes on");
+        }
+        let Some(Screen::Folders(form)) = with(|state| state.screen.clone()).flatten() else { panic!("the folder question") };
+        assert!(form.tree.choices().is_empty(), "Esc chose nothing");
+        // Elsewhere Enter still answers: from the Set up button.
+        let set_up = with(|state| state.button(Action::SetUp)).flatten().expect("Set up");
+        press(hwnd, set_up, VK_RETURN);
+        assert_eq!(replies_rx.try_recv().map(|reply| reply.action).ok(), Some(Action::SetUp));
+        unsafe { DestroyWindow(hwnd) };
     }
 
     /// Enter and Esc in a list that is open choose in the list and close it, as in any Windows dialog; they never
@@ -2044,9 +2469,8 @@ mod tests {
         on_hidden_desktop();
         let (replies_tx, replies_rx) = channel();
         let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
-        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
-        apply(Update::Show { ask: 1, screen: Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 }) });
-        let list = input(Field::Folder(0));
+        apply(Update::Show { ask: 1, screen: Screen::Folders(folders_form(&["Notes"], &["Notes"])) });
+        let list = input(Field::QuietDays);
         for key in [VK_RETURN, VK_ESCAPE] {
             unsafe {
                 SetFocus(list);

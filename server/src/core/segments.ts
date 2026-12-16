@@ -52,6 +52,27 @@ export class NoteSegments {
 	}
 
 	/**
+	 * @description The whole note's text when it is at most `max` characters long, reading segments only until it
+	 *   knows: a long note stored in segments costs about `max` characters of loading (plus one segment), not the
+	 *   whole note. A note stored as one segment is read whole (a note made by one update, `NoteSegments.create`,
+	 *   isn't split however long it is).
+	 * @param fileId - a live note
+	 * @param max - the longest text wanted, in UTF-16 code units
+	 * @returns the text, or null when it is longer than `max`
+	 */
+	textUpTo(fileId: string, max: number): string | null {
+		const texts: string[] = [];
+		let length = 0;
+		for (const key of this.layout(fileId).keys) {
+			const text = this.notes.text(key);
+			length += text.length;
+			if (length > max) return null;
+			texts.push(text);
+		}
+		return texts.join('');
+	}
+
+	/**
 	 * One live edit to one segment. Refused when the segment isn't in the note's current layout (the device then
 	 * fetches the new one), or when it would push the segment past the hard cap. Returns the note's facts when its
 	 * text changed (null: unchanged), or null when the update changed nothing at all.

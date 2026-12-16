@@ -63,7 +63,7 @@ data class Pairing(
 
 /** Per-phone preferences (contract.ts `Prefs`); never synced into the vault. */
 data class Prefs(
-    /** Reminders ring alarm-style (full screen, with the alarm sound) rather than as notifications. */
+    /** Reminders ring with the alarm sound rather than the notification sound (every reminder shows full screen on a locked phone). */
     val alarms: Boolean = false,
     /** The snooze length offered first, in minutes. */
     val snoozeMinutes: Int = 5,

@@ -2,8 +2,8 @@
 #   Sync server: test and publish
 # ──────────────────────────────
 # Publishes the self-contained server to the public repository (Refzlund/project-oxidian-server, branch
-# `next`) when a push to `next` raises SERVER_VERSION (packages/protocol). Each deployed copy then updates
-# itself within 6 hours through its own "Update Oxidian server" workflow, unless its owner turned that off.
+# `next`) when a push to `next` raises SERVER_VERSION (packages/protocol). The Version workflow raises it from a
+# changeset and starts this run itself. Each deployed copy then updates itself within 6 hours through its own "Update Oxidian server" workflow, unless its owner turned that off.
 # Does the same as `bun scripts/release.ts` in server/, which still works by hand.
 #
 # → KEY: publishes only a NEW version. A server change under a version already published is not sent: a
@@ -54,6 +54,9 @@ jobs:
 
       - name: Install packages
         run: bun install --frozen-lockfile
+
+      - name: Versions in step
+        run: bun scripts/versions.ts --check
 
       - name: Package tests
         run: bun test --cwd packages
@@ -115,7 +118,7 @@ jobs:
             exit 0
           fi
           if git log --format=%s | grep -qxF "Server $version"; then
-            echo "::warning::The server changed, but server $version is already published. Raise SERVER_VERSION in packages/protocol to publish it."
+            echo "::warning::The server changed, but server $version is already published. Unless a changeset for @oxidian/server is waiting (the Version workflow then publishes it), add one (bun changeset)."
             exit 0
           fi
           git commit --quiet -m "Server $version"

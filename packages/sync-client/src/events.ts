@@ -36,6 +36,8 @@ export interface EngineEvents {
 	/** A conflict copy went past a cap: the file waits until `allowConflicts` (or, for one pass's cap, the next pass). */
 	'conflict-cap': { path: string; kind: 'pass' | 'file' | 'vault' };
 	refused: { path: string; code: string };
+	/** What this person may do with a note changed between editing and only reading it (see `mayOnlyRead`). */
+	'read-only': { path: string; readOnly: boolean };
 	/** Edits the server never took, kept on this device only. */
 	unsaved: { path: string; copy: string };
 	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */

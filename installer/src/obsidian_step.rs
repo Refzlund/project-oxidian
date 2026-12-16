@@ -460,6 +460,7 @@ mod tests {
         fn questions(&self, _questions: &crate::join_choices::Questions) -> Result<Option<crate::join_choices::Answers>> {
             unreachable!()
         }
+        fn plan(&self, _vault: &str, _steps: &[Step]) {}
         fn step(&self, _step: Step, _state: StepState) {}
         fn progress(&self) -> &Progress {
             &self.progress
@@ -614,6 +615,8 @@ mod tests {
             dry_run: true,
             unattended: false,
             releases: String::new(),
+            presync: true,
+            hooks: crate::places::TestHooks::default(),
         }
     }
 

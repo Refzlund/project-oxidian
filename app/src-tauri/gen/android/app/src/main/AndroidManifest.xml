@@ -5,13 +5,13 @@
     <!-- A phone app (widgets, alarms, a camera for pairing): the Tauri template's Android TV entry is removed. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Reminders: notifications (asked when the first reminder needs them, never at first launch). -->
+    <!-- Reminders: notifications (asked once by the app when it is paired and has reminders planned, never at first launch). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Exact reminders. 13+: USE_EXACT_ALARM (granted at install; Play's calendar-app exception, declared in
          the Play Console). 12 only: the user-granted SCHEDULE_EXACT_ALARM. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
-    <!-- Alarm-style reminders open their screen over the lock screen (14+ asks the user). -->
+    <!-- Reminders open their screen over the lock screen and wake it (14+ asks the user). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Alarms are wiped by a restart; this puts them back. -->
@@ -53,7 +53,7 @@
             </intent-filter>
         </activity>
 
-        <!-- The alarm-style reminder screen, over the lock screen. -->
+        <!-- The reminder screen, over the lock screen. -->
         <activity
             android:name=".reminders.ReminderActivity"
             android:exported="false"

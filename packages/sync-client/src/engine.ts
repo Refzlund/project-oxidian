@@ -1,4 +1,4 @@
-import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
+import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError, type CommitOp, type ErrorCode, type FileMeta, type Level, type LogEntry, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/paths';
 import { Api } from './api';
@@ -6,12 +6,13 @@ import { diskState, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
 import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
-import { NoteDocs, type LiveNote } from './live-notes';
+import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports } from './ports';
-import { Progress, type SyncProgress } from './progress';
+import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
+import { importSetupSeed } from './setup-seed';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
@@ -45,12 +46,25 @@ const NOTE_HEADS_SERVER = '0.1.29';
 const PERSON_COLOR_SERVER = '0.1.32';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
+/** Store key prefix: one key per file this person may only read, by id (see `SyncEngine.mayOnlyRead`). */
+const READ_ONLY = 'ro:';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
 const JOIN_CHOICES_FOR = 'join-choices-applied';
 /** Store key: the device this store is (a store is one device's; see `StoreOfAnotherDevice`). */
 const STORE_DEVICE = 'store-device';
 /** Store key: the id of the folder whose file list the store holds (see `folder-identity.ts`). */
 const STORE_FOLDER = 'store-folder';
+/**
+ * Store key: set while a first read of the whole log is under way, so one a restart cut short still counts its
+ * downloads from the server's list of files (see `SyncProgress.pull`). Cleared once the read reaches the end.
+ */
+const READING_ALL = 'reading-whole-log';
+/**
+ * Store key: set once a read of the log has reached its end. Until then a read from the log's start is a first
+ * sync (new, or after the store started over for another folder: then its proven records stay, and its position
+ * goes); after, it's a device reading back its own uploads, which needs no list to count them.
+ */
+const READ_THROUGH = 'log-read-through';
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
 const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
 /** What a device takes from a store it shared with another device (`Ports.adoptFrom`): its own choices only. */
@@ -118,6 +132,13 @@ export class SyncEngine {
 	private readonly conn: Connection;
 	private readonly notes: NoteDocs;
 	private readonly tree: TreeStore;
+	/**
+	 * The notes and files this person may only read, by id (see `mayOnlyRead`), as the server last said: the level a
+	 * file arrived with, the level opening a note answered with, or a save refused as read-only. Kept in the store.
+	 */
+	private readOnly = new Set<string>();
+	/** Files whose level `checkLevel` asked the server for this session (each once a session). */
+	private levelChecked = new Set<string>();
 	private queue: Promise<void> = Promise.resolve();
 	private queued = 0;
 	private position = 0;
@@ -139,8 +160,15 @@ export class SyncEngine {
 	private readonly retryRemote = new Map<string, string>();
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
 	private readonly movesTo = new Map<string, number>();
+	/** Moves queued and not started yet, per source (a folder's ends in `/`): see `Ctx.movingFrom`. */
+	private readonly movesFrom = new Map<string, number>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
+	/**
+	 * Whether this start found the store empty: no device had used it before (this pairing's very first start, or
+	 * the first since its store was lost). Set while `start` loads; false before then.
+	 */
+	newStore = false;
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
@@ -186,6 +214,7 @@ export class SyncEngine {
 		}
 		this.api.onRemoved = (removed) => this.events.emit('removed', removed);
 		this.notes.refused = (fileId, code) => this.enqueue(() => this.refusedNote(fileId, code));
+		this.notes.leveled = (fileId, level) => this.enqueue(() => this.learnLevel(fileId, level));
 		// Unsent edits that wouldn't merge onto a note's new segments: kept as a conflict copy, or, past a conflict
 		// cap (or with the note gone), in .oxidian/unsaved/ under a name of its own: never thrown away.
 		this.notes.layoutConflict = (fileId, text) =>
@@ -212,7 +241,12 @@ export class SyncEngine {
 		});
 		this.events.on('refused', ({ path, code }) => {
 			// Read-only files are the person's access, not a failure; anything else is.
-			if (code === 'forbidden') return;
+			if (code === 'forbidden') {
+				// A file synced here: the server has just said this person may only read it.
+				const fileId = this.tree.get(path)?.fileId;
+				if (fileId) this.enqueue(() => this.learnLevel(fileId, 'read'));
+				return;
+			}
 			this.problems++;
 			this.lastProblem = isErrorCode(code) ? ERROR_MESSAGES[code] : code;
 			this.progressOf.lastError = { message: this.lastProblem, path, at: clock.now() };
@@ -241,7 +275,11 @@ export class SyncEngine {
 			saveConflictLog: () => ports.store.set('conflict-log', this.ctx.conflictLog),
 			refused: new Map(),
 			held: new Set(),
-			again: (path) => this.again.add(path)
+			again: (path) => this.again.add(path),
+			movingFrom: (path) => {
+				for (const from of this.movesFrom.keys()) if (from.endsWith('/') ? path.startsWith(from) : path === from) return true;
+				return false;
+			}
 		};
 		this.ctx.staging = new PluginStaging(this.ctx);
 	}
@@ -253,13 +291,22 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
+		this.wholeCount = null;
+		this.wholeListAsked = false;
 		this.ready = (async () => {
 			await this.claimStore();
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			await this.checkFolder();
 			await this.tree.load();
+			this.readOnly = new Set((await this.ports.store.keys(READ_ONLY)).map((key) => key.slice(READ_ONLY.length)));
+			this.levelChecked = new Set();
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
+			// Files the Windows setup program downloaded before Obsidian first opened: recorded as synced before the
+			// first read of the log and before the join choices, so the replay moves, updates or deletes them rather
+			// than meeting strangers at synced paths (see setup-seed.ts).
+			if (this.position === 0) await importSetupSeed(this.ctx, this.ports.device);
 			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
 			await this.finishRemoving();
@@ -302,6 +349,7 @@ export class SyncEngine {
 	private async claimStore(): Promise<void> {
 		const owner = await this.ports.store.get<string>(STORE_DEVICE);
 		if (owner && owner !== this.ports.device.deviceId) throw new StoreOfAnotherDevice(owner);
+		this.newStore = !owner;
 		if (!owner) await this.ports.store.set(STORE_DEVICE, this.ports.device.deviceId);
 	}
 
@@ -337,17 +385,32 @@ export class SyncEngine {
 	/**
 	 * The keys of a store's records that this folder's disk proves (the file at the recorded path has the recorded
 	 * content; for a placeholder, the placeholder's): what may be kept, or taken, of a list that isn't this folder's
-	 * own. Notes' live state isn't kept with them: the engine fetches it again, as for a note it hasn't opened.
+	 * own. Notes' live state isn't kept with them (the engine fetches it again, as for a note it hasn't opened); their
+	 * agreed text is. A note with edits the server may not have (`EDITED_NOTES`) is never kept: it proves nothing.
 	 * Nothing is changed.
 	 */
 	private async provenState(from: LocalStore): Promise<{ keys: Set<string>; proven: number }> {
 		const keys = new Set<string>();
 		let proven = 0;
+		// → GOTCHA: a note edited here and maybe not sent proves nothing: its record and agreed text already hold the
+		//   edit (they're written when the disk is read in, before it goes up), so keeping them would make the
+		//   server's text read as a deliberate removal of that edit. Left out, it's a stranger at its path: adopted
+		//   if the server's text is the same, else kept as a conflict copy. The list is saved before the agreed text
+		//   (`agree` waits for it), so no agreed edit is missing from it.
+		// → NOTE: an entry goes once the server's count is known to pass it (a welcome, or a mark sent over HTTP), so
+		//   the list can hold a note already sent: that costs a conflict copy where a merge would have done.
+		// → NOTE: a store two pairings shared (from before each pairing had its own, `takeFrom`) holds the list of
+		//   whichever pairing saved it last, pruned by that pairing's own count: a note only the other pairing edited
+		//   may be missing from it, and is then kept as it was before this list was read here.
+		const unsent = new Set(((await from.get<[string, number][]>(EDITED_NOTES)) ?? []).map(([fileId]) => fileId));
 		for (const path of await trackedPaths(from)) {
 			const rec = (await from.get<TreeRecord>(recordKeys({ path, fileId: '' })[0])) ?? null;
-			if (!rec || !(await this.diskProves(rec))) continue;
+			if (!rec || unsent.has(rec.fileId) || !(await this.diskProves(rec))) continue;
 			proven++;
 			for (const key of recordKeys(rec)) keys.add(key);
+			// A note's agreed text is what its record's hash is of, which the disk just proved: kept with it, a disk edit
+			// made later merges against it (after the server's state is fetched) rather than against nothing.
+			if (rec.kind === 'note') keys.add(`text:${rec.fileId}`);
 		}
 		return { keys, proven };
 	}
@@ -501,7 +564,7 @@ export class SyncEngine {
 	 * anything at the new place, so the files there arrive already covered by their mark.
 	 */
 	folderRenamed(from: string, to: string): void {
-		this.enqueueMove(`${to}/`, async () => {
+		this.enqueueMove(`${from}/`, `${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
 			// `rec` null: a file this device doesn't keep, renamed on the server only.
@@ -587,7 +650,7 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
-		this.enqueueMove(to, async () => {
+		this.enqueueMove(from, to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
@@ -905,6 +968,47 @@ export class SyncEngine {
 		return [...this.progressOf.failed.keys()].some(inside) || [...this.retryRemote.values()].some((k) => inside(k.replace(/^hidden:/, '')));
 	}
 
+	/**
+	 * @description Whether the server last said this person may only read the file at `path` (synced here), without
+	 *   opening it: an editor that can't be bound live is kept from typing the server would refuse.
+	 * → GOTCHA: a level changed with nothing else about the file is never in the log; it's learned only when the note
+	 *   is next opened, a save of it is refused, the file next changes, or `checkLevel` asks. Until then this says
+	 *   what it said before (and nothing, on a device synced before levels were kept).
+	 */
+	mayOnlyRead(path: string): boolean {
+		const rec = this.tree.get(path);
+		return !!rec && this.readOnly.has(rec.fileId);
+	}
+
+	/**
+	 * @description Asks the server, once a session per file, for this person's level on the note at `path` now, for
+	 *   an editor that can't be opened live (which would say): it corrects a level changed with nothing logged, and
+	 *   one never learned. A `read-only` event follows when it changed. Never rejects: offline, or a file it can't
+	 *   see, leaves the level as it was, asked again on the next call.
+	 */
+	async checkLevel(path: string): Promise<void> {
+		const rec = this.tree.get(path);
+		if (!rec || this.levelChecked.has(rec.fileId)) return;
+		this.levelChecked.add(rec.fileId);
+		// RECOVER: what was known stands; the next editor to show the note asks again.
+		const file = await this.api.file(rec.fileId).catch(() => null);
+		if (!file || file.deleted) return void this.levelChecked.delete(rec.fileId);
+		await this.learnLevel(rec.fileId, file.level);
+	}
+
+	/** Records the level the server gave this person on a file, and says so when it changed. */
+	private async learnLevel(fileId: string, level: Level): Promise<void> {
+		const only = level === 'read';
+		if (only === this.readOnly.has(fileId)) return;
+		if (only) this.readOnly.add(fileId);
+		else this.readOnly.delete(fileId);
+		// One key per file: learning a whole vault's levels on a first sync writes each once.
+		if (only) await this.ports.store.set(READ_ONLY + fileId, true);
+		else await this.ports.store.delete(READ_ONLY + fileId);
+		const path = this.tree.byFile(fileId)?.path;
+		if (path) this.events.emit('read-only', { path, readOnly: only });
+	}
+
 	/** Where a synced file is on this device, by the server's id, or null. */
 	pathOfFile(fileId: string): string | null {
 		return this.tree.byFile(fileId)?.path ?? null;
@@ -1065,19 +1169,33 @@ export class SyncEngine {
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
-		for (const file of files) {
-			const part = partOf(file.path);
-			if (!part || file.deleted || modeFor(file.path, this.modes) === 'skip' || this.tree.byFile(file.fileId)) continue;
-			try {
-				await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
-			} catch {
-				left.add(part);
-				continue;
-			}
-			const rec = this.tree.byFile(file.fileId);
-			if (rec && !rec.placeholder) downloaded.push(rec.path);
-			else if (!rec) left.add(part);
+		const wanted = files.filter((file) => partOf(file.path) && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !this.tree.byFile(file.fileId));
+		const count = new PullCount();
+		for (const file of wanted) {
+			const bytes = this.arriving(file);
+			if (bytes !== null) count.expect(file.fileId, bytes);
 		}
+		await this.counting(count, async () => {
+			for (const file of wanted) {
+				const part = partOf(file.path)!;
+				// Recorded meanwhile (by an earlier file's apply): left alone, as before the count was taken.
+				if (this.tree.byFile(file.fileId)) {
+					count.applied(file.fileId);
+					continue;
+				}
+				try {
+					await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
+				} catch {
+					left.add(part);
+					continue;
+				} finally {
+					count.applied(file.fileId);
+				}
+				const rec = this.tree.byFile(file.fileId);
+				if (rec && !rec.placeholder) downloaded.push(rec.path);
+				else if (!rec) left.add(part);
+			}
+		});
 		await this.ports.store.set(TO_FETCH, [...left]);
 		return downloaded;
 	}
@@ -1422,18 +1540,31 @@ export class SyncEngine {
 	private async downloadPending(): Promise<string[]> {
 		const done: string[] = [];
 		const left: string[] = [];
-		for (const fileId of await this.listed(TO_DOWNLOAD)) {
-			const rec = this.tree.byFile(fileId);
-			if (!rec?.placeholder) continue;
-			try {
-				await this.downloadPlaceholder(rec);
-			} catch {
-				left.push(fileId);
-				continue;
-			}
-			if (this.tree.byFile(fileId)?.placeholder) left.push(fileId);
-			else done.push(this.tree.byFile(fileId)!.path);
+		const listed = await this.listed(TO_DOWNLOAD);
+		const count = new PullCount();
+		for (const fileId of listed) {
+			const ph = this.tree.byFile(fileId)?.placeholder;
+			if (ph) count.expect(fileId, ph.size);
 		}
+		await this.counting(count, async () => {
+			for (const fileId of listed) {
+				const rec = this.tree.byFile(fileId);
+				if (!rec?.placeholder) {
+					count.applied(fileId);
+					continue;
+				}
+				try {
+					await this.downloadPlaceholder(rec);
+				} catch {
+					left.push(fileId);
+					continue;
+				} finally {
+					count.applied(fileId);
+				}
+				if (this.tree.byFile(fileId)?.placeholder) left.push(fileId);
+				else done.push(this.tree.byFile(fileId)!.path);
+			}
+		});
 		await this.ports.store.set(TO_DOWNLOAD, left);
 		return done;
 	}
@@ -1634,17 +1765,27 @@ export class SyncEngine {
 		this.queuePass();
 	}
 
-	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */
-	async openNote(path: string): Promise<LiveNote | null> {
-		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
-		await this.ready;
-		// A placeholder is downloaded first: opening is what "on demand" waits for.
-		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
-		const rec = this.tree.get(path);
-		if (!rec || rec.kind !== 'note' || rec.placeholder) return null;
-		const fileId = rec.fileId;
-		// Whatever is on disk now (a save or another app's change not yet read) goes into the document first:
-		// from here on the editor owns the file, and the document is written back over it on close.
+	/**
+	 * @description Before a note's first editor binds: its document gets the server's state if it has none here, and
+	 *   whatever is on disk now (a save or another app's change not yet read). From then on the editor owns the file,
+	 *   and the document is written back over it on close.
+	 * @returns false when the note mustn't open now (no state to be had, or it waits past a conflict cap)
+	 */
+	private async readInForOpening(path: string, fileId: string): Promise<boolean> {
+		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
+		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
+		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
+		// isn't opened, and disk edits meanwhile go up through the scan.
+		if (!(await this.notes.hasState(fileId))) {
+			try {
+				await this.notes.sync(fileId);
+			} catch (e) {
+				// RECOVER: not opened is "not synced yet" to the binding. Offline (or the server's limits) is expected
+				// and not reported; anything else is.
+				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
+				return false;
+			}
+		}
 		try {
 			try {
 				await syncNoteLocal(this.ctx, path, true);
@@ -1664,17 +1805,36 @@ export class SyncEngine {
 			// document (it would be written over the file on close). It opens as an ordinary file.
 			if (e instanceof ConflictCapError && e.kind !== 'pass') {
 				this.conflictCapped(e);
-				return null;
+				return false;
 			}
+			// Not opened: the document would be written over a disk edit it never read in. The binding tries again.
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
+			return false;
 		}
+		return true;
+	}
+
+	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */
+	async openNote(path: string): Promise<LiveNote | null> {
+		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
+		await this.ready;
+		// A placeholder is downloaded first: opening is what "on demand" waits for.
+		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
+		const rec = this.tree.get(path);
+		if (!rec || rec.kind !== 'note' || rec.placeholder) return null;
+		const fileId = rec.fileId;
+		// → KEY: a note an editor already holds is never read in from the disk again: the document is ahead of the
+		//   file (typing reaches the file only through the editor's saves), so the disk can only be older. A second
+		//   pane gets the document as it is.
+		if (!this.ctx.held.has(fileId) && !(await this.readInForOpening(path, fileId))) return null;
 		if (this.tree.get(path)?.fileId !== fileId) return null;
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
-		live.close = () => {
-			close();
+		const release = live.release.bind(live);
+		const leave = (bound: boolean, base?: string) => {
+			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
 			const left = (this.opens.get(fileId) ?? 1) - 1;
 			if (left > 0) {
@@ -1683,17 +1843,20 @@ export class SyncEngine {
 			}
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
-			// The editor was bound to the document, so the document is the truth: it's written to the disk (if the
-			// file is still there), and the editor's last, possibly older, save isn't read back in. Then the path is
-			// looked at once more, so a delete made while it was open goes through.
+			// An editor bound to the document that left it: the document is the truth, written to the disk, and the
+			// editor's last, possibly older, save isn't read back in. One still on the note: the file may hold a save
+			// made since (queued behind this), so it's merged as any save, never written over; against `base`, what
+			// Obsidian last saved from it, when it was bound (see `LiveNote.release`). Either way a file missing now was
+			// deleted or moved meanwhile, and isn't written back; nor is it looked at here: its own delete or rename
+			// event does that (a look here would take a rename for a delete, and the rename for a new note).
 			this.enqueue(async () => {
-				await writeNote(this.ctx, fileId, undefined, true);
-				const now = this.tree.byFile(fileId);
-				if (now) await this.syncPath(now.path);
+				await writeNote(this.ctx, fileId, undefined, { docWins: bound, leaving: true, base });
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
 		};
+		live.close = () => leave(true);
+		live.release = (base?: string) => leave(false, base);
 		return live;
 	}
 
@@ -1711,16 +1874,28 @@ export class SyncEngine {
 			});
 	}
 
-	/** Queues a move to `to` (a folder's ends in `/`), listed as pending there until it has run (`placeholderMayChange`). */
-	private enqueueMove(to: string, task: () => Promise<void>): void {
-		this.movesTo.set(to, (this.movesTo.get(to) ?? 0) + 1);
+	/**
+	 * Queues a move from `from` to `to` (a folder's both end in `/`). Listed as pending at `to` until it has run
+	 * (`placeholderMayChange`), and at `from` until it starts (`Ctx.movingFrom`): work ahead of it in the queue (a
+	 * read of the server's log, a pass) finds the file gone from `from`, and must neither delete it nor write it back
+	 * there. The move's own change, read back from the server's log, writes the note's document where it now is.
+	 */
+	private enqueueMove(from: string, to: string, task: () => Promise<void>): void {
+		const count = (moves: Map<string, number>, key: string, by: number) => {
+			const n = (moves.get(key) ?? 0) + by;
+			if (n > 0) moves.set(key, n);
+			else moves.delete(key);
+		};
+		count(this.movesTo, to, 1);
+		count(this.movesFrom, from, 1);
 		this.enqueue(async () => {
+			// Not pending at `from` from here on: the move's own look at `from` (a note renamed to `.txt`) is a delete.
+			// → NOTE: kept until the end, that delete would only wait for the next pass's scan; no test tells the two apart.
+			count(this.movesFrom, from, -1);
 			try {
 				await task();
 			} finally {
-				const left = (this.movesTo.get(to) ?? 1) - 1;
-				if (left > 0) this.movesTo.set(to, left);
-				else this.movesTo.delete(to);
+				count(this.movesTo, to, -1);
 			}
 		});
 	}
@@ -1792,15 +1967,57 @@ export class SyncEngine {
 	 * pass, so it can't hold up everything after it.
 	 */
 	private async pullNow(): Promise<void> {
+		// A read the server stopped (its limits, the network) goes on, next time, with the whole list's count it had.
+		const count = this.wholeCount ?? new PullCount();
+		return this.counting(count, () => this.readLog(count));
+	}
+
+	/**
+	 * The count of a first sync's read made from the server's whole list, kept until the read reaches the end of the
+	 * log, so a read retried within this session (after a failure) neither loses its total nor asks for the list
+	 * again: the list is the heaviest request there is. A new session (a restart) asks for it once more.
+	 */
+	private wholeCount: PullCount | null = null;
+	/** Whether this session asked for the whole list already (once per session, whatever the answer). */
+	private wholeListAsked = false;
+
+	/**
+	 * Whether a read from `from` is a first sync's, worth the server's whole list to count: from the log's start
+	 * before any read reached its end (a first device reading back its own uploads has nothing to fetch), or one
+	 * a restart cut short.
+	 */
+	private async firstSyncRead(from: number): Promise<boolean> {
+		if (from === 0) return !(await this.ports.store.get<boolean>(READ_THROUGH));
+		return !!(await this.ports.store.get<boolean>(READING_ALL));
+	}
+
+	/** `pullNow`'s read, counting what it brings down into `count`. */
+	private async readLog(count: PullCount): Promise<void> {
 		try {
-			for (;;) {
+			for (let first = true; ; first = false) {
 				if (!this.started) return;
-				const page = await this.api.changes(this.position);
+				const from = this.position;
+				const page = await this.api.changes(from);
+				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
+				if (first && page.more && !this.wholeListAsked && (await this.firstSyncRead(from))) {
+					this.wholeListAsked = true;
+					if (from === 0) await this.ports.store.set(READING_ALL, true);
+					if (await this.expectWholeList(count)) this.wholeCount = count;
+				}
+				count.more = page.more && count !== this.wholeCount;
+				for (const entry of page.entries) {
+					if (entry.action === 'hidden') continue;
+					const bytes = this.arriving(entry.file);
+					if (bytes !== null) count.expect(entry.file.fileId, bytes);
+				}
 				this.headsAhead.clear();
 				await this.fetchHeadsAhead(page.entries.flatMap((e) => (e.action === 'hidden' ? [] : [e.file])));
 				for (const entry of page.entries) {
 					const path = entry.action === 'hidden' ? entry.path : entry.file.path;
 					this.progressOf.current = path;
+					// A note this device has comes down only if the log's change isn't already here (its own upload
+					// is logged too, with nothing to tell it apart): it's counted once its sync says it changed it.
+					if (entry.action !== 'hidden') this.progressOf.notesChanged.delete(entry.file.fileId);
 					try {
 						await this.apply(entry);
 						if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
@@ -1821,6 +2038,10 @@ export class SyncEngine {
 						this.events.emit('error', { message: why, path });
 					} finally {
 						this.progressOf.current = null;
+						if (entry.action !== 'hidden') {
+							if (this.progressOf.notesChanged.delete(entry.file.fileId)) count.expect(entry.file.fileId, 0);
+							count.applied(entry.file.fileId);
+						}
 					}
 				}
 				this.position = page.next;
@@ -1828,12 +2049,74 @@ export class SyncEngine {
 				await this.ports.store.set('position', this.position);
 				if (!page.more) break;
 			}
+			this.wholeCount = null;
+			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
+			if (!(await this.ports.store.get<boolean>(READ_THROUGH))) await this.ports.store.set(READ_THROUGH, true);
 			this.progressOf.pullFailed = null;
 			await this.placeStagedPlugins();
 		} catch (e) {
 			this.progressOf.pullFailed = e instanceof Error ? e.message : String(e);
 			throw e;
 		}
+	}
+
+	/**
+	 * Runs a download run with `count` as the one `progress.pull` shows, and the one before it shown again after
+	 * (a run inside another hands back to the outer one).
+	 */
+	private async counting<T>(count: PullCount, run: () => Promise<T>): Promise<T> {
+		const before = this.progressOf.pull;
+		this.progressOf.pull = count;
+		try {
+			return await run();
+		} finally {
+			if (this.progressOf.pull === count) this.progressOf.pull = before;
+		}
+	}
+
+	/**
+	 * Counts, from the server's whole list of files, every one this read will write here. Notes this device has
+	 * already are left to the pages (the list can't say whether one changed). Files waiting for a retry are too:
+	 * the retry, not this read, brings them unless the log names them again. Returns false when the list
+	 * couldn't be had: then the pages count as they're read, which is all a read could ever say without it.
+	 */
+	private async expectWholeList(count: PullCount): Promise<boolean> {
+		let files: FileMeta[];
+		try {
+			files = (await this.api.snapshot()).files;
+		} catch {
+			// Recovered, not reported: only the count is lost (the pages count instead). The read itself goes on,
+			// and a server out of reach fails it, and is reported, on the very next request.
+			return false;
+		}
+		for (const file of files) {
+			if (this.retryRemote.has(file.fileId)) continue;
+			const bytes = this.arriving(file);
+			if (bytes !== null) count.expect(file.fileId, bytes);
+		}
+		return true;
+	}
+
+	/**
+	 * Whether applying the server's `file` writes it here: its bytes counted, or null when nothing comes down
+	 * (deleted, not kept here, only followed by a placeholder, or the same content). A placeholder counts 0 bytes
+	 * (its content isn't fetched), and so does a note: the server's list doesn't carry a note's size. A note this
+	 * device has is never expected here: nothing in the list or the log says whether its change is already here
+	 * (this device's own uploads are logged too), so `readLog` counts it only once it has really come down.
+	 * Mirrors `apply`'s choices; a miss only skews the count, never what's synced.
+	 */
+	private arriving(file: FileMeta): number | null {
+		if (file.deleted || !syncs(classify(this.ctx, file.path))) return null;
+		const rec = this.tree.byFile(file.fileId);
+		if (!rec) {
+			const mode = modeFor(file.path, this.modes);
+			if (mode === 'skip') return null;
+			const placeholder = mode === 'demand' && !this.fetching.has(file.fileId) && (file.kind !== 'note' || this.headsServed());
+			return placeholder || file.kind === 'note' ? 0 : file.size;
+		}
+		if (rec.placeholder) return null;
+		if (file.kind === 'note') return null;
+		return file.hash === rec.hash ? null : file.size;
 	}
 
 	/** Puts plugins' staged code files in place, each plugin's together, once none of its code still waits. */
@@ -1888,6 +2171,7 @@ export class SyncEngine {
 		if (entry.action === 'hidden') return this.lostAccess(entry.fileId);
 		const file = entry.file;
 		if (!syncs(classify(this.ctx, file.path))) return;
+		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
 		// "Not on this device": a file this device doesn't have isn't fetched there. One it has stays synced,
 		// wherever it moves (see device-modes.ts).
 		if (!this.tree.byFile(file.fileId) && modeFor(file.path, this.modes) === 'skip') return;
@@ -1934,6 +2218,8 @@ export class SyncEngine {
 		await this.ports.fs.remove(rec.path, false);
 		await this.tree.delete(rec.path);
 		await this.notes.drop(fileId, 'hidden');
+		// (Hygiene: a path no record holds is never read-only, so a hidden file's level only takes room.)
+		if (this.readOnly.delete(fileId)) await this.ports.store.delete(READ_ONLY + fileId);
 		await this.ports.store.delete(`text:${fileId}`);
 		await this.ports.store.delete(`base:${fileId}`);
 		this.events.emit('file-removed', { path: rec.path, reason: 'hidden' });
@@ -1989,7 +2275,8 @@ export class SyncEngine {
 			this.events.emit('unsaved', { path: rec.path, copy: `.oxidian/unsaved/${rec.path}` });
 		}
 		this.events.emit('refused', { path: rec.path, code });
-		await writeNote(this.ctx, fileId, undefined, true);
+		// A file missing now was deleted meanwhile: that goes through its own look.
+		await writeNote(this.ctx, fileId, undefined, { docWins: true, leaving: true });
 	}
 
 	private async syncPath(path: string): Promise<void> {

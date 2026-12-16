@@ -39,6 +39,7 @@
 		if (!health) return { text: 'Checking…', tone: 'normal' as const }
 		if (!health.notifications) return { text: 'Reminders are off: notifications aren’t allowed', tone: 'danger' as const }
 		if (!health.exactAlarms) return { text: 'Reminders may come late: exact alarms aren’t allowed', tone: 'warning' as const }
+		if (!health.fullScreen) return { text: 'Reminders won’t wake a locked phone: full screen isn’t allowed', tone: 'warning' as const }
 		if (health.plannedUntil === null) return { text: 'Reminders on · nothing planned yet', tone: 'normal' as const }
 		return { text: `Reminders on · planned until ${dayText(dayOfDate(new Date(health.plannedUntil)), thisYear)} (${health.scheduled} planned)`, tone: 'normal' as const }
 	})
@@ -209,7 +210,7 @@
 			<Row label="Exact alarms" detail={health.exactAlarms ? 'Allowed: reminders ring on the minute' : 'Not allowed: reminders can be minutes late'} tone={health.exactAlarms ? 'normal' : 'warning'}>
 				{#snippet trailing()}{#if !health.exactAlarms}<Button variant="tonal" onclick={() => void ask('exactAlarm')}>Allow</Button>{/if}{/snippet}
 			</Row>
-			<Row label="Full-screen reminders" detail={health.fullScreen ? 'Allowed' : app.prefs.alarms ? 'Not allowed: alarm-style reminders show as normal notifications' : 'Needed only for alarm-style reminders'} tone={!health.fullScreen && app.prefs.alarms ? 'warning' : 'normal'}>
+			<Row label="Full-screen reminders" detail={health.fullScreen ? 'Allowed: reminders wake a locked phone' : 'Not allowed: reminders show only as notifications and don’t wake the screen'} tone={health.fullScreen ? 'normal' : 'warning'}>
 				{#snippet trailing()}{#if !health.fullScreen}<Button variant="tonal" onclick={() => void ask('fullScreen')}>Allow</Button>{/if}{/snippet}
 			</Row>
 			<Row label="Running in the background" detail={status?.sleeping ? 'Restricted: the app is put to sleep' : 'Unrestricted'} tone={status?.sleeping ? 'warning' : 'normal'}>
@@ -217,7 +218,7 @@
 			</Row>
 		{/if}
 		<Row icon="clock" label="Snooze length" detail="{app.prefs.snoozeMinutes} minutes" onclick={() => (snoozeOpen = true)} />
-		<Row label="Alarm-style reminders" detail="Full screen, with the alarm sound, on this phone">
+		<Row label="Alarm-style reminders" detail="With the alarm sound, on this phone">
 			{#snippet trailing()}<Toggle checked={app.prefs.alarms} label="Alarm-style reminders" onchange={(on) => void setAlarms(on)} />{/snippet}
 		</Row>
 	</section>

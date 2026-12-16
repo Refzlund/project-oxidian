@@ -42,6 +42,11 @@ export interface Ctx {
 	/** Queues another look at a path, after the current step. */
 	again(path: string): void;
 	/**
+	 * Whether a move made in the vault away from `path` (of the file itself, or of a folder it's in) is queued and
+	 * hasn't started. A file missing there then isn't deleted: the move decides, once it runs.
+	 */
+	movingFrom(path: string): boolean;
+	/**
 	 * A device that joined an existing vault (the switch from YAOS, a copied vault), until its first complete pass:
 	 * the vault's settings win. Its own differing ones, and its own plugins and themes the vault doesn't have, are
 	 * moved to `CONFIG_BACKUP` (never synced) rather than made into conflict copies or sent to everyone.
