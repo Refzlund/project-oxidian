@@ -48,6 +48,7 @@ import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
 import { cellShift, followedSelection, type CellMoved } from './line-shift'
+import { recordAt, sameRecord, type EditRecord } from './edit-record'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -350,7 +351,9 @@ export class SheetSession {
 		const editing = this.editing
 		const shown = this.sheetId
 		let shownMoved: CellMoved | null = null
-		const movedOn = (sheetId: string): CellMoved => (sheetId === shown ? (shownMoved ??= cellShift(before, spreadsheet, shown)) : cellShift(before, spreadsheet, sheetId))
+		const movedOn = (sheetId: string): CellMoved => (sheetId === shown ? (shownMoved ??= this.followCells(before, spreadsheet, shown)) : this.followCells(before, spreadsheet, sheetId))
+		// (The record the edit's cell belongs to, as it was before the first change arrived: checked at commit.)
+		if (editing) this.#editRecord ??= recordAt(before, editing.sheetId, editing)
 		// The tab shown was deleted elsewhere: the first one, from A1 (its selection was the deleted tab's).
 		if (!spreadsheet.sheets.some((s) => s.sheet === shown)) {
 			this.sheetId = sortedSheets(spreadsheet)[0].sheet
@@ -376,9 +379,35 @@ export class SheetSession {
 		// (Moved: picking cells for a formula starts again from there.)
 		if (at) return { ...editing, ...at, point: null }
 
+		this.#lost(editing)
+		return null
+	}
+
+	/**
+	 * Where cells went when another device's change arrives (`cellShift`). A seam: a test puts a wrong answer
+	 * here to show that the commit's own check (`#editRecord`) still never writes onto another record.
+	 */
+	followCells: (before: Spreadsheet, after: Spreadsheet, sheetId: string) => CellMoved = cellShift
+
+	/**
+	 * What the cell being typed in sat among (`edit-record.ts`) before the first change from elsewhere arrived
+	 * during this edit; null while none has (then there is nothing to check). Reset by `startEdit`.
+	 *
+	 * → KEY: however `line-shift.ts` errs, a draft can be lost (with a notice showing it) but never written onto
+	 *   another record: a commit after changes arrived writes only where the cell's row and column still hold at
+	 *   least half of what they held (all of it gone, or a row once empty now filled, is another record).
+	 */
+	#editRecord: EditRecord | null = null
+
+	/** Whether the edit may be written where it now is: nothing arrived during it, or its cell is still among its record. */
+	#stillItsRecord(editing: EditState): boolean {
+		return !this.#editRecord || sameRecord(this.#editRecord, recordAt(this.spreadsheet, editing.sheetId, editing))
+	}
+
+	/** An edit ended without being written, because its cell is gone or no longer its record's: what was typed, told. */
+	#lost(editing: EditState) {
 		const typed = editing.original === null ? editing.text !== '' : editing.text !== editing.original
 		if (typed) this.host.notify(`Someone deleted or moved the cell you were typing in, so this wasn't saved: ${editing.text}`)
-		return null
 	}
 
 	/**
@@ -694,6 +723,7 @@ export class SheetSession {
 		const source = this.cellAt(row, col)?.source
 		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
 		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
+		this.#editRecord = null
 		this.editing = {
 			sheetId: this.sheetId,
 			row,
@@ -787,6 +817,7 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
+		if (!this.#stillItsRecord(editing)) return this.#lost(editing)
 		const stored = this.cellAt(editing.row, editing.col, editing.sheetId)?.input ?? ''
 		// Typed over (not opened on its input), the cell keeps its emphasis, as Sheets keeps its formatting.
 		// (An AutoComplete keeps its entry's case; `today`, `10/12` and `1 1/2` typed now become what they mean: `typed-entry.ts`.)
@@ -820,6 +851,7 @@ export class SheetSession {
 		const editing = this.editing
 		if (!editing) return
 		this.editing = null
+		if (!this.#stillItsRecord(editing)) return this.#lost(editing)
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined
