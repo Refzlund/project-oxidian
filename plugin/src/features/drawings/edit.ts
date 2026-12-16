@@ -455,6 +455,20 @@ export class History<T> {
 		this.#future = this.#future.map(each)
 	}
 
+	/**
+	 * Takes a step out of the undo history, wherever it stands among the steps after it, and leaves the redo
+	 * alone: for a step that turned out to change nothing (a text box placed, then left empty: `TextEditStep`).
+	 * @param state - the step itself (the same object pushed), not one equal to it: after `map` moved the steps it
+	 *   is no longer there, and nothing is dropped
+	 * @returns whether it was found and dropped
+	 */
+	drop(state: T): boolean {
+		const at = this.#past.lastIndexOf(state)
+		if (at < 0) return false
+		this.#past.splice(at, 1)
+		return true
+	}
+
 	get canUndo() {
 		return this.#past.length > 0
 	}
@@ -521,6 +535,118 @@ export function relocateHeld(held: HeldElements, history: History<DrawingElement
 	}
 	history.map(moveAll)
 	return { elements: moveAll(held.elements), editBefore: held.editBefore && moveAll(held.editBefore) }
+}
+
+/**
+ * How editing a text ended, for its undo step: its text left as it was; changed (typed, turned into an embed,
+ * a label cleared); or a text box emptied, which removes it.
+ */
+export type TextEditOutcome = 'same' | 'changed' | 'emptied'
+
+/** What ending an edit asks of the editor (`TextEditStep.end`). */
+export interface TextEditEnd {
+	/** The undo step to record now (the drawing as editing began), or null for none. */
+	step: DrawingElement[] | null
+	/** A box placed for this edit and left empty: it goes as if never placed, with no step at all. */
+	vanished: boolean
+	/** An existing text left as it was: no step, and nothing to save. */
+	untouched: boolean
+}
+
+/**
+ * The undo step of a text being edited (`Drawing.svelte`), which waits until editing ends: reading a text
+ * shouldn't fill the history or clear redo, and a text box placed and left empty goes as if it had never been
+ * placed, with no step to undo and redo kept.
+ *
+ * → KEY: while a box placed for this edit is typed in, a change to it alone (a colour picked) is part of
+ *   placing it and takes no step of its own. Any other step (a host's, a change to something else) takes the
+ *   placement's step first (`settle`), so the steps stay in the order they happened; left empty after that,
+ *   the step taken is dropped again (`History.drop`).
+ * → GOTCHA: `before` is moved from outside as the history is (`relocateHeld`, `takeRemote`). A step taken and then
+ *   moved isn't the object `drop` looks for any more: it stays, as a step that changes nothing.
+ */
+export class TextEditStep {
+	/** The drawing as editing began: the step not taken yet; null once taken, or when there's none to take. */
+	before: DrawingElement[] | null = null
+	/** The text box placed for this edit (`begin`'s `placed`), or null. */
+	#placed: string | null = null
+	/** The placement's step, taken early by `settle` (it's dropped if the box is left empty), or null. */
+	#taken: DrawingElement[] | null = null
+
+	/** @param history - where the steps go (the editor's undo history) */
+	constructor(private readonly history: Pick<History<DrawingElement[]>, 'push' | 'drop'>) {}
+
+	/**
+	 * Editing a text begins.
+	 * @param id - the element edited
+	 * @param before - the drawing as it began, its step taken only if the text changes; null when the step was
+	 *   taken already (an idea added, a label made)
+	 * @param placed - `id` is a text box placed for this edit, with `before` the drawing without it
+	 */
+	begin(id: string, before: DrawingElement[] | null, placed = false) {
+		this.before = before
+		this.#placed = placed ? id : null
+		this.#taken = null
+	}
+
+	/** Whether `editing` is a box placed for this edit (its step held back or taken early). */
+	placing(editing: string | null): boolean {
+		return editing !== null && editing === this.#placed
+	}
+
+	/** Whether `editing` is a box placed for this edit whose step is still held back. */
+	holds(editing: string | null): boolean {
+		return this.placing(editing) && this.before !== null
+	}
+
+	/** Another step is about to be recorded: a held placement's step goes in first, so the steps keep their order. */
+	settle(editing: string | null) {
+		if (!this.holds(editing)) return
+		this.#taken = this.before
+		this.history.push(this.before!)
+		this.before = null
+	}
+
+	/** Records `before` as a step (after a held placement's, `settle`). */
+	record(editing: string | null, before: DrawingElement[]) {
+		this.settle(editing)
+		this.history.push(before)
+	}
+
+	/**
+	 * A change from `from` to `to` while `editing` is edited: recorded as a step, unless it changes nothing but the
+	 * box placed for this edit, which makes it part of the placement.
+	 * @returns whether a step was recorded
+	 */
+	change(editing: string | null, from: readonly DrawingElement[], to: readonly DrawingElement[]): boolean {
+		if (this.placing(editing) && changesOnly(editing!, from, to)) return false
+		this.record(editing, from as DrawingElement[])
+		return true
+	}
+
+	/**
+	 * Editing `id` ends; the edit is over either way.
+	 * @param outcome - what became of the text
+	 * @returns the step to record, and whether the box went as if never placed or the text was left untouched
+	 */
+	end(id: string, outcome: TextEditOutcome): TextEditEnd {
+		const before = this.before
+		const placed = this.placing(id)
+		const taken = this.#taken
+		this.before = this.#taken = this.#placed = null
+		if (placed && outcome === 'emptied') {
+			if (taken) this.history.drop(taken)
+			return { step: null, vanished: true, untouched: false }
+		}
+		if (outcome === 'same') return { step: null, vanished: false, untouched: before !== null }
+		return { step: before, vanished: false, untouched: false }
+	}
+}
+
+/** Whether `to` is `from` with only the element `id` changed: the same elements, in the same order, all others the same objects. */
+function changesOnly(id: string, from: readonly DrawingElement[], to: readonly DrawingElement[]): boolean {
+	if (from.length !== to.length) return false
+	return from.every((el, i) => el === to[i] || (el.id === id && to[i].id === id))
 }
 
 /** Clipboard text for elements, recognised when pasted into a drawing. */

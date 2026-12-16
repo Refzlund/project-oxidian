@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, TextEditStep, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -474,5 +474,256 @@ describe("the editor's pin filters, each in one tested place (Drawing.svelte cal
 		expect(left?.map((el) => el.id)).toEqual(['p'])
 		// Nothing erased: null, so the editor changes nothing.
 		expect(eraseElements(els, () => null)).toBeNull()
+	})
+})
+
+describe('the undo step of a text being edited (TextEditStep)', () => {
+	/** The text box placed in these tests. */
+	const box = (text = '', stroke = 'default'): BoxElement => ({ id: 'box', type: 'text', x: 0, y: 0, w: 240, h: 30, text, stroke })
+
+	/**
+	 * A drawing editor's text editing, its steps wired as `Drawing.svelte` wires them (`remember`, `commit`,
+	 * `undo`, `redo`, `hostRecordStep`, `placeText`, `finishEditing`), over a real history.
+	 */
+	function editor(start: DrawingElement[] = [rect('a')]) {
+		const history = new History<DrawingElement[]>()
+		const step = new TextEditStep(history)
+		let elements = start
+		let editing: string | null = null
+		let typed = ''
+		/** What the host's steps did, in order: `+n` done, `-n` undone. */
+		const host: string[] = []
+		let hosts = 0
+		const ed = {
+			history,
+			host,
+			get elements() {
+				return elements
+			},
+			/** The Text tool's click (`placeText`). */
+			place() {
+				const before = elements
+				elements = [...elements, box()]
+				editing = 'box'
+				typed = ''
+				step.begin('box', before, true)
+			},
+			/** A click on an existing text (`startEditing`). */
+			edit(id: string) {
+				editing = id
+				typed = (elements.find((el) => el.id === id)?.text as string | undefined) ?? ''
+				step.begin(id, elements)
+			},
+			type(text: string) {
+				typed = text
+			},
+			commit(next: DrawingElement[]) {
+				step.change(editing, elements, next)
+				elements = next
+			},
+			/** A colour picked for the text being edited (`setStyle`: what's selected is that text). */
+			restyle(stroke: string) {
+				ed.commit(elements.map((el) => (el.id === editing ? { ...el, stroke } : el)))
+			},
+			/** A change to something else. */
+			moveA() {
+				ed.commit(elements.map((el) => (el.id === 'a' ? { ...el, x: el.x + 10 } : el)))
+			},
+			/** A host's change (`hostRecordStep`). */
+			hostStep() {
+				const n = ++hosts
+				host.push(`+${n}`)
+				step.settle(editing)
+				history.pushStep({
+					undo: () => (host.push(`-${n}`), 'done'),
+					redo: () => (host.push(`+${n}`), 'done')
+				})
+			},
+			/** Escape or a click away (`finishEditing`). */
+			finish() {
+				const id = editing
+				if (!id) return
+				editing = null
+				const el = elements.find((x) => x.id === id)!
+				const text = typed.trim()
+				const emptied = el.type === 'text' && !text
+				const end = step.end(id, emptied ? 'emptied' : (el.text ?? '') === text ? 'same' : 'changed')
+				elements = emptied ? elements.filter((x) => x.id !== id) : elements.map((x) => (x.id === id ? { ...x, text } : x))
+				if (end.vanished || end.untouched) return
+				if (end.step) step.record(editing, end.step)
+			},
+			undo() {
+				if (editing && step.placing(editing)) {
+					const id = editing
+					ed.finish()
+					if (!elements.some((x) => x.id === id)) return
+				}
+				const previous = history.undo(elements)
+				if (previous) elements = previous
+			},
+			redo() {
+				step.settle(editing)
+				const next = history.redo(elements)
+				if (next) elements = next
+			},
+			/** The ids and texts shown, as `id:text:stroke`. */
+			shown: () => elements.map((el) => `${el.id}:${el.text ?? ''}:${el.stroke ?? ''}`)
+		}
+		return ed
+	}
+
+	test('typed: one step, the drawing without the box', () => {
+		const ed = editor()
+		ed.place()
+		ed.type('mass')
+		ed.finish()
+		expect(ed.shown()).toEqual(['a::', 'box:mass:default'])
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+		ed.redo()
+		expect(ed.shown()).toEqual(['a::', 'box:mass:default'])
+	})
+
+	test('left empty: gone with no step, and what was to redo is kept', () => {
+		const ed = editor()
+		ed.moveA()
+		ed.undo()
+		ed.place()
+		ed.finish()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+		expect(ed.history.canRedo).toBe(true)
+	})
+
+	test('a colour picked while typing, then left empty: still no step at all, redo kept', () => {
+		const ed = editor()
+		ed.moveA()
+		ed.undo()
+		ed.place()
+		ed.restyle('red')
+		expect(ed.shown()).toEqual(['a::', 'box::red'])
+		ed.finish()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+		expect(ed.history.canRedo).toBe(true)
+	})
+
+	test('a colour picked while typing, then text: one step that takes the box away and brings it back coloured', () => {
+		const ed = editor()
+		ed.place()
+		ed.restyle('red')
+		ed.type('mass')
+		ed.finish()
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+		ed.redo()
+		expect(ed.shown()).toEqual(['a::', 'box:mass:red'])
+	})
+
+	test('a change to something else while typing takes the box’s step first, in order', () => {
+		const ed = editor()
+		ed.place()
+		ed.moveA()
+		ed.type('mass')
+		ed.finish()
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::', 'box::default'])
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+	})
+
+	test("a host's step while typing, then text: the box's step goes first, so undo takes the host's back first", () => {
+		const ed = editor()
+		ed.place()
+		ed.hostStep()
+		ed.type('mass')
+		ed.finish()
+		ed.undo()
+		expect(ed.host).toEqual(['+1', '-1'])
+		expect(ed.shown()).toEqual(['a::', 'box:mass:default'])
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.history.canUndo).toBe(false)
+	})
+
+	test("a host's step while typing, then left empty: the box's step taken for it is dropped again", () => {
+		const ed = editor()
+		ed.place()
+		ed.hostStep()
+		ed.finish()
+		expect(ed.shown()).toEqual(['a::'])
+		ed.undo()
+		expect(ed.host).toEqual(['+1', '-1'])
+		expect(ed.history.canUndo).toBe(false)
+	})
+
+	test('undo while an empty box is open takes the box away and nothing else', () => {
+		const ed = editor()
+		ed.moveA()
+		ed.place()
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		expect(ed.elements[0].x).toBe(10)
+		expect(ed.history.canRedo).toBe(false)
+		ed.undo()
+		expect(ed.elements[0].x).toBe(0)
+	})
+
+	test('undo while a typed box is open takes it away; redo brings it back with its text', () => {
+		const ed = editor()
+		ed.place()
+		ed.type('mass')
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::'])
+		ed.redo()
+		expect(ed.shown()).toEqual(['a::', 'box:mass:default'])
+	})
+
+	test("an existing text: a host's step meanwhile doesn't take the edit's step, which is still the edit's own", () => {
+		const ed = editor([rect('a'), box('old')])
+		ed.edit('box')
+		ed.hostStep()
+		ed.type('new')
+		ed.finish()
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::', 'box:old:default'])
+		expect(ed.host).toEqual(['+1'])
+		ed.undo()
+		expect(ed.host).toEqual(['+1', '-1'])
+	})
+
+	test('an existing text left as it was: no step, and untouched (nothing to save)', () => {
+		const history = new History<DrawingElement[]>()
+		const step = new TextEditStep(history)
+		step.begin('box', [box('old')])
+		expect(step.end('box', 'same')).toEqual({ step: null, vanished: false, untouched: true })
+		expect(history.canUndo).toBe(false)
+	})
+
+	test("an existing text emptied is removed with a step (it isn't one placed now)", () => {
+		const ed = editor([rect('a'), box('old')])
+		ed.edit('box')
+		ed.type('')
+		ed.finish()
+		expect(ed.shown()).toEqual(['a::'])
+		ed.undo()
+		expect(ed.shown()).toEqual(['a::', 'box:old:default'])
+	})
+})
+
+describe('History.drop', () => {
+	test('takes out that very step from under later ones, leaving redo; an equal one is not it', () => {
+		const h = new History<string[]>()
+		const a = ['a']
+		h.push(a)
+		h.push(['b'])
+		expect(h.drop(['a'])).toBe(false)
+		expect(h.drop(a)).toBe(true)
+		expect(h.undo(['c'])).toEqual(['b'])
+		expect(h.undo(['b'])).toBeNull()
+		expect(h.canRedo).toBe(true)
 	})
 })
