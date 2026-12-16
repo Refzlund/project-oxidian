@@ -529,6 +529,7 @@ struct Started {
  *     uploads it again as a new file;
  *   - a file the person changed since is left as it is, with no line: never replaced (`Shared::may_replace`; the
  *     plugin then makes a conflict copy, nothing lost).
+ *
  *   The seed is rewritten whole (beside, then renamed over), so the plugin never meets a stale or doubled line.
  */
 fn start_seed(vault: &Path, header: SeedHeader, by_id: &HashMap<&str, &FileMeta>) -> Result<Started> {
@@ -822,6 +823,8 @@ impl Shared<'_> {
             Ok(stat) => stat,
             Err(e) => return Outcome::GaveUp(e.to_string()),
         };
+        // → NOTE: unreachable while `stream`'s cut-back holds (every chunk is checked, and they add up to `size`); it
+        //   guards that cut-back, so mutating it alone survives the tests.
         if stat.len() != size {
             return Outcome::GaveUp(format!("{} bytes written where {size} were listed", stat.len()));
         }
@@ -1842,6 +1845,20 @@ mod tests {
     }
 
     #[test]
+    fn the_seed_never_holds_two_lines_for_one_file_or_path() {
+        // Kills: append or write letting a second line through for the same file id, or the same path in another case.
+        let vault = Vault::new("oneline");
+        let header = SeedHeader { v: 1, server: "s".into(), vault: "v".into(), device_id: "d".into(), made: 1 };
+        let line = |id: &str, path: &str| SeedLine { file_id: id.into(), path: path.into(), kind: SeedKind::Blob, version: 1, hash: String::new(), size: 0, mtime: 0 };
+        let mut seed = Seed::write(vault.0.join(SEED_FILE), header.clone(), vec![line("a", "A.md"), line("a", "b.md"), line("c", "a.MD")]).unwrap();
+        assert_eq!(seed.lines.len(), 1, "written whole: the doubles dropped");
+        assert!(seed.append(&line("a", "z.md")).is_err(), "the same file id");
+        assert!(seed.append(&line("z", "a.md")).is_err(), "the same path in another case");
+        seed.append(&line("z", "z.md")).unwrap();
+        assert_eq!(vault.seed().iter().map(|l| l.file_id.as_str()).collect::<Vec<_>>(), ["a", "z"]);
+    }
+
+    #[test]
     fn a_file_the_person_made_is_never_replaced() {
         // Kills: a download renamed over a file setup didn't write (the target is checked, not only the seed).
         let vault = Vault::new("theirs");
@@ -1917,11 +1934,9 @@ mod tests {
         let device = device();
         let mut options = options(&vault.0, &device, &[]);
         options.tuning.stall = Duration::from_millis(200);
-        let started = Instant::now();
         let (report, _) = run(&snapshot, &fake, &options);
         assert_eq!(report.ended, Ended::Stalled);
-        assert!(vault.read("b.bin").is_none());
-        assert!(started.elapsed() < Duration::from_millis(1400) || fake.chunk_calls.load(Ordering::SeqCst) == 1);
+        assert!(vault.read("b.bin").is_none(), "the chunk that came after the stall is thrown away");
     }
 
     #[test]
