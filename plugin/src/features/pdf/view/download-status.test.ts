@@ -86,18 +86,45 @@ describe('the bar, once sync downloads the PDF itself', () => {
 	})
 })
 
+/**
+ * Sync's progress as the follower reads it, stepped by hand rather than by the clock: `step(next)` sets it and
+ * resolves once a look has read it (and shown what it says: the look's own code runs to its end first). `reads`
+ * counts the looks.
+ */
+function stepped(first: SyncProgress | null) {
+	let now = first
+	let reads = 0
+	let waiting: (() => void) | null = null
+	return {
+		get reads() {
+			return reads
+		},
+		progress: () => {
+			reads++
+			const read = now
+			waiting?.()
+			waiting = null
+			return read
+		},
+		step(next: SyncProgress | null): Promise<void> {
+			now = next
+			return new Promise((resolve) => (waiting = resolve))
+		}
+	}
+}
+
+/** A few of the follower's 5 ms periods: long enough that a look still running would have read again. */
+const periods = () => new Promise((resolve) => setTimeout(resolve, 25))
+
 describe('following a download', () => {
 	test('the words before, then the bar as the bytes come in', async () => {
 		const shown: string[] = []
-		let now = progress({ current: 'Notes/A.md' })
+		const sync = stepped(progress({ current: 'Notes/A.md' }))
 		let finish: (done: boolean) => void = () => {}
 		const download = new Promise<boolean>((resolve) => (finish = resolve))
-		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, download, 5)
-		const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
-		now = progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: 0, bytesTotal: size } })
-		await settle()
-		now = progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: size / 2, bytesTotal: size } })
-		await settle()
+		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, sync.progress, download, 5)
+		await sync.step(progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: 0, bytesTotal: size } }))
+		await sync.step(progress({ current: 'Paper.pdf', file: { path: 'Paper.pdf', bytesDone: size / 2, bytesTotal: size } }))
 		finish(true)
 		await following
 		expect(shown).toEqual(['Downloading… (40 MB) · first, sync finishes A.md', 'Downloading… 0.0 MB of 40 MB (0%) | 0', 'Downloading… 20 MB of 40 MB (50%) | 0.5'])
@@ -105,31 +132,34 @@ describe('following a download', () => {
 
 	test('says it at once, again as sync moves on, and stops when the download is done', async () => {
 		const shown: string[] = []
-		let now = progress({ current: 'Notes/A.md' })
+		const sync = stepped(progress({ current: 'Notes/A.md' }))
 		let finish: (done: boolean) => void = () => {}
 		const download = new Promise<boolean>((resolve) => (finish = resolve))
-		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, download, 5)
+		const following = showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, sync.progress, download, 5)
 		expect(shown).toEqual(['Downloading… (40 MB) · first, sync finishes A.md'])
-		now = progress()
-		await new Promise((resolve) => setTimeout(resolve, 20))
+		await sync.step(progress())
 		// (Said again only when it changed: not once a look.)
+		await sync.step(progress())
 		expect(shown).toEqual(['Downloading… (40 MB) · first, sync finishes A.md', 'Downloading… (40 MB)'])
 		finish(true)
 		expect(await following).toBe(true)
-		const count = shown.length
-		// (Sync moving on after the download is said no more.)
-		now = progress({ current: 'Notes/B.md' })
-		await new Promise((resolve) => setTimeout(resolve, 20))
-		expect(shown).toHaveLength(count)
+		// (No look after the download: sync moving on is said no more. A wait can only miss a look, never invent one.)
+		const reads = sync.reads
+		void sync.step(progress({ current: 'Notes/B.md' }))
+		await periods()
+		expect(sync.reads).toBe(reads)
+		expect(shown).toHaveLength(2)
 	})
 
 	test('a failed download stops it too, and its answer is passed on', async () => {
 		const shown: string[] = []
-		let now: SyncProgress | null = null
-		expect(await showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, () => now, Promise.resolve(false), 5)).toBe(false)
+		const sync = stepped(null)
+		expect(await showWhileDownloading((status) => shown.push(said(status)), 'Paper.pdf', size, sync.progress, Promise.resolve(false), 5)).toBe(false)
 		expect(shown).toEqual(['Downloading… (40 MB)'])
-		now = progress({ current: 'Notes/B.md' })
-		await new Promise((resolve) => setTimeout(resolve, 20))
+		const reads = sync.reads
+		void sync.step(progress({ current: 'Notes/B.md' }))
+		await periods()
+		expect(sync.reads).toBe(reads)
 		expect(shown).toEqual(['Downloading… (40 MB)'])
 	})
 })
