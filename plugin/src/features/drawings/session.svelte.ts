@@ -123,6 +123,12 @@ export interface DrawingHost {
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
 	hiddenTools?: string[]
 	/**
+	 * Whether a double-click on empty canvas with Select starts a text there. Absent or true: it does, as in a
+	 * drawing. False: it does nothing (a PDF, where a double-click missing a word meant to be selected mustn't
+	 * leave a text box; the Text tool places one). A double-click on an element still edits or opens it.
+	 */
+	textOnDoubleClick?: boolean
+	/**
 	 * The paper under a world point: 'light', 'dark', or null where there is none (the app's theme applies).
 	 * Each element takes its named colours and the highlighter's blend from the paper under its centre. Asked
 	 * while the elements are drawn, so `$state` it reads draws them again when it changes.
