@@ -167,8 +167,13 @@ describe('comments', () => {
 	})
 
 	test('a %% comment closed on its own line goes on with the paragraph', () => {
-		// Reading view: `cost <maths>5⏎% c %⏎</maths>x = 1`, so the `$` of `$x` closes maths opened at `$5`.
-		expect(names(lines('cost $5', '%% c %%', '$x = 1'))).toEqual([])
+		// Reading view: `cost <maths>5 {{z}}⏎% c %⏎</maths>y`, so the `$` of `$y` closes maths opened at `$5`,
+		// and the `{{z}}` inside it isn't drawn (`Reference.hidden`). A blank line ends the paragraph instead.
+		const hidden = (text: string) => scan(text).references.map((r) => !!r.hidden)
+		expect(hidden(lines('cost $5 {{z}}', '%% c %%', '$y'))).toEqual([true])
+		expect(hidden(lines('cost $5 {{z}}', '', '$y'))).toEqual([false])
+		// An assignment line there declares all the same, as Live Preview shows it (see "two assignment lines in a row").
+		expect(names(lines('cost $5', '%% c %%', '$x = 1'))).toEqual(['x=1@plain'])
 		expect(names(lines('a', '%% c %%', '$x = 1'))).toEqual(['x=1@plain'])
 	})
 
@@ -211,30 +216,71 @@ describe('tables', () => {
 	})
 })
 
-describe('two assignment lines in a row show as maths in Reading view', () => {
-	test("the second line's $ closes maths opened by the first", () => {
-		// `<p><span class="math">a = 1⏎</span>b = 2</p>`: neither line shows as an assignment.
-		expect(names(lines('$a = 1', '$b = 2'))).toEqual([])
-		expect(names(lines('$a = 1 ', '$b = 2'))).toEqual([])
-		// The third line's `$` has nothing left to pair with.
-		expect(names(lines('$a = 1', '$b = 2', '$c = 3'))).toEqual(['c=3@plain'])
-		expect(names(lines('> $a = 1', '> $b = 2'))).toEqual([])
-		expect(names(lines('> $a = 1', '$b = 2'))).toEqual([])
-		expect(names(lines('- $a = 1', '$b = 2'))).toEqual([])
-		expect(names(lines('- [x] $a = 1', '  $b = 2'))).toEqual([])
-		expect(names(lines('- a', '', '  $a = 1', '  $b = 2'))).toEqual([])
-		expect(names(lines('intro', '$a = 1', '$b = 2'))).toEqual([])
-		expect(names(lines('$a = x', '\\$b = y$'))).toEqual([])
+describe('two assignment lines in a row both declare, as Live Preview shows them', () => {
+	/*
+		→ NOTE: unlike the rest of this file, these are a rule and not Reading view's reading. Reading view draws
+		  `$a = 1⏎$b = 2` as `<p><span class="math">a = 1⏎</span>b = 2</p>`, and until 2026-12-16 neither line
+		  assigned. Notes are written in Live Preview, which reads maths within a line and shows two assignments,
+		  and Arthur's rule is that any `$a = 2` line declares: so a plain assignment line's `$` pairs with no `$`
+		  on another line, either way (`inlineMathsAndCode`). Where Reading view draws a `{{…}}` is unchanged.
+	*/
+	test("the second line's $ no longer closes maths opened by the first", () => {
+		const both = ['a=1@plain', 'b=2@plain']
+		expect(names(lines('$a = 1', '$b = 2'))).toEqual(both)
+		expect(names(lines('$a = 1 ', '$b = 2'))).toEqual(both)
+		expect(names(lines('$a = 1', '$b = 2', '$c = 3'))).toEqual([...both, 'c=3@plain'])
+		expect(names(lines('> $a = 1', '> $b = 2'))).toEqual(both)
+		expect(names(lines('> $a = 1', '$b = 2'))).toEqual(both)
+		expect(names(lines('- $a = 1', '$b = 2'))).toEqual(both)
+		expect(names(lines('- [x] $a = 1', '  $b = 2'))).toEqual(both)
+		expect(names(lines('- a', '', '  $a = 1', '  $b = 2'))).toEqual(both)
+		expect(names(lines('intro', '$a = 1', '$b = 2'))).toEqual(both)
+		expect(names(lines('$a = x', '\\$b = y$'))).toEqual(['a=x@plain', 'b=y$@plain'])
 		// A quote's `>` may be indented any amount; a list item's indentation, a lazy line's included, is dropped.
-		expect(names(lines('> $a = 1', '        > $b = 2'))).toEqual([])
-		expect(names(lines('- $a = 1', ' $b = 2'))).toEqual([])
-		expect(names(lines('- $a = 1', '\t$b = 2'))).toEqual([])
-		expect(names(lines('-\t$a = 1', '\t$b = 2'))).toEqual([])
-		expect(names(lines('$a = 1 `x`', '$b = 2'))).toEqual([])
+		expect(names(lines('> $a = 1', '        > $b = 2'))).toEqual(both)
+		expect(names(lines('- $a = 1', ' $b = 2'))).toEqual(both)
+		expect(names(lines('- $a = 1', '\t$b = 2'))).toEqual(both)
+		expect(names(lines('-\t$a = 1', '\t$b = 2'))).toEqual(both)
 		// A list item numbered other than 1 can't interrupt a paragraph, so it goes on with it.
-		expect(names(lines('$a = 1', '2. x$'))).toEqual([])
-		// A `%%` comment closed on its line is part of the paragraph.
-		expect(names(lines('%% c %% $x = 1', '$y = 2'))).toEqual([])
+		expect(names(lines('$a = 1', '2. x$'))).toEqual(['a=1@plain'])
+		// Maths on the next line is maths of its own, which asks (Arthur's note, `plain-assignments.test.ts`).
+		expect(names(lines('$a = 2', '$a^2+2=$'))).toEqual(['a=2@plain'])
+		expect(names(lines('$a = 1', '$E = mc^2$'))).toEqual(['a=1@plain'])
+	})
+
+	test("nor does an assignment line's $ close maths opened on an earlier line", () => {
+		expect(names(lines('Price is $p', '$b = 2'))).toEqual(['b=2@plain'])
+		expect(names(lines('$x + 1', '$b = 2'))).toEqual(['b=2@plain'])
+		// A line holding code is prose, not an assignment; the line after it still is one.
+		expect(names(lines('$a = 1 `x`', '$b = 2'))).toEqual(['b=2@plain'])
+		// A `%%` comment closed on its line is part of the paragraph; the `$` after it isn't the line's start.
+		expect(names(lines('%% c %% $x = 1', '$y = 2'))).toEqual(['y=2@plain'])
+	})
+
+	test('a {{…}} is still drawn where Reading view draws it', () => {
+		// Reading view draws this `{{z}}` inside the formula, so the page's `{{…}}` are paired without it.
+		const text = lines('$a = 1 {{z}}', '$b = 2')
+		expect(names(text)).toEqual(['a=1 {{z}}@plain', 'b=2@plain'])
+		expect(scan(text).references.map((r) => !!r.hidden)).toEqual([true])
+		// Its page too: a footnote referred to only inside that formula is listed nowhere, nor is its `{{…}}`.
+		const footnote = scan(lines('Rent $500 [^n]', '$rent = 650', '', '[^n]: costs {{y}}'))
+		expect(footnote.references.map((r) => [!!r.hidden, r.footnote ?? null])).toEqual([[true, null]])
+	})
+
+	test('bold and links on the line before read as Live Preview shows them', () => {
+		// Reading view draws `500 **\$x = 3**⏎` as maths; Live Preview shows bold, so it assigns.
+		expect(names(lines('Rent $500 **\\$x = 3**', '$rent = 650'))).toEqual(['x=3@bold', 'rent=650@plain'])
+		// Live Preview shows a link there, and a statement in its destination is shown nowhere (as `page.ts` reads it).
+		// (One literal: the note-syntax differential reads every literal as a note, and its old copy predates that rule.)
+		expect(names('Rent $500 [t](**\\$x=3**)\n$rent = 650')).toEqual(['rent=650@plain'])
+	})
+
+	test('maths within one line is read as before', () => {
+		// `($` closes maths begun by the line's own `$`, so this line still shows as maths and assigns nothing.
+		expect(names(lines('$y = ROUND($a, 2)', '$b = 2'))).toEqual(['b=2@plain'])
+		// A line that isn't an assignment still pairs its `$` across lines with one that isn't either.
+		const text = lines('cost $5', '$y and more')
+		expect(scan(text).maths?.map((m) => text.slice(m.from, m.to))).toEqual(['$5\n$'])
 	})
 
 	test("lines whose $ can't pair stay assignments", () => {

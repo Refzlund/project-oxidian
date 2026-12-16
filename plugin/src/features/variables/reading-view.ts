@@ -30,7 +30,7 @@ import {
 } from './render'
 import { plainBlockLanguages } from './blocks'
 import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
-import { lineRange, type MathsRegion, type Query, type Reference, type Scan } from './scan'
+import { drawnMathsRegions, lineRange, type MathsRegion, type Query, type Reference, type Scan } from './scan'
 import { setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
@@ -72,7 +72,7 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
 			const inText = sectionAnswers.filter((answer) => !answer.query.inCode && !holdsMaths(answer))
 			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
-			const sectionMaths = (noteScan.maths ?? []).filter((region) => region.from >= from && region.from < to)
+			const sectionMaths = drawnMathsRegions(noteScan).filter((region) => region.from >= from && region.from < to)
 			mathsAnswers(el, sectionMaths, sectionAnswers.filter(holdsMaths), math.typesetAnswers, info.text)
 			const lines = renderedLines(el, skipSelector)
 			applyEdits(lines, [
@@ -277,7 +277,7 @@ function ownMaths(el: HTMLElement): Element[] {
  */
 function sectionRegions(drawn: Element[], noteScan: Scan, from: number | null): MathsRegion[] | null {
 	if (from === null || drawn.length === 0) return null
-	const regions = (noteScan.maths ?? []).filter((region) => region.from >= from).slice(0, drawn.length)
+	const regions = drawnMathsRegions(noteScan).filter((region) => region.from >= from).slice(0, drawn.length)
 	if (regions.length !== drawn.length) return null
 	return regions.every((region, i) => region.display === drawn[i].classList.contains('math-block')) ? regions : null
 }
@@ -361,7 +361,7 @@ const squeezed = (text: string) => text.replace(/\\\$/g, '$').replace(/[\s*_]+/g
  * between that maths and the `=`. Reading view keeps no LaTeX to match them by, so the section's drawn maths
  * are paired in order with its maths regions, and only when there are as many of each: a wrong answer beside a
  * formula is worse than none.
- * @param regions - the section's maths regions (`Scan.maths`), in order
+ * @param regions - the section's maths regions as Reading view draws them (`drawnMathsRegions`), in order
  * @param answers - the section's answers to maths regions and to calculations holding formulas
  * @param noteText - the note's text, which the regions' and answers' places are in
  */

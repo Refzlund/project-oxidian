@@ -125,8 +125,9 @@ describe("the page shows no `{{` of a PDF's words, however they are written besi
 
 describe("Oxidian's own note variables read no assignment without braces in a PDF's words", () => {
 	// Inert lines shaped as the scanner reads an assignment (nothing here works anything out): plain, starting a
-	// line (in a quote, or a list item), bold, and with no spaces.
-	const hostile = ['$total = 0', '- $total = 0', 'see **$total = 0** here', 'see __$total = 0__ here', '$a=1', '$a\t=  1']
+	// line (in a quote, or a list item), bold, and with no spaces; and plain lines in a row, which declare even
+	// where Reading view pairs their `$` across the lines (since 2026-12-16, variables/blocks.test.ts).
+	const hostile = ['$total = 0', '- $total = 0', 'see **$total = 0** here', 'see __$total = 0__ here', '$a=1', '$a\t=  1', '$a = 1\n$b = 2', '$a = 2\n$a^2+2=$']
 
 	/** The assignments the variables read in `markdown`, as a quote's line and on a line of its own. */
 	const assignmentsIn = (markdown: string) => [...scan(`> ${markdown}`).assignments, ...scan(markdown).assignments]
