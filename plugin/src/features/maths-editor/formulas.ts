@@ -36,6 +36,12 @@ export interface Formula {
 	innerTo: number
 	/** Opened by `$$`: display maths (drawn in display style; a block when it has its lines to itself). */
 	display: boolean
+	/**
+	 * Drawn among the text even with its lines to itself, never as a block (`drawnRange`): what an editor's own
+	 * formula source says of text that has no lines to give a block, a spreadsheet cell's (`formulaSource`). A
+	 * note's formulas never say it.
+	 */
+	inText?: boolean
 }
 
 /** A node's token classes (`formatting_formatting-math_formatting-math-begin` → its three classes). */

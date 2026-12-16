@@ -1,9 +1,31 @@
 import { syntaxTree } from '@codemirror/language'
-import { StateField, type EditorState, type Text } from '@codemirror/state'
+import { Facet, StateField, type EditorState, type Text, type Transaction } from '@codemirror/state'
 import { blockRanges, formulasIn, type BlockRange, type Formula, type TokenNode } from './formulas'
 
-/** The formulas of the syntax tree as far as it is parsed. */
+/**
+ * Where an editor that holds no note finds its formulas: by its own rules, Obsidian's parser not being there
+ * (a spreadsheet cell's editor, `sheets/cell-text-editor.ts`). An editor without one, every note's, reads
+ * them from its syntax tree as before, and finds its tables and callouts in its text.
+ */
+export interface FormulaSource {
+	/**
+	 * @description The formulas in an editor's text.
+	 * @param text - the editor's whole text
+	 * @returns them in order, never overlapping (`inText` for one never to be drawn as a block)
+	 */
+	formulas(text: string): Formula[]
+}
+
+/** An editor's own formula source (`FormulaSource`), the first given; null for none, as in every note's editor. */
+export const formulaSource = Facet.define<FormulaSource, FormulaSource | null>({ combine: (sources) => sources[0] ?? null })
+
+/** Whether a transaction gave the editor another formula source, or took its one away. */
+const sourceChanged = (tr: Transaction): boolean => tr.state.facet(formulaSource) !== tr.startState.facet(formulaSource)
+
+/** The editor's formulas: its source's, or else the syntax tree's as far as it is parsed. */
 function readFormulas(state: EditorState): Formula[] {
+	const source = state.facet(formulaSource)
+	if (source) return source.formulas(state.doc.toString())
 	const nodes: TokenNode[] = []
 	syntaxTree(state).iterate({
 		enter: (node) => {
@@ -16,20 +38,26 @@ function readFormulas(state: EditorState): Formula[] {
 /**
  * The note's formulas (`formulasIn`), read again whenever the syntax tree changes: on edits, and when
  * Obsidian's background parser gets further into the note (it dispatches its progress as a transaction).
+ * An editor with its own source (`formulaSource`) reads them from it on every change of its text instead.
  * → NOTE: the whole tree is walked each time; a note with thousands of lines may want only the changed
  *   ranges re-read. Measure before optimising.
  */
 export const formulaField = StateField.define<Formula[]>({
 	create: readFormulas,
 	update(formulas, tr) {
+		if (sourceChanged(tr)) return readFormulas(tr.state)
+		if (tr.state.facet(formulaSource)) return tr.docChanged ? readFormulas(tr.state) : formulas
 		return syntaxTree(tr.state) === syntaxTree(tr.startState) ? formulas : readFormulas(tr.state)
 	}
 })
 
-/** The note's tables and callouts (`blockRanges`), read again on every change of the text. */
+/** The note's tables and callouts (`blockRanges`); none in an editor with its own formula source, which holds no note. */
+const readBlocks = (state: EditorState): BlockRange[] => (state.facet(formulaSource) ? [] : blockRanges(state.doc.iterLines()))
+
+/** The note's tables and callouts (`readBlocks`), read again on every change of the text. */
 export const blockField = StateField.define<BlockRange[]>({
-	create: (state) => blockRanges(state.doc.iterLines()),
-	update: (blocks, tr) => (tr.docChanged ? blockRanges(tr.state.doc.iterLines()) : blocks)
+	create: readBlocks,
+	update: (blocks, tr) => (tr.docChanged || sourceChanged(tr) ? readBlocks(tr.state) : blocks)
 })
 
 /**
@@ -49,13 +77,14 @@ export const blocksOf = (state: EditorState): readonly BlockRange[] => state.fie
 /**
  * @description Where Oxidian draws a formula: a display formula with nothing but spaces before it on its
  * first line and after it on its last is a block over those whole lines (as Obsidian's own Live Preview
- * decides); anything else is drawn over exactly its delimiters.
+ * decides), unless its source says it is drawn in the text (`Formula.inText`); anything else is drawn over
+ * exactly its delimiters.
  * @param doc - the note's text
  * @param formula - the formula
  * @returns the drawn range, and whether it is a block
  */
 export function drawnRange(doc: Text, formula: Formula): { from: number; to: number; block: boolean } {
-	if (formula.display) {
+	if (formula.display && !formula.inText) {
 		const first = doc.lineAt(formula.from)
 		const last = doc.lineAt(formula.to)
 		if (doc.sliceString(first.from, formula.from).trim() === '' && doc.sliceString(formula.to, last.to).trim() === '') {
