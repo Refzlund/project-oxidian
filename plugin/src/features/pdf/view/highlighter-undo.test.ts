@@ -49,14 +49,28 @@ function setUp() {
 	}
 	const history = new History<string>()
 	let cleared = 0
-	const doc = { getSelection: () => ({ removeAllRanges: () => cleared++ }) }
+	// (The document's selection, as far as it's read: on this view's pages, elsewhere (the companion note open in
+	// the next pane), or none.)
+	const onPages = { on: 'the pages' }
+	let selected: object | null = onPages
+	const doc = {
+		getSelection: () => ({
+			rangeCount: selected ? 1 : 0,
+			getRangeAt: () => ({ commonAncestorContainer: selected }),
+			removeAllRanges: () => {
+				cleared++
+				selected = null
+			}
+		})
+	}
 	const box = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 })
+	const pages = { getBoundingClientRect: box, contains: (node: unknown) => node === onPages }
 	const host = {
 		app: { loadLocalStorage: () => null, saveLocalStorage() {} },
 		opened: () => ({ store, layer: { setSelected() {} } }),
 		session: { activeTool: 'pdf-select-text', camera: { x: 0, y: 0, zoom: 1 }, recordStep: (step: HostStep) => history.pushStep(step) },
 		// (A box to point at: the pop-up stays open on the marks it made only while it has somewhere to point.)
-		el: { ownerDocument: doc, querySelector: () => ({ getBoundingClientRect: box }), getBoundingClientRect: box },
+		el: { ownerDocument: doc, querySelector: () => pages, getBoundingClientRect: box },
 		context: { worldBox: (_page: number, [l, b, r, t]: number[]) => ({ x: l, y: 792 - t, w: r - l, h: t - b }) },
 		elements: () => [],
 		hides: () => false,
@@ -66,7 +80,9 @@ function setUp() {
 	/** Opens the pop-up on text, or on a highlight clicked, as the page's listeners do. */
 	const open = (selection: PdfTextSelection) => highlighter.popup.show(selection, { items: [], colours: ['yellow', 'red'], annotations: store.companion.annotations })
 	const marks = () => store.companion.annotations as HighlightAnnotation[]
-	return { highlighter, history, open, marks, cleared: () => cleared }
+	/** Puts the document's selection on the pages, or elsewhere. */
+	const select = (where: 'pages' | 'elsewhere') => (selected = where === 'pages' ? onPages : { on: 'the note beside' })
+	return { highlighter, history, open, marks, cleared: () => cleared, select }
 }
 
 describe('Ctrl+Z after the selection pop-up', () => {
@@ -247,6 +263,24 @@ describe('several marks on the same words, from the one pop-up (Arthur, 2026-12-
 		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight', 'underline', 'strike'])
 	})
 
+	test("the pop-up following its marks to the others on the words never clears a selection elsewhere (the note open beside it)", () => {
+		const { highlighter, open, marks, cleared, select } = setUp()
+		const { popup } = highlighter
+		open(contrast)
+		popup.actions.pickColour('yellow')
+		popup.actions.pickStyle('underline')
+		expect(cleared()).toBe(1)
+		// The person selects text in the companion note beside it; the underline the pop-up is on goes.
+		select('elsewhere')
+		popup.actions.remove()
+		expect(popup.selection?.highlight?.id).toBe(marks()[0].id)
+		expect(cleared()).toBe(1)
+		// Text selected on the pages again is let go as marks are made on it.
+		select('pages')
+		popup.actions.pickStyle('strike')
+		expect(cleared()).toBe(2)
+	})
+
 	test('a selection over two pages: a mark on each, and the pop-up stays on both', () => {
 		const { highlighter, history, open, marks } = setUp()
 		const { popup } = highlighter
@@ -344,5 +378,14 @@ describe('a cleared area or redaction mark moved (its handles)', () => {
 		expect(store.companion.annotations).toEqual([cover, { ...mark, rects: [[0, 0, 5, 5]] }])
 		expect(history.undo('ink')).toBe('ink')
 		expect(store.companion.annotations).toEqual([cover, mark])
+	})
+})
+
+describe('a press ending on the pages', () => {
+	test('opens the pop-up even when keeping the selection to its words throws (read from the source: `listen` mounts the pop-up, which these tests cannot)', async () => {
+		const source = (await Bun.file(join(import.meta.dir, 'highlighter.ts')).text()).replace(/\r\n/g, '\n')
+		const start = source.indexOf("owner.registerDomEvent(el, 'pointerup'")
+		const handler = source.slice(start, source.indexOf('}, 0)', start))
+		expect(handler).toMatch(/try \{\n\t+this\.#settleWords\(\)\n\t+\} catch \(error\) \{\n\t+console\.error\([^\n]+\n\t+\}\n\t+void this\.#readNative\(\)\n\t*$/)
 	})
 })

@@ -166,7 +166,12 @@ export class Highlighter {
 		owner.registerDomEvent(el, 'pointerup', (e) => {
 			if (!pressEndsSelection(e.target)) return
 			window.setTimeout(() => {
-				this.#settleWords()
+				// (The pop-up opens whatever became of keeping the words: a failure there leaves the browser's selection.)
+				try {
+					this.#settleWords()
+				} catch (error) {
+					console.error('[Oxidian] PDFs: could not keep the selection to its words', error)
+				}
 				void this.#readNative()
 			}, 0)
 		})
@@ -328,7 +333,7 @@ export class Highlighter {
 		this.#anchor = null
 		this.areas.set([])
 		this.host.opened()?.layer.setSelected(null)
-		if (clearText) this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		if (clearText) this.#letGoOfPageText()
 	}
 
 	/* ── Areas selected beside the editor's elements (`DrawingHost.marks`) ──── */
@@ -367,7 +372,7 @@ export class Highlighter {
 	selectArea(id: string): void {
 		const area = this.#shownAnnotations().find((a): a is AreaAnnotation => a.id === id && (a.type === 'cover' || a.type === 'redaction') && !a.unplaced)
 		if (!area) return
-		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		this.#letGoOfPageText()
 		this.areas.set([area.id])
 		this.#openArea(area)
 	}
@@ -379,6 +384,17 @@ export class Highlighter {
 	}
 
 	/* ── Reading what's selected ─────────────────────────────────────────── */
+
+	/**
+	 * Lets go of text selected on this view's pages. A selection anywhere else stays: the companion note open in
+	 * the next pane, where the person may be typing while the pop-up follows its marks (`#follow`).
+	 */
+	#letGoOfPageText(): void {
+		const native = this.host.el.ownerDocument.getSelection()
+		const pages = this.host.el.querySelector('.oxidian-pdf-pages')
+		if (!native?.rangeCount || !pages?.contains(native.getRangeAt(0).commonAncestorContainer)) return
+		native.removeAllRanges()
+	}
 
 	/** A press ended: a double-click's selection is kept to its words, a Shift-click after one extends it by words. */
 	#settleWords(): void {
@@ -437,7 +453,7 @@ export class Highlighter {
 	 * @param text - the words as quoted, kept from the selection they were made from (else their quotes')
 	 */
 	#onMarks(marks: readonly HighlightAnnotation[], text?: string): void {
-		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		this.#letGoOfPageText()
 		const ids = marks.map((mark) => mark.id)
 		this.#open({ ...marksSelection(marks), ...(text !== undefined ? { text } : {}) }, () => this.#clientBox(ids), marks)
 	}
@@ -678,7 +694,7 @@ export class Highlighter {
 			if (this.popup.selection?.highlight || this.popup.area || this.areas.ids.length) this.close()
 			return false
 		}
-		this.host.el.ownerDocument.getSelection()?.removeAllRanges()
+		this.#letGoOfPageText()
 		// Shift and a click with Select: a cleared area joins the areas selected beside the elements, or leaves them.
 		if (adding && mark.type === 'cover') {
 			this.#closePopup()

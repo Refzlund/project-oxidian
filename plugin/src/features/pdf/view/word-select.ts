@@ -218,7 +218,10 @@ export class WordSelection {
 			return
 		}
 		const picked = this.#picked
-		if (!shift || clicks !== 1 || !picked || !selection.focusNode) {
+		// (Their page scrolled out of view since, its runs dropped (`page-layer.ts`): the words are forgotten, and the
+		// Shift-click is the browser's own. A detached run can't be compared with the click's place.)
+		const gone = !!picked && (!picked.start.run.isConnected || !picked.end.run.isConnected)
+		if (!shift || clicks !== 1 || !picked || gone || !selection.focusNode) {
 			this.#picked = null
 			return
 		}

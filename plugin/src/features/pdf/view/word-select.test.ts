@@ -167,6 +167,25 @@ describe('a Shift-click after a double-click extends the selection by words, as 
 		words.settle(doc.getSelection()!, root)
 		expect(shiftClick(words, root, at(root, 0, 38))).toBe('importance of being earnest is a t')
 	})
+
+	test('words picked on a page scrolled out of view since (its runs dropped): the Shift-click is the browser’s, and nothing throws', () => {
+		const root = pages(['On page two', 'and on page six'])
+		const words = new WordSelection()
+		doubleClick(words, root, at(root, 0, 3), at(root, 0, 8))
+		// (`page-layer.ts` drops a page's text as the page leaves the view, and makes new runs when it comes back.)
+		root.querySelector('span[data-idx="0"]')!.remove()
+		const selection = doc.getSelection()!
+		select(at(root, 1, 0), at(root, 1, 2))
+		words.pressed({ shiftKey: true })
+		words.released({ detail: 1 })
+		selection.setBaseAndExtent(selection.anchorNode!, selection.anchorOffset, at(root, 1, 9).node, 9)
+		expect(() => words.settle(selection, root)).not.toThrow()
+		expect(selection.toString()).toBe('and on pa')
+		// (Forgotten: a later Shift-click is the browser's too.)
+		selection.setBaseAndExtent(selection.anchorNode!, selection.anchorOffset, at(root, 1, 5).node, 5)
+		words.settle(selection, root)
+		expect(selection.toString()).toBe('and o')
+	})
 })
 
 describe('the pieces', () => {
