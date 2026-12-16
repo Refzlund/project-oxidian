@@ -2,6 +2,7 @@ import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, WorkspaceL
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
+import { companionStandIn } from '../pdf/core/companion'
 import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
 import { announceMentions } from './inbox-notice'
@@ -93,7 +94,11 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			color: plugin.settings.data.sync.color
 		}),
 		people: () => peopleOf(plugin.sync),
-		builds: syncBuilds(() => plugin.sync?.engine ?? null),
+		// (A PDF's companion note not made yet is asked about through its PDF: `gate.ts`'s KEY.)
+		builds: syncBuilds(
+			() => plugin.sync?.engine ?? null,
+			companionStandIn((path) => !!app.vault.getAbstractFileByPath(path))
+		),
 		render: (el, markdown, path) => {
 			el.empty()
 			const component = new Component()

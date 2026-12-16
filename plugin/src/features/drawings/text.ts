@@ -180,7 +180,7 @@ export function renderDrawingText(
 			node.replaceWith(fragment)
 		}
 		if (failures.size) markFailedFormulas(target, failures)
-	})
+	}).catch((error: unknown) => console.error('[Oxidian] Drawings: a text could not be shown', error))
 
 	return () => {
 		cancelled = true

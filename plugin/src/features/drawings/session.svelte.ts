@@ -2,7 +2,7 @@ import type { Modifier, Scope } from 'obsidian'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
-import type { CommentElement, DrawingElement } from './model'
+import type { CommentElement, DrawingElement, StrokeElement } from './model'
 import type { PinSpot, PlacedPin } from './comment-pins'
 import type { ClipboardComments } from './edit'
 import type { DrawingValues } from './values'
@@ -18,7 +18,8 @@ import type { SavedBrush } from './brushes'
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
 	/**
-	 * Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up.
+	 * Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up, removing what it
+	 * rendered: the editor renders into the same `el` again each time the text or its values change.
 	 * @param edit - changes the text, as one undo step: takes what to make of the text, or null to leave it
 	 *   (an answer's menu, `variables/answer-menu.ts`)
 	 */
@@ -113,6 +114,12 @@ export interface DrawingHost {
 	 */
 	paperAt?(x: number, y: number): 'light' | 'dark' | null
 	/**
+	 * The paper under a world point as highlights see it (`shared/highlight-colors.ts`): as `paperAt`, but
+	 * telling sepia apart from other light paper, as its highlights have a palette of their own. Without it,
+	 * `paperAt`'s paper is used. Asked as `paperAt` is, so `$state` it reads draws highlighters again.
+	 */
+	highlightPaperAt?(x: number, y: number): 'light' | 'sepia' | 'dark' | null
+	/**
 	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
 	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
 	 * it (so it may still be dropped, a click too short for a line), a stroke when the pen lifts, texts,
@@ -120,6 +127,13 @@ export interface DrawingHost {
 	 * stroke, which keep the stroke's fields.
 	 */
 	created?(el: DrawingElement): DrawingElement
+	/**
+	 * A stroke the pen just drew, as it lifts and before `created`: the host may return it reshaped (a PDF snaps a
+	 * highlighter stroke held straight over a line of text to the line). It must keep the stroke's id and kind.
+	 * Only for strokes drawn with the pen: never for pastes, duplicates or inserts, which keep the shape they
+	 * were copied with.
+	 */
+	drawn?(stroke: StrokeElement): StrokeElement
 	/**
 	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
 	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever
@@ -129,6 +143,16 @@ export interface DrawingHost {
 	 *   change, and is saved that way, as an arrow does from a deleted shape.
 	 */
 	attachTargets?(): { id: string; x: number; y: number; w: number; h: number }[]
+	/**
+	 * Whether the host hides an element now (a PDF's *Show ink* turned off, `host-hidden.ts`). A hidden element
+	 * isn't drawn, picked, caught by a marquee, chosen by *Select all* or the host's `select`, or touched by the
+	 * eraser, and it leaves the selection, so nothing acts on what can't be seen; it's kept and saved as it is.
+	 * Asked as the elements are shown, so `$state` it reads shows them again when it changes.
+	 *
+	 * → NOTE: a PDF hides all its drawing elements together. Hiding only some would draw an arrow attached to a
+	 *   hidden shape as if the shape weren't there.
+	 */
+	hides?(el: DrawingElement): boolean
 
 	/**
 	 * A layer the host draws ABOVE the canvas, fixed to the editor's box (not moving with the camera): what
@@ -180,14 +204,32 @@ export interface DrawingComments {
 	/**
 	 * Pins were added by a duplicate or a paste: writes their threads' lines (after the pins, saved first).
 	 * `threads`: old → new id of threads copied; `kept`: threads moved as they are (a cut's first paste);
-	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
+	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent;
+	 * `pins`: with `ownPins`, the pins themselves (world coordinates, `on` naming the copies), which the editor
+	 * did NOT add: the host adds them, after their lines.
 	 */
-	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[]; pins?: readonly CommentElement[] }): void
+	/**
+	 * The host keeps comment pins itself, outside the editor's elements (a PDF: they are its own kind). A paste
+	 * or a duplicate then hands the copied pins to `copied` instead of adding them, so the host can write their
+	 * threads' lines before them: whatever fails on this device, a pin never reaches the file without its thread
+	 * (two devices acting on one thread at once can still meet in sync's merge).
+	 */
+	readonly ownPins?: boolean
 	/**
 	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
 	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
 	 */
 	travelled(gone: readonly string[], back: readonly string[]): void
+	/**
+	 * A host keeping comment steps of its own (a PDF's pins, which the editor doesn't hold): its last one taken back
+	 * or done again, asked before the editor's own history (`DrawingHistory`); true when it was. With `canUndo` and
+	 * `canRedo` for the toolbar's buttons, which follow `DrawingSession.hostSteps`.
+	 */
+	undo?(): boolean
+	redo?(): boolean
+	canUndo?(): boolean
+	canRedo?(): boolean
 }
 
 /** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
@@ -394,10 +436,27 @@ export class DrawingSession {
 	activeTool: string = $state('select')
 	/** Set by the editor: selects these elements (ids that aren't elements are left out). */
 	select: ((ids: string[]) => void) | null = null
+	/**
+	 * Set by the editor: moves elements in place of giving it the drawing again, which would clear its undo
+	 * history (a PDF's pages made room for writing beside one, so the elements on the pages that moved move with
+	 * them). `move` is called with every element the editor holds, now and in its undo and redo history; it
+	 * returns the element moved, or the same object when it stays. Nothing is saved (`onChange` isn't called):
+	 * the drawing is where it was relative to what's under it. A gesture in progress is cancelled.
+	 */
+	relocate: ((move: (el: DrawingElement) => DrawingElement) => void) | null = null
+	/**
+	 * Set by the editor: adds elements as ONE undoable step, without giving it the drawing again (which would
+	 * clear its undo history): a host placing things (a PDF's snippets, a signature). Each passes through
+	 * `host.created` as if drawn, and the change is saved (`onChange`). Their ids must be new (`copies` makes
+	 * them). `select` selects what was added. Text being typed is finished and a gesture in progress cancelled.
+	 */
+	insert: ((elements: DrawingElement[], options?: { select?: boolean }) => void) | null = null
 	/** Set by the editor: changes comment pins, each one undo step (`DrawingComments`). */
 	pins: PinEditing | null = null
 	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */
 	commentTarget: string | null = $state(null)
+	/** Goes up whenever a host's own comment steps change (`DrawingComments.undo`), so the Undo and Redo buttons follow. */
+	hostSteps = $state(0)
 
 	constructor(
 		public host: DrawingHost,

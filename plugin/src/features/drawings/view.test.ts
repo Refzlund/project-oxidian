@@ -125,7 +125,11 @@ mock.module('obsidian', () => ({
 	...preloaded,
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
-	Scope: class {},
+	// (Keys register nowhere, so the real `registerShortcuts` runs: a module mock stays for every later test file,
+	// and `pdf/view/keys.test.ts` reads the editor's keys from the real one.)
+	Scope: class {
+		register() {}
+	},
 	Notice: class {},
 	MarkdownRenderer: {},
 	Menu: class {},
@@ -138,7 +142,7 @@ mock.module('obsidian', () => ({
 mock.module('./mount', () => ({ mountDrawing: () => () => {} }))
 // (Every other export as it is: other test files read `drawingOptions` from it.)
 const realSession = await import('./session.svelte')
-mock.module('./session.svelte', () => ({ ...realSession, DrawingSession: SessionStandIn, registerShortcuts: () => {} }))
+mock.module('./session.svelte', () => ({ ...realSession, DrawingSession: SessionStandIn }))
 
 const { DrawingView } = await import('./view')
 

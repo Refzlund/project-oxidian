@@ -177,6 +177,8 @@ interface CellNode {
 	volatile: boolean
 	/** Read an outside variable on its last calculation. */
 	readsExternal: boolean
+	/** Read text from outside on its last calculation that could fetch or run something (`risksMarkdown`). */
+	readsOutsideText: boolean
 	/** Calls OFFSET or INDIRECT, so it has dynamic dependencies once calculated. */
 	resolvesReferences: boolean
 	dependencies: Dependencies
@@ -262,6 +264,8 @@ export class Workbook {
 	private current: CellNode | null = null
 	/** The ranges OFFSET and INDIRECT resolved to while calculating `current`. */
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
+	/** The cells `readsOutsideText` answers true for, worked out once after each calculation; null until asked. */
+	private keptText: Set<CellNode> | null = null
 	private readonly now: () => Date
 	private readonly random: () => number
 	private readonly volatileAt: WorkbookOptions['volatileAt']
@@ -289,6 +293,7 @@ export class Workbook {
 
 	/** Replace the whole spreadsheet (outside change), recalculating everything. */
 	load(spreadsheet: Spreadsheet): void {
+		this.keptText = null
 		this.sheets = []
 		this.sheetsById.clear()
 		this.sheetsByName.clear()
@@ -381,6 +386,53 @@ export class Workbook {
 		}
 		this.recalculate(seeds)
 		return this.collectChanges()
+	}
+
+	/**
+	 * Whether a cell's value may carry text read from OUTSIDE the workbook that could fetch or run as Markdown
+	 * (`risksMarkdown`: another note's cells `{{Quotes:A1}}`, its variables `{{Quotes$x}}`, a note's `$x` read
+	 * by a block), on its last calculation: the cell read it, or its formula reads such a cell through any chain
+	 * of references, ranges, OFFSET/INDIRECT targets, spills or named cells. Such a value is words: drawn as
+	 * written and written escaped as words (`display.ts` `cellDrawnAsMarkdown`, the values section, a converted
+	 * table, a copy).
+	 *
+	 * → KEY: only outside text. A PDF quote pasted into this workbook is stored in a safe form instead
+	 *   (`quote-words.ts`), which a copy, a join or a table writer leaves safe; a formula that cuts or decodes it
+	 *   is the person's own. The other note's text is that note's own Markdown, and the resolver answers values only. Ordinary links
+	 *   and bold read from another note are drawn as Markdown, as before (the owner's ruling). Asking whether a
+	 *   free `$x` is an unknown (SOLVE, SIMPLIFY, D: `isUnknown`) reads no value, and never counts.
+	 */
+	readsOutsideText(sheetId: string, row: number, col: number): boolean {
+		const sheet = this.sheetsById.get(sheetId)
+		const key = positionKey(row, col)
+		const node = sheet?.cells.get(key) ?? sheet?.spillOwners.get(key)
+		return !!node && (this.keptText ??= this.keptTextCells()).has(node)
+	}
+
+	/**
+	 * Every cell carrying outside text, worked out forward from the cells that read it (`readsOutsideText`),
+	 * through the readers indexes recalculation uses (cells, ranges, OFFSET/INDIRECT targets, spills, named
+	 * cells), with a worklist.
+	 *
+	 * → GOTCHA: never by recursion, nor walked again per cell asked: the values section asks of every cell on
+	 *   every save, and a running balance thousands of rows long overflowed V8's stack (so the save threw)
+	 *   and took time growing with the square of its length.
+	 */
+	private keptTextCells(): Set<CellNode> {
+		const kept = new Set<CellNode>()
+		const stack: CellNode[] = []
+		for (const sheet of this.sheets) for (const node of sheet.cells.values()) if (node.readsOutsideText) stack.push(node)
+		const readers = new Set<CellNode>()
+		while (stack.length > 0) {
+			const node = stack.pop() as CellNode
+			if (kept.has(node) || node.sheet.cells.get(positionKey(node.row, node.col)) !== node) continue
+			kept.add(node)
+			readers.clear()
+			node.sheet.readers.readersOf(node.spill ?? cellArea(node.row, node.col), readers)
+			if (node.name !== undefined) for (const reader of this.variableReaders.get(node.name) ?? []) readers.add(reader)
+			for (const reader of readers) if (!kept.has(reader)) stack.push(reader)
+		}
+		return kept
 	}
 
 	/** The value shown in a cell: its own value, a spilled value, or null for blank. */
@@ -509,6 +561,7 @@ export class Workbook {
 			value: null,
 			volatile: false,
 			readsExternal: false,
+			readsOutsideText: false,
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
@@ -817,6 +870,7 @@ export class Workbook {
 
 	/** Recalculates the seeds and everything that reads them, repeating for spills that moved under readers. */
 	private recalculate(seeds: Iterable<CellNode>): void {
+		this.keptText = null
 		let pending = new Set(seeds)
 		for (let round = 0; pending.size > 0 && round < 20; round++) pending = this.calculate(this.dirtyFrom(pending))
 	}
@@ -1011,6 +1065,7 @@ export class Workbook {
 			}
 		}
 		node.readsExternal = false
+		node.readsOutsideText = false
 		const watch = jobWatch()
 		const { result } = watching(watch, () => this.evaluateTracked(node))
 		if (node.volatile || node.readsExternal) this.externalReaders.add(node)
@@ -1399,6 +1454,7 @@ export class Workbook {
 				if (owner) return book.read(owner.template ? (owner.nameValue ?? null) : owner.spill && owner.array ? owner.array : owner.value)
 				cell().readsExternal = true
 				const value = book.external?.variable(name)
+				if (risksMarkdown(value)) cell().readsOutsideText = true
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
 			isUnknown: (name) => {
@@ -1411,7 +1467,9 @@ export class Workbook {
 			reference: (raw) => {
 				cell().readsExternal = true
 				if (!book.external) return err('#REF!', `{{${raw}}} can't be read here.`)
-				return externalValue(book.read(book.external.reference(raw), true))
+				const value = book.external.reference(raw)
+				if (risksMarkdown(value)) cell().readsOutsideText = true
+				return externalValue(book.read(value, true))
 			},
 			now: () => book.clock(),
 			random: () => book.draw()
@@ -1556,4 +1614,39 @@ function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 /** A cell's place for `WorkbookOptions.volatileAt`: its sheet, row and column. */
 function placeOf(node: CellNode): string {
 	return `${node.sheet.id}!${node.row}:${node.col}`
+}
+
+/**
+ * Whether a value read from outside holds text that could fetch or run something drawn as Markdown: HTML or a
+ * Templater command (`<`), an embed (`![`), a code span (a backtick: Dataview's inline queries), a `{{…}}`
+ * reference, or a fenced block (`~~~`). Checked in every cell of a range.
+ *
+ * → KEY: checked in the text as DRAWN, not only as written: Markdown's backslash escapes and numeric character
+ *   references are read away first (`asDrawn`), so `\{\{`, `{\{` and `&#123;&#123;` count as the `{{` they show.
+ *   A NAMED reference (`&lbrace;`, `&lt;`, `&grave;`) always counts: no table of the HTML names is kept here,
+ *   and any of them may stand for one of those characters. So text from another note holding `&amp;` is drawn
+ *   as plain text too, which only costs it its Markdown.
+ */
+export function risksMarkdown(value: CellValue | CellValue[][] | undefined): boolean {
+	if (Array.isArray(value)) return value.some((row) => row.some((cell) => risksMarkdown(cell)))
+	return typeof value === 'string' && (namedReference.test(value) || markdownRisk.test(value) || markdownRisk.test(asDrawn(value)))
+}
+
+/** What `risksMarkdown` looks for in text as drawn. */
+const markdownRisk = /<|!\[|`|\{\{|~~~/
+/** A named character reference, with or without its `;` (`&lbrace;`, `&lt`). */
+const namedReference = /&[A-Za-z][A-Za-z0-9]*/
+
+/**
+ * Text as Markdown draws it, as far as `risksMarkdown` needs: a backslash before ASCII punctuation dropped
+ * (`\{` is `{`), then numeric character references decoded (`&#123;`, `&#x7B;`, with or without `;`). A
+ * reference to no character is left as written.
+ */
+function asDrawn(text: string): string {
+	return text
+		.replace(/\\([!-/:-@[-`{-~])/g, '$1')
+		.replace(/&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));?/g, (whole, decimal: string | undefined, hex: string | undefined) => {
+			const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(hex ?? '', 16)
+			return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
+		})
 }

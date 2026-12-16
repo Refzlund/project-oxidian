@@ -62,9 +62,20 @@ Object.defineProperty(window.Node.prototype, 'doc', {
 		return this.ownerDocument
 	}
 })
-Object.assign(globalThis, {
-	NodeFilter: window.NodeFilter,
-	createSpan: (options?: ElementOptions) => element('span', options),
-	createEl: (tag: string, options?: ElementOptions) => element(tag, options),
-	createFragment: () => doc.createDocumentFragment()
-})
+/**
+ * Sets the globals Obsidian adds (`createSpan`, `createDiv`, `createEl`, `createFragment`, and `NodeFilter`) to this
+ * page's stand-ins. Importing this module does it once, but every test file shares one process, and a file that sets
+ * one its own way wins over it for every file after (the calendar tests set `createFragment` to a notice stub). So
+ * a test whose code calls them calls this again first, in its `beforeAll`.
+ */
+export function installDomGlobals(): void {
+	Object.assign(globalThis, {
+		NodeFilter: window.NodeFilter,
+		createSpan: (options?: ElementOptions) => element('span', options),
+		createDiv: (options?: ElementOptions) => element('div', options),
+		createEl: (tag: string, options?: ElementOptions) => element(tag, options),
+		createFragment: () => doc.createDocumentFragment()
+	})
+}
+
+installDomGlobals()

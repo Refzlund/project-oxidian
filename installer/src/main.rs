@@ -25,6 +25,11 @@
 */
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// → NOTE: device_keys, journal, pairing, presync and vault_api join the vault and download its files before
+//   Obsidian opens (design: setup-sync.md, §12 pieces 3-6). The flow below doesn't call them yet; wiring them in is
+//   its own piece, and until then their unused parts are allowed.
+#[allow(dead_code)]
+mod device_keys;
 mod failure;
 mod folder_tree;
 mod http;
@@ -32,18 +37,26 @@ mod join;
 mod join_choices;
 mod join_server;
 mod join_source;
+#[allow(dead_code)]
+mod journal;
 mod leveldb;
 mod obsidian_app;
 mod obsidian_release;
 mod obsidian_step;
 mod obsidian_version;
 mod paint;
+#[allow(dead_code)]
+mod pairing;
 mod places;
 mod plugin_trust;
+#[allow(dead_code)]
+mod presync;
 mod screens;
 #[cfg(feature = "screenshots")]
 mod shots;
 mod ui;
+#[allow(dead_code)]
+mod vault_api;
 mod vault_files;
 mod vault_list;
 mod win;

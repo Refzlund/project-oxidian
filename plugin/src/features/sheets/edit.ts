@@ -151,11 +151,22 @@ export function setInputs(spreadsheet: Spreadsheet, sheetId: string, entries: re
 	return updateCells(spreadsheet, sheetId, entries, (cell, at) => {
 		const input = inputs.get(formatCell(at))
 		if ((cell?.input ?? '') === (input ?? '')) return cell
-		const next: CellData = { ...(cell ?? { sheet: sheetId, cell: formatCell(at) }) }
-		if (input === undefined || input === '') delete next.input
-		else next.input = input
-		return next
+		return withInput(cell ?? { sheet: sheetId, cell: formatCell(at) }, input)
 	})
+}
+
+/**
+ * A cell with a new input (none when undefined or empty), its other fields kept. A quote cell's `source`
+ * (`pdf-parts.ts`) is where its words came from, so other words drop it, as clearing the contents does; the
+ * same words keep it. Every write of a new input goes through here, typed or pasted, so no path leaves an old
+ * quote's source on new words.
+ */
+function withInput(cell: CellData, input: string | undefined): CellData {
+	const next: CellData = { ...cell }
+	if ((cell.input ?? '') !== (input ?? '')) delete next.source
+	if (input === undefined || input === '') delete next.input
+	else next.input = input
+	return next
 }
 
 /** One cell's typed input. */
@@ -279,7 +290,11 @@ export function clearRanges(
 			continue
 		}
 		const next: CellData = { ...cell }
-		if (what === 'contents') delete next.input
+		if (what === 'contents') {
+			delete next.input
+			// A quote cell's source goes with its words (`pdf-parts.ts`).
+			delete next.source
+		}
 		else {
 			delete next.style
 			delete next.format
@@ -425,9 +440,9 @@ export function pasteBlock(spreadsheet: Spreadsheet, sheetId: string, at: CellPo
 	const target = rangeOf(origin, { row: origin.row + tiles.rows - 1, col: origin.col + tiles.cols - 1 })
 	return updateCells(spreadsheet, sheetId, positionsIn([target]), (cell, p) => {
 		const source = block[(p.row - origin.row) % height]?.[(p.col - origin.col) % width] ?? {}
-		const next: CellData = { ...(cell ?? { sheet: sheetId, cell: formatCell(p) }) }
-		if (source.input === undefined || source.input === '') delete next.input
-		else next.input = source.style === undefined ? keepingEmphasis(cell?.input, source.input) : source.input
+		const pasted = source.input === '' ? undefined : source.input
+		const input = pasted !== undefined && source.style === undefined ? keepingEmphasis(cell?.input, pasted) : pasted
+		const next = withInput(cell ?? { sheet: sheetId, cell: formatCell(p) }, input)
 		if (source.style !== undefined) {
 			if (Object.keys(source.style).length) next.style = { ...source.style }
 			else delete next.style

@@ -1106,13 +1106,18 @@ body:not(.is-mobile) .oxidian-format-bar {
 
 /* The highlighter's blend follows the paper under it: `multiply` on light, `screen` on dark. Set on Obsidian's
    theme classes, so the nearest wins: the app's (`body`), or a page's under an element (`DrawingHost.paperAt`,
-   which gives the element the class). */
+   which gives the element the class). A PDF's dark paper has its own: `lighten`, with its own palette, so the
+   text under a highlight stays as it was (`shared/highlight-colors.ts`). */
 .theme-light {
 	--oxidian-highlighter-blend: multiply;
 }
 
 .theme-dark {
 	--oxidian-highlighter-blend: screen;
+}
+
+.oxidian-on-paper.theme-dark {
+	--oxidian-highlighter-blend: lighten;
 }
 
 .oxidian-drawing-el .is-highlighter {
@@ -2632,19 +2637,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 .oxidian-drawing-missing-image text {
 	fill: var(--text-muted);
 	stroke: none;
-	font-family: var(--font-interface);
-	font-size: 12px;
-}
-
-/* A region of a PDF's page, until it's drawn from the PDF: a place naming what it links to. */
-.oxidian-drawing-pdf rect {
-	fill: var(--background-secondary);
-	stroke: var(--text-faint);
-	stroke-width: 1;
-}
-
-.oxidian-drawing-pdf text {
-	fill: var(--text-muted);
 	font-family: var(--font-interface);
 	font-size: 12px;
 }
@@ -4727,6 +4719,24 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	white-space: nowrap;
 }
 
+/*
+	A PDF link's menu (`view/web-link.ts` addressTitle): its site on a line of its own that wraps. A phone's
+	menu cuts a title at its end (`.is-phone .menu-item-title` is nowrap with an ellipsis), and the end of a
+	site is what tells where it goes; the path below it may be cut.
+*/
+.menu-item-title .oxidian-link-site {
+	display: block;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.menu-item-title .oxidian-link-rest {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--text-muted);
+}
+
 /* Mind maps (drawings): branches don't catch the pointer; a selected idea's "+" adds the next idea; the
    idea something dragged would branch from is outlined. */
 .oxidian-mind-branch {
@@ -5000,6 +5010,1793 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 /* (Only a mount point: the bar inside it is placed against the drawing editor.) */
 .oxidian-drawing-table-style-host {
 	display: contents;
+}
+
+
+/* PDFs: Oxidian's PDF view (`features/pdf`), the drawing editor over the PDF's pages, with the page sidebar
+   as the first item of its row (`view/sidebar`). */
+.oxidian-pdf-view {
+	display: flex;
+}
+
+.oxidian-pdf-editor {
+	position: relative;
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 100%;
+}
+
+/* Opening, a password, downloading or an error: said in the pane, the editor hidden until the pages are there. */
+.oxidian-pdf-status {
+	display: none;
+}
+
+.oxidian-pdf-view.is-waiting .oxidian-pdf-editor {
+	visibility: hidden;
+}
+
+.oxidian-pdf-view.is-waiting .oxidian-pdf-status {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--size-4-3);
+	padding: var(--size-4-8);
+	color: var(--text-muted);
+	text-align: center;
+}
+
+.oxidian-pdf-password {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--size-4-3);
+}
+
+.oxidian-pdf-password input {
+	width: min(280px, 80vw);
+}
+
+.oxidian-pdf-status-actions {
+	display: flex;
+	gap: var(--size-4-2);
+}
+
+/* The pages (`render/page-layer.ts`): one world, moved by the editor's camera; only pages near the view exist. */
+.oxidian-pdf-pages {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.oxidian-pdf-world {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+}
+
+.oxidian-pdf-page {
+	position: absolute;
+	background: var(--oxidian-pdf-paper);
+	box-shadow: 0 0 0 1px var(--background-modifier-border), var(--shadow-s);
+}
+
+.oxidian-pdf-canvas,
+.oxidian-pdf-pictures {
+	position: absolute;
+	display: block;
+}
+
+/* The page's look (Theme colours, Sepia) is one SVG filter, so changing it never draws the page again. */
+.oxidian-pdf-canvas {
+	filter: var(--oxidian-pdf-filter);
+}
+
+/* Pictures drawn again over their areas keep their colours, in Theme mode only. */
+.oxidian-pdf-pages:not([data-mode='theme']) .oxidian-pdf-pictures {
+	display: none;
+}
+
+.oxidian-pdf-filters {
+	position: absolute;
+	width: 0;
+	height: 0;
+}
+
+/* PDF.js's text layer, at one world unit per point; it takes presses only while text is being selected. */
+.oxidian-pdf-text {
+	--total-scale-factor: 1;
+	--scale-round-x: 1px;
+	--scale-round-y: 1px;
+	pointer-events: none;
+}
+
+.oxidian-pdf-pages.is-selecting-text .oxidian-pdf-text {
+	pointer-events: auto;
+}
+
+.oxidian-pdf-text ::selection {
+	background: var(--text-selection);
+}
+
+.oxidian-pdf-text[data-main-rotation='90'] {
+	transform: rotate(90deg) translateY(-100%);
+}
+
+.oxidian-pdf-text[data-main-rotation='180'] {
+	transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.oxidian-pdf-text[data-main-rotation='270'] {
+	transform: rotate(270deg) translateX(-100%);
+}
+
+/* Find's matches; the current one stands out (and doesn't rely on colour alone: it's outlined). */
+.oxidian-pdf-marks {
+	position: absolute;
+	inset: 0;
+}
+
+.oxidian-pdf-mark {
+	position: absolute;
+	border-radius: 1px;
+	background: rgba(var(--color-yellow-rgb), 0.35);
+}
+
+.oxidian-pdf-mark.is-current {
+	background: rgba(var(--color-orange-rgb), 0.45);
+	outline: 1.5px solid var(--color-orange);
+}
+
+.oxidian-pdf-editor.is-over-link :is(svg, .oxidian-drawing-editor) {
+	cursor: pointer !important;
+}
+
+/* The page field and find, on one line with the editor's zoom; find's bar below them. */
+.oxidian-pdf-view .oxidian-drawing-corner.is-top-center {
+	flex-direction: row;
+	flex-wrap: wrap;
+	justify-content: center;
+	max-width: 60%;
+}
+
+.oxidian-pdf-top {
+	position: absolute;
+	top: var(--size-4-2);
+	left: 50%;
+	z-index: 3;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	transform: translateX(-50%);
+}
+
+.oxidian-pdf-controls,
+.oxidian-pdf-page-label {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-pdf-page-label {
+	gap: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-page-field {
+	min-width: 3ch;
+	height: 28px;
+	padding: 2px 4px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-controls .clickable-icon,
+.oxidian-pdf-find .clickable-icon,
+.oxidian-pdf-display {
+	/* Big enough to hit with a finger or a shaky hand (WCAG 2.5.8). */
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+.oxidian-pdf-controls .clickable-icon.is-active {
+	color: var(--interactive-accent);
+}
+
+.oxidian-pdf-find {
+	display: flex;
+	/* Its own line, under the page field and the zoom. */
+	order: 1;
+	flex-basis: 100%;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+}
+
+.oxidian-pdf-find-field {
+	min-width: 0;
+	flex: 1;
+}
+
+.oxidian-pdf-find-count {
+	min-width: 7ch;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+/* Reads the theme's colours as concrete values for the pages' filter. */
+.oxidian-pdf-probe {
+	position: absolute;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+/* The companion note's annotations on the pages (`render/page-layer.ts`), in the world div with the canvases:
+   one stacking context, so a highlight's blend mixes with the page. Named colours come from the paper's own
+   theme class (`oxidian-on-paper theme-light/dark`); light paper multiplies, dark paper lightens with its own
+   palette (`shared/highlight-colors.ts`). */
+.oxidian-pdf-annotations {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.oxidian-pdf-highlight,
+.oxidian-pdf-cover {
+	position: absolute;
+}
+
+.oxidian-pdf-highlight.is-highlight {
+	border-radius: 1px;
+	background: var(--oxidian-pdf-mark-colour);
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+/* Underlines, strikethroughs and squiggles: SVG paths along the text (`render/page-marks.ts` `markLine`), in
+   the paper's colours and blend; their boxes are drawn only to be outlined when selected. */
+.oxidian-pdf-mark-lines {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+	pointer-events: none;
+	mix-blend-mode: multiply;
+}
+
+.oxidian-pdf-mark-lines.theme-dark {
+	mix-blend-mode: screen;
+}
+
+.oxidian-pdf-mark-lines path {
+	fill: none;
+	stroke: var(--oxidian-pdf-mark-colour);
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* A passage quoted in notes: a faint dotted underline (its badge says how many notes). */
+.oxidian-pdf-mark-lines path.is-quote {
+	stroke-dasharray: 1 2;
+}
+
+/* The highlight selected in the view: outlined in the accent colour, one screen pixel and a half wide. */
+.oxidian-pdf-highlight.is-selected {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* *Quoted in N notes*, right of the page level with the passage; a click lists the notes (the view hears it). */
+.oxidian-pdf-badge {
+	position: absolute;
+	border-radius: 7px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: 8px;
+	line-height: 13px;
+	text-align: center;
+	white-space: nowrap;
+}
+
+.oxidian-pdf-badge::before {
+	content: '“ ';
+}
+
+/* Re-placed by fuzzy matching (*Check this*): marked by a dotted outline, not by colour alone. */
+.oxidian-pdf-highlight.is-unverified {
+	outline: 1px dotted var(--text-muted);
+}
+
+/* A cleared area: the paper colour it was made on, through the page's own filter so it matches the page. */
+.oxidian-pdf-cover {
+	filter: var(--oxidian-pdf-filter);
+}
+
+/* Held U or *Show originals*: every cleared area outlined, what it covers showing through faintly. */
+.oxidian-pdf-pages.is-uncovered .oxidian-pdf-cover {
+	opacity: 0.75;
+	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
+}
+
+/* A cleared area pressed and held: what it covers, fully, until let go. */
+.oxidian-pdf-cover.is-revealed {
+	background: none !important;
+	filter: none;
+	opacity: 1;
+	outline: calc(1px / var(--oxidian-pdf-zoom, 1)) dashed var(--text-muted);
+}
+
+/* A cleared area or a redaction mark clicked (its pop-up deletes it). */
+.oxidian-pdf-cover.is-selected,
+.oxidian-pdf-redaction.is-selected {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* Marked for redaction: a hatched red outline, the content under it still readable (only the redacted copy removes it). */
+.oxidian-pdf-redaction {
+	position: absolute;
+	--oxidian-pdf-hatch: calc(1px / var(--oxidian-pdf-zoom, 1));
+	box-shadow: inset 0 0 0 calc(1.5px / var(--oxidian-pdf-zoom, 1)) rgba(var(--color-red-rgb), 0.9);
+	background: repeating-linear-gradient(
+		-45deg,
+		rgba(var(--color-red-rgb), 0.45) 0 var(--oxidian-pdf-hatch),
+		transparent var(--oxidian-pdf-hatch) calc(var(--oxidian-pdf-hatch) * 6)
+	);
+}
+
+/* A link's target, flashed for a moment as the view goes there. */
+.oxidian-pdf-flash {
+	position: absolute;
+	border-radius: 2px;
+	outline: 2px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 25%, transparent);
+	animation: oxidian-pdf-flash 1.6s ease-out forwards;
+}
+
+@keyframes oxidian-pdf-flash {
+	0%,
+	60% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.oxidian-pdf-flash {
+		animation-timing-function: steps(1, end);
+	}
+}
+
+/* *Zoom to area*: the rectangle being dragged, one screen pixel wide at any zoom. */
+.oxidian-pdf-marquee {
+	position: absolute;
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+/* The PDF's own zoom label (100% is actual size) stands in for the editor's. */
+.oxidian-pdf-view .oxidian-drawing-zoom-level:not(.oxidian-pdf-zoom-level) {
+	display: none;
+}
+
+/* Waiting for the PDF the annotations belong to, or for their notes to download: they show, read-only, without the tools to change them. */
+.oxidian-pdf-waiting {
+	order: 1;
+	flex-basis: 100%;
+	margin: 4px 0 0;
+	padding: 4px 8px;
+	border-radius: var(--radius-m);
+	background: var(--background-modifier-message);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	text-align: center;
+}
+
+/* *Try again* when notes sync keeps on demand couldn't be downloaded: beside the sentence, not under it. */
+.oxidian-pdf-waiting button {
+	margin-left: 8px;
+	font-size: inherit;
+}
+
+/* The pointer tool over a PDF's text, away from shapes (`view/text-hover.ts`): presses select the text. */
+.oxidian-pdf-editor.is-over-text .oxidian-drawing-canvas,
+.oxidian-pdf-editor.is-over-text .oxidian-drawing-canvas * {
+	pointer-events: none;
+}
+
+.oxidian-pdf-editor.is-over-text .oxidian-pdf-text {
+	pointer-events: auto;
+	cursor: text;
+}
+
+/* The pop-up over selected text or a clicked highlight (`view/SelectionPopup.svelte`). */
+.oxidian-pdf-popup {
+	position: absolute;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: calc(100% - 16px);
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	user-select: none;
+}
+
+.oxidian-pdf-popup-label {
+	padding: 0 var(--size-4-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
+.oxidian-pdf-popup-title {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.oxidian-pdf-popup-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-pdf-popup .clickable-icon {
+	/* Big enough for a finger (WCAG 2.5.8). */
+	min-width: 28px;
+	min-height: 28px;
+	justify-content: center;
+}
+
+.oxidian-pdf-popup .clickable-icon.is-active {
+	color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup-divider {
+	align-self: stretch;
+	width: 1px;
+	margin: 2px 2px;
+	background: var(--background-modifier-border);
+}
+
+/* A colour: a round swatch; the one in use is ringed (not shown by colour alone: it's also pressed). (Scoped to
+   the pop-up to win over Obsidian's own `button:not(.clickable-icon)` background.) */
+.oxidian-pdf-popup .oxidian-pdf-swatch {
+	width: 24px;
+	height: 24px;
+	min-width: 24px;
+	padding: 0;
+	margin: 2px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 50%;
+	background-color: var(--oxidian-pdf-swatch);
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.oxidian-pdf-popup .oxidian-pdf-swatch.is-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.oxidian-pdf-colour-input {
+	position: absolute;
+	width: 0;
+	height: 0;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* The companion note couldn't be saved: shown until a save works (the store tries again). */
+.oxidian-pdf-save-error {
+	color: var(--text-error);
+}
+
+.oxidian-pdf-view.is-read-only :is(.oxidian-drawing-toolbar, .oxidian-drawing-style-bar) {
+	display: none;
+}
+
+/* Companion notes (`Paper.pdf.annotations.md`, and the parts of a big one: `Paper.pdf.annotations 51-100.md`) are
+   hidden in the file explorer unless the setting shows them. CSS can't ask for digits, so a note the person
+   named `….pdf.annotations something.md` would be hidden too; never a conflict copy
+   (`Paper.pdf.annotations (conflict 2026-12-12 1405).md`), which is left beside them to be compared.
+   (The test reads the `:not()` on its own: happy-dom misreads a `(` quoted inside one.) */
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]),
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pdf.annotations ' i][data-path$='.md' i]:not([data-path*='.pdf.annotations (conflict ' i])) {
+	display: none;
+}
+
+/* The PDF's own form fields (`features/pdf/forms`): PDF.js's annotation layer for the pages near the view, in
+   a world of its own moved with the camera, inside the editor: over its canvas, under its controls. The page's
+   canvas still draws each field as saved, so the controls are opaque, white on black like the page, and take
+   the page's look (Theme colours, Sepia) through the same filter. */
+.oxidian-pdf-forms {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	overflow: hidden;
+	pointer-events: none;
+	filter: var(--oxidian-pdf-filter, none);
+}
+
+.oxidian-pdf-forms-world {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+}
+
+.oxidian-pdf-form-page {
+	position: absolute;
+}
+
+.oxidian-pdf-forms .annotationLayer {
+	/* PDF.js sizes and places the layer's parts from these (one world unit is one point). */
+	--scale-factor: 1;
+	--total-scale-factor: 1;
+	--scale-round-x: 1px;
+	--scale-round-y: 1px;
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	color-scheme: only light;
+}
+
+.oxidian-pdf-forms .annotationLayer[data-main-rotation='90'] {
+	transform: rotate(90deg) translateY(-100%);
+}
+
+.oxidian-pdf-forms .annotationLayer[data-main-rotation='180'] {
+	transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.oxidian-pdf-forms .annotationLayer[data-main-rotation='270'] {
+	transform: rotate(270deg) translateX(-100%);
+}
+
+.oxidian-pdf-forms .annotationLayer section {
+	position: absolute;
+	box-sizing: border-box;
+	transform-origin: 0 0;
+	pointer-events: none;
+}
+
+/* Fields take presses only with the select tool: a pen stroke goes across them. */
+.oxidian-pdf-forms.is-filling .annotationLayer section {
+	pointer-events: auto;
+}
+
+.oxidian-pdf-forms .annotationLayer :is(input, textarea, select) {
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0 2px;
+	border: 1px solid rgb(0 0 0 / 0.25);
+	border-radius: 0;
+	background: #ffffff;
+	color: #000000;
+	font: calc(9px * var(--total-scale-factor)) sans-serif;
+	vertical-align: top;
+	box-shadow: none;
+}
+
+.oxidian-pdf-forms .annotationLayer textarea {
+	resize: none;
+}
+
+.oxidian-pdf-forms .annotationLayer :is(input, textarea, select):hover {
+	border-color: rgb(0 0 0 / 0.6);
+}
+
+/* Focus shows as a thicker outline, not by colour alone. */
+.oxidian-pdf-forms .annotationLayer :is(input, textarea, select):focus {
+	outline: 2px solid #000000;
+	outline-offset: 0;
+}
+
+.oxidian-pdf-forms .annotationLayer :is(input, textarea, select):disabled {
+	cursor: not-allowed;
+	border-style: dashed;
+}
+
+/* Check boxes and radio buttons cover the page's own (as saved): a white box, filled in black when on. */
+.oxidian-pdf-forms .annotationLayer :is(.checkBox, .radioButton) input {
+	appearance: none;
+	padding: 0;
+}
+
+.oxidian-pdf-forms .annotationLayer .radioButton input {
+	border-radius: 50%;
+}
+
+.oxidian-pdf-forms .annotationLayer :is(.checkBox, .radioButton) input:checked {
+	background: #000000;
+	box-shadow: inset 0 0 0 3px #ffffff;
+}
+
+/* The snippets palette (`features/pdf/snippets`): a row above the editor's tools, at its left, the tools'
+   look. Snippets are pictures in square buttons; one being dragged onto the page follows the pointer. */
+.oxidian-pdf-snippets {
+	position: absolute;
+	z-index: 3;
+	left: var(--oxidian-drawing-inset, 8px);
+	/* Above the toolbar: its buttons (28px), its padding and a gap. */
+	bottom: calc(var(--oxidian-drawing-bottom, 8px) + 52px);
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset, 8px));
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding: 4px 6px;
+	border-radius: var(--radius-l);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-pdf-snippet {
+	flex: none;
+	width: 40px;
+	height: 32px;
+	padding: 2px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	/* The press is the drag: the page mustn't scroll or zoom under it. */
+	touch-action: none;
+}
+
+/* A photographed signature keeps its ink's own colour, often dark: shown on paper, as it will be on a page. */
+.oxidian-pdf-snippets .oxidian-pdf-snippet.is-image {
+	background: #f4f1ea;
+}
+
+.oxidian-pdf-snippet.is-dragged {
+	opacity: 0.4;
+}
+
+.oxidian-pdf-snippet .oxidian-drawing-picture,
+.oxidian-pdf-snippet-ghost .oxidian-drawing-picture {
+	width: auto;
+	max-width: 100% !important;
+	max-height: 100%;
+	pointer-events: none;
+}
+
+.oxidian-pdf-snippets-empty {
+	padding: 0 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.oxidian-pdf-snippet-ghost {
+	position: fixed;
+	z-index: var(--layer-dragged-item, 1000);
+	width: 80px;
+	height: 48px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+	opacity: 0.8;
+}
+
+
+
+/* PDF sidebar: the PDF view's left column (`features/pdf/view/sidebar`): page thumbnails, outline, bookmarks
+   and notes. On phones and in narrow panes it is a drawer over the pages. */
+.oxidian-pdf-sidebar-host {
+	display: contents;
+}
+
+.oxidian-pdf-sidebar {
+	position: relative;
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	width: var(--oxidian-pdf-sidebar-width, 220px);
+	height: 100%;
+	min-height: 0;
+	border-right: 1px solid var(--divider-color);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-sidebar[hidden],
+.oxidian-pdf-sidebar-panel[hidden] {
+	display: none;
+}
+
+.oxidian-pdf-sidebar.is-drawer {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 0;
+	z-index: var(--layer-popover);
+	width: min(var(--oxidian-pdf-sidebar-width, 220px), 85%);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-pdf-sidebar-scrim {
+	position: absolute;
+	inset: 0;
+	z-index: var(--layer-popover);
+	background: var(--background-modifier-cover);
+}
+
+.oxidian-pdf-sidebar-toolbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	border-bottom: 1px solid var(--divider-color);
+}
+
+.oxidian-pdf-sidebar-tabs {
+	display: flex;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.oxidian-pdf-sidebar .clickable-icon.is-active {
+	background: var(--background-modifier-hover);
+	color: var(--icon-color-active);
+}
+
+.oxidian-pdf-sidebar-panel {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* The page list: a virtual list, its rows placed by `translateY` inside a sizer as tall as every row. */
+.oxidian-pdf-sidebar-pages {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	outline: none;
+}
+
+.oxidian-pdf-sidebar-sizer {
+	position: relative;
+}
+
+.oxidian-pdf-sidebar-page {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	display: flex;
+	justify-content: center;
+	box-sizing: border-box;
+	padding: 6px 14px;
+}
+
+.oxidian-pdf-sidebar-page.is-selected {
+	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+}
+
+.oxidian-pdf-sidebar-pages:focus-visible .oxidian-pdf-sidebar-page.is-focused {
+	outline: 2px solid var(--background-modifier-border-focus);
+	outline-offset: -2px;
+}
+
+.oxidian-pdf-sidebar-thumb {
+	position: relative;
+	height: 100%;
+	border-radius: var(--radius-s);
+	background: var(--background-primary);
+	box-shadow: 0 0 0 1px var(--background-modifier-border);
+}
+
+.oxidian-pdf-sidebar-page:hover .oxidian-pdf-sidebar-thumb {
+	box-shadow: 0 0 0 1px var(--background-modifier-border-hover);
+}
+
+.oxidian-pdf-sidebar-page.is-current .oxidian-pdf-sidebar-thumb {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-canvas,
+.oxidian-pdf-sidebar-canvas canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border-radius: inherit;
+}
+
+/* The page number, at the thumbnail's bottom right (Arthur's picture); the current page's in the accent. */
+.oxidian-pdf-sidebar-badge {
+	position: absolute;
+	right: 4px;
+	bottom: 4px;
+	min-width: 1.5em;
+	padding: 0 5px;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary-alt);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.6;
+	text-align: center;
+}
+
+.oxidian-pdf-sidebar-page.is-current .oxidian-pdf-sidebar-badge {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+/* The other tabs: a heading row, then a scrolling list. */
+.oxidian-pdf-sidebar-header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	padding: 6px 6px 2px 12px;
+}
+
+.oxidian-pdf-sidebar-heading,
+.oxidian-pdf-sidebar-subheading {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-pdf-sidebar-heading {
+	flex: 1;
+}
+
+.oxidian-pdf-sidebar-subheading {
+	margin: 14px 6px 4px;
+}
+
+.oxidian-pdf-sidebar-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px 6px 12px;
+}
+
+.oxidian-pdf-sidebar-empty {
+	margin: 12px 6px;
+	color: var(--text-muted);
+}
+
+.oxidian-pdf-sidebar-list,
+.oxidian-pdf-sidebar-outline {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.oxidian-pdf-sidebar-outline .oxidian-pdf-sidebar-outline {
+	padding-inline-start: 14px;
+}
+
+.oxidian-pdf-sidebar-outline-row,
+.oxidian-pdf-sidebar-bookmark,
+.oxidian-pdf-sidebar-note {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: var(--radius-s);
+}
+
+/* Rows are buttons that read as list entries, not as Obsidian's raised buttons. */
+.oxidian-pdf-sidebar-row,
+.oxidian-pdf-sidebar-outline-title {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 6px;
+	min-width: 0;
+	height: auto;
+	padding: 3px 6px;
+	border: none;
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	font-weight: normal;
+	text-align: start;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.oxidian-pdf-sidebar-row:hover,
+.oxidian-pdf-sidebar-outline-title:hover:not(:disabled) {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-sidebar-outline-title:disabled {
+	color: var(--text-muted);
+	cursor: default;
+}
+
+.oxidian-pdf-sidebar-muted {
+	flex: none;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-sidebar-fold {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 2px;
+}
+
+.oxidian-pdf-sidebar-fold svg {
+	transition: transform 100ms ease;
+}
+
+.oxidian-pdf-sidebar-fold.is-open svg {
+	transform: rotate(90deg);
+}
+
+.oxidian-pdf-sidebar-row-icon {
+	display: flex;
+	flex: none;
+	padding-inline-start: 4px;
+	color: var(--text-faint);
+}
+
+.oxidian-pdf-sidebar-row-icon svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+/* Bookmarks: the delete button shows on hover or focus (always on phones); drops show a line. */
+.oxidian-pdf-sidebar-row-action {
+	opacity: 0;
+}
+
+.oxidian-pdf-sidebar-bookmark:hover .oxidian-pdf-sidebar-row-action,
+.oxidian-pdf-sidebar-bookmark:focus-within .oxidian-pdf-sidebar-row-action,
+.is-mobile .oxidian-pdf-sidebar-row-action {
+	opacity: 1;
+}
+
+.oxidian-pdf-sidebar-bookmark.is-dragging {
+	opacity: 0.5;
+}
+
+.oxidian-pdf-sidebar-bookmark.is-drop-before {
+	box-shadow: inset 0 2px 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-bookmark.is-drop-after {
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-rename {
+	flex: 1;
+	min-width: 0;
+}
+
+/* Notes: a bar in the note's colour, up to three lines of its text, its page under it. */
+.oxidian-pdf-sidebar-note {
+	align-items: stretch;
+	border-left: 3px solid var(--oxidian-pdf-note-color, transparent);
+}
+
+.oxidian-pdf-sidebar-note .oxidian-pdf-sidebar-row {
+	align-items: flex-start;
+	justify-content: flex-start;
+}
+
+.oxidian-pdf-sidebar-note .oxidian-pdf-sidebar-row-icon {
+	padding-top: 2px;
+}
+
+.oxidian-pdf-sidebar-note-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.oxidian-pdf-sidebar-note-text {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+/* Couldn't place and Check this: their actions always show (they need a look), at the top of the row. */
+.oxidian-pdf-sidebar-problem > .clickable-icon {
+	flex: none;
+	align-self: flex-start;
+}
+
+.oxidian-pdf-sidebar-subheading.oxidian-pdf-sidebar-problems {
+	color: var(--text-warning);
+}
+
+.oxidian-pdf-sidebar-filters {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 10px 6px;
+}
+
+.oxidian-pdf-sidebar-swatch {
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: var(--oxidian-pdf-note-color);
+	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+}
+
+.oxidian-pdf-sidebar-swatch.is-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+/* The right edge drags the width; a line shows while it is hovered or focused. */
+.oxidian-pdf-sidebar-resize {
+	position: absolute;
+	top: 0;
+	right: -4px;
+	bottom: 0;
+	z-index: 1;
+	width: 8px;
+	cursor: col-resize;
+	touch-action: none;
+	outline: none;
+}
+
+.oxidian-pdf-sidebar-resize:hover::after,
+.oxidian-pdf-sidebar-resize:focus-visible::after {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 3px;
+	width: 2px;
+	background: var(--interactive-accent);
+	content: '';
+}
+
+/*
+	──────────────────────────────
+	   PDF embeds, parts and quotes
+	──────────────────────────────
+	`features/pdf/embed` (`![[Paper.pdf#…]]` in notes and Canvas, PDF parts in drawings and spreadsheets)
+	and `features/pdf/quote` (a quote callout's source footer). A page is a canvas under the theme's filter,
+	its photos again on top in Theme mode, and its annotations as an SVG over both.
+*/
+
+/* One page or region: canvases and marks stacked in its box, the paper showing until it is drawn. */
+.oxidian-pdf-picture {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--oxidian-pdf-paper, #ffffff);
+}
+
+.oxidian-pdf-picture-canvas,
+.oxidian-pdf-picture-photos,
+.oxidian-pdf-embed-marks {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.oxidian-pdf-picture-canvas {
+	filter: var(--oxidian-pdf-filter, none);
+}
+
+/* Photos drawn again over their areas keep their colours, in Theme mode only. */
+.oxidian-pdf-picture:not([data-mode='theme']) .oxidian-pdf-picture-photos {
+	display: none;
+}
+
+.oxidian-pdf-embed-marks {
+	overflow: hidden;
+	pointer-events: none;
+}
+
+/* A highlight mixes with the page under it, in its paper's highlight palette (`shared/highlight-colors.ts`):
+   `multiply` on light paper, `lighten` on dark (the paper's class), where it's drawn in full as in the view. */
+.oxidian-pdf-embed-highlight {
+	opacity: 0.4;
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+.oxidian-pdf-embed-marks.theme-dark .oxidian-pdf-embed-highlight {
+	opacity: 1;
+}
+
+.oxidian-pdf-embed-marks .is-highlighter {
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+.oxidian-pdf-embed-text {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	font-family: var(--font-text);
+	line-height: 1.3;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.oxidian-pdf-embed-text.is-center {
+	text-align: center;
+}
+
+.oxidian-pdf-embed-text.is-right {
+	text-align: right;
+}
+
+.oxidian-pdf-embed-bookmark {
+	fill: var(--color-red);
+	pointer-events: auto;
+}
+
+/* The embed in a note: as wide as the note (or `|N`); a region at its actual size, never wider than the note. */
+.oxidian-pdf-embed {
+	position: relative;
+}
+
+.oxidian-pdf-embed-box {
+	position: relative;
+	max-width: 100%;
+}
+
+/* In a hover preview, a page taller than the preview scrolls; a link to a passage scrolls to it (`pdf-embed.ts`). */
+.hover-popover .oxidian-pdf-embed {
+	overflow-y: auto;
+}
+
+/* A link's passage (`id=`, `selection=`) on the page its embed or hover preview shows. */
+.oxidian-pdf-embed-passage {
+	position: absolute;
+	border-radius: 2px;
+	outline: 2px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+	pointer-events: none;
+}
+
+.oxidian-pdf-embed-single {
+	max-width: 100%;
+	border-radius: var(--radius-s);
+	box-shadow: 0 0 0 1px var(--background-modifier-border);
+	overflow: hidden;
+}
+
+/* Several pages: a box scrolling through them, one page tall unless the link gives `&height=`. */
+.oxidian-pdf-embed-scroller {
+	/* One letter page tall until the PDF's first page is read (or `&height=`, set on the element). */
+	aspect-ratio: 8.5 / 11;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	border-radius: var(--radius-s);
+	box-shadow: 0 0 0 1px var(--background-modifier-border);
+	background: var(--background-secondary);
+	outline: none;
+}
+
+.oxidian-pdf-embed-scroller:focus-visible {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.oxidian-pdf-embed-pages {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.oxidian-pdf-embed-slot {
+	width: 100%;
+	aspect-ratio: 8.5 / 11;
+	background: var(--background-primary);
+}
+
+/* The pencil: shown on hover or focus, at the top right. */
+.oxidian-pdf-embed-actions {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	z-index: 1;
+	opacity: 0;
+	transition: opacity 120ms ease-in-out;
+}
+
+.oxidian-pdf-embed:hover .oxidian-pdf-embed-actions,
+.oxidian-pdf-embed-actions:focus-within {
+	opacity: 1;
+}
+
+.oxidian-pdf-embed-actions .clickable-icon {
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+}
+
+@media (hover: none) {
+	.oxidian-pdf-embed-actions {
+		opacity: 1;
+	}
+}
+
+/* Edited in place (`view/pdf-view.ts`, `mountPdfEditor`): the PDF view's editor stands in for the picture,
+   framed as a drawing edited in place is. */
+.oxidian-pdf-embed.is-editing > :is(.oxidian-pdf-embed-box, .oxidian-pdf-embed-actions, .oxidian-pdf-embed-status) {
+	display: none;
+}
+
+.oxidian-pdf-embed-editor {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+/* A page that couldn't be read says so in its own place; the rest of the embed stays. */
+.oxidian-pdf-embed-page-problem {
+	padding: var(--size-4-2);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-embed-status:empty {
+	display: none;
+}
+
+.oxidian-pdf-embed-status {
+	padding: var(--size-4-2) var(--size-4-3);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-embed.is-waiting .oxidian-pdf-embed-box {
+	display: none;
+}
+
+/* A PDF part in a drawing or on a sheet: the picture fills the host's box; its label shows until it is drawn. */
+.oxidian-pdf-part {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+}
+
+.oxidian-pdf-part > .oxidian-pdf-picture {
+	flex: none;
+}
+
+.oxidian-pdf-part-label {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 4px;
+	border: 1px dashed var(--background-modifier-border-hover);
+	border-radius: 4px;
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 12px;
+	text-align: center;
+}
+
+.oxidian-pdf-part-label.is-hidden {
+	display: none;
+}
+
+.oxidian-drawing-pdf-part {
+	width: 100%;
+	height: 100%;
+}
+
+.oxidian-sheet-pdf-part {
+	width: 100%;
+	height: 100%;
+}
+
+/* A quote's source line, drawn as a muted footer under the words (design → Quotes). */
+.callout.oxidian-quote .oxidian-quote-source {
+	display: block;
+	margin-top: var(--size-4-2);
+	color: var(--text-muted);
+	font-size: var(--font-smaller);
+	font-style: normal;
+}
+
+.callout.oxidian-quote .callout-content.is-clickable {
+	cursor: pointer;
+}
+
+/* …and while the callout shows as text in Live Preview. */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-quote-source-line {
+	color: var(--text-muted);
+	font-size: var(--font-smaller);
+}
+
+/* A quote cell's source: small in the cell's bottom right corner. */
+.oxidian-sheet-quote-source {
+	position: absolute;
+	right: 2px;
+	bottom: 1px;
+	max-width: 60%;
+	overflow: hidden;
+	padding: 0 3px;
+	border-radius: 3px;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: 9px;
+	line-height: 1.4;
+	text-decoration: none;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-sheet-quote-source:hover {
+	color: var(--text-accent);
+}
+
+/* PDF tools (`features/pdf/tools`): the tool dialogs, the organise grid, crop and scan editors, and the PDF tools page. */
+.oxidian-pdf-tool-modal {
+	width: min(560px, 92vw);
+}
+
+.oxidian-pdf-tool-wide {
+	width: min(980px, 96vw);
+}
+
+.oxidian-pdf-tool-inputs {
+	margin: 0 0 var(--size-4-3);
+	padding: 0;
+	list-style: none;
+}
+
+.oxidian-pdf-tool-inputs li {
+	display: flex;
+	gap: var(--size-4-2);
+	align-items: baseline;
+}
+
+.oxidian-pdf-tool-file {
+	font-weight: var(--font-semibold);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-pdf-tool-meta {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-pdf-tool-note {
+	margin: var(--size-4-2) 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-tool-error {
+	margin: var(--size-4-2) 0;
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-tool-progress {
+	margin: var(--size-4-2) 0;
+	color: var(--text-accent);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-tool-unlock {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+}
+
+.oxidian-pdf-tool-unlock p {
+	flex-basis: 100%;
+	margin: 0;
+}
+
+.oxidian-pdf-tool-columns {
+	display: flex;
+	gap: var(--size-4-4);
+	align-items: flex-start;
+}
+
+.oxidian-pdf-tool-fields {
+	flex: 1;
+	min-width: 0;
+}
+
+.oxidian-pdf-tool-preview {
+	flex: none;
+	text-align: center;
+}
+
+/* The drawn page and what is laid over it share one corner, so overlay coordinates are the page's. */
+.oxidian-pdf-tool-preview-page {
+	position: relative;
+	display: inline-block;
+	overflow: hidden;
+	box-shadow: var(--shadow-s);
+}
+
+.oxidian-pdf-tool-page canvas {
+	display: block;
+}
+
+.oxidian-pdf-tool-page.is-failed {
+	background: var(--background-modifier-error);
+}
+
+.oxidian-pdf-tool-overlay {
+	position: absolute;
+	color: #000;
+	font-family: Helvetica, Arial, sans-serif;
+	line-height: 1;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+.oxidian-pdf-tool-watermark {
+	font-weight: bold;
+	transform-origin: center;
+}
+
+.oxidian-pdf-tool-tiles {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	place-items: center;
+	font-weight: bold;
+	pointer-events: none;
+}
+
+.oxidian-pdf-crop {
+	cursor: crosshair;
+	touch-action: none;
+}
+
+.oxidian-pdf-crop-box {
+	position: absolute;
+	border: 2px solid var(--interactive-accent);
+	box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+	pointer-events: none;
+}
+
+.oxidian-pdf-organise-bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1);
+	align-items: center;
+	margin-bottom: var(--size-4-2);
+}
+
+.oxidian-pdf-organise {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+	gap: var(--size-4-3);
+	max-height: 60vh;
+	overflow-y: auto;
+	padding: var(--size-4-2);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+}
+
+.oxidian-pdf-organise-page {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--size-4-1);
+	padding: var(--size-4-1);
+	border: 2px solid transparent;
+	border-radius: var(--radius-s);
+	cursor: grab;
+}
+
+.oxidian-pdf-organise-page .oxidian-pdf-tool-page {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.oxidian-pdf-organise-page.is-selected {
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-organise-page.is-drop-before {
+	box-shadow: -4px 0 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-organise-page.is-drop-after {
+	box-shadow: 4px 0 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-organise-blank {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px dashed var(--background-modifier-border);
+	background: #fff;
+	color: #888;
+}
+
+.oxidian-pdf-organise-number {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-pdf-merge-list {
+	padding-left: var(--size-4-6);
+}
+
+.oxidian-pdf-merge-list li {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+	margin-bottom: var(--size-4-2);
+}
+
+.oxidian-pdf-merge-list input {
+	width: 10em;
+}
+
+.oxidian-pdf-scan-bar,
+.oxidian-pdf-scan-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+	margin: var(--size-4-2) 0;
+}
+
+/* *Make searchable* beside the scan's buttons, pushed to the bar's end. */
+.oxidian-pdf-scan-ocr {
+	display: inline-flex;
+	gap: var(--size-4-2);
+	align-items: center;
+	margin-left: auto;
+}
+
+.oxidian-pdf-scan {
+	display: flex;
+	gap: var(--size-4-3);
+	align-items: flex-start;
+	flex-wrap: wrap;
+}
+
+.oxidian-pdf-scan-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.oxidian-pdf-scan-list li {
+	display: flex;
+	gap: var(--size-2-2);
+	margin-bottom: var(--size-2-2);
+}
+
+.oxidian-pdf-scan-list li.is-selected .oxidian-pdf-scan-thumb {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.oxidian-pdf-scan-editor {
+	position: relative;
+	touch-action: none;
+}
+
+.oxidian-pdf-scan-editor canvas {
+	display: block;
+}
+
+.oxidian-pdf-scan-editor svg {
+	position: absolute;
+	inset: 0;
+}
+
+.oxidian-pdf-scan-editor polygon {
+	fill: color-mix(in srgb, var(--interactive-accent) 15%, transparent);
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+}
+
+.oxidian-pdf-scan-editor circle {
+	fill: var(--background-primary);
+	stroke: var(--interactive-accent);
+	stroke-width: 3;
+	cursor: grab;
+}
+
+.oxidian-pdf-scan-camera {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	align-items: flex-start;
+}
+
+.oxidian-pdf-scan-camera video {
+	max-width: 100%;
+	max-height: 50vh;
+	border-radius: var(--radius-m);
+}
+
+.oxidian-pdf-tools-notice-list {
+	margin: var(--size-2-2) 0;
+	padding-left: var(--size-4-4);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-pdf-tools-page {
+	padding: var(--size-4-6);
+}
+
+.oxidian-pdf-tools-intro p {
+	color: var(--text-muted);
+}
+
+.oxidian-pdf-tools-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+	gap: var(--size-4-3);
+}
+
+/* A card is a button, so Obsidian's button look is undone to make it a tile. */
+.oxidian-pdf-tools-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--size-4-1);
+	height: auto;
+	padding: var(--size-4-4);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-l);
+	background: var(--background-primary);
+	text-align: left;
+	white-space: normal;
+	cursor: pointer;
+}
+
+.oxidian-pdf-tools-card:hover,
+.oxidian-pdf-tools-card.is-drop-target {
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-tools-card-icon {
+	color: var(--interactive-accent);
+}
+
+.oxidian-pdf-tools-card-icon svg {
+	width: 28px;
+	height: 28px;
+}
+
+.oxidian-pdf-tools-card-name {
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-pdf-tools-card-text {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+/* Organising in the view's sidebar: its tab widens the sidebar into a grid (a drawer takes most of the pane). */
+.oxidian-pdf-sidebar.is-wide {
+	width: max(var(--oxidian-pdf-sidebar-width, 220px), min(640px, 60%));
+}
+
+.oxidian-pdf-sidebar.is-drawer.is-wide {
+	width: 92%;
+}
+
+.oxidian-pdf-organise-panel {
+	height: 100%;
+	overflow-y: auto;
+	padding: var(--size-4-2);
+}
+
+.oxidian-pdf-organise-panel .oxidian-pdf-organise {
+	max-height: none;
+	overflow: visible;
+	grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+
+.oxidian-pdf-organise-panel .modal-button-container {
+	position: sticky;
+	bottom: calc(-1 * var(--size-4-2));
+	padding: var(--size-4-2) 0;
+	background: var(--background-secondary);
+}
+
+.oxidian-pdf-organise-thumb {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #fff;
+	transition: transform 0.15s ease;
+}
+
+.oxidian-pdf-organise-thumb canvas {
+	display: block;
+	height: auto;
+}
+
+.oxidian-pdf-organise-thumb.is-failed {
+	outline: 1px dashed var(--background-modifier-border);
+}
+
+/* The view's *PDF tools* button, after the display menu's (`view/tools-wiring.ts`): as big a target as it is. */
+.oxidian-pdf-tools-button {
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+/* The display menu's *Show* toggles (`view/layer-toggles.ts`): what the page layer draws, and the form fields,
+   left undrawn. (The editor leaves hidden ink out itself: `DrawingHost.hides`.) */
+.oxidian-pdf-hide-highlights .oxidian-pdf-highlight,
+.oxidian-pdf-hide-covers .oxidian-pdf-cover,
+.oxidian-pdf-hide-forms .oxidian-pdf-forms {
+	display: none;
 }
 
 /* ──────────────────────────────
@@ -5738,4 +7535,36 @@ button.oxidian-comments-card:hover {
 /* A press and hold on an answer opens its menu, not the system's text callout. */
 .oxidian-answer {
 	-webkit-touch-callout: none;
+}
+
+/* ──────────────────────────────
+   Comments in the PDF view (features/comments/hosts/pdf-host.ts)
+   ──────────────────────────────
+   Where a comment is on the page, under the gutter's cards: its pin, and the text it is on tinted as notes tint
+   commented text (deeper on hover, full while the card is open). Drawn by the comments layer alone: the page,
+   thumbnails and copies leave a comment's highlight out. */
+
+.oxidian-comments-pdf-marks {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.oxidian-comments-pdf-marks .oxidian-comments-pin {
+	pointer-events: auto;
+}
+
+.oxidian-comments-pdf-tint {
+	position: absolute;
+	--oxidian-comments-tint: 14%;
+	background-color: color-mix(in srgb, var(--interactive-accent) var(--oxidian-comments-tint), transparent);
+	box-shadow: inset 0 -2px 0 var(--oxidian-comments-author, var(--interactive-accent));
+}
+
+.oxidian-comments-pdf-tint.is-hover {
+	--oxidian-comments-tint: 26%;
+}
+
+.oxidian-comments-pdf-tint.is-open {
+	--oxidian-comments-tint: 40%;
 }

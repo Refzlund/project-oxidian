@@ -41,6 +41,7 @@ mock.module('obsidian', () => ({
 	getIcon: () => null,
 	getIconIds: () => [],
 	getLinkpath: (linktext: string) => linktext,
+	ItemView: Inert,
 	Keymap: { isModEvent: () => false },
 	loadMathJax: async () => {},
 	MarkdownRenderChild: Inert,
@@ -56,6 +57,7 @@ mock.module('obsidian', () => ({
 		(globalThis as { createSpan?: (options: { cls: string[]; text: string }) => HTMLElement }).createSpan?.({ cls: ['math', display ? 'math-block' : 'math-inline'], text: source }),
 	Platform: {},
 	requestUrl: async () => ({ status: 404, json: null, text: '' }),
+	requireApiVersion: () => false,
 	Scope: Inert,
 	Setting: Inert,
 	setIcon: () => {},
@@ -63,6 +65,9 @@ mock.module('obsidian', () => ({
 	SuggestModal: Inert,
 	TextFileView: Inert,
 	TFile: Inert,
-	TFolder: Inert
+	TFolder: Inert,
+	FileView: Inert,
+	loadPdfJs: async () => null,
+	WorkspaceLeaf: Inert
 }))
 await import('obsidian')

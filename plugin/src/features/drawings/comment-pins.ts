@@ -194,10 +194,25 @@ export function pinThreadsMoved(before: readonly DrawingElement[], after: readon
 	return { gone: [...was].filter((thread) => !now.has(thread)), back: [...now].filter((thread) => !was.has(thread)) }
 }
 
+/** What a drawing's history asks of the host's comments (`DrawingComments`). */
+export interface HistoryComments {
+	travelled(gone: readonly string[], back: readonly string[]): void
+	/** The host's own last comment step taken back (pins the editor doesn't hold: a PDF's); true when it was. */
+	undo?(): boolean
+	redo?(): boolean
+	/** Whether the host has a step of its own to take back or do again now. */
+	canUndo?(): boolean
+	canRedo?(): boolean
+}
+
 /**
  * A drawing's undo history that tells its comments which pins each undo or redo takes away and brings back,
  * just before the elements change, so the threads' lines follow their pins (`DrawingComments.travelled`,
  * `thread-undo.ts`). The editor's undo and redo are this, so no editor path can undo a pin alone.
+ *
+ * → KEY: a host keeping comment steps of its own (a PDF: its pins aren't the editor's elements) is asked first,
+ *   by every undo and redo (Ctrl/Cmd+Z and the toolbar's buttons alike): its step is always the newest, since any
+ *   change to the elements ends it (`comments/hosts/pdf-pin-history.ts`). It took the step: nothing changes here.
  */
 export class DrawingHistory extends History<DrawingElement[]> {
 	/**
@@ -205,18 +220,28 @@ export class DrawingHistory extends History<DrawingElement[]> {
 	 * @param limit - how many steps are kept
 	 */
 	constructor(
-		private readonly comments: () => { travelled(gone: readonly string[], back: readonly string[]): void } | undefined,
+		private readonly comments: () => HistoryComments | undefined,
 		limit?: number
 	) {
 		super(limit)
 	}
 
 	override undo(current: DrawingElement[]): DrawingElement[] | null {
+		if (this.comments()?.undo?.()) return null
 		return this.#travel(current, super.undo(current))
 	}
 
 	override redo(current: DrawingElement[]): DrawingElement[] | null {
+		if (this.comments()?.redo?.()) return null
 		return this.#travel(current, super.redo(current))
+	}
+
+	override get canUndo(): boolean {
+		return super.canUndo || !!this.comments()?.canUndo?.()
+	}
+
+	override get canRedo(): boolean {
+		return super.canRedo || !!this.comments()?.canRedo?.()
 	}
 
 	/** Tells the comments what a step from `before` to `after` does to the pins; returns `after`. */
@@ -250,4 +275,14 @@ export function movedPin(pin: CommentElement, spot: PinSpot): CommentElement {
 	if (spot.on) next.on = { ...spot.on }
 	else delete next.on
 	return next
+}
+
+/**
+ * @description What a paste or a duplicate adds to the editor, and the copied pins it hands its host instead: all
+ *   of `made` for a drawing, but the pins for a host that keeps them itself (`DrawingComments.ownPins`, a PDF),
+ *   which writes their threads' lines before it adds them. The same array when there is nothing to hand over.
+ */
+export function pinsHandedOver(made: DrawingElement[], ownPins: boolean | undefined): { elements: DrawingElement[]; pins: CommentElement[] } {
+	if (!ownPins || !made.some(isComment)) return { elements: made, pins: [] }
+	return { elements: made.filter((el) => !isComment(el)), pins: made.filter(isComment) }
 }

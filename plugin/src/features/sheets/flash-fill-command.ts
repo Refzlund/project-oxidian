@@ -8,13 +8,43 @@
 */
 
 import type { CellPosition } from './address'
-import { flashBlock, flashFillBlock, writeFlashFill, type FlashGrid } from './flash-fill-wiring'
+import { flashBlock, flashFillBlock, writeFlashFill, type FlashBlock, type FlashGrid, type FlashWrite } from './flash-fill-wiring'
+import { isQuoteCell, quoteInput, quoteWords, shownQuoteWords } from './quote-words'
+import { readLiteral } from './engine/input'
 import type { SheetSession } from './session.svelte'
 
 /** The shown tab as Flash Fill reads it: the text each cell shows. */
 export function sessionGrid(session: SheetSession): FlashGrid {
 	const used = session.usedSize()
-	return { rows: used.rows, cols: used.cols, text: (row, col) => session.drawn(row, col) }
+	// (A quote cell's text is the words it shows, not its stored form: the examples are typed from what it shows.)
+	const text = (row: number, col: number) => (isQuoteCell(session.cellAt(row, col)) ? shownQuoteWords(String(session.value(row, col) ?? '')) : session.drawn(row, col))
+	return { rows: used.rows, cols: used.cols, text }
+}
+
+/**
+ * Flash Fill's writes, each text one saved in a quote's stored form (`quoteWords`) when what it was made from
+ * holds a PDF's words: a quote cell (`isQuoteCell`) among the examples it learnt from (the target column's
+ * filled cells and their rows' sources), or in the written row's sources. Other writes are as they were.
+ * → GOTCHA: an example IS what it learns from. A quote in the target column teaches it the quote's words, which
+ *   it then writes into rows holding no quote at all; checking only the written row misses that.
+ * @param example - a row of the target column being typed as an example (the preview's edited cell), which
+ *   counts as an example whether or not its cell is filled yet
+ */
+export function quoteFlashWrites(
+	session: SheetSession,
+	block: Pick<FlashBlock, 'col' | 'top' | 'sourceCols' | 'filled'>,
+	writes: readonly FlashWrite[],
+	example?: number
+): FlashWrite[] {
+	const rowHolds = (row: number, cols: readonly number[]) => cols.some((col) => isQuoteCell(session.cellAt(row, col)))
+	const examples = [...block.filled.keys()].map((offset) => block.top + offset)
+	if (example !== undefined) examples.push(example)
+	const learntFromQuote = examples.some((row) => rowHolds(row, [block.col, ...block.sourceCols]))
+	// (A number, date or truth value carries no Markdown: it is written as one, as any row's is.)
+	const text = (value: string) => typeof readLiteral(value).value === 'string'
+	return writes.map((write) =>
+		(learntFromQuote || rowHolds(write.row, block.sourceCols)) && text(write.value) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write
+	)
 }
 
 /**
@@ -40,7 +70,7 @@ export function flashFillColumn(session: SheetSession, at: CellPosition = sessio
 		return false
 	}
 	const { sheetId } = session
-	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, writes))
+	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, quoteFlashWrites(session, block, writes)))
 	if (changed) session.host.notify(`Flash Fill: ${found.describe}`)
 	return changed
 }

@@ -1,0 +1,1027 @@
+import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
+import { SvelteSet } from 'svelte/reactivity'
+import { newId } from '@oxidian/drawing/model'
+import { frontmatterBlock } from '@oxidian/metadata'
+import { applyEdits, type Edit } from '@oxidian/comments/section'
+import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { pdfVersionState } from '../core/remap'
+import type { Annotation, Companion, UserRect } from '../core/types'
+import type { QuoteMatch } from '../core/anchor'
+import type { PreparedPages } from '../core/normalize'
+import { matchRects, type PageTexts } from '../render/page-text'
+import { companionFiles, lostToPlaceholder, wholeHere, writtenTimes } from './companion-files'
+import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
+import { moveToTrash } from './vault-trash'
+import type { PdfFingerprint } from './fingerprint'
+import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
+import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOutcome } from './refind'
+
+/*
+	──────────────────────────────
+	   A PDF's companion note, live
+	──────────────────────────────
+	One store per open PDF, shared by every pane showing it: it reads `Paper.pdf.annotations.md`
+	(`core/companion.ts`), holds the parsed companion as `$state` for whatever shows it (the view, the sidebar,
+	tools), and writes changes back 1.5 s after the last one, merging changes made elsewhere in the meantime
+	(as `drawings/view.ts` does for drawings: against the text last read from or written to disk).
+
+	→ KEY: no note is made until there is something in it: opening a PDF never writes (design → A PDF without a
+	  companion note). Once a note exists, writes go through `vault.process`, so the comments system's
+	  `<!-- oxidian-comments -->` section and anything else in the note are kept as they are on disk.
+	→ KEY: the local PDF is checked against the note's header (`pdfVersionState`): a PDF the note has moved on
+	  from, or one not downloaded yet, shows the annotations read-only (`status: 'waiting'`); one no version
+	  knows gets its quotes placed again (`refind.ts`), recorded, and written.
+	→ KEY: the store keeps the note's `TFile`, not its path: when the pair moves (`pair.ts` renames the PDF, then
+	  its note) or the note's move fails (its new name is taken), writes keep going to the note it read, never
+	  to whatever note sits at the PDF's companion path. A note renamed away from a companion's name, or
+	  deleted, has left: its annotations go from the view (unless unsaved here), the header stays (so new
+	  annotations keep the page numbering), and the next change makes a new note.
+	→ KEY: a save that fails (a file locked by a sync client or a virus scanner) is tried again, waiting longer
+	  each time, until it succeeds or the store closes; `error` says why meanwhile, and the person is told once.
+	→ GOTCHA: changes on disk are merged in two places with ONE rule (`#take`): when the note's change event
+	  arrives, and inside a write that finds the note changed before its event did (the only way in while the
+	  store is still loading). The write then leaves that note as it is, merges it, and writes the merge in a
+	  next pass of the same save (`#write`), so a save never ends with the notes behind what's shown.
+	→ KEY: a note too big for one is kept in parts by page range (`core/companion-parts.ts`). The store holds ONE
+	  companion and keeps what it knows of each note on disk apart (`#notes`); a change in one note is that
+	  note's own change, made to the whole (`withNoteChange`), and a save writes only the notes whose
+	  annotations changed, in the order that never leaves an annotation in no note (`noteWrites`). A part left
+	  empty goes to the trash (kept with its block emptied when it holds text of its own), unless it changed
+	  elsewhere first: its change is merged when its event arrives, and the next save empties it.
+	→ GOTCHA: a note that sync's on demand holds as a placeholder (its frontmatter only) is downloaded before
+	  it is read, the main note first (`store/on-demand.ts`), and while any note isn't whole here the
+	  annotations are read-only and nothing is written or trashed. Read as empty, a placeholder main note let
+	  ink be drawn against a fresh numbering (saved on the wrong page once the note came down), and a
+	  placeholder part was trashed and deleted by sync on every device.
+	→ GOTCHA: sync's record of a placeholder, kept by path, can lag the disk: sync writes an eviction before it
+	  records it, and records a move of the PDF (the note follows it) only when its queue gets to it. So a
+	  main note whose text has no annotations block is never taken on that record alone when the store is
+	  waiting for it, or knew it with a block, or knew it without one and the text is just its frontmatter
+	  (`#mayBePlaceholder`): sync's queue is asked first (`#notHere`, `#fetchMissing`), and its answer comes
+	  after any eviction or move it holds. The placeholder keeps the note's properties, so they prove nothing.
+	→ NOTE: opening the PDF tells sync its notes are in use (`markUsed`), one mark after another, so sync's
+	  clean-up of unused files usually leaves them while the PDF is open. Not always: a clean-up that is running
+	  when they are marked writes back the marks it read before, and the PDF may stay open past sync's quiet
+	  period. A note cleared while open is waited for, never lost. Ink not saved yet can't be written then, and
+	  if the PDF closes before the note is back, it goes to a copy beside the note, said by the closing view
+	  (`#keepUnsaved`): kept, but not in the note.
+	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
+	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
+	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
+	→ KEY: comment threads (the shared comments system's section of the main note) are written through
+	  `writeComments`, never through `change`: unsaved annotations are saved first, on their own, and the thread's
+	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
+	  `noteText` and `onNoteText` give the main note's text as this store knows it, for the comments host.
+*/
+
+/** The longest wait between attempts at a save that keeps failing (ms). */
+const maxRetryDelay = 60_000
+
+/** Saves wait this long after the last change (ms), as drawing embeds do. */
+export const saveDelay = 1500
+
+/**
+ * What the store is doing: reading the note and checking the PDF (`loading`), editable (`ready`), or showing
+ * the annotations read-only until the PDF they belong to is here (`waiting`).
+ */
+export type CompanionStatus = 'loading' | 'ready' | 'waiting'
+
+/** What a store needs from a view showing the PDF. */
+export interface CompanionSource {
+	/** The local PDF's fingerprint; null when only a placeholder of it is here. */
+	fingerprint(): Promise<PdfFingerprint | null>
+	/** The PDF's page count. */
+	pageCount(): number
+	/** The PDF's page texts (for placing quotes again, and for tools quoting text); null while it isn't open. */
+	texts(): PageTexts | null
+	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
+	say(message: string): void
+}
+
+/** Passes one save may make: each after a note found changed elsewhere, whose merge the next one writes. */
+const writePasses = 4
+
+/** Hears every change of the companion: `origin` is what the change was made with (`change`'s), null from disk. */
+export type CompanionListener = (companion: Companion, origin: unknown) => void
+
+/** The stores open now, by PDF (a `TFile` keeps its identity through renames). */
+const open = new Map<TFile, CompanionStore>()
+
+/**
+ * The page of an annotation in a PDF's companion, when a store has the note open now (a view of the PDF, or an
+ * embed of it edited in place); null otherwise. Reads nothing: for what an unaliased `#id=` link reads
+ * (`link-labels/label.ts`).
+ */
+export function openAnnotationPage(pdf: TFile, id: string): number | null {
+	return open.get(pdf)?.companion.annotations.find((a) => a.id === id && !a.unplaced)?.page ?? null
+}
+
+/** One of the PDF's notes as this store knows it on disk. */
+interface KnownNote {
+	/** Its file; the path follows renames. */
+	file: TFile
+	/** Its text as last read from or written to disk: the base for merging changes made elsewhere. */
+	text: string
+	/** The text this store last wrote to it, so its own write isn't taken for a change made elsewhere. */
+	lastWritten: string | null
+	/** What it holds as of `text` (the objects written, so an unchanged note is told apart without writing it). */
+	companion: Companion
+}
+
+/** Whether two companions write the same block. */
+const same = (a: Companion, b: Companion) => a === b || serializeCompanion(a) === serializeCompanion(b)
+
+export class CompanionStore {
+	/** The companion: header, placed annotations, *Couldn't place*, kept lines. Replaced, never mutated. */
+	companion: Companion = $state.raw(emptyCompanion())
+	status: CompanionStatus = $state('loading')
+	/** The note exists on disk. */
+	exists = $state(false)
+	/** Why saving fails (it's being tried again); null while saves succeed. */
+	error: string | null = $state(null)
+	/** *Couldn't place* and *Check this*, for the Notes tab. */
+	problems = $derived(problemsOf(this.companion))
+	/** Resolves once the note has been read and the PDF checked. */
+	readonly ready: Promise<void>
+
+	#sources = new Set<CompanionSource>()
+	#listeners = new Set<CompanionListener>()
+	#events: EventRef[] = []
+	/** Stops hearing sync connect again (`onReconnect`), when the store closes. */
+	#stopReconnect: () => void
+	/** The PDF's notes as last read or written, by part (`mainPart` for the note itself); none before it has one. */
+	#notes = new Map<PartKey, KnownNote>()
+	/** Changes not yet written. */
+	#pending = false
+	#timer: ReturnType<typeof setTimeout> | null = null
+	#queue: Promise<void> = Promise.resolve()
+	/** The local PDF's SHA-256 once worked out (to pick a side of a conflict); null before, or for a placeholder. */
+	#sha: string | null = null
+	#closed = false
+	/** Saves that failed in a row (the next waits longer). */
+	#failures = 0
+	/**
+	 * Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile.
+	 * Reactive, for `notesMissing`.
+	 */
+	#missing = new SvelteSet<PartKey>()
+	/** The person was told some annotations aren't on this device yet. */
+	#saidMissing = false
+	/** Parts kept for text of their own, said once each. */
+	#saidKept = new Set<PartKey>()
+	/** Hear the main note's text change (`onNoteText`). */
+	#textListeners = new Set<() => void>()
+	/** The main note's text as last told to `#textListeners`. */
+	#toldText = ''
+
+	private constructor(
+		private app: App,
+		/** The PDF; its `path` follows renames. */
+		readonly pdf: TFile
+	) {
+		const vault = app.vault
+		this.#events.push(
+			vault.on('modify', (file) => this.#diskChanged(file)),
+			vault.on('create', (file) => this.#diskChanged(file)),
+			vault.on('delete', (file) => {
+				const key = this.#keyOfFile(file)
+				if (key !== null) this.#left(key)
+				// (A note waited for and deleted instead: nothing is waited for from it any more.)
+				const waited = partOfPath(this.pdf.path, file.path)
+				if (waited !== null && this.#missing.delete(waited) && !this.#missing.size) void this.#checkVersion()
+			}),
+			vault.on('rename', (file) => {
+				// Still a companion's name: the pair is moving (the PDF follows). Any other name: it left its PDF.
+				const key = this.#keyOfFile(file)
+				if (key !== null) {
+					if (!pdfPathForCompanion(file.path)) this.#left(key)
+				} else this.#diskChanged(file)
+			})
+		)
+		// Notes that couldn't be downloaded are asked for again when sync connects again.
+		this.#stopReconnect = onReconnect(() => this.#reconnected())
+		this.ready = this.#load()
+	}
+
+	/**
+	 * The store of a PDF, opened (or shared, when another pane has it open) for a view.
+	 * @param source - what this view knows about the PDF; give the same object to `close`
+	 */
+	static open(app: App, pdf: TFile, source: CompanionSource): CompanionStore {
+		let store = open.get(pdf)
+		if (!store) {
+			store = new CompanionStore(app, pdf)
+			open.set(pdf, store)
+		}
+		store.#sources.add(source)
+		return store
+	}
+
+	/** The companion note's path now: the note's own, else where the PDF's note goes (it follows the PDF). */
+	get path(): string {
+		return this.#notes.get(mainPart)?.file.path ?? companionPathFor(this.pdf.path)
+	}
+
+	/** Changes are refused: the annotations wait for their PDF, or are still being read. */
+	get readOnly(): boolean {
+		return this.status !== 'ready'
+	}
+
+	/**
+	 * Some of the PDF's notes aren't whole on this device (sync keeps them on demand, and they haven't come
+	 * down): why the annotations are read-only, when they are for this reason (*Try again*: `retry`).
+	 */
+	get notesMissing(): boolean {
+		return this.#missing.size > 0
+	}
+
+	/** The PDF's page texts, from a pane showing it; null when none can read them. */
+	get texts(): PageTexts | null {
+		for (const source of this.#sources) {
+			const texts = source.texts()
+			if (texts) return texts
+		}
+		return null
+	}
+
+	/** A view lets go: unsaved changes are written, and the last one to go closes the store. */
+	async close(source: CompanionSource): Promise<void> {
+		this.#sources.delete(source)
+		await this.flush()
+		if (this.#sources.size || this.#closed) return
+		// (A save that met changes made elsewhere pass after pass has more to write: written now, while it can be.)
+		for (let more = 0; this.#pending && !this.error && more < 2; more++) await this.flush()
+		if (this.#pending) await this.#keepUnsaved(source)
+		this.#closed = true
+		if (this.#timer !== null) clearTimeout(this.#timer)
+		this.#timer = null
+		if (open.get(this.pdf) === this) open.delete(this.pdf)
+		for (const ref of this.#events) this.app.vault.offref(ref)
+		this.#stopReconnect()
+		this.#events = []
+		this.#listeners.clear()
+	}
+
+	/** Hears every change (see `CompanionListener`); returns a function that stops it. */
+	subscribe(listener: CompanionListener): () => void {
+		this.#listeners.add(listener)
+		return () => this.#listeners.delete(listener)
+	}
+
+	/**
+	 * Changes the companion and saves it 1.5 s after the last change.
+	 * @param edit - returns the new companion from the current one (never mutate it)
+	 * @param origin - handed to listeners, so the one making the change can tell its own change apart
+	 * @returns false when changes are refused (`readOnly`)
+	 */
+	change(edit: (companion: Companion) => Companion, origin: unknown = null): boolean {
+		if (this.readOnly || this.#closed) return false
+		const next = edit(this.companion)
+		if (next === this.companion) return true
+		this.#pending = true
+		this.#set(next, origin)
+		this.#schedule()
+		return true
+	}
+
+	/** Adds an annotation (placed, after the others). */
+	add(annotation: Annotation, origin: unknown = null): boolean {
+		return this.change((c) => ({ ...c, annotations: [...c.annotations, annotation] }), origin)
+	}
+
+	/** Changes an annotation's fields (placed or not); nothing when no annotation has that id. */
+	update(id: string, patch: Partial<Annotation>, origin: unknown = null): boolean {
+		const edit = (list: readonly Annotation[]) => list.map((a) => (a.id === id ? ({ ...a, ...patch, id } as Annotation) : a))
+		return this.change((c) => ({ ...c, annotations: edit(c.annotations), unplaced: edit(c.unplaced ?? []) }), origin)
+	}
+
+	/** Removes an annotation, placed or not. */
+	remove(id: string, origin: unknown = null): boolean {
+		return this.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id), unplaced: (c.unplaced ?? []).filter((a) => a.id !== id) }), origin)
+	}
+
+	/**
+	 * The main note's text as this store last read or wrote it ('' while there is none): what its comments section
+	 * holds. Annotations not saved yet aren't in it.
+	 */
+	get noteText(): string {
+		return this.#notes.get(mainPart)?.text ?? ''
+	}
+
+	/** Calls `changed` whenever `noteText` changed (read from disk, or written here). Returns the unsubscribe. */
+	onNoteText(changed: () => void): () => void {
+		this.#textListeners.add(changed)
+		return () => this.#textListeners.delete(changed)
+	}
+
+	/**
+	 * Writes comment-thread edits into the main note's comments section, as their own save.
+	 *
+	 * Unsaved annotations are saved first, on their own (`flush`), so the section's save carries no change of the
+	 * block: sync turns a whole-file save into one replacement from its first changed character to its last, and
+	 * a reply must never carry someone's half-merged block. A PDF with no note yet gets one, made with its block
+	 * empty and the section, so a first comment never waits for a note that only a write would make.
+	 *
+	 * → KEY: a comment's pin is saved through `saveChange`, never here: the comments host writes a new thread's
+	 *   lines FIRST and its pin after, so a failure leaves a thread without a pin (detached, placed again from the
+	 *   panel), never an invisible pin without a thread.
+	 *
+	 * @param section - the edits, worked out against the note's text as it is when they are applied
+	 * @throws when changes are refused (read-only: the note waits for its PDF, or isn't on this device yet),
+	 *   when unsaved annotations couldn't be saved first, or when the note isn't whole here (sync's placeholder
+	 *   of it, recorded or not: then it is waited for, as a save waits); nothing of the section is written then
+	 */
+	async writeComments(section: (text: string) => readonly Edit[]): Promise<void> {
+		this.#refuseChanges()
+		await this.flush()
+		// (Changes made since the flush began are unsaved, and fine: the section's save doesn't carry them.)
+		if (this.error) throw new Error(`the annotations couldn’t be saved first: ${this.error}`)
+		let failure: unknown = null
+		this.#queue = this.#queue.then(() => this.#writeSection(section)).catch((error: unknown) => void (failure = error))
+		await this.#queue
+		if (failure) throw failure
+	}
+
+	/**
+	 * Changes the companion and saves it now (a comment's pin put in or taken out), rather than 1.5 s later.
+	 * @throws when changes are refused, or the save failed (the change stays, and is tried again with the
+	 *   store's other changes: the caller takes it back when it must not stay)
+	 */
+	async saveChange(edit: (companion: Companion) => Companion, origin: unknown = null): Promise<void> {
+		// (`change` refuses exactly when `#refuseChanges` throws, so its answer needs no second check.)
+		this.#refuseChanges()
+		this.change(edit, origin)
+		await this.flush()
+		if (this.error) throw new Error(`the annotations couldn’t be saved: ${this.error}`)
+	}
+
+	/** @throws when changes are refused now: the store closed, or read-only (the reason said). */
+	#refuseChanges(): void {
+		if (this.#closed) throw new Error('This PDF is no longer open')
+		if (this.readOnly) throw new Error(this.notesMissing ? 'Some of this PDF’s notes aren’t on this device yet' : 'The annotations can’t be changed now: they wait for the PDF they belong to')
+	}
+
+	/**
+	 * Applies section edits to the main note on disk (`writeComments`). The note's block is never touched. When the
+	 * note is as this store knows it, it knows the result as its own; otherwise (changed elsewhere, its event not
+	 * heard yet) the result is left to arrive as a change made elsewhere, which merges that change. A note that is
+	 * sync's placeholder (`downloaded`, `wholeHere`, `#mayBePlaceholder` with `lostToPlaceholder`) is never
+	 * written: it is waited for (`#notHere`), as `#writeNote` does.
+	 */
+	async #writeSection(section: (text: string) => readonly Edit[]): Promise<void> {
+		const notHere = (file: TFile) => {
+			this.#notHere(mainPart, file)
+			return new Error(`${file.name} isn’t on this device yet (sync on demand)`)
+		}
+		// (A part not here doesn't matter: only the main note's section is written, and it is checked below.)
+		const known = this.#notes.get(mainPart) ?? this.#arrived(mainPart)
+		if (!known) return this.#createForComments(section)
+		if (!(await downloaded(known.file.path))) throw notHere(known.file)
+		await this.app.vault.process(known.file, (current) => {
+			if (!wholeHere(mainPart, known.file.path, current) || this.#mayBePlaceholder(mainPart, current)) throw notHere(known.file)
+			const edits = section(current)
+			if (!edits.length) return current
+			const written = applyEdits(current, edits)
+			if (current === known.text || current === known.lastWritten) {
+				known.text = written
+				known.lastWritten = written
+			}
+			return written
+		})
+		this.#announceText()
+	}
+
+	/** The PDF's first note, made for a comment: its block empty (unsaved annotations follow in their own save), and the section. */
+	async #createForComments(section: (text: string) => readonly Edit[]): Promise<void> {
+		if (this.app.vault.getFileByPath(this.pdf.path) !== this.pdf) throw new Error(`“${this.pdf.name}” is no longer in the vault`)
+		const empty: Companion = { ...emptyCompanion(), header: this.companion.header }
+		const base = writeCompanionNote(null, empty, this.app.metadataCache.fileToLinktext(this.pdf, this.path, false))
+		const text = applyEdits(base, section(base))
+		const file = await this.app.vault.create(this.path, text)
+		this.#notes.set(mainPart, { file, text, lastWritten: text, companion: empty })
+		this.exists = true
+		this.#announceText()
+	}
+
+	/** Tells `onNoteText` listeners when the main note's text differs from what they were last told. */
+	#announceText(): void {
+		const text = this.noteText
+		if (text === this.#toldText) return
+		this.#toldText = text
+		for (const listener of [...this.#textListeners]) listener()
+	}
+
+	/**
+	 * Searches one annotation's quote again in the PDF as it is now and places it where it is found (the Notes
+	 * tab's *Search for its quote again*, `placeOneAgain`): exactly, off both lists; approximately, under
+	 * *Check this*; not at all, left as it was.
+	 * @returns the outcome; `refused` when changes are refused (`readOnly`) or no pane can read the PDF's text
+	 */
+	async placeOneAgain(id: string): Promise<PlaceAgainOutcome | 'refused'> {
+		const texts = this.texts
+		if (this.readOnly || this.#closed || !texts) return 'refused'
+		const { prepared, quadsOf } = await this.#searchable(texts)
+		let outcome: PlaceAgainOutcome = 'no-quote'
+		// (Worked out from the companion as it is when the change lands, not as it was before the texts were read.)
+		const changed = this.change((c) => {
+			const result = placeOneAgain(c, id, prepared, quadsOf)
+			outcome = result.outcome
+			return result.companion
+		})
+		return changed ? outcome : 'refused'
+	}
+
+	/** Confirms a *Check this* annotation where it is (*It's right*): its flag goes. False when changes are refused. */
+	confirmPlaced(id: string): boolean {
+		return this.change((c) => confirmPlaced(c, id))
+	}
+
+	/** Writes unsaved changes now (a pane closing, the plugin unloading); a failure is tried again later. */
+	flush(): Promise<void> {
+		if (this.#timer !== null) clearTimeout(this.#timer)
+		this.#timer = null
+		this.#queue = this.#queue.then(() => this.#write()).then(
+			() => {
+				this.#failures = 0
+				this.error = null
+			},
+			(error: unknown) => this.#failed(error)
+		)
+		return this.#queue
+	}
+
+	/** A save failed: kept unsaved, said once, and tried again, waiting longer each time, while the store is open. */
+	#failed(error: unknown): void {
+		const message = error instanceof Error ? error.message : String(error)
+		this.#failures++
+		this.error = message
+		console.error(`[Oxidian] PDFs: ${this.path} could not be saved (attempt ${this.#failures})`, error)
+		if (this.#failures === 1) this.#say(`The annotations of “${this.pdf.name}” couldn’t be saved: ${message}. Trying again.`)
+		if (this.#closed) return
+		this.#timer = setTimeout(
+			() => {
+				this.#timer = null
+				void this.flush()
+			},
+			Math.min(maxRetryDelay, saveDelay * 2 ** (this.#failures - 1))
+		)
+	}
+
+	/** The PDF file changed (a new version arrived, or a page tool wrote it): check it against the note again. */
+	pdfChanged(): Promise<void> {
+		return this.#checkVersion()
+	}
+
+	/**
+	 * *Try again*: asks sync again for the notes that couldn't be downloaded, and says so when some still can't
+	 * be (an explicit request is always answered). On its own the store asks again only when sync connects again
+	 * (`#reconnected`), never on `pdfChanged`: the view awaits that on every open, right after the store's own load
+	 * asked, and a download that can't reach the server may take long.
+	 */
+	async retry(): Promise<void> {
+		await this.#fetchMissing()
+		await this.#checkVersion()
+		if (this.#missing.size) this.#say(`Some notes of “${this.pdf.name}” still couldn’t be downloaded, so its annotations stay read-only. Check that this device is online, then try again.`)
+	}
+
+	/** Sync connected again: the notes that couldn't be downloaded are asked for (said only if asked by hand). */
+	#reconnected(): void {
+		if (!this.#missing.size) return
+		this.#fetchMissing()
+			.then(() => this.#checkVersion())
+			.catch((error: unknown) => console.error(`[Oxidian] PDFs: the notes of ${this.pdf.path} couldn’t be asked for again after sync reconnected`, error))
+	}
+
+	/* ── Reading ─────────────────────────────────────────────────────────── */
+
+	async #load(): Promise<void> {
+		const files = companionFiles(this.app.vault, this.pdf.path)
+		// In use while the PDF is open: sync's clean-up of unused files leaves them meanwhile.
+		for (const file of files.values()) markUsed(file.path)
+		const unsure: [PartKey, TFile][] = []
+		for (const [key, file] of files) {
+			const text = (await downloaded(file.path)) ? await this.app.vault.read(file) : null
+			if (text === null || !wholeHere(key, file.path, text)) {
+				this.#missing.add(key)
+				this.#sayMissing()
+			} else if (key === mainPart && text === frontmatterBlock(text)) {
+				// Its frontmatter alone: maybe sync's placeholder of it, still recorded at its old path while a move of
+				// the PDF waits in sync's queue. Asked of the queue once loaded (`#notHere`). A note holding more (its
+				// comments) isn't asked, so every open doesn't wait on sync's queue. → GOTCHA: what that leaves open: a
+				// placeholder something wrote into while offline (comments) is taken if the PDF is opened while a move
+				// of it waits in sync's queue. The design doc tells other features never to write into one.
+				this.#missing.add(key)
+				unsure.push([key, file])
+			} else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
+		}
+		if (this.#notes.size) {
+			this.exists = this.#notes.has(mainPart)
+			this.#set(this.#base(), null)
+		}
+		this.#announceText()
+		await this.#checkVersion()
+		for (const [key, file] of unsure) this.#notHere(key, file)
+	}
+
+	/**
+	 * A note that isn't whole here any more (sync's on demand cleared it): never taken for a note emptied. The
+	 * annotations are read-only until it is downloaded again; its download's change brings it back.
+	 */
+	#notHere(key: PartKey, file: TFile): void {
+		this.#missing.add(key)
+		this.status = 'waiting'
+		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction,
+		// or a move of the PDF, that it holds.)
+		downloadQueued(file.path)
+			.then(async (done) => {
+				if (!done) {
+					console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
+					return this.#sayMissing()
+				}
+				if (await this.#arrive(key, file)) await this.#checkVersion()
+			})
+			.catch((error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded or read`, error))
+	}
+
+	/**
+	 * A note waited for that should be whole now (downloaded, or never sync's): read, and taken when it is. Its
+	 * download's change event usually brought it in already; a main note sync never held, whose block was taken
+	 * out by hand, arrives only here (no download writes it).
+	 * @returns whether it was the last note waited for (the PDF is to be checked again)
+	 */
+	async #arrive(key: PartKey, file: TFile): Promise<boolean> {
+		if (!this.#missing.has(key)) return false
+		const text = await this.app.vault.read(file)
+		// (A main note is whole as it is, block or none; a part needs its block. Asked after the read: a note
+		// cleared again meanwhile is waited for still.)
+		if (!this.#missing.has(key) || !wholeHere(key, file.path, text)) return false
+		this.#missing.delete(key)
+		if (text !== this.#notes.get(key)?.text) this.#take(key, file, text)
+		return !this.#missing.size
+	}
+
+	/**
+	 * Asks sync again for each note that isn't whole here, and takes those that come down. Asked of sync's queue,
+	 * never of its record alone: a move of the PDF waiting there hasn't moved the record of a placeholder yet, so
+	 * the record at the new path says "whole" for a note that isn't.
+	 */
+	async #fetchMissing(): Promise<void> {
+		for (const key of [...this.#missing]) {
+			const file = this.app.vault.getFileByPath(partPath(this.pdf.path, key))
+			if (file && (await downloadQueued(file.path))) await this.#arrive(key, file)
+		}
+	}
+
+	/** Says once why the annotations are read-only while some notes aren't on this device. */
+	#sayMissing(): void {
+		if (this.#saidMissing) return
+		this.#saidMissing = true
+		this.#say(`Some notes holding the annotations of “${this.pdf.name}” aren’t on this device yet (sync keeps them on demand) and couldn’t be downloaded, so the annotations can’t be changed until they are. Choose “Try again” above the pages once you’re online.`)
+	}
+
+	/**
+	 * The companion the notes on disk hold together (empty with no note).
+	 * @param notes - what each holds: as last read or written, unless given
+	 */
+	#base(notes: ReadonlyMap<PartKey, Companion> = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))): Companion {
+		if (!notes.size) return emptyCompanion()
+		return joinCompanion(notes, writtenTimes(this.#notes))
+	}
+
+	/**
+	 * Whether the main note's text may be sync's placeholder of it although sync's record, kept by path, doesn't
+	 * say so yet: sync writes an eviction before it records it, and records a move of the PDF (the note follows
+	 * it) only when its queue gets to it. A placeholder is the note's frontmatter alone, properties and all, so a
+	 * text with no annotations block is suspect when the note is waited for already, when the note had a block, or,
+	 * for a note made for comments first, when it is exactly the frontmatter of what it held. Such a text is
+	 * waited for (`#notHere`), never taken for every annotation deleted, and taken once sync's queue answers
+	 * (`#arrive`): its answer comes after any eviction or move it holds. The same text written by hand (the block
+	 * taken out, the note emptied to its frontmatter) waits that long too, which is the queue's time, however long
+	 * it is busy.
+	 */
+	#mayBePlaceholder(key: PartKey, text: string): boolean {
+		if (key !== mainPart || findFencedBlocks(text).length) return false
+		if (this.#missing.has(key)) return true
+		const known = this.#notes.get(key)
+		return !!known && lostToPlaceholder(known.text, text)
+	}
+
+	/** Whether the notes are in parts now. */
+	#isSplit(): boolean {
+		for (const key of this.#notes.keys()) if (key !== mainPart) return true
+		return false
+	}
+
+	/** Compares the local PDF with the note's header, and acts on it (see the file's notes). */
+	async #checkVersion(): Promise<void> {
+		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is. (Said where a
+		// download is known to have failed, not here: a note may only be waiting for sync's queue to answer.)
+		if (this.#missing.size) {
+			this.status = 'waiting'
+			return
+		}
+		const header = this.companion.header
+		// Nothing recorded to compare with: no hashing needed until the first save.
+		if (!header.sha256) {
+			this.status = 'ready'
+			return
+		}
+		const local = await this.#fingerprint()
+		this.#sha = local?.sha256 ?? null
+		const state = pdfVersionState(this.companion.header, this.#sha)
+		if (state === 'behind' || state === 'waiting') {
+			this.status = 'waiting'
+			return
+		}
+		if (state === 'changed' && local) await this.#placeAgain(local)
+		this.status = 'ready'
+	}
+
+	/** The PDF itself changed: every quote searched for again, the change recorded and written. */
+	async #placeAgain(local: PdfFingerprint): Promise<void> {
+		const texts = this.texts
+		if (!texts) return
+		const { prepared, quadsOf } = await this.#searchable(texts)
+		const next = placeAgain(this.companion, prepared, { id: newId(), sha256: local.sha256, size: local.size, count: texts.count }, quadsOf)
+		this.#pending = true
+		this.#set(next, null)
+		const { couldntPlace, checkThis } = problemsOf(next)
+		if (couldntPlace.length || checkThis.length) this.#say(`This PDF changed. Annotations were placed again: ${checkThis.length} to check, ${couldntPlace.length} couldn’t be placed (see the Notes tab).`)
+		await this.flush()
+	}
+
+	/** The PDF's page texts ready for finding quotes in, and a found quote's rectangles from its page's text runs. */
+	async #searchable(texts: PageTexts): Promise<{ prepared: PreparedPages; quadsOf: (match: QuoteMatch) => UserRect[] | undefined }> {
+		const [prepared, pages] = await Promise.all([texts.all(), texts.pages()])
+		const quadsOf = (match: QuoteMatch) => {
+			const page = pages[match.page - 1]
+			return page ? matchRects(page, match.start, match.end) : undefined
+		}
+		return { prepared, quadsOf }
+	}
+
+	async #fingerprint(): Promise<PdfFingerprint | null> {
+		for (const source of this.#sources) return source.fingerprint()
+		return null
+	}
+
+	#say(message: string): void {
+		for (const source of this.#sources) return source.say(message)
+	}
+
+	/* ── Changes on disk ─────────────────────────────────────────────────── */
+
+	/** Which of the PDF's notes this file is, by the file read or written; null for any other file. */
+	#keyOfFile(file: TAbstractFile): PartKey | null {
+		for (const [key, note] of this.#notes) if (note.file === file) return key
+		return null
+	}
+
+	/** Which note a file is: one read or written, or one appearing at a note's path where the store knows none. */
+	#keyOf(file: TAbstractFile): PartKey | null {
+		const known = this.#keyOfFile(file)
+		if (known !== null) return known
+		const key = partOfPath(this.pdf.path, file.path)
+		return key !== null && !this.#notes.has(key) ? key : null
+	}
+
+	#diskChanged(file: TAbstractFile): void {
+		// (A change while the constructor is still reading, a download it asked for: `#load` reads the file after it.)
+		if (this.#keyOf(file) === null || this.#closed || !this.ready) return
+		void this.ready.then(async () => {
+			const key = this.#keyOf(file)
+			if (key === null) return
+			const text = await this.app.vault.read(file as TFile)
+			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
+			if (!wholeHere(key, file.path, text) || this.#mayBePlaceholder(key, text)) return this.#notHere(key, file as TFile)
+			const arrived = this.#missing.delete(key)
+			const known = this.#notes.get(key)
+			if (text === (known?.text ?? '') || text === known?.lastWritten) {
+				if (!known) this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion: readCompanionNote(text).companion })
+			} else {
+				// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
+				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
+				this.#take(key, file as TFile, text)
+			}
+			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
+			if (arrived && !this.#missing.size) await this.#checkVersion()
+		})
+	}
+
+	/**
+	 * Takes a note's text as changed elsewhere: shown as is, or merged with unsaved changes here. It is that
+	 * note's own change (`withNoteChange`), against what the store knew of it, made to the whole: never the notes
+	 * joined again, which let a copy in another note shadow an edit or a deletion made in this one.
+	 * @param held - met inside a save: what the notes held before it began. The other device changed the disk
+	 *   as it was then; the notes this save wrote since are ours, and go to the conflict copy when theirs stands.
+	 */
+	#take(key: PartKey, file: TFile, text: string, held?: ReadonlyMap<PartKey, Companion>): void {
+		const before = this.companion.header
+		const theirs = readCompanionNote(text).companion
+		const base = this.#base(held)
+		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs)
+		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
+		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
+		this.exists = this.#notes.has(mainPart)
+		this.#takeOutside(result)
+		this.#announceText()
+		// Another device recorded a new PDF (a page tool, or a replacement): is this one behind now?
+		if (result.companion.header.sha256 !== before.sha256) void this.#checkVersion()
+	}
+
+	/**
+	 * Acts on a change found on disk (`outsideChange`): the side not kept goes to a conflict copy, and what's
+	 * shown becomes the result, saved when it differs from the disk (our unsaved changes merged in).
+	 */
+	#takeOutside(result: OutsideChange): void {
+		// The note on disk stands over ours: our latest is the conflict copy.
+		const copy = result.conflictCopy && !result.write ? this.companion : result.conflictCopy
+		if (copy) void this.#writeConflictCopy(copy)
+		this.#pending = result.write
+		if (!same(result.companion, this.companion)) this.#set(result.companion, null)
+		if (this.#pending) this.#schedule()
+	}
+
+	/** A note was deleted, or renamed to something that isn't a companion note's name: it has left the PDF. */
+	#left(key: PartKey): void {
+		if (this.#closed) return
+		this.#missing.delete(key)
+		this.#notes.delete(key)
+		this.exists = this.#notes.has(mainPart)
+		this.#announceText()
+		// Unsaved changes make a new note; without any, its annotations went with it. The header stays, so new
+		// annotations keep the page numbering and the PDF version it records.
+		if (!this.#pending) this.#set({ ...this.#base(), header: this.companion.header }, null)
+	}
+
+	/* ── Writing ─────────────────────────────────────────────────────────── */
+
+	#schedule(): void {
+		if (this.#closed) return
+		if (this.#timer !== null) clearTimeout(this.#timer)
+		this.#timer = setTimeout(() => {
+			this.#timer = null
+			void this.flush()
+		}, saveDelay)
+	}
+
+	/**
+	 * Saves what's shown, in passes: a pass that finds a note changed elsewhere leaves it as it is and merges it
+	 * (`#take`), and the next pass writes the merge, so a save never ends with the notes behind what's shown.
+	 */
+	async #write(): Promise<void> {
+		for (let pass = 0; this.#pending && pass < writePasses; pass++) if (!(await this.#writePass())) return
+		// (Changes kept arriving between passes: the next save goes on from what they show.)
+		if (this.#pending) this.#schedule()
+	}
+
+	/**
+	 * One pass of a save (`#write`): the notes written in the order that never leaves an annotation in no note
+	 * (`noteWrites`), each through `vault.process` and only while it is as this store last read or wrote it; then
+	 * the parts no longer used emptied (`#emptyParts`).
+	 * @returns whether another pass is needed now (a note was found changed elsewhere, and its merge is unsaved)
+	 * @throws when a note isn't whole on this device (the save is tried again later)
+	 */
+	async #writePass(): Promise<boolean> {
+		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
+		await this.#stamp()
+		const companion = this.companion
+		if (!this.#notes.has(mainPart)) this.#arrived(mainPart)
+		const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, this.path, false)
+		if (!this.#notes.size) {
+			await this.#create(companion, linkpath)
+			return false
+		}
+		// (Which side of two renumberings goes with this PDF is decided by its SHA-256.)
+		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
+		const split = keepsSplit([...this.#notes.values()].reduce((sum, note) => sum + note.text.length, 0), this.#isSplit())
+		const layout = layoutCompanion(companion, split)
+		const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
+		for (const { key, companion: note } of noteWrites(held, layout)) {
+			const known = this.#notes.get(key) ?? this.#arrived(key)
+			if (!known) {
+				await this.#createNote(key, note, linkpath)
+				continue
+			}
+			const theirs = await this.#writeNote(key, known, note, linkpath)
+			if (theirs === null) continue
+			this.#take(key, known.file, theirs, held)
+			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
+			if (!this.#pending && this.#behind(split)) this.#pending = true
+			return this.#pending
+		}
+		await this.#emptyParts(layout, linkpath)
+		this.exists = this.#notes.has(mainPart)
+		// Changes made while the write was under way are still unsaved (and have their own save coming).
+		this.#pending = this.companion !== companion
+		// A part kept because it changed elsewhere meanwhile: emptied by the next save, once its change is merged.
+		if (!this.#pending && this.#behind(split)) {
+			this.#pending = true
+			this.#schedule()
+		}
+		return false
+	}
+
+	/**
+	 * Writes one note, if it is as this store last read or wrote it.
+	 * @returns null when written; else its text on disk, changed elsewhere and not yet heard of (left as it is)
+	 * @throws when it isn't whole on this device (sync's on demand cleared it, and it can't be downloaded)
+	 */
+	async #writeNote(key: PartKey, known: KnownNote, companion: Companion, linkpath: string): Promise<string | null> {
+		const notHere = () => {
+			this.#notHere(key, known.file)
+			return new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
+		}
+		if (!(await downloaded(known.file.path))) throw notHere()
+		let theirs: string | null = null
+		let note = companion
+		const written = await this.app.vault.process(known.file, (current) => {
+			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
+			// its own text, and never taken for every annotation in it deleted.
+			if (!wholeHere(key, known.file.path, current) || this.#mayBePlaceholder(key, current)) throw notHere()
+			if (current !== known.text && current !== known.lastWritten) {
+				theirs = current
+				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)
+				known.lastWritten = current
+				return current
+			}
+			if (key === mainPart) note = this.#pinsWithThreads(companion, current)
+			const text = writeCompanionNote(current, note, linkpath)
+			known.lastWritten = text
+			return text
+		})
+		if (theirs !== null) return theirs
+		known.text = written
+		known.companion = note
+		this.#dropUnwritten(companion, note)
+		this.#announceText()
+		return null
+	}
+
+	/**
+	 * The main note's companion without the pins it would add for a thread with no lines in `text`, the note it is
+	 * written over (`linelessNewPins`): the one place every pin passes on its way to disk, checked in the same turn
+	 * as the write, so a thread deleted on another device just before is never given a pin of nothing.
+	 * → NOTE: two devices placing and deleting one thread at the same moment can still meet in sync's merge as a
+	 *   pin without lines; no writer on one device can prevent that.
+	 */
+	#pinsWithThreads(companion: Companion, text: string | null): Companion {
+		const lineless = linelessNewPins(companion, text)
+		if (!lineless.size) return companion
+		console.warn(`[Oxidian] PDFs: ${lineless.size} comment pin(s) not saved into ${this.path}: their threads have no lines there`)
+		return { ...companion, annotations: companion.annotations.filter((a) => !lineless.has(a.id)) }
+	}
+
+	/** Pins a save left out (`#pinsWithThreads`) leave what's shown too, so it doesn't save them again. */
+	#dropUnwritten(meant: Companion, written: Companion): void {
+		if (meant === written) return
+		const kept = new Set(written.annotations.map((a) => a.id))
+		const dropped = new Set(meant.annotations.filter((a) => !kept.has(a.id)).map((a) => a.id))
+		this.#set({ ...this.companion, annotations: this.companion.annotations.filter((a) => !dropped.has(a.id)) }, null)
+	}
+
+	/**
+	 * A note that arrived at a note's path before its event did: this PDF's, kept as known with its text unread,
+	 * so whatever it holds is taken as a change made elsewhere when it's written. Null when there's none.
+	 */
+	#arrived(key: PartKey): KnownNote | null {
+		const file = this.app.vault.getFileByPath(partPath(this.pdf.path, key))
+		if (!file) return null
+		const known: KnownNote = { file, text: '', lastWritten: null, companion: emptyCompanion() }
+		this.#notes.set(key, known)
+		return known
+	}
+
+	/**
+	 * Whether a note on disk holds other annotations than the companion shown would write to it.
+	 * @param split - the layout the save used (not whether parts exist: a join leaves them until it empties them)
+	 */
+	#behind(split: boolean): boolean {
+		const layout = layoutCompanion(this.companion, split)
+		for (const [key, note] of layout) {
+			const known = this.#notes.get(key)
+			if (known ? !sameNote(known.companion, note) : !isEmptyCompanion(note)) return true
+		}
+		for (const [key, known] of this.#notes) if (key !== mainPart && !layout.has(key) && !isEmptyCompanion(known.companion)) return true
+		return false
+	}
+
+	/**
+	 * A note a save makes: the PDF's first, or a part (the companion just split, or ink reached a new range of
+	 * pages). Its create event is handled after this, and finds the text written.
+	 */
+	async #createNote(key: PartKey, companion: Companion, linkpath: string): Promise<void> {
+		// (A main note made by a save has no comments section yet: no pin it holds would have its thread.)
+		const note = key === mainPart ? this.#pinsWithThreads(companion, null) : companion
+		const text = writeCompanionNote(null, note, linkpath)
+		const file = await this.app.vault.create(partPath(this.pdf.path, key), text)
+		this.#notes.set(key, { file, text, lastWritten: text, companion: note })
+		this.#dropUnwritten(companion, note)
+		this.#announceText()
+	}
+
+	/**
+	 * Parts the companion no longer uses (it joined, or their annotations went elsewhere): moved to the trash, or,
+	 * holding text of their own (comments, the person's writing), kept with their annotations block emptied
+	 * (said once). A part changed elsewhere since it was read stays as it is: its change is merged when its event
+	 * arrives, and the next save empties it. One that isn't whole here is never touched.
+	 */
+	async #emptyParts(layout: ReadonlyMap<PartKey, Companion>, linkpath: string): Promise<void> {
+		for (const [key, known] of [...this.#notes]) {
+			if (key === mainPart || layout.has(key)) continue
+			// One sync holds as a placeholder that can't come down now: waited for, so saves stop asking.
+			if (!(await downloaded(known.file.path))) {
+				this.#missing.add(key)
+				this.status = 'waiting'
+				this.#sayMissing()
+				continue
+			}
+			const current = await this.app.vault.read(known.file)
+			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, known.file.path, current)) continue
+			const emptied = writeCompanionNote(current, { ...emptyCompanion(), header: known.companion.header }, linkpath)
+			if (!holdsOwnText(emptied)) {
+				this.#notes.delete(key)
+				await moveToTrash(this.app, known.file)
+				continue
+			}
+			if (emptied !== current) {
+				const written = await this.app.vault.process(known.file, (now) => (now === current ? emptied : now))
+				if (written === emptied) Object.assign(known, { text: emptied, lastWritten: emptied, companion: readCompanionNote(emptied).companion })
+			}
+			if (!this.#saidKept.has(key)) this.#say(`“${known.file.name}” holds text of its own, so it was kept; its annotations are in the other notes of “${this.pdf.name}”.`)
+			this.#saidKept.add(key)
+		}
+	}
+
+	/** The PDF's first note, made with what there is (nothing, while there are no annotations). */
+	async #create(companion: Companion, linkpath: string): Promise<void> {
+		if (isEmptyCompanion(companion)) {
+			this.#pending = false
+			return
+		}
+		// Its PDF was deleted while the change waited to be saved: no note is made for a PDF that isn't there.
+		if (this.app.vault.getFileByPath(this.pdf.path) !== this.pdf) {
+			this.#pending = false
+			this.#say(`The last annotations of “${this.pdf.name}” weren’t saved: the PDF was deleted.`)
+			return
+		}
+		await this.#createNote(mainPart, companion, linkpath)
+		this.exists = true
+		this.#pending = this.companion !== companion
+	}
+
+	/** The header records the PDF the annotations are placed against, on the first save. */
+	async #stamp(): Promise<void> {
+		if (this.companion.header.sha256) return
+		const local = await this.#fingerprint()
+		if (!local) return
+		this.#sha = local.sha256
+		const pages = this.#sources.values().next().value?.pageCount()
+		const current = this.companion
+		this.companion = { ...current, header: { ...current.header, sha256: local.sha256, size: local.size, ...(pages ? { pages } : {}) } }
+	}
+
+	/** The other side of two renumberings, written to a copy beside the note (`#writeCopy`), and said. */
+	async #writeConflictCopy(copy: Companion): Promise<void> {
+		const path = await this.#writeCopy(copy)
+		if (path) this.#say(`Pages of ${this.pdf.name} were reorganised on two devices at once. The other version of its annotations is in “${path.split('/').pop()}”.`)
+	}
+
+	/**
+	 * Changes the store couldn't save as it closes (a note isn't on this device, a file stays locked): kept in a
+	 * copy beside the note (`#writeCopy`) rather than lost with the store, and said through the view that is
+	 * closing, the only one left to say it.
+	 */
+	async #keepUnsaved(source: CompanionSource): Promise<void> {
+		const why = this.error ?? 'they kept changing elsewhere'
+		const path = await this.#writeCopy(this.companion)
+		if (!path) return source.say(`The last annotations of “${this.pdf.name}” couldn’t be saved (${why}), and were lost.`)
+		source.say(`The last annotations of “${this.pdf.name}” couldn’t be saved (${why}). Everything shown when it closed is in “${path.split('/').pop()}”, beside its notes.`)
+	}
+
+	/**
+	 * Writes a companion to a new note beside the PDF's (`… (conflict <time>).md`, numbered when that name is
+	 * taken, so never over another copy).
+	 * @returns the copy's path; null when it couldn't be written (logged)
+	 */
+	async #writeCopy(copy: Companion): Promise<string | null> {
+		const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '')
+		let path = conflictCopyPath(this.path, stamp)
+		for (let n = 2; this.app.vault.getFileByPath(path); n++) path = conflictCopyPath(this.path, `${stamp} ${n}`)
+		try {
+			const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, path, false)
+			await this.app.vault.create(path, writeCompanionNote(null, copy, linkpath))
+			return path
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the copy ${path} could not be written`, error)
+			return null
+		}
+	}
+
+	/** Replaces the companion and tells every listener. */
+	#set(companion: Companion, origin: unknown): void {
+		this.companion = companion
+		for (const listener of this.#listeners) listener(companion, origin)
+	}
+}

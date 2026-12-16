@@ -4,8 +4,9 @@ import { readBlocks, type Span } from './blocks'
 import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
 import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
-import { pageLayout } from './page'
-import { hasComparison, parseStrict, variablesOf } from './expression'
+import { pageLayout, type PageLayout } from './page'
+import { assignmentLine, boldSpan, parseEquation } from './equation'
+import { parseStrict } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, refusedValue, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
 import { answerPlaceAfterMaths, equalsInMaths, operandText, type Operand } from './latex/calculate'
@@ -173,9 +174,7 @@ export interface DrawingScan {
 	texts: { id: string; scan: Scan }[]
 }
 
-// `\$` is accepted too, for when a plain `$` would be read as the start of inline maths. The expression
-// keeps the spaces after `=`: they tell `$x = =10%` (a formula value) from `$x ==10%` (see `formulaValue`).
-const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=(.*?)\\s*$`, 'u')
+// (An assignment line, a bold span and an equation are read by `equation.ts`'s rules.)
 // Spacing is `[ \t]`, never `\s`: an assignment must stay on one line (a `\s` here once matched from one
 // line's closing `**` across `$x =` on the next line to a later `**`). And like Markdown, an opening
 // marker is directly followed by the text (`**$x`), so a closing `**` followed by a space
@@ -191,7 +190,6 @@ const plainAssignment = new RegExp(
 	`^(${linePrefixSource})(\\\\?\\$(${variableNameSource})[ \\t]*=(?!>)(.*?))[ \\t]*$`,
 	'u'
 )
-const boldSpan = /(\*\*|__)(?=[^\s*_])((?:(?!\1)[^\n])+?)\1/g
 // A drawing note's text section only repeats the drawing's texts for search; the drawing block is what counts.
 const sectionPatterns = [textSectionPattern, valuesSectionPattern]
 // A `%%` comment starting a line is a block (blocks.ts). One starting later is closed by the next `%%`,
@@ -275,30 +273,15 @@ export function formulaValue(expression: string): string | null {
 	return isValue(text) ? text : null
 }
 
+// (Its callers import it from here, as before the rules moved to `equation.ts`.)
+export { parseEquation }
+
 /**
  * Whether a value written with its own `=` is one: a formula, or one the grammar refuses with a reason (`=10 % 3`),
  * which the assignment then holds as that error rather than holding nothing (`evaluate.ts` `assignedValue`).
  */
 const isValue = (formula: string) => isFormulaValue(formula) || refusedValue(formula) !== null
 
-/**
- * `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. A side
- * that compares (`$a < $b = 3`) is TRUE or FALSE, so the line is no equation.
- */
-export function parseEquation(text: string): { left: string; right: string } | null {
-	const content = text.trim()
-	if (assignmentLine.test(content)) return null
-	const parts = content.split('=')
-	if (parts.length !== 2) return null
-	const [left, right] = parts.map((p) => p.trim())
-	if (!left || !right || /[!<>]$/.test(left)) return null
-	const l = parseStrict(left)
-	const r = parseStrict(right)
-	if (!l || !r || hasComparison(l) || hasComparison(r)) return null
-	const all = () => true
-	const used = variablesOf(r, all, variablesOf(l, all))
-	return used.size > 0 ? { left, right } : null
-}
 
 /** Finds assignments, equations, `{{...}}` references and `... =` calculations in a Markdown note, in order. */
 export function scan(text: string): Scan {
@@ -379,20 +362,36 @@ export function scan(text: string): Scan {
 	// Obsidian shows a raw HTML block's text as is: `**` there isn't bold, and nothing in it assigns.
 	const inHtml = anyIn(spanMask(text.length, blocks.html))
 	const inTable = anyIn(spanMask(text.length, blocks.tableRows))
+	// A statement whose `=` the page shows nowhere (in a link's destination, a wikilink's target or an embed, a
+	// link's title, an HTML tag; see page.ts) is none, as no `{{…}}` calculation there is below: a file name in
+	// every link to it (`[[Report__$total + 1 = 3__.pdf]]`, a PDF's name being the downloader's choice) assigns
+	// nothing. By its `=`, not its whole span: a value holding a tag (`$x = <expression>`) still assigns. Worked
+	// out only when there is a statement to judge.
+	let layout: PageLayout | null = null
+	const layoutOf = () => (layout ??= pageLayout(text, paragraphs, inline.at))
+	const equalsShownNowhere = ({ start, end }: { start: number; end: number }) => {
+		const equals = text.indexOf('=', start)
+		return equals !== -1 && equals < end && layoutOf().hidden[equals] === 1
+	}
 	// Inline maths or code is not Markdown: a bold assignment or equation inside it (`see $y + **\$x = 3**$`)
 	// shows as maths. In a table cell, one maths merely touches does too (`| **$x = 3** and $y$ |`).
-	const notBold = ({ start, end, source }: { start: number; end: number; source: AssignmentSource }) =>
-		inHtml(start, end) ||
-		(source === 'bold' && (inline.isInside(start, end) || (inTable(start, end) && inline.touches(start, end))))
+	const notBold = (statement: { start: number; end: number; source: AssignmentSource }) => {
+		const { start, end, source } = statement
+		return (
+			inHtml(start, end) ||
+			(source === 'bold' &&
+				(inline.isInside(start, end) || (inTable(start, end) && inline.touches(start, end)) || equalsShownNowhere(statement)))
+		)
+	}
 	removeWhere(assignments, notBold)
 	removeWhere(equations, notBold)
 
 	// A line holding code, a comment or a bold assignment or equation is prose around them, not a plain
-	// assignment; a raw HTML line or a table row is neither.
+	// assignment; a raw HTML line or a table row is neither, nor one whose `=` the page shows nowhere.
 	const inBold = anyIn(spanMask(text.length, [...assignments, ...equations].map((s) => ({ from: s.start, to: s.end }))))
 	const isTaken = (from: number, to: number) =>
 		isSkipped(from, to) || inBold(from, to) || inHtml(from, to) || inTable(from, to)
-	assignments.push(...plainAssignments(text, isTaken, inline))
+	assignments.push(...plainAssignments(text, isTaken, inline).filter((assignment) => !equalsShownNowhere(assignment)))
 
 	// A `{{…}}` calculation touching inline maths or code read across a paragraph's lines (as Reading view
 	// reads them, and as plain assignments are judged) is shown as that, so it assigns nothing:
@@ -401,18 +400,18 @@ export function scan(text: string): Scan {
 	// to; see page.ts): what the page doesn't show assigns nothing, as in a raw HTML block. A reference there
 	// keeps showing where Live Preview shows it (it doesn't read maths across lines); Reading view hides it.
 	const braces = findBraces(text)
-	const layout = braces.length ? pageLayout(text, paragraphs, inline.at) : null
+	const bracesLayout = braces.length ? layoutOf() : null
 	const references: Reference[] = []
 	const escaped: Reference[] = []
 	for (const { raw, from, to } of braces) {
 		if (isSkipped(from, to)) continue
 		const target = braceTarget(raw)
 		if (!target) continue
-		const hidden = !!layout?.hidden[from] || inline.touches(from, to)
+		const hidden = !!bracesLayout?.hidden[from] || inline.touches(from, to)
 		if (isInlineCalculation(target) && hidden) continue
 		const brace: Reference = { raw, target, start: from, end: to }
 		if (hidden) brace.hidden = true
-		const footnote = layout?.footnoteAt?.[from]
+		const footnote = bracesLayout?.footnoteAt?.[from]
 		if (footnote) brace.footnote = footnote
 		// `\{{` is text (as auto-escape reads it), and so is any `{{…}}` in a raw HTML block (as Obsidian
 		// shows it): it works nothing out. Reading view shows it as `{{…}}`.
