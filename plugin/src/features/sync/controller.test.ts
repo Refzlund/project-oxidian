@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
+import { localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
+import { MarkdownView } from 'obsidian'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
@@ -180,7 +181,7 @@ describe('the first start of a pairing the setup program made', () => {
 		;(sync as unknown as { welcomeSetupPairing: (e: unknown, s: DeviceState) => Promise<void> }).welcomeSetupPairing = async (_e, s) =>
 			void welcomed.push(s.deviceName)
 		await quietly(() => sync.start(takeFrom))
-		return { sync, welcomed }
+		return { sync, welcomed, env }
 	}
 
 	test('is welcomed once; a store moved off a shared one is not a new pairing', async () => {
@@ -192,18 +193,26 @@ describe('the first start of a pairing the setup program made', () => {
 		await moved.sync.stop()
 	})
 
-	test('sync started again after a stop lets editors bind again', async () => {
-		const { sync } = await started()
+	test('sync started again after a stop opens the note of an editor already open', async () => {
+		const { sync, env } = await started()
 		await sync.stop()
-		let resumed = 0
-		const resume = sync.bindings.resume.bind(sync.bindings)
-		sync.bindings.resume = () => {
-			resumed++
-			resume()
+		env.disk.set('N.md', 'one\n')
+		const cm = { state: { doc: { toString: () => 'one\n' } } }
+		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'N.md' }, editor: { cm }, getMode: () => 'source' })
+		;(env.app.workspace as unknown as { getLeavesOfType: () => unknown[] }).getLeavesOfType = () => [{ view }]
+		const opened: string[] = []
+		const openNote = SyncEngine.prototype.openNote
+		SyncEngine.prototype.openNote = async function (path: string) {
+			opened.push(path)
+			return null
 		}
-		await quietly(() => sync.start())
-		expect(resumed).toBe(1)
-		await sync.stop()
+		try {
+			await quietly(() => sync.start())
+			expect(opened).toEqual(['N.md'])
+		} finally {
+			SyncEngine.prototype.openNote = openNote
+			await sync.stop()
+		}
 	})
 
 	test('editors waiting for their note bind again when sync connects, once per connection', async () => {

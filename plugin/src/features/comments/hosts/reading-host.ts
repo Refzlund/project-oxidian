@@ -249,13 +249,15 @@ export class ReadingHost implements CommentHost {
 		const reason = this.cannotWrite()
 		if (reason) throw new Error(reason)
 		if (change.anchor?.kind === 'add') throw new Error('Comments are placed in Live Preview, not in Reading view.')
-		const cm = (this.view.editor as unknown as { cm?: EditorView } | undefined)?.cm
+		// The editor behind a Reading view is hidden, and nothing reads it (nor is it bound to sync) until the view
+		// switches to editing, which sets it from the file: the write goes to the file then.
+		const cm = this.view.getMode() === 'source' ? (this.view.editor as unknown as { cm?: EditorView } | undefined)?.cm : undefined
 		if (cm) {
 			const host = noteHostOf(cm)
 			if (host) await host.write(change)
 			else writeToEditor(cm, change, this.#ports)
 		} else {
-			// No editor behind this view: the file itself, tags of a deleted thread removed with its lines.
+			// No editor in use behind this view: the file itself, tags of a deleted thread removed with its lines.
 			const removed = change.anchor?.kind === 'remove' ? change.anchor.thread : null
 			await this.#ports.onDevice?.(this.path)
 			await this.#ports.app.vault.process(this.file, (text) => {

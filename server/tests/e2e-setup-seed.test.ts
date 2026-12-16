@@ -4,6 +4,7 @@ import { fromBase64, LIMITS, SETUP_SEED_FILE, type SetupSeedHeader, type SetupSe
 import { Api, claimInvite, generateKeys, keysFrom, MemoryFs, modeFor, type DeviceModeSetting, type LiveNote, type SyncProgress } from '@oxidian/sync-client';
 import { sha256 } from '@oxidian/content';
 import { setSegmentsText } from '@oxidian/notes';
+import type * as Y from 'yjs';
 import { offline, online, randomBytes, snapshot, until, World, type TestDevice } from './harness';
 
 /*
@@ -704,6 +705,75 @@ describe('a bound note closed', () => {
 	}, 60_000);
 });
 
+describe('a bound editor let go while it stays on its note (sync stopping, a line break it cannot show, a closed note)', () => {
+	/**
+	 * Laptop and phone sharing `Notes/n.md` (`start`); the phone's editor bound to it, typing through the document:
+	 * `typed` runs with the note's text, Obsidian's save and another program's write, and returns what Obsidian
+	 * last saved.
+	 */
+	async function letGoBound(start: string, typed: (text: Y.Text, save: (s: string) => void, write: (s: string) => void) => string) {
+		world = new World();
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('Notes/n.md', start);
+		await online(laptop);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		await world.settle();
+		const live = (await phone.engine.openNote('Notes/n.md'))!;
+		const write = (text: string) => phone.fs.put('Notes/n.md', text);
+		const saved = typed(
+			live.segments()[0],
+			(text) => {
+				write(text);
+				phone.engine.fileChanged('Notes/n.md');
+			},
+			write
+		);
+		await phone.engine.idle();
+		live.release(saved);
+		await phone.engine.idle();
+		await world.settle();
+		return { laptop, phone };
+	}
+
+	test('the document a keystroke ahead of the save, on the same line: the keystroke kept, no conflict copy', async () => {
+		const { laptop, phone } = await letGoBound('one\n', (text, save) => {
+			text.insert(3, ' x');
+			save('one x\n');
+			text.insert(5, 'y');
+			return 'one x\n';
+		});
+		for (const device of [phone, laptop]) {
+			expect(device.fs.text('Notes/n.md')).toBe('one xy\n');
+			expect(conflicts(device)).toEqual([]);
+		}
+	}, 60_000);
+
+	test('a deleted line saved, then undone: the undo stands on every device', async () => {
+		const { laptop, phone } = await letGoBound('one\ntwo\n', (text, save) => {
+			text.delete(4, 4);
+			save('one\n');
+			text.insert(4, 'two\n');
+			return 'one\n';
+		});
+		for (const device of [phone, laptop]) {
+			expect(device.fs.text('Notes/n.md')).toBe('one\ntwo\n');
+			expect(conflicts(device)).toEqual([]);
+		}
+	}, 60_000);
+
+	test('another program\'s edit since that save is still merged in', async () => {
+		const { laptop, phone } = await letGoBound('one\ntwo\n', (text, save, write) => {
+			text.insert(0, 'zero\n');
+			save('zero\none\ntwo\n');
+			// Written by another program after Obsidian's save, never read in while the note was open.
+			write('zero\none\ntwo\nthree\n');
+			return 'zero\none\ntwo\n';
+		});
+		for (const device of [phone, laptop]) expect(device.fs.text('Notes/n.md')).toBe('zero\none\ntwo\nthree\n');
+	}, 60_000);
+});
+
 describe("Obsidian's own settings file, made when it opens the vault", () => {
 	/**
 	 * A vault with shared settings (unless `settings` is false) but no `types.json`, joined through setup by someone
@@ -724,7 +794,7 @@ describe("Obsidian's own settings file, made when it opens the vault", () => {
 		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs });
 		await online(basia);
 		await world.settle();
-		return { arthur, basia, fs: setup.fs };
+		return { arthur, basia, fs: setup.fs, setup };
 	}
 
 	test('is not a "differing" setting taken aside; without admin rights it just stays here, unreported', async () => {
@@ -757,6 +827,24 @@ describe("Obsidian's own settings file, made when it opens the vault", () => {
 		const { basia, fs } = await joinedWithTypes(false, { '.obsidian/snippets/mine.css': 'body { color: red; }\n' }, false);
 		expect(fs.text('.obsidian/snippets/mine.css')).toBe('body { color: red; }\n');
 		expect(basia.events.filter((e) => e.type === 'refused').map((e) => (e.value as { path: string }).path)).toEqual(['.obsidian/snippets/mine.css']);
+	}, 60_000);
+
+	test('without admin rights it stays unreported at every later start, until it changes: then told once', async () => {
+		const { basia, fs, setup } = await joinedWithTypes(false);
+		let running = basia;
+		const again = async () => {
+			await offline(running);
+			running = await world.joined('Basia', setup.info, setup.keys, { fs, store: basia.store });
+			const restarted = running;
+			await online(restarted);
+			await world.settle();
+			return restarted.events.filter((e) => e.type === 'refused').map((e) => (e.value as { path: string }).path);
+		};
+		expect(await again()).toEqual([]);
+		expect(await again()).toEqual([]);
+		fs.put('.obsidian/types.json', '{"types":{"aliases":"aliases","tags":"tags"}}');
+		expect(await again()).toEqual(['.obsidian/types.json']);
+		expect(await again()).toEqual([]);
 	}, 60_000);
 
 	test("with admin rights it goes up to the vault like any new file", async () => {
