@@ -160,10 +160,16 @@ export type PdfLayout = (typeof pdfLayouts)[number]
 export interface PdfSettings {
 	/** PDFs open in Oxidian's view, `![[x.pdf]]` embeds are Oxidian's, and the PDF tools are on. */
 	enabled: boolean
-	/** How pages look in dark themes when a PDF has no mode of its own. */
+	/** How pages look in dark themes when a PDF has no look of its own (its companion note's `look`). */
 	darkMode: PdfThemeMode
-	/** How pages look in light themes when a PDF has no mode of its own. */
+	/** How pages look in light themes when a PDF has no look of its own. */
 	lightMode: PdfThemeMode
+	/**
+	 * Whether `darkMode` and `lightMode` were saved after 2026-12-16, when pages became Original by default.
+	 * Settings are saved whole, so a Theme saved before then can't be told from the old default: it is read as
+	 * Original once (`withOriginalPages`), and this marks the settings as read that way.
+	 */
+	originalByDefault: boolean
 	/** Photos and pictures keep their colours in Theme mode. */
 	keepPictures: boolean
 	/** The layout a PDF opens in when this device has none saved for it. */
@@ -392,11 +398,13 @@ export const defaultSettings: OxidianSettings = {
 		flashFillPreview: true
 	},
 	autoScroll: { enabled: true },
-	// Arthur's choices of 2026-12-12 (Docs/PDFs (design).md): theme colours by default in dark themes, companions hidden.
+	// Arthur's choices (Docs/PDFs (design).md): companions hidden (2026-12-12); pages in their original colours in
+	// every theme, as any PDF reader shows them, with only what's around them following the theme (2026-12-16).
 	pdf: {
 		enabled: true,
-		darkMode: 'theme',
-		lightMode: 'theme',
+		darkMode: 'original',
+		lightMode: 'original',
+		originalByDefault: true,
 		keepPictures: true,
 		layout: 'column',
 		hideCompanions: true,
@@ -465,7 +473,7 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
-		pdf: section(withEmbedLayerKinds(data.pdf), defaultSettings.pdf, {
+		pdf: section(withOriginalPages(withEmbedLayerKinds(data.pdf)), defaultSettings.pdf, {
 			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
@@ -522,6 +530,17 @@ function withEmbedLayerKinds(saved: unknown): unknown {
 		return typeof kept === 'string' ? kept : allEmbedLayers
 	}
 	return { ...saved, embedLayers: Object.fromEntries(embedKinds.map((kind) => [kind, layersOf(kind)])) }
+}
+
+/**
+ * Saved PDF settings from before pages were Original by default (no `originalByDefault`): a Theme in either
+ * look was the default then (settings are saved whole, so it can't be told from a choice) and becomes Original.
+ * Sepia and Original were chosen, and stay.
+ */
+function withOriginalPages(saved: unknown): unknown {
+	if (!isRecord(saved) || saved.originalByDefault === true) return saved
+	const original = (look: unknown) => (look === 'theme' ? 'original' : look)
+	return { ...saved, darkMode: original(saved.darkMode), lightMode: original(saved.lightMode), originalByDefault: true }
 }
 
 /** A check that a saved value is one of a list's. */

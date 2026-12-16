@@ -95,6 +95,12 @@ export interface CompanionHeader {
 	 * say nothing about this one. Written only when they change; read from the note, so untrusted.
 	 */
 	pageLabels?: StoredPageLabels
+	/**
+	 * How this PDF's pages look on every device (`theme`, `original` or `sepia`, `render/paper.ts`), over the
+	 * settings' default; chosen in the view's display menu. Read from the note, so untrusted: `chosenLook` keeps
+	 * only a known look.
+	 */
+	look?: string
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }

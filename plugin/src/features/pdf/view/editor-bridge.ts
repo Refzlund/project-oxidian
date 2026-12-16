@@ -1,9 +1,9 @@
-import type { PdfLayout } from '../../../settings/settings'
+import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
 import type { ParsedDrawing } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
-import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation } from '../core/types'
+import { isShownHighlight, type Annotation, type Companion, type CompanionHeader, type HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
 import type { PageSlot } from '../core/layout'
 import { arrange, inkOnCanvas, isInk, movedWith, pageMoves, pageOfNew, samePages, storedFrom, type Shown } from './canvas-elements'
@@ -53,8 +53,23 @@ export interface EditorBridgeHost {
 	layoutOptions(): { rotation: number | readonly number[]; mode: PdfLayout; roomToWrite: number; only?: readonly number[] }
 	/** *Room to write* this device keeps while the PDF has no note (moved into the note on its first save). */
 	deviceRoom(): number | undefined
+	/** The page look this device keeps while the PDF has no note (moved into the note on its first save, as the room is). */
+	deviceLook(): PdfThemeMode | undefined
 	/** A change was taken back: the note can't be changed now (`why`: it waits for its PDF, or pages are being read). */
 	refused(why: 'waiting' | 'measuring'): void
+}
+
+/**
+ * A new companion note's header with what this device kept for the PDF while it had no note (design → A PDF
+ * without a companion note): *Room to write* and the page look move into the note, for every device. Anything
+ * the header already holds stays.
+ * @param device - this device's room (0 or missing for none) and look (missing for none)
+ */
+export function withDeviceChoices(header: CompanionHeader, device: { room?: number; look?: PdfThemeMode }): CompanionHeader {
+	const moved = { ...header }
+	if (device.room && header.roomToWrite === undefined) moved.roomToWrite = device.room
+	if (device.look && header.look === undefined) moved.look = device.look
+	return moved
 }
 
 export class EditorBridge {
@@ -109,11 +124,10 @@ export class EditorBridge {
 			return
 		}
 		const { store } = opened
-		const room = this.host.deviceRoom()
+		const device = { room: this.host.deviceRoom(), look: this.host.deviceLook() }
 		const accepted = store.change((companion) => {
 			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, companion.header.pageMap)
-			// *Room to write* moves from this device's memory into the note it now has (design → A PDF without a companion note).
-			const header = !store.exists && room && companion.header.roomToWrite === undefined ? { ...companion.header, roomToWrite: room } : companion.header
+			const header = store.exists ? companion.header : withDeviceChoices(companion.header, device)
 			return { ...companion, header, annotations }
 		}, opened)
 		if (!accepted) {

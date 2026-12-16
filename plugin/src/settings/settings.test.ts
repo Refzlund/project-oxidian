@@ -100,6 +100,27 @@ describe('snapping the highlighter to text lines (PDFs)', () => {
 	})
 })
 
+describe('how PDF pages look', () => {
+	test('in their original colours by default, in dark and light themes', () => {
+		expect(defaultSettings.pdf).toMatchObject({ darkMode: 'original', lightMode: 'original' })
+		expect(withDefaults({}).pdf).toMatchObject({ darkMode: 'original', lightMode: 'original', originalByDefault: true })
+		expect(withDefaults({ pdf: { darkMode: 'neon' } }).pdf.darkMode).toBe('original')
+	})
+
+	test('a Theme saved before Original was the default was that default, and becomes Original; Sepia and Original stay', () => {
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'theme' } }).pdf).toMatchObject({ darkMode: 'original', lightMode: 'original', originalByDefault: true })
+		expect(withDefaults({ pdf: { darkMode: 'sepia', lightMode: 'original' } }).pdf).toMatchObject({ darkMode: 'sepia', lightMode: 'original' })
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'sepia' } }).pdf).toMatchObject({ darkMode: 'original', lightMode: 'sepia' })
+	})
+
+	test('Theme chosen since then is kept, and so is it once the settings are saved and read again', () => {
+		expect(withDefaults({ pdf: { darkMode: 'theme', lightMode: 'original', originalByDefault: true } }).pdf).toMatchObject({ darkMode: 'theme', lightMode: 'original' })
+		const chosen = withDefaults({ pdf: { darkMode: 'theme' } })
+		chosen.pdf.darkMode = 'theme'
+		expect(withDefaults(JSON.parse(JSON.stringify(chosen))).pdf.darkMode).toBe('theme')
+	})
+})
+
 describe('calendar settings', () => {
 	test('both devices ring by default, snooze is 5 minutes, the clock follows the language', () => {
 		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' })

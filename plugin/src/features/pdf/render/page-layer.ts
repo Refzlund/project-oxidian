@@ -261,6 +261,11 @@ export class PageLayer implements DrawingBackground {
 		return geometry ? displayMatrix(geometry, this.#rotations[page - 1] ?? 0) : null
 	}
 
+	/** The look the pages are shown in now. */
+	get mode(): PdfThemeMode {
+		return this.options.mode
+	}
+
 	/** The mode or theme changed: only the filter and the paper colour change, nothing is rendered again. */
 	setLook(mode: PdfThemeMode, theme: ThemeColours): void {
 		this.options = { ...this.options, mode, theme }

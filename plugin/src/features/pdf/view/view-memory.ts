@@ -7,8 +7,9 @@ import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfSettings, type PdfTh
 	the layout, the fit, the page look and the view's turn (of every page, and of pages turned on their own:
 	design → The canvas, "Rotate view per page or for all pages"; view only, the PDF is never changed). Kept in Obsidian's local storage (this vault, this
 	device), not synced: everyone comes back to their own view, as with drawings (`camera-store.ts`). A link with
-	`#page=` (or any target, `core/link.ts`) overrides it. The page look chosen here is also how the PDF's
-	embeds look on this device (`pageMode`, `onModeChosen`).
+	`#page=` (or any target, `core/link.ts`) overrides it. The page look chosen here (only while the PDF has no
+	companion note: then the note keeps it, for every device) is also how the PDF's embeds look on this device
+	(`chosenLook`, `pageMode`, `onModeChosen`).
 */
 
 /** How the zoom follows the pane: re-applied on resize until the person zooms by hand (then `free`). */
@@ -23,7 +24,10 @@ export interface PdfViewMemory {
 	zoom: number
 	layout?: PdfLayout
 	fit?: PdfFit
-	/** The page look chosen for this PDF; the settings' default for the theme when missing. */
+	/**
+	 * The page look chosen for this PDF while it has no companion note; the note's `look` wins once there is
+	 * one (`chosenLook`), and the settings' default for the theme when neither has one.
+	 */
 	mode?: PdfThemeMode
 	/** The view's turn of every page, clockwise degrees (0, 90, 180, 270). */
 	rotation?: number
@@ -122,8 +126,18 @@ export function onModeChosen(listener: (path: string) => void): () => void {
 }
 
 /**
- * The page look a PDF shows in: the one chosen for it on this device, else the settings' for the theme.
- * @param remembered - this device's choice for the PDF (`PdfViewMemory.mode`)
+ * The look chosen for a PDF, if any: its companion note's (`CompanionHeader.look`, on every device), else this
+ * device's from before the PDF had a note (`PdfViewMemory.mode`). An unknown look in the note counts as none.
+ * @param header - the companion note's header; null or undefined while the PDF has none
+ */
+export function chosenLook(header: { look?: unknown } | null | undefined, memory: Pick<PdfViewMemory, 'mode'> | null | undefined): PdfThemeMode | undefined {
+	const own = header?.look
+	return pdfThemeModes.includes(own as PdfThemeMode) ? (own as PdfThemeMode) : memory?.mode
+}
+
+/**
+ * The page look a PDF shows in: the one chosen for it (`chosenLook`), else the settings' for the theme.
+ * @param remembered - the PDF's own look (`chosenLook`)
  */
 export function pageMode(settings: Pick<PdfSettings, 'darkMode' | 'lightMode'>, dark: boolean, remembered: PdfThemeMode | undefined): PdfThemeMode {
 	return remembered ?? (dark ? settings.darkMode : settings.lightMode)
