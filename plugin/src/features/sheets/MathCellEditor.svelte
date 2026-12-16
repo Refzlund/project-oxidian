@@ -1,11 +1,14 @@
 <!--
 	The cell editor's maths field (`math-cell.ts`): a cell holding one formula, edited as maths. Puts the
-	field on the page and passes what it tells on to the session; the keys are the field's own.
+	field on the page and passes what it tells on to the session; the keys are the field's own. A press
+	anywhere in the box it is put in (the cell's editor, the formula bar's box) beside the field is
+	`pressBesideField`'s, but for one on the box's own scrollbar: the box is the element around this one,
+	since that is where the press lands.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte'
 	import type { StartedMathsEditor } from '../maths-editor/started-editor'
-	import { cellFormula, cellPalette, mathCellField, sessionCallbacks } from './math-cell'
+	import { cellFormula, cellPalette, mathCellField, pressBesideField, pressOnScrollbar, sessionCallbacks } from './math-cell'
 	import type { CommitKey } from './selection'
 	import type { SheetSession } from './session.svelte'
 
@@ -27,11 +30,18 @@
 	onMount(() => {
 		if (!box) return
 		const doc = box.ownerDocument
-		const field = mathCellField(maths, doc, cellFormula(session.editing?.text ?? '') ?? '', sessionCallbacks(session, oncommit, doc))
+		const callbacks = sessionCallbacks(session, oncommit, doc)
+		const field = mathCellField(maths, doc, cellFormula(session.editing?.text ?? '') ?? '', callbacks, session.takePress())
 		field.setAttribute('aria-label', label)
 		box.append(field)
 		const stopPalette = cellPalette(maths, field, session.takePick())
+		const around = box.parentElement ?? box
+		const onpress = (event: MouseEvent) => {
+			if (!pressOnScrollbar(around, event)) pressBesideField(field, event, callbacks)
+		}
+		around.addEventListener('mousedown', onpress)
 		return () => {
+			around.removeEventListener('mousedown', onpress)
 			stopPalette()
 			field.remove()
 		}

@@ -16,6 +16,10 @@
 	  (the browser cancels it when it starts scrolling).
 	→ NOTE: a read-only grid (an embed in a note) answers only links: clicks, keys, the menu and the
 	  clipboard are left to the note (a double-click there starts editing in place).
+	→ NOTE: a link drawn in a cell opens on one click (`onClick`), and a double-click on a cell's drawn maths
+	  edits it, only because the press that selects the cell leaves the drawing under the pointer
+	  (`attachments.ts`, `cellText`): Chrome sends no `click` or `dblclick` once the element pressed has left
+	  the page. Until 2026-12-16 every press drew each Markdown cell afresh, so neither came from the mouse.
 */
 
 import { Platform } from 'obsidian'
@@ -405,6 +409,10 @@ export class GridInput {
 		if (double) session.startEdit()
 	}
 
+	/**
+	 * A double-click: on the fill handle, fills down to the data beside it; on a header's edge, fits the column
+	 * or row; on a cell, edits it in place (its drawn maths too: `cellText` keeps the drawing put for it).
+	 */
 	onDoubleClick(e: MouseEvent) {
 		if (this.view.readonly) return
 		const point = this.#local(e)
@@ -425,7 +433,8 @@ export class GridInput {
 		}
 		if (hit.region !== 'cell' || session.editing) return
 		session.select({ row: hit.row, col: hit.col })
-		session.startEdit()
+		// (Where it landed: a cell opening in a maths field puts the caret there, `math-cell.ts`.)
+		session.startEdit({ press: { x: e.clientX, y: e.clientY } })
 	}
 
 	/** The width that fits a column's widest text (auto-fit, as a double-click on its edge does). */

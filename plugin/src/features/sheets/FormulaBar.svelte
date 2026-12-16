@@ -75,7 +75,7 @@
 			</div>
 		{:else if drawn !== null && maths}
 			<div class="oxidian-sheet-input-box is-bar is-maths">
-				<DrawnFormula {maths} latex={drawn} {label} onopen={() => typeMathsIn(session, 'bar', maths)} />
+				<DrawnFormula {maths} latex={drawn} {label} onopen={(press) => typeMathsIn(session, 'bar', maths, press)} />
 			</div>
 		{:else}
 			<FormulaInput {session} place="bar" {label} onkeydown={(e) => input.onEditorKeyDown(e)} onbeforeinput={(e) => input.onEditorBeforeInput(e)} />

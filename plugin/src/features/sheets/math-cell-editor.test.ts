@@ -48,8 +48,9 @@ const maths = {
 const fraction = paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Fraction')!
 
 /**
- * The component mounted on a sheet's element (inside a note's editor, when `inNote`), for an edit of a cell
- * holding `text`, started by the palette pick `pick` (or none), and what the session was told.
+ * The component mounted on a sheet's element (inside a note's editor, when `inNote`), in a box (`editor`, as
+ * the cell's editor or the formula bar's box), for an edit of a cell holding `text`, started by the palette
+ * pick `pick` (or none), and what the session was told.
  */
 async function mounted(text: string, pick: string | null, inNote = false) {
 	const doc = window.document as unknown as Document
@@ -61,7 +62,7 @@ async function mounted(text: string, pick: string | null, inNote = false) {
 	page.appendChild(sheet)
 	sheet.appendChild(editor)
 	doc.body.appendChild(page)
-	const told = { picksTaken: 0, updates: [] as string[] }
+	const told = { picksTaken: 0, pressesTaken: 0, updates: [] as string[], asText: [] as number[] }
 	const session = {
 		editing: { text },
 		hasFocus: () => true,
@@ -69,7 +70,15 @@ async function mounted(text: string, pick: string | null, inNote = false) {
 			told.picksTaken++
 			return pick
 		},
-		updateEdit: (input: string) => told.updates.push(input),
+		takePress: () => {
+			told.pressesTaken++
+			return null
+		},
+		updateEdit: (input: string) => {
+			told.updates.push(input)
+			session.editing = { text: input }
+		},
+		editAsText: (caret: number) => told.asText.push(caret),
 		cancelEdit: () => {},
 		commitEdit: () => {}
 	}
@@ -80,16 +89,38 @@ async function mounted(text: string, pick: string | null, inNote = false) {
 	field()?.addEventListener('mount', () => (mountedAt.done = true), { once: true })
 	for (let wait = 0; wait < 100 && (!mountedAt.done || (pick !== null && told.updates.length === 0)); wait++) await settle()
 	const bar = () => sheet.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
-	return { page, sheet, field, bar, told, unmount }
+	return { page, sheet, editor, field, bar, told, unmount }
+}
+
+/** A press of the main button at `clientX` on `target`, as the mouse makes it; whether it was cancelled. */
+function pressAt(target: Element, clientX: number): boolean {
+	const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true, button: 0, clientX, clientY: 5 })
+	target.dispatchEvent(event as unknown as Event)
+	return event.defaultPrevented
 }
 
 describe('MathCellEditor.svelte', () => {
-	test('puts the cell’s field on the page, labelled, holding the cell’s formula', async () => {
-		const { page, field, unmount } = await mounted('$x+1$', null)
+	test('puts the cell’s field on the page, labelled, holding the cell’s formula, having taken the press that opened it', async () => {
+		const { page, field, told, unmount } = await mounted('$x+1$', null)
 		expect(field()?.getValue('latex')).toBe('x+1')
 		expect(field()?.getAttribute('aria-label')).toBe('Edit A1')
+		expect(told.pressesTaken).toBe(1)
 		unmount()
 		expect(field()).toBeNull()
+		page.remove()
+	})
+
+	test('a press beside the field, anywhere in the box it is put in, keeps the focus and goes on as text; it goes with the field (mutant: the press heard on its own element only)', async () => {
+		const { page, editor, field, told, unmount } = await mounted('$x+1$', null)
+		// (happy-dom lays nothing out: the field's box is at 0, so a press at 10 is right of it.)
+		expect(pressAt(editor, 10)).toBe(true)
+		expect(told.updates.at(-1)).toBe('$x+1$')
+		expect(told.asText).toEqual([5])
+		// A press on the field is MathLive's.
+		expect(pressAt(field()!, 10)).toBe(false)
+		unmount()
+		expect(pressAt(editor, 10)).toBe(false)
+		expect(told.asText).toEqual([5])
 		page.remove()
 	})
 
