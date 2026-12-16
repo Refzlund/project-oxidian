@@ -296,16 +296,29 @@
 		if (!toolsOpen) untrack(() => toolsHover.settled())
 	})
 	onDestroy(() => toolsHover.dispose())
-	/** An attachment on the toolbar: a mouse pointing at it opens the tools, while they collapse (the option). */
+	/**
+	 * An attachment on the toolbar: a mouse pointing at it opens the tools, while they collapse (the option); the
+	 * click aimed at the collapsed bar that opening moved a tool under keeps them open and picks nothing.
+	 */
 	function hoverOpensTools(el: HTMLElement) {
 		if (!session.options.collapseTools) return
-		const enter = (e: PointerEvent) => toolsHover.enter(e)
+		// (Where the collapsed bar is as the pointer arrives: the spot a click aimed at it lands on.)
+		const enter = (e: PointerEvent) => toolsHover.enter(e, toolsOpen ? null : el.getBoundingClientRect())
 		const leave = (e: PointerEvent) => toolsHover.leave(e)
+		// (Captured on the bar, so the tool's own click handler never sees it.)
+		const click = (e: MouseEvent) => {
+			if (!toolsHover.click(e)) return
+			e.stopPropagation()
+			e.preventDefault()
+			root?.focus({ preventScroll: true })
+		}
 		el.addEventListener('pointerenter', enter)
 		el.addEventListener('pointerleave', leave)
+		el.addEventListener('click', click, true)
 		return () => {
 			el.removeEventListener('pointerenter', enter)
 			el.removeEventListener('pointerleave', leave)
+			el.removeEventListener('click', click, true)
 		}
 	}
 	// A press anywhere but the toolbar and its pop-ups closes the opened toolbar again.
