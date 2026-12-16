@@ -1,21 +1,26 @@
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+/**
+ * Bytes per `btoa` call: a multiple of 3, so only the last piece is padded and the pieces join into one valid
+ * text, and small enough for `String.fromCharCode.apply`'s argument limit.
+ */
+const BASE64_PIECE = 3 * 8192;
+
+/**
+ * @description Standard base64 with padding.
+ *   → GOTCHA: built in pieces and joined once. Appending four characters at a time made V8 keep a rope of tiny
+ *   strings, about 19 bytes of heap per input byte (a 4 MiB note's text alone took 75-86 MB, close to a Durable
+ *   Object's 128 MB), where this keeps about one.
+ * @param bytes - any bytes
+ * @returns the text, `=`-padded to a multiple of 4
+ * @example toBase64(new Uint8Array([104, 105])) // 'aGk='
+ */
 export function toBase64(bytes: Uint8Array): string {
-	let out = '';
-	let i = 0;
-	for (; i + 2 < bytes.length; i += 3) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-		out += B64[n >> 18] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + B64[n & 63];
+	const pieces: string[] = [];
+	for (let i = 0; i < bytes.length; i += BASE64_PIECE) {
+		pieces.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + BASE64_PIECE) as unknown as number[])));
 	}
-	const rest = bytes.length - i;
-	if (rest === 1) {
-		const n = bytes[i] << 16;
-		out += B64[n >> 18] + B64[(n >> 12) & 63] + '==';
-	} else if (rest === 2) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
-		out += B64[n >> 18] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + '=';
-	}
-	return out;
+	return pieces.join('');
 }
 
 const LOOKUP = new Int16Array(128).fill(-1);

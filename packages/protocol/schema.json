@@ -910,6 +910,12 @@
 						"type": "string"
 					}
 				},
+				"large": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
 				"later": {
 					"type": "array",
 					"items": {
@@ -920,6 +926,7 @@
 			"required": [
 				"notes",
 				"missing",
+				"large",
 				"later"
 			]
 		}

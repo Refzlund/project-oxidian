@@ -81,6 +81,11 @@ export const NoteTextsAnswerSchema = v.object({
 	),
 	/** Ids that aren't a live note the caller may see: unknown, deleted, hidden from them, or a file kept whole. */
 	missing: v.array(v.string()),
+	/**
+	 * Notes the caller may see whose text is over `LIMITS.noteTextsNoteMax` UTF-8 bytes: never sent by this route,
+	 * at any time. The setup program leaves them for Oxidian, which fetches a note in segments (no seed line).
+	 */
+	large: v.array(v.string()),
 	/** Ids not looked at, because the answer reached `LIMITS.noteTextsBytes`: ask for them again. */
 	later: v.array(v.string())
 });

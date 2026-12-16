@@ -50,12 +50,14 @@ export const LIMITS = {
 	 */
 	noteLiveMax: 16 * 1024 * 1024,
 	/**
-	 * `POST notes/texts` (the setup program's note download): most ids one request may name, and the UTF-8 bytes
-	 * of note text one answer carries before the rest go to `later`. One note always goes out, so a single note of
-	 * up to `noteLiveMax` characters (3 bytes each at most) comes as the only note of its answer.
+	 * `POST notes/texts` (the setup program's note download): most ids one request may name; the UTF-8 bytes of
+	 * note text one answer carries before the rest go to `later` (the first note always goes in); and the largest
+	 * note it sends at all, in UTF-8 bytes: a larger one is listed in `large` and left for Oxidian to fetch in
+	 * segments. Together they keep an answer, and the Durable Object building it, far under its 128 MB.
 	 */
 	noteTextsBatch: 100,
 	noteTextsBytes: 4 * 1024 * 1024,
+	noteTextsNoteMax: 2 * 1024 * 1024,
 	/** Memory budget for loaded note segments on the server, in bytes. */
 	noteMemoryBudget: 32 * 1024 * 1024,
 	/** Updates stored for a note before it's compacted into one. */

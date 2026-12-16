@@ -340,8 +340,8 @@ export class People {
 				personId = this.addPerson(personName, !!invite.admin);
 			} else if (!personId || this.person(personId)?.removed) throw new SyncError('invite-used');
 			const deviceId = this.addDevice(personId!, deviceName, publicKey);
-			// Kept for `claimedBefore`. Not for the phone app: its answer carried a fresh `vaultCode`, which a repeat
-			// couldn't give back, and its key is a limited one that no other client may be handed.
+			// Kept for `claimedBefore`. Not for the phone app: its answer carried a fresh one-time `vaultCode`, which a
+			// repeat couldn't give back.
 			if (!phone) this.sql.run('UPDATE invites SET used_by = ? WHERE code = ?', deviceId, code);
 			// The person's other devices are told, so a leaked link can't be used unnoticed: a recovery link, or a
 			// link someone else (an admin) made for them, which lets that someone read what the person can.
@@ -398,17 +398,18 @@ export class People {
 	 */
 	claimedBefore(code: string, publicKey: string, recoveryHash?: string, phone = false): Joined | null {
 		if (phone) return null;
-		const invite = this.findInvite(code, recoveryHash)?.invite;
-		if (!invite?.used || !invite.used_by) return null;
+		// `used_by` is written only as the invite is used up, and removing a person revokes their devices in the same
+		// call, so these two checks cover a used invite and a removed person too.
+		const usedBy = this.findInvite(code, recoveryHash)?.invite.used_by;
+		if (!usedBy) return null;
 		const device = this.sql.all<{ person_id: string; kind: string }>(
-			`SELECT d.person_id, d.kind FROM devices d JOIN people p ON p.person_id = d.person_id
-			 WHERE d.device_id = ? AND d.public_key = ? AND d.revoked = 0 AND p.removed = 0`,
-			invite.used_by,
+			'SELECT person_id, kind FROM devices WHERE device_id = ? AND public_key = ? AND revoked = 0',
+			usedBy,
 			publicKey
 		)[0];
 		if (!device) return null;
-		const joined: Joined = { personId: device.person_id, deviceId: invite.used_by, personName: this.person(device.person_id)!.name };
-		if (device.kind === 'widget') joined.folders = this.folders(invite.used_by) ?? [];
+		const joined: Joined = { personId: device.person_id, deviceId: usedBy, personName: this.person(device.person_id)!.name };
+		if (device.kind === 'widget') joined.folders = this.folders(usedBy) ?? [];
 		return joined;
 	}
 

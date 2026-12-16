@@ -3,8 +3,8 @@ process.env.OXIDIAN_LOCAL = '1';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cf, createTestContext, env } from 'devflare/test';
 import { contentHash, sha256 } from '@oxidian/content';
-import { docFrom, freshDocument, textFromUpdate, textOf, Y } from '@oxidian/notes';
-import { decodeFrame, encodeFrame, FRAME, fromBase64, sessionChallenge, toBase64 } from '@oxidian/protocol';
+import { docFrom, freshDocument, layoutText, textFromUpdate, textOf, Y } from '@oxidian/notes';
+import { decodeFrame, encodeFrame, FRAME, fromBase64, LIMITS, sessionChallenge, toBase64, type NoteTextsAnswer } from '@oxidian/protocol';
 import { generateKeys, keysFrom } from '@oxidian/sync-client';
 
 /** The real Worker, Durable Object (SQLite) and R2, in workerd through devflare. */
@@ -165,6 +165,34 @@ describe('the Worker on workerd', () => {
 		expect(textFromUpdate(fromBase64(state.update))).toBe('# Hi\nfrom a\n');
 		await a.close();
 		await b.close();
+	});
+
+	test("notes/texts in the Durable Object: a multi-MiB note's bytes come back whole; one over the cap is listed as large", async () => {
+		/** A note committed in segments, as a device uploads a large one. */
+		const commitNote = async (path: string, text: string) => {
+			const pieces = layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap })!;
+			const segments = pieces.map((piece) => {
+				const doc = new Y.Doc();
+				textOf(doc).insert(0, piece);
+				return toBase64(Y.encodeStateAsUpdate(doc));
+			});
+			const res = await post('commit', { ops: [{ op: 'note', path, update: '', mtime: 1, segments }] }, token);
+			const [result] = ((await res.json()) as { results: { ok: boolean; fileId: string }[] }).results;
+			expect([path, result.ok]).toEqual([path, true]);
+			return result.fileId;
+		};
+		// Just under the cap, with characters of one to four bytes; and three times the cap.
+		const line = 'plain ascii, ø, € and \u{1F600} on every line\n';
+		const near = line.repeat(Math.floor(LIMITS.noteTextsNoteMax / new TextEncoder().encode(line).length));
+		const nearId = await commitNote('Near the cap.md', near);
+		const overId = await commitNote('Over the cap.md', 'x'.repeat(1023).concat('\n').repeat((3 * LIMITS.noteTextsNoteMax) / 1024));
+		expect(new TextEncoder().encode(near).length).toBeGreaterThan(LIMITS.noteTextsNoteMax - 64);
+
+		const res = await post('notes/texts', { ids: [overId, nearId] }, token);
+		expect(res.status).toBe(200);
+		const answer = (await res.json()) as NoteTextsAnswer;
+		expect([answer.notes.map((n) => n.fileId), answer.large, answer.missing, answer.later]).toEqual([[nearId], [overId], [], []]);
+		expect(Buffer.from(fromBase64(answer.notes[0].utf8)).equals(Buffer.from(near, 'utf8'))).toBe(true);
 	});
 });
 

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { generateKeys, keysFrom } from '@oxidian/sync-client';
+import { LIMITS } from '@oxidian/protocol';
 import { online, World, type TestDevice } from './harness';
 
 /*
@@ -113,4 +114,27 @@ test('a claim records the device it made; an invite never claimed has none', asy
 	expect(sql().all<{ used_by: string | null }>('SELECT used_by FROM invites WHERE code = ?', code)[0].used_by).toBeNull();
 	const first = await claim({ code, deviceName: 'Desk', publicKey: await newKey() });
 	expect(sql().all<{ used_by: string | null }>('SELECT used_by FROM invites WHERE code = ?', code)[0].used_by).toBe(first.body.deviceId as string);
+});
+
+test("a widget key claiming again gets the same answer, its folders included", async () => {
+	const code = await arthur.engine.api.invite('widget', false, ['Lists']);
+	const publicKey = await newKey();
+	const first = await claim({ code, deviceName: 'Widgets', publicKey });
+	expect(first.body.folders).toEqual(['Calendar', 'Lists']);
+	const again = await claim({ code, deviceName: 'Widgets', publicKey });
+	expect([again.status, again.body]).toEqual([200, first.body]);
+});
+
+// Last: it moves the server's clock a day on.
+test('a repeat still answers once the invite has expired; a link never used is refused by then', async () => {
+	const used = await arthur.engine.api.invite('device');
+	const unused = await arthur.engine.api.invite('device');
+	const publicKey = await newKey();
+	const first = await claim({ code: used, deviceName: 'Slow laptop', publicKey });
+	world.server.advance(LIMITS.inviteMs + 60_000);
+	// Premise: links made then have expired.
+	const late = await claim({ code: unused, deviceName: 'Late', publicKey: await newKey() });
+	expect([late.status, late.body.error]).toEqual([409, 'invite-used']);
+	const again = await claim({ code: used, deviceName: 'Slow laptop', publicKey });
+	expect([again.status, again.body]).toEqual([200, first.body]);
 });

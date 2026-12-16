@@ -19,6 +19,8 @@ let world: World;
 let arthur: TestDevice;
 let phone: TestDevice;
 let basia: TestDevice;
+/** A widget key of Arthur's (its folder: Lists), which may never read whole notes. */
+let widget: Api;
 const core = () => world.server.core(world.vault);
 const idOf = (d: TestDevice, path: string) => (d.store.data.get(`tree:${path}`) as { fileId: string }).fileId;
 const serverText = (fileId: string) => core().segments.text(fileId);
@@ -94,7 +96,7 @@ beforeAll(async () => {
 	// an editor's insert. So the route's base64 guards a case no note reaches today; the bytes must agree anyway.
 	const widgetKeys = keysFrom(await generateKeys());
 	const widgetInfo = await claimInvite(fetch, world.server.url, world.vault, { code: await arthur.engine.api.invite('widget', false, ['Lists']), deviceName: 'Widgets' }, widgetKeys);
-	const widget = new Api(fetch, widgetInfo, widgetKeys, Date.now);
+	widget = new Api(fetch, widgetInfo, widgetKeys, Date.now);
 	await widget.widgetCommand({ t: 'add-task', fileId: idOf(arthur, SURROGATE), text: 'half a pair \uD800 here' });
 	await world.settle();
 
@@ -158,6 +160,7 @@ describe('the bytes are what a joining engine writes', () => {
 		const ids = paths.map((p) => idOf(basia, p));
 		const answer = await answerFor(ids);
 		expect(answer.missing).toEqual([]);
+		expect(answer.large).toEqual([]);
 		expect(answer.later).toEqual([]);
 		expect(answer.notes.map((n) => n.fileId)).toEqual(ids);
 		const snapshot = await basia.engine.api.snapshot();
@@ -194,24 +197,61 @@ describe('access, batching and refusals', () => {
 		expect(JSON.stringify(answer)).not.toContain(Buffer.from('tamarillo').toString('base64').slice(0, 8));
 	});
 
-	test('an answer stops at the byte budget and lists the rest as later; the first note always goes in', async () => {
-		// Over the budget on its own: 1.4 million three-byte characters.
-		const euro = (n: number) => Array.from({ length: n }, () => '€'.repeat(99) + '\n').join('');
-		arthur.fs.put('Euro.md', euro(14_200));
+	test('a note over the cap is listed as large and never sent; an answer stops at the byte budget and lists the rest as later', async () => {
+		// Exactly the cap: lines of 1,024 bytes. Two of them are exactly the budget.
+		const atCap = (letter: string) => `${letter.repeat(1023)}\n`.repeat(LIMITS.noteTextsNoteMax / 1024);
+		arthur.fs.put('Cap A.md', atCap('a'));
+		arthur.fs.put('Cap B.md', atCap('b'));
+		// One byte over, so long it is never loaded whole; and over in bytes only (three-byte characters, fewer of them).
+		arthur.fs.put('Over.md', atCap('c') + 'c');
+		arthur.fs.put('Euro.md', ('€'.repeat(99) + '\n').repeat(7_100));
 		await world.settle();
-		const big = idOf(basia, 'Euro.md');
-		const small = idOf(basia, 'A.md');
-		const other = idOf(basia, 'Newline.md');
-		expect(new TextEncoder().encode(serverText(big)).length).toBeGreaterThan(LIMITS.noteTextsBytes);
+		const [capA, capB, over, euro, small] = ['Cap A.md', 'Cap B.md', 'Over.md', 'Euro.md', 'A.md'].map((path) => idOf(basia, path));
+		const bytesOf = (id: string) => new TextEncoder().encode(serverText(id)).length;
+		expect([bytesOf(capA), bytesOf(capB), bytesOf(over)]).toEqual([LIMITS.noteTextsNoteMax, LIMITS.noteTextsNoteMax, LIMITS.noteTextsNoteMax + 1]);
+		expect(bytesOf(capA) + bytesOf(capB)).toBe(LIMITS.noteTextsBytes);
+		expect(serverText(euro).length).toBeLessThan(LIMITS.noteTextsNoteMax);
+		expect(bytesOf(euro)).toBeGreaterThan(LIMITS.noteTextsNoteMax);
 
-		const first = await answerFor([big, small, other]);
-		expect(first.notes.map((n) => n.fileId)).toEqual([big]);
-		expect(first.later).toEqual([small, other]);
-		expect(Buffer.from(fromBase64(first.notes[0].utf8)).equals(Buffer.from(basia.fs.files.get('Euro.md')!.bytes))).toBe(true);
+		const full = await answerFor([capA, capB, small]);
+		expect([full.notes.map((n) => n.fileId), full.large, full.later]).toEqual([[capA, capB], [], [small]]);
+		expect(Buffer.from(fromBase64(full.notes[0].utf8)).equals(Buffer.from(basia.fs.files.get('Cap A.md')!.bytes))).toBe(true);
 
-		const second = await answerFor([small, big, other]);
-		expect(second.notes.map((n) => n.fileId)).toEqual([small]);
-		expect(second.later).toEqual([big, other]);
+		const overBudget = await answerFor([small, capA, capB]);
+		expect([overBudget.notes.map((n) => n.fileId), overBudget.later]).toEqual([[small, capA], [capB]]);
+
+		const large = await answerFor([over, euro, small]);
+		expect([large.notes.map((n) => n.fileId), large.large, large.later, large.missing]).toEqual([[small], [over, euro], [], []]);
+	});
+
+	test('a note longer than the cap is known as large after reading only as many segments as it takes', () => {
+		const bigId = idOf(arthur, 'Big.md');
+		const whole = serverText(bigId);
+		const segments = core().segments.layout(bigId).keys.length;
+		expect(segments).toBeGreaterThanOrEqual(3);
+		const notes = core().segments['notes'] as unknown as { text(key: string): string };
+		const read = notes.text.bind(notes);
+		let reads = 0;
+		// Counted on the instance; deleting the own property afterwards brings back the class's method.
+		notes.text = (key) => {
+			reads++;
+			return read(key);
+		};
+		try {
+			expect(core().segments.textUpTo(bigId, 10)).toBeNull();
+			expect(reads).toBe(1);
+			reads = 0;
+			expect(core().segments.textUpTo(bigId, whole.length)).toBe(whole);
+			expect(reads).toBe(segments);
+		} finally {
+			delete (notes as { text?: unknown }).text;
+		}
+	});
+
+	test('a widget key may not read whole notes', async () => {
+		const token = await (widget as unknown as { session(): Promise<string> }).session();
+		const res = await noteTexts([idOf(arthur, SURROGATE)], token);
+		expect([res.status, ((await res.json()) as { error?: string }).error]).toEqual([403, 'forbidden']);
 	});
 
 	test('a repeated id is answered once', async () => {

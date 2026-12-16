@@ -495,9 +495,8 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const heads: NoteHead[] = [];
 		for (const fileId of fileIds) {
-			const row = getFile(this.sql, fileId);
-			if (!row || row.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') continue;
-			heads.push({ fileId, version: row.version, head: frontmatterBlock(this.segments.text(fileId)) });
+			const seen = this.visibleNote(reader, fileId);
+			if (seen) heads.push({ fileId, version: seen.row.version, head: frontmatterBlock(this.segments.text(fileId)) });
 		}
 		return heads;
 	}
@@ -509,28 +508,35 @@ export class VaultCore {
 	 * @param p - the signed-in caller (a full device)
 	 * @param fileIds - up to `LIMITS.noteTextsBatch` ids, answered in this order (a repeated id once)
 	 * @returns `notes` (base64 of the UTF-8 bytes, see `NoteTextsAnswerSchema`); `missing`: ids that aren't a live
-	 *   note the caller may see; `later`: the ids left once the answer holds `LIMITS.noteTextsBytes` of text. The
-	 *   first note always goes in, whatever its size.
-	 * @example noteTexts(p, ['a', 'b']) // { notes: [{ fileId: 'a', version: 3, utf8: 'aGk=' }], missing: ['b'], later: [] }
+	 *   note the caller may see; `large`: notes over `LIMITS.noteTextsNoteMax` bytes, never sent here; `later`: the
+	 *   ids left once the answer holds `LIMITS.noteTextsBytes` of text (a note fits an empty answer: the cap is smaller).
+	 * @example noteTexts(p, ['a', 'b']) // { notes: [{ fileId: 'a', version: 3, utf8: 'aGk=' }], missing: ['b'], large: [], later: [] }
 	 */
 	noteTexts(p: Principal, fileIds: string[]): NoteTextsAnswer {
 		const reader = this.people.authorize(p);
-		const answer: NoteTextsAnswer = { notes: [], missing: [], later: [] };
+		const answer: NoteTextsAnswer = { notes: [], missing: [], large: [], later: [] };
 		const ids = [...new Set(fileIds)];
 		let bytes = 0;
 		for (const [i, fileId] of ids.entries()) {
-			const row = getFile(this.sql, fileId);
-			if (!row || row.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') {
+			const seen = this.visibleNote(reader, fileId);
+			if (!seen) {
 				answer.missing.push(fileId);
 				continue;
 			}
-			const utf8 = UTF8.encode(this.segments.text(fileId));
-			if (answer.notes.length > 0 && bytes + utf8.length > LIMITS.noteTextsBytes) {
+			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too,
+			// and is never loaded whole.
+			const text = this.segments.textUpTo(fileId, LIMITS.noteTextsNoteMax);
+			const utf8 = text === null ? null : UTF8.encode(text);
+			if (!utf8 || utf8.length > LIMITS.noteTextsNoteMax) {
+				answer.large.push(fileId);
+				continue;
+			}
+			if (bytes + utf8.length > LIMITS.noteTextsBytes) {
 				answer.later = ids.slice(i);
 				break;
 			}
 			bytes += utf8.length;
-			answer.notes.push({ fileId, version: row.version, utf8: toBase64(utf8) });
+			answer.notes.push({ fileId, version: seen.row.version, utf8: toBase64(utf8) });
 		}
 		return answer;
 	}
@@ -1539,11 +1545,20 @@ export class VaultCore {
 	}
 
 	private readable(reader: Reader, fileId: string) {
+		const seen = this.visibleNote(reader, fileId);
+		if (!seen) throw new SyncError('not-found');
+		return seen.level;
+	}
+
+	/**
+	 * A live note the reader may see, with their level: null for an unknown or deleted file, one kept whole (a
+	 * blob), or one hidden from them. Every route that hands out a note's text asks this, so they agree.
+	 */
+	private visibleNote(reader: Reader, fileId: string): { row: FileRow; level: Exclude<Level, 'hidden'> } | null {
 		const row = getFile(this.sql, fileId);
-		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
+		if (!row || row.deleted || row.kind !== 'note') return null;
 		const level = this.sharing.level(reader, row);
-		if (level === 'hidden') throw new SyncError('not-found');
-		return level;
+		return level === 'hidden' ? null : { row, level };
 	}
 
 	private levelOf(conn: Conn, row: FileRow) {
