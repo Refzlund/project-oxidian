@@ -394,6 +394,34 @@ describe('the companion store', () => {
 		await store.close(from)
 	})
 
+	test("the first note takes this device's look and room, whatever write makes it; a note already there keeps its own", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from: CompanionSource = { ...source('abc'), deviceChoices: () => ({ room: 0.5, look: 'sepia' }) }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		// A highlight (any annotation through `change`), not ink: the first write.
+		const highlight = { id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: 'x', prefix: '', suffix: '' } } as Annotation
+		store.add(highlight)
+		await store.flush()
+		expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.header).toMatchObject({ look: 'sepia', roomToWrite: 0.5 })
+		expect(store.companion.header.look).toBe('sepia')
+		await store.close(from)
+
+		// A note there already (made elsewhere): its header isn't changed by this device's choices.
+		const other = fakeVault()
+		const pdf2 = other.pdf('Paper.pdf')
+		other.put('Paper.pdf.annotations.md', writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', look: 'theme' } }, 'Paper.pdf'))
+		const store2 = CompanionStore.open(other.app as never, pdf2 as never, from)
+		await store2.ready
+		store2.add(stroke('s1', 1))
+		await store2.flush()
+		const header = readCompanionNote(other.text('Paper.pdf.annotations.md')!).companion.header
+		expect(header.look).toBe('theme')
+		expect(header.roomToWrite).toBeUndefined()
+		await store2.close(from)
+	})
+
 	describe('changes found on disk while saving', () => {
 		/** The note both devices started from: one highlight, no PDF recorded (so opening hashes nothing). */
 		const base: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [stroke('s1', 1)], unplaced: [], broken: [] }
