@@ -6,9 +6,10 @@
 	(`palette-css.ts`), opening a popover of templates and symbols (`Palette.svelte`). It shows only where
 	maths is being written (Arthur, 2026-12-13: "only show it when the cursor is inside a math block"), and
 	a pick goes there: into the maths field being edited, at its caret; or, in a formula's LaTeX source, as
-	LaTeX at the cursor (`maths-at-cursor.ts`). A field that is no formula of a note (a spreadsheet cell's:
-	`standaloneField`) takes it too. A new formula is started as before: Insert maths, `$$`, or the
-	formatting bar's maths item, which does Obsidian's own maths formatting while the button is hidden.
+	LaTeX at the cursor (`maths-at-cursor.ts`). A field of an editor inside the note (a spreadsheet cell's, in
+	the cell's own editor) and a field that is no formula at all (`standaloneField`) take it too. A new formula
+	is started as before: Insert maths, `$$`, or the formatting bar's maths item, which does Obsidian's own
+	maths formatting while the button is hidden.
 
 	Where it stands (Tasks/Maths editor in notes.md, part 8; "Where the palette sits" in the design note):
 	→ KEY: a note's own editor in Live Preview, while its maths field has the focus or the cursor is in a
@@ -18,9 +19,10 @@
 	→ KEY: a drawing's text or label with a formula being edited (Obsidian's editor in the text box): on
 	  the drawing, on top of its bottom-right column (`paletteHostOf`). The hidden editor a drawing formats
 	  in gets none.
-	→ KEY: a spreadsheet cell edited in a maths field where no note's button is (a sheet's own view, a note
-	  in Reading view, a hover preview or a Canvas card): on the sheet, above its style button, while the
-	  cell is edited (`fieldPalette`, from `sheets/math-cell.ts`). Under a note's button, the note's shows.
+	→ KEY: a spreadsheet cell's formula in its field where no note's button is (a sheet's own view, a note in
+	  Reading view, a hover preview or a Canvas card): on the sheet, above its style button, while a field in
+	  the cell's editor or the formula bar has the focus (`cellPalette`, `sheets/math-cell.ts`). Under a note's
+	  button, the note's shows.
 	→ Everywhere opt-in (the "Maths palette" setting, followed as it changes).
 	→ GOTCHA: a press on the button or an item mustn't take the focus: the field being edited would lose
 	  it and close. So both keep it (`mousedown`), and where a pick goes is read when the popover opens,
@@ -131,8 +133,9 @@ export function cellEditor(view: EditorView): EditorView | null {
 }
 
 /**
- * @description A maths field in a note's editor, with the focus, that is no formula of the note: a
- * spreadsheet cell's (`sheets/math-cell.ts`), in a sheet in the note. Asked after the note's own fields.
+ * @description A maths field in a note's editor, with the focus, that is no formula of the note nor of an
+ * editor in it (whose fields `fieldTarget` finds: a spreadsheet cell's, in a sheet in the note). Asked after
+ * those.
  * @param view - the note's editor
  */
 export function standaloneField(view: EditorView): MathfieldElement | null {
@@ -404,29 +407,4 @@ class PaletteButton implements PluginValue {
  */
 export function mathsPalette(config: PaletteConfig) {
 	return ViewPlugin.define((view) => new PaletteButton(view, config))
-}
-
-/**
- * @description The maths palette for one maths field of no note, while it is edited (a spreadsheet cell's,
- * in a sheet's own view): its button on `host`, a pick going into the field. Side effects: the button on
- * `host`, a settings listener, document and key listeners.
- * @param host - the element the button stands on (the sheet's)
- * @param source - the maths editor's side of the palette
- * @param field - the field a pick goes into
- * @returns what takes the button down again
- */
-export function fieldPalette(host: HTMLElement, source: PaletteSource, field: MathfieldElement): () => void {
-	const control = new PaletteControl(host, source, {
-		host: () => host,
-		target: () => ({
-			insert: (latex) => {
-				if (field.isConnected) insertIntoField(field, latex)
-			},
-			refocus: () => {
-				if (field.isConnected) field.focus()
-			}
-		})
-	})
-	control.refresh()
-	return () => control.destroy()
 }
