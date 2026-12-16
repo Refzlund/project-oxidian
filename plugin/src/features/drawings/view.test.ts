@@ -451,3 +451,85 @@ describe('the comments of the note shown (mutant: the host attached under the pa
 		expect(first.threads.map((t) => t.id)).toEqual(['k3a9x2m1'])
 	})
 })
+
+/*
+	Two people with one drawing open, each in a real `DrawingView` bound live (`LiveText`, as sync's
+	`ViewBindings` binds it) to their own copy of the note's Yjs document, the copies reaching each other after
+	a few milliseconds as the server passes updates on.
+*/
+const { Awareness } = await import('y-protocols/awareness')
+const Y = await import('yjs')
+const { LiveText } = await import('@oxidian/sync-client')
+
+describe('two people in one drawing, live', () => {
+	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
+	async function person(text: string, doc: InstanceType<typeof Y.Doc>) {
+		const opened = await openView({ Sketch: text }, 'Sketch')
+		const ytext = doc.getText('content')
+		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
+		const { view } = opened
+		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
+		const live = new LiveText(note as never, { text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), valid: () => view.liveFile() === 'Sketch.md' })
+		return { ...opened, doc, ytext, live }
+	}
+
+	/** Two people with the same starting document, whose updates reach each other after `ms`. */
+	async function pair(text: string, ms = 3) {
+		const first = new Y.Doc()
+		first.getText('content').insert(0, text)
+		const second = new Y.Doc()
+		Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
+		const relay = (from: InstanceType<typeof Y.Doc>, to: InstanceType<typeof Y.Doc>) =>
+			from.on('update', (update: Uint8Array, origin: unknown) => {
+				if (origin !== 'net') setTimeout(() => Y.applyUpdate(to, update, 'net'), ms)
+			})
+		relay(first, second)
+		relay(second, first)
+		return { a: await person(text, first), b: await person(text, second) }
+	}
+
+	const shapes = (p: { session: SessionStandIn }) => Object.fromEntries(p.session.drawing.elements.map((e) => [e.id, e]))
+
+	test("one person's new shape shows in the other's drawing at once, before any save", async () => {
+		const { a, b } = await pair(noteText([rect]))
+		a.session.edit((els) => [...els, { id: 'e1', type: 'ellipse', x: 10, y: 10, w: 5, h: 5 }])
+		await Bun.sleep(30)
+		expect(shapes(b).e1).toBeTruthy()
+		expect(elementsIn(b.vault.disk('Sketch')).map((e) => e.id)).toEqual(['r1'])
+	})
+
+	test('two people moving different shapes at the same moment keep both moves', async () => {
+		const two: DrawingElement = { id: 'r2', type: 'rectangle', x: 200, y: 0, w: 10, h: 10 }
+		const { a, b } = await pair(noteText([rect, two]), 20)
+		a.session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: 40 } : e)))
+		b.session.edit((els) => els.map((e) => (e.id === 'r2' ? { ...e, y: 77 } : e)))
+		await Bun.sleep(150)
+		expect(shapes(a).r1.x).toBe(40)
+		expect(shapes(a).r2.y).toBe(77)
+		expect(shapes(b)).toEqual(shapes(a))
+		expect(a.ytext.toString()).toBe(b.ytext.toString())
+	})
+
+	test('two people moving the same shape at the same moment end up with one position, never digits of both', async () => {
+		const { a, b } = await pair(noteText([{ ...rect, x: 40 }]), 20)
+		a.session.edit((els) => els.map((e) => ({ ...e, x: 25 })))
+		b.session.edit((els) => els.map((e) => ({ ...e, x: 70 })))
+		await Bun.sleep(150)
+		expect([25, 70]).toContain(shapes(a).r1.x)
+		expect(shapes(b).r1.x).toBe(shapes(a).r1.x)
+	})
+
+	test("this person's own save coming back from the disk doesn't undo a change that arrived live meanwhile", async () => {
+		const { a, b } = await pair(noteText([rect]))
+		a.session.edit((els) => [...els, { id: 'mine', type: 'ellipse', x: 0, y: 0, w: 1, h: 1 }])
+		await Bun.sleep(20)
+		a.vault.state.duringWrite = async () => {
+			b.session.edit((els) => [...els, { id: 'hers', type: 'ellipse', x: 5, y: 5, w: 1, h: 1 }])
+			await Bun.sleep(20)
+		}
+		await a.view.save()
+		await Bun.sleep(30)
+		expect(Object.keys(shapes(a)).sort()).toEqual(['hers', 'mine', 'r1'])
+		expect(Object.keys(shapes(b)).sort()).toEqual(['hers', 'mine', 'r1'])
+	})
+})
