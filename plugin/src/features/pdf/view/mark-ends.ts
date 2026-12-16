@@ -1,5 +1,6 @@
 import type { Annotation, Companion, HighlightAnnotation, UserPoint, UserRect } from '../core/types'
 import { matchRects, selectionOf, type PageText } from '../render/page-text'
+import { letterSpans } from '../render/text-fit'
 import { selectionPart } from './text-selection'
 
 /*
@@ -32,10 +33,16 @@ export interface Stretch {
 /** Which end of a mark: where its words begin, or where they end. */
 export type MarkEnd = 'start' | 'end'
 
-/** One character the page draws, which a mark's end can sit before or after. */
+/**
+ * One character the page draws, which a mark's end can sit before or after: a character as the reader sees it
+ * (a grapheme, as the text layer splits a run, `render/text-fit.ts` `letterSpans`), so a pair of UTF-16 units
+ * (𝑥, an emoji) or a letter with its accent is one.
+ */
 export interface PlacedChar {
 	/** Its offset in `PageText.text`. */
 	at: number
+	/** Just after it, in `PageText.text`: `at` + its UTF-16 length. */
+	end: number
 	/** Its box in user space: `matchRects` over it alone. */
 	box: UserRect
 	/** The way its line reads, a unit vector in user space (a right-to-left run reads against how it's drawn). */
@@ -47,7 +54,7 @@ export interface PlacedText {
 	text: PageText
 	/** In the text's order. */
 	chars: PlacedChar[]
-	/** `chars` by offset: none for a line break, or a character of a run with no box. */
+	/** `chars` by offset, each UTF-16 unit of a character giving it: none for a line break, or a character of a run with no box. */
 	byOffset: (PlacedChar | undefined)[]
 }
 
@@ -61,17 +68,16 @@ export function placedText(text: PageText): PlacedText {
 	const chars: PlacedChar[] = []
 	const byOffset: (PlacedChar | undefined)[] = new Array(text.text.length)
 	for (const run of text.runs) {
-		const length = run.item.str.length
-		if (!length) continue
+		if (!run.item.str.length) continue
 		// (A page text of this run alone: `matchRects` then looks at one run per character, not every run of the page.)
 		const alone: PageText = { text: text.text, runs: [run] }
 		const reads = readingWay(run.item.transform, run.item.dir === 'rtl')
-		for (let k = 0; k < length; k++) {
-			const box = matchRects(alone, run.start + k, run.start + k + 1)[0]
+		for (const [from, to] of letterSpans(run.item.str)) {
+			const box = matchRects(alone, run.start + from, run.start + to)[0]
 			if (!box) continue
-			const char = { at: run.start + k, box, reads }
+			const char = { at: run.start + from, end: run.start + to, box, reads }
 			chars.push(char)
-			byOffset[char.at] = char
+			byOffset.fill(char, char.at, char.end)
 		}
 	}
 	const placed = { text, chars, byOffset }
@@ -123,15 +129,26 @@ export function boundaryNear(placed: PlacedText, point: UserPoint): number | nul
 	const [left, bottom, right, top] = char.box
 	// Past the character's middle, the way its line reads: the boundary after it.
 	const ahead = (point.x - (left + right) / 2) * char.reads.x + (point.y - (bottom + top) / 2) * char.reads.y
-	return ahead >= 0 ? char.at + 1 : char.at
+	return ahead >= 0 ? char.end : char.at
 }
 
 /** Whether a character is drawn and isn't white space: what a mark must hold one of, and what its dragged end rests on. */
-const shown = (placed: PlacedText, at: number) => !!placed.byOffset[at] && /\S/.test(placed.text.text[at] ?? '')
+const shown = (placed: PlacedText, at: number) => {
+	const char = placed.byOffset[at]
+	return !!char && /\S/.test(placed.text.text[char.at] ?? '')
+}
+
+/** Where the character holding `at` begins: `at` itself between characters, a mark never starts inside one. */
+const charStart = (placed: PlacedText, at: number) => placed.byOffset[at]?.at ?? at
+
+/** Where the character holding `at - 1` ends: `at` itself between characters, a mark never ends inside one. */
+const charEnd = (placed: PlacedText, at: number) => placed.byOffset[at - 1]?.end ?? at
 
 /**
  * @description A mark's words after one end is dragged to a boundary (see the file's notes): that end moves
  *   there, inward past white space; the other stays. Past the other end, it stops one shown character short.
+ *   Ends fall between whole characters, as the text layer's selection does (a pair of UTF-16 units, a letter
+ *   with its accent, is never split).
  * @param stretch - the mark's words before the drag
  * @param boundary - where the end was dragged to (`boundaryNear`)
  * @returns the new stretch; the old one when it holds no shown character to keep
@@ -139,17 +156,17 @@ const shown = (placed: PlacedText, at: number) => !!placed.byOffset[at] && /\S/.
 export function draggedEnd(placed: PlacedText, stretch: Stretch, which: MarkEnd, boundary: number): Stretch {
 	let { start, end } = stretch
 	if (which === 'start') {
-		start = boundary
-		while (start < end && !shown(placed, start)) start++
+		start = charStart(placed, boundary)
+		while (start < end && !shown(placed, start)) start = Math.max(start + 1, placed.byOffset[start]?.end ?? 0)
 		if (start < end) return { start, end }
 		// (Onto or past the end: the last shown character before the end stays.)
-		for (let at = stretch.end - 1; at >= 0; at--) if (shown(placed, at)) return { start: at, end: stretch.end }
+		for (let at = stretch.end - 1; at >= 0; at--) if (shown(placed, at)) return { start: charStart(placed, at), end: stretch.end }
 		return stretch
 	}
-	end = boundary
-	while (end > start && !shown(placed, end - 1)) end--
+	end = charEnd(placed, boundary)
+	while (end > start && !shown(placed, end - 1)) end = Math.min(end - 1, placed.byOffset[end - 1]?.at ?? end)
 	if (end > start) return { start, end }
-	for (let at = stretch.start; at < placed.text.text.length; at++) if (shown(placed, at)) return { start: stretch.start, end: at + 1 }
+	for (let at = stretch.start; at < placed.text.text.length; at++) if (shown(placed, at)) return { start: stretch.start, end: charEnd(placed, at + 1) }
 	return stretch
 }
 

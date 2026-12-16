@@ -2,8 +2,10 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { History } from '../../drawings/edit'
 import { emptyCompanion } from '../core/companion'
 import type { Companion, HighlightAnnotation, UserPoint } from '../core/types'
-import { pageText, type PageText } from '../render/page-text'
-import type { TextItem } from '../render/pdfjs-types'
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { pageEdges } from '../render/glyph-edges'
+import { matchRects, pageText, placeRuns, type PageText } from '../render/page-text'
+import type { PdfPage, TextContent, TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
 import { boundaryNear, draggedEnd, endEdge, markResized, placedText, withMarkResized, type PlacedText, type Stretch } from './mark-ends'
@@ -245,5 +247,97 @@ describe('in the companion note', () => {
 		expect(withMarkResized(companion, 'gone', page, word('Jane'))).toBe(companion)
 		const cover = { ...emptyCompanion(), annotations: [{ id: 'h1', type: 'cover', page: 1, map: 1, rect: [0, 0, 1, 1], paper: '#ffffff' }] } as Companion
 		expect(withMarkResized(cover, 'h1', page, word('Jane'))).toBe(cover)
+	})
+})
+
+describe('whole characters: a pair of UTF-16 units and a letter with its accent are one', () => {
+	/** A page of one run, 12 pt, from x = 100, its width spread evenly: 10 pt per UTF-16 unit. */
+	function onePage(str: string) {
+		const width = str.length * 10
+		const item: TextItem = { str, dir: 'ltr', transform: [12, 0, 0, 12, 100, 500], width, height: 12, fontName: 'f', hasEOL: false }
+		const text = pageText({ items: [item], styles: {} })
+		return { text, placed: placedText(text) }
+	}
+
+	test('𝑥 (U+1D465, two units) is one character, its box over both: a point in its first half is before it, not inside it', () => {
+		const { text, placed } = onePage('a 𝑥 b')
+		expect(placed.chars.map((char) => text.text.slice(char.at, char.end))).toEqual(['a', ' ', '𝑥', ' ', 'b'])
+		const x = placed.byOffset[2]!
+		expect(placed.byOffset[3]).toBe(x)
+		const [left, bottom, right, top] = x.box
+		expect(right - left).toBeCloseTo(20, 6)
+		const at = (share: number) => boundaryNear(placed, { x: left + (right - left) * share, y: (bottom + top) / 2 })
+		expect(at(0.35)).toBe(2)
+		expect(at(0.7)).toBe(4)
+	})
+
+	test('a mark dragged over 𝑥 or an accented letter ends after the whole of it, and its quote holds no lone half', () => {
+		for (const str of ['a 𝑥 b', 'cafe\u0301 au lait', 'ok 👍🏽 done']) {
+			const { text, placed } = onePage(str)
+			for (let boundary = 0; boundary <= text.text.length; boundary++) {
+				for (const which of ['start', 'end'] as const) {
+					const stretch = which === 'start' ? draggedEnd(placed, { start: 0, end: text.text.length }, 'start', boundary) : draggedEnd(placed, { start: 0, end: text.text.length }, 'end', boundary)
+					const edges = new Set(placed.chars.flatMap((char) => [char.at, char.end]))
+					expect([str, which, boundary, edges.has(stretch.start) && edges.has(stretch.end)]).toEqual([str, which, boundary, true])
+					// (No lone half of a pair of UTF-16 units at either end.)
+					expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text.text.slice(stretch.start, stretch.end))).toBe(false)
+				}
+			}
+		}
+	})
+
+	test('the probe: 70% across 𝑥’s first half, before this fix, made the mark "a \\ud835"', () => {
+		const { text, placed } = onePage('a 𝑥 b')
+		const [left, bottom, , top] = placed.byOffset[2]!.box
+		// (70% across its first UTF-16 unit's share of the run, 10 pt: what a box per unit put past that unit's middle.)
+		const boundary = boundaryNear(placed, { x: left + 7, y: (bottom + top) / 2 })!
+		const mark: HighlightAnnotation = { id: 'h', type: 'highlight', page: 1, map: 1, color: 'red', quads: [], quote: { exact: 'a 𝑥 b', prefix: '', suffix: '' }, selection: [0, 0, 0, 6] }
+		const resized = markResized(mark, text, draggedEnd(placed, { start: 0, end: 6 }, 'end', boundary))!
+		expect(resized.quote.exact).toBe('a')
+		expect(resized.selection).toEqual([0, 0, 0, 1])
+	})
+})
+
+describe('on the page’s text placed on its glyphs, as the handles read it since they read `PageTexts.placed`', () => {
+	let glyphPage: PageText
+	let glyphPlaced: PlacedText
+	beforeAll(async () => {
+		const pdf = await readWithPdfjs((await corpusFile('text')).bytes)
+		const pdfPage = await pdf.getPage(1)
+		const content = (await pdfPage.getTextContent()) as never as TextContent
+		glyphPage = placeRuns(pageText(content), await pageEdges(pdfPage as never as PdfPage, content, pdfjs.OPS as never))
+		await pdf.destroy()
+		glyphPlaced = placedText(glyphPage)
+	})
+
+	test('the premise: its runs carry their glyphs’ edges, which differ from their width spread evenly', () => {
+		const run = glyphPage.runs.find((r) => r.item.str === 'Account number 1234-5678-9012')!
+		expect(run.edges).toBeDefined()
+		const evenly = (k: number) => (k / run.item.str.length) * run.item.width
+		expect(run.edges!.some((edge, k) => Math.abs(edge - run.edges![0] - evenly(k)) > 0.5)).toBe(true)
+	})
+
+	test('each character’s box is its glyph’s, and a point in it finds its boundaries', () => {
+		const start = glyphPage.text.indexOf('number')
+		for (let k = 0; k < 6; k++) {
+			const char = glyphPlaced.byOffset[start + k]!
+			const [left, bottom, right, top] = char.box
+			const [glyph] = matchRects(glyphPage, start + k, start + k + 1)
+			expect(char.box).toEqual(glyph)
+			expect(boundaryNear(glyphPlaced, { x: left + (right - left) * 0.3, y: (bottom + top) / 2 })).toBe(start + k)
+			expect(boundaryNear(glyphPlaced, { x: left + (right - left) * 0.7, y: (bottom + top) / 2 })).toBe(start + k + 1)
+		}
+	})
+
+	test('a mark dragged to the end of "number" on placed text is the mark a selection of the same words makes', () => {
+		const start = glyphPage.text.indexOf('Account')
+		const end = glyphPage.text.indexOf('number') + 'number'.length
+		const [left, bottom, right, top] = glyphPlaced.byOffset[end - 1]!.box
+		const stretch = draggedEnd(glyphPlaced, { start, end: start + 7 }, 'end', boundaryNear(glyphPlaced, { x: left + (right - left) * 0.9, y: (bottom + top) / 2 })!)
+		expect(glyphPage.text.slice(stretch.start, stretch.end)).toBe('Account number')
+		const mark: HighlightAnnotation = { id: 'h', type: 'highlight', page: 1, map: 1, color: 'red', quads: [], quote: { exact: 'Account', prefix: '', suffix: '' } }
+		const run = glyphPage.runs.findIndex((r) => r.start <= start && start < r.end)
+		const fresh = selectionPart(1, glyphPage, { run, offset: start - glyphPage.runs[run].start }, { run, offset: end - glyphPage.runs[run].start })!
+		expect(markResized(mark, glyphPage, stretch)!.quads).toEqual(fresh.quads)
 	})
 })
