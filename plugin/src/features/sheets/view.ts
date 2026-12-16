@@ -35,9 +35,10 @@
 	  rewrites only the lines whose records changed. And when two people wrote one record at the same moment and the
 	  other's line is the one read, this device's own stays in the text: that other line may be an edit made before
 	  a structural change of ours reached it, about to move, and ours a value whose record is right there. If not,
-	  the device whose line is read takes ours out when it next writes.
-	→ GOTCHA: only this device's own are kept so: a third device, or a structural change, written in that moment
-	  takes it out unsaid (see `withOwnPassedOver` in format.ts).
+	  the device whose line is read takes ours out when it next writes. A structural change of ours meanwhile puts
+	  ours in the record's place, shown (see `withOwnPassedOver` in format.ts).
+	→ GOTCHA: only this device's own are kept so. A third device that writes anything in that moment takes ours out,
+	  and nothing tells anyone: it can't tell an edit about to move from a line that lost.
 */
 
 import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -526,10 +527,24 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!this.#dirty) return
 		const spreadsheet = this.#session.spreadsheet
 		const written = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
-		// (Bound live, in the order the text has its lines, keeping those the parser passed over: see the section note.)
-		this.data = this.#live ? writtenLive(this.data, written, (line) => this.#own.ownsLine(line)) : written
-		// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+		if (!this.#live) {
+			this.data = written
+			// (Only once written: a write that throws leaves the change unsaved, for the next save to write.)
+			this.#dirty = false
+			return
+		}
+		// (In the order the text has its lines, keeping own ones the parser passed over: see the section note.)
+		const live = writtenLive(this.data, written, (line) => this.#own.ownLineNow(line))
+		this.data = live.text
+		this.#own.wrote()
 		this.#dirty = false
+		if (!live.reread) return
+		// An own value took a record's place: shown, and the values section written again from it.
+		const read = readSheetNote(this.data).spreadsheet
+		this.#session.load(read, false)
+		this.#own.seen(this.#session.spreadsheet)
+		this.#dirty = true
+		this.#writeData()
 	}
 
 

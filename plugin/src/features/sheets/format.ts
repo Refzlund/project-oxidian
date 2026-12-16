@@ -376,21 +376,32 @@ function quickLineKey(line: string): string | null {
 	return cell ? cellRecordKey(JSON.parse(cell[1]) as string, cell[2]) : lineKey(line)
 }
 
+/** A sheet block written into a text bound live (`writtenLive`). */
+export interface WrittenLive {
+	text: string
+	/**
+	 * An own value was put in a record's place (see `withOwnPassedOver`): the sheet read from `text` differs from the
+	 * one it was written from, and the view shows what was read.
+	 */
+	reread: boolean
+}
+
 /**
  * `next` (a note's text, its sheet written from what the view read of `previous`), its sheet block as it is written
  * into a text bound live: this device's own lines the parser passed over kept (`withOwnPassedOver`), and every line
  * in the order `previous` has them (`inOrderOf`).
- * @param mine - whether a line is this device's own edit's (`OwnChanges.ownsLine`)
+ * @param ownNow - where this device's own edit whose line `previous` has is now, or null (`OwnChanges.ownLineNow`)
  */
-export function writtenLive(previous: string, next: string, mine: (line: string) => boolean): string {
+export function writtenLive(previous: string, next: string, ownNow: (line: string) => string | null): WrittenLive {
 	const before = findSheetBlocks(previous)[0]
 	const block = findSheetBlocks(next)[0]
-	if (!before || !block) return next
+	if (!before || !block) return { text: next, reread: false }
 	const ending = block.source.endsWith('\n') ? '\n' : ''
 	const was = before.source.replace(/\n$/, '').split('\n')
 	const lines = block.source.slice(0, block.source.length - ending.length).split('\n')
-	const source = inOrderOf(was, withOwnPassedOver(was, lines, mine)).join('\n') + ending
-	return next.slice(0, block.contentFrom) + source + next.slice(block.contentFrom + block.source.length)
+	const kept = withOwnPassedOver(was, lines, ownNow)
+	const source = inOrderOf(was, kept.lines).join('\n') + ending
+	return { text: next.slice(0, block.contentFrom) + source + next.slice(block.contentFrom + block.source.length), reread: kept.reread }
 }
 
 /**
@@ -430,26 +441,31 @@ function inOrderOf(was: readonly string[], lines: readonly string[]): string[] {
 
 /**
  * `lines` (a sheet block's, written from what was read of `was`) with this device's own lines that the parser passed
- * over in `was` put back: each a second line for a record, right after the line read for it, wherever `lines` still
- * has that line. Where `lines` changed or dropped the record, they go with it.
+ * over in `was` kept: each a second line for a record, put back right after the line read for it wherever `lines`
+ * still has that line; or, carried by a structural change of ours since, in the place of the line for its record now.
+ * Where `lines` changed or dropped the record otherwise, they go with it.
  * → KEY: a second line for a record is two devices writing it at the same moment, and the first is read. That first
  *   may be another device's edit made before a structural change reached it, about to move to where its record
  *   went, and the second ours, a value whose record is right there. Written from what is shown, the sheet holds only
  *   the first: a write in between (anything typed anywhere) would take ours out unsaid. Kept, it is read once the
  *   other moves; or, where the other was simply written at the same moment, the device whose line is read takes
  *   ours out at its next write.
+ * → KEY: a structural change of ours moves the line read along with every other, and its author can no longer move
+ *   it (a moved copy is a new line, ours), so ours could only stay hidden behind it, or be taken out by whoever
+ *   writes next. Ours takes its place instead, and is shown. The other's author, if it was about to move it, still
+ *   writes its edit where its record went (`op-rebase.ts`); if not (the two were written at the same moment), ours
+ *   is the one kept, as the line read would have been.
  * → GOTCHA: only this device's own are kept. Any other line passed over goes, as the parser left it: the rewrites a
- *   race leaves behind are cleaned up so. A third device writing in that moment takes ours out too, and a
- *   structural change written in it changes the record.
+ *   race leaves behind are cleaned up so. So a third device writing in that moment takes ours out too.
  */
-function withOwnPassedOver(was: readonly string[], lines: readonly string[], mine: (line: string) => boolean): readonly string[] {
+function withOwnPassedOver(was: readonly string[], lines: readonly string[], ownNow: (line: string) => string | null): { lines: readonly string[]; reread: boolean } {
 	const seen = new Set<string>()
 	const doubled = new Set<string>()
 	for (const line of was) {
 		const key = quickLineKey(line)
 		if (key !== null && !firstOf(seen, key)) doubled.add(key)
 	}
-	if (!doubled.size) return lines
+	if (!doubled.size) return { lines, reread: false }
 
 	// (Keyed exactly here: a broken line only looks like a record's, is kept as it is, and is no second line for it.)
 	const records = new Map<string, string[]>()
@@ -458,11 +474,27 @@ function withOwnPassedOver(was: readonly string[], lines: readonly string[], min
 		if (key !== null) records.set(key, [...(records.get(key) ?? []), line])
 	}
 	const after = new Map<string, string[]>()
+	/** Own lines carried by a structural change of ours, by the record each is for now. */
+	const instead = new Map<string, string>()
 	for (const [first, ...passed] of records.values()) {
-		const kept = passed.filter((line) => line !== first && mine(line))
-		if (kept.length) after.set(first, kept)
+		for (const line of passed) {
+			const now = line === first ? null : ownNow(line)
+			const key = now !== null && now !== line ? lineKey(now) : null
+			if (now === line) after.set(first, [...(after.get(first) ?? []), line])
+			else if (key !== null) instead.set(key, now!)
+		}
 	}
-	return lines.flatMap((line) => [line, ...(after.get(line) ?? [])])
+	if (!after.size && !instead.size) return { lines, reread: false }
+	const placed = new Set<string>()
+	const out = lines.flatMap((line) => {
+		const key = instead.size ? quickLineKey(line) : null
+		const own = key !== null ? instead.get(key) : undefined
+		if (own === undefined) return [line, ...(after.get(line) ?? [])]
+		placed.add(key!)
+		return [own]
+	})
+	for (const [key, own] of instead) if (!placed.has(key)) out.push(own)
+	return { lines: out, reread: instead.size > 0 }
 }
 
 /** A cell's line in the block, exactly as `serializeSheet` writes it, or null when it isn't written (nothing beyond its address). */
