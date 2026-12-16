@@ -136,6 +136,12 @@
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
 	import DrawingScrollbars from './DrawingScrollbars.svelte'
+	import DrawingMinimap from './DrawingMinimap.svelte'
+	import DrawingFind from './DrawingFind.svelte'
+	import DrawingCommands from './DrawingCommands.svelte'
+	import DrawingFields, { type FieldKey, type FieldValues } from './DrawingFields.svelte'
+	import { searchMatches } from './canvas-search'
+	import type { DrawingCommand } from './command-palette'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -3521,8 +3527,11 @@
 			case 'i':
 				return !shift && formatWholeTexts(key.toLowerCase() === 'b' ? 'bold' : 'italic')
 			case '/':
-				// Collapses (or opens) the selected idea's branches.
-				if (!singleIdea || !foldInfo.has(singleIdea.id)) return false
+				// Collapses (or opens) the selected idea's branches; anywhere else, the drawing's command palette.
+				if (!singleIdea || !foldInfo.has(singleIdea.id)) {
+					openCommands()
+					return true
+				}
 				toggleFold(singleIdea.id)
 				return true
 			case 'f2':
@@ -3560,6 +3569,15 @@
 				return true
 			case "'":
 				toggleGrid()
+				return true
+			case 'f':
+				// Find in the drawing (a host with its own Find, a PDF's, hears Ctrl/Cmd+F first).
+				if (shift) return false
+				findOpen = true
+				return true
+			case 'p':
+				if (!shift) return false
+				openCommands()
 				return true
 			case ']':
 			case '}':
@@ -3716,6 +3734,13 @@
 			// (By the key's place: Alt+Z types Ω on a Mac.)
 			e.preventDefault()
 			zen = !zen
+		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'Slash') {
+			// Alt+/: the position and size fields, as Excalidraw's stats.
+			e.preventDefault()
+			setPanel('fields', !panels.fields)
+		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyM') {
+			e.preventDefault()
+			setPanel('minimap', !panels.minimap)
 		} else if (!mod && !e.altKey) {
 			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
 			const action = bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting)
@@ -3945,8 +3970,12 @@
 		menu.addItem((i) => i.setTitle(titleWithShortcut('Flip up and down', ['Shift', 'V'])).setIcon('lucide-flip-vertical-2').onClick(() => arrange((els, ids) => flipElements(els, ids, 'vertical'))))
 	}
 
-	/** The right-click menu's items for what the one selected element can become: another shape, a slice, a polygon, wrapped text. */
+	/** The right-click menu's items for what the one selected element can become (another shape, a slice, a polygon, wrapped text), and its link. */
 	function shapeItems(menu: Menu, el: DrawingElement) {
+		if (!isComment(el)) {
+			menu.addItem((i) => i.setTitle(el.linkTo ? 'Change the link…' : 'Link to another element…').setIcon('lucide-link').onClick(() => (palette = { kind: 'link', from: el.id })))
+			if (el.linkTo) menu.addItem((i) => i.setTitle('Remove the link').setIcon('lucide-unlink').onClick(() => setLinkTo(el.id, null)))
+		}
 		const shapes = selectedElements.filter((x) => x.type === 'rectangle' || x.type === 'ellipse' || x.type === 'diamond')
 		if (shapes.length && shapes.length === selectedElements.length) {
 			const ids = new Set(shapes.map((x) => x.id))
@@ -3998,6 +4027,229 @@
 				})
 			)
 		}
+	}
+
+	// ── Panels: the minimap and the position fields, remembered on this device ─────────────────────────
+
+	const panelsKey = 'oxidian-drawing-panels'
+	/** Which of the optional panels are shown (the same in every drawing on this device). */
+	let panels = $state(readPanels())
+
+	/** The panels as last left; none shown when nothing (or something unreadable) was kept. */
+	function readPanels(): { minimap: boolean; fields: boolean } {
+		try {
+			const kept = JSON.parse(globalThis.localStorage?.getItem(panelsKey) ?? '{}') as Record<string, unknown>
+			return { minimap: kept.minimap === true, fields: kept.fields === true }
+		} catch (error) {
+			// (A value another version wrote, or a hand edit: the default, and the next change writes it again.)
+			console.warn('[Oxidian] Drawing: the panels setting could not be read; using the default.', error)
+			return { minimap: false, fields: false }
+		}
+	}
+
+	function setPanel(which: 'minimap' | 'fields', shown: boolean) {
+		panels = { ...panels, [which]: shown }
+		globalThis.localStorage?.setItem(panelsKey, JSON.stringify(panels))
+	}
+
+	/** The position fields' values: the one element's, or the selection's box (no angle unless all share one). */
+	const fieldValues: FieldValues | null = $derived.by(() => {
+		if (!selectedElements.length) return null
+		if (selectedElements.length === 1) {
+			const el = shownById.get(selectedElements[0].id) ?? selectedElements[0]
+			return { x: el.x, y: el.y, w: el.w, h: el.h, angle: isPath(el) ? null : (el.angle ?? 0) }
+		}
+		const box = unionOf(selectedElements.map((el) => boundsOf(shownById.get(el.id) ?? el)))
+		if (!box) return null
+		const angles = new Set(selectedElements.map((el) => el.angle ?? 0))
+		return { x: box.x, y: box.y, w: box.w, h: box.h, angle: angles.size === 1 && !selectedElements.some(isPath) ? [...angles][0] : null }
+	})
+
+	/** A field typed into: the element (or, for X and Y, the whole selection) moved, sized or turned. */
+	function setField(key: FieldKey, value: number) {
+		const now = fieldValues
+		if (!now || readOnly) return
+		const ids = movingIds(elements, selectableIds(elements, hostHides, [...selected]))
+		if (key === 'x' || key === 'y') {
+			const delta = value - (now[key] ?? value)
+			commit(reroute(moveBy(elements, ids, key === 'x' ? delta : 0, key === 'y' ? delta : 0)))
+			return
+		}
+		if (key === 'angle') {
+			commit(reroute(update(elements, ids, (el) => (isPath(el) ? el : turned(el, center(el), value - (el.angle ?? 0))))))
+			return
+		}
+		// (Width and height: one element only, from its top left; a size of at least 1.)
+		const one = single
+		if (!one) return
+		const size = Math.max(1, value)
+		commit(reroute(update(elements, new Set([one.id]), (el) => fitTo(el, { x: el.x, y: el.y, w: key === 'w' ? size : el.w, h: key === 'h' ? size : el.h }))))
+	}
+
+	// ── Find in the drawing (Ctrl/Cmd+F) ──────────────────────────────────────────────────────────
+
+	let findOpen = $state(false)
+	let findQuery = $state('')
+	let findIndex = $state(-1)
+	const findMatches = $derived(findOpen ? searchMatches(shown, findQuery) : [])
+
+	/** Shows the match `index` steps on (back with a negative step), as a link does: centred, and selected. */
+	function stepFind(step: 1 | -1) {
+		const count = findMatches.length
+		if (!count) return
+		findIndex = findIndex < 0 ? (step > 0 ? 0 : count - 1) : (findIndex + step + count) % count
+		goToLinked(findMatches[findIndex])
+	}
+
+	function closeFind() {
+		findOpen = false
+		findIndex = -1
+		root?.focus({ preventScroll: true })
+	}
+
+	// ── The command palette (Ctrl/Cmd+/ or Ctrl/Cmd+Shift+P) ─────────────────────────────────────────
+
+	/** What the palette lists: the drawing's commands, or (linking) what the selected element can link to. */
+	let palette = $state<{ kind: 'commands' } | { kind: 'link'; from: string } | null>(null)
+	const recentKey = 'oxidian-drawing-recent-commands'
+	let recentCommands = $state<string[]>(readRecent())
+
+	function readRecent(): string[] {
+		try {
+			const kept = JSON.parse(globalThis.localStorage?.getItem(recentKey) ?? '[]') as unknown
+			return Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string').slice(0, 20) : []
+		} catch (error) {
+			console.warn('[Oxidian] Drawing: the recent commands could not be read; starting afresh.', error)
+			return []
+		}
+	}
+
+	function openCommands() {
+		if (mode !== 'edit') return
+		if (editing) finishEditing()
+		palette = { kind: 'commands' }
+	}
+
+	function closePalette() {
+		palette = null
+		root?.focus({ preventScroll: true })
+	}
+
+	/** A command: what the palette shows, and what it does. */
+	interface CanvasCommand extends DrawingCommand {
+		does: () => void
+	}
+
+	/** Every command the palette offers now, those for the selection marked relevant. */
+	function canvasCommands(): CanvasCommand[] {
+		const has = selected.size > 0
+		const several = selected.size > 1
+		const out: CanvasCommand[] = []
+		const add = (id: string, title: string, icon: string, does: () => void, options: { shortcut?: string; relevant?: boolean; disabled?: boolean } = {}) => out.push({ id, title, icon, does, ...options })
+		const mod = Platform.isMacOS ? '⌘' : 'Ctrl+'
+		for (const t of tools) {
+			if (hiddenTools.includes(t.id) || (readOnly && !looksOnly(t.id))) continue
+			add(`tool:${t.id}`, `Tool: ${t.label}`, t.icon, () => pickTool(t.id), { shortcut: t.key?.toUpperCase() })
+		}
+		if (!readOnly) {
+			add('undo', 'Undo', 'lucide-undo-2', undo, { shortcut: `${mod}Z` })
+			add('redo', 'Redo', 'lucide-redo-2', redo, { shortcut: `${mod}Shift+Z` })
+			add('duplicate', 'Duplicate', 'lucide-copy-plus', duplicateSelected, { shortcut: `${mod}D`, relevant: has, disabled: !has })
+			add('delete', 'Delete', 'lucide-trash-2', deleteSelectedAndMarks, { shortcut: 'Delete', relevant: has, disabled: !has })
+			add('group', 'Group', 'lucide-group', () => commit(group(elements, selected)), { shortcut: `${mod}G`, relevant: several, disabled: !several })
+			add('ungroup', 'Ungroup', 'lucide-ungroup', () => commit(ungroup(elements, selected)), { shortcut: `${mod}Shift+G`, relevant: has, disabled: !has })
+			add('lock', 'Lock', 'lucide-lock', lockSelected, { shortcut: `${mod}Shift+L`, relevant: has, disabled: !has })
+			add('unlock-all', 'Unlock all', 'lucide-lock-open', () => unlock(new Set(elements.filter((el) => el.locked).map((el) => el.id))), { disabled: !elements.some((el) => el.locked) })
+			add('forward', 'Bring forward', 'lucide-arrow-up', () => commit(bringForward(elements, selected)), { shortcut: `${mod}]`, relevant: has, disabled: !has })
+			add('backward', 'Send backward', 'lucide-arrow-down', () => commit(sendBackward(elements, selected)), { shortcut: `${mod}[`, relevant: has, disabled: !has })
+			add('front', 'Bring to front', 'lucide-bring-to-front', () => commit(bringToFront(elements, selected)), { shortcut: `${mod}Shift+]`, relevant: has, disabled: !has })
+			add('back', 'Send to back', 'lucide-send-to-back', () => commit(sendToBack(elements, selected)), { shortcut: `${mod}Shift+[`, relevant: has, disabled: !has })
+			const edges: [AlignEdge, string][] = [['left', 'Align left'], ['center', 'Align centres'], ['right', 'Align right'], ['top', 'Align top'], ['middle', 'Align middles'], ['bottom', 'Align bottom']]
+			for (const [edge, title] of edges) add(`align:${edge}`, title, 'lucide-align-center-vertical', () => arrange((els, ids) => alignElements(els, ids, edge)), { relevant: several, disabled: !several })
+			add('distribute:horizontal', 'Space out across', 'lucide-align-horizontal-space-around', () => arrange((els, ids) => distributeElements(els, ids, 'horizontal')), { relevant: selected.size > 2, disabled: selected.size < 3 })
+			add('distribute:vertical', 'Space out down', 'lucide-align-vertical-space-around', () => arrange((els, ids) => distributeElements(els, ids, 'vertical')), { relevant: selected.size > 2, disabled: selected.size < 3 })
+			add('flip:horizontal', 'Flip across', 'lucide-flip-horizontal-2', () => arrange((els, ids) => flipElements(els, ids, 'horizontal')), { shortcut: 'Shift+H', relevant: has, disabled: !has })
+			add('flip:vertical', 'Flip up and down', 'lucide-flip-vertical-2', () => arrange((els, ids) => flipElements(els, ids, 'vertical')), { shortcut: 'Shift+V', relevant: has, disabled: !has })
+			const linkable = !!single && !isComment(single)
+			add('link', single?.linkTo ? 'Change the link…' : 'Link to another element…', 'lucide-link', () => single && (palette = { kind: 'link', from: single.id }), { relevant: linkable, disabled: !linkable })
+			if (single?.linkTo) add('unlink', 'Remove the link', 'lucide-unlink', () => setLinkTo(single.id, null), { relevant: true })
+			if (session.host.saveSettings || session.options.grid) add('grid', session.options.grid ? 'Hide the grid' : 'Show the grid', 'lucide-grid-3x3', toggleGrid, { shortcut: `${mod}'` })
+		}
+		add('zen', zen ? 'Leave zen mode' : 'Zen mode: hide the tools', 'lucide-maximize', () => (zen = !zen), { shortcut: 'Alt+Z' })
+		add('minimap', panels.minimap ? 'Hide the map' : 'Show the map of the drawing', 'lucide-map', () => setPanel('minimap', !panels.minimap), { shortcut: 'Alt+M' })
+		add('fields', panels.fields ? 'Hide position and size' : 'Show position and size', 'lucide-ruler', () => setPanel('fields', !panels.fields), { shortcut: 'Alt+/', relevant: has && !panels.fields })
+		add('find', 'Find in the drawing', 'lucide-search', () => (findOpen = true), { shortcut: `${mod}F` })
+		add('fit', 'Fit content', 'lucide-scan', fitView)
+		if (has) add('fit-selection', 'Fit selection', 'lucide-scan-search', () => fitBox(boundsOfAll(selectedElements)), { relevant: true })
+		add('zoom-100', 'Zoom to 100%', 'lucide-zoom-in', () => zoomTo(1))
+		add('select-all', 'Select all', 'lucide-box-select', () => (selected = selectableIds(elements, hostHides)), { shortcut: `${mod}A` })
+		return out
+	}
+
+	/** What an element can link to: every other shape, text and frame, as the palette lists them. */
+	function linkCommands(from: string): CanvasCommand[] {
+		return shown
+			.filter((el) => el.id !== from && !isComment(el) && (isBox(el) || isPath(el)) && (el.type === 'frame' || hasWords(el.text) || isBox(el)))
+			.map((el) => ({ id: el.id, title: linkTitle(el).replace(/^the /, ''), icon: el.type === 'frame' ? 'lucide-frame' : el.type === 'text' ? 'lucide-type' : 'lucide-square', does: () => setLinkTo(from, el.id) }))
+	}
+
+	const paletteCommands: CanvasCommand[] = $derived(palette ? (palette.kind === 'link' ? linkCommands(palette.from) : canvasCommands()) : [])
+
+	function runCommand(id: string) {
+		const command = paletteCommands.find((c) => c.id === id)
+		const wasCommands = palette?.kind === 'commands'
+		closePalette()
+		if (!command || command.disabled) return
+		if (wasCommands) {
+			recentCommands = [id, ...recentCommands.filter((r) => r !== id)].slice(0, 20)
+			globalThis.localStorage?.setItem(recentKey, JSON.stringify(recentCommands))
+		}
+		command.does()
+	}
+
+	// ── Links between elements (`linkTo`): a mark at the top right that shows what it links to ──────────
+
+	/** The link marks to draw: each element linking to one that's still there, with where the mark goes (editor pixels). */
+	const linkMarks = $derived.by(() => {
+		if (mode !== 'edit') return []
+		const marks: { id: string; target: string; title: string; x: number; y: number }[] = []
+		for (const el of shown) {
+			if (typeof el.linkTo !== 'string' || el.linkTo === el.id) continue
+			const target = shownById.get(el.linkTo)
+			if (!target) continue
+			const b = boundsOf(el)
+			marks.push({ id: el.id, target: target.id, title: linkTitle(target), x: (b.x + b.w) * camera.zoom + camera.x, y: b.y * camera.zoom + camera.y })
+		}
+		return marks
+	})
+
+	/** What a link names its target as: a frame's name, the start of a label or text, or its kind. */
+	function linkTitle(el: DrawingElement): string {
+		if (el.type === 'frame') return `the frame ${el.name ?? 'Frame'}`
+		const words = plainText(el.text ?? '').trim().split('\n')[0]
+		if (words) return `“${words.length > 40 ? `${words.slice(0, 39)}…` : words}”`
+		return `the ${el.type}`
+	}
+
+	/** Shows a linked element: centred at this zoom, or fitted when it doesn't fit; and selected. */
+	function goToLinked(id: string) {
+		const target = shownById.get(id)
+		if (!target) return
+		const b = boundsOf(target)
+		if (b.w * camera.zoom > size.w - 80 || b.h * camera.zoom > size.h - 140) fitBox(b, 20)
+		else camera = { ...camera, x: size.w / 2 - (b.x + b.w / 2) * camera.zoom, y: size.h / 2 - (b.y + b.h / 2) * camera.zoom }
+		if (!target.locked) selected = selectionFor(elements, target)
+	}
+
+	/** Sets (or, with null, removes) the selected element's link. */
+	function setLinkTo(id: string, target: string | null) {
+		commit(
+			update(elements, new Set([id]), (el) => {
+				const next: Record<string, unknown> = { ...el, linkTo: target ?? undefined }
+				if (!target) delete next.linkTo
+				return next as DrawingElement
+			})
+		)
 	}
 
 	// ── Locking ─────────────────────────────────────────────────────────────────
@@ -6234,6 +6486,10 @@
 		menu.addSeparator()
 		menu.addItem((i) => i.setTitle('Fit content').setIcon('lucide-scan').onClick(fitView))
 		if (selected.size) menu.addItem((i) => i.setTitle('Fit selection').setIcon('lucide-scan-search').onClick(() => fitBox(boundsOfAll(selectedElements))))
+		menu.addSeparator()
+		menu.addItem((i) => i.setTitle(titleWithShortcut('Map of the drawing', ['Alt', 'M'])).setIcon('lucide-map').setChecked(panels.minimap).onClick(() => setPanel('minimap', !panels.minimap)))
+		menu.addItem((i) => i.setTitle(titleWithShortcut('Position and size', ['Alt', '/'])).setIcon('lucide-ruler').setChecked(panels.fields).onClick(() => setPanel('fields', !panels.fields)))
+		menu.addItem((i) => i.setTitle(titleWithShortcut('All commands', ['Mod', '/'])).setIcon('lucide-command').onClick(openCommands))
 		// From the keyboard (Shift+F10, the Menu key) there's no pointer: under the label.
 		const label = (e.target as HTMLElement | null)?.closest<HTMLElement>('.oxidian-drawing-zoom-level')
 		if (!e.clientX && !e.clientY && label) {
@@ -6783,6 +7039,24 @@
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
 			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
 		{/if}
+		{#if mode === 'edit' && panels.minimap && !zen}
+			<DrawingMinimap elements={shown} {camera} {size} move={(next) => (camera = next)} close={() => setPanel('minimap', false)} onwheel={onWheel} />
+		{/if}
+		{#if findOpen}
+			<DrawingFind count={findMatches.length} index={findIndex} bind:query={findQuery} onquery={() => (findIndex = -1)} next={() => stepFind(1)} previous={() => stepFind(-1)} close={closeFind} />
+		{/if}
+		{#if palette}
+			<DrawingCommands commands={paletteCommands} recent={palette.kind === 'commands' ? recentCommands : []} run={runCommand} close={closePalette} />
+		{/if}
+		{#if mode === 'edit' && panels.fields && fieldValues && !zen}
+			<div class="oxidian-drawing-fields-panel" role="group" aria-label="Position and size">
+				<DrawingFields values={fieldValues} set={setField} disabled={{ w: selected.size > 1, h: selected.size > 1, angle: fieldValues.angle === null && selectedElements.some(isPath), x: readOnly, y: readOnly }} />
+			</div>
+		{/if}
+		{#each linkMarks as mark (mark.id)}
+			<!-- An element's link to another (`linkTo`): click to go there. -->
+			<button type="button" class="oxidian-drawing-link-mark clickable-icon" style:left={`${mark.x}px`} style:top={`${mark.y}px`} aria-label={`Go to ${mark.title}`} title={`Go to ${mark.title}`} onclick={() => goToLinked(mark.target)} {@attach icon('lucide-link')}></button>
+		{/each}
 		{#if host.scrollBounds}
 			<DrawingScrollbars {camera} {size} bounds={host.scrollBounds()} move={(next) => (camera = next)} onwheel={onWheel} />
 		{/if}
