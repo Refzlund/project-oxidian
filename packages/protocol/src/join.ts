@@ -224,3 +224,136 @@ export function vaultFolderName(name: string): string {
 	const cleaned = Array.from(tidy).slice(0, 80).join('').replace(/[. ]+$/, '');
 	return !cleaned || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(cleaned) ? 'Vault' : cleaned;
 }
+
+/*
+	──────────────────────────────
+	    The setup program's files
+	──────────────────────────────
+	The Windows setup program can join a vault and download its files before Obsidian first opens. It leaves two
+	device-local files in the vault (`.oxidian/` never syncs) for the plugin's first start.
+
+	→ KEY: the setup program (Rust, `installer/`) writes both; its tests use `SETUP_SEED_GOLDEN` in `join.test.ts`.
+	  Change both together.
+*/
+
+/**
+ * The list of files the setup program wrote, which the engine imports as already synced on its first start (so a
+ * file changed, moved or deleted elsewhere meanwhile is updated, moved or deleted here, never copied). UTF-8 JSON
+ * Lines, each line ended by `\n`:
+ *
+ *   {"v":1,"server":"https://sync.example.com","vault":"family","deviceId":"…","made":1765584000123}
+ *   {"fileId":"…","path":"Notes/a.md","kind":"note","version":3,"hash":"<64 hex>","size":12,"mtime":1765584000000}
+ *
+ * - The first line names the pairing it was made for (`server` the origin, as the pairing stores it). The engine
+ *   imports the file only into that device's empty store, then deletes it.
+ * - Each further line is one file setup wrote, appended (and flushed) just before the file was renamed into place:
+ *   `version` and `kind` are the snapshot's; for a blob `hash` is the snapshot's content hash and `size` its size;
+ *   for a note `hash` is the SHA-256 (lowercase hex) of the bytes written, which is what the plugin's text hash of
+ *   the file reads, and `size` those bytes' count. `mtime` is the file's modified time read back after writing it,
+ *   in whole milliseconds (`round(ns / 1e6)`, as Node's `Math.round(mtimeMs)`).
+ * → KEY: a line only counts when the disk still PROVES it at import (a blob's size and modified time, a note's text
+ *   hash). A line whose rename never happened, or a file edited since, is ignored: the engine then treats that path
+ *   as it would without setup. A line that can't be read (a torn last line after a crash) is skipped.
+ * → KEY: at most ONE line per file id, and one per path (compared in any letter case). The engine ignores every
+ *   line of a file id or a path named twice, as it can't tell which is right. A setup run that resumes rewrites the
+ *   list with one line per file as it now stands.
+ * → GOTCHA: a file setup wrote at a path the server has since moved must not be left there. A resumed run that finds
+ *   one moves it to the server's path (or deletes it and downloads it again) before listing it. A file left at the
+ *   old path with no line is a stranger to the engine, which uploads it as a new file: a duplicate in the vault.
+ */
+export const SETUP_SEED_FILE = '.oxidian/setup-seed.jsonl';
+
+/** `SETUP_SEED_FILE`'s first line: whose pairing the list was made for. */
+export interface SetupSeedHeader {
+	v: 1;
+	/** The server's origin, as the pairing's `device.server` holds it. */
+	server: string;
+	vault: string;
+	deviceId: string;
+	/** When the setup program started the list, in milliseconds. */
+	made: number;
+}
+
+/** One file the setup program wrote (see `SETUP_SEED_FILE` for what each field holds). */
+export interface SetupSeedLine {
+	fileId: string;
+	path: string;
+	kind: 'blob' | 'note';
+	version: number;
+	hash: string;
+	size: number;
+	mtime: number;
+}
+
+/** `SETUP_SEED_FILE` read: its header and every line that could be read, in order. */
+export interface SetupSeed {
+	header: SetupSeedHeader;
+	lines: SetupSeedLine[];
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+// A file id as the server makes them (`schemas.ts`'s `id`).
+const FILE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const isText = (s: unknown): s is string => typeof s === 'string' && s.length > 0;
+
+/** @description Parses one JSON line, or null when it isn't a JSON object. */
+function jsonObject(line: string): Record<string, unknown> | null {
+	try {
+		const raw: unknown = JSON.parse(line);
+		return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+	} catch {
+		// RECOVER: a line that isn't JSON (torn by a crash mid-write) is one the caller skips.
+		return null;
+	}
+}
+
+/** @description One file line, checked field by field, or null when any field can't be used. */
+function seedLine(raw: Record<string, unknown> | null): SetupSeedLine | null {
+	if (!raw) return null;
+	const { fileId, path, kind, version, hash, size, mtime } = raw;
+	if (typeof fileId !== 'string' || !FILE_ID.test(fileId) || typeof path !== 'string' || !v.safeParse(VaultPathSchema, path).success) return null;
+	if ((kind !== 'blob' && kind !== 'note') || !isCount(version) || version < 1) return null;
+	if (typeof hash !== 'string' || !HEX64.test(hash) || !isCount(size) || !isCount(mtime)) return null;
+	return { fileId, path, kind, version, hash, size, mtime };
+}
+
+/**
+ * @description Reads `SETUP_SEED_FILE`. Null when its first line isn't a version-1 header (an unknown version is
+ *   never guessed at). File lines that can't be read are skipped, the rest kept in order.
+ * @example parseSetupSeed(SETUP_SEED_GOLDEN.text) → SETUP_SEED_GOLDEN.parsed (join.test.ts)
+ */
+export function parseSetupSeed(text: string): SetupSeed | null {
+	const rows = text.split('\n').map((l) => l.replace(/\r$/, ''));
+	const head = jsonObject(rows[0] ?? '');
+	if (!head || head.v !== 1 || !isText(head.server) || !isText(head.vault) || !isText(head.deviceId) || !isCount(head.made)) return null;
+	const header: SetupSeedHeader = { v: 1, server: head.server, vault: head.vault, deviceId: head.deviceId, made: head.made };
+	const lines = rows.slice(1).flatMap((row) => {
+		const line = row.trim() ? seedLine(jsonObject(row)) : null;
+		return line ? [line] : [];
+	});
+	return { header, lines };
+}
+
+/**
+ * Left by the setup program between using the join code and storing this device's pairing in Obsidian (it
+ * replaces `JOIN_FILE`, and holds no code): `{"server":"…","vault":"…","vaultName":"…"}`. The setup program deletes
+ * it once the pairing is stored and the vault registered. A plugin that finds it and has no pairing tells the
+ * person to run the setup program again, which finishes the join without using a new code.
+ */
+export const SETUP_PENDING_FILE = '.oxidian/setup-pending.json';
+
+/** What `SETUP_PENDING_FILE` holds. */
+export interface SetupPending {
+	server: string;
+	vault: string;
+	/** The vault's name, for messages. */
+	vaultName?: string;
+}
+
+/** @description Reads `SETUP_PENDING_FILE`, or null when it can't be read (its presence alone still means something). */
+export function parseSetupPending(text: string): SetupPending | null {
+	const raw = jsonObject(text);
+	if (!raw || !isText(raw.server) || !isText(raw.vault)) return null;
+	return { server: raw.server, vault: raw.vault, ...(isText(raw.vaultName) ? { vaultName: raw.vaultName } : {}) };
+}

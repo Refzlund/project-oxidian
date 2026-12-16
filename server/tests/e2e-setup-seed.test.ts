@@ -1,0 +1,415 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { classifyPath, deviceFilesOf, syncs } from '@oxidian/paths';
+import { fromBase64, LIMITS, SETUP_SEED_FILE, type SetupSeedHeader, type SetupSeedLine } from '@oxidian/protocol';
+import { Api, claimInvite, generateKeys, keysFrom, MemoryFs, modeFor, type DeviceModeSetting, type SyncProgress } from '@oxidian/sync-client';
+import { sha256 } from '@oxidian/content';
+import { online, randomBytes, snapshot, World, type TestDevice } from './harness';
+
+/*
+	The Windows setup program joins a vault and downloads its files before Obsidian first opens, and hands the
+	engine the list of files it wrote (`SETUP_SEED_FILE`). These tests stand in for the setup program in TypeScript
+	(the snapshot, the chunks and `POST notes/texts`, as it downloads), then start a real engine on what it left, and
+	check that the engine adopts the files rather than meeting strangers: no conflict copies, no downloads and no
+	writes when nothing changed, and every change made elsewhere meanwhile applied in place.
+*/
+
+let world: World;
+afterEach(() => world?.stop());
+
+/** Long enough to be kept in several segments (a note's text over `segmentSplitAt` is split when it's made). */
+const LONG = Array.from({ length: Math.ceil((LIMITS.segmentSplitAt * 1.2) / 32) }, (_, i) => `line ${String(i).padStart(8, '0')} of a long note\n`).join('');
+
+/** The inviter's vault: notes of several shapes (an empty one and a long one), pictures, text files, a setting. */
+async function inviter(): Promise<TestDevice> {
+	world = new World();
+	world.adoptConfig = true;
+	const arthur = await world.setup('Arthur');
+	arthur.fs.put('Notes/a.md', 'alpha\nbeta\n');
+	arthur.fs.put('Notes/crlf.md', 'one\r\ntwo  \r\n\tthree');
+	arthur.fs.put('Notes/empty.md', '');
+	arthur.fs.put('Notes/long.md', LONG);
+	arthur.fs.put('Pics/x.png', randomBytes(150_000, 1));
+	arthur.fs.put('Pics/y.png', randomBytes(3_000, 2));
+	arthur.fs.put('Docs/readme.txt', 'read me\n');
+	arthur.fs.put('Folder/sub/n.md', 'in a folder\n');
+	arthur.fs.put('Folder/pic.png', randomBytes(5_000, 3));
+	arthur.fs.put('Archive/old.md', 'archived\n');
+	arthur.fs.put('Archive/scan.png', randomBytes(4_000, 4));
+	arthur.fs.put('Later/book.png', randomBytes(4_000, 5));
+	arthur.fs.put('.obsidian/types.json', '{"types":{}}');
+	await online(arthur);
+	await world.settle();
+	return arthur;
+}
+
+/** What the person chose in the setup program, as the pairing carries it. */
+const CHOICES = { folders: [{ path: 'Archive', mode: 'skip' as const }, { path: 'Later', mode: 'demand' as const }] };
+
+/**
+ * The setup program, in TypeScript: claims the code with its own key, downloads every file it keeps (blobs by their
+ * chunks, notes by `POST notes/texts`) into a fresh vault folder dated a minute back (it finished a while before
+ * Obsidian opened), and writes the seed list. Files in folders chosen `skip` or `demand` are left out, as setup's
+ * port of the engine's rule does, unless `ignoreChoices` (a port that disagrees with the engine).
+ */
+async function setupProgram(code: string, options: { choices?: DeviceModeSetting[]; ignoreChoices?: boolean; seedFor?: string } = {}) {
+	const keys = keysFrom(await generateKeys());
+	const info = await claimInvite(fetch, world.server.url, world.vault, { code, personName: 'Basia', deviceName: 'BASIA-PC' }, keys);
+	const clock = { skew: -60_000 };
+	const fs = new MemoryFs(() => Date.now() + clock.skew);
+	const api = new Api(fetch, info, keys);
+	const scope = { configDir: '.obsidian', exclusions: [], gitRepos: [], deviceFiles: deviceFilesOf('.obsidian') };
+	const keep = (await api.snapshot()).files.filter(
+		(f) => !f.deleted && syncs(classifyPath(f.path, scope)) && (options.ignoreChoices || modeFor(f.path, options.choices ?? []) === 'keep')
+	);
+
+	const texts = new Map<string, Uint8Array>();
+	let ids = keep.filter((f) => f.kind === 'note').map((f) => f.fileId);
+	while (ids.length) {
+		const answer = await api.noteTexts(ids.slice(0, LIMITS.noteTextsBatch));
+		for (const note of answer.notes) texts.set(note.fileId, fromBase64(note.utf8));
+		ids = [...answer.later, ...ids.slice(LIMITS.noteTextsBatch)];
+	}
+
+	const header: SetupSeedHeader = { v: 1, server: info.server, vault: info.vault, deviceId: options.seedFor ?? info.deviceId, made: Date.now() };
+	const lines: SetupSeedLine[] = [];
+	for (const file of keep) {
+		const bytes = file.kind === 'note' ? texts.get(file.fileId)! : await chunksOf(api, file.chunks ?? []);
+		fs.put(file.path, bytes);
+		const { mtime } = (await fs.stat(file.path))!;
+		const hash = file.kind === 'note' ? await sha256(bytes) : file.hash;
+		lines.push({ fileId: file.fileId, path: file.path, kind: file.kind === 'note' ? 'note' : 'blob', version: file.version, hash, size: bytes.length, mtime });
+	}
+	fs.put(SETUP_SEED_FILE, [header, ...lines].map((o) => JSON.stringify(o) + '\n').join(''));
+	clock.skew = 0;
+	return { info, keys, fs, lines };
+}
+
+async function chunksOf(api: Api, chunks: { hash: string }[]): Promise<Uint8Array> {
+	const parts = await Promise.all(chunks.map((c) => api.getChunk(c.hash)));
+	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.length;
+	}
+	return out;
+}
+
+/**
+ * A network that records every request; it can hold requests whose address contains `heldAt` (the reads of the
+ * server's log, by default) until released, and be cut off entirely (`offline`: every request fails, so no socket
+ * opens either, as its ticket comes over HTTP).
+ */
+function network() {
+	const requests: string[] = [];
+	let held: Promise<void> | null = null;
+	let heldAt = '/changes?';
+	let release = () => {};
+	const state = { offline: false };
+	const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		requests.push(`${init?.method ?? 'GET'} ${url}`);
+		if (state.offline) throw new TypeError('fetch failed (offline)');
+		if (held && url.includes(heldAt)) await held;
+		return fetch(input, init);
+	}) as typeof fetch;
+	return {
+		fetch: fetcher,
+		requests,
+		state,
+		chunkGets: () => requests.filter((r) => /^GET .*\/chunks\//.test(r)).length,
+		holdLog: (at = '/changes?') => {
+			heldAt = at;
+			held = new Promise((resolve) => (release = resolve));
+		},
+		releaseLog: () => {
+			held = null;
+			release();
+		}
+	};
+}
+
+/**
+ * What the plugin's editor binding does with an opened note: shows the document's text, and the person's save
+ * writes what the editor shows back to the disk before the editor closes.
+ */
+async function openAndSave(d: TestDevice, fs: MemoryFs, path: string, typed?: (shown: string) => string): Promise<string | null> {
+	const live = await d.engine.openNote(path);
+	if (!live) return null;
+	const shown = live.segments().map((t) => t.toString()).join('');
+	fs.put(path, typed ? typed(shown) : shown);
+	d.engine.fileChanged(path);
+	live.close();
+	return shown;
+}
+
+/** Records the engine's writes to the vault (its own `.oxidian/` folder aside) and its streamed reads. */
+function watchDisk(fs: MemoryFs) {
+	const writes: string[] = [];
+	const reads: string[] = [];
+	const target = fs as unknown as Record<string, (path: string, ...rest: unknown[]) => unknown>;
+	for (const method of ['write', 'writeText', 'rename', 'remove'] as const) {
+		const original = target[method].bind(fs);
+		target[method] = (path, ...rest) => {
+			if (!path.startsWith('.oxidian/')) writes.push(`${method} ${path}`);
+			return original(path, ...rest);
+		};
+	}
+	const read = target.read.bind(fs);
+	target.read = (path) => {
+		reads.push(path);
+		return read(path);
+	};
+	return { writes, reads };
+}
+
+/** The vault as a person sees it: every file but Oxidian's own folder. */
+const visible = (fs: MemoryFs) => Object.fromEntries(Object.entries(snapshot(fs)).filter(([p]) => !p.startsWith('.oxidian/')));
+const conflicts = (d: TestDevice) => d.events.filter((e) => e.type === 'conflict');
+
+/** Every non-null `progress.pull` of `d` while `run` goes. */
+async function pulls(d: TestDevice, run: () => Promise<void>): Promise<NonNullable<SyncProgress['pull']>[]> {
+	const seen: NonNullable<SyncProgress['pull']>[] = [];
+	const timer = setInterval(() => {
+		const pull = d.engine.progress.pull;
+		if (pull) seen.push(pull);
+	}, 1);
+	try {
+		await run();
+	} finally {
+		clearInterval(timer);
+	}
+	return seen;
+}
+
+describe('a vault the setup program downloaded', () => {
+	test('nothing changed meanwhile: the engine adopts every file, with no copies, no downloads and no writes', async () => {
+		const arthur = await inviter();
+		const before = visible(arthur.fs);
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		const disk = watchDisk(setup.fs);
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+
+		const seen = await pulls(basia, async () => {
+			await online(basia);
+			await world.settle();
+		});
+
+		expect(conflicts(basia)).toEqual([]);
+		expect(basia.events.filter((e) => e.type === 'config-adopted' || e.type === 'error')).toEqual([]);
+		expect(net.chunkGets()).toBe(0);
+		// The one write: the on-demand file's placeholder, which setup never writes.
+		expect(disk.writes).toEqual(['write Later/book.png']);
+		// Not even hashed: each blob's size and modified time prove it.
+		const blobs = setup.lines.filter((l) => l.kind === 'blob').map((l) => l.path);
+		expect(blobs.length).toBeGreaterThan(3);
+		expect(disk.reads.filter((p) => blobs.includes(p))).toEqual([]);
+		expect(setup.fs.files.has(SETUP_SEED_FILE)).toBe(false);
+		expect(basia.store.data.get('setup-seed-done')).toBe(true);
+		// A text file keeps its base for the next clash's line merge, as after a download.
+		const readme = setup.lines.find((l) => l.path === 'Docs/readme.txt')!;
+		expect(basia.store.data.get(`base:${readme.fileId}`)).toBe('read me\n');
+		const { position, head } = basia.engine.progress.log;
+		expect(position).toBeGreaterThan(0);
+		expect(position).toBe(head);
+
+		// Everything kept is here as the inviter has it, and the server's copies are as they were (the long note,
+		// whose segments the engine learns on its first sync, wasn't emptied or doubled).
+		const kept = Object.fromEntries(Object.entries(before).filter(([p]) => !p.startsWith('Archive/') && !p.startsWith('Later/')));
+		expect(visible(setup.fs)).toEqual({ ...kept, 'Later/book.png': '<0 bytes>' });
+		expect(visible(arthur.fs)).toEqual(before);
+		expect(arthur.fs.text('Notes/long.md')).toBe(LONG);
+
+		// The first sync's count never holds a blob setup wrote (no bytes at all): only the on-demand placeholder, and
+		// at most the notes (0 bytes each), which count only as far as the pull count's rule says they come down.
+		const notes = setup.lines.filter((l) => l.kind === 'note').length;
+		expect(seen.length).toBeGreaterThan(0);
+		expect(Math.max(...seen.map((p) => p.total))).toBeLessThanOrEqual(notes + 1);
+		expect(Math.max(...seen.map((p) => p.bytesTotal))).toBe(0);
+	}, 60_000);
+
+	test('changes made elsewhere before the first start are applied in place: edits, moves, deletes, new files', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+
+		// Meanwhile, on the inviter's computer.
+		arthur.fs.put('Notes/a.md', 'alpha\nbeta, edited elsewhere\n');
+		arthur.fs.put('Pics/y.png', randomBytes(3_500, 22));
+		await arthur.fs.rename('Pics/x.png', 'Pics/renamed.png');
+		arthur.engine.fileRenamed('Pics/x.png', 'Pics/renamed.png');
+		await arthur.fs.rename('Notes/crlf.md', 'Notes/moved.md');
+		arthur.engine.fileRenamed('Notes/crlf.md', 'Notes/moved.md');
+		await arthur.fs.remove('Docs/readme.txt', true);
+		await arthur.fs.remove('Notes/empty.md', true);
+		arthur.fs.put('New/new.md', 'brand new\n');
+		arthur.fs.put('New/new.png', randomBytes(2_000, 6));
+		for (const p of ['Folder/sub/n.md', 'Folder/pic.png']) await arthur.fs.rename(p, 'Folder2' + p.slice('Folder'.length));
+		arthur.engine.folderRenamed('Folder', 'Folder2');
+		await world.settle();
+
+		const net = network();
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+		await online(basia);
+		await world.settle();
+
+		expect(conflicts(basia)).toEqual([]);
+		expect(conflicts(arthur)).toEqual([]);
+		const kept = (fs: MemoryFs) => Object.fromEntries(Object.entries(visible(fs)).filter(([p]) => !p.startsWith('Archive/') && !p.startsWith('Later/')));
+		expect(kept(setup.fs)).toEqual(kept(arthur.fs));
+		expect(setup.fs.files.has('Docs/readme.txt')).toBe(false);
+		expect(setup.fs.files.has('Folder/pic.png')).toBe(false);
+		// Only what changed came down: the edited picture and the new one.
+		expect(net.chunkGets()).toBeGreaterThan(0);
+		expect(net.requests.filter((r) => r.includes('/chunks/') && r.startsWith('GET')).length).toBeLessThanOrEqual(2);
+	}, 60_000);
+
+	test('a note edited here before the first start keeps that edit as a conflict copy (the list no longer proves it)', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		arthur.fs.put('Notes/a.md', 'alpha\nbeta, edited elsewhere\n');
+		await world.settle();
+		// Typed into the note before Oxidian first ran (Restricted mode, say), and a picture replaced by one of the
+		// same size: neither is what setup wrote, so neither line proves.
+		setup.fs.put('Notes/a.md', 'alpha\nbeta, edited here\n');
+		setup.fs.put('Pics/y.png', randomBytes(3_000, 42));
+
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, joinChoices: CHOICES });
+		await online(basia);
+		await world.settle();
+
+		const made = conflicts(basia).map((e) => (e.value as { path: string }).path);
+		expect(made.sort()).toEqual(['Notes/a.md', 'Pics/y.png']);
+		expect(setup.fs.text('Notes/a.md')).toBe('alpha\nbeta, edited elsewhere\n');
+		const copy = [...setup.fs.files.keys()].find((p) => p.startsWith('Notes/a') && p !== 'Notes/a.md')!;
+		expect(setup.fs.text(copy)).toBe('alpha\nbeta, edited here\n');
+	}, 60_000);
+
+	test('a note edited here after start, before the first sync reaches it: the edit goes up once, never the whole text again', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+
+		net.holdLog();
+		await online(basia);
+		// The list is imported (start finished loading); the read of the log is held, so no note has synced yet.
+		expect(basia.store.data.get('setup-seed-done')).toBe(true);
+		setup.fs.put('Notes/a.md', 'alpha\nbeta\ngamma, typed here\n');
+		setup.fs.put('Notes/long.md', LONG + 'one more line, typed here\n');
+		basia.engine.fileChanged('Notes/a.md');
+		basia.engine.fileChanged('Notes/long.md');
+		net.releaseLog();
+		await world.settle();
+
+		expect(conflicts(basia)).toEqual([]);
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\ngamma, typed here\n');
+		expect(arthur.fs.text('Notes/long.md')).toBe(LONG + 'one more line, typed here\n');
+		expect(setup.fs.text('Notes/a.md')).toBe('alpha\nbeta\ngamma, typed here\n');
+	}, 60_000);
+
+	test('a list found once the log has been read is never imported: what it names may be gone from the server', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, joinChoices: CHOICES });
+		await online(basia);
+		await world.settle();
+		await arthur.fs.remove('Docs/readme.txt', true);
+		await world.settle();
+		expect(setup.fs.files.has('Docs/readme.txt')).toBe(false);
+
+		// Later, with Oxidian off: the file comes back on this computer (restored from a backup), and a list naming it
+		// as setup wrote it is found, in a store that never imported one.
+		basia.online = false;
+		await basia.engine.stop();
+		setup.fs.put('Docs/readme.txt', 'read me\n');
+		const line = setup.lines.find((l) => l.path === 'Docs/readme.txt')!;
+		const header = { v: 1, server: setup.info.server, vault: setup.info.vault, deviceId: setup.info.deviceId, made: Date.now() };
+		setup.fs.put(SETUP_SEED_FILE, [header, { ...line, mtime: (await setup.fs.stat(line.path))!.mtime }].map((o) => JSON.stringify(o) + '\n').join(''));
+		basia.store.data.delete('setup-seed-done');
+
+		const again = await world.joined('Basia again', setup.info, setup.keys, { fs: setup.fs, store: basia.store, joinChoices: CHOICES });
+		await online(again);
+		await world.settle();
+		// Not recorded as synced, so it goes up as a file of its own rather than sitting here unsynced for good.
+		expect(arthur.fs.text('Docs/readme.txt')).toBe('read me\n');
+	}, 60_000);
+
+	test('a seeded note opened offline is not shown empty: nothing a save writes can empty it on any device', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		net.state.offline = true;
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+		await basia.engine.start();
+
+		// No document can be had: the note isn't opened (the binding looks again later), so no editor shows it empty.
+		expect(await openAndSave(basia, setup.fs, 'Notes/a.md')).toBeNull();
+		// Typed into the file meanwhile (the editor shows the disk): kept, and sent once the network is back.
+		setup.fs.put('Notes/crlf.md', 'zero\r\none\r\ntwo  \r\n\tthree');
+		basia.engine.fileChanged('Notes/crlf.md');
+		expect(await openAndSave(basia, setup.fs, 'Notes/crlf.md')).toBeNull();
+
+		net.state.offline = false;
+		basia.online = true;
+		await world.settle();
+		expect(conflicts(basia)).toEqual([]);
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
+		expect(setup.fs.text('Notes/a.md')).toBe('alpha\nbeta\n');
+		expect(arthur.fs.text('Notes/crlf.md')).toBe('zero\r\none\r\ntwo  \r\n\tthree');
+		expect(setup.fs.text('Notes/crlf.md')).toBe('zero\r\none\r\ntwo  \r\n\tthree');
+	}, 60_000);
+
+	test('a seeded note opened right after start, before the socket is up, shows its real text', async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders });
+		const net = network();
+		// The socket's ticket waits, so the note can't be opened over it.
+		net.holdLog('/ticket');
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, fetch: net.fetch, joinChoices: CHOICES });
+		await online(basia);
+		expect(basia.engine.connected).toBe(false);
+
+		expect(await openAndSave(basia, setup.fs, 'Notes/a.md', (shown) => `${shown}gamma\n`)).toBe('alpha\nbeta\n');
+		expect(await openAndSave(basia, setup.fs, 'Notes/long.md')).toBe(LONG);
+		net.releaseLog();
+		await world.settle();
+		expect(conflicts(basia)).toEqual([]);
+		expect(arthur.fs.text('Notes/a.md')).toBe('alpha\nbeta\ngamma\n');
+		expect(arthur.fs.text('Notes/long.md')).toBe(LONG);
+	}, 60_000);
+
+	test("a list made for another device is ignored (and left), so the engine does what it would without one", async () => {
+		const arthur = await inviter();
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders, seedFor: 'someone-else' });
+		arthur.fs.put('Notes/a.md', 'alpha\nbeta, edited elsewhere\n');
+		await world.settle();
+
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, joinChoices: CHOICES });
+		await online(basia);
+		await world.settle();
+
+		// Without records, the note setup wrote is a stranger at a synced path: kept as a copy, as before setup listed files.
+		expect(conflicts(basia).map((e) => (e.value as { path: string }).path)).toEqual(['Notes/a.md']);
+		expect(setup.fs.files.has(SETUP_SEED_FILE)).toBe(true);
+		expect(basia.store.data.get('setup-seed-done')).toBeUndefined();
+	}, 60_000);
+
+	test("files setup kept in folders this device leaves out or keeps on demand: the engine's choices win, nothing doubles", async () => {
+		const arthur = await inviter();
+		const before = visible(arthur.fs);
+		const setup = await setupProgram(await arthur.engine.api.invite('person'), { choices: CHOICES.folders, ignoreChoices: true });
+		expect(setup.lines.map((l) => l.path)).toEqual(expect.arrayContaining(['Archive/old.md', 'Archive/scan.png', 'Later/book.png']));
+
+		const basia = await world.joined('Basia', setup.info, setup.keys, { fs: setup.fs, joinChoices: CHOICES });
+		await online(basia);
+		await world.settle();
+
+		expect(conflicts(basia)).toEqual([]);
+		expect(Object.keys(visible(setup.fs)).filter((p) => p.startsWith('Archive/'))).toEqual([]);
+		// Kept on demand: the whole file stays (its quiet period starts now), synced, never a second copy.
+		expect(setup.fs.files.get('Later/book.png')?.bytes.length).toBe(4_000);
+		expect(visible(arthur.fs)).toEqual(before);
+	}, 60_000);
+});
+

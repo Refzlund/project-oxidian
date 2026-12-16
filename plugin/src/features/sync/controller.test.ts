@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore } from '@oxidian/sync-client'
+import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
 await import('../../testing/no-sharing-view')
 const { SyncController } = await import('./index')
+const { SyncProgressNotice } = await import('./status')
+type SyncProgressNotice = InstanceType<typeof SyncProgressNotice>
 
 /*
 	The controller's own lines around the engine's database: which name a new pairing gets, which one `start`
@@ -28,7 +30,7 @@ class StopAt extends MemoryStore {
 function obsidian(files: Record<string, string> = {}) {
 	const local = new Map<string, unknown>()
 	const disk = new Map(Object.entries(files))
-	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {} }
+	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {}, createSpan: () => ({ setText() {}, toggle() {} }) }
 	const app = {
 		appId: 'app1',
 		loadLocalStorage: (key: string) => local.get(key) ?? null,
@@ -156,5 +158,118 @@ describe("the controller and the engine's database", () => {
 		expect(await store.keys('tree:')).toEqual([])
 		expect(await store.get('store-folder')).toBe('ThisFolder12345')
 		expect(await store.get('device-modes')).toEqual([{ path: 'Archive', mode: 'skip' }])
+	})
+})
+
+describe('the status bar during a long sync', () => {
+	const idle: SyncProgress = {
+		connected: true,
+		state: 'syncing',
+		scan: null,
+		pull: null,
+		log: { position: 0, head: 0 },
+		current: null,
+		uploaded: { files: 0, bytes: 0 },
+		downloaded: { files: 0, bytes: 0 },
+		synced: 0,
+		lastSynced: null,
+		lastError: null,
+		incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null },
+		conflictCap: null
+	}
+	const pulling = (done: number, total: number): SyncProgress => ({ ...idle, pull: { done, total, bytesDone: 0, bytesTotal: 0, more: false } })
+
+	/** A paired controller over an engine whose progress the test sets, with its status bar on a test page. */
+	async function running() {
+		const { doc } = await import('../../testing/obsidian-dom')
+		const env = obsidian()
+		const el = doc.createElement('div')
+		;(env.plugin as { addStatusBarItem: () => unknown }).addStatusBarItem = () => el
+		const { sync } = withEnv(env, () => Object.assign(new StopAt(), { close: async () => {} }))
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		const engine = { progress: idle }
+		sync.engine = engine as never
+		const inside = sync as unknown as { showProgress(): void; setState(state: string): void; progressNotice: SyncProgressNotice }
+		let heard = 0
+		sync.onChange(() => heard++)
+		return {
+			sync,
+			el,
+			engine,
+			inside,
+			// The once-a-second refresh.
+			refresh: () => inside.showProgress(),
+			words: () => el.querySelector('.oxidian-sync-status-text')?.textContent,
+			heard: () => heard
+		}
+	}
+
+	test("the words beside the icon follow the engine's count, and a big download is told to listeners once", async () => {
+		const { sync, el, engine, refresh, words, heard } = await running()
+		engine.progress = pulling(1234, 5000)
+		refresh()
+		expect(words()).toBe('Syncing: 1,234 of 5,000 files')
+		expect(el.getAttribute('aria-label')).toBe('Syncing: 1,234 of 5,000 files')
+		expect(sync.bigDownload).toBe(5000)
+		expect(heard()).toBe(1)
+
+		// The next second, with a file made meanwhile joining the total: new words, nothing for listeners (the
+		// download is the same one, still told by its size as it started).
+		engine.progress = pulling(1300, 5001)
+		refresh()
+		expect(words()).toBe('Syncing: 1,300 of 5,001 files')
+		expect(sync.bigDownload).toBe(5000)
+		expect(heard()).toBe(1)
+
+		// Done: the icon alone, and listeners told the download ended.
+		engine.progress = { ...idle, state: 'idle' }
+		refresh()
+		expect(words()).toBe('')
+		expect(sync.bigDownload).toBeNull()
+		expect(heard()).toBe(2)
+	})
+
+	test("a change of state keeps the words; sync stopping mid-download ends the download for listeners", async () => {
+		const { sync, engine, inside, refresh, words, heard } = await running()
+		engine.progress = pulling(10, 300)
+		refresh()
+		expect(words()).toBe('Syncing: 10 of 300 files')
+		// The engine says it's syncing again (each pass does): the words stay, not blanked until the next second.
+		inside.setState('syncing')
+		expect(words()).toBe('Syncing: 10 of 300 files')
+		const before = heard()
+		// The engine gone (sync stopped, unpaired): no download any more, and listeners hear it.
+		sync.engine = null
+		refresh()
+		expect(sync.bigDownload).toBeNull()
+		expect(heard()).toBe(before + 1)
+	})
+
+	test('a phone shows a big download in one notice, its words changed in place, closed when done', async () => {
+		const { sync, engine, inside, refresh } = await running()
+		const said: string[] = []
+		inside.progressNotice = new SyncProgressNotice((words) => {
+			said.push(`open: ${words}`)
+			return { setMessage: (m: string) => said.push(`now: ${m}`), hide: () => said.push('closed') }
+		})
+		// A small download: nothing.
+		engine.progress = pulling(1, 30)
+		sync.isMobile = true
+		refresh()
+		expect(said).toEqual([])
+		engine.progress = pulling(10, 300)
+		refresh()
+		refresh()
+		engine.progress = pulling(11, 300)
+		refresh()
+		engine.progress = { ...idle, state: 'idle' }
+		refresh()
+		expect(said).toEqual(['open: Syncing: 10 of 300 files', 'now: Syncing: 11 of 300 files', 'closed'])
+		// On a computer, the status bar says it: no notice.
+		sync.isMobile = false
+		said.length = 0
+		engine.progress = pulling(10, 300)
+		refresh()
+		expect(said).toEqual([])
 	})
 })

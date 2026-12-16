@@ -34,6 +34,10 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 		await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 		return;
 	}
+	// A note with a record but no Yjs state here (imported from the setup program's list, or kept through a folder
+	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
+	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
+	if (!(await ctx.notes.hasState(rec.fileId))) await ctx.notes.sync(rec.fileId);
 	const texts = await ctx.notes.texts(rec.fileId);
 	const last = (await agreed(ctx, rec.fileId)) ?? '';
 	const current = joinTexts(texts);

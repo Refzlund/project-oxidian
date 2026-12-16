@@ -204,7 +204,7 @@ export class SheetSession {
 	version = $state(0)
 	/** Goes up whenever undo or redo may have become possible or impossible. */
 	historyVersion = $state(0)
-	/** Sync needs attention: shown at the top. */
+	/** Sync needs attention, or runs a big download: shown at the top. */
 	syncNotice: SyncNotice | null = $state.raw(null)
 	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
 	copied: Copied | null = $state.raw(null)

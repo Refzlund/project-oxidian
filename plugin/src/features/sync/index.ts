@@ -18,7 +18,7 @@ import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -27,8 +27,8 @@ import { pluginCodeDir } from '@oxidian/paths'
 import { PluginSync } from './plugin-sync'
 import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
 import type { NoteText } from './rules'
-import { describe } from './status-text'
-import { SyncStatusBar } from './status'
+import { bigDownload, describe } from './status-text'
+import { SyncProgressNotice, SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
@@ -304,6 +304,30 @@ export class SyncController {
 		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
+		// A store started over from a shared one (`takeFrom`) is a pairing moving house, not a new one.
+		if (welcomesSetupPairing(engine.newStore && !takeFrom, state.joined, this.pairedHere)) void this.welcomeSetupPairing(engine, state)
+	}
+
+	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
+	private pairedHere = false
+
+	/**
+	 * The first start of a pairing the setup program made: the welcome and the recovery-link reminder the plugin's
+	 * own join gives (see `join`). Never throws.
+	 */
+	private async welcomeSetupPairing(engine: SyncEngine, state: DeviceState): Promise<void> {
+		// RECOVER: without an answer the welcome just doesn't name the person.
+		const me = await this.whoAmI().catch(() => null)
+		new Notice(setupWelcomeMessage(state.deviceName, me?.name))
+		await this.remindRecoveryLink(engine)
+	}
+
+	/** Tells the person when they have no recovery link (a recovery link works once). Never throws. */
+	private async remindRecoveryLink(engine: SyncEngine | null): Promise<void> {
+		// RECOVER: an unanswered check says nothing; the Recovery section in settings shows the same.
+		const recovery = await engine?.api.recovery().catch(() => null)
+		if (recovery && recovery.created === null)
+			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
 	}
 
 	async stop(): Promise<void> {
@@ -363,9 +387,7 @@ export class SyncController {
 		)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
-		const recovery = await this.engine?.api.recovery().catch(() => null)
-		if (recovery && recovery.created === null)
-			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
+		await this.remindRecoveryLink(this.engine)
 	}
 
 	// ── A ready vault's join file (see join-file.ts) ──
@@ -665,11 +687,42 @@ export class SyncController {
 		return me ? { name: me.name, admin: !!me.admin } : null
 	}
 
+	/** The big download views without a status bar announce now (see `bigDownload`): its size as it started. */
+	private announced: number | null = null
+
+	/** A big download running now, by its size as it started, or null: views listen through `onChange`. */
+	get bigDownload(): number | null {
+		return this.announced
+	}
+
+	/** Whether this is a phone or tablet, which has no status bar. Tests replace it. */
+	isMobile = Platform.isMobile
+	/** On a phone, where a big download's count shows instead of in the status bar. */
+	private readonly progressNotice = new SyncProgressNotice()
+
 	private showProgress(): void {
 		const progress = this.progress
 		const state = this.device
-		if (!progress || !state) return
-		this.status.show(this.state, describe(progress, state.device.server, Date.now()).short)
+		if (!progress || !state) {
+			this.progressNotice.show(null)
+			this.announce(null)
+			return
+		}
+		const text = describe(progress, state.device.server, Date.now())
+		this.status.show(this.state, text.short, text.beside)
+		const big = bigDownload(progress)
+		if (this.isMobile) this.progressNotice.show(big === null ? null : text.short)
+		this.announce(big)
+	}
+
+	/**
+	 * Tells listeners when a big download starts or ends, never when its count moves: its total can grow by a
+	 * file or two (made meanwhile), and a view would show its notice again for each.
+	 */
+	private announce(big: number | null): void {
+		if ((big === null) === (this.announced === null)) return
+		this.announced = big
+		this.emit()
 	}
 
 	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */
@@ -696,13 +749,17 @@ export class SyncController {
 	}
 
 	private async paired(state: DeviceState): Promise<void> {
+		this.pairedHere = true
 		saveDevice(this.plugin.app, newPairing(state))
 		await this.start()
 	}
 
 	private setState(state: SyncState): void {
 		this.state = state
-		this.status.show(state)
+		// With the engine's count, as each second's refresh shows it: the plain label would blank a long sync's
+		// words beside the icon until the next refresh.
+		if (state !== 'off' && this.progress && this.device) this.showProgress()
+		else this.status.show(state)
 		this.emit()
 	}
 

@@ -10,8 +10,9 @@ import { NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports } from './ports';
-import { Progress, type SyncProgress } from './progress';
+import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
+import { importSetupSeed } from './setup-seed';
 import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
 import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
@@ -51,6 +52,11 @@ const JOIN_CHOICES_FOR = 'join-choices-applied';
 const STORE_DEVICE = 'store-device';
 /** Store key: the id of the folder whose file list the store holds (see `folder-identity.ts`). */
 const STORE_FOLDER = 'store-folder';
+/**
+ * Store key: set while a first read of the whole log is under way, so one a restart cut short still counts its
+ * downloads from the server's list of files (see `SyncProgress.pull`). Cleared once the read reaches the end.
+ */
+const READING_ALL = 'reading-whole-log';
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
 const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
 /** What a device takes from a store it shared with another device (`Ports.adoptFrom`): its own choices only. */
@@ -141,6 +147,11 @@ export class SyncEngine {
 	private readonly movesTo = new Map<string, number>();
 	/** Passes clearing unused files (`evictIdle`) queued or running. */
 	private evictions = 0;
+	/**
+	 * Whether this start found the store empty: no device had used it before (this pairing's very first start, or
+	 * the first since its store was lost). Set while `start` loads; false before then.
+	 */
+	newStore = false;
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
@@ -253,6 +264,9 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		// A new session: a first sync left unfinished asks for the server's list once more (see `wholeCount`).
+		this.wholeCount = null;
+		this.wholeListAsked = false;
 		this.ready = (async () => {
 			await this.claimStore();
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
@@ -260,6 +274,10 @@ export class SyncEngine {
 			await this.tree.load();
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
+			// Files the Windows setup program downloaded before Obsidian first opened: recorded as synced before the
+			// first read of the log and before the join choices, so the replay moves, updates or deletes them rather
+			// than meeting strangers at synced paths (see setup-seed.ts).
+			if (this.position === 0) await importSetupSeed(this.ctx, this.ports.device);
 			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
 			await this.finishRemoving();
@@ -302,6 +320,7 @@ export class SyncEngine {
 	private async claimStore(): Promise<void> {
 		const owner = await this.ports.store.get<string>(STORE_DEVICE);
 		if (owner && owner !== this.ports.device.deviceId) throw new StoreOfAnotherDevice(owner);
+		this.newStore = !owner;
 		if (!owner) await this.ports.store.set(STORE_DEVICE, this.ports.device.deviceId);
 	}
 
@@ -337,7 +356,8 @@ export class SyncEngine {
 	/**
 	 * The keys of a store's records that this folder's disk proves (the file at the recorded path has the recorded
 	 * content; for a placeholder, the placeholder's): what may be kept, or taken, of a list that isn't this folder's
-	 * own. Notes' live state isn't kept with them: the engine fetches it again, as for a note it hasn't opened.
+	 * own. Notes' live state isn't kept with them (the engine fetches it again, as for a note it hasn't opened); their
+	 * agreed text is.
 	 * Nothing is changed.
 	 */
 	private async provenState(from: LocalStore): Promise<{ keys: Set<string>; proven: number }> {
@@ -348,6 +368,9 @@ export class SyncEngine {
 			if (!rec || !(await this.diskProves(rec))) continue;
 			proven++;
 			for (const key of recordKeys(rec)) keys.add(key);
+			// A note's agreed text is what its record's hash is of, which the disk just proved: kept with it, a disk edit
+			// made later merges against it (after the server's state is fetched) rather than against nothing.
+			if (rec.kind === 'note') keys.add(`text:${rec.fileId}`);
 		}
 		return { keys, proven };
 	}
@@ -1064,19 +1087,33 @@ export class SyncEngine {
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
-		for (const file of files) {
-			const part = partOf(file.path);
-			if (!part || file.deleted || modeFor(file.path, this.modes) === 'skip' || this.tree.byFile(file.fileId)) continue;
-			try {
-				await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
-			} catch {
-				left.add(part);
-				continue;
-			}
-			const rec = this.tree.byFile(file.fileId);
-			if (rec && !rec.placeholder) downloaded.push(rec.path);
-			else if (!rec) left.add(part);
+		const wanted = files.filter((file) => partOf(file.path) && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !this.tree.byFile(file.fileId));
+		const count = new PullCount();
+		for (const file of wanted) {
+			const bytes = this.arriving(file);
+			if (bytes !== null) count.expect(file.fileId, bytes);
 		}
+		await this.counting(count, async () => {
+			for (const file of wanted) {
+				const part = partOf(file.path)!;
+				// Recorded meanwhile (by an earlier file's apply): left alone, as before the count was taken.
+				if (this.tree.byFile(file.fileId)) {
+					count.applied(file.fileId);
+					continue;
+				}
+				try {
+					await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
+				} catch {
+					left.add(part);
+					continue;
+				} finally {
+					count.applied(file.fileId);
+				}
+				const rec = this.tree.byFile(file.fileId);
+				if (rec && !rec.placeholder) downloaded.push(rec.path);
+				else if (!rec) left.add(part);
+			}
+		});
 		await this.ports.store.set(TO_FETCH, [...left]);
 		return downloaded;
 	}
@@ -1421,18 +1458,31 @@ export class SyncEngine {
 	private async downloadPending(): Promise<string[]> {
 		const done: string[] = [];
 		const left: string[] = [];
-		for (const fileId of await this.listed(TO_DOWNLOAD)) {
-			const rec = this.tree.byFile(fileId);
-			if (!rec?.placeholder) continue;
-			try {
-				await this.downloadPlaceholder(rec);
-			} catch {
-				left.push(fileId);
-				continue;
-			}
-			if (this.tree.byFile(fileId)?.placeholder) left.push(fileId);
-			else done.push(this.tree.byFile(fileId)!.path);
+		const listed = await this.listed(TO_DOWNLOAD);
+		const count = new PullCount();
+		for (const fileId of listed) {
+			const ph = this.tree.byFile(fileId)?.placeholder;
+			if (ph) count.expect(fileId, ph.size);
 		}
+		await this.counting(count, async () => {
+			for (const fileId of listed) {
+				const rec = this.tree.byFile(fileId);
+				if (!rec?.placeholder) {
+					count.applied(fileId);
+					continue;
+				}
+				try {
+					await this.downloadPlaceholder(rec);
+				} catch {
+					left.push(fileId);
+					continue;
+				} finally {
+					count.applied(fileId);
+				}
+				if (this.tree.byFile(fileId)?.placeholder) left.push(fileId);
+				else done.push(this.tree.byFile(fileId)!.path);
+			}
+		});
 		await this.ports.store.set(TO_DOWNLOAD, left);
 		return done;
 	}
@@ -1668,6 +1718,19 @@ export class SyncEngine {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 		}
 		if (this.tree.get(path)?.fileId !== fileId) return null;
+		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
+		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
+		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
+		// isn't opened: the binding tries again, and disk edits meanwhile go up through the scan.
+		if (!(await this.notes.hasState(fileId))) {
+			try {
+				await this.notes.sync(fileId);
+			} catch {
+				// RECOVER: `null` is "not synced yet" to the binding, which looks again shortly.
+				return null;
+			}
+			if (this.tree.get(path)?.fileId !== fileId) return null;
+		}
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);
@@ -1791,15 +1854,49 @@ export class SyncEngine {
 	 * pass, so it can't hold up everything after it.
 	 */
 	private async pullNow(): Promise<void> {
+		// A read the server stopped (its limits, the network) goes on, next time, with the whole list's count it had.
+		const count = this.wholeCount ?? new PullCount();
+		return this.counting(count, () => this.readLog(count));
+	}
+
+	/**
+	 * The count of a first sync's read made from the server's whole list, kept until the read reaches the end of the
+	 * log, so a read retried within this session (after a failure) neither loses its total nor asks for the list
+	 * again: the list is the heaviest request there is. A new session (a restart) asks for it once more.
+	 */
+	private wholeCount: PullCount | null = null;
+	/** Whether this session asked for the whole list already (once per session, whatever the answer). */
+	private wholeListAsked = false;
+
+	/** `pullNow`'s read, counting what it brings down into `count`. */
+	private async readLog(count: PullCount): Promise<void> {
 		try {
-			for (;;) {
+			for (let first = true; ; first = false) {
 				if (!this.started) return;
-				const page = await this.api.changes(this.position);
+				const from = this.position;
+				const page = await this.api.changes(from);
+				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
+				// From the start, only for a device holding nothing yet: a first device reading back its own uploads
+				// has nothing to fetch, and its list would be asked for in vain.
+				if (first && page.more && !this.wholeListAsked && (from === 0 ? this.tree.size === 0 : await this.ports.store.get<boolean>(READING_ALL))) {
+					this.wholeListAsked = true;
+					if (from === 0) await this.ports.store.set(READING_ALL, true);
+					if (await this.expectWholeList(count)) this.wholeCount = count;
+				}
+				count.more = page.more && count !== this.wholeCount;
+				for (const entry of page.entries) {
+					if (entry.action === 'hidden') continue;
+					const bytes = this.arriving(entry.file);
+					if (bytes !== null) count.expect(entry.file.fileId, bytes);
+				}
 				this.headsAhead.clear();
 				await this.fetchHeadsAhead(page.entries.flatMap((e) => (e.action === 'hidden' ? [] : [e.file])));
 				for (const entry of page.entries) {
 					const path = entry.action === 'hidden' ? entry.path : entry.file.path;
 					this.progressOf.current = path;
+					// A note this device has comes down only if the log's change isn't already here (its own upload
+					// is logged too, with nothing to tell it apart): it's counted once its sync says it received some.
+					const received = this.progressOf.downloaded.files;
 					try {
 						await this.apply(entry);
 						if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
@@ -1820,6 +1917,10 @@ export class SyncEngine {
 						this.events.emit('error', { message: why, path });
 					} finally {
 						this.progressOf.current = null;
+						if (entry.action !== 'hidden') {
+							if (entry.file.kind === 'note' && this.progressOf.downloaded.files > received) count.expect(entry.file.fileId, 0);
+							count.applied(entry.file.fileId);
+						}
 					}
 				}
 				this.position = page.next;
@@ -1827,12 +1928,73 @@ export class SyncEngine {
 				await this.ports.store.set('position', this.position);
 				if (!page.more) break;
 			}
+			this.wholeCount = null;
+			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
 			this.progressOf.pullFailed = null;
 			await this.placeStagedPlugins();
 		} catch (e) {
 			this.progressOf.pullFailed = e instanceof Error ? e.message : String(e);
 			throw e;
 		}
+	}
+
+	/**
+	 * Runs a download run with `count` as the one `progress.pull` shows, and the one before it shown again after
+	 * (a run inside another hands back to the outer one).
+	 */
+	private async counting<T>(count: PullCount, run: () => Promise<T>): Promise<T> {
+		const before = this.progressOf.pull;
+		this.progressOf.pull = count;
+		try {
+			return await run();
+		} finally {
+			if (this.progressOf.pull === count) this.progressOf.pull = before;
+		}
+	}
+
+	/**
+	 * Counts, from the server's whole list of files, every one this read will write here. Notes this device has
+	 * already are left to the pages (the list can't say whether one changed). Files waiting for a retry are too:
+	 * the retry, not this read, brings them unless the log names them again. Returns false when the list
+	 * couldn't be had: then the pages count as they're read, which is all a read could ever say without it.
+	 */
+	private async expectWholeList(count: PullCount): Promise<boolean> {
+		let files: FileMeta[];
+		try {
+			files = (await this.api.snapshot()).files;
+		} catch {
+			// Recovered, not reported: only the count is lost (the pages count instead). The read itself goes on,
+			// and a server out of reach fails it, and is reported, on the very next request.
+			return false;
+		}
+		for (const file of files) {
+			if (this.retryRemote.has(file.fileId)) continue;
+			const bytes = this.arriving(file);
+			if (bytes !== null) count.expect(file.fileId, bytes);
+		}
+		return true;
+	}
+
+	/**
+	 * Whether applying the server's `file` writes it here: its bytes counted, or null when nothing comes down
+	 * (deleted, not kept here, only followed by a placeholder, or the same content). A placeholder counts 0 bytes
+	 * (its content isn't fetched), and so does a note: the server's list doesn't carry a note's size. A note this
+	 * device has is never expected here: nothing in the list or the log says whether its change is already here
+	 * (this device's own uploads are logged too), so `readLog` counts it only once it has really come down.
+	 * Mirrors `apply`'s choices; a miss only skews the count, never what's synced.
+	 */
+	private arriving(file: FileMeta): number | null {
+		if (file.deleted || !syncs(classify(this.ctx, file.path))) return null;
+		const rec = this.tree.byFile(file.fileId);
+		if (!rec) {
+			const mode = modeFor(file.path, this.modes);
+			if (mode === 'skip') return null;
+			const placeholder = mode === 'demand' && !this.fetching.has(file.fileId) && (file.kind !== 'note' || this.headsServed());
+			return placeholder || file.kind === 'note' ? 0 : file.size;
+		}
+		if (rec.placeholder) return null;
+		if (file.kind === 'note') return null;
+		return file.hash === rec.hash ? null : file.size;
 	}
 
 	/** Puts plugins' staged code files in place, each plugin's together, once none of its code still waits. */
