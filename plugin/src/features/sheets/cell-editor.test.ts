@@ -142,8 +142,8 @@ function sheetWith(b2: string) {
 const focused = (element: Element | null) => !!element && doc.activeElement === element
 
 /**
- * @description Waits until `done`, or the edit is over, or a second has gone (MathLive focuses a field 60 ms
- * after being asked, from a timer).
+ * @description Waits until `done`, or the edit is over, or a second has gone (MathLive's own `focus()` puts
+ * the focus in a field 60 ms after being asked, from a timer; see `lateFocus`).
  * @param session - the sheet's session
  * @param done - what is waited for
  */
@@ -172,21 +172,44 @@ describe('the emulation of Chrome', () => {
 	})
 })
 
+/**
+ * @description A field step giving fields MathLive's own `focus()`, which puts the page's focus in only 60 ms
+ * after being asked (0.111.4, `onFocus`), in place of the runtime's, which puts it in at once (`focusAtOnce`).
+ * With the runtime's, the field has the focus before the textarea's blur is looked at, so only this timing
+ * shows what `FormulaInput.svelte`'s rule for a textarea taken off the page is for.
+ * @param field - a field being made
+ */
+function lateFocus(field: Field) {
+	const mathliveFocus = (window.customElements.get('math-field') as unknown as { prototype: { focus(options?: FocusOptions): void } }).prototype.focus
+	field.focus = (options?: FocusOptions) => mathliveFocus.call(field, options)
+}
+
 describe('a maths cell opened (F2, a double-click, Enter)', () => {
 	for (const input of ['$\\frac12$', solve]) {
-		test(`stays open in its field until the user leaves it: ${input}`, async () => {
-			const sheet = sheetWith(input)
-			sheet.session.startEdit()
-			await settleUntil(sheet.session, () => focused(sheet.cellField()))
-			// The textarea the field replaced was blurred as it went, and MathLive took 60 ms to focus the field:
-			// read as leaving the sheet, that ended the edit at once.
-			expect(sheet.session.editing).toMatchObject({ maths: true, place: 'cell', text: input })
-			expect(focused(sheet.cellField())).toBe(true)
-			await settle(100)
-			expect(sheet.session.editing?.maths).toBe(true)
-			expect(sheet.cellField()?.getValue('latex')).toBe(input === solve ? '\\operatorname{SOLVE}(x^2=16, x)' : '\\frac12')
-			sheet.close()
-		})
+		for (const late of [false, true]) {
+			test(`stays open in its field until the user leaves it: ${input}${late ? ', the field focused 60 ms late' : ''}`, async () => {
+				const stopLate = late ? runtime.configureField(lateFocus) : () => {}
+				try {
+					const sheet = sheetWith(input)
+					sheet.session.startEdit()
+					svelte.flush()
+					await settle()
+					// (Premise: the timing asked for is the one the field has.)
+					expect(focused(sheet.cellField())).toBe(!late)
+					await settleUntil(sheet.session, () => focused(sheet.cellField()))
+					// The textarea the field replaced was blurred as it went, the focus nowhere until the field took it:
+					// read as leaving the sheet, that ended the edit at once.
+					expect(sheet.session.editing).toMatchObject({ maths: true, place: 'cell', text: input })
+					expect(focused(sheet.cellField())).toBe(true)
+					await settle(100)
+					expect(sheet.session.editing?.maths).toBe(true)
+					expect(sheet.cellField()?.getValue('latex')).toBe(input === solve ? '\\operatorname{SOLVE}(x^2=16, x)' : '\\frac12')
+					sheet.close()
+				} finally {
+					stopLate()
+				}
+			})
+		}
 	}
 
 	test('leaving the sheet from its field still ends the typing, the cell keeping what was typed', async () => {

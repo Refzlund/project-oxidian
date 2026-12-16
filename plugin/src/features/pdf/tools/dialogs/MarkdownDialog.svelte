@@ -1,6 +1,6 @@
 <!--
-	*PDF to Markdown*: a new note next to the PDF from its text, with page links, pictures and
-	highlights as chosen.
+	*PDF to Markdown*: a new note next to the PDF from its text, with page links, pictures, highlights and
+	comments as chosen.
 -->
 <script lang="ts">
 	import type { App } from 'obsidian'
@@ -27,7 +27,7 @@
 
 	async function save() {
 		const done = await run.run(`turning ${input.file.name} into a note`, async () => {
-			await markdownAction(app, input, { pageLinks: form.pageLinks, pictures: form.pictures, highlights: form.highlights, recognise: canRecognise && form.recognise }, (text) => (run.progress = text))
+			await markdownAction(app, input, { pageLinks: form.pageLinks, pictures: form.pictures, highlights: form.highlights, comments: form.comments, recognise: canRecognise && form.recognise }, (text) => (run.progress = text))
 		})
 		if (done) finish(true)
 	}
@@ -53,8 +53,11 @@
 	<SettingItem name="Pictures" description="Saved as attachments and embedded where they are on the page.">
 		<Toggle label="Pictures" checked={form.pictures} onchange={(value) => (form.pictures = value)} />
 	</SettingItem>
-	<SettingItem name="Highlights" description="Your highlights, as quotes with links, at the end of the note. Comments stay with the PDF.">
+	<SettingItem name="Highlights" description="Your highlights, as quotes with links, at the end of the note.">
 		<Toggle label="Highlights" checked={form.highlights} onchange={(value) => (form.highlights = value)} />
+	</SettingItem>
+	<SettingItem name="Comments" description="Each comment thread with its replies, under the highlight or text it is on, or with a link to its page.">
+		<Toggle label="Comments" checked={form.comments} onchange={(value) => (form.comments = value)} />
 	</SettingItem>
 	{#if canRecognise}
 		<SettingItem name="Read scanned pages" description="Pages with no text are read by text recognition, in the languages set under Settings → PDFs.">

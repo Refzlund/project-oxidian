@@ -3,8 +3,9 @@
 	   Organising in the sidebar
 	──────────────────────────────
 	The PDF view's sidebar organises pages (design → Changing the original): its *Organise pages* tab
-	widens into the grid, and the Pages tab's page menu (turn, duplicate, delete, insert) collects its
-	change into the same grid and shows the tab, where *Apply* or *Save as new PDF* writes them all.
+	widens into the grid, and the Pages tab's page menu (turn, duplicate, delete, insert) and its dragged
+	pages (or Alt+Up/Down) collect their change into the same grid and show the tab, where *Apply* or *Save as
+	new PDF* writes them all.
 	*Extract to a new PDF* writes its pages at once, since it leaves the PDF as it is.
 
 	→ KEY: one `SidebarOrganise` per sidebar (per view), holding the session for the PDF the view shows; let go
@@ -23,7 +24,7 @@ import { Notice, type App, type TFile } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { SidebarSource } from '../view/sidebar/source'
 import { extractAction } from './actions'
-import { gridPositions } from './organise-plan'
+import { gridDropAt, gridPositions } from './organise-plan'
 import { OrganiseSession } from './organise-session.svelte'
 import { askPassword } from './pick'
 import { loadInput, loadUnlocked } from './session.svelte'
@@ -38,8 +39,8 @@ export interface ViewLink {
 	phone: boolean
 }
 
-/** What came of a page-menu action (see `collect`). */
-export type CollectOutcome = 'collected' | 'locked' | 'gone' | 'cancelled'
+/** What came of a page-menu action (see `collect`), or of pages dragged (`collectMove`: also `already` and `unchanged`). */
+export type CollectOutcome = 'collected' | 'locked' | 'gone' | 'cancelled' | 'already' | 'unchanged'
 
 /** What a page-menu item collects into the grid. */
 export type PageAction = 'turn-left' | 'turn-right' | 'duplicate' | 'delete' | 'insert-blank' | 'insert-pdf' | 'insert-scan'
@@ -184,6 +185,31 @@ export async function collect(app: App, source: SidebarSource, link: ViewLink, p
 			return scanPages && (await session.insertScan(scanPages, before)) ? 'collected' : 'cancelled'
 	}
 	return 'collected'
+}
+
+/**
+ * Collects pages dragged in the Pages tab (or moved with Alt+Up/Down) into the sidebar's grid, as one move.
+ *
+ * @param pages - the pages moved, as the PDF has them now (1-based)
+ * @param place - the page, as the PDF has it now, they go next to, and which side of it (`gridDropAt`)
+ * @returns `collected` (the pages moved stay picked in the grid, so Alt+Left/Right there carries on moving
+ *   them); `already` (they were where they'd go among changes collected before, which the Pages tab can't show:
+ *   picked in the grid, to be seen there); `unchanged` (nothing collected, and they were where they'd go);
+ *   `locked`, `gone` and `cancelled` as for `collect`
+ */
+export async function collectMove(app: App, source: SidebarSource, link: ViewLink, pages: readonly PageNumber[], place: { page: PageNumber; after: boolean }): Promise<CollectOutcome> {
+	const session = await organiseFor(app, source).current(link)
+	if (!session) return 'cancelled'
+	if (session.input.locked) return 'locked'
+	const { grid } = session
+	const positions = gridPositions(grid.view.map, pages)
+	if (!positions.length) return 'gone'
+	const steps = grid.steps.length
+	grid.move(positions, gridDropAt(grid.view.map, place, grid.count))
+	const moved = grid.steps.length !== steps
+	if (!moved && !steps) return 'unchanged'
+	grid.selected = gridPositions(grid.view.map, pages)
+	return moved ? 'collected' : 'already'
 }
 
 /** *Extract to a new PDF*: the pages written at once into a new file (asking for the password when needed). */

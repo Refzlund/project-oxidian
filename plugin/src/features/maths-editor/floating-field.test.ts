@@ -5,8 +5,8 @@ import { settle, useTestDom, window } from './test-dom'
 	A callout's formulas, edited in a floating field. Obsidian's part is a stand-in that does what its Live
 	Preview does with a callout (app.js of Obsidian 1.15.1): on each transaction, the callout is drawn as
 	one widget over its lines unless the editor has the focus and its selection touches the callout.
-	happy-dom never moves the focus into a field's shadow root, so the tests blur the note's editor where a
-	browser would (`fieldTakesFocus`).
+	A field takes the page's focus as it opens (`focusAtOnce`), here too; happy-dom sends no `focusout` out
+	of its shadow root, so the tests send the field's where a browser would (`clickAway`).
 */
 
 useTestDom()
@@ -17,7 +17,7 @@ const { fieldIn, fieldTarget } = await import('./field-widget')
 const { fieldScope } = await import('./field-scope')
 const { floatingClass, popoverPlace } = await import('./floating-field')
 const { blocksOf } = await import('./formula-state')
-const { insertMaths } = await import('./insert-maths')
+const { insertIntoField, insertMaths } = await import('./insert-maths')
 const { editor, focusLeavesFieldsForNote, hostsOf, keyInField, pressInField, readOnlySwitch, runtime, shown, typeInField, typeInNote } = await import('./test-editor')
 const { mathsPalette } = await import('./palette/palette-button')
 const { focusIsText, onFocusLeavingText } = await import('../drawings/markdown-editor')
@@ -91,10 +91,14 @@ function press(host: HTMLElement) {
 	host.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true, clientX: 1, clientY: 1 }) as unknown as Event)
 }
 
-/** The focus leaving the floating field for elsewhere on the page (a click away). */
+/** The focus leaving the floating field for elsewhere on the page (a click away): it moves, and the field hears so. */
 async function clickAway() {
+	const away = window.document.createElement('button')
+	window.document.body.appendChild(away)
+	away.focus()
 	popover()!.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: null }) as unknown as Event)
 	await settle()
+	away.remove()
 }
 
 const callout = '> [!note] Area\n> The area is $\\pi r^2$ here.|\n\nAfter'
@@ -236,6 +240,18 @@ describe('a callout being edited', () => {
 		await settle()
 		expect(!!popover()).toBe(true)
 		void view
+	})
+
+	test('what was just put in it outlives an update that changed nothing in the note (a focus change), and is written', async () => {
+		const view = calloutEditor(callout)
+		press(hostsOf(view)[0])
+		const field = floatingField()
+		insertIntoField(field, '\\pm')
+		// CodeMirror's update for a focus change, before MathLive's `input` (from a timer) has written the pick.
+		view.update([])
+		expect(field.getValue('latex')).toBe('\\pi r^2\\pm')
+		await settle()
+		expect(view.state.doc.toString()).toContain('$\\pi r^2\\pm$')
 	})
 
 	test('clicking away closes it, with what was typed written', async () => {

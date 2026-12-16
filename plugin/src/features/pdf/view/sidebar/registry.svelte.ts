@@ -2,9 +2,9 @@
 	──────────────────────────────
 	  What other features add
 	──────────────────────────────
-	The page menu, the extra tabs and the Notes tab's other lists are open: copy link, copy embed, organise
-	pages and the comments system each register here when they land, and the sidebar shows whatever is
-	registered at the time, including what arrives while it is open.
+	The page menu, the extra tabs, the Notes tab's other lists and what moves dragged pages are open: copy
+	link, copy embed, organise pages and the comments system each register here when they land, and the
+	sidebar shows whatever is registered at the time, including what arrives while it is open.
 
 	→ NOTE: one registry can serve every PDF view (made once by the feature), since items get the view's
 	  `SidebarSource` when they run.
@@ -38,6 +38,27 @@ export interface PageMenuItem {
 	run(pages: readonly number[], source: SidebarSource, sidebar: SidebarControl): void | Promise<void>
 }
 
+/**
+ * Where moved pages go: next to a page, before or after it. Named by that page rather than by a slot, so a move
+ * lands beside it wherever changes collected but not yet applied have put it.
+ */
+export interface PagePlace {
+	/** 1-based, as the Pages tab numbers it. */
+	page: number
+	/** After the page; false: before it. */
+	after: boolean
+}
+
+/** What moves pages dragged in the Pages tab (or moved with Alt+Up/Down there): organising registers it. */
+export interface PageMover {
+	/**
+	 * Moves pages next to another page.
+	 * @param pages - the pages moved, 1-based, sorted, as the Pages tab numbers them
+	 * @param sidebar - the sidebar they were moved in
+	 */
+	move(pages: readonly number[], place: PagePlace, source: SidebarSource, sidebar: SidebarControl): void | Promise<void>
+}
+
 /** An extra tab beside Pages, Outline, Bookmarks and Notes. */
 export interface SidebarTab {
 	/** Unique among tabs; registering an id again replaces the old tab. */
@@ -66,6 +87,8 @@ export class SidebarRegistry {
 	tabs: readonly SidebarTab[] = $state.raw([])
 	/** The other note lists (comments), in the order registered. */
 	notesProviders: readonly NotesProvider[] = $state.raw([])
+	/** What moves dragged pages; none (no dragging offered) until organising registers it. */
+	pageMover: PageMover | null = $state.raw(null)
 
 	/**
 	 * Adds an item to the page menu.
@@ -83,6 +106,17 @@ export class SidebarRegistry {
 	registerTab(tab: SidebarTab): () => void {
 		this.tabs = put(this.tabs, tab)
 		return () => (this.tabs = this.tabs.filter((other) => other !== tab))
+	}
+
+	/**
+	 * Sets what moves pages dragged in the Pages tab, replacing any set before.
+	 * @returns a function that takes it out again (only while it is still the one set)
+	 */
+	registerPageMover(mover: PageMover): () => void {
+		this.pageMover = mover
+		return () => {
+			if (this.pageMover === mover) this.pageMover = null
+		}
 	}
 
 	/**

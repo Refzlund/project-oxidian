@@ -10,6 +10,7 @@
 */
 
 import { plainLine } from '../core/markdown-escape'
+import type { CompanionHeader } from '../core/types'
 
 /**
  * The labels to show, from what PDF.js read: one per page (index 0 = page 1), or null when the PDF has none
@@ -39,4 +40,53 @@ export function pageForLabel(labels: readonly string[] | null | undefined, typed
 	if (!/^\d+$/.test(text)) return null
 	const page = Number(text)
 	return page >= 1 && page <= pageCount ? page : null
+}
+
+/*
+	──────────────────────────────
+	   Kept in the companion note
+	──────────────────────────────
+	Reading labels needs the PDF opened, which a link's label can't afford; so a view that read them keeps them
+	in the companion note's header (`CompanionHeader.pageLabels`), and links read them from there
+	(`link-labels/page-labels.ts`). Never a note made for them: a PDF without one shows page numbers.
+
+	→ KEY: they are kept with the SHA-256 of the PDF they were read from, and count only while that is the
+	  header's own. A page tool or a new version of the PDF moves the header on, and the labels with it stop
+	  counting until a view reads the new PDF's.
+	→ GOTCHA: what a note holds is untrusted like the PDF itself (a note can be edited, or synced from another
+	  device): read back, each label is made one plain line again (`pageLabelsOf`).
+*/
+
+/**
+ * The most a note keeps of labels, as written (JSON characters): about 4,000 pages of short labels. A PDF
+ * gives one prefix to a whole range of pages, so a few bytes of it can label every page with a long text;
+ * kept, that would grow the note (and every sync of it) by megabytes. Longer ones aren't kept: numbers then.
+ */
+export const keptLabelsLimit = 32_768
+
+/** The labels a companion note keeps for its PDF, when they still count (see above); null otherwise. */
+export function storedPageLabels(header: CompanionHeader): string[] | null {
+	// (Read from a note: the field may hold anything.)
+	const kept = header.pageLabels as { sha256?: unknown; labels?: unknown } | null | undefined
+	const labels = kept?.labels
+	if (!header.sha256 || kept?.sha256 !== header.sha256 || !Array.isArray(labels)) return null
+	return pageLabelsOf(labels, header.pages ?? labels.length)
+}
+
+/**
+ * The header keeping these labels for the PDF it is placed against, or none (`labels` null, or too long to
+ * keep: `keptLabelsLimit`).
+ * @returns the same header when nothing changes, so the note isn't written for nothing
+ */
+export function withPageLabels(header: CompanionHeader, labels: readonly string[] | null): CompanionHeader {
+	const keep = labels && JSON.stringify(labels).length <= keptLabelsLimit ? labels : null
+	if (!keep) {
+		if (!('pageLabels' in header)) return header
+		const { pageLabels: _gone, ...rest } = header
+		return rest as CompanionHeader
+	}
+	const kept = header.pageLabels
+	const same = kept?.sha256 === header.sha256 && Array.isArray(kept?.labels) && kept.labels.length === keep.length && keep.every((label, index) => kept.labels[index] === label)
+	if (same) return header
+	return { ...header, pageLabels: { sha256: header.sha256, labels: [...keep] } }
 }

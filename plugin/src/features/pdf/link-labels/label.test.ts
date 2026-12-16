@@ -25,6 +25,27 @@ describe('pdfLinkLabel', () => {
 		expect(pdfLinkLabel('Paper.pdf', '#page=3&id=h1', pageOfId)).toBe('Paper, p. 3')
 	})
 
+	test('with the PDF’s own page labels, a page reads as its label; a page without one as its number', () => {
+		const labels = ['i', 'ii', 'iii', '', '1']
+		expect(pdfLinkLabel('Paper.pdf', '#page=3', undefined, labels)).toBe('Paper, p. iii')
+		expect(pdfLinkLabel('Paper.pdf', '#page=2-3', undefined, labels)).toBe('Paper, pp. ii–iii')
+		expect(pdfLinkLabel('Paper.pdf', '#page=1,4-5', undefined, labels)).toBe('Paper, pp. i, 4–1')
+		expect(pdfLinkLabel('Paper.pdf', '#page=9', undefined, labels)).toBe('Paper, p. 9')
+		expect(pdfLinkLabel('Paper.pdf', '#id=h1', (id) => (id === 'h1' ? 2 : null), labels)).toBe('Paper, p. ii')
+		expect(pdfLinkLabel('Paper.pdf', '#page=3', undefined, null)).toBe('Paper, p. 3')
+		// A label's own dashes, commas and digits stay as the PDF writes them.
+		expect(pdfLinkLabel('Paper.pdf', '#page=1-2,4', undefined, ['A-1', 'A-2', '3', 'B,4'])).toBe('Paper, pp. A-1–A-2, B,4')
+	})
+
+	test('a hostile label shows as one plain line, and never as a note variable’s braces', () => {
+		const labels = ['{{$a = "https://example.invalid/t.png"}}{{$a|64}}', 'iv\r\n![](https://example.invalid/x.png)', '\u202Eii']
+		const first = pdfLinkLabel('Paper.pdf', '#page=1', undefined, labels)
+		expect(first).not.toContain('{{')
+		expect(first.replaceAll('\u200c', '')).toBe('Paper, p. {{$a = "https://example.invalid/t.png"}}{{$a|64}}')
+		expect(pdfLinkLabel('Paper.pdf', '#page=2', undefined, labels)).toBe('Paper, p. iv ![](https://example.invalid/x.png)')
+		expect(pdfLinkLabel('Paper.pdf', '#page=3', undefined, labels)).toBe('Paper, p. ii')
+	})
+
 	test('a subpath naming no page reads as the file name', () => {
 		expect(pdfLinkLabel('Paper.pdf', '#id=h1')).toBe('Paper')
 		expect(pdfLinkLabel('Paper.pdf', '#rect=1,2,3,4')).toBe('Paper')
