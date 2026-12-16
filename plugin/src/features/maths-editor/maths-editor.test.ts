@@ -23,7 +23,8 @@ const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
 const { drawnRange, formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { insertLatex, insertMaths, insertMathsChange } = await import('./insert-maths')
+const { insertLatex, insertMaths, insertMathsChange, startInlineFormula } = await import('./insert-maths')
+const { editsNote } = await import('./line-below-block')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 const harness = await import('./test-editor')
 const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
@@ -1752,6 +1753,55 @@ describe('starting a formula', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('- ${}$')
 		view.destroy()
+	})
+
+	test('in an editor that holds no note (`editsNote`: a spreadsheet cell), `$` typed first into the new empty field is the field’s: no block', async () => {
+		const view = editor('|', { before: [easyTyping, editsNote.of(false)] })
+		await typeDollars(view)
+		// (Premise: the pair opened its field, alone on its line, as where the block is made.)
+		expect([view.state.doc.toString(), focusIn(view)]).toEqual(['${}$', 'field'])
+		await typeWhereFocused(view, '$')
+		await settle()
+		expect([view.state.doc.toString().includes('\n'), fieldsOf(view).length, focusIn(view)]).toEqual([false, 1, 'field'])
+		view.destroy()
+	})
+
+	test('`startInlineFormula` writes an empty inline formula in place of what it is given and opens its field, at a line’s start too; one undo gives back what was there', async () => {
+		const view = editor('|')
+		typeInNote(view, '$')
+		// (Premise: `$$` at a line's start is left to a display block.)
+		expect(view.state.doc.toString()).toBe('$')
+		expect(startInlineFormula(view, 0, 1)).toBe(true)
+		expect([shown(view), focusIn(view)]).toEqual(['|${}$', 'field'])
+		await typeWhereFocused(view, '2')
+		expect(view.state.doc.toString()).toBe('$2$')
+		view.destroy()
+
+		// The `$` just typed stays a step of its own: the start never joins it.
+		const undone = editor('Area |')
+		typeInNote(undone, '$')
+		expect(startInlineFormula(undone, 5, 6)).toBe(true)
+		expect(undone.state.doc.toString()).toBe('Area ${}$')
+		await keyInField(fieldsOf(undone)[0], 'z', { ctrlKey: true })
+		await settle()
+		expect([shown(undone), fieldsOf(undone).length]).toEqual(['Area $|', 0])
+		undone.destroy()
+	})
+
+	test('`startInlineFormula` writes nothing where no field would open: a read-only editor, Source mode, code, other maths', async () => {
+		/** A note, its options, and the range the formula would replace. */
+		const cases: [string, EditorOptions, number, number][] = [
+			['$|', { readOnly: true }, 0, 1],
+			['$|', { livePreview: false }, 0, 1],
+			['Code `$|`', {}, 6, 7],
+			['Area $x + |$', {}, 9, 9]
+		]
+		for (const [marked, options, from, to] of cases) {
+			const view = editor(marked, options)
+			const before = view.state.doc.toString()
+			expect([marked, startInlineFormula(view, from, to), view.state.doc.toString()]).toEqual([marked, false, before])
+			view.destroy()
+		}
 	})
 
 	test('without Easy Typing (a plugin pairing `$` as it is typed), `$` in the new empty field makes the block too', async () => {
