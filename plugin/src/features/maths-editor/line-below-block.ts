@@ -3,26 +3,32 @@
 	   The line below a block
 	──────────────────────────────
 	A display block drawn over its lines has no place of its own for the caret right after it: the note's
-	cursor there is at the end of the closing `$$`, inside the block's drawing. The browser then showed the
-	caret on the line ABOVE the block, and what was typed went there. So while the cursor is right after a
-	block, and always for a block that ends the note (as Obsidian draws its own), the block is drawn with an
-	empty line below it (`live-preview.ts`), and the caret shows there: after a click below a block that ends
-	the note, after → or ↓ out of a block's field, after ← from the line below.
+	cursor there is at the end of the block's last line, inside the block's drawing. The browser showed the
+	caret on the line ABOVE the block instead. So while the cursor is right after a block, and always for a
+	block that ends the note (as Obsidian draws its own), the block is drawn with an empty line below it,
+	and the caret shows there: after a click below a block that ends the note, after → or ↓ out of a
+	block's field, after ← from the line below.
 
 	The note has no such line yet. So what is typed, pasted or entered there gets the line first, and goes on
-	it, as it shows. (Typed onto the `$$` line, the block would no longer be on lines of its own, and be
-	drawn in the text instead.)
+	it, as it shows: a line break, then the block's own marks (a list item's indentation), then the text.
+	Typed onto the `$$` line, the block would no longer be on lines of its own, and be drawn in the text
+	instead. "Insert maths" and a palette pick there treat the line as an empty one (`insert-maths.ts`).
 
-	→ KEY: CodeMirror draws that line for a block replacement that isn't inclusive at its end
-	  (`inclusiveEnd: false`): the place is then the line's, not the block's. Obsidian's own replacement of
-	  a block that ends the note is made so (app.js of Obsidian 1.15.1).
-	→ KEY: only the user's input (`input…` events: typing, pasting, a formula started) with the one cursor
-	  right after a block Oxidian draws, inserting there. Text after a formula in a line, after text, changes
-	  from elsewhere (sync, a field writing its formula) are left as they are.
-	→ GOTCHA: Obsidian's own Enter (Live Preview's) dispatches with no user event at all, like sync's changes,
-	  so the filter can't tell it from them: Enter there has a binding of its own.
-	→ GOTCHA: a composition (a dead key, an input method) can't be moved once it has begun: the line is made
-	  as it starts, and its steps pass the filter untouched.
+	→ KEY: one decision, made where the block is drawn (`lineBelowSpec`, `live-preview.ts`): whether the block
+	  has the line. CodeMirror draws the line for a replacement that isn't inclusive at its end; typing, Enter
+	  and a composition read the same decoration's `lineBelow` (`lineBelowAt`). Only a note's blocks have it:
+	  an editor that holds no note (Obsidian's editor for one table cell, a sheet's cell) says so with
+	  `editsNote.of(false)`, and its blocks keep the text after them on their line.
+	→ KEY: only the user's own text goes on the line (typing, pasting, dropping: `input.type`, `input.paste`,
+	  `input.drop`), never a formula started there (`input.maths`), a field writing its formula, nor changes
+	  from elsewhere (sync, an answer written in).
+	→ GOTCHA: Enter has a binding of its own (`enterBelowBlock`), which writes the line and the new one: the
+	  filter can't know Enter from other input. (Obsidian's Enter at the end of a `$$` line was measured in
+	  Obsidian 1.15.1 to dispatch with no user event at all, like sync's changes.)
+	→ GOTCHA: a composition (a dead key, an input method) can't be moved once it has begun, so its own steps
+	  (`input.type.compose`) pass untouched, and the line is made as it starts (`compositionstart`). Where
+	  that event never comes (Android, whose keyboards CodeMirror may read through an EditContext), the
+	  composed text lands on the `$$` line, as before the line existed, and nothing of it is lost.
 	→ NOTE: the same holds right BEFORE a block (→ onto it from the line above, ← out of its field): the
 	  caret shows at the start of the line above, and typing goes there. Not done the same way: a block
 	  replacement that isn't inclusive at its START starts after Obsidian's own replacement of the formula,
@@ -30,52 +36,90 @@
 	  the focus (measured: the field closed at once). It needs a place for the caret of another kind.
 */
 
-import { EditorState, type StateField, type Transaction, type TransactionSpec } from '@codemirror/state'
-import { EditorView, type DecorationSet } from '@codemirror/view'
+import { ChangeSet, Compartment, EditorState, Facet, type Extension, type StateField, type Transaction, type TransactionSpec } from '@codemirror/state'
+import { EditorView, ViewPlugin, type DecorationSet } from '@codemirror/view'
+import { blockMarks, isTableCell } from './contexts'
+import { fieldUserEvent } from './field-widget'
 
 /**
- * @description Whether the note's one cursor is at a place, empty.
- * @param state - the editor state
- * @param pos - the place
+ * Whether an editor edits a note: false for one that holds a single cell (Obsidian's editor for one table
+ * cell, a sheet's cell), where a block has no line below it. Any extension may say false.
  */
-function cursorAt(state: EditorState, pos: number): boolean {
-	const { main, ranges } = state.selection
-	return ranges.length === 1 && main.empty && main.head === pos
-}
+export const editsNote = Facet.define<boolean, boolean>({ combine: (values) => !values.includes(false) })
+
+/** Where Obsidian's editor for one table cell says it edits no note, once it is known to be one. */
+const tableCellPlace = new Compartment()
 
 /**
- * @description Whether a block Oxidian draws is drawn with a line below it: when it ends the note, and while
- * the cursor is right after it.
+ * Obsidian's editor for one table cell edits no note (`editsNote`). It can only be told by where it sits
+ * (`isTableCell`), once CodeMirror has put it in its wrapper, at the end of its making: then, before the
+ * page is drawn again, it is told.
+ */
+export const tableCellEditsNoNote: Extension = [
+	tableCellPlace.of([]),
+	ViewPlugin.define((view) => {
+		let gone = false
+		queueMicrotask(() => {
+			if (!gone && isTableCell(view)) view.dispatch({ effects: tableCellPlace.reconfigure(editsNote.of(false)) })
+		})
+		return { destroy: () => (gone = true) }
+	})
+]
+
+/** What a block's decoration holds when it has a line below it: not inclusive at its end, so CodeMirror draws the line. */
+const lineBelowSpec = { inclusiveEnd: false, lineBelow: true } as const
+
+/**
+ * @description The decoration spec of a block Oxidian draws, as to the line below it: it has one in a note,
+ * when it ends the note, and while the one cursor is right after it.
  * @param state - the editor state
  * @param to - where the block's drawing ends (the end of its last line)
+ * @returns the spec's part for the line (none without it)
  */
-export const hasLineBelow = (state: EditorState, to: number): boolean => to === state.doc.length || cursorAt(state, to)
+export function lineBelowOf(state: EditorState, to: number): Partial<typeof lineBelowSpec> {
+	const { main, ranges } = state.selection
+	const cursorAfter = ranges.length === 1 && main.empty && main.head === to
+	return state.facet(editsNote) && (to === state.doc.length || cursorAfter) ? lineBelowSpec : {}
+}
 
-/**
- * @description Where the note's one cursor is when it is on the line below a block Oxidian draws: right
- * after the block.
- * @param state - the editor state
- * @param drawn - the field of the formulas Oxidian draws
- * @returns the cursor's place, or null when it isn't below a block
- */
-function belowBlock(state: EditorState, drawn: StateField<DecorationSet>): number | null {
-	const { head } = state.selection.main
-	if (!cursorAt(state, head)) return null
-	let block = false
-	state.field(drawn, false)?.between(head, head, (_from, to, decoration) => {
-		if (to === head && decoration.spec.block) block = true
-	})
-	return block ? head : null
+/** The cursor on the line below a block: where it is (right after the block), and what a line there starts with. */
+export interface LineBelow {
+	/** The block's end, where the cursor is. */
+	at: number
+	/** What the line written below the block starts with: a line break, then the block's own marks (a list item's indentation). */
+	start: string
+	/** The block's own marks alone, which each further line of what is written there starts with. */
+	lineStart: string
 }
 
 /**
- * @description Whether a transaction is the user's input that only inserts, at one place.
+ * @description The line below a block the note's one cursor is on, as the block's decoration says.
+ * @param state - the editor state
+ * @param drawn - the field of the formulas Oxidian draws (`live-preview.ts`)
+ * @returns the line, or null when the cursor isn't on one
+ */
+export function lineBelowAt(state: EditorState, drawn: StateField<DecorationSet>): LineBelow | null {
+	const { main, ranges } = state.selection
+	if (ranges.length !== 1 || !main.empty) return null
+	const at = main.head
+	let from: number | null = null
+	state.field(drawn, false)?.between(at, at, (blockFrom, to, decoration) => {
+		if (to === at && decoration.spec.lineBelow) from = blockFrom
+	})
+	if (from === null) return null
+	const marks = blockMarks(state.doc.lineAt(from).text.match(/^\s*/)![0])
+	return { at, start: state.lineBreak + marks.lineStart, lineStart: marks.lineStart }
+}
+
+/**
+ * @description Whether a transaction is the user's own text, only inserted, at one place: typed (not
+ * composed, not a field's), pasted or dropped.
  * @param tr - the transaction
  * @param at - the place
  */
-function inputAt(tr: Transaction, at: number): boolean {
-	// A composition's own steps are left alone: the line came before it (`lineBeforeComposition`).
-	if (!tr.docChanged || !tr.isUserEvent('input') || tr.isUserEvent('input.type.compose')) return false
+function textAt(tr: Transaction, at: number): boolean {
+	const typed = tr.isUserEvent('input.type') && !tr.isUserEvent('input.type.compose') && !tr.isUserEvent(fieldUserEvent)
+	if (!tr.docChanged || !(typed || tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop'))) return false
 	let only = true
 	tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
 		if (fromA !== at || toA !== at || inserted.length === 0) only = false
@@ -84,16 +128,17 @@ function inputAt(tr: Transaction, at: number): boolean {
 }
 
 /**
- * @description Puts what the user types on the line below a block (see the file note): a line break first,
- * then the input, the cursor after it, as one change.
+ * @description Puts the user's text on the line below a block (see the file note): the line's start first,
+ * then the text, as one change. A cursor the text left at its start goes onto the line too.
  * @param drawn - the field of the formulas Oxidian draws (`live-preview.ts`)
  * @returns the extension
  */
 export const typingBelowBlock = (drawn: StateField<DecorationSet>) =>
 	EditorState.transactionFilter.of((tr): Transaction | readonly TransactionSpec[] => {
-		const at = belowBlock(tr.startState, drawn)
-		if (at === null || !inputAt(tr, at)) return tr
-		return [tr, { changes: { from: at, insert: tr.startState.lineBreak }, sequential: true }]
+		const line = lineBelowAt(tr.startState, drawn)
+		if (!line || !textAt(tr, line.at)) return tr
+		const made = ChangeSet.of({ from: line.at, insert: line.start }, tr.newDoc.length, tr.startState.lineBreak)
+		return [tr, { changes: made, selection: tr.newSelection.map(made, 1), sequential: true }]
 	})
 
 /**
@@ -106,11 +151,10 @@ export const typingBelowBlock = (drawn: StateField<DecorationSet>) =>
 export const lineBeforeComposition = (drawn: StateField<DecorationSet>) =>
 	EditorView.domEventHandlers({
 		compositionstart: (_event, view) => {
-			const { state } = view
-			const at = belowBlock(state, drawn)
-			if (state.readOnly || at === null) return false
-			// No user event: not the user's input, which the filter would give a second line.
-			view.dispatch({ changes: { from: at, insert: state.lineBreak }, selection: { anchor: at + state.lineBreak.length } })
+			const line = lineBelowAt(view.state, drawn)
+			if (view.state.readOnly || !line) return false
+			// No user event: not the user's text, which the filter would give a second line.
+			view.dispatch({ changes: { from: line.at, insert: line.start }, selection: { anchor: line.at + line.start.length } })
 			return false
 		}
 	})
@@ -123,10 +167,9 @@ export const lineBeforeComposition = (drawn: StateField<DecorationSet>) =>
  * @returns whether the key was taken (elsewhere it is Obsidian's)
  */
 export function enterBelowBlock(view: EditorView, drawn: StateField<DecorationSet>): boolean {
-	const { state } = view
-	const at = belowBlock(state, drawn)
-	if (state.readOnly || at === null) return false
-	// A plain line break as input: the filter above puts the line below the block before it.
-	view.dispatch({ changes: { from: at, insert: state.lineBreak }, selection: { anchor: at + state.lineBreak.length }, userEvent: 'input', scrollIntoView: true })
+	const line = lineBelowAt(view.state, drawn)
+	if (view.state.readOnly || !line) return false
+	const insert = line.start + line.start
+	view.dispatch({ changes: { from: line.at, insert }, selection: { anchor: line.at + insert.length }, userEvent: 'input', scrollIntoView: true })
 	return true
 }

@@ -14,7 +14,8 @@
 	  click below a block that ends the note, after → or ← out of a field, after ↓ onto a block.
 	→ NOTE: not a CSS rule on the sibling after Oxidian's element: between the two, CodeMirror puts up to two
 	  widget buffers (in a line), an empty line (below a block that ends the note) or another widget at the
-	  same place (a Variables answer); and whether there is a preview at all follows the focus, which Obsidian
+	  same place (a Variables answer), and a mark (a search match) wraps the preview in a span of its own;
+	  and whether there is a preview at all follows the focus, which Obsidian
 	  reads 10 ms after it moves. A sibling rule would miss some previews, or hide the formula Obsidian draws
 	  right after Oxidian's.
 	→ GOTCHA: the preview is Obsidian's element, which CodeMirror draws again whenever the decorations change.
@@ -29,8 +30,22 @@ import { ViewPlugin } from '@codemirror/view'
 import type { StateField } from '@codemirror/state'
 import { formulasOf } from './formula-state'
 
-/** Obsidian's maths widget at the top of the note's content (a block) or of a line (in text). */
-const obsidianMaths = ':scope > .math, :scope > .cm-line > .math'
+/** What draws maths of its own inside it, which is then no widget of a line's: Oxidian's, an answer's, a table's or a callout's. */
+const drawsInside = '.math, .oxidian-maths, .oxidian-answer, .cm-embed-block'
+
+/**
+ * @description Obsidian's maths widgets in an editor's content: in a line, also inside a mark's span (a
+ * search match, a styled stretch), but not maths inside another widget (`drawsInside`). Only the content's
+ * own elements count: an editor may itself sit in a widget (a table cell's, in the note's table).
+ * @param content - the editor's content element
+ */
+function obsidianMathsIn(content: HTMLElement): HTMLElement[] {
+	const ownWidget = (element: HTMLElement) => {
+		for (let parent = element.parentElement; parent && parent !== content; parent = parent.parentElement) if (parent.matches(drawsInside)) return false
+		return true
+	}
+	return [...content.querySelectorAll<HTMLElement>('.math')].filter(ownWidget)
+}
 
 /**
  * @description Where Obsidian's preview of a formula Oxidian draws would be: the end of each formula drawn,
@@ -58,12 +73,12 @@ function previewPlaces(view: EditorView, drawn: DecorationSet): Set<number> {
  * @returns the previews' elements
  */
 function previewsIn(view: EditorView, drawn: DecorationSet): Set<HTMLElement> {
-	const places = previewPlaces(view, drawn)
 	const previews = new Set<HTMLElement>()
-	if (places.size === 0) return previews
-	for (const element of view.contentDOM.querySelectorAll<HTMLElement>(obsidianMaths)) {
-		if (places.has(view.posAtDOM(element))) previews.add(element)
-	}
+	// Mostly there is none: the formulas are walked only when Obsidian draws maths of its own.
+	const candidates = obsidianMathsIn(view.contentDOM)
+	if (candidates.length === 0) return previews
+	const places = previewPlaces(view, drawn)
+	for (const element of candidates) if (places.has(view.posAtDOM(element))) previews.add(element)
 	return previews
 }
 
