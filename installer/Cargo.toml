@@ -1,5 +1,5 @@
 # Oxidian's Windows setup program: joins a vault from a join link. See src/main.rs for the flow, and
-# Docs/Easy setup (design).md → "The desktop installer". Not part of the bun workspaces.
+# Docs/Easy setup (design).md → "The desktop installer". Its version comes from package.json (scripts/versions.ts).
 
 [package]
 name = "oxidian-setup"

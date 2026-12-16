@@ -12,8 +12,9 @@
 #   a version that is already raised.
 # → GOTCHA: a direct commit, not Changesets' usual "Version packages" pull request: the repository doesn't
 #   let Actions open pull requests, and work lands on `next` directly.
-# → Packages install with --ignore-scripts: this job holds a token that can push to `next`, so no package's
-#   install script runs beside it.
+# → Packages install with --ignore-scripts, so no install script runs beside the token that can push to `next`.
+#   The Changesets CLI itself still runs in this job: unlike the release workflows, it isn't split into a job
+#   without secrets and one that pushes.
 
 name: Version
 
@@ -62,6 +63,8 @@ jobs:
           bun run version
           bun scripts/versions.ts --check
           bun test ./scripts
+          # Files generated from a version (packages/protocol/schema.json) are checked here, before the commit.
+          bun test --cwd packages
           echo "changed=true" >> "$GITHUB_OUTPUT"
           if [ "$(jq -r .version server/package.json)" != "$server_before" ]; then
             echo "server=true" >> "$GITHUB_OUTPUT"
@@ -78,7 +81,9 @@ jobs:
           git add -A
           summary="$(git diff --cached --name-only -- '*package.json' | xargs -r -n1 sh -c 'printf "%s %s\n" "$(jq -r .name "$0")" "$(jq -r .version "$0")"' | grep -v '^oxidian ' | sort)"
           git commit --quiet -m "Version packages" -m "$summary"
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # git asks gh for the token (from the environment), so it is never on a command line or in a file.
+          gh auth setup-git
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
           # Someone may have pushed meanwhile: rebase onto them and try again.
           for attempt in 1 2 3; do
             if git push --quiet "$remote" HEAD:next; then echo "$summary"; exit 0; fi

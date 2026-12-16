@@ -15,7 +15,7 @@
 		"check": "bun run --cwd plugin check && bunx tsc -p tsconfig.json",
 		"test": "bun test ./scripts && bun test --cwd packages && bun run --cwd server test && bun run --cwd relay test && bun run --cwd plugin test",
 		"changeset": "changeset",
-		"version": "changeset version && bun scripts/versions.ts && bun install --lockfile-only --ignore-scripts",
+		"version": "changeset version && bun scripts/versions.ts && bun packages/protocol/scripts/json-schema.ts && bun install --lockfile-only --ignore-scripts",
 		"versions:check": "bun scripts/versions.ts --check"
 	},
 	"devDependencies": {

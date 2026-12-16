@@ -14,7 +14,7 @@ Reminders wake a locked phone.
 
 When a changeset lands on `next`, the **Version** workflow (`.github/workflows/version.yml`) raises those
 packages, and every package that depends on them, writes their `CHANGELOG.md`, and commits "Version packages".
-`bun run version` does the same locally.
+`bun run version` raises and writes the same files locally, without committing or starting a release.
 
 Never raise a version by hand. `scripts/versions.ts` copies each package.json version into the file its build
 reads, and its test fails when the two disagree:
@@ -25,7 +25,7 @@ reads, and its test fails when the two disagree:
 | `@oxidian/plugin`     | `plugin/manifest.json`, `manifest.json`, `versions.json`            | `bun plugin/scripts/release.ts`, by hand |
 | `@oxidian/server`     | `SERVER_VERSION` in `packages/protocol/src/index.ts`                | "Server release", started by Version    |
 | `@oxidian/installer`  | `installer/Cargo.toml`, `installer/Cargo.lock`                      | "Setup program release" workflow, by hand |
-| `@oxidian/relay`      | nothing (it deploys on every push)                                  | "Push relay deploy", on push            |
+| `@oxidian/relay`      | nothing                                                             | "Push relay deploy", on relay pushes    |
 
 A change to a shared package under `packages/` needs a changeset for that package only: the app, plugin and
 server that use it are raised with it.

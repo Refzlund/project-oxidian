@@ -55,6 +55,9 @@ jobs:
       - name: Install packages
         run: bun install --frozen-lockfile
 
+      - name: Versions in step
+        run: bun scripts/versions.ts --check
+
       - name: Package tests
         run: bun test --cwd packages
 
@@ -115,7 +118,7 @@ jobs:
             exit 0
           fi
           if git log --format=%s | grep -qxF "Server $version"; then
-            echo "::warning::The server changed, but server $version is already published. Add a changeset for @oxidian/server (bun changeset) to publish it."
+            echo "::warning::The server changed, but server $version is already published. Unless a changeset for @oxidian/server is waiting (the Version workflow then publishes it), add one (bun changeset)."
             exit 0
           fi
           git commit --quiet -m "Server $version"

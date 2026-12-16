@@ -49,7 +49,12 @@ describe('version copies', () => {
 			for (const copy of all) {
 				const after = await Bun.file(join(root, copy.file)).text()
 				expect(copy.read(after)).toBe('9.8.7')
-				if (copy.file === 'versions.json') continue
+				if (copy.file === 'versions.json') {
+					// The new entry carries plugin/manifest.json's minAppVersion, not the version itself.
+					const { minAppVersion } = await Bun.file(join(root, 'plugin/manifest.json')).json()
+					expect(JSON.parse(after)['9.8.7']).toBe(minAppVersion)
+					continue
+				}
 				// Only the version's characters differ: putting the old version back restores the file exactly.
 				expect(copy.write(after, copy.read(before.get(copy.file)!)!)).toBe(before.get(copy.file)!)
 			}
