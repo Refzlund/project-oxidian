@@ -6,6 +6,7 @@ import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
+import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, UserRect } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
@@ -174,6 +175,8 @@ export class CompanionStore {
 	#textListeners = new Set<() => void>()
 	/** The main note's text as last told to `#textListeners`. */
 	#toldText = ''
+	/** The PDF's own page labels as a view last read them (`rememberPageLabels`); undefined until one has. */
+	#pageLabels: string[] | null | undefined = undefined
 
 	private constructor(
 		private app: App,
@@ -299,6 +302,25 @@ export class CompanionStore {
 	/** Removes an annotation, placed or not. */
 	remove(id: string, origin: unknown = null): boolean {
 		return this.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id), unplaced: (c.unplaced ?? []).filter((a) => a.id !== id) }), origin)
+	}
+
+	/**
+	 * Keeps the PDF's own page labels, as a view read them, in the note's header (`own/labels.ts`), so links show
+	 * them without opening the PDF. Kept only for the PDF the header is placed against (this PDF's SHA-256 is the
+	 * header's: the labels were read from it), only when they change, and like any change only while changes
+	 * are taken (`change`). Never a note made for them: a header alone makes none (`#create`); the note the
+	 * first annotation makes gets them as it records the PDF (`#stamp`).
+	 * @param labels - the labels shown (`pageLabelsOf`), or null when the PDF has none
+	 * @param origin - as `change`'s
+	 */
+	rememberPageLabels(labels: string[] | null, origin: unknown = null): void {
+		this.#pageLabels = labels
+		// (Never equal while either is unknown: this PDF's is null then, the header's absent.)
+		if (this.#sha !== this.companion.header.sha256) return
+		this.change((c) => {
+			const header = withPageLabels(c.header, labels)
+			return header === c.header ? c : { ...c, header }
+		}, origin)
 	}
 
 	/**
@@ -971,7 +993,7 @@ export class CompanionStore {
 		this.#pending = this.companion !== companion
 	}
 
-	/** The header records the PDF the annotations are placed against, on the first save. */
+	/** The header records the PDF the annotations are placed against (and its page labels, when read), on the first save. */
 	async #stamp(): Promise<void> {
 		if (this.companion.header.sha256) return
 		const local = await this.#fingerprint()
@@ -979,7 +1001,9 @@ export class CompanionStore {
 		this.#sha = local.sha256
 		const pages = this.#sources.values().next().value?.pageCount()
 		const current = this.companion
-		this.companion = { ...current, header: { ...current.header, sha256: local.sha256, size: local.size, ...(pages ? { pages } : {}) } }
+		const header = { ...current.header, sha256: local.sha256, size: local.size, ...(pages ? { pages } : {}) }
+		// (The page labels a view read meanwhile are this PDF's: kept with it, `rememberPageLabels`.)
+		this.companion = { ...current, header: this.#pageLabels === undefined ? header : withPageLabels(header, this.#pageLabels) }
 	}
 
 	/** The other side of two renumberings, written to a copy beside the note (`#writeCopy`), and said. */

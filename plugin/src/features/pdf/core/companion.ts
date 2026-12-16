@@ -136,6 +136,9 @@ function readHeader(value: Record<string, unknown>): CompanionHeader {
 	──────────────────────────────
 */
 
+/** Whether a parsed line is a header: a record with a `version` and no `type` (every annotation has one). */
+const isHeaderLine = (value: unknown): value is Record<string, unknown> => isRecord(value) && 'version' in value && !('type' in value)
+
 /**
  * Reads an `oxidian-pdf` block's content. Never throws.
  * @param source - the text between the fences
@@ -157,7 +160,7 @@ export function parseCompanion(source: string): Companion {
 			companion.broken.push(kept)
 			continue
 		}
-		if (!sawHeader && isRecord(value) && 'version' in value && !('type' in value)) {
+		if (!sawHeader && isHeaderLine(value)) {
 			sawHeader = true
 			companion.header = readHeader(value)
 		} else if (isAnnotation(value) && !seen.has(value.id)) {
@@ -168,6 +171,30 @@ export function parseCompanion(source: string): Companion {
 		}
 	}
 	return companion
+}
+
+/**
+ * A companion note's header alone, its annotations left unread: for what reads one field of many notes
+ * (`link-labels/page-labels.ts`). The header `parseCompanion` finds: the first header line of the note's
+ * first `oxidian-pdf` block (lines that aren't JSON are passed over, as it keeps them as broken lines).
+ * @returns null when the note has no block (sync's placeholder of it is its frontmatter alone), or its
+ *   block no header
+ */
+export function readCompanionHeader(text: string): CompanionHeader | null {
+	const block = findFencedBlocks(text)[0]
+	if (!block) return null
+	for (const raw of block.source.split('\n')) {
+		const line = raw.trim()
+		if (!line) continue
+		let value: unknown
+		try {
+			value = JSON.parse(line)
+		} catch {
+			continue
+		}
+		if (isHeaderLine(value)) return readHeader(value)
+	}
+	return null
 }
 
 /** A coordinate, or each of a rectangle's, rounded to 1/100 pt. */
