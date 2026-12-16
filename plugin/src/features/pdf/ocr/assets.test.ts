@@ -15,10 +15,20 @@ const published: OcrManifest = {
 }
 
 describe('the OCR manifest', () => {
+	test('is published: OCR is on, every file an asset of the release ocr-assets-7.0.0 of Oxidian', () => {
+		expect(ocrAvailable()).toBe(true)
+		expect(allAssets(ocrManifest).map((asset) => asset.url)).toEqual(
+			['tesseract-worker-7.0.0.min.js', 'tesseract-core-simd-lstm-7.0.0.wasm.js', 'tesseract-core-lstm-7.0.0.wasm.js', 'dan.traineddata.gz', 'eng.traineddata.gz'].map(
+				(name) => `https://github.com/Refzlund/project-oxidian/releases/download/ocr-assets-7.0.0/${name}`
+			)
+		)
+		for (const asset of allAssets(ocrManifest)) expect(asset.url.endsWith(`/${asset.name}`)).toBe(true)
+	})
+
 	test('keeps OCR off while any address, size or hash is a placeholder', () => {
-		expect(allAssets(ocrManifest).some((asset) => asset.url === PLACEHOLDER)).toBe(true)
-		expect(ocrAvailable()).toBe(false)
 		expect(assetsConfigured(published)).toBe(true)
+		expect(assetsConfigured({ ...published, worker: { ...published.worker, url: PLACEHOLDER } })).toBe(false)
+		expect(assetsConfigured({ ...ocrManifest, languages: { ...ocrManifest.languages, dan: { ...ocrManifest.languages.dan, sha256: PLACEHOLDER } } })).toBe(false)
 	})
 
 	test('counts only a GitHub release asset over HTTPS, with a length and a full SHA-256, as filled in', () => {
@@ -33,7 +43,7 @@ describe('the OCR manifest', () => {
 	})
 
 	test('pins tesseract.js’s own published worker and engines, byte for byte', async () => {
-		// The files Arthur publishes are these npm files: a tesseract.js upgrade that forgets the pins fails here.
+		// The release's files are these npm files: a tesseract.js upgrade that forgets the pins fails here.
 		const require = createRequire(import.meta.url)
 		const tesseract = dirname(require.resolve('tesseract.js/package.json'))
 		const core = dirname(createRequire(join(tesseract, 'package.json')).resolve('tesseract.js-core/package.json'))

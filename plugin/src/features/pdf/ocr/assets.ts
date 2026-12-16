@@ -8,12 +8,14 @@
 	GitHub), and every file is checked against the size and SHA-256 written here: downloaded WASM runs
 	inside Obsidian (Docs/PDFs (design).md → Libraries, How the code reaches the device).
 
-	→ KEY: OCR is OFF until every entry of `ocrManifest` is filled in. `ocrAvailable()` says false while
-	  any address, size or hash is a placeholder, and nothing is ever downloaded until then.
-	→ KEY: the worker and the engines are tesseract.js's own published files, byte for byte, so their sizes
-	  and hashes are already filled in from npm (`assets.test.ts` checks them against the installed
-	  packages). The worker must be the SAME version as the `tesseract.js` bundled in `main.js`: the two
-	  talk through tesseract.js's private message protocol.
+	→ KEY: the files are the assets of the release `ocr-assets-7.0.0` of Refzlund/project-oxidian (`ocrRelease`).
+	  It is NOT that repository's latest release: devices update the plugin from `releases/latest`.
+	  `ocrAvailable()` still guards every start: it says false while any address, size or hash is a
+	  placeholder or isn't a GitHub release download, and nothing is downloaded then.
+	→ KEY: the worker and the engines are tesseract.js's own published files, byte for byte
+	  (`assets.test.ts` checks them against the installed packages). The worker must be the SAME version as
+	  the `tesseract.js` bundled in `main.js`: the two talk through tesseract.js's private message protocol.
+	  A new tesseract.js means a new release (`ocr-assets-<version>`) with its own versioned file names.
 	→ NOTE: this module is pure (no Obsidian), so the tools' start path can ask `ocrAvailable()` cheaply.
 */
 
@@ -45,43 +47,30 @@ export interface OcrManifest {
 	languages: Readonly<Record<string, OcrAsset>>
 }
 
+/** Where OCR's files are published: the release's download address, each file's name after it. */
+export const ocrRelease = 'https://github.com/Refzlund/project-oxidian/releases/download/ocr-assets-7.0.0/'
+
+/** One file of the OCR release: its address is the release's, followed by its name. */
+const released = (name: string, size: number, sha256: string): OcrAsset => ({ name, url: ocrRelease + name, size, sha256 })
+
 /**
- * The OCR release.
- *
- * → TODO(owner): publish these assets. Make a GitHub release of Oxidian holding these files, then put
- *   each one's release address in `url`, and for the two languages also its `size` (`stat -c %s`) and
- *   `sha256` (`sha256sum`):
- *   - `tesseract-worker-7.0.0.min.js` = `node_modules/tesseract.js/dist/worker.min.js` (tesseract.js 7.0.0);
- *   - `tesseract-core-simd-lstm-7.0.0.wasm.js` and `tesseract-core-lstm-7.0.0.wasm.js` = the files of
- *     the same names without `-7.0.0` in `tesseract.js-core` 7.0.0;
- *   - `dan.traineddata.gz` and `eng.traineddata.gz` = the `4.0.0_best_int` files of the npm packages
- *     `@tesseract.js-data/dan` and `@tesseract.js-data/eng` (tesseract.js's own default models).
- *   The versioned names let a later tesseract.js sit beside this one in the same release.
+ * The OCR release, `ocr-assets-7.0.0`, where each file came from:
+ * - `tesseract-worker-7.0.0.min.js` = `tesseract.js` 7.0.0's `dist/worker.min.js`;
+ * - `tesseract-core-simd-lstm-7.0.0.wasm.js` and `tesseract-core-lstm-7.0.0.wasm.js` = the files of the same
+ *   names without `-7.0.0` in `tesseract.js-core` 7.0.0;
+ * - `dan.traineddata.gz` and `eng.traineddata.gz` = `4.0.0_best_int/<code>.traineddata.gz` of the npm packages
+ *   `@tesseract.js-data/dan` and `@tesseract.js-data/eng` 1.0.0 (tesseract.js's own default models).
+ * The versioned names let a later tesseract.js sit beside this one.
  */
 export const ocrManifest: OcrManifest = {
-	worker: {
-		name: 'tesseract-worker-7.0.0.min.js',
-		url: PLACEHOLDER,
-		size: 111_307,
-		sha256: '576b7df7e3393e137e51849357c9adb53fe7ac1bb69bfa06cf3d61520f182c6d'
-	},
+	worker: released('tesseract-worker-7.0.0.min.js', 111_307, '576b7df7e3393e137e51849357c9adb53fe7ac1bb69bfa06cf3d61520f182c6d'),
 	core: {
-		simd: {
-			name: 'tesseract-core-simd-lstm-7.0.0.wasm.js',
-			url: PLACEHOLDER,
-			size: 3_899_472,
-			sha256: 'c58b46a4c796c0b8afccf77591d5b875b6896b45d402bbce8caa6f5362447b38'
-		},
-		plain: {
-			name: 'tesseract-core-lstm-7.0.0.wasm.js',
-			url: PLACEHOLDER,
-			size: 3_896_484,
-			sha256: 'eef5f8b2f8e20e150680b20adaec4a60babafee3adbe8a94583c81fee46e8680'
-		}
+		simd: released('tesseract-core-simd-lstm-7.0.0.wasm.js', 3_899_472, 'c58b46a4c796c0b8afccf77591d5b875b6896b45d402bbce8caa6f5362447b38'),
+		plain: released('tesseract-core-lstm-7.0.0.wasm.js', 3_896_484, 'eef5f8b2f8e20e150680b20adaec4a60babafee3adbe8a94583c81fee46e8680')
 	},
 	languages: {
-		dan: { name: 'dan.traineddata.gz', url: PLACEHOLDER, size: 0, sha256: PLACEHOLDER },
-		eng: { name: 'eng.traineddata.gz', url: PLACEHOLDER, size: 0, sha256: PLACEHOLDER }
+		dan: released('dan.traineddata.gz', 1_845_116, '6af1a07c22894b728ebc75f0fd0c8519eca002cfab6da903eb4d62e24f163abc'),
+		eng: released('eng.traineddata.gz', 2_952_873, '45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91')
 	}
 }
 
