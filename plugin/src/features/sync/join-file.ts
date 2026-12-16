@@ -254,13 +254,14 @@ async function setupPendingNotice(ports: Pick<JoinFilePorts, 'app' | 'adapter' |
  * @description Whether this start is the first of a pairing the plugin didn't make here: the setup program joined
  *   (it stores the pairing before Obsidian opens), so nobody has welcomed the person or told them about their
  *   recovery link yet, as the plugin's own join does.
- * @param newStore - the engine found its store empty at this start (`SyncEngine.newStore`), and took nothing from
- *   another store. → NOTE: a store lost since (IndexedDB cleared) reads the same, and is welcomed again.
+ * @param newStore - the engine found its store empty at this start (`SyncEngine.newStore`).
+ *   → NOTE: a store lost since (IndexedDB cleared) reads the same, and is welcomed again.
  * @param joined - the pairing joined an existing vault (`DeviceState.joined`)
  * @param pairedHere - this plugin made the pairing since Obsidian started (its own join or setup already spoke)
+ * @param movedFromShared - the store started from a store it shared with another device: a pairing moving house
  */
-export function welcomesSetupPairing(newStore: boolean, joined: boolean | undefined, pairedHere: boolean): boolean {
-	return newStore && !!joined && !pairedHere
+export function welcomesSetupPairing(newStore: boolean, joined: boolean | undefined, pairedHere: boolean, movedFromShared: boolean): boolean {
+	return newStore && !!joined && !pairedHere && !movedFromShared
 }
 
 /** @description The welcome on the first start of a pairing the setup program made (`welcomesSetupPairing`). */

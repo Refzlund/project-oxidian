@@ -8,7 +8,8 @@ export interface SyncProgress {
 	 */
 	scan: { done: number; total: number; bytesDone: number; bytesTotal: number } | null;
 	/**
-	 * The files coming down from the server now, counted per file as each is written here: by count and by the
+	 * The files coming down from the server now, counted per file as each arrives here (written, or for a note, its
+	 * text changed here: a note set up or kept through a start over may need no write at all): by count and by the
 	 * files' sizes (what they are, not what travelled: chunks already here don't travel). Null when nothing is.
 	 * - A read of the server's changes counts the files it will write here: new ones, and blobs whose content
 	 *   differs. A note this device already has counts only once its sync has changed it here (`total` grows

@@ -6,7 +6,7 @@ import { diskState, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
 import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
-import { NoteDocs, type LiveNote } from './live-notes';
+import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports } from './ports';
@@ -363,15 +363,20 @@ export class SyncEngine {
 	 * The keys of a store's records that this folder's disk proves (the file at the recorded path has the recorded
 	 * content; for a placeholder, the placeholder's): what may be kept, or taken, of a list that isn't this folder's
 	 * own. Notes' live state isn't kept with them (the engine fetches it again, as for a note it hasn't opened); their
-	 * agreed text is.
+	 * agreed text is. A note with edits the server may not have (`EDITED_NOTES`) is never kept: it proves nothing.
 	 * Nothing is changed.
 	 */
 	private async provenState(from: LocalStore): Promise<{ keys: Set<string>; proven: number }> {
 		const keys = new Set<string>();
 		let proven = 0;
+		// → GOTCHA: a note edited here and maybe not sent proves nothing: its record and agreed text already hold the
+		//   edit (they're written when the disk is read in, before it goes up), so keeping them would make the
+		//   server's text read as a deliberate removal of that edit. Left out, it's a stranger at its path: adopted
+		//   if the server's text is the same, else kept as a conflict copy. Nothing is lost either way.
+		const unsent = new Set(((await from.get<[string, number][]>(EDITED_NOTES)) ?? []).map(([fileId]) => fileId));
 		for (const path of await trackedPaths(from)) {
 			const rec = (await from.get<TreeRecord>(recordKeys({ path, fileId: '' })[0])) ?? null;
-			if (!rec || !(await this.diskProves(rec))) continue;
+			if (!rec || unsent.has(rec.fileId) || !(await this.diskProves(rec))) continue;
 			proven++;
 			for (const key of recordKeys(rec)) keys.add(key);
 			// A note's agreed text is what its record's hash is of, which the disk just proved: kept with it, a disk edit
@@ -1698,6 +1703,18 @@ export class SyncEngine {
 		const rec = this.tree.get(path);
 		if (!rec || rec.kind !== 'note' || rec.placeholder) return null;
 		const fileId = rec.fileId;
+		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
+		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
+		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
+		// isn't opened, and disk edits meanwhile go up through the scan.
+		if (!(await this.notes.hasState(fileId))) {
+			try {
+				await this.notes.sync(fileId);
+			} catch {
+				// RECOVER: `null` is "not synced yet" to the binding. Not reported: offline, it's expected.
+				return null;
+			}
+		}
 		// Whatever is on disk now (a save or another app's change not yet read) goes into the document first:
 		// from here on the editor owns the file, and the document is written back over it on close.
 		try {
@@ -1724,19 +1741,6 @@ export class SyncEngine {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 		}
 		if (this.tree.get(path)?.fileId !== fileId) return null;
-		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
-		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
-		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
-		// isn't opened: the binding tries again, and disk edits meanwhile go up through the scan.
-		if (!(await this.notes.hasState(fileId))) {
-			try {
-				await this.notes.sync(fileId);
-			} catch {
-				// RECOVER: `null` is "not synced yet" to the binding, which looks again shortly.
-				return null;
-			}
-			if (this.tree.get(path)?.fileId !== fileId) return null;
-		}
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);
@@ -1886,7 +1890,8 @@ export class SyncEngine {
 
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
-		// Notes changed outside a read (opened, retried) aren't this read's.
+		// Only keeps the set small: each entry's own mark is cleared before it's applied (below), so a note changed
+		// outside a read (a retry) is never taken for one this read brought.
 		this.progressOf.notesChanged.clear();
 		try {
 			for (let first = true; ; first = false) {

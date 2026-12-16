@@ -307,4 +307,112 @@ describe('starting over keeps what the folder proves', () => {
 		expect(await d.store.get('store-device')).toBe(d.device.deviceId);
 		await engine.stop();
 	});
+	/**
+	 * A device that edited a note offline (read in and agreed here, never sent), then started over for another folder;
+	 * `again` is edited into the note after the start over, before its first sync. Returns what both sides hold.
+	 */
+	async function resetWithUnsentEdit(name: string, again?: string) {
+		const path = `Notes/${name}.md`;
+		laptop.fs.put(path, 'one\ntwo\nthree\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		const d = await newDevice(name);
+		const fs = new MemoryFs(undefined, true);
+		const net = { offline: false, held: null as Promise<void> | null };
+		const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (net.offline) throw new TypeError('fetch failed (offline)');
+			if (net.held && String(input).includes('/changes?')) await net.held;
+			return fetch(input, init);
+		}) as typeof fetch;
+		const make = () => new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch: fetcher, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
+		let engine = make();
+		await engine.start();
+		await settle(engine);
+		await engine.stop();
+		expect(fs.text(path)).toBe('one\ntwo\nthree\n');
+
+		net.offline = true;
+		engine = make();
+		await engine.start();
+		fs.put(path, 'one\nEDIT1\ntwo\nthree\n');
+		engine.fileChanged(path);
+		await engine.idle();
+		await engine.stop();
+		// The edit is in the store as agreed, and listed as not sent.
+		expect(await d.store.get(`text:${(await d.store.get<{ fileId: string }>(`tree:${path}`))!.fileId}`)).toBe('one\nEDIT1\ntwo\nthree\n');
+		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+
+		fs.put(FOLDER_ID_FILE, `Other${name}Folder1234`);
+		net.offline = false;
+		let release = () => {};
+		if (again) net.held = new Promise((resolve) => (release = resolve));
+		engine = make();
+		await engine.start();
+		if (again) {
+			fs.put(path, again);
+			engine.fileChanged(path);
+			net.held = null;
+			release();
+		}
+		await settle(engine);
+		await engine.stop();
+		const everywhere = (texts: (string | undefined)[]) => texts.filter((t): t is string => t !== undefined).join('\n----\n');
+		const copies = [...fs.files.keys()].filter((p) => p.startsWith(`Notes/${name} (conflict`));
+		return {
+			path,
+			here: everywhere([fs.text(path), ...copies.map((c) => fs.text(c))]),
+			server: everywhere([...laptop.fs.files.keys()].filter((p) => p.startsWith(`Notes/${name}`)).map((p) => laptop.fs.text(p))),
+			copies
+		};
+	}
+
+	test('an edit not sent before a start over is never lost: kept as a copy beside the server\'s text', async () => {
+		const { path, here, server, copies } = await resetWithUnsentEdit('Ann');
+		expect(copies).toHaveLength(1);
+		for (const side of [here, server]) expect(side).toContain('EDIT1');
+		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+	});
+
+	test('nor when the note is edited again after the start over: both edits are kept', async () => {
+		const { here, server } = await resetWithUnsentEdit('Ben', 'one\nEDIT1\ntwo\nthree\nEDIT2\n');
+		for (const side of [here, server]) {
+			expect(side).toContain('EDIT1');
+			expect(side).toContain('EDIT2');
+		}
+	});
+
+	test('a kept note the server changed meanwhile, edited here after the start over, merges both', async () => {
+		const path = 'Notes/Cid.md';
+		laptop.fs.put(path, 'one\ntwo\nthree\nfour\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		const d = await newDevice('Cid');
+		const fs = new MemoryFs(undefined, true);
+		let held: Promise<void> | null = null;
+		const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (held && String(input).includes('/changes?')) await held;
+			return fetch(input, init);
+		}) as typeof fetch;
+		const make = () => new SyncEngine({ fs, store: d.store, keys: d.keys, device: d.device, fetch: fetcher, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' } });
+		let engine = make();
+		await engine.start();
+		await settle(engine);
+		await engine.stop();
+		laptop.fs.put(path, 'one\ntwo\nthree\nfour\nfrom the laptop\n');
+		await settle(laptop.engine);
+		fs.put(FOLDER_ID_FILE, 'CidsOtherFolder1234');
+		let release = () => {};
+		held = new Promise((resolve) => (release = resolve));
+		engine = make();
+		await engine.start();
+		fs.put(path, 'from here\none\ntwo\nthree\nfour\n');
+		engine.fileChanged(path);
+		held = null;
+		release();
+		await settle(engine);
+		await engine.stop();
+		expect(laptop.fs.text(path)).toBe('from here\none\ntwo\nthree\nfour\nfrom the laptop\n');
+		expect(fs.text(path)).toBe(laptop.fs.text(path));
+		expect([...fs.files.keys()].filter((p) => p.startsWith('Notes/Cid (conflict'))).toEqual([]);
+	});
 });

@@ -221,6 +221,7 @@ export class SyncController {
 		})
 		this.pluginSync = pluginSync
 		let admin: boolean | null = null
+		let wasConnected = false
 		pluginSync.watchLocal(() => {
 			// A plugin installed, updated, enabled or removed here goes out within seconds, not at the next rescan
 			// (after Obsidian's own delayed save, about a second).
@@ -237,7 +238,12 @@ export class SyncController {
 		this.offEngine = [
 			offerSelfUpdates(engine, this.plugin),
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
-			engine.on('status', ({ state }) => this.setState(state)),
+			engine.on('status', ({ state, connected }) => {
+				this.setState(state)
+				// Editors whose note couldn't be opened (offline, not synced yet) bind once sync connects.
+				if (connected && !wasConnected && this.bindings.waiting) void this.bindings.refresh()
+				wasConnected = connected
+			}),
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
 			engine.on('file-removed', ({ path }) => new Notice(`${path} is no longer shared with you.`)),
 			engine.on('paused', ({ deletes }) => {
@@ -304,8 +310,7 @@ export class SyncController {
 		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
-		// A store started over from a shared one (`takeFrom`) is a pairing moving house, not a new one.
-		if (welcomesSetupPairing(engine.newStore && !takeFrom, state.joined, this.pairedHere)) void this.welcomeSetupPairing(engine, state)
+		if (welcomesSetupPairing(engine.newStore, state.joined, this.pairedHere, !!takeFrom)) void this.welcomeSetupPairing(engine, state)
 	}
 
 	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */

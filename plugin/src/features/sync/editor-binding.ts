@@ -60,6 +60,22 @@ interface Binding {
 }
 
 /**
+ * @description What an editor shows once it binds to its note: the synced text, with whatever the editor holds
+ *   beyond the file the note was opened from merged in (typing Obsidian hasn't saved yet, or typed while it opened).
+ * @param read - the file as it was read for opening
+ * @param typed - the editor's text now
+ * @param synced - the note's document's text
+ * @returns the text to show; `typing` when it holds typing the document must take; `clash` when that typing
+ *   couldn't be merged (the synced text is shown)
+ */
+export function boundText(read: string, typed: string, synced: string): { text: string; typing: boolean; clash: boolean } {
+	if (typed === read) return { text: synced, typing: false, clash: false }
+	const merged = merge3(read, typed, synced)
+	if ('text' in merged) return { text: merged.text, typing: merged.text !== synced, clash: false }
+	return { text: synced, typing: false, clash: true }
+}
+
+/**
  * Binds every open Markdown editor to its note's Yjs document, with other people's cursors. One compartment per
  * editor state holds the binding, so switching notes in a tab rebinds just that editor.
  */
@@ -96,28 +112,30 @@ export class EditorBindings {
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm)
 	}
 
+	/** Notes whose binding waits (opening found them not synced yet): the next connection tries them again. */
+	get waiting(): boolean {
+		return this.retries.size > 0
+	}
+
 	private async bind(engine: SyncEngine, cm: EditorView, path: string): Promise<void> {
 		this.pending.add(cm)
 		try {
-			const before = cm.state.doc.toString()
+			// The file as `openNote` will read it: what the editor holds beyond it is typing Obsidian hasn't saved yet.
+			// RECOVER: unreadable, the editor's own text stands in (only typing while opening is then merged).
+			const read = await this.app.vault.adapter.read(path).catch(() => cm.state.doc.toString())
 			const live = await engine.openNote(path)
 			if (!live) {
-				// Not synced yet (a brand-new note, or a rename still queued): look again shortly, a few times.
+				// Not synced yet (a brand-new note, a rename still queued, or offline): look again shortly, a few times,
+				// and again when sync next connects.
 				const tries = (this.retries.get(path) ?? 0) + 1
 				this.retries.set(path, tries)
 				if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
 				return
 			}
-			// Anything typed while the note was being opened is merged in, not overwritten.
-			const typed = cm.state.doc.toString()
-			let text = joinTexts(live.segments())
-			if (typed !== before) {
-				const merged = merge3(before, typed, text)
-				if ('text' in merged) {
-					setSegmentsText(live.segments(), merged.text, 'editor')
-					text = merged.text
-				} else new Notice(`Couldn't merge what you typed while ${path} opened; it shows the synced text.`)
-			}
+			const shown = boundText(read, cm.state.doc.toString(), joinTexts(live.segments()))
+			if (shown.typing) setSegmentsText(live.segments(), shown.text, 'editor')
+			if (shown.clash) new Notice(`Couldn't merge what you typed while ${path} opened; it shows the synced text.`)
+			const text = shown.text
 			if (cm.state.doc.toString() !== text) cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: text } })
 			const binding: Binding = { path, live, undo: null }
 			this.configure(cm, binding)

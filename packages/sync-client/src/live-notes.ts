@@ -10,6 +10,13 @@ import type { Progress } from './progress';
 /** Changes that came from the server; everything else is ours and gets sent. */
 export const REMOTE = Symbol('remote');
 
+/**
+ * Store key: the notes with edits made here that the server may not have yet (`[fileId, edit count]`), kept until
+ * a welcome's count passes them. A note listed here may hold text on this disk and in its agreed text that the
+ * server never got.
+ */
+export const EDITED_NOTES = 'edited-notes';
+
 export interface LiveNote {
 	fileId: string;
 	/** The first segment as it is now (a note in one segment: the whole note). */
@@ -95,7 +102,7 @@ export class NoteDocs {
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
 	async load(): Promise<void> {
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
-		for (const [id, n] of (await this.store.get<[string, number][]>('edited-notes')) ?? []) this.edited.set(id, n);
+		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
 	}
 
 	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
@@ -130,7 +137,7 @@ export class NoteDocs {
 
 	private saveEdited(): void {
 		const entries = [...this.edited];
-		this.saving = this.saving.then(() => this.store.set('edited-notes', entries));
+		this.saving = this.saving.then(() => this.store.set(EDITED_NOTES, entries));
 	}
 
 	/** One segment's document (a note in one segment: keyed by its file id). */
@@ -301,9 +308,12 @@ export class NoteDocs {
 				break;
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'old-epoch') || attempt >= 3) throw e;
-				// The new segments' state comes down here, and counts as received (a note this device had only a record
-				// of gets all of its text this way when the server keeps it in several segments).
-				traffic.received += await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+				// The new segments' state comes down here: received, and a change when the text here changed with it (a
+				// note this device had only a record of gets all of its text this way when the server keeps it in
+				// several segments; a split of a note already here changes nothing).
+				const adopted = await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+				traffic.received += adopted.received;
+				traffic.changed ||= adopted.changed;
 			}
 		}
 		this.dirty.delete(fileId);
@@ -319,11 +329,12 @@ export class NoteDocs {
 	 * new segments are fetched; edits made here and not sent are moved onto them by a three-way text merge
 	 * against the last agreed text, and on a clash the server's text wins and ours is handed to `layoutConflict`.
 	 * Nothing needs the whole note's history, only the segments that changed.
-	 * @returns the bytes of the server's state it received for the new segments (what `sync` counts as come down)
+	 * @returns the bytes of the server's state received for the new segments, and whether the note's text here
+	 *   changed with them (`sync`'s `changed`)
 	 */
-	async adoptLayout(fileId: string, layout: Layout): Promise<number> {
+	async adoptLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
 		const old = await this.layoutOf(fileId);
-		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return 0;
+		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return { received: 0, changed: false };
 		// → GOTCHA: documents this device never had state for read as empty text, which is no edit of ours: merging
 		//   that against the agreed text (seeded from the setup program's list) would delete the whole note.
 		const hadState = await this.hasState(fileId);
@@ -354,7 +365,7 @@ export class NoteDocs {
 			else this.layoutConflict(fileId, oldText);
 		}
 		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
-		return received;
+		return { received, changed: newText !== oldText };
 	}
 
 	/** After an edit here: soon, whether a segment grew past twice the target (split) or shrank to little (join). */
@@ -528,6 +539,8 @@ export class NoteDocs {
 
 	handle(msg: ServerMessage): void {
 		if (msg.t === 'layout') {
+			// An open note's new segments, over the socket: not counted as a download (`SyncProgress.pull` counts what
+			// reads of the log bring, and a note open here follows the server live, outside them).
 			const live = this.live.get(msg.file);
 			void this.adoptLayout(msg.file, { layout: msg.layout, keys: msg.keys }).then(() => {
 				if (!this.live.get(msg.file)) return;
