@@ -384,7 +384,7 @@ describe('which editors write marks', () => {
 	})
 
 	test("drawings' text, canvas cards and other editors keep the older syntax", () => {
-		for (const cls of ['oxidian-drawing-view', 'oxidian-drawing-inline', 'oxidian-drawing-embed', 'oxidian-drawing-md']) {
+		for (const cls of ['oxidian-drawing-editor', 'oxidian-drawing-view', 'oxidian-drawing-inline', 'oxidian-drawing-embed', 'oxidian-drawing-md']) {
 			expect(placeOf(editorIn(cls), noteInfo, editor)).toBe('other')
 		}
 		expect(placeOf(editorIn(null), { file: { extension: 'canvas' }, editor: { cm: editor } }, editor)).toBe('other')
@@ -392,6 +392,33 @@ describe('which editors write marks', () => {
 		expect(placeOf(editorIn(null), noteInfo, {})).toBe('other')
 		expect(placeOf(editorIn(null), null, editor)).toBe('other')
 		expect(placeOf(undefined, noteInfo, editor)).toBe('other')
+	})
+})
+
+describe("a text box in a PDF embed edited in place (its editor's file is the PDF's companion note)", () => {
+	const window = new Window()
+	const doc = window.document
+	/** An element with `cls` in `parent`. */
+	const div = (parent: { append(node: unknown): void }, cls: string) => {
+		const el = doc.createElement('div')
+		el.className = cls
+		parent.append(el)
+		return el
+	}
+
+	test("isn't the note's editor: it keeps the older syntax, and no comment thread starts on the note", () => {
+		// (The note showing `![[paper.pdf]]`, the embed (`pdf-embed.ts`), the PDF editor mounted in it
+		// (`pdf-view.ts`: no drawing view's class there), the drawing editor's root and the box being typed in.)
+		const note = div(doc.body, 'markdown-source-view')
+		const embed = div(div(div(note, 'cm-editor'), 'internal-embed'), 'oxidian-pdf-embed is-editing')
+		const pdf = div(div(embed, 'oxidian-pdf-embed-editor oxidian-pdf-view oxidian-pdf-embed-view'), 'oxidian-pdf-editor')
+		const box = div(div(div(pdf, 'oxidian-drawing-editor is-tool-select'), 'oxidian-drawing-md-editor'), 'cm-editor')
+		const editor = {}
+		const companion = { file: { extension: 'md' }, editor: { cm: editor } }
+		expect(placeOf(box as unknown as Element, companion, editor)).toBe('other')
+		// (Without the drawing root's class, this is what the embed looked like: a note.)
+		const bare = div(div(div(pdf, 'not-a-drawing'), 'oxidian-drawing-md-editor'), 'cm-editor')
+		expect(placeOf(bare as unknown as Element, companion, editor)).toBe('note')
 	})
 })
 
