@@ -1,6 +1,6 @@
 <!--
 	One of the grid's four panes (see `grid-view.svelte.ts`): its gridlines, rows and cells, headers,
-	outlines and the filter's buttons, all placed by the grid's view. Draws only.
+	outlines, other people's places and the filter's buttons, all placed by the grid's view. Draws only.
 -->
 <script lang="ts">
 	import type { GridView, PaneName } from './grid-view.svelte'
@@ -14,6 +14,7 @@
 	import { openFillMenu } from './fill-menu'
 	import type { JobRef } from '../math/jobs'
 	import { tryAgainButton } from '../variables/render'
+	import PeerPlaces from './PeerPlaces.svelte'
 
 	let { view, pane }: { view: GridView; pane: PaneName } = $props()
 
@@ -166,6 +167,9 @@
 			style:height={`${outline.rect.height}px`}
 		></div>
 	{/each}
+
+	<!-- Other people in the live note: where they are on this tab (`peers.svelte.ts`). -->
+	<PeerPlaces marks={view.peerMarks} />
 
 	{#each filterButtons as button (button.col)}
 		<!-- (Reached from the cell menu by keyboard: "Filter column …".) -->

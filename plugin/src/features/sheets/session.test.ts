@@ -7,6 +7,7 @@ import { parseRange } from './address'
 import { copySelection, fillTyped } from './commands'
 import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
+import { parseSheet, serializeSheet } from './format'
 import type { Spreadsheet } from './model'
 import type { SheetSession as Session } from './session.svelte'
 
@@ -181,5 +182,108 @@ describe('the Comment tool and the Comments setting', () => {
 		expect(session.commentTool).toBe(false)
 		session.commentTool = true
 		expect(session.commentTool).toBe(false)
+	})
+})
+
+/*
+	Another device's change arriving while this person works (`SheetView.#takeIn` → `load(next, false)`): the
+	spreadsheet as read from the note's text, so every cell is a fresh object, also those this device wrote.
+*/
+describe('a change from another device arriving while working (the real session)', () => {
+	/**
+	 * The spreadsheet as another device sends it: this one's, written to text and read back, with `cells` set
+	 * (an input, or null to empty it).
+	 */
+	function arriving(session: Session, cells: Record<string, string | null>, change: (s: Spreadsheet) => Spreadsheet = (s) => s): Spreadsheet {
+		const read = parseSheet(serializeSheet(change(session.spreadsheet)))
+		const keys = new Set(Object.keys(cells))
+		const kept = read.cells.filter((cell) => !keys.has(cell.cell))
+		const added = Object.entries(cells).flatMap(([cell, input]) => (input === null ? [] : [{ sheet: 's1', cell, input }]))
+		return { ...read, cells: [...kept, ...added] }
+	}
+
+	test('typed over: the draft stays while their change comes in, and wins on its cell when committed', () => {
+		const session = sessionOn(spreadsheetWith({ B2: 'old', C3: '1' }), 'B2')
+		session.startEdit({ text: 'mine' })
+		session.load(arriving(session, { B2: 'theirs', C3: '2' }), false)
+		expect(session.editing?.text).toBe('mine')
+		expect([inputAt(session, 'B2'), inputAt(session, 'C3')]).toEqual(['theirs', '2'])
+		session.commitEdit(null)
+		expect([inputAt(session, 'B2'), inputAt(session, 'C3')]).toEqual(['mine', '2'])
+	})
+
+	test('opened on the cell (F2) and changed: the draft wins over their change to it; left unchanged, theirs stays', () => {
+		const session = sessionOn(spreadsheetWith({ B2: '5', B3: '5' }), 'B2')
+		session.startEdit()
+		session.updateEdit('6', 1)
+		session.load(arriving(session, { B2: '7' }), false)
+		session.commitEdit(null)
+		expect(inputAt(session, 'B2')).toBe('6')
+
+		// (Nothing typed: nothing of this person's to keep, and writing the old text would undo theirs.)
+		session.select(parseRange('B3')!.start)
+		session.startEdit()
+		session.load(arriving(session, { B3: '8' }), false)
+		session.commitEdit(null)
+		expect(inputAt(session, 'B3')).toBe('8')
+	})
+
+	test('undo and redo still step through this person\'s own changes, keeping theirs', () => {
+		const session = sessionOn(spreadsheetWith({ C1: '1' }), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		// (A1 comes back from the note's text too, a fresh object: still this person's change, still undone.)
+		session.load(arriving(session, { B1: 'theirs', C1: '2' }), false)
+		expect(session.history.canUndo).toBe(true)
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B1'), inputAt(session, 'C1')]).toEqual([undefined, 'theirs', '2'])
+		session.redo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'B1'), inputAt(session, 'C1')]).toEqual(['5', 'theirs', '2'])
+	})
+
+	test('undo never writes over a cell someone else changed since, even one this person had changed', () => {
+		const session = sessionOn(spreadsheetWith({}), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.select(parseRange('A2')!.start)
+		session.startEdit({ text: '6' })
+		session.commitEdit(null)
+		session.load(arriving(session, { A1: '7' }), false)
+		session.undo()
+		session.undo()
+		expect([inputAt(session, 'A1'), inputAt(session, 'A2')]).toEqual(['7', undefined])
+	})
+
+	test('a change to more than cells (a tab renamed elsewhere) clears the history, as before', () => {
+		const session = sessionOn(spreadsheetWith({}), 'A1')
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: s.sheets.map((sheet) => ({ ...sheet, name: 'Renamed' })) })), false)
+		expect(session.history.canUndo).toBe(false)
+	})
+
+	test('the selection stays on the same cells: kept inside a grid that shrank, and the tab gone elsewhere goes to A1', () => {
+		const session = sessionOn(spreadsheetWith({ A3000: 'far' }, ['Other']), 'B3050')
+		const before = session.selection
+		session.load(arriving(session, { C1: 'x' }), false)
+		// (Same cells: the very same selection, so nothing following it is told of a change.)
+		expect(session.selection).toBe(before)
+
+		// The far cell emptied: the grid is 1,000 rows again, and the selection its last row.
+		session.load(arriving(session, { A3000: null }), false)
+		expect(session.selection.active).toEqual({ row: 999, col: 1 })
+		expect(session.selection.ranges).toEqual([{ start: { row: 999, col: 1 }, end: { row: 999, col: 1 } }])
+
+		session.showSheet('s2')
+		session.select(parseRange('D4')!.start)
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: s.sheets.filter((sheet) => sheet.sheet !== 's2') })), false)
+		expect([session.sheetId, session.selection.active]).toEqual(['s1', { row: 0, col: 0 }])
+	})
+
+	test('cells merged elsewhere round the active cell: the selection takes in the merge, on its top-left cell', () => {
+		const session = sessionOn(spreadsheetWith({}), 'C3')
+		session.load(arriving(session, {}, (s) => ({ ...s, sheets: [{ ...s.sheets[0], merges: ['B2:C3'] }] })), false)
+		expect(session.selection.active).toEqual({ row: 1, col: 1 })
+		expect(session.selection.ranges).toEqual([parseRange('B2:C3')!])
 	})
 })
