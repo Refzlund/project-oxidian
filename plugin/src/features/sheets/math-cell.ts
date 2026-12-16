@@ -59,9 +59,8 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { emptyInline, fieldLatex, nameBoxNames, writtenLatex } from '../maths-editor/latex-edit'
+import { emptyInline, fieldLatex, writtenLatex } from '../maths-editor/latex-edit'
 import { insertIntoField } from '../maths-editor/insert-maths'
-import { spokenNames } from '../maths-editor/name-speech'
 import { fieldPalette, underNoteButton } from '../maths-editor/palette/palette-button'
 import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
@@ -152,19 +151,6 @@ export function showsMathsField(editing: EditState, editor: StartedMathsEditor, 
 export function drawnFormula(place: 'cell' | 'bar', editing: EditState | null, input: string, editor: StartedMathsEditor): string | null {
 	if (editing) return showsMathsField(editing, editor, place === 'cell' ? 'bar' : 'cell') ? (cellFormula(editing.text) ?? '') : null
 	return place === 'bar' && fieldTakes(editor, input) ? cellFormula(input) : null
-}
-
-/**
- * @description What a screen reader hears of a formula drawn where no field is (`DrawnFormula.svelte`, whose
- * label it is part of, so the formula itself is heard): MathLive's speech for it, made readable as a field's
- * is (`spokenNames`: its markup out, a name's box as its name).
- * @param editor - the maths editor
- * @param latex - the formula, as between the cell's dollars
- * @example spokenFormula(editor, '\\frac12') // "half"
- */
-export function spokenFormula(editor: StartedMathsEditor, latex: string): string {
-	const shown = fieldLatex(latex)
-	return spokenNames(editor.runtime.mathlive.convertLatexToSpeakableText(shown), nameBoxNames(shown)).trim()
 }
 
 /**
