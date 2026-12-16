@@ -38,7 +38,8 @@ import { blockMarks } from './contexts'
 import { fieldPlace, fieldTarget, hostOfFormula, isModifierKey, isShortcut, openField, undoInNote, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
-import { drawsFormula, mathsEditorConfig } from './live-preview'
+import { lineBelowAt } from './line-below-block'
+import { drawnFormulas, drawsFormula, mathsEditorConfig } from './live-preview'
 
 /**
  * The user event of starting a formula. The editor's history never joins it to the typing before it (only
@@ -311,8 +312,9 @@ export interface MathsInsertion {
  * @description What "Insert maths" writes at the main selection: on an empty line (nothing but its quotes'
  * and list items' marks) a display block inside them, with text selected on one line that text as a
  * formula, otherwise an empty inline formula at the cursor;
- * with `content` (a palette pick), a formula of it in place of the selection. Each only where it would
- * be drawn as a field (`opensField`).
+ * with `content` (a palette pick), a formula of it in place of the selection. The line below a block
+ * (`line-below-block.ts`) is an empty line: what is written there starts with that line. Each only where
+ * it would be drawn as a field (`opensField`).
  * @param state - the editor's state
  * @param content - the new formula's LaTeX, `#?` for each empty box; none for "Insert maths"
  * @returns the insertion; null where nothing can be inserted (several lines selected, code, maths,
@@ -324,8 +326,15 @@ export function insertMathsChange(state: EditorState, content?: string): MathsIn
 	const selected = state.doc.sliceString(range.from, range.to)
 	if (selected.includes('\n')) return null
 	const marks = blockMarks(line.text)
+	// On the line below a block, which isn't in the note yet: an empty line, written with what it starts with.
+	const below = range.empty ? lineBelowAt(state, drawnFormulas) : null
 	let insertion: MathsInsertion
-	if (content !== undefined) {
+	if (below) {
+		const { at, start, lineStart } = below
+		const formula = content === undefined ? `$$\n${lineStart}\n${lineStart}$$` : `$${withoutPlaceholders(content.replaceAll('#?', '\\placeholder{}'))}$`
+		const caret = content === undefined ? 'start' : content.includes('#?') ? 'box' : 'end'
+		insertion = { change: { from: at, to: at, insert: start + formula }, formulaFrom: at + start.length, caret }
+	} else if (content !== undefined) {
 		// A box is an empty group in the note, as a field writes it (`latex-edit.ts`).
 		const latex = withoutPlaceholders(content.replaceAll('#?', '\\placeholder{}'))
 		const caret = content.includes('#?') ? 'box' : 'end'
