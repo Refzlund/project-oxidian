@@ -50,10 +50,14 @@ describe('another device’s structural change arriving', () => {
 		expect(own.arrived([{ op: insertion('zzzy'), unseen: 1, gap: false, author: 'arthur' }], text)).toBeNull()
 	})
 
-	test('an own edit whose line is no longer where it was put isn’t moved (guard: someone who had it rewrote it)', () => {
+	test('an own edit whose line someone rewrote still goes where its record went, and what they wrote stays where they wrote it', () => {
 		const { own, start } = sentEdit('for name5')
+		// (Carl's B5: typed by the insertion's author in its new layout, over a line that reached it late.)
 		const carls = cellLine({ sheet: 's1', cell: 'B5', input: "Carl's" })!
-		expect(own.arrived([{ op: insertion(), unseen: 1, gap: false, author: 'arthur' }], noteOf(insertLines(start, 's1', 'row', 2, 1), carls))).toBeNull()
+		const fix = own.arrived([{ op: insertion(), unseen: 1, gap: false, author: 'arthur' }], noteOf(insertLines(start, 's1', 'row', 2, 1), carls))!
+		const placed = own.place(fix, fix.theirs)
+		expect(placed.spreadsheet.cells.filter((c) => c.cell === 'B5' || c.cell === 'B6').map((c) => [c.cell, c.input])).toEqual([['B5', "Carl's"], ['B6', 'for name5']])
+		expect(placed.notices).toEqual([])
 	})
 })
 

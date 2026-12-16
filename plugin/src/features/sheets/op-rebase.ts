@@ -13,7 +13,11 @@
 	→ KEY: never written beside another record. An edit goes where its record went only when that cell holds what
 	  the author's change put there (nobody else wrote it since); otherwise, or when its record was deleted, it
 	  ends (`placeMoves` → `lost`) and the person is told, as for a draft (`line-shift.ts`).
-	→ KEY: an own line not found where it was put means someone rewrote it after seeing it: that edit isn't moved.
+	→ KEY: an own line not found where it was put was rewritten in the layout the arriving change made, where its
+	  place holds another record (the change's author got the line late, beside the wrong record, and typed over
+	  it). The edit still goes where its record went, and its old place is left to whoever wrote it. A third device
+	  that overwrote it in the old layout loses nothing: its own edit raced the change too, and finds this one
+	  where it goes, as it expected.
 */
 
 import { cellRecordKey, lineKey, parseSheet, readSheetNote } from './format'
@@ -61,11 +65,11 @@ export interface Undo {
 /**
  * The note's spreadsheet with this device's own lines taken out of its text: those of `moves` (each by its exact
  * string, where it was put), then those `undo` names, putting the winner's line back where no line is left.
- * @returns the spreadsheet, and the moves whose line was found (or that had none to find)
+ * (A move whose line isn't found still moves: see the section note.)
  */
-export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: Undo | null): { spreadsheet: Spreadsheet; moves: CellMove[] } {
+export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: Undo | null): Spreadsheet {
 	const block = readSheetNote(text).block
-	if (!block) return { spreadsheet: readSheetNote(text).spreadsheet, moves: [] }
+	if (!block) return readSheetNote(text).spreadsheet
 	const lines = block.source.split('\n').map((line) => ({ line, key: lineKey(line), gone: false }))
 	const byKey = new Map<string, typeof lines>()
 	for (const entry of lines) if (entry.key) byKey.set(entry.key, [...(byKey.get(entry.key) ?? []), entry])
@@ -76,7 +80,7 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
 		return !!found
 	}
 
-	const kept = moves.filter((move) => !move.line || take(cellRecordKey(move.sheet, move.from), move.line))
+	for (const move of moves) if (move.line) take(cellRecordKey(move.sheet, move.from), move.line)
 	for (const [key, line] of undo?.mine ?? []) {
 		if (line) take(key, line)
 		const restored = undo!.restore.get(key)
@@ -88,7 +92,7 @@ export function withoutOwnLines(text: string, moves: readonly CellMove[], undo: 
 		byKey.set(key, [entry])
 	}
 	const source = lines.flatMap((entry) => (entry.gone ? [] : [entry.line])).join('\n')
-	return { spreadsheet: parseSheet(source), moves: kept }
+	return parseSheet(source)
 }
 
 /**

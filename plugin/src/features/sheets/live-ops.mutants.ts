@@ -108,7 +108,7 @@ const mutants: Mutant[] = [
 	{ name: 'OwnChanges: undo restores nothing', file: own, find: `${T2}if (line) restore.set(key, line)\n`, replace: '', test: 'own' },
 	{ name: 'OwnChanges: a deleted record forgets its value', file: own, find: `${T}if (to === null) return { ...move, to }\n`, replace: '', test: 'view' },
 	{ name: 'OwnChanges: only changes on one sheet race', file: own, find: 'return this.#ops.filter((own) => this.#raced(own.send, unseen))', replace: 'return this.#ops.filter((own) => own.op.sheet === op.sheet && this.#raced(own.send, unseen))', test: 'view' },
-	{ name: "OwnChanges: own edits on other sheets don't follow a change", file: own, find: `${T4}this.#follow(key, cell, op, raced, read, moves)`, replace: `${T4}if (cell.sheet === op.sheet) this.#follow(key, cell, op, raced, read, moves)`, test: 'view' },
+	{ name: "OwnChanges: own edits on other sheets don't follow a change", file: own, find: `${T3}for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, read, moves)`, replace: `${T3}for (const [key, cell] of this.#cells) if (cell.sheet === op.sheet) this.#follow(key, cell, op, raced, read, moves)`, test: 'view' },
 	{ name: "OwnChanges: own edits on other sheets aren't carried through own changes", file: own, find: `${T2}for (const [key, cell] of this.#cells) {\n${T3}this.#cells.delete(key)`, replace: `${T2}for (const [key, cell] of this.#cells) {\n${T3}if (cell.sheet !== op.sheet) continue\n${T3}this.#cells.delete(key)`, test: 'view' },
 	{ name: 'OwnChanges: the loser sends no answer', file: own, find: `${T2}if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })\n`, replace: '', test: 'view' },
 	{ name: 'OwnChanges: answered without an answer', file: own, find: 'return !this.#waiting.size', replace: 'return true', test: 'view' },
@@ -124,13 +124,12 @@ const mutants: Mutant[] = [
 	{ name: "OwnChanges: a move's earlier own values not followed", file: own, find: ', ...(move.mine ? { mine: move.mine.map(moved) } : {})', replace: '', test: 'view' },
 	{ name: 'OwnChanges: a change done again not marked', file: own, find: 'before: sheetHash(state), redo: true }', replace: 'before: sheetHash(state) }', test: 'view' },
 	{ name: 'OwnChanges: a change done again followed only for what it raced itself', file: own, find: 'const raced = Math.max(unseen, lost ?? 0)', replace: 'const raced = unseen', test: 'view' },
-	{ name: 'OwnChanges: an own edit a change done again deleted not told of', file: own, find: '(move.to === null && redone.has(cellKeyOf(move.sheet, move.from)))', replace: 'false', test: 'view' },
 	{ name: "OwnChanges: the loser's edits follow the winner's change as first made", file: own, find: 'const on = both ? both[1] : winners', replace: 'const on = winners', test: 'view' },
 	{ name: 'OwnChanges: a second race in the settling batch worked out', file: own, find: 'if (yielded?.sheets.has(op.sheet)) {', replace: 'if (false) {', test: 'own' },
 
 	// ── op-rebase ──
 	{ name: 'op-rebase: own line left in the text', file: rebase, find: `${T2}if (found) found.gone = true\n`, replace: '', test: 'view' },
-	{ name: 'op-rebase: moved though its line is gone', file: rebase, find: 'const kept = moves.filter((move) => !move.line || take(cellRecordKey(move.sheet, move.from), move.line))', replace: 'const kept = moves.filter((move) => (move.line && take(cellRecordKey(move.sheet, move.from), move.line), true))', test: 'own' },
+	{ name: 'OwnChanges: an own edit whose line was rewritten not moved', file: own, find: 'return { theirs, moves: wanted, notices }', replace: 'return { theirs, moves: wanted.filter((move) => !move.line || text.includes(move.line)), notices }', test: 'own' },
 	{ name: 'op-rebase: written over what someone else put there', file: rebase, find: `${T2}else if (!sameCell(now, move.expected) && !move.mine?.some((mine) => sameCell(now, mine))) lost.push(move)\n`, replace: '', test: 'view' },
 	{ name: "op-rebase: an own earlier value taken for someone else's", file: rebase, find: ' && !move.mine?.some((mine) => sameCell(now, mine))', replace: '', test: 'view' },
 	{ name: 'op-rebase: an undone change not restored where nothing is left', file: rebase, find: `${T2}if (!restored || byKey.get(key)?.some((entry) => !entry.gone)) continue`, replace: `${T2}continue`, test: 'own' },
@@ -141,10 +140,13 @@ const mutants: Mutant[] = [
 	{ name: 'sheet-ops: any tagged spreadsheet counts as its change', file: sheetOps, find: 'return note && note.from === previous ? note.op : null', replace: 'return note ? note.op : null', test: 'own' },
 
 	// ── the text written live ──
-	{ name: "view: the text's line order not kept when written live", file: view, find: 'this.data = this.#live ? inLineOrderOf(this.data, written) : written', replace: 'this.data = written', test: 'view' },
-	{ name: 'format: lines kept in the order written, not the text\'s', file: format, find: `${T}lines.sort((a, b) => a.rank - b.rank || a.i - b.i)\n`, replace: '', test: 'format' },
-	{ name: 'view: an own line passed over not written out', file: view, find: 'if (passedOver.length && passedOver.every((line) => this.#own.ownsLine(line))) {', replace: 'if (false) {', test: 'view' },
-	{ name: "view: written out though another's line is passed over", file: view, find: 'if (passedOver.length && passedOver.every((line) => this.#own.ownsLine(line))) {', replace: 'if (passedOver.length) {', test: 'view' },
+	{ name: "format: the text's line order not kept when written live", file: format, find: 'const source = inOrderOf(was, withOwnPassedOver(was, lines, mine))', replace: 'const source = withOwnPassedOver(was, lines, mine)', test: 'view' },
+	{ name: 'format: lines kept in the order written, not the text\'s', file: format, find: `${T}middle.sort((a, b) => a.rank - b.rank || a.i - b.i)\n`, replace: '', test: 'format' },
+	{ name: 'format: two lines for one record ranked as one', file: format, find: 'rank = exact.get(line) ?? (key !== null', replace: 'rank = (key !== null', test: 'format' },
+	{ name: 'view: a line the parser passed over dropped by a live write', file: view, find: 'writtenLive(this.data, written, (line) => this.#own.ownsLine(line))', replace: 'writtenLive(this.data, written, () => false)', test: 'view' },
+	{ name: 'format: a line passed over put back even where its record was written', file: format, find: 'return lines.flatMap((line) => [line, ...(after.get(line) ?? [])])', replace: 'return lines.flatMap((line) => [line, ...[...after].filter(([first]) => lineKey(first) === lineKey(line)).flatMap(([, kept]) => kept)])', test: 'format' },
+	{ name: "format: a line passed over kept though it isn't this device's own", file: format, find: 'passed.filter((line) => line !== first && mine(line))', replace: 'passed.filter((line) => line !== first)', test: 'format' },
+	{ name: 'format: a broken line taken for a second line', file: format, find: '? lineKey(line) : null', replace: '? quickLineKey(line) : null', test: 'format' },
 
 	// ── the view's holding ──
 	{ name: 'view: never holds what arrives after a race won', file: view, find: 'if (won && !this.#held) this.#held =', replace: 'if (false) this.#held =', test: 'view' },

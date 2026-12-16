@@ -367,47 +367,102 @@ export function lineKey(line: string): string | null {
 }
 
 /**
- * `next` (a note's text) with its sheet block's lines in the order `previous`'s block has them: a line for a record
- * already there stays where it was, and a new one goes right after the line before it in `next`.
- * → KEY: for a text written live. The line diff (`setSegmentsText`) takes a line that changed places as a deletion
- *   and an insertion, and the inserted copy is a new line in the document: another device's later change of the
- *   old one (moving its own edit to where its record went) never reaches it, and the value shows twice. Written in
- *   the text's own order, a line changes only when its record does.
+ * `lineKey` for ordering lines, without parsing JSON for a cell line as `serializeSheet` writes it
+ * (`{"sheet":…,"cell":…`): on every edit of a sheet of thousands of cells, parsing each line twice was most of the
+ * cost. (A line that only looks like one, broken further on, is ranked as that cell: it is moved, never changed.)
  */
-export function inLineOrderOf(previous: string, next: string): string {
+function quickLineKey(line: string): string | null {
+	const cell = /^\s*\{"sheet":("(?:[^"\\]|\\.)*"),"cell":"([A-Z]+[1-9]\d*)"/.exec(line)
+	return cell ? cellRecordKey(JSON.parse(cell[1]) as string, cell[2]) : lineKey(line)
+}
+
+/**
+ * `next` (a note's text, its sheet written from what the view read of `previous`), its sheet block as it is written
+ * into a text bound live: this device's own lines the parser passed over kept (`withOwnPassedOver`), and every line
+ * in the order `previous` has them (`inOrderOf`).
+ * @param mine - whether a line is this device's own edit's (`OwnChanges.ownsLine`)
+ */
+export function writtenLive(previous: string, next: string, mine: (line: string) => boolean): string {
 	const before = findSheetBlocks(previous)[0]
 	const block = findSheetBlocks(next)[0]
 	if (!before || !block) return next
-	const was = new Map<string, number>()
-	before.source.split('\n').forEach((line, i) => {
-		const key = lineKey(line)
-		if (key && !was.has(key)) was.set(key, i)
-	})
 	const ending = block.source.endsWith('\n') ? '\n' : ''
-	let rank = -1
-	const lines = block.source.slice(0, block.source.length - ending.length).split('\n').map((line, i) => {
-		const key = lineKey(line)
-		// (The header, and a record not there before, keep their place after the line written before them.)
-		rank = (key !== null ? was.get(key) : undefined) ?? rank + 1e-6
-		return { line, rank, i }
-	})
-	lines.sort((a, b) => a.rank - b.rank || a.i - b.i)
-	const source = lines.map(({ line }) => line).join('\n') + ending
+	const was = before.source.replace(/\n$/, '').split('\n')
+	const lines = block.source.slice(0, block.source.length - ending.length).split('\n')
+	const source = inOrderOf(was, withOwnPassedOver(was, lines, mine)).join('\n') + ending
 	return next.slice(0, block.contentFrom) + source + next.slice(block.contentFrom + block.source.length)
 }
 
 /**
- * The lines of a block the parser passes over: each one after an earlier line for the same record (two people
- * wrote it at the same moment, and the first is the one read).
+ * `lines` (a sheet block's) in the order `was` has them: a line already there, or a changed line for a record there,
+ * stays where it was, and a new one goes right after the line before it in `lines`. Two lines for one record each
+ * keep their own place.
+ * → KEY: the line diff (`setSegmentsText`) takes a line that changed places as a deletion and an insertion, and the
+ *   inserted copy is a new line in the document: another device's later change of the old one (moving its own edit
+ *   to where its record went, or taking out its line) never reaches it, and the value shows twice. Written in the
+ *   text's own order, a line changes only when its record does.
  */
-export function passedOverLines(source: string): string[] {
-	const keys = new Set<string>()
-	const passed: string[] = []
-	for (const line of source.split('\n')) {
-		const key = lineKey(line)
-		if (key && !firstOf(keys, key)) passed.push(line.trim())
+function inOrderOf(was: readonly string[], lines: readonly string[]): string[] {
+	// Lines in the same order at the start and the end are where they were (an edit mostly changes lines in place,
+	// so only what lies between is keyed and ranked: a sheet of thousands of cells is written on every edit).
+	const sameRecord = (a: string, b: string) => a === b || quickLineKey(a) === quickLineKey(b)
+	let start = 0
+	while (start < was.length && start < lines.length && sameRecord(was[start], lines[start])) start++
+	let end = 0
+	while (end < was.length - start && end < lines.length - start && sameRecord(was[was.length - 1 - end], lines[lines.length - 1 - end])) end++
+	const ranks = new Map<string, number>()
+	const exact = new Map<string, number>()
+	was.slice(start, was.length - end).forEach((line, i) => {
+		const key = quickLineKey(line)
+		if (key && !ranks.has(key)) ranks.set(key, i)
+		if (!exact.has(line)) exact.set(line, i)
+	})
+	let rank = -1
+	const middle = lines.slice(start, lines.length - end).map((line, i) => {
+		const key = quickLineKey(line)
+		// (The header, and a record not there before, keep their place after the line written before them.)
+		rank = exact.get(line) ?? (key !== null ? ranks.get(key) : undefined) ?? rank + 1e-6
+		return { line, rank, i }
+	})
+	middle.sort((a, b) => a.rank - b.rank || a.i - b.i)
+	return [...lines.slice(0, start), ...middle.map(({ line }) => line), ...lines.slice(lines.length - end)]
+}
+
+/**
+ * `lines` (a sheet block's, written from what was read of `was`) with this device's own lines that the parser passed
+ * over in `was` put back: each a second line for a record, right after the line read for it, wherever `lines` still
+ * has that line. Where `lines` changed or dropped the record, they go with it.
+ * → KEY: a second line for a record is two devices writing it at the same moment, and the first is read. That first
+ *   may be another device's edit made before a structural change reached it, about to move to where its record
+ *   went, and the second ours, a value whose record is right there. Written from what is shown, the sheet holds only
+ *   the first: a write in between (anything typed anywhere) would take ours out unsaid. Kept, it is read once the
+ *   other moves; or, where the other was simply written at the same moment, the device whose line is read takes
+ *   ours out at its next write.
+ * → GOTCHA: only this device's own are kept. Any other line passed over goes, as the parser left it: the rewrites a
+ *   race leaves behind are cleaned up so. A third device writing in that moment takes ours out too, and a
+ *   structural change written in it changes the record.
+ */
+function withOwnPassedOver(was: readonly string[], lines: readonly string[], mine: (line: string) => boolean): readonly string[] {
+	const seen = new Set<string>()
+	const doubled = new Set<string>()
+	for (const line of was) {
+		const key = quickLineKey(line)
+		if (key !== null && !firstOf(seen, key)) doubled.add(key)
 	}
-	return passed
+	if (!doubled.size) return lines
+
+	// (Keyed exactly here: a broken line only looks like a record's, is kept as it is, and is no second line for it.)
+	const records = new Map<string, string[]>()
+	for (const line of was) {
+		const key = doubled.has(quickLineKey(line) ?? '') ? lineKey(line) : null
+		if (key !== null) records.set(key, [...(records.get(key) ?? []), line])
+	}
+	const after = new Map<string, string[]>()
+	for (const [first, ...passed] of records.values()) {
+		const kept = passed.filter((line) => line !== first && mine(line))
+		if (kept.length) after.set(first, kept)
+	}
+	return lines.flatMap((line) => [line, ...(after.get(line) ?? [])])
 }
 
 /** A cell's line in the block, exactly as `serializeSheet` writes it, or null when it isn't written (nothing beyond its address). */

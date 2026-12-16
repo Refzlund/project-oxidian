@@ -1234,10 +1234,10 @@ describe('two people in one spreadsheet, live', () => {
 	})
 
 	/*
-		A randomized probe, run on request (`LIVE_PROBE=<trials> bun test src/features/sheets/view.test.ts -t probe`):
-		two people, one random structural change each at the same moment, 0 to 2 cells typed each at 0 to 100 ms,
-		30 ms apart, offline until 50 ms in 40% of trials. Each trial is graded against what both changes and the
-		typing could make of it, from the records alone, never from the code under test.
+		A randomized probe: two people, one random structural change each at the same moment, then 0 to 2 cells typed
+		each (and in a quarter of trials one cell typed by both), offline in 40% of trials. Each trial is graded against
+		what both changes and the typing could make of it, from the records alone, never from the code under test. It
+		runs stepped (the seed decides every step) and, on request, with real delays.
 	*/
 
 	/** A seeded random number in [0, n) (mulberry32). */
@@ -1291,97 +1291,25 @@ describe('two people in one spreadsheet, live', () => {
 		}
 	}
 
-	/** What one trial ended with that it shouldn't have, in words (none: clean). */
-	function faultsOf(side: Person, other: Person, typed: { value: string; record: string }[], told: string[], deletions: number): string[] {
-		const faults: string[] = []
-		if (side.ytext.toString() !== other.ytext.toString()) faults.push('the two texts differ')
-		const lines = side.ytext.toString().split('\n').filter((line) => line.startsWith('{"sheet":"s1","cell"'))
-		const addresses = lines.map((line) => (JSON.parse(line) as { cell: string }).cell)
-		if (new Set(addresses).size !== addresses.length) faults.push('a cell has two lines')
-		const sheet = side.session.spreadsheet.cells.filter((c) => c.sheet === 's1')
-		const rowOfCell = (cell: string) => cell.replace(/^[A-Z]+/, '')
-		const names = sheet.filter((c) => /^name\d$/.test(c.input ?? ''))
-		if (new Set(names.map((c) => c.input)).size !== names.length) faults.push('a record shows twice')
-		if (names.length < 6 - deletions) faults.push(`${6 - names.length} records gone, for ${deletions} rows deleted`)
-		const recordRow = new Map(names.map((c) => [c.input!, rowOfCell(c.cell)]))
-		/** Where a value is: the record named on its row (null: none, or not found). */
-		const where = (value: string) => sheet.filter((c) => c.input === value).map((c) => [...recordRow].find(([, row]) => row === rowOfCell(c.cell))?.[0] ?? null)
-		const values = [1, 2, 3, 4, 5, 6].map((k) => ({ value: `v${k}`, record: `name${k}` }))
-		const anyValue = values.some(({ value }) => where(value).length)
-		for (const { value, record } of values) {
-			const at = where(value)
-			if (at.length > 1) faults.push(`${value} shows twice`)
-			else if (at.length === 1 && at[0] !== record) faults.push(`${value} is beside ${at[0] ?? 'no record'}, not ${record}`)
-			else if (!at.length && anyValue && recordRow.has(record)) faults.push(`${value} vanished though ${record} is there`)
-		}
-		for (const { value, record } of typed) {
-			const at = where(value)
-			const toldOf = told.some((notice) => notice.includes(value))
-			if (at.length > 1) faults.push(`${value} shows twice`)
-			else if (at.length === 1 && at[0] !== record) faults.push(`${value} is beside ${at[0] ?? 'no record'}, not ${record}`)
-			else if (!at.length && recordRow.has(record) && !toldOf) faults.push(`${value} vanished without a word`)
-		}
-		if (told.some((notice) => notice.includes('check'))) faults.push('a "check" notice')
-		return faults
-	}
-
-	test.skipIf(!Bun.env.LIVE_PROBE)(
-		'probe: random races, graded from the records',
-		async () => {
-			const trials = Number(Bun.env.LIVE_PROBE)
-			const first = Number(Bun.env.LIVE_PROBE_SEED ?? 1)
-			const dirty: string[] = []
-			for (let seed = first; seed < first + trials; seed++) {
-				const pick = seeded(seed)
-				const told = notices.length
-				const both = await pair(records(true), 30)
-				const offline = pick(10) < 4
-				if (offline) both.offline()
-				const changes = [await randomChange(pick), await randomChange(pick)]
-				both.a.session.apply(changes[0].change)
-				both.b.session.apply(changes[1].change)
-				const typed: { value: string; record: string }[] = []
-				const typing = (['a', 'b'] as const).flatMap((who) =>
-					Array.from({ length: pick(3) }, (_, i) => {
-						// (Arthur in G and J, Basia in N and Q: no change moves a record's B that far, and none types over
-						// the other's cell, which the text merge settles without a word, by design. A column can move two
-						// to the right by the time the next is typed, and none reaches another's.)
-						const [ms, record, col] = [pick(101), `name${1 + pick(6)}`, (who === 'a' ? 6 : 13) + 3 * i]
-						const value = `${who}${i}-${record}`
-						return (async () => {
-							await Bun.sleep(ms)
-							const at = both[who].session.spreadsheet.cells.find((c) => c.sheet === 's1' && c.input === record)
-							if (!at) return
-							typed.push({ value, record })
-							const address = formatCell({ row: parseCell(at.cell)!.row, col })
-							if (Bun.env.LIVE_PROBE_DEBUG) console.log(`  ${who} types ${address} = ${value} at ${ms} ms`)
-							both[who].session.type(address, value)
-						})()
-					})
-				)
-				if (offline) setTimeout(() => both.online(), 50)
-				await Promise.all(typing)
-				await Bun.sleep(700)
-				const deletions = changes.filter((c) => c.label.startsWith('delete row')).length
-				const faults = faultsOf(both.a, both.b, typed, notices.slice(told), deletions)
-				if (faults.length) dirty.push(`seed ${seed} (${changes.map((c) => c.label).join(' / ')}${offline ? ', offline' : ''}): ${faults.join('; ')}`)
-				if (Bun.env.LIVE_PROBE_DEBUG) console.log(`seed ${seed}: ${changes.map((c) => c.label).join(' / ')}\n${both.a.ytext.toString()}\n${notices.slice(told).join('\n')}`)
-			}
-			console.log(`\nprobe: ${trials - dirty.length} of ${trials} clean${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
-		},
-		3_600_000
-	)
-
 	/*
-		The same probe, stepped: no timers. Each person's updates wait in a queue until delivered, and the seed decides
-		every step (which person acts next, which queue delivers one update, how long both stay offline), and the
-		ids and the Yjs client ids too. So a seed always plays the same, and a failing one can be replayed
-		(`LIVE_PROBE_STEPPED=1 LIVE_PROBE_SEED=<seed> LIVE_PROBE_DEBUG=1`). In a quarter of trials both type into the same
-		cell of one record as well, which the text merge settles without a word, by design; those are graded apart:
-		one of the two must stay.
+		The same probe, stepped: no timers. Each person's updates wait in a queue, and the seed decides every step: which
+		person acts next, which queue delivers, and whether it delivers one update or all it holds merged into one frame
+		(as a client sends a batch), each in a task of its own; how long both stay offline; the ids and the Yjs client ids.
+		So a seed always plays the same, and a failing one can be replayed (`LIVE_PROBE_STEPPED=1 LIVE_PROBE_SEED=<seed>
+		LIVE_PROBE_DEBUG=1`).
+		Every column carries a label in row 10, below the records, so each value typed is graded by its record AND its
+		column. Both people type in the same columns (those labelled L7, L10 and L13: H, K and N before any change), on
+		any record, so their cells meet across each other's changes as real ones do; and in a quarter of trials both
+		type in one record's L22 (W). Two typing in one cell at the same moment is settled without a word, by design
+		(the first line is read): graded apart, one of the two values must show, and the second line may stay in the
+		text until someone next writes the sheet.
 	*/
 
-	/** Two people whose updates wait, in order, until `deliver` passes the oldest one on. */
+	/** The probe's note: six records with a value each, and row 10 labelling every column (`L1`… after A). */
+	const probeStart = () =>
+		noteText(Object.fromEntries([...[1, 2, 3, 4, 5, 6].flatMap((k) => [[`A${k}`, `name${k}`], [`B${k}`, `v${k}`]]), ...Array.from({ length: 24 }, (_, i) => [formatCell({ row: 9, col: i + 1 }), `L${i + 1}`])]))
+
+	/** Two people whose updates wait, in order, until `deliver` passes them on. */
 	async function steppedPair(text: string, clients: [number, number]) {
 		const first = new Y.Doc()
 		first.clientID = clients[0]
@@ -1392,10 +1320,10 @@ describe('two people in one spreadsheet, live', () => {
 		const queued = { a: [] as Uint8Array[], b: [] as Uint8Array[] }
 		first.on('update', (update: Uint8Array, origin: unknown) => void (origin === 'net' || queued.a.push(update)))
 		second.on('update', (update: Uint8Array, origin: unknown) => void (origin === 'net' || queued.b.push(update)))
-		/** Passes the oldest update `from` sent on to the other person. */
-		const deliver = (from: 'a' | 'b') => {
-			const update = queued[from].shift()
-			if (update) Y.applyUpdate(from === 'a' ? second : first, update, 'net')
+		/** Passes the oldest update `from` sent on to the other person, or (`all`) everything it holds, as one frame. */
+		const deliver = (from: 'a' | 'b', all: boolean) => {
+			const updates = queued[from].splice(0, all ? queued[from].length : 1)
+			if (updates.length) Y.applyUpdate(from === 'a' ? second : first, Y.mergeUpdates(updates), 'net')
 		}
 		return { a: await person(text, first), b: await person(text, second), queued, deliver }
 	}
@@ -1405,21 +1333,116 @@ describe('two people in one spreadsheet, live', () => {
 		for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve))
 	}
 
-	/** Everything both sent, delivered, until neither has anything left to send. */
+	/** Everything both sent, delivered a frame at a time, until neither has anything left to send. */
 	async function drain(both: Awaited<ReturnType<typeof steppedPair>>) {
 		for (let round = 0; round < 50 && (both.queued.a.length || both.queued.b.length); round++) {
-			while (both.queued.a.length) both.deliver('a')
-			await settle()
-			while (both.queued.b.length) both.deliver('b')
-			await settle()
+			for (const from of ['a', 'b'] as const) {
+				if (!both.queued[from].length) continue
+				both.deliver(from, true)
+				await settle()
+			}
 		}
 	}
 
-	/** What one stepped trial ended with: its faults, and how a same-cell conflict ended (null: none in it). */
+	/** A value one person typed: into a record's cell in the column labelled `label`. */
+	interface Typed {
+		who: 'a' | 'b'
+		value: string
+		record: string
+		label: string
+	}
+
+	/** How the trial's cells typed by both into one cell ended. */
+	interface Conflicts {
+		/** One of the two values shows (a notice of the other's loss is not a value kept). */
+		'one kept': number
+		'both lost': number
+		/** Both lines still in the text, the first read (until someone next writes the sheet). */
+		'two lines left': number
+	}
+
+	/** What one stepped trial ended with that it shouldn't have, in words, and how its same-cell conflicts ended. */
+	function gradeStepped(both: { a: Person; b: Person }, typed: readonly Typed[], told: readonly string[], deletions: number): { faults: string[]; conflicts: Conflicts } {
+		const faults: string[] = []
+		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
+		if (both.a.ytext.toString() !== both.b.ytext.toString()) faults.push('the two texts differ')
+		const sheet = both.a.session.spreadsheet.cells.filter((c) => c.sheet === 's1')
+		const position = (cell: string) => parseCell(cell)!
+		const recordOn = new Map(sheet.filter((c) => /^name\d$/.test(c.input ?? '')).map((c) => [position(c.cell).row, c.input!]))
+		const labelOf = new Map(sheet.filter((c) => /^L\d+$/.test(c.input ?? '')).map((c) => [position(c.cell).col, c.input!]))
+		const alive = new Set(recordOn.values())
+		if (alive.size !== recordOn.size) faults.push('a record shows twice')
+		if (alive.size < 6 - deletions) faults.push(`${6 - alive.size} records gone, for ${deletions} rows deleted`)
+		/** Where a value is: the record and the column label of each cell holding it. */
+		const places = (value: string) => sheet.filter((c) => c.input === value).map((c) => ({ record: recordOn.get(position(c.cell).row), label: labelOf.get(position(c.cell).col) }))
+		const values = [1, 2, 3, 4, 5, 6].map((k) => ({ value: `v${k}`, record: `name${k}` }))
+		const anyValue = values.some(({ value }) => places(value).length)
+		for (const { value, record } of values) {
+			const at = places(value)
+			if (at.length > 1) faults.push(`${value} shows twice`)
+			else if (at.length === 1 && at[0].record !== record) faults.push(`${value} is beside ${at[0].record ?? 'no record'}, not ${record}`)
+			else if (!at.length && anyValue && alive.has(record)) faults.push(`${value} vanished though ${record} is there`)
+		}
+		const cellOf = (t: Typed) => `${t.record}|${t.label}`
+		const shared = new Map<string, Typed[]>()
+		for (const t of typed) shared.set(cellOf(t), [...(shared.get(cellOf(t)) ?? []), t])
+		const toldOf = (t: Typed) => told.some((notice) => notice.includes(t.value))
+		for (const t of typed) {
+			const at = places(t.value)
+			const others = shared.get(cellOf(t))!.filter((o) => o.who !== t.who)
+			if (at.length > 1) faults.push(`${t.value} shows twice`)
+			else if (at.length === 1 && (at[0].record !== t.record || at[0].label !== t.label)) faults.push(`${t.value} is at ${at[0].record ?? 'no record'} under ${at[0].label ?? 'no label'}, not ${t.record} under ${t.label}`)
+			else if (!at.length && alive.has(t.record) && !toldOf(t) && !others.some((o) => places(o.value).length)) faults.push(`${t.value} vanished without a word`)
+		}
+		for (const group of shared.values()) {
+			if (new Set(group.map((t) => t.who)).size < 2 || !alive.has(group[0].record)) continue
+			const kept = group.some((t) => places(t.value).length)
+			conflicts[kept ? 'one kept' : 'both lost']++
+		}
+		// Two lines for one cell: only where both typed it, by design; anywhere else, a line someone should have taken out.
+		const addresses = both.a.ytext.toString().split('\n').filter((line) => line.startsWith('{"sheet":"s1","cell"')).map((line) => (JSON.parse(line) as { cell: string }).cell)
+		for (const address of new Set(addresses.filter((address, i) => addresses.indexOf(address) !== i))) {
+			const key = `${recordOn.get(position(address).row)}|${labelOf.get(position(address).col)}`
+			const group = shared.get(key)
+			if (group && new Set(group.map((t) => t.who)).size > 1) conflicts['two lines left']++
+			else faults.push(`${address} has two lines`)
+		}
+		if (told.some((notice) => notice.includes('check'))) faults.push('a "check" notice')
+		return { faults, conflicts }
+	}
+
+	/**
+	 * The cells one person types in a trial, in order: 0 to 2 records' cells under L7, L10 or L13, never one twice, and
+	 * `same` (a record both type in, under L22) at a random place among them.
+	 */
+	function cellsToType(pick: (n: number) => number, same: string | null): { record: string; label: string }[] {
+		const cells: { record: string; label: string }[] = []
+		for (let i = pick(3); i > 0; i--) {
+			const cell = { record: `name${1 + pick(6)}`, label: `L${[7, 10, 13][pick(3)]}` }
+			if (!cells.some((c) => c.record === cell.record && c.label === cell.label)) cells.push(cell)
+		}
+		if (same) cells.splice(pick(cells.length + 1), 0, { record: same, label: 'L22' })
+		return cells
+	}
+
+	/** `who` types its `i`th value into `cell` where they see its record and its column now (nothing if either is gone). */
+	function typeInto(person: Person, who: 'a' | 'b', cell: { record: string; label: string }, i: number, typed: Typed[], log: (line: string) => void): void {
+		const on = person.session.spreadsheet.cells.filter((c) => c.sheet === 's1')
+		const at = on.find((c) => c.input === cell.record)
+		const column = on.find((c) => c.input === cell.label)
+		if (!at || !column) return log(`${who} would type in ${cell.record} under ${cell.label}, but it is gone`)
+		const address = formatCell({ row: parseCell(at.cell)!.row, col: parseCell(column.cell)!.col })
+		const value = `${who}${i}-${cell.record}-${cell.label}`
+		typed.push({ who, value, record: cell.record, label: cell.label })
+		log(`${who} types ${address} = ${value}`)
+		person.session.type(address, value)
+	}
+
+	/** What one stepped trial ended with. */
 	interface Stepped {
 		label: string
 		faults: string[]
-		conflict: 'one kept' | 'both lost' | null
+		conflicts: Conflicts
 	}
 
 	/** One stepped trial (see above). */
@@ -1431,38 +1454,31 @@ describe('two people in one spreadsheet, live', () => {
 		const log = (line: string) => void (Bun.env.LIVE_PROBE_DEBUG && console.log(`  ${line}`))
 		try {
 			const low = 1 + pick(1000)
-			const both = await steppedPair(records(true), pick(2) ? [low, low + 1 + pick(1000)] : [low + 1 + pick(1000), low])
+			const both = await steppedPair(probeStart(), pick(2) ? [low, low + 1 + pick(1000)] : [low + 1 + pick(1000), low])
 			await drain(both)
 			const told = notices.length
 			const changes = [await randomChange(pick), await randomChange(pick)]
 			const offline = pick(10) < 4
-			const typed: { value: string; record: string }[] = []
+			const typed: Typed[] = []
 			const same = pick(4) === 0 ? `name${1 + pick(6)}` : null
-			/** One person's steps, in order: their change, then their cells typed. */
-			const stepsOf = (who: 'a' | 'b', change: (typeof changes)[number]) => {
-				const person = both[who]
-				// (Arthur in G and J, Basia in N and Q, both in V: a column can move two to the right by the time the next
-				// is typed, and none reaches another's, so nobody types over what they or the other typed and saw.)
-				const cells = Array.from({ length: pick(3) }, (_, i) => ({ record: `name${1 + pick(6)}`, col: (who === 'a' ? 6 : 13) + 3 * i, value: `${who}${i}` }))
-				if (same) cells.splice(pick(cells.length + 1), 0, { record: same, col: 21, value: `${who}-same` })
-				const type = ({ record, col, value }: (typeof cells)[number]) => () => {
-					const at = person.session.spreadsheet.cells.find((c) => c.sheet === 's1' && c.input === record)
-					if (!at) return log(`${who} would type ${value}-${record}, but ${record} is gone`)
-					const address = formatCell({ row: parseCell(at.cell)!.row, col })
-					if (col !== 21) typed.push({ value: `${value}-${record}`, record })
-					log(`${who} types ${address} = ${value}-${record}`)
-					person.session.type(address, `${value}-${record}`)
-				}
-				return [() => (log(`${who}: ${change.label}`), person.session.apply(change.change)), ...cells.map(type)]
-			}
+			/** One person's steps, in order: their change, then the cells they type. */
+			const stepsOf = (who: 'a' | 'b', change: (typeof changes)[number]) => [
+				() => (log(`${who}: ${change.label}`), both[who].session.apply(change.change)),
+				...cellsToType(pick, same).map((cell, i) => () => typeInto(both[who], who, cell, i, typed, log))
+			]
 			const steps = { a: stepsOf('a', changes[0]), b: stepsOf('b', changes[1]) }
 			// Offline: nothing is delivered until both have done all they will.
 			while (steps.a.length || steps.b.length || (!offline && (both.queued.a.length || both.queued.b.length))) {
+				const deliver = (from: 'a' | 'b') => () => {
+					const all = !!pick(2)
+					log(`${from} → ${from === 'a' ? 'b' : 'a'}${all ? ' (all it holds)' : ''}`)
+					both.deliver(from, all)
+				}
 				const choices = [
 					...(steps.a.length ? [() => steps.a.shift()!()] : []),
 					...(steps.b.length ? [() => steps.b.shift()!()] : []),
-					...(!offline && both.queued.a.length ? [() => (log('a → b'), both.deliver('a'))] : []),
-					...(!offline && both.queued.b.length ? [() => (log('b → a'), both.deliver('b'))] : [])
+					...(!offline && both.queued.a.length ? [deliver('a')] : []),
+					...(!offline && both.queued.b.length ? [deliver('b')] : [])
 				]
 				if (!choices.length) break
 				choices[pick(choices.length)]()
@@ -1470,16 +1486,9 @@ describe('two people in one spreadsheet, live', () => {
 			}
 			await drain(both)
 			const deletions = changes.filter((c) => c.label.startsWith('delete row')).length
-			const faults = faultsOf(both.a, both.b, typed, notices.slice(told), deletions)
-			let conflict: Stepped['conflict'] = null
-			if (same) {
-				const shown = both.a.session.spreadsheet.cells.filter((c) => c.sheet === 's1' && c.input?.endsWith(`-same-${same}`))
-				const alive = both.a.session.spreadsheet.cells.some((c) => c.sheet === 's1' && c.input === same)
-				// (Both may show: typed in column K of each one's own layout, the two are different cells once a column changes.)
-				conflict = shown.length || !alive ? 'one kept' : 'both lost'
-			}
+			const { faults, conflicts } = gradeStepped(both, typed, notices.slice(told), deletions)
 			if (Bun.env.LIVE_PROBE_DEBUG) console.log(`${both.a.ytext.toString()}\n${notices.slice(told).join('\n')}`)
-			return { label: `${changes.map((c) => c.label).join(' / ')}${offline ? ', offline' : ''}${same ? `, both type ${same}` : ''}`, faults, conflict }
+			return { label: `${changes.map((c) => c.label).join(' / ')}${offline ? ', offline' : ''}${same ? `, both type ${same}` : ''}`, faults, conflicts }
 		} finally {
 			Math.random = random
 		}
@@ -1488,19 +1497,18 @@ describe('two people in one spreadsheet, live', () => {
 	/** Runs `trials` stepped trials from seed `first`: the clean count, those that weren't, and the same-cell conflicts. */
 	async function steppedRun(first: number, trials: number) {
 		const dirty: string[] = []
-		const conflicts = { 'one kept': 0, 'both lost': 0 }
+		const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
 		for (let seed = first; seed < first + trials; seed++) {
-			const { label, faults, conflict } = await steppedTrial(seed)
-			if (faults.length) dirty.push(`seed ${seed} (${label}): ${faults.join('; ')}`)
-			if (conflict) conflicts[conflict]++
+			const trial = await steppedTrial(seed)
+			if (trial.faults.length) dirty.push(`seed ${seed} (${trial.label}): ${trial.faults.join('; ')}`)
+			for (const key of Object.keys(conflicts) as (keyof Conflicts)[]) conflicts[key] += trial.conflicts[key]
 		}
 		return { clean: trials - dirty.length, dirty, conflicts }
 	}
 
 	test(
-		'a stepped slice of the probe (seeds 300 to 499) ends with no fault, and no same-cell conflict loses both values',
+		'a stepped slice of the probe (seeds 300 to 499): no fault in it, and no same-cell conflict loses both values',
 		async () => {
-			// (These seeds held values shown twice and beside the wrong record before lines kept their order: `inLineOrderOf`.)
 			const { dirty, conflicts } = await steppedRun(300, 200)
 			expect(dirty).toEqual([])
 			expect(conflicts['both lost']).toBe(0)
@@ -1508,6 +1516,15 @@ describe('two people in one spreadsheet, live', () => {
 		},
 		120_000
 	)
+
+	test("a value read second, behind another person's line about to move, outlives a write in between (stepped seed 101793)", async () => {
+		// Basia inserts a column and types name5's L10; Arthur deletes a row above it, and types name6's L10. Her line,
+		// typed before she had his change, lands on name6's row in his text, on his own line's cell, and is read first.
+		// Arthur then types elsewhere, and his write comes before her answer moves her line: his own must stay.
+		const trial = await steppedTrial(101793)
+		expect(trial.label).toBe('delete row 1 / insert col 3')
+		expect(trial.faults).toEqual([])
+	})
 
 	test.skipIf(!Bun.env.LIVE_PROBE_STEPPED)(
 		'probe, stepped: random races in an order the seed decides, graded from the records',
@@ -1517,6 +1534,66 @@ describe('two people in one spreadsheet, live', () => {
 			console.log(`\nstepped probe: ${clean} of ${trials} clean; same-cell conflicts: ${JSON.stringify(conflicts)}${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
 		},
 		3_600_000
+	)
+
+	test.skipIf(!Bun.env.LIVE_PROBE)(
+		'probe, with real delays (`LIVE_PROBE=<trials>`): updates 30 ms apart, each typed cell at 0 to 100 ms, offline until 50 ms',
+		async () => {
+			const trials = Number(Bun.env.LIVE_PROBE)
+			const first = Number(Bun.env.LIVE_PROBE_SEED ?? 1)
+			const dirty: string[] = []
+			const conflicts: Conflicts = { 'one kept': 0, 'both lost': 0, 'two lines left': 0 }
+			const log = (line: string) => void (Bun.env.LIVE_PROBE_DEBUG && console.log(`  ${line}`))
+			for (let seed = first; seed < first + trials; seed++) {
+				const pick = seeded(seed)
+				const told = notices.length
+				const low = 1 + pick(1000)
+				const both = await pair(probeStart(), 30, {}, pick(2) ? [low, low + 1 + pick(1000)] : [low + 1 + pick(1000), low])
+				const offline = pick(10) < 4
+				if (offline) both.offline()
+				const changes = [await randomChange(pick), await randomChange(pick)]
+				both.a.session.apply(changes[0].change)
+				both.b.session.apply(changes[1].change)
+				const typed: Typed[] = []
+				const same = pick(4) === 0 ? `name${1 + pick(6)}` : null
+				const typing = (['a', 'b'] as const).flatMap((who) =>
+					cellsToType(pick, same).map((cell, i) => {
+						const ms = pick(101)
+						return Bun.sleep(ms).then(() => typeInto(both[who], who, cell, i, typed, log))
+					})
+				)
+				if (offline) setTimeout(() => both.online(), 50)
+				await Promise.all(typing)
+				await Bun.sleep(700)
+				const deletions = changes.filter((c) => c.label.startsWith('delete row')).length
+				const trial = gradeStepped(both, typed, notices.slice(told), deletions)
+				const label = `${changes.map((c) => c.label).join(' / ')}${offline ? ', offline' : ''}${same ? `, both type ${same}` : ''}`
+				if (trial.faults.length) dirty.push(`seed ${seed} (${label}): ${trial.faults.join('; ')}`)
+				for (const key of Object.keys(conflicts) as (keyof Conflicts)[]) conflicts[key] += trial.conflicts[key]
+				if (Bun.env.LIVE_PROBE_DEBUG) console.log(`seed ${seed}: ${label}\n${both.a.ytext.toString()}\n${notices.slice(told).join('\n')}`)
+			}
+			console.log(`\nprobe: ${trials - dirty.length} of ${trials} clean; same-cell conflicts: ${JSON.stringify(conflicts)}${dirty.length ? `\n${dirty.join('\n')}` : ''}`)
+		},
+		3_600_000
+	)
+
+	test.each([[10, 5], [5, 10]] as const)(
+		"a cell typed in a column just inserted, and the same address typed by someone who hadn't the column yet: both kept (clients %i, %i)",
+		async (first, second) => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			// Arthur inserts column B and types B3; Basia, without the column, types B3 too: the same line address for two
+			// cells, name3's new B and its old one (C once she gets the column). Whichever line comes first is read until
+			// Basia moves hers; nothing may take out Arthur's meanwhile.
+			const people = await pair(records(), 20, {}, [first, second])
+			people.a.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			people.a.session.type('B3', 'a-new')
+			people.b.session.type('B3', 'b-old')
+			await Bun.sleep(300)
+			expect(people.a.ytext.toString()).toBe(people.b.ytext.toString())
+			for (const side of [people.a, people.b]) expect(byRecord(side).name3).toEqual({ B: 'a-new', C: 'b-old' })
+			expect(notices.slice(told)).toEqual([])
+		}
 	)
 
 	test('with a device of an older version on either side, the race ends as it did before', async () => {
@@ -1579,18 +1656,22 @@ describe('two people in one spreadsheet, live', () => {
 		expect(readSheetNote(a.vault.disk('Budget')).spreadsheet.cells).toEqual(readSheetNote(b.vault.disk('Budget')).spreadsheet.cells)
 	})
 
-	test('two people changing the same cell at the same moment end up with one value, whole, and one line for it', async () => {
-		const { a, b } = await pair(noteText({ A1: '40' }), 20)
-		a.session.type('A1', '25')
-		b.session.type('A1', '70')
-		await Bun.sleep(150)
-		expect(['25', '70']).toContain(cells(a).A1!)
-		expect(cells(b).A1).toBe(cells(a).A1)
-		// No stale second line for A1 is written back by either side.
-		a.session.type('C1', 'later')
-		await Bun.sleep(80)
-		expect(a.ytext.toString().split('\n').filter((l) => l.includes('"cell":"A1"')).length).toBe(1)
-	})
+	test.each([[1, 2], [2, 1]] as const)(
+		'two people changing the same cell at the same moment end up with one value, whole, and one line for it once both write again (clients %i, %i)',
+		async (first, second) => {
+			const { a, b } = await pair(noteText({ A1: '40' }), 20, {}, [first, second])
+			a.session.type('A1', '25')
+			b.session.type('A1', '70')
+			await Bun.sleep(150)
+			expect(['25', '70']).toContain(cells(a).A1!)
+			expect(cells(b).A1).toBe(cells(a).A1)
+			// The one whose line is read takes the other out when it next writes (the other keeps it: see the view).
+			a.session.type('C1', 'later')
+			b.session.type('D1', 'later too')
+			await Bun.sleep(80)
+			for (const side of [a, b]) expect(side.ytext.toString().split('\n').filter((l) => l.includes('"cell":"A1"')).length).toBe(1)
+		}
+	)
 
 	test("this person's own save coming back from the disk doesn't undo a change that arrived live meanwhile", async () => {
 		const { a, b } = await pair(noteText({ A1: '1' }))

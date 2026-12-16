@@ -215,9 +215,9 @@ export class OwnChanges {
 		return !this.#waiting.size
 	}
 
-	/** Whether `line` is the line in the text of one of this device's own edits (the last of a cell's sent). */
+	/** Whether `line` is the line in the text of this device's latest edit of a cell (one recent enough to be kept). */
 	ownsLine(line: string): boolean {
-		for (const cell of this.#cells.values()) if (lastSent(cell.edits)?.line === line) return true
+		for (const cell of this.#cells.values()) if (cell.edits.at(-1)?.line === line) return true
 		return false
 	}
 
@@ -251,8 +251,6 @@ export class OwnChanges {
 		const moves = new Map<string, CellMove>()
 		const notices: string[] = []
 		let yielded: Yielded | null = null
-		/** Own edits followed through a race's loser's change done again: those it deleted are told of, line or not. */
-		const redone = new Set<string>()
 		for (let i = 0; i < arrivals.length; i++) {
 			const { op, unseen, gap, author } = arrivals[i]
 			if (isRaceAnswer(op)) {
@@ -294,24 +292,17 @@ export class OwnChanges {
 			const lost = op.redo ? this.#won.get(author) : undefined
 			const raced = Math.max(unseen, lost ?? 0)
 			// (Every sheet's: one change also rewrites the formulas on other sheets that read the lines it moved.)
-			for (const [key, cell] of this.#cells) {
-				this.#follow(key, cell, op, raced, read, moves)
-				if (lost !== undefined && moves.has(key)) redone.add(key)
-			}
+			for (const [key, cell] of this.#cells) this.#follow(key, cell, op, raced, read, moves)
 		}
 		const last = (move: CellMove) => this.#cells.get(cellKeyOf(move.sheet, move.from))?.edits.at(-1)?.value
 		const wanted = [...moves.values()].filter((move) => move.again || move.to !== move.from || !sameCell(move.value, last(move)))
 		if (!wanted.length && !yielded && !notices.length) return null
-		const { spreadsheet, moves: kept } = withoutOwnLines(text, wanted, yielded?.undo ?? null)
-		// Not found where they were put: rewritten by someone who had them, so they are no longer this device's to move.
-		// Unless deleted by a change done again: its author had them only by chance, and nobody chose to delete them.
-		const found = wanted.filter((move) => kept.includes(move) || (move.to === null && redone.has(cellKeyOf(move.sheet, move.from))))
-		for (const move of wanted) if (!found.includes(move)) this.#cells.delete(cellKeyOf(move.sheet, move.from))
-		if (!found.length && !yielded && !notices.length) return null
+		// (Each moves, its line found or not: see `withoutOwnLines`. Deleted by a change done again, it is told of.)
+		const spreadsheet = withoutOwnLines(text, wanted, yielded?.undo ?? null)
 		const theirs = yielded?.again ? this.#doAgain(yielded.again, spreadsheet) : spreadsheet
 		// (After own changes done again: the winner, holding what arrived until now, then takes all of it in at once.)
 		if (yielded) this.#outbox.push({ kind: 'answer', id: newId(), to: yielded.to })
-		return { theirs, moves: found, notices }
+		return { theirs, moves: wanted, notices }
 	}
 
 	/**
