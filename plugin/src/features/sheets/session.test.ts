@@ -364,6 +364,39 @@ describe('a note bound live read only (the real session)', () => {
 })
 
 /*
+	A spreadsheet a newer version of Oxidian saved (its header's `version` above `sheetFormatVersion`): read only,
+	whoever shows it (the view and the inline sheet load it through the session), and the person is told once.
+*/
+describe('a spreadsheet in a newer format (the real session)', () => {
+	/** `cells`, saved by format version `version`, as a note read back holds it. */
+	const savedBy = (version: number, cells: Record<string, string>) => parseSheet(serializeSheet({ ...spreadsheetWith(cells), header: { type: 'oxidian-sheet', version } }))
+
+	test('it opens read only, said once, and nothing changes it; one this version knows opens as before', () => {
+		const told: string[] = []
+		let saved = 0
+		const session = new SheetSession({ openLink() {}, notify: (message: string) => told.push(message) } as unknown as ConstructorParameters<typeof Session>[0], () => saved++)
+		session.load(savedBy(2, { A1: '1' }), true)
+		session.load(savedBy(2, { A1: '2' }), false)
+		expect(told).toEqual(['a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.'])
+		expect([session.readOnly, session.notice?.label, session.notice?.detail]).toEqual([true, 'Read only', 'Read only: a newer version of Oxidian saved this spreadsheet. Update Oxidian to change it.'])
+		session.select(parseRange('A1')!.start)
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		clearSelection(session)
+		insertRows(session, 'above')
+		expect([inputAt(session, 'A1'), saved]).toEqual(['2', 0])
+		session.load(savedBy(1, { A1: '3' }), false)
+		session.startEdit({ text: '5' })
+		session.commitEdit(null)
+		expect([session.readOnly, session.notice, inputAt(session, 'A1'), saved]).toEqual([false, null, '5', 1])
+	})
+
+	test("today's notes say version 1, as they always did: nothing written changes", () => {
+		expect(serializeSheet(spreadsheetWith({ A1: '1' })).split('\n')[0]).toBe('{"type":"oxidian-sheet","version":1}')
+	})
+})
+
+/*
 	Changes arriving while this person types (`line-shift.ts`, rule v5, `SheetSession.load`): the draft is written
 	only on a cell certain to be its own; otherwise the edit ends, the notice shows what was typed, and nothing is
 	written. Never onto another record.

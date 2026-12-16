@@ -47,6 +47,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
+import { isNewerFormat } from './format'
 import { cellShift, followedSelection, type SheetShift } from './line-shift'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
@@ -188,6 +189,8 @@ export interface Copied {
 
 /** Shown at the top while the note may only be read (`SheetSession.notice`). */
 const readOnlyNotice: SyncNotice = { icon: 'lucide-eye', label: 'Read only', detail: 'Read only: you can look and copy, but not change this spreadsheet' }
+/** Shown at the top while the note is in a format newer than this version knows (`SheetSession.newerFormat`). */
+const newerFormatNotice: SyncNotice = { icon: 'lucide-eye', label: 'Read only', detail: 'Read only: a newer version of Oxidian saved this spreadsheet. Update Oxidian to change it.' }
 
 /** No rows. */
 const noRows: ReadonlySet<number> = new Set()
@@ -219,16 +222,22 @@ export class SheetSession {
 	/** The note's live link while sync has it bound (other people's places, and this one's), or null. */
 	live: LiveLink | null = $state.raw(null)
 	/**
-	 * This person may only read the note (its live link says so): every change is refused where they all pass
-	 * (`apply`, undo and redo), and no cell editor opens (`startEdit`), so nothing typed vanishes unsaved.
+	 * This person may only read the note (its live link says so, or it is in a newer format: `newerFormat`): every
+	 * change is refused where they all pass (`apply`, undo and redo), and no cell editor opens (`startEdit`), so
+	 * nothing typed vanishes unsaved.
 	 * Selecting, scrolling, copying and their place for others go on. Reactive.
 	 */
 	get readOnly(): boolean {
-		return !!this.live?.readOnly
+		return !!this.live?.readOnly || this.newerFormat
 	}
+	/**
+	 * The spreadsheet shown was saved in a format newer than this version knows (`isNewerFormat`, read on every
+	 * `load`): it may only be read here, as `readOnly` says, and the person is told once it is. Reactive.
+	 */
+	newerFormat = $state(false)
 	/** What shows at the top middle: sync's notice while it needs attention, else "Read only" while the note is. */
 	get notice(): SyncNotice | null {
-		return this.syncNotice ?? (this.readOnly ? readOnlyNotice : null)
+		return this.syncNotice ?? (this.newerFormat ? newerFormatNotice : this.readOnly ? readOnlyNotice : null)
 	}
 	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
 	copied: Copied | null = $state.raw(null)
@@ -337,6 +346,9 @@ export class SheetSession {
 	 * an older sheet over work that arrived from another device.
 	 */
 	load(spreadsheet: Spreadsheet, fresh: boolean) {
+		const newer = isNewerFormat(spreadsheet)
+		if (newer && !this.newerFormat) this.host.notify('a newer version of Oxidian saved this spreadsheet, so it opens read only here. Update Oxidian to change it.')
+		this.newerFormat = newer
 		if (fresh) {
 			this.#clearHistory()
 			this.editing = null

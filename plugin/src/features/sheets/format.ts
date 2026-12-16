@@ -40,6 +40,16 @@ export const valuesSectionPattern = /<!-- oxidian-sheet-values -->[\s\S]*?<!-- \
 /** The format version new spreadsheets are written with. */
 export const sheetFormatVersion = 1
 
+/**
+ * Whether a spreadsheet was written in a format version newer than this one knows: it is only read here (the
+ * session), since a change written back by this version could lose or misread what that one meant.
+ * → KEY: the header's `version` is written on every save (`sheetBlock`), 1 so far, so no note written today
+ *   changes; a version that changes what lines mean raises it, and this one then leaves those notes alone.
+ */
+export function isNewerFormat(spreadsheet: Spreadsheet): boolean {
+	return (spreadsheet.header.version ?? sheetFormatVersion) > sheetFormatVersion
+}
+
 /** Past this many cells (the used areas of all sheets together), the values section lists only cells with text. */
 export const defaultMaxCells = 5000
 
