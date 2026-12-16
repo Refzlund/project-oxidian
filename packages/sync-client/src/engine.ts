@@ -1742,7 +1742,9 @@ export class SyncEngine {
 				this.conflictCapped(e);
 				return false;
 			}
+			// Not opened: the document would be written over a disk edit it never read in. The binding tries again.
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
+			return false;
 		}
 		return true;
 	}
@@ -1765,8 +1767,9 @@ export class SyncEngine {
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
 		const live = await this.notes.open(fileId);
 		const close = live.close.bind(live);
-		live.close = () => {
-			close();
+		const release = live.release.bind(live);
+		const leave = (bound: boolean) => {
+			(bound ? close : release)();
 			// Two panes on one note: closing one leaves it held by the other.
 			const left = (this.opens.get(fileId) ?? 1) - 1;
 			if (left > 0) {
@@ -1775,17 +1778,20 @@ export class SyncEngine {
 			}
 			this.opens.delete(fileId);
 			this.ctx.held.delete(fileId);
-			// The editor was bound to the document, so the document is the truth: it's written to the disk (if the
-			// file is still there), and the editor's last, possibly older, save isn't read back in. Then the path is
-			// looked at once more, so a delete made while it was open goes through.
+			// An editor bound to the document: the document is the truth, written to the disk (if the file is still
+			// there), and the editor's last, possibly older, save isn't read back in. One that never bound: the file
+			// may hold a save made since (queued behind this), so it's merged as any save, never written over. Then
+			// the path is looked at once more, so a delete made while it was open goes through.
 			this.enqueue(async () => {
-				await writeNote(this.ctx, fileId, undefined, true);
+				await writeNote(this.ctx, fileId, undefined, bound);
 				const now = this.tree.byFile(fileId);
 				if (now) await this.syncPath(now.path);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
 				if ((await this.toRemove()).includes(fileId)) await this.removePending();
 			});
 		};
+		live.close = () => leave(true);
+		live.release = () => leave(false);
 		return live;
 	}
 

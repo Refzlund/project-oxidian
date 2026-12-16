@@ -87,19 +87,23 @@ function overHttp() {
 }
 
 describe('edits over HTTP, with no socket', () => {
-	test('an edit made while a sync is sending stays to be sent, never dropped with the sync done', async () => {
+	test('an edit made while a sync is sending stays to be sent, and the next catch-up sends it', async () => {
 		const s = overHttp();
 		const doc = await s.notes.doc('n1');
 		textOf(doc).insert(0, 'first ');
 		const release = s.hold('update');
-		const sync = s.notes.sync('n1');
+		const flush = s.notes.flush();
 		await Bun.sleep(1);
 		textOf(doc).insert(6, 'second');
+		// The edit's own catch-up comes due while this one is still out: it joins it, and sends nothing new.
+		s.runTimers();
 		release();
-		await sync;
+		await flush;
 		expect(s.text('n1')).toBe('first ');
 		expect(s.notes.pending()).toBe(true);
-		await s.notes.flush();
+		// A catch-up was asked for again, so the edit goes up with no other edit needed.
+		s.runTimers();
+		await Bun.sleep(5);
 		expect(s.text('n1')).toBe('first second');
 		expect(s.notes.pending()).toBe(false);
 	});
