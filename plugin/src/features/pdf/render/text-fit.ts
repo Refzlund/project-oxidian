@@ -1,5 +1,5 @@
 import type { RunBox } from './glyph-edges'
-import type { TextItem } from './pdfjs-types'
+import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 
 /*
 	──────────────────────────────
@@ -219,4 +219,84 @@ function stretchOf(pieces: readonly { left: number; width: number }[], across: n
 		before += piece.width
 	}
 	return stretch
+}
+
+/*
+	──────────────────────────────
+	    A page's layer, run by run
+	──────────────────────────────
+	→ KEY: a run laid out a span per letter gets new children, and the DOM moves a selection's end inside a
+	  removed child to the start of the run. So a run holding either end of the selection (a drag under way, or
+	  one finished with its pop-up open) waits: it's laid out once the selection has left it.
+	→ NOTE: a caret left in a run by a click holds it the same way, until the selection next changes. It keeps
+	  PDF.js's layout meanwhile, which selects as it always did.
+*/
+
+/** What laying a page's text layer out needs (`fitLayer`). */
+export interface LayerFit {
+	/** The layer's spans, one per text run (PDF.js's `textDivs`): a marked-content marker has none. */
+	divs: readonly HTMLElement[]
+	/** The page's text content: its runs, and the markers among them. */
+	content: TextContent
+	/** Each run's edges, in run order (`glyph-edges.ts`): null for a run they can't place. */
+	edges: readonly (readonly number[] | null)[]
+	/** Lays one run out (`fitRun` with its box and the page's). */
+	fit: (span: HTMLElement, item: TextItem, edges: readonly number[]) => void
+	/** Whether the layer is still shown: once gone, what's left isn't laid out. */
+	alive: () => boolean
+	/** Waits between slices, so the browser draws a frame. */
+	pause: () => Promise<void>
+	/** How long one slice may run (ms). */
+	slice: number
+}
+
+/** Whether a span holds either end of its document's selection (a node inside it, or the span itself). */
+export function holdsSelectionEnd(span: HTMLElement): boolean {
+	const selection = span.ownerDocument.getSelection()
+	if (!selection?.rangeCount) return false
+	return [selection.anchorNode, selection.focusNode].some((node) => !!node && span.contains(node))
+}
+
+/**
+ * @description Lays a page's text layer out on its glyphs, a slice at a time (see the section's notes): each span
+ *   with its run's edges, the runs holding the selection's ends left until it leaves them.
+ * @returns once every run not held is laid out (or the layer is gone); the held ones follow on their own
+ * @example await fitLayer({ divs, content, edges, fit, alive: () => shown, pause: () => idle(view), slice: 4 })
+ */
+export async function fitLayer({ divs, content, edges, fit, alive, pause, slice }: LayerFit): Promise<void> {
+	// (Spans and edges count runs only: the markers among the content's items have neither.)
+	const items = content.items.filter(isTextItem)
+	const held: number[] = []
+	for (let i = 0; i < divs.length; ) {
+		const until = performance.now() + slice
+		for (; i < divs.length && performance.now() < until; i++) {
+			const item = items[i]
+			const found = edges[i]
+			if (!item || !found) continue
+			if (holdsSelectionEnd(divs[i])) held.push(i)
+			else fit(divs[i], item, found)
+		}
+		if (i < divs.length) await pause()
+		if (!alive()) return
+	}
+	if (held.length) fitWhenLeft(held, { divs, items, edges, fit, alive })
+}
+
+/** Lays the held runs out as the selection leaves them: on each change of the selection, and as a press ends. */
+function fitWhenLeft(held: number[], { divs, items, edges, fit, alive }: Pick<LayerFit, 'divs' | 'edges' | 'fit' | 'alive'> & { items: readonly TextItem[] }): void {
+	const doc = divs[held[0]].ownerDocument
+	const waiting = new Set(held)
+	const check = () => {
+		if (alive())
+			for (const i of waiting) {
+				if (holdsSelectionEnd(divs[i])) continue
+				waiting.delete(i)
+				fit(divs[i], items[i], edges[i]!)
+			}
+		if (waiting.size && alive()) return
+		doc.removeEventListener('selectionchange', check)
+		doc.removeEventListener('pointerup', check, true)
+	}
+	doc.addEventListener('selectionchange', check)
+	doc.addEventListener('pointerup', check, true)
 }

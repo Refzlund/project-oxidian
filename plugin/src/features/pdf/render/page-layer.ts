@@ -14,7 +14,7 @@ import type { PageEdges } from './page-text'
 import { isTextItem, type PageViewport, type PdfDocument, type PdfJsLib, type PdfPage, type RenderTask, type TextContent, type TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from './picture-outline'
-import { fitRun, lettersFor } from './text-fit'
+import { fitLayer, fitRun, lettersFor } from './text-fit'
 import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, highlightPaperOf, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
@@ -608,7 +608,8 @@ export class PageLayer implements DrawingBackground {
 	 * Lays a page's text layer out on its glyphs once their places are read (`text-fit.ts`). Until then, and when
 	 * they can't be read (reported), the layer keeps PDF.js's layout. Runs are laid out a slice at a time
 	 * (`fitSlice`), the browser drawing frames between: a page of dense text costs its letters' elements to lay
-	 * out, and one go would hold up scrolling for a tenth of a second.
+	 * out, and one go would hold up scrolling for a tenth of a second. A run holding an end of the selection waits
+	 * for it to leave (`fitLayer`): laying it out would move that end to the run's start.
 	 * @param divs - the layer's spans, one per text run (PDF.js's `textDivs`)
 	 */
 	async #fitText(index: number, shown: ShownPage, content: TextContent, viewport: PageViewport, divs: readonly HTMLElement[]): Promise<void> {
@@ -623,19 +624,17 @@ export class PageLayer implements DrawingBackground {
 		const letters = lettersFor(shown.el.ownerDocument)
 		const { pageWidth, pageHeight, pageX, pageY } = viewport.rawDims
 		const layer = { width: pageWidth, height: pageHeight, x: pageX, y: pageY }
-		const items = content.items.filter(isTextItem)
 		const view = shown.el.ownerDocument.defaultView ?? window
-		for (let i = 0; i < divs.length; ) {
-			const until = performance.now() + fitSlice
-			for (; i < divs.length && performance.now() < until; i++) {
-				const item = items[i]
-				const found = edges[i]
-				if (item && found) fitRun(divs[i], item, found, runBox(content.styles[item.fontName]), layer, letters)
-			}
-			if (i < divs.length) await idle(view)
+		await fitLayer({
+			divs,
+			content,
+			edges,
+			fit: (span, item, found) => fitRun(span, item, found, runBox(content.styles[item.fontName]), layer, letters),
 			// (Gone meanwhile: what's left isn't laid out.)
-			if (this.#shown.get(index) !== shown) return
-		}
+			alive: () => this.#shown.get(index) === shown,
+			pause: () => idle(view),
+			slice: fitSlice
+		})
 	}
 
 	#hide(index: number): void {

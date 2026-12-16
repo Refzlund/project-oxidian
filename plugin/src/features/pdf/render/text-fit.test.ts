@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
 import type { TextItem } from './pdfjs-types'
-import { fitRun, letterSpans, type Letters } from './text-fit'
+import { fitLayer, fitRun, letterSpans, type Letters } from './text-fit'
 
 /** A stand-in font whose letters are all 50px wide at the layout size, 90px up and 20px down. */
 const letters: Letters = { metrics: () => ({ ascent: 90, descent: 20 }), width: () => 50 }
@@ -113,4 +113,79 @@ test("a string's characters are what a reader sees as one: accents with their le
 		[0, 1],
 		[1, 3]
 	])
+})
+
+describe("a page's layer laid out run by run", () => {
+	/** A layer of one span per run, in the document; and the text content behind it, a marker between runs 0 and 1. */
+	function page() {
+		const layer = doc.createElement('div')
+		const strs = ['Energy is', 'conserved in every', 'closed system']
+		const divs = strs.map((str) => {
+			const span = spanOf(str)
+			layer.appendChild(span)
+			return span
+		})
+		doc.body.appendChild(layer)
+		const content = { items: [run(strs[0], [10, 0, 0, 10, 50, 700]), { type: 'beginMarkedContentProps' }, run(strs[1], [10, 0, 0, 10, 50, 686]), { type: 'endMarkedContent' }, run(strs[2], [10, 0, 0, 10, 50, 672])], styles: {} }
+		const edges = strs.map((str) => Array.from({ length: str.length + 1 }, (_, k) => k * 5))
+		/** Each run laid out: its span's text and the run's, as `fitRun` takes them; a span per letter, as it makes them. */
+		const fitted: [string | null, string][] = []
+		const fit = (span: HTMLElement, item: TextItem) => {
+			fitted.push([span.textContent, item.str])
+			span.replaceChildren(...[...item.str].map((ch) => Object.assign(doc.createElement('span'), { textContent: ch })))
+		}
+		return { layer, divs, content, edges, fitted, fit }
+	}
+
+	/** Selects from one offset of a span's text to another's, in one step (as a drag moves it: never empty between). */
+	function select(from: [HTMLElement, number], to: [HTMLElement, number]) {
+		doc.getSelection()!.setBaseAndExtent(from[0].firstChild!, from[1], to[0].firstChild!, to[1])
+	}
+
+	test('each span gets its own run, the markers between them passed over', async () => {
+		const { layer, divs, content, edges, fitted, fit } = page()
+		doc.getSelection()!.removeAllRanges()
+		await fitLayer({ divs, content, edges, fit, alive: () => true, pause: async () => {}, slice: 4 })
+		expect(fitted).toEqual([
+			['Energy is', 'Energy is'],
+			['conserved in every', 'conserved in every'],
+			['closed system', 'closed system']
+		])
+		layer.remove()
+	})
+
+	test('a run holding an end of the selection waits until the selection leaves it, so its start stays where it was', async () => {
+		const { layer, divs, content, edges, fitted, fit } = page()
+		// Dragging from "served" in the middle run on into the last run.
+		select([divs[1], 3], [divs[2], 6])
+		await fitLayer({ divs, content, edges, fit, alive: () => true, pause: async () => {}, slice: 4 })
+		expect(fitted.map(([span]) => span)).toEqual(['Energy is'])
+		const selection = doc.getSelection()!
+		expect(selection.anchorNode === divs[1].firstChild).toBe(true)
+		expect(selection.anchorOffset).toBe(3)
+		expect(selection.toString()).toBe('served in everyclosed')
+
+		// The drag moves on, the selection's end still in the last run: nothing else is laid out.
+		select([divs[1], 3], [divs[2], 12])
+		doc.dispatchEvent(new (doc.defaultView!.Event)('selectionchange'))
+		expect(fitted).toHaveLength(1)
+		// Another selection, in the first run alone (a span per letter by now): both runs are laid out.
+		doc.getSelection()!.setBaseAndExtent(divs[0], 0, divs[0], 6)
+		doc.dispatchEvent(new (doc.defaultView!.Event)('selectionchange'))
+		expect(fitted.map(([span]) => span)).toEqual(['Energy is', 'conserved in every', 'closed system'])
+		layer.remove()
+	})
+
+	test('a layer gone meanwhile lays out nothing more, held runs included', async () => {
+		const { layer, divs, content, edges, fitted, fit } = page()
+		select([divs[2], 0], [divs[2], 3])
+		let shown = true
+		await fitLayer({ divs, content, edges, fit, alive: () => shown, pause: async () => {}, slice: 4 })
+		expect(fitted).toHaveLength(2)
+		shown = false
+		doc.getSelection()!.removeAllRanges()
+		doc.dispatchEvent(new (doc.defaultView!.Event)('selectionchange'))
+		expect(fitted).toHaveLength(2)
+		layer.remove()
+	})
 })
