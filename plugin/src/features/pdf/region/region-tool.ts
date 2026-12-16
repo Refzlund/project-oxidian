@@ -230,7 +230,22 @@ export class RegionTool {
 		})
 		this.#handles = handles
 		const stop = handles.listen()
+		// A press on the region's inside, with the tool in use, moves it (`RectHandles.pressInside`); the tool's own
+		// drag, which would draw a new region, starts only outside it.
+		const pressed = (e: PointerEvent) => {
+			const region = this.#region
+			const onCanvas = (e.target as Element | null)?.closest?.('.oxidian-drawing-canvas, .oxidian-drawing-background')
+			const world = this.ctx.worldAt(e.clientX, e.clientY)
+			const box = region && world && onCanvas && this.ctx.session.activeTool === this.tool.id ? this.ctx.worldBox(region.page, region.rect) : null
+			if (!box || !world || world.x < box.x || world.x > box.x + box.w || world.y < box.y || world.y > box.y + box.h) return
+			if (!handles.pressInside(e)) return
+			// (A click still waiting for its page's pictures gives up.)
+			this.#press++
+			e.stopPropagation()
+		}
+		this.ctx.el.addEventListener('pointerdown', pressed, { capture: true })
 		return () => {
+			this.ctx.el.removeEventListener('pointerdown', pressed, { capture: true })
 			stop()
 			if (this.#handles === handles) this.#handles = null
 		}

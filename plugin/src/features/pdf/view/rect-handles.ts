@@ -2,24 +2,30 @@ import type { DrawingCamera } from '../../drawings/session.svelte'
 import { rectToDisplay, rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { UserRect } from '../core/types'
 import { EdgeScroll } from './edge-scroll'
+import { canvasBox, fitOverCanvas, handleLayer } from './handle-layer'
 import { watch } from './watch.svelte'
 
 /*
 	──────────────────────────────
 	   Handles on an area of a page
 	──────────────────────────────
-	A rectangle on one page that can be moved and resized: a cleared area or a redaction mark selected
+	A rectangle on one page that can be moved and resized: a cleared area or a redaction mark clicked
 	(`highlighter.ts`), and the *Embed region* tool's region before it's copied (`region/region-tool.ts`). Eight
 	knobs on its corners and sides resize it; a press inside it, once it moves, moves it. As it moves the owner
 	shows it at its new place (`RectHandlesHost.preview`); let go somewhere new, the owner changes it once
-	(`RectHandlesHost.moved`). Mouse, pen and finger alike (pointer events, captured by what was pressed). Held
-	near the editor's edge, the view moves that way (`edge-scroll.ts`).
+	(`RectHandlesHost.moved`). Mouse, pen and finger alike. Held near the editor's edge, the view moves that way
+	(`edge-scroll.ts`).
 
 	→ KEY: the rectangle stays on its page (as the tools that make one clip it there, `area-marks.ts`), and never
 	  shrinks below a few screen pixels: a knob dragged past the opposite side stops there.
-	→ KEY: the knobs are the view's chrome to the pages' clicks (`page-pointer.ts`); the inside is not, so a
-	  click inside still selects what's there, and pressing and holding a cleared area still shows what it covers.
-	  It moves only once the press has moved more than a click may.
+	→ KEY: only the knobs are elements over the pages, and they are the view's chrome to the pages' clicks
+	  (`page-pointer.ts`). The inside is the editor's canvas: the owner hears a press there first and hands it
+	  over (`pressInside`) only when it's on the area itself, so the wheel, a shape drawn over the area, another
+	  tool and a double-click all stay the editor's. A click inside still selects what's there, and pressing and
+	  holding a cleared area still shows what it covers: it moves only once the press has moved more than a
+	  click may, and the click that ends a move is nobody's.
+	→ GOTCHA: a second finger down while the inside is moved calls the move off (the area stays): it is a pinch.
+	  The editor didn't hear the first finger, so that pinch doesn't zoom; lifting both and pinching again does.
 	→ NOTE: a corner or side is named as the screen shows it (`nw` is top left on screen), whatever the page's
 	  turn: the box is dragged in the world, then turned back into the page's user space.
 */
@@ -134,13 +140,16 @@ interface Drag {
 	moving: boolean
 	/** The area now, while moving. */
 	rect: UserRect | null
-	el: HTMLElement
+	/** Stops hearing the pointer (the window's listeners). */
+	stop: () => void
 }
+
+/** How long the click that ends a move may take to come (ms): a finger's comes after its pointerup, as its own task. */
+const clickWait = 400
 
 /** The handles of one area (see the file's notes). */
 export class RectHandles {
 	#layer: HTMLDivElement | null = null
-	#body: HTMLDivElement | null = null
 	#knobs = new Map<RectGrip, HTMLDivElement>()
 	#drag: Drag | null = null
 	#edge: EdgeScroll
@@ -148,7 +157,7 @@ export class RectHandles {
 	constructor(private host: RectHandlesHost) {
 		this.#edge = new EdgeScroll(
 			() => host.el.ownerDocument.defaultView,
-			() => host.el.querySelector('.oxidian-drawing-background')?.getBoundingClientRect() ?? null,
+			() => canvasBox(host.el),
 			(dx, dy) => host.pan(dx, dy),
 			(x, y) => this.#follow(x, y)
 		)
@@ -159,10 +168,13 @@ export class RectHandles {
 	 * @returns what takes them away
 	 */
 	listen(): () => void {
-		const layer = this.host.el.createDiv({ cls: ['oxidian-pdf-handles', 'is-rect'], attr: { 'aria-hidden': 'true' } })
+		const { layer, remove } = handleLayer(this.host.el, ['is-rect'])
 		this.#layer = layer
-		this.#body = this.#grip(layer.createDiv({ cls: 'oxidian-pdf-handle-body' }), 'move')
-		for (const grip of knobs) this.#knobs.set(grip, this.#grip(layer.createDiv({ cls: ['oxidian-pdf-handle', 'is-rect', `is-${grip}`] }), grip))
+		for (const grip of knobs) {
+			const knob = layer.createDiv({ cls: ['oxidian-pdf-handle', 'is-rect', `is-${grip}`] })
+			knob.addEventListener('pointerdown', (e) => this.#pressedKnob(grip, knob, e))
+			this.#knobs.set(grip, knob)
+		}
 		const stop = watch(
 			() => ({ target: this.host.target(), camera: this.host.camera(), placed: this.host.pagesPlaced() }),
 			() => this.#draw()
@@ -174,37 +186,41 @@ export class RectHandles {
 			stop()
 			observer?.disconnect()
 			this.cancel()
-			layer.remove()
-			this.#layer = this.#body = null
+			remove()
+			this.#layer = null
 			this.#knobs.clear()
 		}
 	}
 
 	/**
-	 * Calls a drag off, the area left as it was (Escape, the owner letting go of it).
-	 * @returns whether one was moving it
+	 * A press on the area's inside, which the owner heard first on the editor's canvas and found on the area: it
+	 * moves the area once it moves more than a click may (see the file's notes).
+	 * @returns whether it's taken: the owner keeps it from the editor then
+	 */
+	pressInside(e: PointerEvent): boolean {
+		if (e.pointerType === 'mouse' && e.button !== 0) return false
+		return this.#start('move', e)
+	}
+
+	/**
+	 * Calls a drag off, the area left as it was (Escape, the owner letting go of it, a second finger).
+	 * @returns whether it was moving the area
 	 */
 	cancel(): boolean {
 		const drag = this.#drag
 		if (!drag) return false
 		this.#drag = null
+		drag.stop()
 		this.#edge.stop()
-		drag.el.releasePointerCapture?.(drag.pointer)
 		this.#layer?.removeClass('is-dragging')
 		if (drag.moving) this.host.preview(drag.target, null)
 		this.#draw()
 		return drag.moving
 	}
 
-	/** Makes an element drag the area by a grip. */
-	#grip(el: HTMLDivElement, grip: RectGrip): HTMLDivElement {
-		el.addEventListener('pointerdown', (e) => this.#pressed(grip, el, e))
-		el.addEventListener('pointermove', (e) => this.#moved(e))
-		el.addEventListener('pointerup', (e) => this.#released(e))
-		el.addEventListener('pointercancel', (e) => {
-			if (e.pointerId === this.#drag?.pointer) this.cancel()
-		})
-		return el
+	/** Places the handles again, on the area as the owner names it now (it changed in a way they don't follow). */
+	redraw(): void {
+		this.#draw()
 	}
 
 	/** The area's box in the layer's pixels (over the canvas, whose top-left is the camera's origin), from a world box. */
@@ -223,22 +239,17 @@ export class RectHandles {
 		return { target, box: { ...shown, x: page.slot.x + shown.x, y: page.slot.y + shown.y } }
 	}
 
-	/** Places the knobs and the inside on the area, or hides them. */
+	/** Places the knobs on the area, or hides them. */
 	#draw(): void {
 		const layer = this.#layer
-		const canvas = this.host.el.querySelector<HTMLElement>('.oxidian-drawing-background')
 		const drag = this.#drag
 		// (The owner let go of the area while it was dragged: the drag goes with it.)
 		const now = drag && this.host.target()
 		if (drag && (now?.page !== drag.target.page || now.id !== drag.target.id)) return void this.cancel()
 		const shown = this.#worldBox()
-		if (!layer || !canvas || !shown) return void layer?.removeClass('is-shown')
-		const around = this.host.el.getBoundingClientRect()
-		const frame = canvas.getBoundingClientRect()
-		Object.assign(layer.style, { left: `${frame.left - around.left}px`, top: `${frame.top - around.top}px`, width: `${frame.width}px`, height: `${frame.height}px` })
+		if (!layer || !shown || !fitOverCanvas(layer, this.host.el)) return void layer?.removeClass('is-shown')
 		layer.addClass('is-shown')
 		const box = this.#screen(shown.box)
-		if (this.#body) Object.assign(this.#body.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
 		for (const [grip, knob] of this.#knobs) {
 			const sides = sidesOf(grip)
 			const x = box.x + (sides.x === -1 ? 0 : sides.x === 1 ? box.w : box.w / 2)
@@ -248,24 +259,60 @@ export class RectHandles {
 		}
 	}
 
-	#pressed(grip: RectGrip, el: HTMLDivElement, e: PointerEvent): void {
+	/**
+	 * A knob pressed: its press is its own (kept from the pages and the editor), and it resizes as it moves. Its
+	 * default isn't prevented: the mouse press that follows closes a menu open over the pages, as any press does.
+	 */
+	#pressedKnob(grip: RectGrip, knob: HTMLDivElement, e: PointerEvent): void {
 		if (e.pointerType === 'mouse' && e.button !== 0) return
+		if (!this.#start(grip, e)) return
+		e.stopPropagation()
+		knob.setPointerCapture?.(e.pointerId)
+	}
+
+	/**
+	 * Starts a drag by a grip: the window is heard for the pointer's moves and release until it's let go.
+	 * @returns false when there's no area to drag
+	 */
+	#start(grip: RectGrip, e: PointerEvent): boolean {
 		const shown = this.#worldBox()
 		const page = shown && this.host.page(shown.target.page)
 		const world = this.host.worldAt(e.clientX, e.clientY)
-		if (!shown || !page || !world) return
-		// (A knob's press is its own. The inside's goes on to the pages' clicks and holds: see the file's notes. Its
-		// default isn't prevented: the mouse press that follows closes a menu open over the pages, as any press does.)
-		if (grip !== 'move') e.stopPropagation()
+		const win = this.host.el.ownerDocument.defaultView
+		if (!shown || !page || !world || !win) return false
 		this.cancel()
-		el.setPointerCapture?.(e.pointerId)
-		this.#drag = { grip, pointer: e.pointerId, target: shown.target, box: shown.box, page, from: { x: e.clientX, y: e.clientY }, world, moving: grip !== 'move', rect: null, el }
+		const pointer = e.pointerId
+		const moved = (event: PointerEvent) => {
+			if (event.pointerId === pointer) this.#moved(event)
+		}
+		const released = (event: PointerEvent) => {
+			if (event.pointerId === pointer) this.#released(event)
+		}
+		const called = (event: PointerEvent) => {
+			if (event.pointerId === pointer) this.cancel()
+		}
+		// (Another pointer down meanwhile: a second finger, a pinch. The area isn't moved by half of it.)
+		const another = (event: PointerEvent) => {
+			if (event.pointerId !== pointer) this.cancel()
+		}
+		win.addEventListener('pointermove', moved, true)
+		win.addEventListener('pointerup', released, true)
+		win.addEventListener('pointercancel', called, true)
+		win.addEventListener('pointerdown', another, true)
+		const stop = () => {
+			win.removeEventListener('pointermove', moved, true)
+			win.removeEventListener('pointerup', released, true)
+			win.removeEventListener('pointercancel', called, true)
+			win.removeEventListener('pointerdown', another, true)
+		}
+		this.#drag = { grip, pointer, target: shown.target, box: shown.box, page, from: { x: e.clientX, y: e.clientY }, world, moving: grip !== 'move', rect: null, stop }
 		this.#layer?.addClass('is-dragging')
+		return true
 	}
 
 	#moved(e: PointerEvent): void {
 		const drag = this.#drag
-		if (!drag || e.pointerId !== drag.pointer) return
+		if (!drag) return
 		if (!drag.moving && Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) <= clickSlop) return
 		this.#follow(e.clientX, e.clientY)
 		this.#edge.moved(e.clientX, e.clientY)
@@ -287,21 +334,36 @@ export class RectHandles {
 		this.#draw()
 	}
 
+	/** Let go: a new place is the owner's to keep; the click that ends a move of the inside is nobody's. */
 	#released(e: PointerEvent): void {
 		const drag = this.#drag
-		if (!drag || e.pointerId !== drag.pointer) return
+		if (!drag) return
 		this.#drag = null
+		drag.stop()
 		this.#edge.stop()
 		this.#layer?.removeClass('is-dragging')
 		const rect = drag.rect
 		const moved = !!rect && rect.some((n, i) => n !== drag.target.rect[i])
+		if (drag.grip === 'move' && drag.moving) this.#swallowClick()
 		if (moved) this.host.moved(drag.target, rect, e)
 		if (drag.moving) this.host.preview(drag.target, null)
 		this.#draw()
 	}
 
-	/** Places the handles again, on the area as the owner names it now (it changed in a way they don't follow). */
-	redraw(): void {
-		this.#draw()
+	/** Keeps the click that ends a move from the editor's canvas (it would act on what's under it). */
+	#swallowClick(): void {
+		const win = this.host.el.ownerDocument.defaultView
+		if (!win) return
+		const swallow = (e: MouseEvent) => {
+			e.preventDefault()
+			e.stopPropagation()
+			done()
+		}
+		const done = () => {
+			win.removeEventListener('click', swallow, true)
+			win.clearTimeout(timer)
+		}
+		const timer = win.setTimeout(done, clickWait)
+		win.addEventListener('click', swallow, true)
 	}
 }

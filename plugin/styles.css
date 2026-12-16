@@ -5464,9 +5464,8 @@ button.oxidian-pdf-cleared-marker.is-active {
 	height: 11px;
 }
 
-/* Handles on what's selected on the pages (`view/mark-handles.ts`, `view/rect-handles.ts`): a layer over the
-   editor's canvas, taking no presses itself; only the handles do (no text is selected by dragging them). Above
-   the cleared areas' markers, under the pop-up. */
+/* Handles on what's selected on the pages (`view/handle-layer.ts`): a layer over the editor's canvas, taking no
+   presses itself; only the handles do (no text is selected by dragging them). Under the pop-up. */
 .oxidian-pdf-handles {
 	position: absolute;
 	z-index: 3;
@@ -5573,14 +5572,7 @@ button.oxidian-pdf-cleared-marker.is-active {
 }
 
 /* An area's handles (a cleared area, a redaction mark, a region to embed): square knobs on its corners and sides
-   in the drawing editor's look, and its inside, which moves it. */
-.oxidian-pdf-handle-body {
-	position: absolute;
-	cursor: move;
-	touch-action: none;
-	pointer-events: auto;
-}
-
+   in the drawing editor's look. Its inside is the editor's canvas (`view/rect-handles.ts`). */
 .oxidian-pdf-handle.is-rect {
 	position: absolute;
 	box-sizing: border-box;

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { History, type HostStep } from '../../drawings/edit'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { emptyCompanion } from '../core/companion'
-import type { Companion, HighlightAnnotation } from '../core/types'
+import type { Annotation, Companion, HighlightAnnotation } from '../core/types'
 import { pageText } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import type { Highlighter as HighlighterClass, HighlighterHost } from './highlighter'
@@ -166,5 +166,66 @@ describe('a highlight’s ends dragged (its handles)', () => {
 		expect(marks()).toEqual([made])
 		history.redo('ink')
 		expect(marks()).toMatchObject([{ id: made.id, quote: { exact: 'Contrast of' } }])
+	})
+})
+
+describe('a cleared area or redaction mark moved (its handles)', () => {
+	/** A highlighter over a note holding one cleared area and one redaction mark; the paper around is sampled as `paper`. */
+	function withAreas(paper: () => Promise<string>) {
+		const cover = Object.freeze({ id: 'c1', type: 'cover', page: 1, map: 0, rect: Object.freeze([10, 10, 50, 50]), paper: '#ffffff' })
+		const mark = Object.freeze({ id: 'r1', type: 'redaction', page: 1, map: 0, rects: Object.freeze([Object.freeze([60, 60, 90, 90])]), color: '#000000' })
+		const store = {
+			companion: { ...emptyCompanion(), annotations: [cover, mark] } as unknown as Companion,
+			change(edit: (c: Companion) => Companion) {
+				this.companion = edit(this.companion)
+				return true
+			}
+		}
+		const history = new History<string>()
+		// (One PDF open throughout: the same object each time it's asked for, as the view's.)
+		const opened = { store, layer: { setSelected() {}, setStandIn() {}, paperAround: paper } }
+		const host = {
+			app: { loadLocalStorage: () => null, saveLocalStorage() {} },
+			opened: () => opened,
+			session: { activeTool: 'select', camera: { x: 0, y: 0, zoom: 1 }, recordStep: (step: HostStep) => history.pushStep(step) },
+			el: { ownerDocument: { getSelection: () => ({ removeAllRanges() {} }) } },
+			context: {},
+			elements: () => [],
+			hides: () => false,
+			refused() {}
+		} as unknown as HighlighterHost
+		// (Copies to compare with: the fixtures themselves are frozen, so a change made in place throws.)
+		return { highlighter: new Highlighter(host), history, store, cover: structuredClone(cover) as unknown as Annotation, mark: structuredClone(mark) as unknown as Annotation }
+	}
+
+	test('a cleared area moved takes the paper sampled at its new place, and ONE undo puts both back', async () => {
+		const { highlighter, history, store, cover, mark } = withAreas(async () => '#f4ecd8')
+		await highlighter.moveArea('c1', [20, 20, 60, 60])
+		expect(store.companion.annotations).toEqual([{ ...cover, rect: [20, 20, 60, 60], paper: '#f4ecd8' }, mark])
+		expect(history.undo('ink')).toBe('ink')
+		expect(store.companion.annotations).toEqual([cover, mark])
+		// (One step, not two: nothing older is left to undo.)
+		expect(history.undo('ink')).toBeNull()
+		history.redo('ink')
+		expect(store.companion.annotations).toEqual([{ ...cover, rect: [20, 20, 60, 60], paper: '#f4ecd8' }, mark])
+	})
+
+	test('it moves at once; a paper that comes after the move was undone changes nothing', async () => {
+		let sampled: (paper: string) => void = () => {}
+		const { highlighter, history, store, cover, mark } = withAreas(() => new Promise((resolve) => (sampled = resolve)))
+		const moving = highlighter.moveArea('c1', [20, 20, 60, 60])
+		expect(store.companion.annotations[0]).toEqual({ ...cover, rect: [20, 20, 60, 60] })
+		history.undo('ink')
+		sampled('#f4ecd8')
+		await moving
+		expect(store.companion.annotations).toEqual([cover, mark])
+	})
+
+	test('a redaction mark moves its one rectangle; nothing is sampled for it', async () => {
+		const { highlighter, history, store, cover, mark } = withAreas(() => Promise.reject(new Error('not asked')))
+		await highlighter.moveArea('r1', [0, 0, 5, 5])
+		expect(store.companion.annotations).toEqual([cover, { ...mark, rects: [[0, 0, 5, 5]] }])
+		expect(history.undo('ink')).toBe('ink')
+		expect(store.companion.annotations).toEqual([cover, mark])
 	})
 })

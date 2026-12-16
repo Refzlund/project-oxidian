@@ -170,12 +170,40 @@ describe('a mark’s ends', () => {
 		expect(markStretch({ ...mark, selection: undefined, quote: { exact: 'not on this page', prefix: '', suffix: '' } }, page)).toBeNull()
 	})
 
+	test('its numbers win over its quote: a word on the page twice is the one the numbers name', () => {
+		// "ane" is in "Jane" and in "jane@…"; the mark is on the second, its quote with no context to tell them apart.
+		const second = page.text.indexOf('ane', page.text.indexOf('Jane') + 4)
+		const run = page.runs.findIndex((r) => r.start <= second && second < r.end)
+		const offset = second - page.runs[run].start
+		const mark = markOver('number', { quote: { exact: 'ane', prefix: '', suffix: '' }, selection: [run, offset, run, offset + 3] })
+		expect(markStretch(mark, page)).toEqual({ start: second, end: second + 3 })
+	})
+
 	test('a handle stands on the edge facing out of the mark: before its first character, after its last', () => {
 		const number = word('number')
 		const [left, bottom, , top] = placed.byOffset[number.start]!.box
 		expect(endEdge(placed, number, 'start')).toEqual({ foot: { x: left, y: bottom }, head: { x: left, y: top } })
 		const [, , right] = placed.byOffset[number.end - 1]!.box
 		expect(endEdge(placed, number, 'end')).toEqual({ foot: { x: right, y: bottom }, head: { x: right, y: top } })
+	})
+})
+
+describe('Obsidian’s numbers at a run’s edge', () => {
+	/** "Energy is " and "conserved" as two runs on one line, then "laws" on the next: 6 pt a character. */
+	const item = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
+	const two = pageText({ items: [item('Energy is ', 72, 700), item('conserved', 132, 700, true), item('laws', 72, 686)], styles: {} })
+	const mark: HighlightAnnotation = { id: 'h1', type: 'highlight', page: 1, map: 1, color: 'red', quads: [], quote: { exact: 'is', prefix: '', suffix: '' } }
+
+	test('a mark beginning where a run ends begins in the next run, at its start', () => {
+		// "conserved" starts at offset 10: the end of run 0 and the start of run 1.
+		expect(markResized(mark, two, { start: 10, end: 19 })!.selection).toEqual([1, 0, 1, 9])
+	})
+
+	test('a mark ending where a run begins ends in the run before, at its end', () => {
+		// "Energy is " ends at offset 10, where run 1 begins.
+		expect(markResized(mark, two, { start: 0, end: 10 })!.selection).toEqual([0, 0, 0, 10])
+		// Across the line break: ends at the end of run 1, not at the start of run 2.
+		expect(markResized(mark, two, { start: 10, end: 20 })!.selection).toEqual([1, 0, 1, 9])
 	})
 })
 

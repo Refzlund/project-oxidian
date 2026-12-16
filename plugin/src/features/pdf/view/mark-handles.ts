@@ -4,6 +4,7 @@ import { toDisplay, toUser, type DisplayPoint } from '../core/coords'
 import type { HighlightAnnotation, UserPoint } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { EdgeScroll } from './edge-scroll'
+import { canvasBox, fitOverCanvas, handleLayer } from './handle-layer'
 import { boundaryNear, draggedEnd, endEdge, markResized, markStretch, placedText, type MarkEnd, type PlacedText, type Stretch } from './mark-ends'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { watch } from './watch.svelte'
@@ -24,8 +25,10 @@ import { watch } from './watch.svelte'
 	→ KEY: the handles sit in a layer over the editor's canvas, outside the drawing editor: the editor never hears
 	  their presses. They are the view's chrome to the pages' clicks (`page-pointer.ts`) and to the end of a text
 	  selection (`popup-input.ts`), so pressing one neither lets go of the mark nor opens anything under it.
-	→ NOTE: the stand-in is let go a frame after the note takes the change, by which time the pages draw the
-	  note's copy: let go at once, the old mark showed for a frame.
+	→ NOTE: the stand-in is let go right after the note takes the change: the store tells the pages at once
+	  (`CompanionStore.change` calls its listeners), so they draw the note's copy before the next frame.
+	→ NOTE: a page whose text can't be read gives its marks no handles, and isn't read again for them until
+	  another PDF is opened (each redraw, on every camera frame, would read and log it again).
 */
 
 /** What the handles need from the view. */
@@ -82,13 +85,17 @@ export class MarkHandles {
 	#read: ReadText | null = null
 	/** The page text being read (which PDF and page), so it's asked for once. */
 	#reading: { pdf: OpenedPdf; page: number } | null = null
+	/** Pages whose text couldn't be read, per PDF (see the file's notes). */
+	#unread = new WeakMap<OpenedPdf, Set<number>>()
+	/** The last mark's words found (`markStretch`, a search of the page when it has no numbers), kept while it's the same. */
+	#found: { mark: HighlightAnnotation; text: PageText; stretch: Stretch | null } | null = null
 	#drag: Drag | null = null
 	#edge: EdgeScroll
 
 	constructor(private host: MarkHandlesHost) {
 		this.#edge = new EdgeScroll(
 			() => host.el.ownerDocument.defaultView,
-			() => host.el.querySelector('.oxidian-drawing-background')?.getBoundingClientRect() ?? null,
+			() => canvasBox(host.el),
 			(dx, dy) => host.pan(dx, dy),
 			(x, y) => this.#follow(x, y)
 		)
@@ -96,12 +103,12 @@ export class MarkHandles {
 
 	/** Shows the handles of the mark selected, following it, the camera and the pages, for as long as `owner` is loaded. */
 	listen(owner: Component): void {
-		const layer = this.host.el.createDiv({ cls: 'oxidian-pdf-handles', attr: { 'aria-hidden': 'true' } })
+		const { layer, remove } = handleLayer(this.host.el)
 		this.#layer = layer
 		for (const which of ['start', 'end'] as const) this.#handles[which] = this.#make(layer, which)
 		owner.register(() => {
 			this.cancel()
-			layer.remove()
+			remove()
 			this.#layer = null
 			this.#handles = {}
 		})
@@ -163,20 +170,14 @@ export class MarkHandles {
 	/** Places the handles at the ends of the mark selected (as dragged so far), or hides them. */
 	#draw(): void {
 		const layer = this.#layer
-		const canvas = this.host.el.querySelector<HTMLElement>('.oxidian-drawing-background')
 		const drag = this.#drag
 		const mark = drag?.mark ?? this.host.selected()
 		const pdf = this.host.opened()
 		// (The mark let go, or the PDF gone, while dragging: the drag is dropped with it.)
 		if (drag && (!pdf || pdf !== drag.read.pdf || this.host.selected()?.id !== drag.mark.id)) return void this.cancel()
 		const read = mark && pdf ? this.#textOf(pdf, mark.page) : null
-		const stretch = drag?.now ?? (mark && read ? markStretch(mark, read.text) : null)
-		if (!layer || !canvas || !mark || !read || !stretch) return void layer?.removeClass('is-shown')
-
-		// The layer lies exactly over the canvas, whose top-left is the camera's origin.
-		const around = this.host.el.getBoundingClientRect()
-		const box = canvas.getBoundingClientRect()
-		Object.assign(layer.style, { left: `${box.left - around.left}px`, top: `${box.top - around.top}px`, width: `${box.width}px`, height: `${box.height}px` })
+		const stretch = drag?.now ?? (mark && read ? this.#stretchOf(mark, read.text) : null)
+		if (!layer || !mark || !read || !stretch || !fitOverCanvas(layer, this.host.el)) return void layer?.removeClass('is-shown')
 		layer.addClass('is-shown')
 		for (const which of ['start', 'end'] as const) {
 			const handle = this.#handles[which]
@@ -195,11 +196,24 @@ export class MarkHandles {
 		}
 	}
 
-	/** The page's text and its characters placed, once read; null while it's being read (it draws again then). */
+	/** Where a mark's words are in its page's text (`markStretch`), found once while the mark and the text stay. */
+	#stretchOf(mark: HighlightAnnotation, text: PageText): Stretch | null {
+		const found = this.#found
+		if (found?.mark === mark && found.text === text) return found.stretch
+		const stretch = markStretch(mark, text)
+		this.#found = { mark, text, stretch }
+		return stretch
+	}
+
+	/**
+	 * The page's text and its characters placed, once read; null while it's being read (it draws again then), or
+	 * when it couldn't be (see the file's notes).
+	 */
 	#textOf(pdf: OpenedPdf, page: number): ReadText | null {
 		const read = this.#read
 		if (read?.pdf === pdf && read.page === page) return read
 		if (this.#reading?.pdf === pdf && this.#reading.page === page) return null
+		if (this.#unread.get(pdf)?.has(page)) return null
 		const reading = { pdf, page }
 		this.#reading = reading
 		pdf.texts.text(page).then(
@@ -211,7 +225,10 @@ export class MarkHandles {
 			},
 			(error: unknown) => {
 				if (this.#reading === reading) this.#reading = null
-				console.error(`[Oxidian] PDFs: page ${page}’s text could not be read, so its highlight has no handles`, error)
+				const unread = this.#unread.get(pdf) ?? new Set<number>()
+				unread.add(page)
+				this.#unread.set(pdf, unread)
+				console.error(`[Oxidian] PDFs: page ${page}’s text could not be read, so its highlights have no handles`, error)
 			}
 		)
 		return null
@@ -242,7 +259,7 @@ export class MarkHandles {
 		const mark = this.host.selected()
 		const pdf = this.host.opened()
 		const read = mark && pdf ? this.#textOf(pdf, mark.page) : null
-		const from = mark && read ? markStretch(mark, read.text) : null
+		const from = mark && read ? this.#stretchOf(mark, read.text) : null
 		const edge = read && from ? endEdge(read.placed, from, which) : null
 		const foot = edge && pdf && mark ? this.#screen(pdf, mark.page, edge.foot) : null
 		const head = edge && pdf && mark ? this.#screen(pdf, mark.page, edge.head) : null
@@ -293,12 +310,8 @@ export class MarkHandles {
 		const moved = drag.now.start !== drag.from.start || drag.now.end !== drag.from.end
 		if (moved) this.host.resize(drag.mark.id, drag.read.text, drag.now)
 		this.host.dragging(false)
-		const layer = drag.read.pdf.layer
-		const win = this.host.el.ownerDocument.defaultView
-		// (See the file's notes: the pages draw the note's copy before the next frame.)
-		// (Unless another drag has begun since, whose stand-in it is now.)
-		if (moved && win) win.requestAnimationFrame(() => this.#drag || layer.setStandIn(null))
-		else layer.setStandIn(null)
+		// (See the file's notes: the pages already draw the note's copy.)
+		drag.read.pdf.layer.setStandIn(null)
 		this.#draw()
 	}
 }

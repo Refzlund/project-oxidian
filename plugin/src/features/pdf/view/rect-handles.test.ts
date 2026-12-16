@@ -62,8 +62,9 @@ describe('an area moved in the note', () => {
 		expect(movedArea(mark, [0, 0, 5, 5], '#f4ecd8')).toEqual({ ...mark, rects: [[0, 0, 5, 5]] })
 	})
 
-	test('one undo step puts it back where it was, in its old paper', () => {
-		const cover = { id: 'c1', type: 'cover', page: 1, map: 0, rect: [10, 10, 50, 50], paper: '#ffffff' } as Annotation
+	test('one undo step puts it back where it was, in its old paper; the fixture is never changed in place', () => {
+		const cover = Object.freeze({ id: 'c1', type: 'cover', page: 1, map: 0, rect: Object.freeze([10, 10, 50, 50]), paper: '#ffffff' }) as unknown as Annotation
+		const before = structuredClone(cover)
 		const store = {
 			companion: { ...emptyCompanion(), annotations: [cover] } as Companion,
 			change(edit: (c: Companion) => Companion) {
@@ -73,8 +74,10 @@ describe('an area moved in the note', () => {
 		}
 		const history = new History<string>()
 		changeMarks(() => store, { recordStep: (step) => history.pushStep(step) }, (c) => ({ ...c, annotations: c.annotations.map((a) => movedArea(a, [20, 20, 60, 60], '#eeeeee')) }))
-		expect(store.companion.annotations).toEqual([{ ...cover, rect: [20, 20, 60, 60], paper: '#eeeeee' }])
-		history.undo('now')
-		expect(store.companion.annotations).toEqual([cover])
+		expect(store.companion.annotations).toEqual([{ ...before, rect: [20, 20, 60, 60], paper: '#eeeeee' }])
+		// (A step was taken back: the undo stops at it.)
+		expect(history.undo('now')).toBe('now')
+		expect(store.companion.annotations).toEqual([before])
+		expect(history.undo('now')).toBeNull()
 	})
 })

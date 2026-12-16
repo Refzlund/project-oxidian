@@ -6,7 +6,7 @@ import { elementAt } from '../../drawings/geometry'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
-import type { Annotation, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
+import type { Annotation, Companion, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { areaAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type AreaAnnotation } from './area-marks'
 import { AreaSelection } from './area-selection.svelte'
@@ -17,7 +17,7 @@ import { markStyleOf, selectsText } from './host-tools'
 import type { KeyCapture } from './keys-capture'
 import { withMarkResized, type Stretch } from './mark-ends'
 import { MarkHandles } from './mark-handles'
-import { changeMarks } from './mark-history'
+import { changeMarks, finishStep, type MarkChange } from './mark-history'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointer } from './page-pointer'
 import { popupKey, pressEndsSelection } from './popup-input'
@@ -57,9 +57,10 @@ import { watch } from './watch.svelte'
 	  undo (`mark-history.ts`), in one order with ink.
 	→ KEY: a highlight clicked has a handle at each end (`mark-handles.ts`): dragging one moves that end over the
 	  page's text, and the pop-up stays out of the way until it's let go. A cleared area or redaction mark
-	  selected alone is moved and resized the same way (`rect-handles.ts`): a cleared area moved takes the
-	  paper's colour around its new place, sampled as a new one's is. A redaction mark made from text keeps
-	  its shape: its words are what the redacted copy checks are gone.
+	  clicked is moved and resized the same way (`rect-handles.ts`): with Select, a press on it (not on a shape
+	  over it) moves it. A cleared area moved takes the paper's colour around its new place, sampled as a new
+	  one's is, once it's there. A redaction mark made from text keeps its shape: its words are what the
+	  redacted copy checks are gone.
 	→ KEY: with the pointer tool, a shape over a highlight or area is the editor's: clicking it selects the
 	  shape, never what's under it, or Delete would delete what the person doesn't see selected. A press
 	  elsewhere lets go of what was clicked, for the same reason.
@@ -126,10 +127,8 @@ export class Highlighter {
 	#handles: MarkHandles | null = null
 	/** One of them is held: the pop-up isn't placed meanwhile. */
 	#resizing = false
-	/** The handles on a cleared area or redaction mark selected alone; made when the view listens. */
+	/** The handles on a cleared area or redaction mark clicked; made when the view listens. */
 	#areaHandles: RectHandles | null = null
-	/** An area let go somewhere new, while its change is made (a cleared area's paper is sampled first). */
-	#placing: { id: string; rect: UserRect } | null = null
 
 	constructor(private host: HighlighterHost) {
 		this.#memory = readColourMemory(host.app.loadLocalStorage(colourMemoryKey))
@@ -185,9 +184,13 @@ export class Highlighter {
 			worldAt: (x, y) => this.host.context.worldAt(x, y),
 			pan: (dx, dy) => this.#pan(dx, dy),
 			preview: (target, rect) => this.#previewArea(target, rect),
-			moved: (target, rect) => void this.#placeArea(target, rect)
+			moved: (target, rect) => {
+				if (target.id) void this.moveArea(target.id, rect)
+			}
 		})
 		owner.register(this.#areaHandles.listen())
+		// (After `#pressed`, which keeps the area selected for a press on it.)
+		owner.registerDomEvent(el, 'pointerdown', (e) => this.#pressedOnArea(e), { capture: true })
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
 		owner.register(watch(() => this.host.opened()?.store.companion, () => this.#followHighlight()))
@@ -236,59 +239,64 @@ export class Highlighter {
 	/* ── Areas moved and resized (their handles, `rect-handles.ts`) ───────── */
 
 	/**
-	 * The cleared area or redaction mark selected alone, shown, while it can be moved: every cleared area, and a
-	 * redaction mark of one rectangle not made from text. Reads `$state`.
+	 * Moves or resizes a cleared area or redaction mark to a rectangle on its page, as one undo step. A cleared
+	 * area then takes the paper's colour around its new place, once sampled, as part of that same step
+	 * (`finishStep`); not when it has changed again by then. Says so when the note refuses it.
+	 * @returns once the paper is sampled (a test waits for it); the move itself is made at once
+	 */
+	async moveArea(id: string, rect: UserRect): Promise<void> {
+		const pdf = this.host.opened()
+		const area = pdf?.store.companion.annotations.find((a) => a.id === id && !a.unplaced)
+		if (!pdf || !area) return
+		let step: MarkChange[] = []
+		const edit = (companion: Companion) => ({ ...companion, annotations: companion.annotations.map((a) => (a.id === id ? movedArea(a, rect, null) : a)) })
+		if (!changeMarks(this.#store, this.host.session, edit, this.#refused, (changes) => (step = changes))) {
+			this.host.refused()
+			return
+		}
+		if (area.type !== 'cover') return
+		const paper = await pdf.layer.paperAround(area.page, rect).catch((error: unknown) => {
+			console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour around a cleared area moved; it keeps its own', error)
+			return null
+		})
+		const moved = step.find((change) => change.id === id)?.after
+		if (paper && moved && this.host.opened() === pdf) finishStep(pdf.store, step, movedArea(moved, rect, paper))
+	}
+
+	/**
+	 * The cleared area or redaction mark clicked (its pop-up open), shown, while it can be moved: every cleared
+	 * area, and a redaction mark of one rectangle not made from text. Reads `$state`.
+	 * → NOTE: not areas a marquee or Shift took: the editor's own elements may be selected with them, and only the
+	 *   editor moves those.
 	 */
 	#movableArea(): PageRect | null {
-		const id = this.popup.area?.id ?? (this.areas.ids.length === 1 ? this.areas.ids[0] : null)
+		const id = this.popup.area?.id
 		const area = id ? this.host.opened()?.store.companion.annotations.find((a) => a.id === id && !a.unplaced) : null
 		if (!area || this.host.hides(area)) return null
-		const rect = this.#placing?.id === area.id ? this.#placing.rect : null
-		if (area.type === 'cover') return { id: area.id, page: area.page, rect: rect ?? (area as CoverAnnotation).rect }
+		if (area.type === 'cover') return { id: area.id, page: area.page, rect: (area as CoverAnnotation).rect }
 		const mark = area as RedactionAnnotation
-		if (area.type === 'redaction' && mark.rects.length === 1 && !mark.text) return { id: area.id, page: area.page, rect: rect ?? mark.rects[0] }
+		if (area.type === 'redaction' && mark.rects.length === 1 && !mark.text) return { id: area.id, page: area.page, rect: mark.rects[0] }
 		return null
 	}
 
-	/** An area being dragged is drawn where it would go (null: as it is), and the pop-up keeps out of the way. */
+	/** An area being dragged is drawn where it would go (null: as the note has it), and the pop-up keeps out of the way. */
 	#previewArea(target: PageRect, rect: UserRect | null): void {
-		// (Let go somewhere new: it stays drawn there until the note has it, `#placeArea`.)
-		if (!rect && this.#placing?.id === target.id) return
 		const area = this.host.opened()?.store.companion.annotations.find((a) => a.id === target.id)
 		this.host.opened()?.layer.setStandIn(rect && area ? movedArea(area, rect, null) : null)
 		this.#holdPopup(!!rect)
 	}
 
 	/**
-	 * An area let go somewhere new: moved there in the note, as one undo step. A cleared area takes the paper's
-	 * colour around its new place, sampled first, while it stays drawn there; says so when the note refuses it.
+	 * A press with Select on the editor's canvas over the area clicked (not on a shape over it, nor with Shift,
+	 * which adds to the selection): the area's handles take it, to move it, and the editor never hears it.
 	 */
-	async #placeArea(target: PageRect, rect: UserRect): Promise<void> {
-		const pdf = this.host.opened()
-		const id = target.id
-		if (!pdf || !id) return
-		this.#placing = { id, rect }
-		const cover = pdf.store.companion.annotations.some((a) => a.id === id && a.type === 'cover')
-		const paper = cover
-			? await pdf.layer.paperAround(target.page, rect).catch((error: unknown) => {
-					console.error('[Oxidian] PDFs: couldn’t sample the paper’s colour around a cleared area moved; it keeps its own', error)
-					return null
-				})
-			: null
-		if (this.host.opened() === pdf) {
-			const accepted = changeMarks(this.#store, this.host.session, (companion) => ({ ...companion, annotations: companion.annotations.map((a) => (a.id === id ? movedArea(a, rect, paper) : a)) }), this.#refused)
-			if (!accepted) this.host.refused()
-		}
-		// (A frame on, the pages draw the note's copy: the stand-in goes, and the handles follow the note.)
-		const done = () => {
-			if (this.#placing?.id === id) this.#placing = null
-			pdf.layer.setStandIn(null)
-			this.#holdPopup(false)
-			this.#areaHandles?.redraw()
-		}
-		const win = this.host.el.ownerDocument.defaultView
-		if (win) win.requestAnimationFrame(done)
-		else done()
+	#pressedOnArea(e: PointerEvent): void {
+		const target = this.#movableArea()
+		const onCanvas = (e.target as Element | null)?.closest?.('.oxidian-drawing-canvas, .oxidian-drawing-background')
+		if (!target || !onCanvas || e.shiftKey || this.host.session.activeTool !== 'select') return
+		const world = this.host.context.worldAt(e.clientX, e.clientY)
+		if (!world || this.#markUnder(world)?.id !== target.id) return
+		if (this.#areaHandles?.pressInside(e)) e.stopPropagation()
 	}
 
 	/** Closes the pop-up and lets go of a selected highlight or areas; `clearText` also clears the selected text. */
