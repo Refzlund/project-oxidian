@@ -3,6 +3,7 @@ import { strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
+import type { PaperArea } from '../../drawings/paper-split'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
 import { isScannedPage, paperColour as borderColour, ringPixels, sampleRegion } from '../core/paper'
 import type { Annotation, PageGeometry, UserRect } from '../core/types'
@@ -120,6 +121,8 @@ export class PageLayer implements DrawingBackground {
 	#filterId = `oxidian-pdf-paper-${++layers}`
 	#slots: Box[] = []
 	#rotations: number[] = []
+	/** Every page's paper (`paperAreas`), kept while the slots and the paper stay the same. */
+	#areas: { slots: Box[]; paper: HighlightPaper; areas: PaperArea[] } | null = null
 	#geometries: PageGeometry[] = []
 	#annotations: readonly Annotation[] = []
 	/** The highlight selected in the view (outlined), or null. */
@@ -287,6 +290,18 @@ export class PageLayer implements DrawingBackground {
 	/** The paper under a world point as a highlight's palette has it (sepia apart from other light paper); null beside the pages. */
 	highlightPaperAt(x: number, y: number): HighlightPaper | null {
 		return slotAt(this.#slots, x, y) >= 0 ? highlightPaperOf(this.options.mode, this.options.theme.dark) : null
+	}
+
+	/**
+	 * Every page's paper in world units, for ink that crosses a page's edge (`drawings/paper-split.ts`): the
+	 * same array until the pages move or their paper changes. (Every page has the same paper now: the look is
+	 * the PDF's; the areas carry it per page so pages with papers of their own need nothing more.)
+	 */
+	paperAreas(): readonly PaperArea[] {
+		const paper = highlightPaperOf(this.options.mode, this.options.theme.dark)
+		const kept = this.#areas?.slots === this.#slots && this.#areas.paper === paper
+		if (!kept) this.#areas = { slots: this.#slots, paper, areas: this.#slots.map(({ x, y, w, h }) => ({ x, y, w, h, paper })) }
+		return this.#areas!.areas
 	}
 
 	/** The PDF link under a world point, on a page whose links have been read (every page near the view). */

@@ -122,6 +122,7 @@
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
+	import { splitOf, themeOf, type PaperPart } from './paper-split'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
 	import DrawingScrollbars from './DrawingScrollbars.svelte'
@@ -4419,6 +4420,20 @@
 		return el.angle ? `rotate(${el.angle} ${el.x + el.w / 2} ${el.y + el.h / 2})` : undefined
 	}
 
+	/** The element's turn undone: a clip given in world units, for something drawn inside its turned group. */
+	function untransformOf(el: DrawingElement): string | undefined {
+		return el.angle ? `rotate(${-el.angle} ${el.x + el.w / 2} ${el.y + el.h / 2})` : undefined
+	}
+
+	/**
+	 * How an element is drawn over the host's paper (`paper-split.ts`): null to draw it once, else once per
+	 * paper it lies on. Reads the host's `paperAreas`, so it's asked again when the pages' paper changes.
+	 */
+	const paperSplit = (el: DrawingElement): PaperPart[] | null => (session.host.paperAreas ? splitOf(el, session.host.paperAreas()) : null)
+
+	/** The id of a split element's part's clip (and the suffix of its other ids, which must not repeat). */
+	const partId = (id: string, part: PaperPart | null) => (part ? `${id}-${part.paper ?? 'beside'}` : id)
+
 	function pathPoints(el: PathElement): string {
 		return absolutePoints(el)
 			.map((p) => `${p.x},${p.y}`)
@@ -5730,13 +5745,22 @@
 	{/if}
 {/snippet}
 
-{#snippet element(el: DrawingElement)}
+<!-- An element; `part`, one part of one split at a page's edge (`paper-split.ts`): in that part's paper, clipped to it. -->
+{#snippet element(el: DrawingElement, part: PaperPart | null = null)}
 	{@const errors = bindErrors.get(el.id)}
-	{@const paper = paperOf(el, session.host)}
+	{@const paper = part ? themeOf(part.paper) : paperOf(el, session.host)}
 	<!-- (A highlighter's paint follows the paper under it: over paper its opacity is its fill's, `paper.ts`.) -->
-	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, highlightPaperOf(el, session.host)) : null}
-	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
-	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1}>
+	{@const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, part ? part.paper : highlightPaperOf(el, session.host)) : null}
+	{@const clip = part ? `url(#${uid}-paper-${partId(el.id, part)})` : undefined}
+	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.)
+	     (A part's clip is on the group, but a highlighter's is on its own path: a clipped group would keep its
+	     blend from reaching the page.) -->
+	<g class={['oxidian-drawing-el', paperClass(paper), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={highlighter?.opacity ?? el.opacity ?? 1} clip-path={highlighter ? undefined : clip}>
+		{#if part}
+			<clipPath id={`${uid}-paper-${partId(el.id, part)}`} clipPathUnits="userSpaceOnUse">
+				<path d={part.clip} clip-rule="evenodd" transform={highlighter ? untransformOf(el) : undefined} />
+			</clipPath>
+		{/if}
 		{#if el.type === 'rectangle'}
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
@@ -5880,7 +5904,7 @@
 				{/if}
 				{#if dashes}
 					<!-- Dashes cut along the middle line, so the ink keeps its own width in each dash. -->
-					<mask id={`${uid}-dash-${el.id}`}>
+					<mask id={`${uid}-dash-${partId(el.id, part)}`}>
 						<path d={centre.open} fill="none" stroke="white" stroke-width={el.size * 1.3} stroke-dasharray={dashes.join(' ')} stroke-linecap="round" />
 					</mask>
 				{/if}
@@ -5890,11 +5914,24 @@
 					fill-opacity={highlighter?.fillOpacity}
 					class={{ 'is-highlighter': el.highlighter }}
 					filter={el.brush === 'pencil' ? `url(#${uid}-pencil)` : undefined}
-					mask={dashes ? `url(#${uid}-dash-${el.id})` : undefined}
+					mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}
+					clip-path={highlighter ? clip : undefined}
 				/>
 			</g>
 		{/if}
 	</g>
+{/snippet}
+
+<!-- An element as shown: drawn once, or (crossing a page's edge, over a host's paper) once per paper it lies on. -->
+{#snippet shownElement(el: DrawingElement)}
+	{@const parts = paperSplit(el)}
+	{#if parts}
+		{#each parts as part (part.paper)}
+			{@render element(el, part)}
+		{/each}
+	{:else}
+		{@render element(el)}
+	{/if}
 {/snippet}
 
 <!-- A mind map's branches (`mindmap.ts`), under everything else. -->
@@ -5964,7 +6001,7 @@
 		{@render pencilFilter()}
 		{@render mindBranchesOf(branches)}
 		{#each shown as el (el.id)}
-			{@render element(el)}
+			{@render shownElement(el)}
 		{/each}
 		{@render foldButtonsOf(foldButtons)}
 	</svg>
@@ -6028,7 +6065,7 @@
 			<g transform={`translate(${camera.x} ${camera.y}) scale(${camera.zoom})`}>
 				{@render mindBranchesOf(branches)}
 				{#each shown as el (el.id)}
-					{@render element(el)}
+					{@render shownElement(el)}
 				{/each}
 				{@render foldButtonsOf(foldButtons)}
 				{#if session.commentTarget && shownById.get(session.commentTarget)}
@@ -6061,10 +6098,21 @@
 					</foreignObject>
 				{/if}
 				{#if liveD}
-					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved.) -->
-					{@const paper = session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
-					{@const ink = tool === 'highlighter' ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null).fill : strokeCss(style.stroke)}
-					<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
+					{@const highlighting = tool === 'highlighter'}
+					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved; across
+					     a page's edge, split as it will be, each part clipped to its paper, `paper-split.ts`.) -->
+					{@const parts = paperSplit({ id: 'live', type: 'stroke', ...liveBounds(), points: [], size: livePenSize(), stroke: highlighting ? highlighterInk(style.stroke) : style.stroke, highlighter: highlighting })}
+					{#each parts ?? [null] as part (part ? (part.paper ?? 'beside') : 'whole')}
+						{@const paper = part ? themeOf(part.paper) : session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
+						{@const highlight = part ? part.paper : session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null}
+						{@const ink = highlighting ? highlighterPaint({ stroke: highlighterInk(style.stroke) }, highlight).fill : strokeCss(style.stroke)}
+						{#if part}
+							<clipPath id={`${uid}-live-paper-${part.paper ?? 'beside'}`} clipPathUnits="userSpaceOnUse">
+								<path d={part.clip} clip-rule="evenodd" />
+							</clipPath>
+						{/if}
+						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} clip-path={part ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
+					{/each}
 				{/if}
 			</g>
 
