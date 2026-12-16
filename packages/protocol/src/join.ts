@@ -312,7 +312,9 @@ function jsonObject(line: string): Record<string, unknown> | null {
 function seedLine(raw: Record<string, unknown> | null): SetupSeedLine | null {
 	if (!raw) return null;
 	const { fileId, path, kind, version, hash, size, mtime } = raw;
-	if (typeof fileId !== 'string' || !FILE_ID.test(fileId) || typeof path !== 'string' || !v.safeParse(VaultPathSchema, path).success) return null;
+	// `\` is refused too: the server's paths never hold one, and on Windows it would step through folders (`a\..\b`).
+	if (typeof fileId !== 'string' || !FILE_ID.test(fileId) || typeof path !== 'string' || path.includes('\\')) return null;
+	if (!v.safeParse(VaultPathSchema, path).success) return null;
 	if ((kind !== 'blob' && kind !== 'note') || !isCount(version) || version < 1) return null;
 	if (typeof hash !== 'string' || !HEX64.test(hash) || !isCount(size) || !isCount(mtime)) return null;
 	return { fileId, path, kind, version, hash, size, mtime };

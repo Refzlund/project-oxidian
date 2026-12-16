@@ -32,11 +32,6 @@ export interface LiveNote {
 	level: 'read' | 'edit';
 	/** Called when the server closes the note for this device (it became hidden or was deleted). */
 	onClosed(fn: (reason: string) => void): void;
-	/**
-	 * The note's text as this device last took it in from the disk (its agreed text) when it was opened: what an
-	 * editor showing more than this holds typing the document doesn't have yet.
-	 */
-	readonly read: string;
 	close(): void;
 }
 
@@ -294,6 +289,8 @@ export class NoteDocs {
 	 */
 	async sync(fileId: string): Promise<{ received: number; sent: number; changed: boolean }> {
 		const traffic = { received: 0, sent: 0, changed: false };
+		// An edit made while the requests are out may have missed what went up: the note stays dirty then.
+		const editedBefore = this.edited.get(fileId);
 		const changed = (_update: Uint8Array, origin: unknown) => {
 			if (origin === REMOTE) traffic.changed = true;
 		};
@@ -326,7 +323,8 @@ export class NoteDocs {
 				traffic.changed ||= adopted.changed;
 			}
 		}
-		this.dirty.delete(fileId);
+		if (this.edited.get(fileId) === editedBefore) this.dirty.delete(fileId);
+		else this.scheduleFlush();
 		if (this.progress) {
 			this.progress.downloaded.bytes += traffic.received;
 			this.progress.uploaded.bytes += traffic.sent;
@@ -455,8 +453,7 @@ export class NoteDocs {
 	}
 
 	async open(fileId: string): Promise<LiveNote> {
-		const opened = joinTexts(await this.texts(fileId));
-		const read = (await this.store.get<string>(`text:${fileId}`)) ?? opened;
+		await this.texts(fileId);
 		let live = this.live.get(fileId);
 		if (!live) {
 			const presence = new Y.Doc();
@@ -502,7 +499,6 @@ export class NoteDocs {
 		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
 		return {
 			fileId,
-			read,
 			get doc() {
 				return first();
 			},

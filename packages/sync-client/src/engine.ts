@@ -207,7 +207,19 @@ export class SyncEngine {
 		// cap (or with the note gone), in .oxidian/unsaved/ under a name of its own: never thrown away.
 		this.notes.layoutConflict = (fileId, text) =>
 			this.enqueue(async () => {
-				await this.keepAside(this.tree.byFile(fileId)?.path ?? null, `${fileId}.md`, text);
+				const rec = this.tree.byFile(fileId);
+				try {
+					if (!rec) throw new Error('gone');
+					const copy = await conflictPath(this.ctx, rec.path);
+					await this.ports.fs.writeText(copy, text);
+					this.events.emit('conflict', { path: rec.path, copy });
+				} catch (e) {
+					const path = rec?.path ?? `${fileId}.md`;
+					const copy = `.oxidian/unsaved/${conflictName(path, this.ctx.label, '', this.ctx.clock.now())}`;
+					await this.ports.fs.writeText(copy, text);
+					this.events.emit('unsaved', { path, copy });
+					if (e instanceof ConflictCapError) this.conflictCapped(e);
+				}
 			});
 		this.notes.progress = this.progressOf;
 		this.events.on('error', ({ message, path }) => {
@@ -1688,15 +1700,13 @@ export class SyncEngine {
 		this.queuePass();
 	}
 
-	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */
-	async openNote(path: string): Promise<LiveNote | null> {
-		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
-		await this.ready;
-		// A placeholder is downloaded first: opening is what "on demand" waits for.
-		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
-		const rec = this.tree.get(path);
-		if (!rec || rec.kind !== 'note' || rec.placeholder) return null;
-		const fileId = rec.fileId;
+	/**
+	 * @description Before a note's first editor binds: its document gets the server's state if it has none here, and
+	 *   whatever is on disk now (a save or another app's change not yet read). From then on the editor owns the file,
+	 *   and the document is written back over it on close.
+	 * @returns false when the note mustn't open now (no state to be had, or it waits past a conflict cap)
+	 */
+	private async readInForOpening(path: string, fileId: string): Promise<boolean> {
 		// A note with a record but no Yjs state here (imported from the setup program's list, kept through a folder
 		// reset, or taken from a shared store) would open EMPTY until the server answers, and an editor bound to that
 		// writes the empty text back over the note. Its state comes first; when it can't be had (offline), the note
@@ -1705,14 +1715,12 @@ export class SyncEngine {
 			try {
 				await this.notes.sync(fileId);
 			} catch (e) {
-				// RECOVER: `null` is "not synced yet" to the binding. Offline (or the server's limits) is expected and
-				// not reported; anything else is.
+				// RECOVER: not opened is "not synced yet" to the binding. Offline (or the server's limits) is expected
+				// and not reported; anything else is.
 				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
-				return null;
+				return false;
 			}
 		}
-		// Whatever is on disk now (a save or another app's change not yet read) goes into the document first:
-		// from here on the editor owns the file, and the document is written back over it on close.
 		try {
 			try {
 				await syncNoteLocal(this.ctx, path, true);
@@ -1732,10 +1740,26 @@ export class SyncEngine {
 			// document (it would be written over the file on close). It opens as an ordinary file.
 			if (e instanceof ConflictCapError && e.kind !== 'pass') {
 				this.conflictCapped(e);
-				return null;
+				return false;
 			}
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 		}
+		return true;
+	}
+
+	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */
+	async openNote(path: string): Promise<LiveNote | null> {
+		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.
+		await this.ready;
+		// A placeholder is downloaded first: opening is what "on demand" waits for.
+		if (this.tree.get(path)?.placeholder) await this.downloadNow(path);
+		const rec = this.tree.get(path);
+		if (!rec || rec.kind !== 'note' || rec.placeholder) return null;
+		const fileId = rec.fileId;
+		// → KEY: a note an editor already holds is never read in from the disk again: the document is ahead of the
+		//   file (typing reaches the file only through the editor's saves), so the disk can only be older. A second
+		//   pane gets the document as it is.
+		if (!this.ctx.held.has(fileId) && !(await this.readInForOpening(path, fileId))) return null;
 		if (this.tree.get(path)?.fileId !== fileId) return null;
 		this.ctx.held.add(fileId);
 		this.opens.set(fileId, (this.opens.get(fileId) ?? 0) + 1);
@@ -1837,38 +1861,6 @@ export class SyncEngine {
 			this.ctx.adoptConfig = false;
 			await this.ports.store.set('config-settled', true);
 			if (this.ctx.configAdopted.length) this.events.emit('config-adopted', { files: [...new Set(this.ctx.configAdopted.splice(0))], backup: CONFIG_BACKUP });
-		}
-	}
-
-	/**
-	 * @description Keeps `text` beside the note at `path` as a conflict copy, which syncs like any file (an editor's
-	 *   typing that couldn't be merged when it bound, say). Never thrown away: past a conflict cap it goes to
-	 *   `.oxidian/unsaved/` instead, which never syncs.
-	 * @returns where it was kept
-	 */
-	keepConflictCopy(path: string, text: string): Promise<string> {
-		return new Promise((resolve, reject) => this.enqueue(() => this.keepAside(path, path, text).then(resolve, reject)));
-	}
-
-	/**
-	 * @description `keepConflictCopy`'s work, in the queue: a conflict copy of `path`, or with no path (the note is
-	 *   gone) or past a cap, a file in `.oxidian/unsaved/` named after `name`.
-	 * @returns where it was kept
-	 */
-	private async keepAside(path: string | null, name: string, text: string): Promise<string> {
-		try {
-			if (!path) throw new Error('gone');
-			const copy = await conflictPath(this.ctx, path);
-			await this.ports.fs.writeText(copy, text);
-			this.events.emit('conflict', { path, copy });
-			return copy;
-		} catch (e) {
-			// RECOVER: the text goes where it can't clash with anything; the person is told where.
-			const copy = `.oxidian/unsaved/${conflictName(path ?? name, this.ctx.label, '', this.ctx.clock.now())}`;
-			await this.ports.fs.writeText(copy, text);
-			this.events.emit('unsaved', { path: path ?? name, copy });
-			if (e instanceof ConflictCapError) this.conflictCapped(e);
-			return copy;
 		}
 	}
 

@@ -229,6 +229,8 @@ describe('the setup program\'s file list', () => {
 			line({ path: '/a.md' }),
 			line({ path: 'a/../b.md' }),
 			line({ path: '' }),
+			line({ path: 'a\\..\\b.md' }),
+			line({ path: 'Notes\\a.md' }),
 			line({ kind: 'folder' }),
 			line({ version: 0 }),
 			line({ version: 1.5 }),

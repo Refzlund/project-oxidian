@@ -128,6 +128,8 @@ export class SyncController {
 		const refresh = () => void this.bindings.refresh()
 		plugin.registerEvent(app.workspace.on('file-open', refresh))
 		plugin.registerEvent(app.workspace.on('layout-change', refresh))
+		// An editor waiting for its typing to be saved binds once the save is on disk (see EditorBindings).
+		plugin.registerEvent(app.vault.on('modify', (file) => this.bindings.fileSaved(file.path)))
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))

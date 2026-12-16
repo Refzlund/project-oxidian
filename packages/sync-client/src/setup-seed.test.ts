@@ -148,4 +148,20 @@ describe("the setup program's list, imported", () => {
 		expect(await env.store.get(SETUP_SEED_DONE)).toBe(true);
 		expect(env.errors).toEqual([{ message: "Couldn't delete the setup program's file list: locked", path: SETUP_SEED_FILE }]);
 	});
+
+	test('a line the disk refuses to be asked about is not proven, reported, and the rest of the list goes on', async () => {
+		const env = engine();
+		const bad = await wrote(env, 'Notes/bad.md', 'bad\n');
+		const good = await wrote(env, 'Notes/good.md', 'good\n');
+		seed(env, [bad, good]);
+		const stat = env.fs.stat.bind(env.fs);
+		env.fs.stat = async (path) => {
+			if (path === 'Notes/bad.md') throw new Error('outside the vault');
+			return stat(path);
+		};
+		expect(await importSetupSeed(env.ctx, device)).toBe(1);
+		expect(recorded(env)).toEqual([`Notes/good.md=${good.fileId}`]);
+		expect(env.errors).toEqual([{ message: "Setup's file list: outside the vault", path: 'Notes/bad.md' }]);
+		expect(env.fs.files.has(SETUP_SEED_FILE)).toBe(false);
+	});
 });
