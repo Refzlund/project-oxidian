@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { colorNames } from '../../shared/colors'
 import type { BoxElement } from './model'
-import { newSticky, stickyDefaults, stickyFit, type MeasureLabel } from './sticky'
+import { fitStickies, newSticky, stickyDefaults, stickyFit, type MeasureLabel } from './sticky'
 
 /** A 200 × 200 sticky note at (0, 0) with some text, or as `over` says. */
 const note = (over: Partial<BoxElement> = {}): BoxElement => ({ ...newSticky('s', 100, 100), text: 'Buy milk', ...over })
@@ -67,5 +67,25 @@ describe('fitting its text', () => {
 		const measure = fakeMeasure(100)
 		expect(stickyFit(note({ text: '' }), measure)).toEqual({ fontSize: 20, h: 200 })
 		expect(measure.widths).toEqual([])
+	})
+})
+
+describe('fitting every sticky note', () => {
+	// (Ten units tall per character at any size and width: long texts overflow the 200-tall note.)
+	const tall: MeasureLabel = () => 10
+	const long: MeasureLabel = (fontSize) => fontSize * 20
+
+	test('a note that fits is left as it is, and so is the array (mutant: always copied)', () => {
+		const els = [newSticky('a', 0, 0), { ...newSticky('b', 300, 0), text: 'hi' }]
+		expect(fitStickies(els, () => tall)).toBe(els)
+	})
+
+	test('a note whose text overflows shrinks its text, then grows; other shapes are untouched', () => {
+		const rect: BoxElement = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 10, h: 10, text: 'x' }
+		const note = { ...newSticky('n', 0, 0), text: 'a long text' }
+		const out = fitStickies([rect, note], () => long)
+		expect(out[0]).toBe(rect)
+		// At 12 the text is 240 tall: past the 192 of room, so the note grows to 240 + 8.
+		expect(out[1]).toMatchObject({ fontSize: 12, h: 248 })
 	})
 })

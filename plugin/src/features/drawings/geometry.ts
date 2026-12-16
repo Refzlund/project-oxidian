@@ -1,4 +1,7 @@
 import { nearestAlong, pointAlong } from './line-label'
+// (Both import this file back: only functions cross, called after every module has loaded.)
+import { arcHits, isArc } from './ellipse-arc'
+import { polygonHits } from './polygon'
 import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type Attachment, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
@@ -142,6 +145,8 @@ function nearOutline(el: DrawingElement, p: Point, tolerance: number): boolean {
 
 /** Whether a click at `p` picks the element. Unfilled shapes without text are only picked near their outline. */
 export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
+	// A closed line is a polygon: picked by its outline, and inside it when filled (`polygon.ts`).
+	if (isPath(el) && el.closed) return polygonHits(el, p, tolerance, !!el.fill && el.fill !== 'none')
 	if (isPath(el) || isStroke(el)) {
 		// The points are kept unturned, and drawn turned about the centre.
 		p = local(el, p)
@@ -160,6 +165,8 @@ export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
 		return onLabel || nearOutline(el, p, tolerance)
 	}
 	const filled = !!el.fill && el.fill !== 'none'
+	// A slice of an ellipse: only its part, not the whole ellipse (`ellipse-arc.ts`).
+	if (isArc(el)) return arcHits(el, p, tolerance, filled || hasWords(el.text))
 	if ((filled || hasWords(el.text)) && insideShape(el, p)) return true
 	return nearOutline(el, p, tolerance)
 }

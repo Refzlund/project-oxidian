@@ -1,5 +1,5 @@
 import type { ColorName } from '../../shared/colors'
-import { hasWords, type BoxElement, type TextAlign, type VerticalAlign } from './model'
+import { hasWords, type BoxElement, type DrawingElement, type TextAlign, type VerticalAlign } from './model'
 
 /*
 	──────────────────────────────
@@ -80,4 +80,23 @@ export function stickyFit(el: BoxElement, measure: MeasureLabel): StickyFit {
 	for (let fontSize = stickyFontMax; fontSize >= stickyFontMin; fontSize--) if (measure(fontSize, width) <= room) return { fontSize, h: el.h }
 	// (Taller than it is by construction: the text overflowed `room` at this size.)
 	return { fontSize: stickyFontMin, h: Math.ceil(measure(stickyFontMin, width) + 2 * labelPadY) }
+}
+
+/**
+ * @description Every sticky note fitted to its text (`stickyFit`): its font size and height kept as they are
+ *   when they already fit. The same array when no note changed, so the editor can apply it on each change.
+ * @param measureFor - how to measure a note's text (`MeasureLabel`), given the note
+ */
+export function fitStickies(elements: DrawingElement[], measureFor: (el: BoxElement) => MeasureLabel): DrawingElement[] {
+	let changed = false
+	const out = elements.map((el) => {
+		if (el.type !== 'rectangle' || !el.sticky) return el
+		const box = el as BoxElement
+		const fit = stickyFit(box, measureFor(box))
+		const fontSize = box.fontSize ?? stickyFontMax
+		if (fit.fontSize === fontSize && fit.h === box.h) return el
+		changed = true
+		return { ...box, fontSize: fit.fontSize, h: fit.h }
+	})
+	return changed ? out : elements
 }
