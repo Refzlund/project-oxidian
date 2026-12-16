@@ -482,6 +482,12 @@ export class SheetView extends TextFileView implements LiveHost {
 		const base = this.#diskText
 		this.#diskText = text
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		if (live.readOnly) {
+			// A reader's change (the properties sidebar) can't be sent, and the note is written back from the live
+			// document when it closes: said now, rather than lost without a word then.
+			new Notice(`Oxidian: you can only read ${file.basename}, so this change to it isn't kept.`)
+			return
+		}
 		const merged = merge3(base, this.data, text)
 		if ('text' in merged) {
 			const next = readSheetNote(merged.text).spreadsheet

@@ -552,3 +552,14 @@ test("someone who may only read a live drawing can't write comments into it (the
 	view.liveAttach(null)
 	expect(view.cannotWriteComments()).toBeNull()
 })
+
+test("a reader's edit of a live drawing's file (the properties sidebar) isn't taken in, where it would be lost unsaid", async () => {
+	const { view, vault } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+	const { Awareness } = await import('y-protocols/awareness')
+	const Y = await import('yjs')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	const before = view.liveText()
+	vault.outside('Sketch', before.replace('oxidian-drawing: true\n', 'oxidian-drawing: true\nstatus: done\n'))
+	await Bun.sleep(20)
+	expect(view.liveText()).toBe(before)
+})

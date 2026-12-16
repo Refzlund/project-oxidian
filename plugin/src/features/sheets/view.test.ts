@@ -656,3 +656,12 @@ test("someone who may only read a live spreadsheet can't write comments into it 
 	await expect(view.writeComments({ section: () => [{ from: 0, to: 0, insert: 'x' }] } as never)).rejects.toThrow('only read')
 	expect(vault.disk('Budget')).toBe(noteText({ A1: '1' }))
 })
+
+test("a reader's edit of a live spreadsheet's file (the properties sidebar) isn't taken in, where it would be lost unsaid", async () => {
+	const { view, vault } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+	view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: true })
+	const before = view.liveText()
+	vault.outside('Budget', before.replace('oxidian-sheet: true\n', 'oxidian-sheet: true\nstatus: done\n'))
+	await Bun.sleep(20)
+	expect(view.liveText()).toBe(before)
+})
