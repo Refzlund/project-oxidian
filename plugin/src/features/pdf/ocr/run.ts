@@ -6,7 +6,7 @@
 	languages, make sure the files are in the plugin's folder (asking first on a metered connection on
 	Android), start the engine, and picture pages for it.
 
-	→ KEY: OCR is unavailable until its release is published (`assets.ts`); callers check `ocrAvailable()`
+	→ KEY: OCR is offered only while its release is pinned whole (`assets.ts`): callers check `ocrAvailable()`
 	  before offering it, and `startOcr` refuses with `OcrUnavailable('not-published')` otherwise.
 	→ KEY: the engine (`engine.ts`, which pulls in tesseract.js) is reached through `import()`.
 */

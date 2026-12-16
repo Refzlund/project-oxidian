@@ -24,8 +24,9 @@
 	  this worker has a Node `process`, and the engine script (Emscripten) then runs in its NODE mode
 	  (`require('fs')` rather than `fetch`). Its WASM is inside the script, so nothing should be read from
 	  disk either way, but that mode is untested here: check it on desktop before relying on it.
-	→ NOTE: never run in tests: Bun has no Web Worker that can load these scripts, and the models aren't
-	  installed. `engine.test.ts` checks the bootstrap and the options tesseract.js is given.
+	→ NOTE: never run in tests: Bun has no Web Worker that can load these scripts. `engine.test.ts` checks
+	  the bootstrap and the options tesseract.js is given; `real-engine.test.ts` runs the release's engine
+	  itself (without this worker) on a rendered page, when it is given the release's English model.
 */
 
 import type { OcrFiles } from './download'
