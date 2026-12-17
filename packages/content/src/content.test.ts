@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { checkStructured, chunkStream, contentHash, createChunker, merge3, sha256 } from './index';
+import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, sha256 } from './index';
 
 const small = { min: 64, avg: 256, max: 1024 };
 
@@ -175,6 +175,61 @@ describe('merge3 comments rule', () => {
 
 	test('the line-ending retry is used only for comments: other merges are unchanged', () =>
 		expect(merge3('a\nb', 'a\nbX', 'a\nb\nc')).toEqual({ conflict: true }));
+});
+
+describe('rebaseLines (moving one side’s edits onto the other’s newer text)', () => {
+	const base = 'a\nb\nc\nd\ne\n';
+
+	test('changes to neighbouring lines both apply, where merge3 clashes', () => {
+		expect(merge3(base, 'a\nB\nc\nd\ne\n', 'a\nb\nC\nd\ne\n')).toEqual({ conflict: true });
+		expect(rebaseLines(base, 'a\nB\nc\nd\ne\n', 'a\nb\nC\nd\ne\n')).toEqual({ text: 'a\nB\nC\nd\ne\n' });
+		// Either side first, and a deletion next to a change.
+		expect(rebaseLines(base, 'a\nb\nC\nd\ne\n', 'a\nB\nc\nd\ne\n')).toEqual({ text: 'a\nB\nC\nd\ne\n' });
+		expect(rebaseLines(base, 'a\nc\nd\ne\n', 'a\nb\nC\nd\ne\n')).toEqual({ text: 'a\nC\nd\ne\n' });
+	});
+
+	test('an insertion right before or after a line the other side changed keeps both', () => {
+		expect(rebaseLines(base, 'a\nb\nnew\nc\nd\ne\n', 'a\nb\nC\nd\ne\n')).toEqual({ text: 'a\nb\nnew\nC\nd\ne\n' });
+		expect(rebaseLines(base, 'a\nb\nC\nd\ne\n', 'a\nb\nnew\nc\nd\ne\n')).toEqual({ text: 'a\nb\nnew\nC\nd\ne\n' });
+		expect(rebaseLines(base, 'a\nb\nc\nnew\nd\ne\n', 'a\nb\nC\nd\ne\n')).toEqual({ text: 'a\nb\nC\nnew\nd\ne\n' });
+	});
+
+	test('two insertions at one place are both kept, theirs first; the same insertion once', () => {
+		expect(rebaseLines(base, 'a\nmine\nb\nc\nd\ne\n', 'a\ntheirs\nb\nc\nd\ne\n')).toEqual({ text: 'a\ntheirs\nmine\nb\nc\nd\ne\n' });
+		expect(rebaseLines(base, 'a\nsame\nb\nc\nd\ne\n', 'a\nsame\nb\nc\nd\nE\n')).toEqual({ text: 'a\nsame\nb\nc\nd\nE\n' });
+	});
+
+	test('far apart, and one side unchanged, as merge3', () => {
+		expect(rebaseLines(base, 'A\nb\nc\nd\ne\n', 'a\nb\nc\nd\nE\n')).toEqual({ text: 'A\nb\nc\nd\nE\n' });
+		expect(rebaseLines(base, base, 'x\n')).toEqual({ text: 'x\n' });
+		expect(rebaseLines(base, 'x\n', base)).toEqual({ text: 'x\n' });
+	});
+
+	test('both sides changing one line differently is a clash, also inside a longer change of the other side', () => {
+		expect(rebaseLines(base, 'a\nX\nc\nd\ne\n', 'a\nY\nc\nd\ne\n')).toEqual({ conflict: true });
+		expect(rebaseLines(base, 'a\nX\nc\nd\ne\n', 'a\nY\nZ\nd\ne\n')).toEqual({ conflict: true });
+		// An insertion inside a stretch the other side replaced has nowhere to go.
+		expect(rebaseLines(base, 'a\nb\nnew\nc\nd\ne\n', 'a\nB\nC\nd\ne\n')).toEqual({ conflict: true });
+		// The same change of one line on both sides is no clash.
+		expect(rebaseLines(base, 'a\nX\nc\nd\ne\n', 'a\nX\nc\nd\nE\n')).toEqual({ text: 'a\nX\nc\nd\nE\n' });
+	});
+
+	test('a last line without a line ending appended to on both sides: both lines kept, no ending added', () => {
+		expect(rebaseLines('a\nb', 'a\nb\nc', 'a\nb\nd')).toEqual({ text: 'a\nb\nd\nc' });
+		expect(rebaseLines('a\nb', 'a\nb\nc\n', 'A\nb')).toEqual({ text: 'A\nb\nc\n' });
+	});
+
+	test('comment lines follow merge3’s rule: a reply beside a message edited on the other side', () => {
+		const T1 = '{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}\n';
+		const M1 = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"hi"}\n';
+		const R1 = '{"id":"r1","type":"message","thread":"t1","by":"a","name":"A","at":"3","text":"one"}\n';
+		const section = (...lines: string[]) => `<!-- oxidian-comments\n${lines.join('')}-->\n`;
+		const edited = M1.replace('"hi"', '"hi!"');
+		expect(rebaseLines(section(T1, M1), section(T1, M1, R1), section(T1, edited))).toEqual({ text: section(T1, edited, R1) });
+		// Note text inserted at the same place as a comment section: the text first, whichever side wrote which.
+		expect(rebaseLines('Note\n', `Note\n\n${section(T1)}`, 'Note\nMore\n')).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
+		expect(rebaseLines('Note\n', 'Note\nMore\n', `Note\n\n${section(T1)}`)).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
+	});
 });
 
 test('structured checks', () => {

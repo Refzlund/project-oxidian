@@ -92,6 +92,7 @@
       "name": "@oxidian/notes",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/protocol": "workspace:*",
         "yjs": "^13.6.33",

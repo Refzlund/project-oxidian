@@ -118,3 +118,4 @@ export function rebase(lastAgreed: string, local: string, target: Y.Doc): 'appli
 
 export { Y };
 export * from './segments';
+export * from './records';
