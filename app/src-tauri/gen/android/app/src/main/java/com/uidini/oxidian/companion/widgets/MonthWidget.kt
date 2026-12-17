@@ -279,7 +279,7 @@ private fun MonthGridBox(
 private fun DeadlineChips(context: Context, deadlines: List<MonthDeadline>, selected: String?, lanes: Boolean, size: DpSize) {
     val scale = minOf(context.resources.displayMetrics.density, MAX_PICTURE_SCALE)
     val metrics = ChipMetrics(scale, context.resources.configuration.fontScale)
-    val looks = deadlines.map { ChipLook(it.item.event.title, it.item.color, chipLate(it), !lanes && it.item.fileId == selected) }
+    val looks = chipLooks(deadlines, selected, lanes)
     // Whole pixels, so the box laid over each picture is exactly its size.
     val widths = looks.map { kotlin.math.ceil(chipWidth(it, metrics)) / scale }
     val selectedIndex = deadlines.indexOfFirst { it.item.fileId == selected }.takeIf { it >= 0 }
