@@ -9,8 +9,8 @@
 	  at its start, then widens to the right over columns nothing else uses during its time.
 */
 
-import { addDays, type Day } from '@oxidian/calendar'
-import { lastsADay, type Shown } from './occurrences'
+import { addDays, lastsADay, type Day } from '@oxidian/calendar'
+import type { Shown } from './occurrences'
 
 /** The shortest an event is drawn, in minutes, so a zero-length event stays clickable. */
 export const MIN_DRAWN_MINUTES = 20

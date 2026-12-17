@@ -10,7 +10,7 @@
 	  second copy by its key, so a multi-day bar is never drawn twice.
 */
 
-import { addDays, colorOf as engineColorOf, daysBetween, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
+import { addDays, colorOf as engineColorOf, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
 import type { CalendarEntry } from '../host'
 
 /** One occurrence as a view draws it: what it is, whose it is, and its colour. */
@@ -65,18 +65,6 @@ export function textOn(color: string): string {
  */
 export function spansDays(occurrence: Occurrence): boolean {
 	return lastDayOf(occurrence) !== occurrence.start
-}
-
-/**
- * @description Whether a timed occurrence lasts a whole day or more (24 hours or longer). The week and day
- * view draws such an entry only in its all-day row, from its start time to its end time, rather than as a
- * block filling every hour of every day it covers; a shorter one crossing midnight (22:00 to 20:00) stays
- * a block in the hours (Arthur, 2026-12-17).
- */
-export function lastsADay(occurrence: Occurrence): boolean {
-	if (occurrence.allDay || occurrence.startMinutes === null) return false
-	const minutes = daysBetween(occurrence.start, occurrence.end) * 1440 + (occurrence.endMinutes ?? 0) - occurrence.startMinutes
-	return minutes >= 1440
 }
 
 /**

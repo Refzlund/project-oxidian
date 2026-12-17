@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { packColumns, segmentsOn, snap, minutesAtY } from './time-grid'
 import { layoutRow } from './month-layout'
-import { lastsADay } from './occurrences'
+import { lastsADay } from '@oxidian/calendar'
 import { shownOf } from './test-events'
 import { daysFrom } from './weeks'
 import { one } from './test-events'
