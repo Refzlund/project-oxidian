@@ -130,7 +130,7 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "dependencies": {
         "@cantoo/fontkit": "2.0.12",
         "@cantoo/pdf-lib": "2.11.1",
