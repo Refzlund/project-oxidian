@@ -1,5 +1,11 @@
 # @oxidian/app
 
+## 0.1.9
+
+### Patch Changes
+
+- e8e9c1e: A selected deadline on the Schedule widget and the deadline strip gets a thin light outline instead of a block in the note's colour, which hid its text and showed as a background on a see-through widget. The month widget's settings can turn deadlines off.
+
 ## 0.1.8
 
 ### Patch Changes
