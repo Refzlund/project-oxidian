@@ -1,5 +1,11 @@
 # @oxidian/app
 
+## 0.1.12
+
+### Patch Changes
+
+- 0303096: The Month widget's selected deadline chip no longer fills in its colour or gets an outline: it keeps the same faint pill as the others, with a bigger dot and a white name while the other names dim, as the design draws it. In Lanes, where nothing is selected, every name stays bright.
+
 ## 0.1.11
 
 ### Patch Changes
