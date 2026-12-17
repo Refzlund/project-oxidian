@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import type { DrawingElement } from '@oxidian/drawing/model'
+import { arcAngleAt, arcOutlinePoint, sliceOf } from '../../drawings/ellipse-arc'
+import { absolutePoints, center, rotate } from '../../drawings/geometry'
+import { applyMatrix, displayMatrix, elementToCanvas } from '../core/coords'
+import type { UserPoint } from '../core/types'
+import type { ExportItem } from './annotations'
 import { drawingItems, placer, plainText, type DrawingItemDeps, type PlacedElement } from './drawing-items'
 
 const deps: DrawingItemDeps = {
@@ -107,5 +112,96 @@ describe('plain text', () => {
 	test('Markdown marks go, the words stay', () => {
 		expect(plainText('## Title\n> quoted *word* and `code`, ~~gone~~ ==marked== [site](https://x.y) [[A]] {{date}}')).toBe('Title\nquoted word and code, gone marked site A {{date}}')
 		expect(plainText('2 * 3 * 4 and snake_case_name')).toBe('2 * 3 * 4 and snake_case_name')
+	})
+})
+
+/*
+	Slices of ellipses, closed lines and sticky notes, graded against the editor's own geometry: each element
+	is turned into the canvas element the editor draws (`elementToCanvas`, on a page shown a quarter turn
+	round, so the y flip and the page's turn both count), and every point written is taken to the canvas too.
+*/
+describe('the drawing editor’s newer shapes, as the editor draws them', () => {
+	const at = <T extends object>(el: T) => ({ page: 2, map: 0, ...el }) as unknown as PlacedElement
+	const matrix = displayMatrix({ mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 90 })
+	const onCanvas = (p: { x: number; y: number }) => applyMatrix(matrix, p)
+	const near = (a: { x: number; y: number }, b: { x: number; y: number }) => expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeLessThan(0.01)
+	/** A cubic Bézier's point at `t`. */
+	const bezier = (p0: UserPoint, [p1, p2, p3]: UserPoint[], t: number) => {
+		const u = 1 - t
+		const mix = (k: 'x' | 'y') => u * u * u * p0[k] + 3 * u * u * t * p1[k] + 3 * u * t * t * p2[k] + t * t * t * p3[k]
+		return { x: mix('x'), y: mix('y') }
+	}
+
+	/** Checks the curve pieces lie on the editor's outline of `canvasEl`, inside its slice, from its start to its end. */
+	function onEditorsCurve(canvasEl: DrawingElement, start: UserPoint, pieces: UserPoint[][]) {
+		const { from, sweep } = sliceOf(canvasEl)
+		near(onCanvas(start), arcOutlinePoint(canvasEl, from))
+		let previous = start
+		for (const piece of pieces) {
+			for (const t of [0.25, 0.5, 0.75, 1]) {
+				const seen = onCanvas(bezier(previous, piece, t))
+				const angle = arcAngleAt(canvasEl, seen)
+				// (Within 0.05 units of the true ellipse: a quarter-turn Bézier is off by 0.03% of its radius at most.)
+				expect(Math.hypot(...(['x', 'y'] as const).map((k) => seen[k] - arcOutlinePoint(canvasEl, angle)[k]))).toBeLessThan(0.05)
+				expect((((angle - from) % 360) + 360) % 360).toBeLessThanOrEqual(sweep + 0.01)
+			}
+			previous = piece[2]
+		}
+		near(onCanvas(previous), arcOutlinePoint(canvasEl, from + sweep))
+	}
+
+	const slice = { id: 'w', type: 'ellipse', x: 100, y: 200, w: 120, h: 60, angle: 30, arcFrom: 300, arcSweep: 200, fill: '#ff0000' }
+
+	test('a wedge: from the centre out to where it starts, round the editor’s curve, and back, filled', async () => {
+		const { items, notes } = await drawingItems(at(slice), deps)
+		expect(notes).toEqual([])
+		const item = items[0] as ExportItem & { kind: 'shape' }
+		expect(item).toMatchObject({ kind: 'shape', shape: 'curve', fill: '#ff0000', stroke: '#default' })
+		// (The turn is in the outline: an angle as well would turn it twice.)
+		expect(item).not.toHaveProperty('angle')
+		const canvasEl = elementToCanvas(slice as DrawingElement, { x: 0, y: 0 }, matrix)
+		const { start, pieces, closed } = item.curve!
+		expect(closed).toBe(true)
+		near(onCanvas(start), center(canvasEl))
+		expect(pieces[0]).toHaveLength(1)
+		onEditorsCurve(canvasEl, pieces[0][0], pieces.slice(1))
+		// At most a quarter turn a curve: 200° is three.
+		expect(pieces.slice(1).map((p) => p.length)).toEqual([3, 3, 3])
+		// /Vertices: the centre, then along the curve.
+		near(onCanvas(item.points![0]), center(canvasEl))
+		near(onCanvas(item.points!.at(-1)!), arcOutlinePoint(canvasEl, 500))
+	})
+
+	test('an arc: only the curve, open', async () => {
+		const open = { ...slice, arcOpen: true }
+		const item = (await drawingItems(at(open), deps)).items[0] as ExportItem & { kind: 'shape' }
+		const canvasEl = elementToCanvas(open as DrawingElement, { x: 0, y: 0 }, matrix)
+		expect(item.curve!.closed).toBe(false)
+		onEditorsCurve(canvasEl, item.curve!.start, item.curve!.pieces)
+	})
+
+	test('a whole ellipse stays an ellipse', async () => {
+		const whole = { ...slice, arcSweep: 360 }
+		expect((await drawingItems(at(whole), deps)).items[0]).toMatchObject({ shape: 'ellipse', angle: -30 })
+	})
+
+	test('a closed line: a polygon through the editor’s corners, filled, with no ends', async () => {
+		const polygon = { id: 'p', type: 'line', x: 300, y: 100, w: 80, h: 60, angle: 20, closed: true, points: [[0, 0], [80, 0], [40, 60]], fill: '#0000ff' }
+		const item = (await drawingItems(at(polygon), deps)).items[0] as ExportItem & { kind: 'shape' }
+		expect(item).toMatchObject({ kind: 'shape', shape: 'polygon', fill: '#0000ff', stroke: '#default', width: 2 })
+		expect(item).not.toHaveProperty('ends')
+		const canvasEl = elementToCanvas(polygon as unknown as DrawingElement, { x: 0, y: 0 }, matrix)
+		// The editor draws `closedPathD(absolutePoints)` turned about the box's middle (`transformOf`).
+		const drawn = absolutePoints(canvasEl).map((p) => rotate(p, center(canvasEl), canvasEl.angle ?? 0))
+		expect(item.points).toHaveLength(3)
+		item.points!.forEach((p, i) => near(onCanvas(p), drawn[i]))
+	})
+
+	test('a sticky note: filled, with no outline at all (a PDF’s 0-width line is its thinnest, not none)', async () => {
+		const sticky = { id: 'n', type: 'rectangle', sticky: true, x: 10, y: 10, w: 200, h: 200, fill: 'yellow', strokeWidth: 0, text: 'Remember', fontSize: 20, align: 'center', valign: 'middle' }
+		const { items } = await drawingItems(at(sticky), deps)
+		expect(items[0]).toMatchObject({ kind: 'shape', shape: 'rectangle', fill: '#yellow', width: 0 })
+		expect(items[0]).not.toHaveProperty('stroke')
+		expect(items[1]).toMatchObject({ kind: 'text', text: 'Remember', align: 'center' })
 	})
 })

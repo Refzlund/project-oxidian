@@ -130,7 +130,7 @@
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
-	import type { DrawingSession, HostTool, PinEditing } from './session.svelte'
+	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
@@ -265,6 +265,8 @@
 	const commenting = $derived(!!host.comments && session.options.comments)
 	/** The tools the host leaves out; the Comment tool too where comments aren't offered (`commenting`). */
 	const hiddenTools: readonly string[] = $derived([...(host.hiddenTools ?? []), ...(commenting ? [] : ['comment']), ...(readOnly ? readOnlyHidden : [])])
+	/** Whether the host keeps one of the editor's own views (`DrawingHost.hiddenFeatures`): all of them in a drawing. */
+	const offers = (feature: CanvasFeature) => !host.hiddenFeatures?.includes(feature)
 	// Comments turned off with the Comment tool picked: back to Select (it would stay picked, hidden, doing nothing).
 	$effect(() => {
 		if (!commenting && untrack(() => tool) === 'comment') tool = 'select'
@@ -3588,6 +3590,8 @@
 			return true
 		}
 		if (mode !== 'edit' || editing || renaming || inField(root?.ownerDocument.activeElement ?? null)) return false
+		// (A view the host left out: its key goes on, to the host's own or Obsidian's.)
+		if ((key === "'" && !offers('grid')) || (key.toLowerCase() === 'f' && !shift && !offers('find'))) return false
 		// Read only: select all and copying stay; any other key that would change the drawing is taken and does
 		// nothing (handed on, Obsidian's own would act on the note's Markdown: Ctrl+D deletes a paragraph).
 		// (Find and the command palette only look: they work read-only too.)
@@ -3714,7 +3718,7 @@
 		const key = e.key.toLowerCase()
 		if (mod && shortcut(key, e.shiftKey)) {
 			e.preventDefault()
-		} else if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyZ' || e.code === 'KeyM' || e.code === 'Slash')) {
+		} else if (e.altKey && !mod && !e.shiftKey && ((e.code === 'KeyZ' && offers('zen')) || (e.code === 'KeyM' && offers('minimap')) || (e.code === 'Slash' && offers('fields')))) {
 			// Zen (Alt+Z), the map (Alt+M) and the position fields (Alt+/), read-only too: they only look. (By the
 			// key's place: Alt+Z types Ω on a Mac.)
 			e.preventDefault()
@@ -4260,12 +4264,12 @@
 			const linkable = !!single && !isComment(single)
 			add('link', single?.linkTo ? 'Change the link…' : 'Link to another element…', 'lucide-link', () => single && (palette = { kind: 'link', from: single.id }), { relevant: linkable, disabled: !linkable })
 			if (single?.linkTo) add('unlink', 'Remove the link', 'lucide-unlink', () => setLinkTo(single.id, null), { relevant: true })
-			if (session.host.saveSettings || session.options.grid) add('grid', session.options.grid ? 'Hide the grid' : 'Show the grid', 'lucide-grid-3x3', toggleGrid, { shortcut: `${mod}'` })
+			if (offers('grid') && (session.host.saveSettings || session.options.grid)) add('grid', session.options.grid ? 'Hide the grid' : 'Show the grid', 'lucide-grid-3x3', toggleGrid, { shortcut: `${mod}'` })
 		}
-		add('zen', zen ? 'Leave zen mode' : 'Zen mode: hide the tools', 'lucide-maximize', () => (zen = !zen), { shortcut: 'Alt+Z' })
-		add('minimap', panels.minimap ? 'Hide the map' : 'Show the map of the drawing', 'lucide-map', () => setPanel('minimap', !panels.minimap), { shortcut: 'Alt+M' })
-		add('fields', panels.fields ? 'Hide position and size' : 'Show position and size', 'lucide-ruler', () => setPanel('fields', !panels.fields), { shortcut: 'Alt+/', relevant: has && !panels.fields })
-		add('find', 'Find in the drawing', 'lucide-search', () => (findOpen = true), { shortcut: `${mod}F` })
+		if (offers('zen')) add('zen', zen ? 'Leave zen mode' : 'Zen mode: hide the tools', 'lucide-maximize', () => (zen = !zen), { shortcut: 'Alt+Z' })
+		if (offers('minimap')) add('minimap', panels.minimap ? 'Hide the map' : 'Show the map of the drawing', 'lucide-map', () => setPanel('minimap', !panels.minimap), { shortcut: 'Alt+M' })
+		if (offers('fields')) add('fields', panels.fields ? 'Hide position and size' : 'Show position and size', 'lucide-ruler', () => setPanel('fields', !panels.fields), { shortcut: 'Alt+/', relevant: has && !panels.fields })
+		if (offers('find')) add('find', 'Find in the drawing', 'lucide-search', () => (findOpen = true), { shortcut: `${mod}F` })
 		add('fit', 'Fit content', 'lucide-scan', fitView)
 		if (has) add('fit-selection', 'Fit selection', 'lucide-scan-search', () => fitBox(boundsOfAll(selectedElements)), { relevant: true })
 		add('zoom-100', 'Zoom to 100%', 'lucide-zoom-in', () => zoomTo(1))
@@ -6592,8 +6596,8 @@
 		menu.addItem((i) => i.setTitle('Fit content').setIcon('lucide-scan').onClick(fitView))
 		if (selected.size) menu.addItem((i) => i.setTitle('Fit selection').setIcon('lucide-scan-search').onClick(() => fitBox(boundsOfAll(selectedElements))))
 		menu.addSeparator()
-		menu.addItem((i) => i.setTitle(titleWithShortcut('Map of the drawing', ['Alt', 'M'])).setIcon('lucide-map').setChecked(panels.minimap).onClick(() => setPanel('minimap', !panels.minimap)))
-		menu.addItem((i) => i.setTitle(titleWithShortcut('Position and size', ['Alt', '/'])).setIcon('lucide-ruler').setChecked(panels.fields).onClick(() => setPanel('fields', !panels.fields)))
+		if (offers('minimap')) menu.addItem((i) => i.setTitle(titleWithShortcut('Map of the drawing', ['Alt', 'M'])).setIcon('lucide-map').setChecked(panels.minimap).onClick(() => setPanel('minimap', !panels.minimap)))
+		if (offers('fields')) menu.addItem((i) => i.setTitle(titleWithShortcut('Position and size', ['Alt', '/'])).setIcon('lucide-ruler').setChecked(panels.fields).onClick(() => setPanel('fields', !panels.fields)))
 		menu.addItem((i) => i.setTitle(titleWithShortcut('All commands', ['Mod', '/'])).setIcon('lucide-command').onClick(openCommands))
 		// From the keyboard (Shift+F10, the Menu key) there's no pointer: under the label.
 		const label = (e.target as HTMLElement | null)?.closest<HTMLElement>('.oxidian-drawing-zoom-level')
@@ -7145,7 +7149,7 @@
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
 			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
 		{/if}
-		{#if mode === 'edit' && panels.minimap && !zen}
+		{#if mode === 'edit' && panels.minimap && offers('minimap') && !zen}
 			<DrawingMinimap elements={shown} {camera} {size} move={(next) => (camera = next)} close={() => setPanel('minimap', false)} onwheel={onWheel} />
 		{/if}
 		{#if findOpen}
@@ -7156,7 +7160,7 @@
 		{#if palette}
 			<DrawingCommands commands={paletteCommands} recent={palette.kind === 'commands' ? recentCommands : []} run={runCommand} close={closePalette} />
 		{/if}
-		{#if mode === 'edit' && panels.fields && fieldValues && !zen}
+		{#if mode === 'edit' && panels.fields && offers('fields') && fieldValues && !zen}
 			<div class="oxidian-drawing-fields-panel" role="group" aria-label="Position and size">
 				<DrawingFields values={fieldValues} set={setField} disabled={readOnly ? { x: true, y: true, w: true, h: true, angle: true } : { w: selected.size > 1, h: selected.size > 1, angle: selectedElements.some(isPath) }} />
 			</div>

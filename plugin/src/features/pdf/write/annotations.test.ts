@@ -8,6 +8,7 @@ import { fieldChange, storedFor, valueFrom, type WidgetData } from '../forms/val
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { companionToExport, exportAnnotations, wrapText, type ExportItem } from './annotations'
+import { drawingItems, type DrawingItemDeps, type PlacedElement } from './drawing-items'
 import { walkPage } from './content'
 import { readEncryption } from './load'
 import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
@@ -116,6 +117,55 @@ describe('flatten', () => {
 		const text = (await (await pdf.getPage(1)).getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join(' ')
 		expect(text).toContain('A text box that wraps')
 		expect(text).toContain('Compare with chapter 2')
+	})
+})
+
+/*
+	Slices, closed lines and sticky notes, made as an export makes them (`drawing-items.ts`), written as real
+	paths: Bézier curves for a slice, the even-odd rule for a closed line, and no outline for a sticky note.
+*/
+describe('slices, closed lines and sticky notes', () => {
+	const colourDeps: DrawingItemDeps = { colour: (stored) => stored, strokeOutline: () => [] }
+	const made = async (el: object) => (await drawingItems({ page: 1, ...el } as PlacedElement, colourDeps)).items
+	// A wedge three quarters round a circle at (200, 200), r 100: the quarter left out is the top right as seen.
+	const wedge = { id: 'w', type: 'ellipse', x: 100, y: 100, w: 200, h: 200, arcFrom: 0, arcSweep: 270, fill: '#ff0000', stroke: '#ff0000' }
+	// The bottom half of a circle at (200, 500), r 100, as an arc: its fill isn't drawn.
+	const arc = { id: 'a', type: 'ellipse', x: 100, y: 400, w: 200, h: 200, arcFrom: 0, arcSweep: 180, arcOpen: true, fill: '#00ff00', stroke: '#000000' }
+	// A five-pointed star drawn in one line round (every second corner): the even-odd rule leaves its middle empty.
+	const corner = (i: number) => [80 + 80 * Math.cos(((90 + 144 * i) * Math.PI) / 180), 80 + 80 * Math.sin(((90 + 144 * i) * Math.PI) / 180)]
+	const star = { id: 's', type: 'line', x: 370, y: 120, w: 160, h: 160, closed: true, points: [0, 1, 2, 3, 4].map(corner), fill: '#0000ff', stroke: '#0000ff', strokeWidth: 1 }
+	const sticky = { id: 'n', type: 'rectangle', sticky: true, x: 400, y: 400, w: 100, h: 100, fill: '#ffff00', strokeWidth: 0 }
+
+	test('editable: a wedge and a closed line are polygons, an arc a polyline, a sticky note a square', async () => {
+		const { bytes } = await corpusFile('text')
+		const items = [...(await made(wedge)), ...(await made(arc)), ...(await made(star)), ...(await made(sticky))]
+		const result = await exportAnnotations(bytes, items, { mode: 'editable' })
+		const subtypes = (await annotationsOf(await readWithPdfjs(result.bytes))).map((a) => [a.id, a.subtype, a.hasAppearance])
+		expect(subtypes.map(([, subtype, shown]) => [subtype, shown])).toEqual([['Polygon', true], ['PolyLine', true], ['Polygon', true], ['Square', true]])
+	})
+
+	test('flattened: the wedge leaves its quarter out, the arc is unfilled, the star’s middle is empty, the sticky note has no outline', async () => {
+		const { bytes } = await corpusFile('text')
+		const items = [...(await made(wedge)), ...(await made(arc)), ...(await made(star)), ...(await made(sticky))]
+		const result = await exportAnnotations(bytes, items, { mode: 'flatten' })
+		const white: [number, number, number] = [255, 255, 255]
+		// The wedge: the three quarters it covers, and the one it leaves out (user space is y up).
+		expect(await meanColour(result.bytes, [230, 140, 260, 170])).toEqual([255, 0, 0])
+		expect(await meanColour(result.bytes, [140, 140, 170, 170])).toEqual([255, 0, 0])
+		expect(await meanColour(result.bytes, [140, 230, 170, 260])).toEqual([255, 0, 0])
+		expect(await meanColour(result.bytes, [230, 230, 260, 260])).toEqual(white)
+		// (Its edge is a curve: a point just inside the circle near 45° is filled, one just outside is not.)
+		expect(await meanColour(result.bytes, [264, 134, 266, 136])).toEqual([255, 0, 0])
+		expect(await meanColour(result.bytes, [274, 124, 276, 126])).toEqual(white)
+		// The arc: between its curve and its chord nothing is painted; on the curve it is.
+		expect(await meanColour(result.bytes, [190, 440, 210, 460])).toEqual(white)
+		expect(await meanColour(result.bytes, [199, 399, 201, 401])).not.toEqual(white)
+		// The star: a point is filled, the middle is not.
+		expect(await meanColour(result.bytes, [448, 252, 452, 256])).toEqual([0, 0, 255])
+		expect(await meanColour(result.bytes, [446, 196, 454, 204])).toEqual(white)
+		// The sticky note: filled to its edge, and nothing drawn round it.
+		expect(await meanColour(result.bytes, [401, 401, 499, 499])).toEqual([255, 255, 0])
+		expect(await meanColour(result.bytes, [398, 420, 399.6, 480])).toEqual(white)
 	})
 })
 
