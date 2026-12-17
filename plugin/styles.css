@@ -6551,6 +6551,14 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	overflow-wrap: anywhere;
 }
 
+/* A text box sized to its text (`text-size.ts`): its lines as written, past its box rather than cut. */
+.oxidian-pdf-embed-text.is-auto {
+	width: max-content;
+	height: auto;
+	overflow: visible;
+	white-space: pre;
+}
+
 .oxidian-pdf-embed-text.is-center {
 	text-align: center;
 }

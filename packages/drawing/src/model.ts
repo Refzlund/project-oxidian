@@ -76,8 +76,12 @@ interface Base {
 	/**
 	 * A text box sized to its text (`true`, as new ones are): as wide as its longest line and as tall as its
 	 * lines, never wrapping; `w` and `h` are kept to that size. Missing: its width is fixed and its text wraps
-	 * in it (text boxes saved before this field). A reader that doesn't know it draws the box at `w`, which is
-	 * the text's width anyway.
+	 * in it (text boxes saved before this field).
+	 * → GOTCHA: `w` is the editor's measure of the text as it renders it (Markdown, maths typeset, the screen's
+	 *   font). Laid out any other way (its source, another font), the text is wider or narrower than `w`, so a
+	 *   reader must lay it out a line per line and never wrap or cut it at `w` (the plugin's PDF copy and PDF
+	 *   embeds do so). A reader that doesn't know the field wraps it at `w`: right only where it renders as the
+	 *   editor does.
 	 */
 	autoSize?: boolean;
 	/** Group ids, innermost first. Elements sharing a group are selected together. */

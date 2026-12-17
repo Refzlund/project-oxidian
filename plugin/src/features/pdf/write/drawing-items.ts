@@ -15,6 +15,7 @@
 import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement, StrokeStyle } from '@oxidian/drawing/model'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
 import { dashArray } from '../../drawings/line-style'
+import { isAutoSized } from '../../drawings/text-size'
 import type { ExportItem, LineEnd } from './annotations'
 
 /** What mapping elements needs from the caller (the plugin's drawing engine and vault). */
@@ -178,6 +179,8 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		fontSize,
 		color,
 		align: el.align ?? (label ? 'center' : 'left'),
+		// (A text box sized to its text: its lines as written, the box grown to hold them in the copy's font.)
+		...(!label && isAutoSized(el) ? { unwrapped: true } : {}),
 		...(fill ? { fill } : {}),
 		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
 	}
