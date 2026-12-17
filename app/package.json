@@ -12,7 +12,8 @@
 		"build": "vite build",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"test": "bun test",
-		"tauri": "tauri"
+		"tauri": "tauri",
+		"icons": "tauri icon src-tauri/icons/icon-manifest.json"
 	},
 	"dependencies": {
 		"@oxidian/calendar": "workspace:*",
