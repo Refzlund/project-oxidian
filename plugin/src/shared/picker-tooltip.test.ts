@@ -122,10 +122,15 @@ const { drawPicture, pickerMenu, section } = await import('./visual-picker')
 
 let window: Window
 const realDocument = globalThis.document
+/** Obsidian's `activeDocument` global (declared with `let`, so not a property of `globalThis` to the types). */
+const page = globalThis as unknown as { activeDocument?: Document }
+const realActiveDocument = page.activeDocument
 beforeEach(() => {
 	window = new Window()
 	// (`svgEl` makes its elements with the global document.)
 	globalThis.document = window.document as unknown as Document
+	// (Obsidian's: the document of the window with the focus.)
+	page.activeDocument = document
 	obsidianTooltip.listen(document)
 	obsidianTooltip.hide()
 	obsidianTooltip.calls = []
@@ -133,6 +138,7 @@ beforeEach(() => {
 })
 afterEach(() => {
 	globalThis.document = realDocument
+	page.activeDocument = realActiveDocument
 })
 
 /** A holder in the page, as the menu item is. */
@@ -158,6 +164,10 @@ function picture(values: string[], extra: { disabled?: boolean; removable?: bool
 	return { host, drawn }
 }
 
+/** A picker menu of one choice, "A", as `pickerMenu` builds it (its holder not yet in a page). */
+const fillMenu = () =>
+	pickerMenu('Fill', () => [section<string>({ columns: 6, cell: { w: 30, h: 30 }, options: [{ value: 'a', label: 'A', draw: () => {} }], isOn: () => false, pick: () => {} })]) as unknown as Menu & MenuStandIn
+
 /** A drawn part by its label. */
 const cellOf = (host: HTMLElement, label: string) => host.querySelector(`[aria-label="${label}"]`) as unknown as SVGGElement & HTMLElement
 /** The box filling a part, where the pointer is when it's on the part. */
@@ -173,8 +183,16 @@ async function settle() {
 	await new Promise((resolve) => setTimeout(resolve, 1))
 	obsidianTooltip.elapse()
 }
-/** What the tooltip in the page says, if one shows. */
-const tooltip = () => document.body.querySelector('.tooltip')?.textContent ?? null
+/** What the tooltip in the page (or in `doc`) says, if one shows. */
+const tooltip = (doc: Document = document) => doc.body.querySelector('.tooltip')?.textContent ?? null
+/** Another window (a pop-out), its tooltip handled as the main one's: Obsidian listens on each window's body. */
+function popout(): Document {
+	const doc = new Window().document as unknown as Document
+	obsidianTooltip.listen(doc)
+	return doc
+}
+/** A key pressed where `doc`'s focus is. */
+const press = (key: string, doc: Document = document) => doc.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event)
 const click = (el: Element) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
 
 describe('a picker’s part names', () => {
@@ -190,7 +208,8 @@ describe('a picker’s part names', () => {
 
 	// Mutants killed: no tooltip; asked for at once in the `pointerover` (Obsidian's own handler, run after,
 	// cancels it); without Obsidian's delay; not marked as the picker's; pointed at an element that isn't an
-	// HTML one, or that screen readers or the pointer meet; asked for again on moving inside the part.
+	// HTML one, or that screen readers or the pointer meet; asked for again on moving inside the part, or
+	// hidden by it.
 	test('resting on a part shows its name in Obsidian’s tooltip, after its delay', async () => {
 		const { host } = picture(['a', 'b'])
 		const a = hitOf(host, 'A')
@@ -204,7 +223,35 @@ describe('a picker’s part names', () => {
 
 		move(a, cellOf(host, 'A').querySelector('.oxidian-picker-glyph path'))
 		await settle()
-		expect(obsidianTooltip.calls).toHaveLength(1)
+		expect([tooltip(), obsidianTooltip.calls.length]).toEqual(['A', 1])
+	})
+
+	// Mutant killed: the stand-in not laid over the part (the tooltip would point at the picture's corner).
+	test('the tooltip points at an element laid over the part', async () => {
+		const { host } = picture(['a'])
+		const box = (left: number, top: number, width: number, height: number) => () => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect
+		host.getBoundingClientRect = box(100, 50, 200, 80)
+		Object.defineProperties(host, { clientLeft: { value: 2 }, clientTop: { value: 3 }, scrollTop: { value: 10 } })
+		cellOf(host, 'A').getBoundingClientRect = box(130, 80, 30, 30)
+		move(null, hitOf(host, 'A'))
+		await settle()
+		const { style } = obsidianTooltip.calls[0].target
+		// The part's box from the host's padding box (inside its border), as far down as it's scrolled.
+		expect([style.left, style.top, style.width, style.height]).toEqual(['28px', '37px', '30px', '30px'])
+	})
+
+	// Mutant killed: hiding taking away every tooltip in the page, not just the picker's.
+	test('hiding the name leaves other tooltips alone', async () => {
+		const { host } = picture(['a'])
+		const theirs = document.createElement('div')
+		theirs.className = 'tooltip'
+		theirs.textContent = 'Theirs'
+		document.body.append(theirs)
+		move(null, hitOf(host, 'A'))
+		await settle()
+		move(hitOf(host, 'A'), host.querySelector('svg'))
+		// (By text: a failing \`toEqual\` over elements has bun diff whole happy-dom pages, which never ends.)
+		expect([...document.body.querySelectorAll('.tooltip')].map((el) => el.textContent)).toEqual(['Theirs'])
 	})
 
 	// Mutant killed: the name left showing when the pointer leaves the part (Obsidian's own hiding comes
@@ -234,28 +281,82 @@ describe('a picker’s part names', () => {
 
 	// Mutant killed: the menu closing (by Escape: no pointer event) leaving the name floating.
 	test('the menu closing hides the name', async () => {
-		const savedHTMLElement = globalThis.HTMLElement
-		globalThis.HTMLElement = window.HTMLElement as unknown as typeof HTMLElement
-		try {
-			const menu = pickerMenu('Fill', () => [section<string>({ columns: 6, cell: { w: 30, h: 30 }, options: [{ value: 'a', label: 'A', draw: () => {} }], isOn: () => false, pick: () => {} })]) as unknown as Menu & MenuStandIn
-			const host = menu.dom!
-			document.body.append(host)
-			move(null, hitOf(host, 'A'))
-			await settle()
-			expect(tooltip()).toBe('A')
-			menu.hide()
-			expect(tooltip()).toBeNull()
-		} finally {
-			globalThis.HTMLElement = savedHTMLElement
-		}
+		const menu = fillMenu()
+		const host = menu.dom!
+		document.body.append(host)
+		move(null, hitOf(host, 'A'))
+		await settle()
+		expect(tooltip()).toBe('A')
+		menu.hide()
+		expect(tooltip()).toBeNull()
 	})
 
-	// Mutant killed: a tap showing a name, which no hover would take away on a phone.
-	test('a finger shows no name', async () => {
-		const { host } = picture(['a'])
-		move(null, hitOf(host, 'A'), 'touch')
+	// Mutant killed: hiding looking for the tooltip in the main window's page, where the picture was drawn,
+	// after its menu moved into a pop-out window (where Obsidian shows the tooltip).
+	test('in a pop-out window, hiding finds the name there', async () => {
+		const { host, drawn } = picture(['a'])
+		const doc = popout()
+		doc.body.append(host)
+		move(null, hitOf(host, 'A'))
 		await settle()
-		expect([tooltip(), obsidianTooltip.calls.length]).toEqual([null, 0])
+		expect(tooltip(doc)).toBe('A')
+		drawn.hideTooltip()
+		expect(tooltip(doc)).toBeNull()
+	})
+
+	// Mutants killed: the arrow keys and a pick reading the main window's focus once the picture is in a
+	// pop-out window (an arrow would start again from the current choice; a pick would drop the focus).
+	test('in a pop-out window, the keys follow the focus there', () => {
+		const { host } = picture(['a', 'b'])
+		const doc = popout()
+		doc.body.append(host)
+		cellOf(host, 'A').focus()
+		press('ArrowRight', doc)
+		expect(doc.activeElement?.getAttribute('aria-label')).toBe('B')
+		press('Enter', doc)
+		expect(doc.activeElement?.getAttribute('aria-label')).toBe('B')
+	})
+
+	// Mutant killed: the menu's opener looked for in the main window when the menu was opened from a pop-out
+	// one, so closing it leaves the focus nowhere.
+	test('a menu opened from a pop-out window gives the focus back to its opener there', () => {
+		const doc = popout()
+		const opener = doc.createElement('button')
+		doc.body.append(opener)
+		opener.focus()
+		page.activeDocument = doc
+		const menu = fillMenu()
+		doc.body.append(menu.dom!)
+		cellOf(menu.dom!, 'A').focus()
+		menu.hide()
+		expect(doc.activeElement === opener).toBe(true)
+	})
+
+	// Mutant killed: the closing menu reading the main window's focus (always nowhere there), and so taking
+	// the focus back from where it went in the pop-out window.
+	test('a menu closing in a pop-out window leaves the focus where it went', () => {
+		const doc = popout()
+		const opener = doc.createElement('button')
+		const elsewhere = doc.createElement('input')
+		doc.body.append(opener, elsewhere)
+		opener.focus()
+		page.activeDocument = doc
+		const menu = fillMenu()
+		doc.body.append(menu.dom!)
+		elsewhere.focus()
+		menu.hide()
+		expect(doc.activeElement === elsewhere).toBe(true)
+	})
+
+	// Mutants killed: a tap showing a name, which no hover would take away on a phone; a pen's, which Obsidian
+	// doesn't name either (and doesn't hide when it leaves).
+	test('a finger or a pen shows no name', async () => {
+		const { host } = picture(['a'])
+		for (const pointerType of ['touch', 'pen']) {
+			move(null, hitOf(host, 'A'), pointerType)
+			await settle()
+			expect([pointerType, tooltip(), obsidianTooltip.calls.length]).toEqual([pointerType, null, 0])
+		}
 	})
 
 	// Mutant killed: the × not a part of its own (it would go on saying the colour's name).
@@ -278,14 +379,17 @@ describe('a picker’s part names', () => {
 		expect(tooltip()).toBe('A')
 	})
 
-	// Mutants killed: the keyboard focus showing no name (or only after a delay); the name left showing when
-	// the focus leaves the picture.
+	// Mutants killed: the keyboard focus showing no name (or only after a delay); a new stand-in each time,
+	// leaving the last one behind; the name left showing when the focus leaves the picture.
 	test('the keyboard focus shows its part’s name at once, until it leaves the picture', () => {
-		const { host } = picture(['a', 'b'])
+		const { host } = picture(['a', 'b', 'c'])
 		cellOf(host, 'A').focus()
 		expect(tooltip()).toBe('A')
-		document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }) as unknown as Event)
+		press('ArrowRight')
 		expect(tooltip()).toBe('B')
+		press('ArrowRight')
+		expect(tooltip()).toBe('C')
+		expect(host.querySelectorAll('.oxidian-picker-tooltip-anchor')).toHaveLength(1)
 		const outside = holder()
 		outside.tabIndex = 0
 		outside.focus()

@@ -93,9 +93,13 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	host.addEventListener('click', (e) => e.stopPropagation())
 	host.addEventListener('mousedown', (e) => e.preventDefault())
 
-	const doc = host.ownerDocument
-	const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
-	const picture = drawPicture(host, label, sections, doc.body.classList.contains('is-mobile') ? 1.5 : 1)
+	// → GOTCHA: the menu is built in the main window and moved into a pop-out one when it shows there
+	//   (`showAtPosition`), so `host`'s document is the main window's here: the opener is in the window that
+	//   has the focus (`activeDocument`), and the closing reads `host`'s document again. (Not `instanceof
+	//   HTMLElement`: a pop-out's elements are made by its own window's classes.)
+	const focused = activeDocument.activeElement
+	const opener = focused?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? (focused as HTMLElement) : null
+	const picture = drawPicture(host, label, sections, host.ownerDocument.body.classList.contains('is-mobile') ? 1.5 : 1)
 	// Obsidian's keymap sees keys first, and a menu's own scope takes arrows and Enter: the picture's go there,
 	// ahead of the menu's own handlers (which would move through its items instead).
 	const scope = (menu as unknown as { scope?: { keys?: unknown[]; register?(mods: string[], key: string, fn: (e: KeyboardEvent) => boolean | void): unknown } }).scope
@@ -115,9 +119,10 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	// Closed: the focus goes back where it was (a drawing in a note loses its keys when focus leaves it).
 	// (A menu is unloaded when it hides; its \`onHide\` holds one callback, which the style bar uses.)
 	menu.register(() => {
+		const doc = host.ownerDocument
 		const active = doc.activeElement
 		if (opener?.isConnected && (!active || active === doc.body || host.contains(active))) opener.focus({ preventScroll: true })
-		// (Obsidian hides its tooltips on pointer events only, and Escape closes the menu with none.)
+		// (Obsidian has no public call to hide a tooltip, and doesn't hide one itself when a menu closes.)
 		picture.hideTooltip()
 	})
 	return menu
@@ -154,14 +159,14 @@ interface DrawnCell {
  * @param scale - How much bigger than its picker units the picture is drawn (1.5 on phones).
  */
 export function drawPicture(host: HTMLElement, label: string, sections: () => PickerSection<unknown>[], scale = 1): PickerPicture {
-	const doc = host.ownerDocument
+	// (`host`'s document is read each time: `pickerMenu` draws it in the main window, then it may move.)
 	const uid = `oxidian-picker-${++pictures}`
 	let cells: DrawnCell[] = []
 	const tooltips = pickerTooltips(host)
 
 	const draw = (focusKey: string | null) => {
 		// (Kept in the picture only if it was there: a mouse pick leaves keys with the drawing.)
-		const hadFocus = host.contains(doc.activeElement)
+		const hadFocus = host.contains(host.ownerDocument.activeElement)
 		// (The part it named may be gone or another; the focus, put back below, shows its own.)
 		tooltips.hide()
 		host.replaceChildren()
@@ -237,7 +242,7 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 	}
 	draw(null)
 
-	const focusedCell = () => cells.find((c) => c.el === doc.activeElement)
+	const focusedCell = () => cells.find((c) => c.el === host.ownerDocument.activeElement)
 	/** The nearest part in a direction (the picture's parts aren't all in one grid). */
 	const nearest = (from: DrawnCell, dx: number, dy: number) => {
 		let best: DrawnCell | null = null

@@ -13,11 +13,15 @@ import { displayTooltip } from 'obsidian'
 	  ("isShown is not a function", 1.15.1) and shows nothing. So the picture turns that tooltip off
 	  (`--no-tooltip` on its `<svg>`, which every part inherits) and keeps its `aria-label`s for screen
 	  readers, and the tooltip is shown from here instead, over an HTML stand-in laid on the part.
-	→ GOTCHA: Obsidian has no call that hides a tooltip (only its own pointer handlers do). `hide` takes
-	  away the tooltip element Obsidian made for a picture (marked with `tooltipClass`), and the stand-in,
-	  so a tooltip still waiting out its delay finds the stand-in gone and shows nothing. Until Obsidian's next
-	  pointer-up or pointer leaving a labelled element, it still counts that tooltip as shown, so the next
-	  tooltip anywhere comes without its delay, once.
+	→ GOTCHA: Obsidian has no public call that hides a tooltip. Its own hiding runs inside it: on a
+	  pointer-up, on the pointer leaving a labelled element, when a menu shows, when a modal opens or
+	  closes, and a few more. `hide` takes away the tooltip element Obsidian made for a picture (marked
+	  with `tooltipClass`), and the stand-in, so a tooltip still waiting out its delay finds the stand-in
+	  gone and shows nothing. Until Obsidian next hides a tooltip itself, it still counts that one as
+	  shown, so the next tooltip anywhere comes without its delay, once.
+	→ GOTCHA: a picker is drawn in the main window and its menu is then moved into a pop-out window
+	  (`showAtPosition`), where Obsidian puts the tooltip too: the document is read from `host` each time,
+	  never kept from the drawing.
 */
 
 /** Marks the tooltip elements Obsidian makes for a picture, so `hide` takes away only those. */
@@ -33,8 +37,8 @@ export interface PickerTooltips {
 }
 
 /**
- * Shows each part's name in a tooltip while the pointer rests on it (not for a finger: a tap would leave it
- * standing) or the keyboard focus is on it, for the picture drawn into `host`. Listens on `host`, so the
+ * Shows each part's name in a tooltip while the mouse rests on it (as Obsidian's own, not for a finger or a
+ * pen: a tap would leave it standing) or the keyboard focus is on it, for the picture drawn into `host`. Listens on `host`, so the
  * parts can be drawn again under it; the caller hides the tooltip when it does (`hide`).
  *
  * A part is a picker cell (`.oxidian-picker-cell`, named by its `aria-label`, also in a disabled part) or
@@ -43,7 +47,6 @@ export interface PickerTooltips {
  * @param host - The HTML element the picture is drawn into, which holds the stand-in the tooltip points at.
  */
 export function pickerTooltips(host: HTMLElement): PickerTooltips {
-	const doc = host.ownerDocument
 	/** The element the tooltip points at, laid over the part (Obsidian's tooltip needs an HTMLElement). */
 	let stand: HTMLElement | null = null
 	/** A hover waiting for Obsidian's own handler of the same event to have run (see `pointerover`). */
@@ -53,7 +56,7 @@ export function pickerTooltips(host: HTMLElement): PickerTooltips {
 		clearTimeout(waiting)
 		stand?.remove()
 		stand = null
-		for (const tooltip of doc.body.querySelectorAll(`.tooltip.${tooltipClass}`)) tooltip.remove()
+		for (const tooltip of host.ownerDocument.body.querySelectorAll(`.tooltip.${tooltipClass}`)) tooltip.remove()
 	}
 
 	/** Shows `part`'s name, after `delay` unless a tooltip is already showing (Obsidian decides). */
@@ -61,14 +64,14 @@ export function pickerTooltips(host: HTMLElement): PickerTooltips {
 		const name = nameOf(part)
 		if (!name) return
 
-		stand ??= standIn(doc)
+		stand ??= standIn(host.ownerDocument)
 		if (!stand.isConnected) host.append(stand)
 		cover(stand, part)
 		displayTooltip(stand, name, { delay, classes: [tooltipClass] })
 	}
 
 	host.addEventListener('pointerover', (e) => {
-		if (e.pointerType === 'touch') return
+		if (e.pointerType !== 'mouse') return
 		const part = partAt(host, e.target)
 		// (Moving between the shapes of one part isn't arriving at it: that would start its delay again.)
 		if (!part || part === partAt(host, e.relatedTarget)) return
