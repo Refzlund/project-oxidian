@@ -5,17 +5,21 @@
 	At the top of Settings the bull stands alone and large, "Settings" under it and a caption under that. As
 	the page scrolls, the header shrinks into a top bar: the bull small at its left, the title beside it.
 
-	→ KEY: tied to the scroll position, not to a timer: everything is a straight-line interpolation over a
-	  stretch of the first COLLAPSE px of scroll (STAGES), so stopping halfway leaves it halfway, and each piece
-	  moves at a steady pace under the finger. The header's bottom edge moves up exactly as the content does
+	→ KEY: tied to the scroll position, not to a timer: everything moves over the first COLLAPSE px of scroll,
+	  so stopping halfway leaves it halfway. The header's bottom edge moves up exactly as the content does
 	  until it reaches the bar's height, so the content never jumps.
 	→ Every piece is placed by its box's top-left corner and a scale from there (a CSS transform), not by its
-	  size: the page hands heroAt's two ends to scroll-linked CSS animations, which the webview runs in step
-	  with the scroll, and scaling never redraws the bull or re-lays out the title.
-	→ The bull makes its whole trip over the first 70% of the collapse, then waits in the bar while the title
-	  finishes. Over the whole collapse the bull and the title can't both move evenly: the bull must clear the
-	  title upwards before it can be left of it, and an evenly rising title catches it halfway. At 70% the
-	  two are never closer than the 12 px between them at rest (75% would bring them within 6 px).
+	  size: the page hands heroAt's two ends and its curves (CURVES, as CSS easings) to scroll-linked CSS
+	  animations, which the webview runs in step with the scroll, and scaling never redraws the bull or
+	  re-lays out the title.
+	→ The bull and the title land in the bar together. The bull leads, braking softly into place (CURVES.bull);
+	  the title rises steadily with the content and slides left a little later (CURVES.titleSlide). Neither
+	  ever waits for the other, which the owner found awkward when the bull got there first (0.1.15) and stood
+	  still while the title finished. Evenly paced, the two would meet halfway: the bull must clear the title
+	  upwards before it can be left of it, and in the bar only 14.5 px separate them.
+	  Measured on phones 360–720 px wide with titles 100–125 px: never closer than the 12 px between them at
+	  rest; at 320 px with a 130 px title, 8 px. Arriving still moving instead costs that room (at a fifth
+	  of its speed: 5 px on phones, 2 px at 320).
 	→ The sizes are the BULL's own (its horns' tips to its base), as the owner marked them on the phone
 	  (2026-12-17): at the top it reaches down to just above the title, in the bar it nearly fills its height.
 	  AppLogo draws the bull where the app icon puts it inside a square, so heroAt turns the bull's place into
@@ -37,17 +41,43 @@ export const COLLAPSE = HERO.bottom - BAR.bottom
 export const LOGO_BOX = HERO.bull / BULL_IN_LOGO.height
 
 /**
- * Which stretch of the collapse each change happens over, as shares of COLLAPSE (the title, the caption's
- * rise and the header's edge take all of it). The page's CSS animations take their scroll ranges from here.
+ * Which stretch of the collapse each fade happens over, as shares of COLLAPSE (everything else moves over all
+ * of it). The page's CSS animations take their scroll ranges from here.
  */
 export const STAGES = {
-	/** The bull's trip into the bar. */
-	bull: { from: 0, to: 0.7 },
 	/** The caption fades out. */
 	caption: { from: 0, to: 0.5 },
 	/** The bar's divider fades in. */
 	divider: { from: 0.75, to: 1 }
 } as const
+
+/**
+ * How each curved move bends away from an even pace, for bend(): positive leads (fast first, then slower),
+ * negative lags (slow first, then faster).
+ */
+export const CURVES = {
+	/** The bull: twice the even pace at first, braking to a stop just as it lands. */
+	bull: 1,
+	/** The title's slide left: half the even pace at first, half again at the end. */
+	titleSlide: -0.5
+} as const
+
+/**
+ * @description How far along a curved move is when the collapse is `p` of the way: p + amount · p · (1 − p),
+ * which starts at (1 + amount) times the even pace and ends at (1 − amount) times it.
+ * @param amount - −1..1 (CURVES)
+ */
+export function bend(p: number, amount: number): number {
+	return p + amount * p * (1 - p)
+}
+
+/**
+ * @description bend() as a CSS easing: a cubic Bézier whose x is the even pace (control points at ⅓ and ⅔), so
+ * its y is the same quadratic exactly.
+ */
+export function bendEasing(amount: number): string {
+	return `cubic-bezier(${1 / 3}, ${(1 + amount) / 3}, ${2 / 3}, ${(2 + amount) / 3})`
+}
 
 /** The bull's left/right centre inside the logo's square, as a share of it. */
 const BULL_CENTRE = BULL_IN_LOGO.left + BULL_IN_LOGO.width / 2
@@ -85,7 +115,7 @@ const through = (p: number, stage: { from: number; to: number }) => Math.min(1, 
  */
 export function heroAt(scrolled: number, width: number, titleWidth: number): HeroLayout {
 	const p = Math.min(1, Math.max(0, scrolled / COLLAPSE))
-	const q = through(p, STAGES.bull)
+	const q = bend(p, CURVES.bull)
 	const bullScale = lerp(HERO.bull, BAR.bull, q) / HERO.bull
 	const logoSize = LOGO_BOX * bullScale
 	return {
@@ -95,7 +125,11 @@ export function heroAt(scrolled: number, width: number, titleWidth: number): Her
 			scale: bullScale
 		},
 		// Centred at the top, its left edge at the bar's titleLeft at the end.
-		title: { x: lerp((width - titleWidth) / 2, BAR.titleLeft, p), y: lerp(HERO.titleTop, BAR.titleTop, p), scale: lerp(1, BAR.title / HERO.title, p) },
+		title: {
+			x: lerp((width - titleWidth) / 2, BAR.titleLeft, bend(p, CURVES.titleSlide)),
+			y: lerp(HERO.titleTop, BAR.titleTop, p),
+			scale: lerp(1, BAR.title / HERO.title, p)
+		},
 		caption: { y: lerp(HERO.captionTop, BAR.titleTop, p), opacity: 1 - through(p, STAGES.caption) },
 		divider: through(p, STAGES.divider),
 		height: lerp(HERO.bottom, BAR.bottom, p)
@@ -105,6 +139,14 @@ export function heroAt(scrolled: number, width: number, titleWidth: number): Her
 /** @description A piece's place as a CSS transform (with `transform-origin: 0 0`). */
 export function heroTransform(placed: Placed): string {
 	return `translate(${placed.x}px, ${placed.y}px) scale(${placed.scale})`
+}
+
+/**
+ * @description The title's place as two transforms, since its slide and its rise run on different curves: the
+ * slide left for an outer box, the rise and shrink (from its top-left corner) for the title inside it.
+ */
+export function titleTransforms(title: Placed): { slide: string; rise: string } {
+	return { slide: `translateX(${title.x}px)`, rise: `translateY(${title.y}px) scale(${title.scale})` }
 }
 
 /** @description The bull's own box inside the logo's square (top, bottom, left, right), px: what the eye sees as the logo. */
