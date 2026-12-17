@@ -150,6 +150,33 @@ function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] 
 	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
 }
 
+/** The line a note's sheet block stands as in `aroundSheet`: alike in every version merged. */
+const sheetMark = '\u0000oxidian-sheet-block\u0000'
+/** A note's values section, with the blank lines before it: written afresh from the sheet (`#writeData`), never merged. */
+const valuesWithGap = new RegExp(`\\n*${valuesSectionPattern.source}`)
+
+/** `text` with its (closed) sheet block put as one fixed line, and its values section left out: what is around the sheet. */
+function aroundSheet(text: string): string {
+	const block = findSheetBlocks(text)[0]
+	const around = block?.closed ? text.slice(0, block.from) + sheetMark + text.slice(block.to) : text
+	return around.replace(valuesWithGap, '')
+}
+
+/**
+ * `theirs`, with what `ours` changed around its sheet since `base` (its properties, prose outside the sheet, the
+ * comments section) merged in, line by line. Its sheet block is `theirs`'s, and it has no values section: the caller
+ * merges the sheet cell by cell and writes it in, values section and all (`writeSheetNote`).
+ * @returns null when the two changed the same lines around the sheet (or `theirs` has no closed sheet block)
+ */
+function keptAroundSheet(base: string, ours: string, theirs: string): string | null {
+	const [was, mine, other] = [base, ours, theirs].map(aroundSheet)
+	if (mine === was) return theirs
+	const block = findSheetBlocks(theirs)[0]
+	if (!block?.closed) return null
+	const merged = merge3(was, mine, other)
+	return 'text' in merged ? merged.text.replace(sheetMark, () => theirs.slice(block.from, block.to)) : null
+}
+
 /** How many of its latest saves each note keeps in `savedByViews`: a save comes back as `modify` within moments. */
 const savesKept = 8
 /** The latest texts this device's spreadsheet views bound live saved, by app (vault) and note path (`noteSaved`). */
@@ -1148,7 +1175,11 @@ export class SheetView extends TextFileView implements LiveHost {
 			// (Bound live, the other value's author is told: it goes out with the send that writes ours over it.)
 			if (this.#live) this.#lost.push(...lostCells(merged.conflicts, theirs))
 			next = merged.spreadsheet
-			this.data = text
+			// (What changed here around the sheet, not sent yet, is kept: a property or prose edited on disk while this view
+			// holds its sends, or a comment written. The sheet itself is merged above, and written into it next.)
+			const around = keptAroundSheet(this.#onDisk, this.data, text)
+			if (around === null) new Notice(`Oxidian: the text around the sheet in ${this.file?.basename ?? 'this spreadsheet'} (its properties, or what is written outside the sheet) was changed here and elsewhere at the same moment, in the same lines. The other change was kept, and this one wasn't.`)
+			this.data = around ?? text
 			this.#dirty = true
 			this.requestSave()
 		}

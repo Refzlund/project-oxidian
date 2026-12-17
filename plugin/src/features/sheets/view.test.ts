@@ -2801,6 +2801,95 @@ describe('two people in one spreadsheet, live', () => {
 			holdWait + 5000
 		)
 
+		/** The note's text with a property added to its frontmatter, as the properties sidebar writes it. */
+		const withTag = (text: string) => text.replace('oxidian-sheet: true\n', 'oxidian-sheet: true\ntags: x\n')
+		/** The note's text with a line of prose after the sheet, as another app writes it. */
+		const withProse = (text: string) => `${text}\nA line written below the sheet.\n`
+
+		for (const [what, edit, mark] of [
+			['a property', withTag, 'tags: x'],
+			['prose below the sheet', withProse, 'A line written below the sheet.']
+		] as const) {
+			for (const typed of [false, true]) {
+				test(`${what} edited on disk while it holds (${typed ? 'a cell typed too' : 'nothing typed'}) survives the change's arrival, on every device and on disk`, async () => {
+					const { insertLines } = await import('./structure')
+					const both = await steppedPair(records(true), [2, 7], true)
+					both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+					await settle()
+					both.deliver('a', true)
+					await settle()
+					if (typed) both.b.session.type('C5', 'typed while holding')
+					await settle()
+					both.b.vault.outside('Budget', edit(both.b.vault.disk('Budget')))
+					await settle()
+					await oneByOne(both)
+					for (const side of [both.a, both.b]) await side.view.save()
+					await settle()
+					for (const side of [both.a, both.b]) {
+						expect(side.ytext.toString()).toBe(both.b.ytext.toString())
+						expect(side.ytext.toString()).toContain(mark)
+						expect(side.vault.disk('Budget')).toContain(mark)
+						expect(cells(side).A2).toBe('name1')
+						if (typed) expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed while holding' })
+						expect(side.view.liveAgreeing).toBe(false)
+					}
+					for (const side of [both.a, both.b]) side.view.liveAttach(null)
+				})
+			}
+		}
+
+		test('the same property edited on both sides while one holds: the other one is kept, and she is told hers was not', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const tagged = (tag: string) => (text: string) => text.replace('oxidian-sheet: true\n', `oxidian-sheet: true\ntags: ${tag}\n`)
+			both.a.vault.outside('Budget', tagged('his')(both.a.vault.disk('Budget')))
+			both.b.vault.outside('Budget', tagged('hers')(both.b.vault.disk('Budget')))
+			await settle()
+			await oneByOne(both)
+			for (const side of [both.a, both.b]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(side.ytext.toString()).toContain('tags: his')
+				expect(side.ytext.toString()).not.toContain('tags: hers')
+				expect(cells(side).A2).toBe('name1')
+			}
+			expect(notices.slice(told)).toEqual(["Oxidian: the text around the sheet in Budget (its properties, or what is written outside the sheet) was changed here and elsewhere at the same moment, in the same lines. The other change was kept, and this one wasn't."])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test("a property edited on a third device while one holds survives the change's arrival, on every device and on disk", async () => {
+			const { insertLines } = await import('./structure')
+			const group = await steppedGroup(records(true), [2, 5, 9], true)
+			const hop = (label: string) => group.hops().find((one) => one.label === label)!.run(true)
+			const { a, b, c } = group.people as Record<'a' | 'b' | 'c', Person>
+			a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			hop('a → server')
+			hop('server → b')
+			await settle()
+			// Basia holds; Carl, who hasn't Arthur's intent yet, edits the properties, and it reaches her first.
+			c.vault.outside('Budget', withTag(c.vault.disk('Budget')))
+			await settle()
+			hop('c → server')
+			hop('server → b')
+			await settle()
+			await drainGroup(group)
+			for (const one of [a, b, c]) await one.view.save()
+			await settle()
+			for (const one of [a, b, c]) {
+				expect(one.ytext.toString()).toBe(a.ytext.toString())
+				expect(one.ytext.toString()).toContain('tags: x')
+				expect(one.vault.disk('Budget')).toContain('tags: x')
+				expect(cells(one).A2).toBe('name1')
+				expect(one.view.liveAgreeing).toBe(false)
+			}
+			for (const one of [a, b, c]) one.view.liveAttach(null)
+		})
+
 		test('two panes open when another device asks: the device answers once, and both hold', async () => {
 			const { insertLines } = await import('./structure')
 			const both = await steppedPair(records(true), [2, 7], true)
