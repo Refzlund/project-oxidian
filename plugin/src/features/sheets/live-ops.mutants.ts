@@ -33,6 +33,7 @@ const tests = {
 	barrier: { cwd: 'plugin', file: 'src/features/sheets/barrier.test.ts' },
 	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' },
 	binding: { cwd: 'plugin', file: 'src/features/sync/view-binding.test.ts' },
+	around: { cwd: 'plugin', file: 'src/features/sheets/around-sheet.test.ts' },
 	notes: { cwd: 'packages/sync-client', file: 'src/live-notes.test.ts' }
 } as const
 
@@ -60,6 +61,7 @@ const barrier = 'plugin/src/features/sheets/barrier.ts'
 const session = 'plugin/src/features/sheets/session.svelte.ts'
 const binding = 'plugin/src/features/sync/view-binding.ts'
 const liveNotes = 'packages/sync-client/src/live-notes.ts'
+const around = 'plugin/src/features/sheets/around-sheet.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -237,11 +239,18 @@ const mutants: Mutant[] = [
 	{ name: "view: a pane taking on another's hold as it arrives gets no wait of its own", file: view, find: `${T2}else if (step?.held) this.#startHoldTimer()\n`, replace: '', test: 'view' },
 	{ name: 'view: a pane letting go lets go though another pane answered meanwhile', file: view, find: 'if (this.#settling || !this.#live || !this.#barrier?.adopt()) continue', replace: 'continue', test: 'view' },
 	{ name: 'view: a pane letting go and taking on a hold gets no wait of its own', file: view, find: `${T3}this.#startHoldTimer()\n${T3}this.#settling = waitToSettle()\n`, replace: `${T3}this.#settling = waitToSettle()\n`, test: 'view' },
-	{ name: 'view: what changed here around the sheet, not sent yet, dropped when a text arrives', file: view, find: 'this.data = around ?? text', replace: 'this.data = text', test: 'view' },
-	{ name: 'view: what is around the sheet merged with its values section in it (they clash)', file: view, find: "return around.replace(valuesWithGap, '')", replace: 'return around', test: 'view' },
-	{ name: 'view: a clash around the sheet unsaid', file: view, find: 'if (around === null) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
-	{ name: "view: another pane's save of the note taken in as an outside edit", file: view, find: `${T2}if (savedByAView(this.app, file.path, text)) return void (this.#diskText = text)\n`, replace: '', test: 'view' },
-	{ name: "view: a pane's saves never noted for the others", file: view, find: `${T2}if (this.#live && this.file) noteSaved(this.app, this.file.path, written)\n`, replace: '', test: 'view' },
+	{ name: 'view: what changed here around the sheet, not sent yet, dropped when a text arrives', file: view, find: 'this.data = around.text', replace: 'this.data = text', test: 'view' },
+	{ name: 'around: the values section merged with the rest (they clash)', file: around, find: ".replace(valuesWithGap, '')", replace: '', test: 'around' },
+	{ name: 'around: the gap before the values section taken as LF only (a CRLF note gains a stray line)', file: around, find: '(?:\\\\r?\\\\n)*${valuesSectionPattern.source}', replace: '\\\\n*${valuesSectionPattern.source}', test: 'around' },
+	{ name: 'around: the gap before the values section taken as LF only (view)', file: around, find: '(?:\\\\r?\\\\n)*${valuesSectionPattern.source}', replace: '\\\\n*${valuesSectionPattern.source}', test: 'view' },
+	{ name: 'around: a clash of ours not named', file: around, find: "() => lost.push(key ? `property ${key.replace(/#\\d+$/, '')}` : 'the frontmatter’s first lines')", replace: '() => {}', test: 'around' },
+	{ name: 'view: a clash around the sheet unsaid', file: view, find: 'if (around.lost.length) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
+	{ name: "around: ours's new properties put before theirs", file: around, find: 'new Set([...other.keys(), ...mine.keys()])', replace: 'new Set([...mine.keys(), ...other.keys()])', test: 'around' },
+	{ name: 'around: two insertions at one place taken as a clash', file: around, find: `${T2}if (!was && mine && other && mine !== other) out.push(other, mine)\n${T2}else out.push(`, replace: `${T2}out.push(`, test: 'around' },
+	{ name: 'around: an arriving text with an unclosed block taken as a clash (ours dropped, a false notice)', file: around, find: `${T}const block = findSheetBlocks(theirs)[0]\n`, replace: `${T}const block = findSheetBlocks(theirs)[0]\n${T}if (!block?.closed) return { text: theirs, lost: ['what you wrote around the sheet'] }\n`, test: 'around' },
+	{ name: "view: another pane's save of the note taken in as an outside edit", file: view, find: `${T2}if (lastSaved.get(live.awareness) === text) return void (this.#diskText = text)\n`, replace: '', test: 'view' },
+	{ name: "view: a pane's saves never noted for the others", file: view, find: `${T2}if (this.#live) lastSaved.set(this.#live.awareness, written)\n`, replace: '', test: 'view' },
+	{ name: "view: a save not the latest still passed over (an outside edit back to it undone)", file: view, find: 'if (this.#live) lastSaved.set(this.#live.awareness, written)', replace: "if (this.#live) lastSaved.set(this.#live.awareness, lastSaved.has(this.#live.awareness) ? lastSaved.get(this.#live.awareness)! : written)", test: 'view' },
 	{ name: "view: another pane's save passed over, the disk's text not taken as the base", file: view, find: 'return void (this.#diskText = text)', replace: 'return', test: 'view' },
 	{ name: 'view: a closing pane whose hold ran out sends before taking on what another pane answered', file: view, find: `${T2}this.#settled()\n${T2}this.#proceed()\n${T2}this.#live?.changed()\n`, replace: `${T2}this.#proceed()\n${T2}this.#live?.changed()\n${T2}this.#settled()\n`, test: 'view' },
 	{ name: 'view: a pane letting go still asks for its own change', file: view, find: ' || barrier.mine || barrier.leaving) return', replace: ' || barrier.mine) return', test: 'view' },

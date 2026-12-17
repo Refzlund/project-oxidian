@@ -60,6 +60,7 @@ import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
 import { cellLine, findSheetBlocks, parseSheet, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern, writtenLive } from './format'
 import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
+import { mergeAroundSheet } from './around-sheet'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
@@ -150,50 +151,13 @@ function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] 
 	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
 }
 
-/** The line a note's sheet block stands as in `aroundSheet`: alike in every version merged. */
-const sheetMark = '\u0000oxidian-sheet-block\u0000'
-/** A note's values section, with the blank lines before it: written afresh from the sheet (`#writeData`), never merged. */
-const valuesWithGap = new RegExp(`\\n*${valuesSectionPattern.source}`)
-
-/** `text` with its (closed) sheet block put as one fixed line, and its values section left out: what is around the sheet. */
-function aroundSheet(text: string): string {
-	const block = findSheetBlocks(text)[0]
-	const around = block?.closed ? text.slice(0, block.from) + sheetMark + text.slice(block.to) : text
-	return around.replace(valuesWithGap, '')
-}
-
 /**
- * `theirs`, with what `ours` changed around its sheet since `base` (its properties, prose outside the sheet, the
- * comments section) merged in, line by line. Its sheet block is `theirs`'s, and it has no values section: the caller
- * merges the sheet cell by cell and writes it in, values section and all (`writeSheetNote`).
- * @returns null when the two changed the same lines around the sheet (or `theirs` has no closed sheet block)
+ * The note's text as this device's spreadsheet views bound live to it last saved it, by the note's awareness (one per
+ * device and note, shared by its panes; it follows a rename and goes with the note). Obsidian tells every view of the
+ * file of a save, and a read returns the file as it is now, so only the latest save can come back as `modify`: an
+ * outside edit that puts back an earlier one is a real edit (`#diskChange`).
  */
-function keptAroundSheet(base: string, ours: string, theirs: string): string | null {
-	const [was, mine, other] = [base, ours, theirs].map(aroundSheet)
-	if (mine === was) return theirs
-	const block = findSheetBlocks(theirs)[0]
-	if (!block?.closed) return null
-	const merged = merge3(was, mine, other)
-	return 'text' in merged ? merged.text.replace(sheetMark, () => theirs.slice(block.from, block.to)) : null
-}
-
-/** How many of its latest saves each note keeps in `savedByViews`: a save comes back as `modify` within moments. */
-const savesKept = 8
-/** The latest texts this device's spreadsheet views bound live saved, by app (vault) and note path (`noteSaved`). */
-const savedByViews = new WeakMap<object, Map<string, string[]>>()
-
-/** A spreadsheet view bound live saved `text` as the note at `path` (see `savedByAView`). */
-function noteSaved(app: object, path: string, text: string): void {
-	let byPath = savedByViews.get(app)
-	if (!byPath) savedByViews.set(app, (byPath = new Map()))
-	const texts = [...(byPath.get(path) ?? []).filter((saved) => saved !== text), text]
-	byPath.set(path, texts.slice(-savesKept))
-}
-
-/** Whether `text`, read from the note at `path`, is what one of this device's spreadsheet views bound live saved lately. */
-function savedByAView(app: object, path: string, text: string): boolean {
-	return !!savedByViews.get(app)?.get(path)?.includes(text)
-}
+const lastSaved = new WeakMap<object, string>()
 
 /** A wait of `SheetView.#agreedBeforeLeaving`, ended (`settle`) once the view holds its sends no more (`#settled`). */
 function waitToSettle(): { settled: Promise<void>; settle: () => void } {
@@ -477,7 +441,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
-		if (this.#live && this.file) noteSaved(this.app, this.file.path, written)
+		if (this.#live) lastSaved.set(this.#live.awareness, written)
 		// Bound live, text written straight into `data` (comments) goes to the live document too.
 		if (this.#live && written !== this.#onDisk) {
 			this.#pending = true
@@ -1124,7 +1088,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		// Another pane of the note here saved it (Obsidian tells every view of the file): no outside edit. What it holds
 		// back while holding for another device's change, taken in here as one, would be sent from here at the cells'
 		// places before that change, beside other records; that pane sends it itself, moved with the change.
-		if (savedByAView(this.app, file.path, text)) return void (this.#diskText = text)
+		if (lastSaved.get(live.awareness) === text) return void (this.#diskText = text)
 		const base = this.#diskText
 		this.#diskText = text
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
@@ -1177,9 +1141,9 @@ export class SheetView extends TextFileView implements LiveHost {
 			next = merged.spreadsheet
 			// (What changed here around the sheet, not sent yet, is kept: a property or prose edited on disk while this view
 			// holds its sends, or a comment written. The sheet itself is merged above, and written into it next.)
-			const around = keptAroundSheet(this.#onDisk, this.data, text)
-			if (around === null) new Notice(`Oxidian: the text around the sheet in ${this.file?.basename ?? 'this spreadsheet'} (its properties, or what is written outside the sheet) was changed here and elsewhere at the same moment, in the same lines. The other change was kept, and this one wasn't.`)
-			this.data = around ?? text
+			const around = mergeAroundSheet(this.#onDisk, this.data, text)
+			if (around.lost.length) new Notice(`Oxidian: in ${this.file?.basename ?? 'this spreadsheet'}, ${around.lost.map((what) => (what.startsWith('property ') || what === 'what you wrote around the sheet' ? what : `“${what}”`)).join(', ')} ${around.lost.length > 1 ? 'were' : 'was'} changed here and elsewhere at the same moment: the other change was kept, and yours wasn't.`)
+			this.data = around.text
 			this.#dirty = true
 			this.requestSave()
 		}

@@ -2838,7 +2838,7 @@ describe('two people in one spreadsheet, live', () => {
 			}
 		}
 
-		test('the same property edited on both sides while one holds: the other one is kept, and she is told hers was not', async () => {
+		test('the same property edited on both sides while one holds: the other one is kept, and she is told hers was not; her other changes stay', async () => {
 			const { insertLines } = await import('./structure')
 			const told = notices.length
 			const both = await steppedPair(records(true), [2, 7], true)
@@ -2848,16 +2848,61 @@ describe('two people in one spreadsheet, live', () => {
 			await settle()
 			const tagged = (tag: string) => (text: string) => text.replace('oxidian-sheet: true\n', `oxidian-sheet: true\ntags: ${tag}\n`)
 			both.a.vault.outside('Budget', tagged('his')(both.a.vault.disk('Budget')))
-			both.b.vault.outside('Budget', tagged('hers')(both.b.vault.disk('Budget')))
+			// Hers changes the same property, adds another, and writes a line below the sheet.
+			both.b.vault.outside('Budget', withProse(tagged('hers\nstatus: draft')(both.b.vault.disk('Budget'))))
 			await settle()
 			await oneByOne(both)
 			for (const side of [both.a, both.b]) {
 				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
-				expect(side.ytext.toString()).toContain('tags: his')
+				expect(side.ytext.toString()).toContain('tags: his\nstatus: draft\n')
 				expect(side.ytext.toString()).not.toContain('tags: hers')
+				expect(side.ytext.toString()).toContain('A line written below the sheet.')
 				expect(cells(side).A2).toBe('name1')
 			}
-			expect(notices.slice(told)).toEqual(["Oxidian: the text around the sheet in Budget (its properties, or what is written outside the sheet) was changed here and elsewhere at the same moment, in the same lines. The other change was kept, and this one wasn't."])
+			expect(notices.slice(told)).toEqual(["Oxidian: in Budget, property tags was changed here and elsewhere at the same moment: the other change was kept, and yours wasn't."])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test('an outside edit that puts the file back as an earlier save of the view is taken in, not passed over as that save', async () => {
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.b.session.type('C2', 'typed')
+			await settle()
+			await both.b.view.save()
+			const first = both.b.vault.disk('Budget')
+			// The properties sidebar adds a property; the view takes it in and saves; then the sidebar takes it out again.
+			both.b.vault.outside('Budget', withTag(first))
+			await settle()
+			await both.b.view.save()
+			expect(both.b.vault.disk('Budget')).toContain('tags: x')
+			both.b.vault.outside('Budget', first)
+			await settle()
+			await drain(both)
+			for (const side of [both.a, both.b]) {
+				expect(side.ytext.toString()).not.toContain('tags: x')
+				expect(byRecord(side).name2).toEqual({ B: 'v2', C: 'typed' })
+			}
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test('a CRLF note: a property edited on disk while it holds survives the change, with no stray line', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const crlf = `${records(true)}\n<!-- oxidian-sheet-values -->\nvalues as written\n<!-- /oxidian-sheet-values -->\n`.replaceAll('\n', '\r\n')
+			const both = await steppedPair(crlf, [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.b.vault.outside('Budget', both.b.vault.disk('Budget').replace('oxidian-sheet: true\r\n', 'oxidian-sheet: true\r\ntags: x\r\n'))
+			await settle()
+			await oneByOne(both)
+			for (const side of [both.a, both.b]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(side.ytext.toString()).toContain('tags: x')
+				expect(side.ytext.toString()).not.toMatch(/\r\r|\r\n\r\n\r\n/)
+				expect(cells(side).A2).toBe('name1')
+			}
+			expect(notices.slice(told)).toEqual([])
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
