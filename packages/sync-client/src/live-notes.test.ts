@@ -6,11 +6,14 @@ import type { Api } from './api';
 import type { Connection } from './connection';
 import { EDITED_NOTES, NoteDocs } from './live-notes';
 import { MemoryStore } from './memory';
-import { realClock } from './ports';
-
-/** A note's documents with no network: `hasState` reads only what this device holds. */
+/**
+ * A note's documents with no network: `hasState` reads only what this device holds.
+ * → GOTCHA: its clock never fires. On the real one, an edit's catch-up and layout check ran later against the
+ *   missing network, and their reported failures landed in whichever test was running then.
+ */
 function docs(store = new MemoryStore()) {
-	return { store, notes: new NoteDocs(null as unknown as Api, store, null as unknown as Connection, realClock, () => {}, { name: 'd', color: '#000' }) };
+	const never = { now: () => 0, after: () => () => {} };
+	return { store, notes: new NoteDocs(null as unknown as Api, store, null as unknown as Connection, never, () => {}, { name: 'd', color: '#000' }) };
 }
 
 describe('whether this device holds a note’s Yjs state', () => {
@@ -226,27 +229,29 @@ describe('a new layout from the server, with an edit here it never got', () => {
 		expect(s.noteText('n1')).toBe(EDITED(TEXT));
 	});
 
-	test('two changes in a row are taken in the order they came, even when the first one is slower', async () => {
-		const s = await noteWithUnsentEdit(TEXT, EDITED);
-		const first = s.relayout('n1', 2);
-		const empty = toBase64(Y.encodeStateVector(new Y.Doc()));
-		// The server's answers about the first layout's segments, made before it moved on and arriving after: taken
-		// out of turn, the first change would land last and put the note back on the layout the server left.
-		const late = new Map(await Promise.all(first.keys.map(async (k) => [k, await s.api.noteState(k, empty)] as const)));
-		const second = s.relayout('n1', 3);
-		const state = s.api.noteState;
-		s.api.noteState = async (key: string, sv: string) => {
-			const answer = late.get(key);
-			if (!answer) return state(key, sv);
-			await Bun.sleep(20);
-			return answer;
-		};
-		await Promise.all([s.notes.adoptLayout('n1', first), s.notes.adoptLayout('n1', second)]);
-		expect(await s.notes.layoutOf('n1')).toEqual(second);
-		expect(await notesText(s)).toBe(EDITED(TEXT));
-		s.runTimers();
-		await s.notes.flush();
-		expect(s.noteText('n1')).toBe(EDITED(TEXT));
+	test('two changes in a row are taken in the order they came, whichever one is slower', async () => {
+		for (const slower of ['first', 'second'] as const) {
+			const s = await noteWithUnsentEdit(TEXT, EDITED);
+			const first = s.relayout('n1', 2);
+			const empty = toBase64(Y.encodeStateVector(new Y.Doc()));
+			// The server's answers about the first layout's segments, made before it moved on and arriving after. Taken
+			// out of turn, a slower first change lands last and puts the note back on the layout the server left; a
+			// slower second one finds the first already taken under it, and gives up on the newest layout.
+			const early = new Map(await Promise.all(first.keys.map(async (k) => [k, await s.api.noteState(k, empty)] as const)));
+			const second = s.relayout('n1', 3);
+			const state = s.api.noteState;
+			s.api.noteState = async (key: string, sv: string) => {
+				const answer = early.get(key);
+				if ((slower === 'first') === !!answer) await Bun.sleep(20);
+				return answer ?? state(key, sv);
+			};
+			await Promise.all([s.notes.adoptLayout('n1', first), s.notes.adoptLayout('n1', second)]);
+			expect({ slower, layout: await s.notes.layoutOf('n1') }).toEqual({ slower, layout: second });
+			expect(await notesText(s)).toBe(EDITED(TEXT));
+			s.runTimers();
+			await s.notes.flush();
+			expect(s.noteText('n1')).toBe(EDITED(TEXT));
+		}
 		expect(reported).toEqual([]);
 	});
 
@@ -500,7 +505,11 @@ describe('closing an opening', () => {
 				return true;
 			}
 		};
-		const api = { noteState: async () => ({ update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) }) };
+		// (A catch-up over HTTP is taken and kept nowhere: these tests are about the socket.)
+		const api = {
+			noteState: async () => ({ update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) }),
+			noteUpdate: async () => {}
+		};
 		const notes = new NoteDocs(api as unknown as Api, new MemoryStore(), conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
 		const opened = { t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) } as never;
 		return { notes, sent, awareness, opened, runTimers: () => timers.splice(0).forEach((fn) => fn()), later: () => void (now += 60_000) };
