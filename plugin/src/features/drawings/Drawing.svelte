@@ -17,6 +17,7 @@
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
+	import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, withSizing, type FittedSize } from './text-size'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
@@ -529,6 +530,7 @@
 		chartEditRemembered = false
 		lastSaved = next
 		elements = next.elements
+		owedSizes.clear()
 		selected = new Set()
 		editing = null
 		renaming = null
@@ -550,6 +552,7 @@
 		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
 		textStep.before = held.editBefore
 		elements = idle ? next.elements : held.elements
+		owedSizes.arrived(lastSaved.elements, next.elements)
 		lastSaved = next
 		historyVersion++
 		// (The chart panel's open undo step ends, so one undo doesn't also take back what came in between.)
@@ -588,6 +591,12 @@
 		}
 	}
 
+	/**
+	 * Auto-sized texts changed here (their text, size or sizing), whose size as measured is saved too, however
+	 * late it settles (`measure`). Other sizes measured stay on screen until the next change (`OwedSizes`).
+	 */
+	const owedSizes = new OwedSizes()
+
 	function save() {
 		// (Read only: a change that got past every entry point is taken back, not saved, so what's shown never
 		// differs from what everyone else has.)
@@ -596,6 +605,7 @@
 			return
 		}
 		const drawing: ParsedDrawing = { ...lastSaved, elements }
+		owedSizes.saved(lastSaved.elements, elements)
 		lastSaved = drawing
 		session.onChange(drawing)
 	}
@@ -1882,6 +1892,8 @@
 						const hh = el.h * across
 						return keepBound(el, fitTo(el, { x: nc.x - w / 2, y: nc.y - hh / 2, w, h: hh }))
 					})
+						// (A text sized to its text gets a fixed width once its width is dragged: it wraps in it then.)
+						.map((el, i) => fixedByResize(g.before[i], el))
 				)
 				return
 			}
@@ -2360,7 +2372,8 @@
 	 * was typed in (`TextEditStep`).
 	 */
 	function placeText(at: Point) {
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
+		// (Sized to its text as it's typed: `text-size.ts`.)
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: style.fontSize, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke, autoSize: true })
 		const before = elements
 		elements = [...elements, el]
 		startEditing(el.id, true)
@@ -2385,6 +2398,9 @@
 		const id = editing
 		if (!id) return
 		editing = null
+		// (A text sized to its text takes the size it was typed at.)
+		if (typedSize?.id === id) elements = elements.map((x) => (x.id === id ? withTypedSize(x) : x))
+		typedSize = null
 		// (A text left with no words but its rules, as a table emptied by hand, is empty: its rules go with it.)
 		const typed = editText.replace(/\s+$/, '')
 		const text = hasWords(typed) ? typed : ''
@@ -2872,7 +2888,10 @@
 		}
 	}
 
-	/** Text elements grow and shrink with their text. */
+	/**
+	 * Text elements grow and shrink with their text: as tall as it, and as wide as it when sized to it
+	 * (`text-size.ts`; such a text is laid out unwrapped, `.is-auto`).
+	 */
 	function measure(el: HTMLElement, id: string) {
 		let current = id
 		let frame = 0
@@ -2885,12 +2904,14 @@
 			const element = elements.find((x) => x.id === current)
 			// Nothing to measure while hidden (a background tab), or before the text is rendered.
 			if (!element || element.type !== 'text' || !el.isConnected || el.offsetHeight === 0 || !el.textContent?.trim()) return
-			const h = Math.max(el.offsetHeight, (element.fontSize ?? 20) * 1.4)
-			if (Math.abs(h - element.h) > 1) {
-				// Only on screen: the size is saved with the next real change, so just opening a drawing
-				// never rewrites it (devices with different fonts would otherwise keep overwriting each other).
-				elements = elements.map((x) => (x.id === current ? { ...x, h } : x))
-			}
+			// (A pixel over its laid-out width: offsets are rounded, and the box mustn't clip its last letter.)
+			const size = fittedSize(element, { w: el.offsetWidth + 1, h: el.offsetHeight })
+			if (!size) return
+			elements = elements.map((x) => (x.id === current ? { ...x, ...size } : x))
+			// Only on screen: the size is saved with the next real change, so just opening a drawing never
+			// rewrites it (devices with different fonts would otherwise keep overwriting each other). An
+			// auto-sized text changed here is that change: its size is saved whenever it settles (`OwedSizes`).
+			if (owedSizes.owes(element) && !gesture) save()
 		}
 		observer.observe(el)
 		return {
@@ -2902,6 +2923,50 @@
 				observer.disconnect()
 			}
 		}
+	}
+
+	/**
+	 * The size of the text sized to its text being typed, as the editor lays it out (`followTypedSize`): its
+	 * background is drawn to it, and it's given to the element as editing ends (`finishEditing`).
+	 * → NOTE: held apart from `elements` while typing: every derived reading the elements (all of a PDF's ink)
+	 *   would otherwise be worked out again at each letter.
+	 */
+	let typedSize: ({ id: string } & FittedSize) | null = $state.raw(null)
+
+	/** The element with the size it's being typed at (`typedSize`), when it's the one being typed. */
+	const withTypedSize = <T extends DrawingElement>(el: T): T => (typedSize?.id === el.id ? { ...el, ...typedSize, id: el.id } : el)
+
+	/**
+	 * While a text sized to its text is typed, its size follows the editor's (`typedSize`), once a frame at most;
+	 * it's saved with the text as editing ends, then measured again as rendered (`measure`).
+	 * → GOTCHA: it follows `editing`, as `mountTextEditor` does: going straight from one text to the next keeps
+	 *   the box, so without that the first text's size would be given to the next.
+	 */
+	function followTypedSize(box: HTMLElement) {
+		const id = editing
+		return untrack(() => {
+			if (!id) return
+			const win = box.ownerDocument.defaultView ?? window
+			let frame = 0
+			const follow = () => {
+				const stored = elements.find((x) => x.id === id)
+				if (!stored || !isAutoSized(stored) || !box.isConnected || box.offsetWidth === 0) return
+				const element = withTypedSize(stored)
+				const zoom = camera.zoom
+				const size = fittedSize(element, { w: (box.offsetWidth + 1) / zoom, h: box.offsetHeight / zoom })
+				if (size) typedSize = { id, w: element.w, h: element.h, ...size }
+			}
+			// (Measured after the observer returns, as in `measure`.)
+			const observer = new ResizeObserver(() => {
+				win.cancelAnimationFrame(frame)
+				frame = win.requestAnimationFrame(follow)
+			})
+			observer.observe(box)
+			return () => {
+				win.cancelAnimationFrame(frame)
+				observer.disconnect()
+			}
+		})
 	}
 
 	// ── Commands ───────────────────────────────────────────────────────────────
@@ -5070,7 +5135,8 @@
 	function pastePlainText(text: string, point?: Point) {
 		if (!text.trim() || !svg) return
 		const at = point ?? viewCentre()
-		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke })
+		const size = pastedTextSize(text.trim(), style.fontSize, measureIdea)
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - size.w / 2, y: at.y, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke, ...size })
 		commit([...elements, el])
 		selected = new Set([el.id])
 	}
@@ -6187,6 +6253,10 @@
 	/** The text boxes (tables too) selected: they can have a background. */
 	const textBoxes = $derived(selectedElements.filter((el) => el.type === 'text'))
 	const textFillValue = $derived((textBoxes[0]?.fill as string | undefined) ?? 'none')
+	/** The text boxes selected that can be sized to their text or given a fixed width (not mind map ideas). */
+	const sizableTexts = $derived(textBoxes.filter((el) => !mindOf(el)))
+	/** Whether the first of them is sized to its text (the default for new ones). */
+	const autoSizeValue = $derived(!!sizableTexts[0] && isAutoSized(sizableTexts[0]))
 
 	/** What's not the default: highlighted, and shown beside the closed button. */
 	const changed = $derived({
@@ -6197,6 +6267,7 @@
 		penStyle: showPenStyle && (widthByValue.join() !== 'pressure' || brushValue !== 'clean'),
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
+		textSize: sizableTexts.length > 0 && !autoSizeValue,
 		font: showText && fontValue !== fontDefault,
 		align: showText && selected.size > 0 && (alignValue !== alignDefault || (verticalAlign && valignValue !== valignDefault)),
 		label: !!labelTarget?.text && (labelStyleValue !== defaultLabelStyle || !!labelTarget.labelFill),
@@ -6299,6 +6370,22 @@
 				return next as DrawingElement
 			})
 		)
+	}
+
+	/**
+	 * Sizes the selected text boxes to their text (`auto`; measured and saved once shown, `measure`) or fixes
+	 * the width they have, their text wrapping in it (`text-size.ts`).
+	 */
+	function setTextSizing(auto: boolean) {
+		commit(update(elements, selected, (el) => withSizing(el, auto)))
+	}
+
+	/** A text box's width: sized to its text, or fixed (the text wraps in it; a side handle's drag sets it too). */
+	function textSizeMenu(): Menu {
+		const menu = new Menu()
+		menu.addItem((i) => i.setTitle('Auto size').setChecked(autoSizeValue).onClick(() => setTextSizing(true)))
+		menu.addItem((i) => i.setTitle('Fixed width').setChecked(!autoSizeValue).onClick(() => setTextSizing(false)))
+		return menu
 	}
 
 	/** A text box's background colour. */
@@ -6628,14 +6715,14 @@
 		{:else if isEmbed(el)}
 			<DrawingEmbed element={el} live={mode !== 'edit' || (tool === 'select' && !cropping)} transform={transformOf(el)} renderEmbed={session.host.renderEmbed} open={openEmbedSource} select={(additive) => selectEmbed(el.id, additive)} release={releaseEmbed} />
 		{:else if el.type === 'text'}
-			{@const background = textBackground(el)}
+			{@const background = textBackground(withTypedSize(el))}
 			{#if background}
 				<!-- (Drawn while editing too: the text is edited on its background.) -->
 				<rect x={background.x} y={background.y} width={background.w} height={background.h} rx="4" fill={background.css} transform={transformOf(el)} />
 			{/if}
 			{#if el.id !== editing}
 				<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
-					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`]} style:font-size={`${el.fontSize ?? 20}px`} style:color={strokeCss(el.stroke)} use:measure={el.id}>
+					<div class={['oxidian-drawing-text', `is-${el.align ?? 'left'}`, { 'is-auto': isAutoSized(el) }]} style:font-size={`${el.fontSize ?? 20}px`} style:color={strokeCss(el.stroke)} use:measure={el.id}>
 						<div class="oxidian-drawing-md" use:markdown={{ text: el.text ?? '', id: el.id, version: session.valuesVersion }}></div>
 					</div>
 				</foreignObject>
@@ -7088,15 +7175,18 @@
 			{@const onLine = isPath(el)}
 			{@const tl = onLine ? screen(pointAlong(lineOf(el), labelAtOf(el))) : screen({ x: el.x, y: el.y })}
 			{@const fontSize = el.fontSize ?? (isLabel ? 16 : 20)}
+			{@const auto = isAutoSized(el)}
 			<!-- (Over a host's paper, a PDF's page, in the paper's colours as it's drawn once done (`paperOf`): its
-			     text, caret and selection, readable on white paper in a dark theme.) -->
+			     text, caret and selection, readable on white paper in a dark theme. A text sized to its text is as
+			     wide and tall as what's typed, `.is-auto`, and its box follows: `followTypedSize`.) -->
 			<div
-				class={['oxidian-drawing-textbox', paperClass(paperOf(el, session.host)), isLabel ? 'is-label' : 'is-text', { 'is-line-label': onLine }, `is-${el.align ?? (isLabel ? 'center' : 'left')}`, `is-v-${isLabel ? (el.valign ?? 'middle') : 'top'}`]}
+				class={['oxidian-drawing-textbox', paperClass(paperOf(el, session.host)), isLabel ? 'is-label' : 'is-text', { 'is-line-label': onLine, 'is-auto': auto }, `is-${el.align ?? (isLabel ? 'center' : 'left')}`, `is-v-${isLabel ? (el.valign ?? 'middle') : 'top'}`]}
 				style:left={`${tl.x}px`}
 				style:top={`${tl.y}px`}
-				style:width={`${(onLine ? labelMaxWidth : isLabel || el.angle ? Math.max(1, el.w) : Math.max(80, el.w)) * camera.zoom}px`}
+				style:width={auto ? undefined : `${(onLine ? labelMaxWidth : isLabel || el.angle ? Math.max(1, el.w) : Math.max(80, el.w)) * camera.zoom}px`}
 				style:height={isLabel && !onLine ? `${Math.max(1, el.h) * camera.zoom}px` : undefined}
-				style:min-height={isLabel && !onLine ? undefined : `${Math.max(onLine ? 0 : el.h, fontSize * 1.4) * camera.zoom}px`}
+				style:min-height={isLabel && !onLine ? undefined : `${Math.max(onLine || auto ? 0 : el.h, fontSize * 1.4) * camera.zoom}px`}
+				{@attach followTypedSize}
 				style:--oxidian-zoom={camera.zoom}
 				style:transform={onLine ? 'translate(-50%, -50%)' : el.angle ? `rotate(${el.angle}deg)` : undefined}
 			>
@@ -7486,6 +7576,9 @@
 								<span {@attach icon('lucide-paint-bucket')}></span>
 								<span class="oxidian-format-color" style:--oxidian-format-color={textFillValue === 'none' ? 'transparent' : fillCss(textFillValue)}></span>
 							</button>
+						{/if}
+						{#if sizableTexts.length}
+							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.textSize }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={autoSizeValue ? 'Text box size: auto size' : 'Text box size: fixed width'} {@attach styleButton({ menu: textSizeMenu, clear: () => setTextSizing(true) })} {@attach icon(autoSizeValue ? 'lucide-move-horizontal' : 'lucide-wrap-text')}></button>
 						{/if}
 						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.font }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Text size'} {@attach styleButton({ menu: fontMenu, clear: () => setStyle({ fontSize: fontDefault }) })} {@attach icon('lucide-a-large-small')}></button>
 						{#if selected.size}

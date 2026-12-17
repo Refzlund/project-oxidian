@@ -72,7 +72,20 @@ export type ExportItem =
 			dash?: number[]
 	  })
 	| (Placed & { kind: 'line'; points: UserPoint[]; stroke: string; width: number; dash?: number[]; ends?: [start: LineEnd, end: LineEnd] })
-	| (Placed & { kind: 'text'; rect: UserRect; text: string; fontSize: number; color: string; fill?: string; align?: 'left' | 'center' | 'right' })
+	| (Placed & {
+			kind: 'text'
+			rect: UserRect
+			text: string
+			fontSize: number
+			color: string
+			fill?: string
+			align?: 'left' | 'center' | 'right'
+			/**
+			 * One line per line of `text`, never wrapped: a text box sized to its text. Its `rect` is the editor's
+			 * measure of the text as rendered (another font, maths typeset), so the rect grows to hold the lines.
+			 */
+			unwrapped?: boolean
+	  })
 	| (Placed & { kind: 'comment'; at: UserPoint; text: string; time: string; author?: string; replies?: { text: string; time: string; author?: string }[]; resolved?: boolean; color?: string })
 	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array })
 	| (Placed & { kind: 'cover'; rect: UserRect; color: string })
@@ -282,6 +295,14 @@ export function wrapText(text: string, font: PDFFont, size: number, width: numbe
 	return lines
 }
 
+/**
+ * A box grown to hold `width` by `height` from its top left, never shrunk: an unwrapped text's room in its own
+ * font, where its rect is the size the editor measured.
+ */
+export function grownTo([l, b, r, t]: UserRect, width: number, height: number): UserRect {
+	return [l, Math.min(b, t - height), Math.max(r, l + width), t]
+}
+
 /** The code points each font can show, read once per font. */
 const characterSets = new WeakMap<PDFFont, Set<number>>()
 
@@ -383,21 +404,28 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 	}
 
 	if (item.kind === 'text') {
-		const [l, b, r, t] = item.rect
-		const background = item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : ''
+		const pad = 2
+		const size = item.fontSize
+		const background = ([l, b, r, t]: UserRect) => (item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : '')
+		const written = item.unwrapped ? item.text.split(/\r?\n/) : null
 		if (!canShow(ctx.font, item.text)) {
-			const picture = await ctx.picture(item)
+			// (The font can't measure letters it lacks: an em a letter is room enough for the picture's lines.)
+			const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => [...line].length)) * size, written.length * size * 1.2) : item.rect
+			const [l, b, r, t] = rect
+			const picture = await ctx.picture({ ...item, rect })
 			if (picture) {
 				images.Txt = picture
 				ctx.onText(item.id, 'pictured')
-				return { ops: `q ${state(false)}${background}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: item.rect, states, fonts, images }
+				return { ops: `q ${state(false)}${background(rect)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: rect, states, fonts, images }
 			}
 			ctx.onText(item.id, 'unshowable')
-			return { ops: `q ${state(false)}${background}Q`, bounds: item.rect, states, fonts, images }
+			return { ops: `q ${state(false)}${background(rect)}Q`, bounds: rect, states, fonts, images }
 		}
 		fonts.F0 = ctx.font
-		const lines = wrapText(item.text, ctx.font, item.fontSize, r - l - 4)
-		return { ops: `q ${state(false)}${background}${textOps(ctx.font, 'F0', lines, item.fontSize, item.color, item.rect, item.align ?? 'left', 2)} Q`, bounds: item.rect, states, fonts, images }
+		const font = ctx.font
+		const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, font.heightAtSize(size) + (written.length - 1) * size * 1.2 + pad * 2) : item.rect
+		const lines = written ?? wrapText(item.text, font, size, rect[2] - rect[0] - pad * 2)
+		return { ops: `q ${state(false)}${background(rect)}${textOps(font, 'F0', lines, size, item.color, rect, item.align ?? 'left', pad)} Q`, bounds: rect, states, fonts, images }
 	}
 
 	if (item.kind === 'comment') {

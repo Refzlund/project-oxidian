@@ -4,6 +4,7 @@ import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
 import { highlighterPaint } from '../../drawings/paper'
 import { strokePath } from '../../drawings/pen'
+import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
 import type { PageMarks } from './layers'
 
@@ -115,9 +116,12 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			}
 	}
 	if (typeof el.text === 'string' && el.text.trim()) {
-		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height) }, g)
+		// A text box sized to its text was measured as the editor renders it (Markdown, maths typeset, its font):
+		// its source, shown here, is laid out a line per line, never wrapped or cut at that size.
+		const unwrapped = isAutoSized(el)
+		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped ? { overflow: 'visible' } : {}) }, g)
 		const div = doc.createElement('div')
-		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}`
+		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : ''}`
 		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
 		div.style.color = el.type === 'text' ? stroke : strokeCss(el.textColor ?? el.stroke)
 		div.textContent = el.text
