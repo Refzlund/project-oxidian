@@ -205,13 +205,6 @@ fun ringLabel(d: DeadlineShown): String = if (d.overdue) "${-d.daysLeft}d!" else
 
 /* ── Taps ───────────────────────────────────────────────── */
 
-/**
- * How strongly a selected month chip is filled with its deadline's own colour (alpha, 0 to 255): the design's
- * selected chip (`${color}55`). The list widget's and strip's bars and rings are drawn thicker instead
- * (DeadlineKit.kt), as a fill there sat under their text.
- */
-const val SELECTED_ALPHA = 0x55
-
 /** What tapping a deadline does, wherever a widget draws it: a bar, a ring or a month chip. */
 sealed interface DeadlineTap {
     /** Select this deadline (stored in the widget's state, then redrawn). */

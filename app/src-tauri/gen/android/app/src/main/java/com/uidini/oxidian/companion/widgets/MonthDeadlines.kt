@@ -322,6 +322,22 @@ fun chipLate(deadline: MonthDeadline): String? =
     deadline.state.countdown.takeIf { deadline.state.stage == DeadlineStage.OVERDUE }
 
 /**
+ * @description How each chip looks: in One at a time the selected one is marked and the others dim; in Lanes, or
+ * with nothing selected, none is marked or dimmed (the design keeps every name bright there).
+ * @param deadlines - the present deadlines, in chip order
+ * @param selected - the selected deadline's fileId (see [selectedDeadline]), or null
+ * @param lanes - true for Lanes, which selects nothing
+ * @returns one look per deadline, in the same order
+ */
+fun chipLooks(deadlines: List<MonthDeadline>, selected: String?, lanes: Boolean): List<ChipLook> {
+    val chosen = selected.takeIf { !lanes && deadlines.any { d -> d.item.fileId == it } }
+    return deadlines.map {
+        val isChosen = chosen != null && it.item.fileId == chosen
+        ChipLook(it.item.event.title, it.item.color, chipLate(it), selected = isChosen, dimmed = chosen != null && !isChosen)
+    }
+}
+
+/**
  * @description Which chips fit in one row: in list order until one doesn't fit, and never more than
  * [ROW_MAX_ITEMS]. When the selected chip is past the fit, chips come off the end until it fits last, so the
  * selection is never hidden.

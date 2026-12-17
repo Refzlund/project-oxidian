@@ -219,6 +219,21 @@ class MonthDeadlinesTest {
     }
 
     @Test
+    fun theOtherChipsDimOnlyWhileOneIsSelectedAndNeverInLanes() {
+        fun look(looks: List<ChipLook>) = looks.map { if (it.selected) "sel" else if (it.dimmed) "dim" else "plain" }
+        // One at a time, Gifts selected: it is marked, every other name dims.
+        assertEquals(listOf("dim", "sel", "dim", "dim", "dim"), look(chipLooks(list, "gifts", lanes = false)))
+        // Lanes selects nothing, so no name dims, even with a stored selection.
+        assertEquals(List(5) { "plain" }, look(chipLooks(list, "gifts", lanes = true)))
+        // Nothing selected, or a selection that is no longer present: no name dims.
+        assertEquals(List(5) { "plain" }, look(chipLooks(list, null, lanes = false)))
+        assertEquals(List(5) { "plain" }, look(chipLooks(list, "gone", lanes = false)))
+        // The overdue chip keeps its pill when it is the selected one, and when another is.
+        assertEquals("2d late", chipLooks(list, "insurance", lanes = false).first().late)
+        assertEquals("2d late", chipLooks(list, "gifts", lanes = false).first().late)
+    }
+
+    @Test
     fun chipsFitInListOrderAndTheSelectedOneIsNeverHidden() {
         val widths = listOf(50f, 50f, 50f, 50f)
         // 3 chips + 2 gaps = 158 fit in 160; a 4th doesn't.
