@@ -1,3 +1,5 @@
+<img src="logo/svg/oxidian-bull.svg" alt="Project Oxidian logo" height="160" align="right" />
+
 # Project Oxidian
 
 An Obsidian plugin. This repository holds its releases: each one has `main.js`, `manifest.json` and `styles.css`.
