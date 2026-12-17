@@ -40,6 +40,20 @@ describe('which changes are written whole lines at a time', () => {
 		expect(cell).toEqual({ at: mixed.indexOf('{"cell":"A2"'), remove: 20, insert: '{"cell":"A2","v":8}\n' });
 	});
 
+	test('a comments section: a message line is replaced whole, a new one added before `-->` counts; prose stays letters', () => {
+		const M1 = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"hi"}';
+		const note = `Some text.\n\n<!-- oxidian-comments\n{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}\n${M1}\n-->\n`;
+		const edited = M1.replace('"hi"', '"hi there"');
+		expect(written(note, note.replace(M1, edited))).toEqual([{ at: note.indexOf(M1), remove: M1.length + 1, insert: `${edited}\n` }]);
+		const reply = '{"id":"r1","type":"message","thread":"t1","by":"b","name":"B","at":"2","text":"yes"}\n';
+		const added = note.replace('-->\n', `${reply}-->\n`);
+		expect(recordLinesOf(note)(written(note, added)[0])).toBe(true);
+		expect(written(note, note.replace('Some text', 'Any text'))).toEqual([{ at: 0, remove: 4, insert: 'Any' }]);
+		// A section shown inside fenced code is an example, not a section.
+		const example = '```\n<!-- oxidian-comments\n{"id":"t1","x":1}\n-->\n```\n';
+		expect(written(example, example.replace('"x":1', '"x":2'))).toEqual([{ at: example.indexOf('1}'), remove: 1, insert: '2' }]);
+	});
+
 	test('a block never closed runs to the end of the note; one inside frontmatter is not a block', () => {
 		const open = 'Text\n```oxidian-sheet\n{"cell":"A1","v":40}\n';
 		expect(written(open, open.replace('40', '25'))).toEqual([{ at: open.indexOf('{'), remove: 21, insert: '{"cell":"A1","v":25}\n' }]);
