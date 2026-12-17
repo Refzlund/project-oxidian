@@ -14,7 +14,8 @@
 */
 
 import { daysBetween, type Day } from '@oxidian/calendar'
-import { lastDayOf, lastsADay, spansDays, type Shown } from './occurrences'
+import { lastsADay } from '@oxidian/calendar'
+import { lastDayOf, spansDays, type Shown } from './occurrences'
 
 /** A bar's visible stretch in one row. */
 export interface BarSegment {
