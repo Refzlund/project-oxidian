@@ -671,6 +671,14 @@ export class Highlighter {
 	 */
 	#stayOnBareWords(gone: readonly HighlightAnnotation[]): void {
 		this.#anchor = () => this.#boxOf(gone)
+		// The selection forgets the mark it was made from: with it, the handles would stay on a mark that's gone,
+		// and Copy link / quote / footnote would anchor to its id instead of making a new anchor.
+		const selection = this.popup.selection
+		if (selection?.highlight) {
+			const { highlight: _gone, ...bare } = selection
+			this.popup.selection = bare
+			this.popup.items = selectionItemsFor(bare, this.host.context)
+		}
 		this.popup.focus = []
 		this.popup.refresh(this.#shownAnnotations())
 		this.#onBareWords = true

@@ -143,6 +143,8 @@ describe('a lit style button takes the style off (a toggle), as one undo step', 
 		expect(marks()).toEqual([])
 		expect(highlighter.popup.selection).not.toBeNull()
 		expect([highlighter.popup.focus, highlighter.popup.styles]).toEqual([[], {}])
+		// The gone mark is forgotten: no handles on it, and copied links make a new anchor rather than its id.
+		expect(highlighter.popup.selection?.highlight).toBeUndefined()
 	})
 
 	test('Highlight, Highlight again, Highlight a third time: marked, taken off with the pop-up still open, marked again (Arthur, 2026-12-16: "keep the menu open until user clicks away")', () => {
