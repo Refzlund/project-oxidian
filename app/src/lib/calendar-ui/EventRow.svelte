@@ -24,7 +24,7 @@
 
 	const lead = $derived.by(() => {
 		if (occ.allDay) return 'All day'
-		if (day && occ.start < day) return occ.end === day ? `until ${timeText(occ.endMinutes ?? 0, app.clock)}` : 'All day'
+		if (day && occ.start < day) return occ.end === day ? `Until ${timeText(occ.endMinutes ?? 0, app.clock)}` : 'All day'
 		return timeText(occ.startMinutes ?? 0, app.clock)
 	})
 	const location = $derived(placed.entry.item.linkedLocation?.address ?? event.location?.replace(/^\[\[|\]\]$/g, '') ?? null)

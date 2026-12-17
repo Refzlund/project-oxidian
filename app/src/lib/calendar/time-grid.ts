@@ -5,10 +5,43 @@
 	Lays out one day's timed occurrences: each becomes a block from its start to its end (clipped
 	to the day), and overlapping blocks sit side by side in columns, as in Google's week view.
 	Pure, in minutes; the view multiplies by its pixels per minute.
+
+	→ KEY: a timed occurrence lasting a day or more (`lastsADay`) isn't a block: it goes in the all-day row,
+	  its start time on its first day and its end time on its last (`allDayRow`). A trip from 03:00 one day to
+	  11:00 a week later otherwise filled every hour of every day. One under a day that crosses midnight
+	  (22:00 to 20:00) stays a block on both days. The owner's rule; `lastsADay` lives in the shared
+	  engine (packages/calendar/src/expand.ts), so Obsidian's week view and this one agree.
 */
 
-import type { Day } from '@oxidian/calendar'
+import { lastsADay, type Day } from '@oxidian/calendar'
 import type { Placed } from './entries'
+
+/** An occurrence in a day's all-day row. */
+export interface AllDayChip {
+	placed: Placed
+	/** Its start time, minutes after midnight, on a timed occurrence's first day; else null. */
+	from: number | null
+	/** Its end time, minutes after midnight, on a timed occurrence's last day; else null. */
+	until: number | null
+}
+
+/**
+ * @description One day's all-day row: the all-day occurrences and the timed ones lasting a day or more
+ * ([lastsADay]), in the order given.
+ * @param placed - occurrences touching the day (`byDay`)
+ * @param day - the day
+ */
+export function allDayRow(placed: readonly Placed[], day: Day): AllDayChip[] {
+	const chips: AllDayChip[] = []
+	for (const p of placed) {
+		const o = p.occ
+		if (!o.allDay && !lastsADay(o)) continue
+		const from = !o.allDay && o.start === day ? (o.startMinutes ?? 0) : null
+		const until = !o.allDay && o.end === day ? (o.endMinutes ?? 0) : null
+		chips.push({ placed: p, from, until })
+	}
+	return chips
+}
 
 /** A block on one day's column. */
 export interface Block {
@@ -30,14 +63,15 @@ export const MIN_BLOCK_MINUTES = 20
 
 /**
  * @description One day's timed blocks with their columns.
- * @param placed - occurrences touching the day (all-day ones are skipped)
+ * @param placed - occurrences touching the day (all-day ones, and timed ones lasting a day or more, are skipped:
+ *   they're the all-day row's, [allDayRow])
  * @param day - the day
  */
 export function layoutDay(placed: readonly Placed[], day: Day): Block[] {
 	const blocks: Block[] = []
 	for (const p of placed) {
 		const o = p.occ
-		if (o.allDay || o.start > day || o.end < day) continue
+		if (o.allDay || lastsADay(o) || o.start > day || o.end < day) continue
 		const top = o.start < day ? 0 : (o.startMinutes ?? 0)
 		const bottom = o.end > day ? 1440 : (o.endMinutes ?? 0)
 		if (bottom <= top && !(o.start === day && o.end === day)) continue
