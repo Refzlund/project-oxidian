@@ -7,8 +7,8 @@
 	→ NOTE: the pictures are copies of the masters in logo/svg (logo/ at the repository's root), so the app
 	  builds without that folder; scripts/gold-logo.ts copies them and makes the gold ones and the horns' mask.
 	  Run it again when the logo changes, as `bun run icons` redraws the launcher icon.
-	→ KEY: the bull sits where the app icon puts it (BULL below, in % of the tile's square), alone or on the
-	  tile, so the two looks line up and the shine's mask fits both.
+	→ KEY: the bull sits where the app icon puts it (BULL_IN_LOGO, logo-geometry.ts), alone or on the tile, so
+	  the two looks line up and the shine's mask fits both.
 -->
 <script lang="ts">
 	import bull from '#lib/assets/oxidian-bull.svg'
@@ -17,6 +17,7 @@
 	import tile from '#lib/assets/oxidian-app-icon-rounded.svg'
 	import tileGold from '#lib/assets/oxidian-app-icon-rounded-gold.svg'
 	import { app } from '#lib/state.svelte.ts'
+	import { BULL_IN_LOGO, BULL_UNITS } from './logo-geometry.ts'
 
 	interface Props {
 		/** Its width and height, px. */
@@ -30,7 +31,15 @@
 	const gold = $derived(app.supporter)
 </script>
 
-<span class="logo" style:width="{size}px" style:height="{size}px">
+<span
+	class="logo"
+	style:width="{size}px"
+	style:height="{size}px"
+	style:--bull-left="{BULL_IN_LOGO.left * 100}%"
+	style:--bull-top="{BULL_IN_LOGO.top * 100}%"
+	style:--bull-width="{BULL_IN_LOGO.width * 100}%"
+	style:--bull-height="{BULL_IN_LOGO.height * 100}%"
+>
 	{#if tiled}
 		<img class="tile" src={gold ? tileGold : tile} alt="" />
 	{:else}
@@ -41,7 +50,7 @@
 			The shine, in the bull's own units (its viewBox), cut to the horns by the mask: three nested strips, a
 			wide faint glow, a middle and a bright core (32, 17.6 and 7 units wide), as the approved design draws it.
 		-->
-		<svg class="bull shine" viewBox="0 0 245.885 380.347" preserveAspectRatio="none" aria-hidden="true" style:--horns="url({horns})">
+		<svg class="bull shine" viewBox="0 0 {BULL_UNITS.width} {BULL_UNITS.height}" preserveAspectRatio="none" aria-hidden="true" style:--horns="url({horns})">
 			<g class="band">
 				<rect x="-300" y="-16" width="600" height="32" fill="#fffae1" fill-opacity="0.3" />
 				<rect x="-300" y="-8.8" width="600" height="17.6" fill="#fffceb" fill-opacity="0.4" />
@@ -63,13 +72,12 @@
 		width: 100%;
 		height: 100%;
 	}
-	/* Where the app icon (608 × 608) puts the bull (245.885 × 380.347 at 180.173, 112.598). */
 	.bull {
 		position: absolute;
-		left: 29.634%;
-		top: 18.519%;
-		width: 40.442%;
-		height: 62.557%;
+		left: var(--bull-left);
+		top: var(--bull-top);
+		width: var(--bull-width);
+		height: var(--bull-height);
 	}
 	.shine {
 		overflow: visible;

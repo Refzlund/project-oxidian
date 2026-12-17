@@ -1,10 +1,13 @@
 <!--
 	@component
 	A titled group of settings: a grey heading, a rounded card holding the rows (a thin line between each two),
-	and a short note under the card.
+	and a short note under the card. A titled group has an address (`#g-…`, from its heading): search opens a
+	page there, and the group's card lights up briefly so the eye finds it.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte'
+	import { page } from '$app/state'
+	import { groupAnchor } from '../search.ts'
 
 	interface Props {
 		/** The heading above the card; none for a card that needs no name. */
@@ -17,9 +20,32 @@
 	}
 
 	let { title, intro, footer, children }: Props = $props()
+
+	const anchor = $derived(title ? groupAnchor(title) : undefined)
+
+	// → GOTCHA: not CSS `:target`: SvelteKit moves between pages with pushState, which never updates `:target`.
+	let found = $state(false)
+	let section = $state<HTMLElement>()
+	$effect(() => {
+		if (!anchor || !section || page.url.hash !== `#${anchor}`) return
+		found = true
+		// SvelteKit scrolls to the address once, on arrival. A group whose data loads later isn't there yet, and
+		// a list loading above one that is pushes it down, so keep it in view while the page settles.
+		const settling = new ResizeObserver(() => section?.scrollIntoView({ block: 'start' }))
+		settling.observe(document.body)
+		const done = setTimeout(() => {
+			found = false
+			settling.disconnect()
+		}, 1600)
+		return () => {
+			clearTimeout(done)
+			settling.disconnect()
+			found = false
+		}
+	})
 </script>
 
-<section class="group" aria-label={title}>
+<section bind:this={section} class="group" class:found id={anchor} aria-label={title}>
 	{#if title}<h2>{title}</h2>{/if}
 	<div class="card">
 		{#if intro}<p class="intro">{intro}</p>{/if}
@@ -31,6 +57,18 @@
 <style>
 	.group {
 		margin-top: 22px;
+		scroll-margin-top: 16px;
+	}
+	.found .card {
+		animation: found 1.6s ease-out;
+	}
+	@keyframes found {
+		from {
+			box-shadow: 0 0 0 2px var(--primary);
+		}
+		to {
+			box-shadow: 0 0 0 2px transparent;
+		}
 	}
 	h2 {
 		margin: 0 18px 8px;
