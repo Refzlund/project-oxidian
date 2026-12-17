@@ -122,6 +122,13 @@ export class Highlighter {
 	#memory: ColourMemory
 	/** Where the open pop-up points, in client pixels, asked again whenever the camera moves. */
 	#anchor: (() => { left: number; top: number; right: number; bottom: number } | null) | null = null
+	/**
+	 * Whether the pop-up is on words whose last mark just went (a lit style taken off, or Delete): it stays on
+	 * them, pointing where the marks were, so another colour or style can be picked, until a press elsewhere,
+	 * Escape, or a new selection. The page's text selection was let go when it moved onto the marks, so the
+	 * selection's own "it went" (`#selectionChanged`) must not close it.
+	 */
+	#onBareWords = false
 	/** The PDF's companion store now (asked again when a change made here is undone: `changeMarks`). */
 	readonly #store = () => this.host.opened()?.store
 	/** Says an undo or redo of a change made here was turned away (`changeMarks`). */
@@ -331,6 +338,7 @@ export class Highlighter {
 	close(clearText = false): void {
 		this.popup.close()
 		this.#anchor = null
+		this.#onBareWords = false
 		this.areas.set([])
 		this.host.opened()?.layer.setSelected(null)
 		if (clearText) this.#letGoOfPageText()
@@ -429,7 +437,7 @@ export class Highlighter {
 
 	/** The selected text went (a click elsewhere): its pop-up closes. A pop-up on text marks stays. */
 	#selectionChanged(): void {
-		if (!this.popup.selection || this.popup.focus.length) return
+		if (!this.popup.selection || this.popup.focus.length || this.#onBareWords) return
 		const native = this.host.el.ownerDocument.getSelection()
 		if (!native || native.isCollapsed) this.close()
 	}
@@ -442,6 +450,7 @@ export class Highlighter {
 	 */
 	#open(selection: PdfTextSelection, anchor: () => { left: number; top: number; right: number; bottom: number } | null, focus?: readonly HighlightAnnotation[]): void {
 		this.#anchor = anchor
+		this.#onBareWords = false
 		this.areas.set([])
 		this.popup.show(selection, { items: selectionItemsFor(selection, this.host.context), colours: popupColours(this.#memory.recent), annotations: this.#shownAnnotations(), ...(focus ? { focus } : {}) })
 		this.#place()
@@ -645,13 +654,35 @@ export class Highlighter {
 		}
 		const next = now.length ? now : (exactMarks(shown, selection) ?? [])
 		if (!next.length) {
-			this.close()
+			this.#stayOnBareWords(focus)
 			return
 		}
 		// (The words unchanged, as quoted from the selection they were made from, are kept.)
 		const same = next.length === selection.parts.length && next.every((mark, i) => mark.quote.exact === selection.parts[i]?.quote.exact)
 		// (Resized, its lines moved: the pop-up points at them again.)
 		this.#onMarks(next, same ? selection.text : undefined)
+	}
+
+	/**
+	 * The pop-up's last marks on its words went: it stays on the words, as over selected text (nothing lit), so
+	 * another colour or style can be picked (2026-12-16, Arthur: "keep the menu open until user clicks away"). It
+	 * points where the marks were, from their lines as they were (they're gone from the note).
+	 * @param gone - the marks the pop-up was on, as they were before they went
+	 */
+	#stayOnBareWords(gone: readonly HighlightAnnotation[]): void {
+		this.#anchor = () => this.#boxOf(gone)
+		// The selection forgets the mark it was made from: with it, the handles would stay on a mark that's gone,
+		// and Copy link / quote / footnote would anchor to its id instead of making a new anchor.
+		const selection = this.popup.selection
+		if (selection?.highlight) {
+			const { highlight: _gone, ...bare } = selection
+			this.popup.selection = bare
+			this.popup.items = selectionItemsFor(bare, this.host.context)
+		}
+		this.popup.focus = []
+		this.popup.refresh(this.#shownAnnotations())
+		this.#onBareWords = true
+		this.#place()
 	}
 
 	/** Whether the highlight, cleared area or redaction mark clicked, or an area selected, is hidden now. */
@@ -691,7 +722,7 @@ export class Highlighter {
 		if (!mark) {
 			// (Shift and a click with Select keeps the selection, as the editor keeps its own.)
 			if (adding && !this.popup.area && !this.popup.selection) return false
-			if (this.popup.selection?.highlight || this.popup.area || this.areas.ids.length) this.close()
+			if (this.popup.selection?.highlight || this.popup.area || this.areas.ids.length || this.#onBareWords) this.close()
 			return false
 		}
 		this.#letGoOfPageText()
@@ -716,7 +747,7 @@ export class Highlighter {
 	 */
 	#pressed(e: PointerEvent): void {
 		const clicked = this.popup.area ? [this.popup.area.id] : this.popup.focus.map((mark) => mark.id)
-		if ((!clicked.length && !this.areas.ids.length) || !pressEndsSelection(e.target)) return
+		if ((!clicked.length && !this.areas.ids.length && !this.#onBareWords) || !pressEndsSelection(e.target)) return
 		if (e.shiftKey && !clicked.length && this.host.session.activeTool === 'select') return
 		const world = this.host.context.worldAt(e.clientX, e.clientY)
 		const under = world && this.#markUnder(world)?.id
@@ -726,7 +757,11 @@ export class Highlighter {
 
 	/** Text marks' lines (or an area's rectangles), together, in client pixels; null when none is placed. */
 	#clientBox(ids: readonly string[]): { left: number; top: number; right: number; bottom: number } | null {
-		const marked = (this.host.opened()?.store.companion.annotations ?? []).filter((a) => ids.includes(a.id))
+		return this.#boxOf((this.host.opened()?.store.companion.annotations ?? []).filter((a) => ids.includes(a.id)))
+	}
+
+	/** Annotations' lines (or rectangles), together, in client pixels; null when none is placed. */
+	#boxOf(marked: readonly Annotation[]): { left: number; top: number; right: number; bottom: number } | null {
 		const background = this.host.el.querySelector('.oxidian-drawing-background')?.getBoundingClientRect()
 		if (!marked.length || !background) return null
 		const boxes = marked.flatMap((mark) => rectsOf(mark).flatMap((rect) => this.host.context.worldBox(mark.page, rect) ?? []))
