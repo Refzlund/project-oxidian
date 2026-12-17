@@ -16,7 +16,7 @@ export interface SwatchChoice {
 	value: string
 	/** The colour's name, such as "Red" or "No fill". */
 	label: string
-	/** The CSS colour the swatch is filled with (ignored for `none` and `add`). */
+	/** The CSS colour the swatch is filled with (ignored for `none`, `add` and `pipette`). */
 	css: string
 	/** Takes the swatch's colour away (one of the person's own, `color-palette.ts`); see `PickerOption.remove`. */
 	remove?: () => void
@@ -45,15 +45,22 @@ export function swatchSection(choices: readonly SwatchChoice[], now: () => strin
 	})
 }
 
+/** Lucide's pipette, in its 24 × 24 box. */
+const pipetteGlyph = ['m2 22 1-1h3l9-9', 'M3 21v-3l9-9', 'm15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z']
+
 /**
  * Draws one swatch centred in a `w` × `h` cell: the ring (shown when chosen or hovered) round a filled disc.
  * `none` is drawn crossed out; `custom` (the system's colour picker) as a little colour wheel until a custom
  * colour is chosen, then as that colour; `add` (a colour added to one's own, `color-tabs.ts`) as a plus in a
- * dashed circle. A swatch with `plus` has a small plus in its corner.
+ * dashed circle; `pipette` (a colour taken from the screen, `color-tabs.ts`) as a pipette. A swatch with
+ * `plus` has a small plus in its corner.
  */
 export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice) {
 	svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
-	if (c.value === 'none') {
+	if (c.value === 'pipette') {
+		const glyph = svgEl('g', { class: 'oxidian-picker-tool-glyph', transform: `translate(${w / 2 - 8} ${h / 2 - 8}) scale(${16 / 24})` }, g)
+		for (const d of pipetteGlyph) svgEl('path', { d }, glyph)
+	} else if (c.value === 'none') {
 		svgEl('circle', { class: 'oxidian-picker-swatch is-none', cx: w / 2, cy: h / 2, r: 8.5 }, g)
 		svgEl('line', { class: 'oxidian-picker-swatch-slash', x1: w / 2 - 6, y1: h / 2 + 6, x2: w / 2 + 6, y2: h / 2 - 6 }, g)
 	} else if (c.value === 'add') {

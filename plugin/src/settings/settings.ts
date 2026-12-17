@@ -151,8 +151,6 @@ export interface DrawingsSettings {
 	mindLineOpacity: number
 	/** The person's own brushes, picked from the pen's style menu (`drawings/brushes.ts`). */
 	brushes: SavedBrush[]
-	/** Colours the person put on the colour menus' quick row (dragged there, or "Add to quick colours"), newest first. */
-	colorPicks: string[]
 	/** A selection box selects only what's wholly inside it, rather than anything it touches. */
 	marqueeContains: boolean
 }
@@ -172,7 +170,10 @@ export interface SpreadsheetsSettings {
 
 /** What the colour pickers keep for the person (`shared/color-tabs.ts`); the tab last shown is the device's, not here. */
 export interface ColorsSettings {
-	/** My Palette: the person's own colours, each `#rrggbb`, in the order added (`shared/color-palette.ts`). */
+	/**
+	 * My Palette: the person's own colours, each `#rrggbb` or a theme colour's name, in the order added
+	 * (`shared/color-palette.ts`).
+	 */
 	palette: string[]
 }
 
@@ -446,7 +447,6 @@ export const defaultSettings: OxidianSettings = {
 		mindLineColour: 'default',
 		mindLineOpacity: 40,
 		brushes: [],
-		colorPicks: [],
 		marqueeContains: false
 	},
 	spreadsheets: {
@@ -531,8 +531,7 @@ export function withDefaults(saved: unknown): OxidianSettings {
 				mindSpacing: oneOf(mindSpacings),
 				mindColours: oneOf(mindColorModes),
 				mindLineColour: oneOf(colorNames),
-				mindLineOpacity: oneOf(opacityLevels),
-				colorPicks: (v) => Array.isArray(v) && v.length <= 24 && v.every((c) => typeof c === 'string')
+				mindLineOpacity: oneOf(opacityLevels)
 			}),
 			// (Each brush checked on its own: one a newer version wrote doesn't lose the others.)
 			brushes: savedBrushesOf(isRecord(data.drawings) ? data.drawings.brushes : undefined)
@@ -540,8 +539,10 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
-		// (Each colour checked on its own: one that doesn't read doesn't lose the others.)
-		colors: { palette: savedPaletteOf(isRecord(data.colors) ? data.colors.palette : undefined) },
+		// (Each colour checked on its own: one that doesn't read doesn't lose the others.) The drawings' kept
+		// colours (`drawings.colorPicks`, before My Palette) join it after its own, in the order they were shown;
+		// the drawing settings no longer hold them, so the next save keeps them here alone.
+		colors: { palette: savedPaletteOf([...listIn(data.colors, 'palette'), ...listIn(data.drawings, 'colorPicks')]) },
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
 		pdf: section(withOriginalPages(withEmbedLayerKinds(data.pdf)), defaultSettings.pdf, {
 			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
@@ -619,6 +620,16 @@ function withOriginalPages(saved: unknown): unknown {
 
 /** A check that a saved value is one of a list's. */
 const oneOf = (values: readonly unknown[]) => (v: unknown) => values.includes(v)
+
+/**
+ * @description A list saved in a section, or none.
+ * @param saved - the section as read from data.json
+ * @param key - the list's name in it
+ */
+function listIn(saved: unknown, key: string): unknown[] {
+	const list = isRecord(saved) ? saved[key] : undefined
+	return Array.isArray(list) ? list : []
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)

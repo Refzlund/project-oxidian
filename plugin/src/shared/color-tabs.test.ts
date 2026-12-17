@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { colorNames, fillCss, strokeCss } from './colors'
 import { maxPaletteColors } from './color-palette'
 import { colorTabOf, colorTabSections, vibrantColors, type ColorTabsOptions } from './color-tabs'
@@ -167,7 +167,112 @@ describe('My Palette', () => {
 		expect(labels(sections()[1])).toEqual(['No fill', '#111111', '#333333', 'Add colour…'])
 	})
 
+	// Mutants killed: a theme colour in My Palette (the drawings' kept colours came in by name) named as written
+	// ("red"), drawn in no colour, not ringed, or not removable (its name taken for a hex code).
+	test('a theme colour in My Palette is named and drawn as in Faded, ringed in both, and can be removed', async () => {
+		const { sections, state } = fillPicker({ tab: 'palette', palette: ['red', '#111111'] }, 'red')
+		const swatches = sections()[1]
+		expect(labels(swatches)).toEqual(['No fill', 'Red', '#111111', 'Add colour…'])
+		expect(on(swatches)).toEqual(['Red'])
+		expect(on(fillPicker({ tab: 'faded', palette: ['red'] }, 'red').sections()[1])).toEqual(['Red'])
+		expect(on(fillPicker({ tab: 'vibrant', palette: ['red'] }, 'red').sections()[1])).toEqual([])
+
+		const { Window } = await import('happy-dom')
+		const window = new Window()
+		const scope = globalThis as { document?: unknown }
+		const before = scope.document
+		scope.document = window.document
+		try {
+			const g = window.document.createElementNS('http://www.w3.org/2000/svg', 'g') as unknown as SVGGElement
+			swatches.options[1].draw(g, 30, 30)
+			expect(g.querySelector('.oxidian-picker-swatch')?.getAttribute('style')).toBe(`fill: ${fillCss('red')}`)
+		} finally {
+			scope.document = before
+		}
+
+		swatches.options[1].remove!()
+		expect(state.palette).toEqual(['#111111'])
+	})
+
 	test('Vibrant and Faded colours can’t be removed', () => {
 		for (const tab of ['vibrant', 'faded'] as const) expect(fillPicker({ tab }).sections()[1].options.some((o) => o.remove)).toBe(false)
+	})
+})
+
+/**
+ * Puts a stand-in for the system's screen colour picker (Chromium's `EyeDropper`) in place: each opening
+ * answers as `answer` says. Taken away after each test.
+ */
+function screenPicker(answer: () => Promise<{ sRGBHex: string }>) {
+	const opened: string[] = []
+	;(globalThis as { EyeDropper?: unknown }).EyeDropper = class {
+		open() {
+			opened.push('open')
+			return answer()
+		}
+	}
+	return opened
+}
+
+/** Lets the screen picker's answer, and what is done with it, settle. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** An error as the screen picker refuses with one (`name` is what tells a dismissal from a failure). */
+const refusal = (name: string) => Object.assign(new Error(name), { name })
+
+describe('the pipette (a colour from the screen)', () => {
+	afterEach(() => {
+		delete (globalThis as { EyeDropper?: unknown }).EyeDropper
+	})
+
+	// Mutants killed: the pipette offered where the system has no screen picker (a dead swatch on a phone);
+	// asked for once when the file loads rather than each time (a picker made before it differs); put before
+	// "Add colour…"; offered in Vibrant or Faded; read out as a colour to choose.
+	test('where the system has a screen picker, My Palette ends with the pipette, after “Add colour…”; elsewhere, none', () => {
+		const { sections } = fillPicker({ tab: 'palette', palette: ['#111111'] })
+		expect(labels(sections()[1])).toEqual(['No fill', '#111111', 'Add colour…'])
+		screenPicker(async () => ({ sRGBHex: '#123456' }))
+		const swatches = sections()[1]
+		expect(labels(swatches)).toEqual(['No fill', '#111111', 'Add colour…', 'Pick a colour from the screen'])
+		expect(swatches.options.at(-1)!.action).toBe(true)
+		for (const tab of ['vibrant', 'faded'] as const) expect(labels(fillPicker({ tab }).sections()[1])).not.toContain('Pick a colour from the screen')
+	})
+
+	// Mutants killed: the colour taken not added to My Palette; not applied; applied as the system spells it.
+	test('a colour taken from the screen is added to My Palette and applied', async () => {
+		const opened = screenPicker(async () => ({ sRGBHex: '#ABCDEF' }))
+		const { sections, state, picked } = fillPicker({ tab: 'palette' })
+		pick(sections()[1], 'Pick a colour from the screen')
+		await settled()
+		expect(opened).toEqual(['open'])
+		expect(state.palette).toEqual(['#abcdef'])
+		expect(picked).toEqual(['#abcdef'])
+		expect(on(sections()[1])).toEqual(['#abcdef'])
+	})
+
+	// Mutants killed: a dismissal (Escape) logged as a failure; a real failure, or an answer that is no colour,
+	// passed over in silence; the log without the plugin's name.
+	test('dismissed, nothing changes and nothing is said; any other failure is logged as Oxidian’s', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			let answer: () => Promise<{ sRGBHex: string }> = () => Promise.reject(refusal('AbortError'))
+			screenPicker(() => answer())
+			const { sections, state, picked } = fillPicker({ tab: 'palette' })
+			pick(sections()[1], 'Pick a colour from the screen')
+			await settled()
+			expect([state.palette, picked, logged.mock.calls.length]).toEqual([[], [], 0])
+
+			answer = () => Promise.reject(refusal('NotAllowedError'))
+			pick(sections()[1], 'Pick a colour from the screen')
+			await settled()
+			answer = async () => ({ sRGBHex: 'rgb(1, 2, 3)' })
+			pick(sections()[1], 'Pick a colour from the screen')
+			await settled()
+			expect([state.palette, picked]).toEqual([[], []])
+			expect(logged.mock.calls.map((call) => String(call[0]))).toEqual(['[Oxidian] Taking a colour from the screen failed.', '[Oxidian] Taking a colour from the screen failed.'])
+			expect(logged.mock.calls.map((call) => (call[1] as Error).name)).toEqual(['NotAllowedError', 'Error'])
+		} finally {
+			logged.mockRestore()
+		}
 	})
 })

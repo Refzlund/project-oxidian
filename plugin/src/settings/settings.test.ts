@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { SERVER_REPO } from '@oxidian/protocol'
+import { maxPaletteColors } from '../shared/color-palette'
 import { defaultSettings, withDefaults } from './settings'
 
 describe('Danish addresses', () => {
@@ -92,10 +93,23 @@ describe('withDefaults', () => {
 	})
 
 	// Mutant killed: the palette taken as saved (a hand-edited data.json could put anything in the pickers).
-	test('My Palette: its hex colours kept long and lower case, once each, in order; anything else dropped', () => {
-		expect(withDefaults({ colors: { palette: ['#EF4444', '#f80', 'red', 42, '#ef4444', 'x; url(a)'] } }).colors.palette).toEqual(['#ef4444', '#ff8800'])
+	test('My Palette: its hex colours kept long and lower case, theme colours by name, once each, in order; anything else dropped', () => {
+		expect(withDefaults({ colors: { palette: ['#EF4444', '#f80', 'red', 42, '#ef4444', 'x; url(a)', 'red/50'] } }).colors.palette).toEqual(['#ef4444', '#ff8800', 'red'])
 		expect(withDefaults({ colors: 'x' }).colors).toEqual({ palette: [] })
 		expect(withDefaults({}).colors).toEqual({ palette: [] })
+	})
+
+	// Mutants killed: the drawings' kept colours lost, or put before the palette's own; kept twice (a colour in
+	// both); the cap passed; `colorPicks` still in the drawing settings (saved again, it would come back).
+	test("the drawings' kept colours (before My Palette) join it once, after its own colours, names and all", () => {
+		const moved = withDefaults({ colors: { palette: ['#111111', 'red'] }, drawings: { colorPicks: ['accent', '#ABCDEF', 'red', '#111', 'none', 7] } })
+		expect(moved.colors.palette).toEqual(['#111111', 'red', 'accent', '#abcdef'])
+		expect('colorPicks' in moved.drawings).toBe(false)
+		expect(withDefaults({ drawings: { colorPicks: ['#ff8800', 'pink'] } }).colors.palette).toEqual(['#ff8800', 'pink'])
+		// Read again before anything was saved (data.json still holding them): nothing added twice.
+		expect(withDefaults({ colors: moved.colors, drawings: { colorPicks: ['accent', '#ABCDEF'] } }).colors.palette).toEqual(moved.colors.palette)
+		const full = Array.from({ length: maxPaletteColors - 1 }, (_, i) => `#0000${i.toString(16).padStart(2, '0')}`)
+		expect(withDefaults({ colors: { palette: full }, drawings: { colorPicks: ['#aaaaaa', '#bbbbbb'] } }).colors.palette).toEqual([...full, '#aaaaaa'])
 	})
 
 	test('keeps unknown top-level sections for future features', () => {

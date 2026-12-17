@@ -5,8 +5,9 @@
 	A colour picker's swatches in three sets, with tabs across their top (`visual-picker.ts` sections):
 	"Vibrant", bright `#hex` colours drawn solid; "Faded", the theme's colours by name (a fill is a light tint
 	of one, and they follow light and dark themes); and "My Palette", the person's own colours
-	(`color-palette.ts`), added with the system's colour picker. The spreadsheet's colour pickers use it; any
-	other picker can, with a `ColorHost`.
+	(`color-palette.ts`), added with the system's colour picker or taken from the screen with its pipette. The
+	spreadsheet's and the drawing editor's colour pickers use it, as a chart's series colour does; any other
+	picker can, with a `ColorHost`.
 
 	→ KEY: the tab last shown is shown next, in every picker using these tabs, whichever note it is in
 	  (`ColorHost.tab`; the plugin keeps it on the device, `color-host.ts`).
@@ -15,6 +16,8 @@
 	→ The opacity is the caller's: a picked colour arrives bare, and the caller keeps the opacity the current
 	  one has, as the pickers did before there were tabs.
 	→ NOTE: a colour that is in none of the tabs shown (a hex pasted in, or one in another tab) rings no swatch.
+	→ NOTE: without a host (nowhere to keep a palette: the table style bar, a drawing shown outside the
+	  plugin's views) a picker has Faded's swatches alone, as pickers had before tabs.
 */
 
 import { fullHex } from './colors'
@@ -74,7 +77,7 @@ export interface ColorHost {
 	tab(): ColorTab
 	/** Remembers the tab shown, for the next picker opened. */
 	setTab(tab: ColorTab): void
-	/** The person's own colours, each `#rrggbb`, in the order added. */
+	/** The person's own colours (each `#rrggbb` or a theme colour's name, `color-palette.ts`), in the order added. */
 	palette(): readonly string[]
 	/** Keeps the person's own colours (in the plugin's settings, which reach every device). */
 	setPalette(palette: string[]): void
@@ -91,7 +94,8 @@ export interface ColorHost {
 
 /** What a picker gives `colorTabSections`. */
 export interface ColorTabsOptions {
-	host: ColorHost
+	/** Keeps the tab and the palette; without one, no tabs (Faded's swatches alone). */
+	host: ColorHost | undefined
 	/** The swatch for no colour of the picker's own ("No fill", "Default"), first in every tab. */
 	unset: SwatchChoice
 	/** The theme colours (`colorNames`) the Faded tab offers. */
@@ -104,46 +108,64 @@ export interface ColorTabsOptions {
 	now: () => string
 	/** Called with the colour picked (or the unset swatch's value), without an opacity. */
 	pick: (value: string) => void
+	/** Shown small above the tabs, in a picker with other sections ("Line colour"); none by default. */
+	title?: string
 }
 
-/** The values of My Palette's two adding swatches (no colour is called either). */
+/** The values of My Palette's adding swatches (no colour is called any of them). */
 const addValue = 'add'
 const addNowValue = 'add-now'
+const pipetteValue = 'pipette'
+
+/** The system's screen colour picker (Chromium's `EyeDropper`), as far as the tabs use it. */
+type EyeDropperLike = new () => { open(): Promise<{ sRGBHex: string }> }
+
+/** The screen colour picker, where the system has one (Obsidian on a computer; not every phone has it). */
+const eyeDropper = () => (globalThis as { EyeDropper?: EyeDropperLike }).EyeDropper
+
+/** A colour's name on its swatch: a theme colour's capitalised ("Red"), a hex code as it is. */
+const nameOf = (color: string) => (color.startsWith('#') ? color : color[0].toUpperCase() + color.slice(1))
 
 /**
  * @description A colour picker's swatches with the tabs over them: the tabs, then the tab's swatches (the
  *   unset one first; on My Palette, each colour removable, then the colour now when it is a `#hex` not in
- *   the palette, to add as it is, and "Add colour…" last). Picking a tab shows it, here and in the next
- *   picker opened. The swatches keep three rows' room, so switching tabs doesn't move the picture; a long
- *   palette makes them taller.
+ *   the palette, to add as it is, "Add colour…", and the pipette where the system has one). Picking a tab
+ *   shows it, here and in the next picker opened. The swatches keep three rows' room, so switching tabs
+ *   doesn't move the picture; a long palette makes them taller. Without a host, Faded's swatches alone.
  *
  * → KEY: the colour now gets a swatch of its own because the system's colour picker can't add it: opened at
  *   it, OK changes nothing, and a colour input fires no event for a value it already holds (Chromium), so
  *   that OK can't be told from Cancel.
- * @returns two picker sections: the tabs, the swatches
+ * @returns two picker sections: the tabs, the swatches (one, the swatches, without a host)
  */
 export function colorTabSections(options: ColorTabsOptions): PickerSection<unknown>[] {
 	const { host, unset, css } = options
 	const label = options.label ?? ((name: string) => name)
-	const tab = host.tab()
 	const swatch = (value: string, name: string): SwatchChoice => ({ value, label: label(name), css: css(value) })
-
-	/** One of the person's own colours, which can be taken out of their palette. */
-	const own = (hex: string): SwatchChoice => ({ ...swatch(hex, hex), remove: () => host.setPalette(withoutPaletteColor(host.palette(), hex)) })
+	const faded = options.themeNames.map((name) => swatch(name, nameOf(name)))
 	// (Hex codes compared long and in lower case: a cell's `#F80` is the palette's `#ff8800`.)
 	const now = () => fullHex(options.now()) ?? options.now()
+	if (!host) return [swatchSection([unset, ...faded], now, options.pick, options.title)]
+
+	const tab = host.tab()
+	/** One of the person's own colours, which can be taken out of their palette. */
+	const own = (color: string): SwatchChoice => ({ ...swatch(color, nameOf(color)), remove: () => host.setPalette(withoutPaletteColor(host.palette(), color)) })
 	/** The colour now, when it is a `#hex` not in the palette yet: a swatch adding it as it is. */
 	const current = fullHex(options.now())
 	const addNow: SwatchChoice[] =
 		current && !paletteHas(host.palette(), current) ? [{ value: addNowValue, label: `Add ${current}, the colour now`, css: css(current), action: true, plus: true }] : []
+	// (Asked on each drawing, not once when this file loads: it costs nothing, and a test can add or take it away.)
+	const dropper = eyeDropper()
+	const pipette: SwatchChoice[] = dropper ? [{ value: pipetteValue, label: 'Pick a colour from the screen', css: '', action: true }] : []
 	const colors: SwatchChoice[] =
 		tab === 'vibrant'
 			? vibrantColors.map((c) => swatch(c.hex, c.name))
 			: tab === 'faded'
-				? options.themeNames.map((name) => swatch(name, name[0].toUpperCase() + name.slice(1)))
-				: [...host.palette().map(own), ...addNow, { value: addValue, label: 'Add colour…', css: '', action: true }]
+				? faded
+				: [...host.palette().map(own), ...addNow, { value: addValue, label: 'Add colour…', css: '', action: true }, ...pipette]
 
 	const tabs = section<ColorTab>({
+		title: options.title,
 		tabs: true,
 		columns: colorTabs.length,
 		cell: { w: 70, h: 24 },
@@ -153,8 +175,9 @@ export function colorTabSections(options: ColorTabsOptions): PickerSection<unkno
 		backdrop: (g, w, h) => void svgEl('line', { class: 'oxidian-picker-tab-line', x1: 0, x2: w, y1: h - 0.5, y2: h - 0.5 }, g)
 	})
 	const pick = (value: string) => {
-		if (value === addValue) askColor(options)
+		if (value === addValue) askColor(host, options)
 		else if (value === addNowValue && current) addToPalette(host, current)
+		else if (value === pipetteValue && dropper) pickFromScreen(dropper, host, options.pick)
 		else options.pick(value)
 	}
 	return [tabs, { ...swatchSection([unset, ...colors], now, pick), rows: 3 }]
@@ -166,15 +189,38 @@ export function colorTabSections(options: ColorTabsOptions): PickerSection<unkno
  *
  * → NOTE: the picker's menu closes as the system's colour picker opens: an Obsidian menu hides on any click
  *   outside it, and opening the picker is a click on its (hidden) colour input. The colour is applied
- *   to the selection all the same, as the drawing editor's "Custom colour…" is.
+ *   to the selection all the same.
  */
-function askColor({ host, now, pick }: ColorTabsOptions) {
+function askColor(host: ColorHost, { now, pick }: ColorTabsOptions) {
 	host.askColor(fullHex(now()) ?? '#888888', (picked) => {
 		const color = fullHex(picked)
 		if (!color) return
 		addToPalette(host, color)
 		pick(color)
 	})
+}
+
+/**
+ * Takes a colour from anywhere on the screen with the system's pipette, adds it to My Palette
+ * (`addToPalette`) and applies it. Dismissed (Escape), nothing changes and nothing is said.
+ *
+ * → NOTE: the colour arrives after the pick, so a picker still open isn't drawn again with it; the next one
+ *   opened shows it (the drawing editor's pipette, before My Palette, was the same).
+ */
+function pickFromScreen(EyeDropper: EyeDropperLike, host: ColorHost, pick: (value: string) => void) {
+	new EyeDropper()
+		.open()
+		.then(({ sRGBHex }) => {
+			const color = fullHex(sRGBHex)
+			if (!color) throw new Error(`The screen colour picker gave ${JSON.stringify(sRGBHex)}, not a hex colour.`)
+			addToPalette(host, color)
+			pick(color)
+		})
+		.catch((error: unknown) => {
+			// (Dismissed: the system refuses the promise with an AbortError, which is no failure.)
+			if ((error as { name?: unknown } | null)?.name === 'AbortError') return
+			console.error('[Oxidian] Taking a colour from the screen failed.', error)
+		})
 }
 
 /** Adds a colour to My Palette, unless it is there already; a full palette is said so instead. */

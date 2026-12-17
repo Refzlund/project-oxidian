@@ -356,6 +356,14 @@ describe('writing comments through the drawing view', () => {
 	})
 })
 
+// Mutant killed: the view's editor given no colour host (its colour menus would lose their tabs and My Palette).
+test("the view's colour menus keep their tab on the device and My Palette in the plugin's settings", async () => {
+	const { session } = await openView({ Sketch: noteText([rect]) }, 'Sketch', { app: fakeApp({}).app })
+	const colors = (session.host as { colors?: { tab(): string; palette(): readonly string[] } }).colors
+	expect(colors?.palette()).toBe(defaultSettings.colors.palette)
+	expect(colors?.tab()).toBe('faded')
+})
+
 describe("the view's drawing and comments", () => {
 	test('without the comments UI the drawing gets no overlay and no comments (the editor as it was)', async () => {
 		const { session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')

@@ -464,6 +464,23 @@ describe('the colour tabs in the spreadsheet pickers', () => {
 		expect(calls).toEqual([['setStyle', { color: '#abcdef/60' }]])
 	})
 
+	// Mutant killed: the colour taken with the pipette applied without the opacity chosen (opaque).
+	test('My Palette: a colour taken from the screen is applied to the selection with the opacity chosen', async () => {
+		;(globalThis as { EyeDropper?: unknown }).EyeDropper = class {
+			open = async () => ({ sRGBHex: '#123456' })
+		}
+		try {
+			const fake = fakeColorHost({ tab: 'palette' })
+			const { target, calls } = fakeTarget({ fill: 'red/40' })
+			pick(colorSections(target, 'fill', fake.host)[1], 'Pick a colour from the screen')
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			expect(fake.state.palette).toEqual(['#123456'])
+			expect(calls).toEqual([['setStyle', { fill: '#123456/40' }]])
+		} finally {
+			delete (globalThis as { EyeDropper?: unknown }).EyeDropper
+		}
+	})
+
 	// Mutants killed: no opacity row at "None"; a vibrant tab colour stored as a name.
 	test('tab colour: in tabs, the opacity row dimmed at “None”; a colour keeps the opacity chosen', () => {
 		const { host } = fakeColorHost({ tab: 'vibrant' })

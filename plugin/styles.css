@@ -1639,7 +1639,7 @@ body.theme-dark {
 	pointer-events: none;
 }
 
-/* A tool among the swatches ("Your colours": the pipette, keep and remove). */
+/* A tool among the swatches (My Palette's pipette, `shared/picker-swatches.ts`). */
 .oxidian-picker-tool-glyph {
 	fill: none;
 	stroke: var(--icon-color);
@@ -2129,16 +2129,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	bottom: var(--oxidian-drawing-bottom);
 	z-index: 3;
 	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
-}
-
-.oxidian-drawing-color-input {
-	position: absolute;
-	right: 24px;
-	bottom: 24px;
-	width: 1px;
-	height: 1px;
-	opacity: 0;
-	pointer-events: none;
 }
 
 .oxidian-drawing-menu-swatch.is-none {
