@@ -59,8 +59,9 @@ import java.time.ZoneId
 	Above the days, the Deadlines section (W1): a "DEADLINES" label, then the top deadlines as bars with the
 	rest folded into "+N more", or one row of rings; each deadline also shows once on its due day in the list,
 	flagged ⚑ with its countdown. Which ones, and how, is decided in DeadlineLayout.kt; the pieces are drawn by
-	DeadlineKit.kt. A tap on a bar or ring selects that deadline (kept per widget, drawn with a light outline);
-	a tap on the selected one opens its entry. A due-day row is an event row, and opens at once.
+	DeadlineKit.kt. A tap on a bar or ring selects that deadline (its bar or ring drawn thicker) for 15 seconds,
+	or until the app leaves the screen; a tap on the selected one opens its entry. A due-day row is an event row,
+	and opens at once.
 	→ NOTE: the due-day countdown follows the section's `within`, not its `show`: turning the section off
 	  leaves the countdowns on the due days.
 */
@@ -208,7 +209,8 @@ private fun AgendaContent(preview: Boolean) {
         }
         val due = dueRowDeadlines(rows, today, deadlines)
         LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-            if (section != null) deadlineSectionItems(section, width, shadow, state[SELECTED_DEADLINE])
+            val selected = passingSelection(state[SELECTED_DEADLINE], state[SELECTED_AT], System.currentTimeMillis())
+            if (section != null) deadlineSectionItems(section, width, shadow, selected)
             if (rows.isEmpty()) item { WidgetText(empty, WidgetColors.muted, 13.sp, GlanceModifier.padding(vertical = 8.dp), shadow = shadow) }
             itemsIndexed(rows) { index, row ->
                 when (row) {
@@ -236,10 +238,12 @@ private fun LazyListScope.deadlineSectionItems(section: DeadlineSection, width: 
     }
     if (section.rings) {
         item {
+            // The rings share out the row, so a title gets the room there is.
+            val tile = ringTileWidth(width.value, section.shown.size, LIST_RING_GAP, LIST_RING_TILE)
             Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 section.shown.forEach { d ->
                     Box(modifier = GlanceModifier.defaultWeight(), contentAlignment = Alignment.TopCenter) {
-                        DeadlineRingTile(d, LIST_RING_TILE.dp, RING_MAX.dp, shadow, selected)
+                        DeadlineRingTile(d, tile.dp, RING_MAX.dp, shadow, selected)
                     }
                 }
             }

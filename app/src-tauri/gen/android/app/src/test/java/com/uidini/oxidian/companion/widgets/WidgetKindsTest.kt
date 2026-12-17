@@ -30,6 +30,13 @@ class WidgetKindsTest {
     }
 
     @Test
+    fun `the kinds whose selection lapses are the list widget and the strip, by names the table knows`() {
+        // A name the table doesn't know would silently leave that kind's selection standing.
+        assertEquals(setOf("list", "strip"), Widgets.PASSING_SELECTION_KINDS)
+        for (name in Widgets.PASSING_SELECTION_KINDS) assertEquals(name, WidgetKinds.named(name)?.name)
+    }
+
+    @Test
     fun `a kind is found by its name and by its receiver's class name`() {
         for (kind in WidgetKinds.all) {
             assertSame(kind, WidgetKinds.named(kind.name))

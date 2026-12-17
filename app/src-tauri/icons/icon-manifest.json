@@ -1,0 +1,7 @@
+{
+	"default": "../../../logo/svg/oxidian-app-icon-rounded.svg",
+	"android_fg": "../../../logo/svg/oxidian-android-foreground.svg",
+	"android_monochrome": "../../../logo/svg/oxidian-android-monochrome.svg",
+	"android_fg_scale": 100,
+	"bg_color": "#0d0d0d"
+}
