@@ -1,5 +1,12 @@
 # @oxidian/app
 
+## 0.1.10
+
+### Patch Changes
+
+- 0943d1a: The app's icon and logo are the new Project Oxidian bull, with an Android 13+ themed icon.
+- 0943d1a: No more outline round a selected deadline on the Schedule widget and the deadline strip: its ring or bar is drawn thicker instead, for 15 seconds or until the app leaves the screen. Rings share out the widget's width, so a ring's title is no longer cut short where there's room.
+
 ## 0.1.9
 
 ### Patch Changes
