@@ -1,12 +1,13 @@
 <!--
-	Settings' main menu: the bull alone at the top, shrinking into the top bar as the page scrolls; the paired
-	vault; the most important problem Android is causing, if any, with its one fix; then the five sub-pages,
-	each with a line on where it stands.
+	Settings' main menu: the bull alone at the top, shrinking into the top bar as the page scrolls, with search
+	at the top right; the paired vault; the most important problem Android is causing, if any, with its one
+	fix; then the five sub-pages, each with a line on where it stands.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import AppLogo from '#lib/components/AppLogo.svelte'
 	import Icon from '#lib/components/Icon.svelte'
+	import IconButton from '#lib/components/IconButton.svelte'
 	import type { IconName } from '#lib/components/icons.ts'
 	import { call } from '#lib/native/index.ts'
 	import type { WidgetKind } from '#lib/native/contract.ts'
@@ -111,6 +112,8 @@
 		</p>
 	{/if}
 	<div class="divider" style:opacity={layout.divider}></div>
+	<!-- Search stays at the top right however far the header has collapsed (centred in the bar). -->
+	<div class="search"><IconButton icon="search" label="Search settings" onclick={() => void goto('/settings/search')} /></div>
 </header>
 
 <!-- Tall enough to scroll the header fully into the bar, however few entries show (as One UI does). -->
@@ -188,6 +191,11 @@
 	.caption.supporter {
 		color: #f2cf73;
 		font-weight: 600;
+	}
+	.search {
+		position: absolute;
+		top: 6px;
+		right: 4px;
 	}
 	.divider {
 		position: absolute;
