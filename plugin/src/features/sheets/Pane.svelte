@@ -4,7 +4,6 @@
 -->
 <script lang="ts">
 	import type { GridView, PaneName } from './grid-view.svelte'
-	import { headerHeight, rowHeaderWidth } from './layout'
 	import { cellText, icon } from './attachments'
 	import { columnName } from './address'
 	import { emphasisLayers, wrapInEmphasis } from './emphasis'
@@ -26,8 +25,8 @@
 	const rowHeaders = $derived(pane === 'left' || pane === 'corner' ? view.rowHeaders(pane) : [])
 	const showsColumns = $derived(pane === 'top' || pane === 'corner')
 	const showsRows = $derived(pane === 'left' || pane === 'corner')
-	const width = $derived(pane === 'main' || pane === 'top' ? layout.width : rowHeaderWidth + layout.frozenWidth)
-	const height = $derived(pane === 'main' || pane === 'left' ? layout.height : headerHeight + layout.frozenHeight)
+	const width = $derived(pane === 'main' || pane === 'top' ? layout.width : layout.headerWidth + layout.frozenWidth)
+	const height = $derived(pane === 'main' || pane === 'left' ? layout.height : layout.headerHeight + layout.frozenHeight)
 	const editing = $derived(!!view.session.editing)
 	const handle = $derived(view.fillHandle)
 	const range = $derived(view.session.range)
@@ -73,7 +72,7 @@
 {/snippet}
 
 <div
-	class={['oxidian-sheet-pane', `is-${pane}`, { 'has-frozen-rows': showsColumns && layout.frozenRows > 0, 'has-frozen-cols': showsRows && layout.frozenCols > 0 }]}
+	class={['oxidian-sheet-pane', `is-${pane}`, { 'has-frozen-rows': showsColumns && layout.frozenRows > 0, 'has-frozen-cols': showsRows && layout.frozenCols > 0, 'is-gridless': !layout.gridlines }]}
 	style:width={`${width}px`}
 	style:height={`${height}px`}
 	role="presentation"
@@ -143,7 +142,8 @@
 		</div>
 	{/each}
 
-	{#if showsColumns}
+	<!-- (Hidden headings: no header row at all, so a screen reader isn't handed an empty one.) -->
+	{#if showsColumns && layout.headings}
 		<div class="oxidian-sheet-header-row" role="row" aria-rowindex={1} style:width={`${width}px`}>
 			{#each columnHeaders as header (header.index)}
 				<div
@@ -167,7 +167,7 @@
 		{/each}
 	{/if}
 
-	{#if pane === 'corner'}
+	{#if pane === 'corner' && layout.headings}
 		<div class="oxidian-sheet-corner-button" aria-hidden="true"></div>
 	{/if}
 

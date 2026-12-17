@@ -16,13 +16,13 @@ import { formatCell, formatRange, maxCols, maxRows, parseSheetRangeReference, qu
 import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell } from './clipboard'
 import { numberFormatCode } from './xlsx-styles'
 import { copyCells, pasteCopied, type PasteMode } from './copy'
-import { cellAt, clearRanges, mergeCells, mergesOf, overlaps, pasteBlock, restyleBorders, setBorders, setFormat, setFrozen, setHidden, setInputs, setSizes, setStyle, unmergeCells, type BlockCell, type ClearWhat } from './edit'
+import { cellAt, clearRanges, mergeCells, mergesOf, overlaps, pasteBlock, restyleBorders, setBorders, setFormat, setFramePart, setFrozen, setHidden, setInputs, setSizes, setStyle, unmergeCells, type BlockCell, type ClearWhat } from './edit'
 import { shiftFormula } from './engine/refs'
 import { readLiteral, splitInput, type EmphasisMark } from './engine/input'
 import { emphasisOf, emphasisTurnsOn, type Emphasis, keepingEmphasis, setEmphasis, toggleEmphasisInText, wrapInEmphasis } from './emphasis'
 import { fillRange } from './fill'
 import type { FillMode } from './fill-series'
-import type { BorderSide, CellStyle, CellValue, NumberFormat, Spreadsheet } from './model'
+import { showsFramePart, type BorderSide, type CellStyle, type CellValue, type NumberFormat, type SheetFramePart, type Spreadsheet } from './model'
 import { moveCells } from './move'
 import { formatCodeDecimals, withFormatCodeDecimals } from './format-code'
 import { formatCellValue } from './number-format'
@@ -130,6 +130,23 @@ export function showHiddenLines(session: SheetSession, axis: 'row' | 'col') {
 export function freeze(session: SheetSession, axis: 'row' | 'col', count: number) {
 	const { sheetId } = session
 	session.apply((s) => setFrozen(s, sheetId, axis === 'row' ? { rows: count } : { cols: count }))
+}
+
+/**
+ * Hides a sheet's gridlines (or headings) when they show, shows them when hidden: View › Gridlines in Excel. Saved on
+ * the sheet, so it travels with the file; an undo step like any other change to it.
+ * @param sheetId - the tab's (its menu's), the shown one by default
+ */
+export function toggleFramePart(session: SheetSession, part: SheetFramePart, sheetId = session.sheetId) {
+	const sheet = session.spreadsheet.sheets.find((s) => s.sheet === sheetId)
+	if (!sheet) return
+	const shown = showsFramePart(sheet, part)
+	session.apply((s) => setFramePart(s, sheetId, part, !shown))
+}
+
+/** Hides a shown formula bar, shows a hidden one, on this device (`formula-bar.svelte.ts`); nothing where the host has none. */
+export function toggleFormulaBar(session: SheetSession) {
+	session.host.formulaBar?.toggle()
 }
 
 /** Column widths (or row heights) for the selected lines; undefined goes back to the default. */

@@ -11,6 +11,9 @@ import { withDecimals } from './commands'
 import { formatCodePreview, localeMarksHint } from './format-code-modal'
 import { alignSections, borderEdges, borderSections, colorSections, customSample, decimalSample, formatChoices, formatSample, formatSections, tabColorSections, type StyleTarget } from './style-pickers'
 import { offeredCodes } from './style-menus'
+import { fillCss } from '../../shared/colors'
+import { fakeColorHost } from '../../shared/color-tabs-fixture'
+import { cellCss } from './display'
 
 /** A target over one cell's look, recording what the pickers asked for. */
 function fakeTarget(style: CellStyle = {}, format?: NumberFormat) {
@@ -380,5 +383,135 @@ describe('redrawing borders already there', () => {
 		expect(restyleBorders(plain, 's1', [range('A1:B2')], { style: 'thick' })).toBe(plain)
 		const bordered = setBorders(plain, 's1', [range('A1')], 'all', { style: 'thick', color: 'red' })
 		expect(restyleBorders(bordered, 's1', [range('A1')], { style: 'thick', color: 'red' })).toBe(bordered)
+	})
+})
+
+describe('the colour tabs in the spreadsheet pickers', () => {
+	// Mutants killed: Vibrant offering theme names (drawn as a faint tint); the hex drawn as a tint.
+	test('a Vibrant fill is stored as its hex and drawn solid, the text on it readable', () => {
+		const { host } = fakeColorHost()
+		const { target, calls } = fakeTarget()
+		const sections = () => colorSections(target, 'fill', host)
+		pick(sections()[0], 'Vibrant')
+		expect(labels(sections()[1]).slice(0, 4)).toEqual(['No fill', 'Red', 'Orange', 'Amber'])
+		pick(sections()[1], 'Red')
+		expect(calls.at(-1)).toEqual(['setStyle', { fill: '#ef4444' }])
+		expect(on(sections()[1])).toEqual(['Red'])
+		expect(fillCss('#ef4444')).toBe('#ef4444')
+		expect(cellCss({ fill: '#ef4444' })).toBe('color: #000000; --oxidian-fill-ink: 1; background-image: linear-gradient(#ef4444, #ef4444)')
+	})
+
+	// Mutant killed: a colour from another tab dropping the opacity chosen.
+	test('a colour from another tab keeps the opacity chosen', () => {
+		const { host } = fakeColorHost()
+		const { target, calls } = fakeTarget({ fill: 'red/40' })
+		const sections = () => colorSections(target, 'fill', host)
+		expect(on(sections()[1])).toEqual(['Red'])
+		pick(sections()[0], 'Vibrant')
+		pick(sections()[1], 'Blue')
+		expect(calls.at(-1)).toEqual(['setStyle', { fill: '#3b82f6/40' }])
+	})
+
+	// Mutant killed: the opacity row taken from the swatches (a colour in no tab could not be faded).
+	test('a hex colour in none of the tab’s swatches rings none, and its opacity row still fades it', () => {
+		const { host } = fakeColorHost()
+		const { target, calls } = fakeTarget({ fill: '#123456/60' })
+		const [, swatches, opacity] = colorSections(target, 'fill', host)
+		expect(on(swatches)).toEqual([])
+		expect(on(opacity)).toEqual(['60% opacity'])
+		pick(opacity, '20% opacity')
+		expect(calls.at(-1)).toEqual(['setStyle', { fill: '#123456/20' }])
+	})
+
+	// Mutants killed: no opacity row for "No fill" (the picker grew when a fill was picked); one that picks.
+	test('fill: with “No fill” the opacity row is there, dimmed, saying why, and picking it does nothing; with a fill it fades it', () => {
+		const { host } = fakeColorHost()
+		const { target, calls } = fakeTarget()
+		const sections = () => colorSections(target, 'fill', host)
+		const idle = sections()[2]
+		expect([idle.title, idle.disabled, labels(idle)[0], on(idle)]).toEqual(['Opacity (needs a fill)', true, '100% opacity', []])
+		pick(idle, '40% opacity')
+		expect(calls).toEqual([])
+		pick(sections()[1], 'Green')
+		expect(sections()[2].disabled).toBeUndefined()
+		pick(sections()[2], '40% opacity')
+		expect(calls.at(-1)).toEqual(['setStyle', { fill: 'green/40' }])
+	})
+
+	// Mutant killed: the opacity row dropped for "Default" text (the default text colour can be faded).
+	test('text colour: in tabs too, and the opacity row works on the default colour', () => {
+		const { host } = fakeColorHost({ tab: 'vibrant' })
+		const { target, calls } = fakeTarget()
+		const sections = () => colorSections(target, 'color', host)
+		expect(labels(sections()[1])[0]).toBe('Default')
+		expect(sections()[2].disabled).toBeUndefined()
+		pick(sections()[1], 'Violet')
+		pick(sections()[2], '60% opacity')
+		expect(calls).toEqual([
+			['setStyle', { color: '#8b5cf6' }],
+			['setStyle', { color: '#8b5cf6/60' }]
+		])
+	})
+
+	// Mutant killed: the colour picked in the system's picker not applied with the opacity chosen.
+	test('My Palette: a colour added is applied to the selection with the opacity chosen', async () => {
+		const fake = fakeColorHost({ tab: 'palette' })
+		const { target, calls } = fakeTarget({ color: 'red/60' })
+		const done = pick(colorSections(target, 'color', fake.host)[1], 'Add colour…')
+		fake.answer('#abcdef')
+		await done
+		expect(fake.state.palette).toEqual(['#abcdef'])
+		expect(calls).toEqual([['setStyle', { color: '#abcdef/60' }]])
+	})
+
+	// Mutant killed: the colour taken with the pipette applied without the opacity chosen (opaque).
+	test('My Palette: a colour taken from the screen is applied to the selection with the opacity chosen', async () => {
+		;(globalThis as { EyeDropper?: unknown }).EyeDropper = class {
+			open = async () => ({ sRGBHex: '#123456' })
+		}
+		try {
+			const fake = fakeColorHost({ tab: 'palette' })
+			const { target, calls } = fakeTarget({ fill: 'red/40' })
+			pick(colorSections(target, 'fill', fake.host)[1], 'Pick a colour from the screen')
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			expect(fake.state.palette).toEqual(['#123456'])
+			expect(calls).toEqual([['setStyle', { fill: '#123456/40' }]])
+		} finally {
+			delete (globalThis as { EyeDropper?: unknown }).EyeDropper
+		}
+	})
+
+	// Mutants killed: no opacity row at "None"; a vibrant tab colour stored as a name.
+	test('tab colour: in tabs, the opacity row dimmed at “None”; a colour keeps the opacity chosen', () => {
+		const { host } = fakeColorHost({ tab: 'vibrant' })
+		let color: string | undefined = 'red/40'
+		const sections = () => tabColorSections(() => color, (next) => (color = next), host)
+		pick(sections()[1], 'Teal')
+		expect(color).toBe('#14b8a6/40')
+		pick(sections()[1], 'None')
+		expect(color).toBeUndefined()
+		expect([sections()[2].title, sections()[2].disabled]).toEqual(['Opacity (needs a colour)', true])
+	})
+
+	// Mutants killed: the border colour without tabs; its labels not saying "borders"; the pen's opacity lost.
+	test('borders: the colours in tabs, a Vibrant one the pen’s hex, keeping the pen’s opacity', () => {
+		const { host } = fakeColorHost({ tab: 'vibrant' })
+		const { target, calls } = fakeTarget()
+		let pen: BorderSide = { style: 'thin', color: 'red/60' }
+		const sections = () => borderSections(target, { get: () => pen, set: (side) => (pen = side) }, host)
+		const [, , tabs, swatches, opacity] = sections()
+		expect(labels(tabs)).toEqual(['Vibrant', 'Faded', 'My Palette'])
+		expect(labels(swatches).slice(0, 3)).toEqual(['Default colour', 'Red borders', 'Orange borders'])
+		expect(labels(opacity)[0]).toBe('100% opacity')
+		pick(swatches, 'Pink borders')
+		expect(pen).toEqual({ style: 'thin', color: '#ec4899/60' })
+		expect(calls).toEqual([['restyleBorders', { style: 'thin', color: '#ec4899/60' }]])
+	})
+
+	// Mutant killed: the pickers given tabs without a host (the table style bar, which has none, would change).
+	test('without a colour host the pickers are as before: the theme’s colours, no tabs', () => {
+		const { target } = fakeTarget()
+		expect(colorSections(target, 'fill').map((s) => s.tabs ?? false)).toEqual([false])
+		expect(labels(colorSections(target, 'color')[0])).toEqual(['Default', 'Muted', 'Accent', 'Red', 'Orange', 'Yellow', 'Green', 'Cyan', 'Blue', 'Purple', 'Pink'])
 	})
 })

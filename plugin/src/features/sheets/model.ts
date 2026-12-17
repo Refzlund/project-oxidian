@@ -155,8 +155,24 @@ export interface SheetData {
 	merges?: string[]
 	/** The sheet's filter: the range it covers (header row first) and the filter of each column, by column index. */
 	filter?: { range: string; columns: Record<string, ColumnFilter> }
+	/**
+	 * `false`: the cell grid's lines are hidden, as Excel's `showGridLines="0"` (borders drawn on cells still
+	 * show). Absent: shown. Only `false` is ever written, so a sheet that never hid them reads as before.
+	 */
+	gridlines?: false
+	/** `false`: the row numbers and column letters are hidden, as Excel's `showRowColHeaders="0"`. Absent: shown. */
+	headings?: false
 	[key: string]: unknown
 }
+
+/** What of a sheet's frame can be hidden, each kept on its sheet line (`SheetData.gridlines`, `SheetData.headings`). */
+export type SheetFramePart = 'gridlines' | 'headings'
+
+/**
+ * Whether a sheet shows a part of its frame. Anything but `false` shows it: a line from a newer version holding
+ * some other value still draws a grid.
+ */
+export const showsFramePart = (sheet: SheetData, part: SheetFramePart): boolean => sheet[part] !== false
 
 /** A named range line: `{"name":"Summary","range":"'Sheet 1'!A1:C4"}`. */
 export interface NamedRangeData {

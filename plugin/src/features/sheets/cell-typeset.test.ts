@@ -2,7 +2,8 @@
 	Typeset answers in cells: which values `typesetCell` draws as maths under each "Typeset answers" mode,
 	that a number format wins, and, through a real `GridView` on a real `SheetSession` (compiled for bun as
 	`editor-assist.test.ts` does), that the grid draws it by the Markdown path while the text the cell shows
-	and copies (`session.shown`) is its value's own, as before.
+	and copies (`session.shown`) is its value's own, as before. The same grid also shows a filled cell's text
+	colour (`cellInk`).
 */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -22,6 +23,8 @@ import { busyError, type CellValue, type NumberFormat, type Spreadsheet } from '
 import type { RenderedMarkdown, SheetHost, SheetSession as Session } from './session.svelte'
 import { sheetOptionsFrom } from './sheet-options'
 import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
+import { setStyle } from './edit'
+import { parseRange } from './address'
 
 /** What a cell shows for a value with no format of its own: its text, not written. */
 const plain = (value: CellValue): ShownText => shownText(undefined, value, undefined)
@@ -214,5 +217,26 @@ describe('the grid draws a quote cell through Markdown', () => {
 		const grid = gridOn(spreadsheet, markdownHost())
 		expect(drawn(grid, 0, 0)).toEqual({ text: 'costs &#36;5 &#91;sic&#93; each', typeset: null, markdown: true })
 		expect(drawn(grid, 0, 1).markdown).toBe(false)
+	})
+})
+
+describe('the grid draws a solid fill’s text in the colour that reads on it', () => {
+	// Mutant killed: the cell not counted as coloured (its bold or italic words would keep the theme's
+	// emphasis colour, light on a bright fill in a dark theme: `.has-color`).
+	test('black or white for its words, its emphasis taking it too; a tint and a cell’s own colour as before', () => {
+		const sheet = spreadsheetWith({ A1: '**bold**', B1: 'tint', C1: 'own' })
+		const styled = [
+			['A1', { fill: '#facc15' }],
+			['B1', { fill: 'yellow' }],
+			['C1', { fill: '#1e3a8a', color: 'red' }]
+		] as const
+		const spreadsheet = styled.reduce((s, [cell, style]) => setStyle(s, 's1', [parseRange(cell)!], style), sheet)
+		const cells = gridOn(spreadsheet, markdownHost())
+			.rowsIn('main')
+			.flatMap((view) => view.cells)
+			.filter((view) => view.row === 0 && view.col < 3)
+			.sort((a, b) => a.col - b.col)
+		expect(cells.map((cell) => cell.colored)).toEqual([true, false, true])
+		expect(cells.map((cell) => /(?:^|; )color: ([^;]+)/.exec(cell.css)?.[1] ?? null)).toEqual(['#000000', null, 'var(--color-red)'])
 	})
 })

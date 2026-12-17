@@ -42,8 +42,9 @@ import { resolveEmbedTarget, shownArea, type EmbedTarget } from './embed-target'
 import { Workbook, type ExternalResolver } from './engine/workbook'
 import { findSheetBlocks, hasSheetFlag, locateSheetBlock, newSheetNote, parseSheet, readSheetNote, serializeSheet, sheetBlock } from './format'
 import { headerHeight, defaultColumnWidth, defaultRowHeight } from './layout'
+import { formulaBarOf } from './formula-bar.svelte'
 import { mergeSheets } from './merge'
-import type { Spreadsheet } from './model'
+import { showsFramePart, type Spreadsheet } from './model'
 import { mountSheet, mountSheetTable } from './mount'
 import { writeSheetWithValues } from './note-values'
 import { registerShortcuts, SheetSession, type RenderedMarkdown, type SheetHost } from './session.svelte'
@@ -52,6 +53,7 @@ import { propertySources } from '../variables/brace-suggest'
 import { appLocale, sheetOptionsFrom } from './sheet-options'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { openLink } from '../../shared/open-link'
+import { pluginColorHost } from '../../shared/color-host'
 import { anchorCell } from './sheet-charts'
 import { answersStillWorking, isNotesOwnSheet } from './sheet-blocks'
 import { applyEdits, sheetReading, spreadsheetToMarkdown, styledTableEdits, turnIntoTableQuestion, type MarkersFor } from './table-convert'
@@ -186,7 +188,12 @@ export class InlineSheet {
 			askSort: (range, header, names) => askSort(app, range, header, names),
 			askSeries: (range, dated) => askSeries(app, range, dated),
 			askFormatCode: (code, value) => askFormatCode(app, code, value),
-			done: () => void this.done()
+			colors: pluginColorHost(plugin),
+			done: () => void this.done(),
+			// (Editing in place shows the formula bar as the sheet view does: one choice per device.)
+			get formulaBar() {
+				return formulaBarOf(app)
+			}
 		}
 		if (source.moveToNote) host.moveToNote = () => void this.#moveToNote()
 		if (source.sheetRenamed) host.sheetRenamed = (from, to) => source.sheetRenamed!(from, to)
@@ -484,9 +491,20 @@ export class InlineSheet {
 			this.#body.createDiv({ cls: 'oxidian-sheet-missing', text: target.message })
 			return
 		}
+		this.#unmount = mountSheetTable(this.#body, this.#session, () => this.#area(), () => this.#maxHeight())
+	}
+
+	/**
+	 * The most the table grows to, in px: the embed's own height, else the "Rows shown" setting's rows under the column
+	 * letters. Read by the table as the spreadsheet changes, so hiding or showing the headings while it is open
+	 * resizes it.
+	 */
+	#maxHeight(): number {
+		if (this.options.height !== undefined) return this.options.height
 		const rows = this.plugin.settings.data.spreadsheets.embedRows
-		const maxHeight = this.options.height ?? headerHeight + rows * defaultRowHeight + tableChrome
-		this.#unmount = mountSheetTable(this.#body, this.#session, () => this.#area(), maxHeight)
+		// (A sheet hiding its headings has no column letters above its rows: the setting's rows still all show.)
+		const letters = showsFramePart(this.#session.sheet, 'headings') ? headerHeight : 0
+		return letters + rows * defaultRowHeight + tableChrome
 	}
 
 	#changed() {

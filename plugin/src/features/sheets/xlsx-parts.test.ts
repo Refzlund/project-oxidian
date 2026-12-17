@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { NumberFormat } from './model'
 import { importFormula, textInput, typedInput } from './xlsx-input'
 import { colorToHex, formatFromCode, hexToColor, readColor, readNumberFormat, readPalette, writeNumberFormat } from './xlsx-styles'
+import { vibrantColors } from '../../shared/color-tabs'
 import { escapeXml, parseXml, textOf, attr, child } from './xlsx-xml'
 
 describe('the XML reader', () => {
@@ -122,6 +123,15 @@ describe('colours', () => {
 		expect(colorToHex('default', 'text')).toBeUndefined()
 		expect(colorToHex('#ABC', 'text')).toBe('#aabbcc')
 		expect(hexToColor('#123456', 'fill')).toBe('#123456')
+	})
+
+	// Guards the Vibrant colours' values: one equal to a theme colour's hex would come back from Excel as that
+	// theme colour, and a solid fill as a faint tint.
+	test('the colour pickers’ Vibrant colours go out and come back as themselves', () => {
+		for (const { hex } of vibrantColors) {
+			expect(hexToColor(colorToHex(hex, 'text')!, 'text')).toBe(hex)
+			expect(hexToColor(colorToHex(hex, 'fill')!, 'fill')).toBe(hex)
+		}
 	})
 
 	test('a faded colour goes out as it looks over white (Excel cells have no transparency)', () => {

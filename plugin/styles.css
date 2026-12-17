@@ -1569,7 +1569,98 @@ body.theme-dark {
 	opacity: 1;
 }
 
-/* A tool among the swatches ("Your colours": the pipette, keep and remove). */
+/* A part of a picker that does nothing yet (the opacity row while there is no fill): its choices dimmed, its
+   title (which says why) left readable. */
+.oxidian-picker-part.is-disabled .oxidian-picker-cell {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* (Nothing to pick there, so no hover ring or brightening either.) */
+.oxidian-picker-part.is-disabled .oxidian-picker-cell:hover {
+	color: var(--text-faint);
+}
+
+.oxidian-picker-part.is-disabled .oxidian-picker-cell:hover .oxidian-picker-ring {
+	opacity: 0;
+}
+
+/* Tabs over colour swatches (`shared/color-tabs.ts`): a line under them all, a bar under the open one. */
+.oxidian-picker-tab-line {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+
+.oxidian-picker-tab-bar {
+	opacity: 0;
+}
+
+.oxidian-picker-cell.is-on .oxidian-picker-tab-bar {
+	opacity: 1;
+}
+
+/* "Add colour…": a plus in a dashed circle. */
+.oxidian-picker-swatch.is-add {
+	fill: none;
+	stroke: currentColor;
+	stroke-dasharray: 2.5 2;
+}
+
+.oxidian-picker-swatch-plus {
+	stroke: currentColor;
+	stroke-width: 1.5;
+}
+
+/* The small plus on a colour to add to one's own ("Add #ef4444, the colour now"). */
+.oxidian-picker-swatch-badge {
+	fill: var(--background-primary);
+	stroke: currentColor;
+	stroke-width: 1;
+}
+
+/* The × that takes a colour of one's own away (or Delete on it): shown on hover and keyboard focus, always on
+   phones (no hover). */
+.oxidian-picker-remove {
+	opacity: 0;
+	cursor: pointer;
+}
+
+.oxidian-picker-remove circle {
+	fill: var(--background-primary);
+	stroke: var(--text-muted);
+	stroke-width: 1;
+}
+
+.oxidian-picker-remove path {
+	fill: none;
+	stroke: var(--text-muted);
+	stroke-width: 1.25;
+	stroke-linecap: round;
+}
+
+.oxidian-picker-cell:hover .oxidian-picker-remove,
+.oxidian-picker-cell:focus-visible .oxidian-picker-remove,
+.is-mobile .oxidian-picker-remove {
+	opacity: 1;
+}
+
+.oxidian-picker-remove:hover circle,
+.oxidian-picker-remove:hover path {
+	stroke: var(--text-error);
+}
+
+/* The system's colour picker opens from this input (`shared/color-host.ts`), never seen itself. */
+.oxidian-color-input {
+	position: fixed;
+	right: 24px;
+	bottom: 24px;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* A tool among the swatches (My Palette's pipette, `shared/picker-swatches.ts`). */
 .oxidian-picker-tool-glyph {
 	fill: none;
 	stroke: var(--icon-color);
@@ -2059,16 +2150,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	bottom: var(--oxidian-drawing-bottom);
 	z-index: 3;
 	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
-}
-
-.oxidian-drawing-color-input {
-	position: absolute;
-	right: 24px;
-	bottom: 24px;
-	width: 1px;
-	height: 1px;
-	opacity: 0;
-	pointer-events: none;
 }
 
 .oxidian-drawing-menu-swatch.is-none {
@@ -3444,6 +3525,19 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	width: 16px;
 	height: 16px;
 }
+
+/* A series' colour where the colour tabs are kept: a button showing it, opening the tabbed picker. */
+.oxidian-chart-editor .oxidian-chart-color-button {
+	display: inline-flex;
+	align-items: center;
+	align-self: flex-start;
+	gap: 6px;
+}
+
+.oxidian-chart-editor .oxidian-chart-color-button .oxidian-color-swatch {
+	width: 16px;
+	height: 16px;
+}
 .oxidian-chart-editor .oxidian-chart-swatch:hover {
 	background: var(--background-modifier-hover);
 }
@@ -3575,6 +3669,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	gap: 6px;
 	flex: 1;
 	min-width: 0;
+}
+
+/* The formula bar's room while it is hidden: the toolbars after it stay at the right. */
+.oxidian-sheet-formula-gap {
+	flex: 1;
 }
 
 .oxidian-sheet .oxidian-sheet-name-box {
@@ -3755,6 +3854,15 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	pointer-events: none;
 }
 
+/*
+	A sheet hiding its gridlines (View › Show gridlines): a row's bottom edge, its gridline, goes. Its width, not its
+	colour, so forced-colors mode (which repaints every border) has nothing to draw; the row keeps its height, so
+	nothing moves. Borders drawn on cells are the cells' own and stay.
+*/
+.oxidian-sheet-pane.is-gridless .oxidian-sheet-row {
+	border-bottom-width: 0;
+}
+
 .oxidian-sheet-cell {
 	position: absolute;
 	top: 0;
@@ -3817,6 +3925,30 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 */
 .oxidian-sheet-cell.has-color :is(strong, em, del, mark) {
 	color: inherit;
+}
+
+/*
+	Which theme is shown, as a number a colour can be mixed by: the text on a see-through `#hex` fill is
+	chosen for the fill as drawn over each theme's page (`shared/colors.ts` `fillTextCss`).
+*/
+.theme-light {
+	--oxidian-dark: 0;
+}
+
+.theme-dark {
+	--oxidian-dark: 1;
+}
+
+/*
+	A highlight in a cell whose text colour comes from its solid fill (`--oxidian-fill-ink`, `display.ts`
+	`cellCss`): the highlight's own see-through colour over the fill is a third colour that the text wasn't
+	chosen for, so it is drawn solid (the theme's highlight colour, made opaque) with black text.
+*/
+:is(.oxidian-sheet-cell, td, th)[style*='--oxidian-fill-ink'] :is(mark, .cm-highlight) {
+	background-color: #ffd000;
+	/* (Relative colour syntax keeps the origin's alpha unless told: `/ 1` makes it opaque.) */
+	background-color: rgb(from var(--text-highlight-bg) r g b / 1);
+	color: #000000;
 }
 
 /* An error: a small mark in the corner, the reason on hover (its label). */

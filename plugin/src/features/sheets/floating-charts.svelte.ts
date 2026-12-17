@@ -25,7 +25,6 @@ import { recommendCharts } from './chart-guess'
 import { effectiveFormat } from './display'
 import { setInput } from './edit'
 import { dataRegion } from './filter'
-import { headerHeight, rowHeaderWidth } from './layout'
 import { isSheetPlot, plotDefinition, type SheetChartData, type SheetPlotDefinition } from './model'
 import { insertedPlot, needsOwnWorkbook, sheetPlotParts, standInCopy, type StandInCopy } from './sheet-plots'
 import type { PlotParts } from '../plots/plot-model'
@@ -144,10 +143,10 @@ export class FloatingCharts {
 
 	/** Where a chart is drawn, in the panes' coordinates: its anchor cell's corner plus its offset. */
 	box(chart: SheetChartData): Rect {
-		const { rows, cols } = this.view.layout
+		const { rows, cols, headerHeight, headerWidth } = this.view.layout
 		const at = anchorCell(chart)
 		return {
-			x: rowHeaderWidth + cols.start(at.col) + chart.anchor.dx,
+			x: headerWidth + cols.start(at.col) + chart.anchor.dx,
 			y: headerHeight + rows.start(at.row) + chart.anchor.dy,
 			width: Math.max(minSize.width, chart.anchor.width),
 			height: Math.max(minSize.height, chart.anchor.height)
@@ -345,8 +344,8 @@ export class FloatingCharts {
 				y = box.y + box.height - height
 			}
 		}
-		const { rows, cols } = this.view.layout
-		const anchor = anchorAt(x - rowHeaderWidth, y - headerHeight, { width, height }, {
+		const { rows, cols, headerHeight, headerWidth } = this.view.layout
+		const anchor = anchorAt(x - headerWidth, y - headerHeight, { width, height }, {
 			colAt: (px) => cols.indexAt(px),
 			colStart: (col) => cols.start(col),
 			rowAt: (px) => rows.indexAt(px),

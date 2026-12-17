@@ -15,7 +15,7 @@
 */
 
 import { formatCell, formatRange, inRange, parseCell, parseRange, rangeOf, type CellPosition, type CellRange } from './address'
-import { unionComments, withoutEmptyComments, type BorderSide, type CellComment, type CellData, type CellStyle, type NumberFormat, type SheetData, type Spreadsheet } from './model'
+import { unionComments, withoutEmptyComments, type BorderSide, type CellComment, type CellData, type CellStyle, type NumberFormat, type SheetData, type SheetFramePart, type Spreadsheet } from './model'
 import { bareEqualsAsText, unwrapEmphasis } from './engine/input'
 import { keepingEmphasis } from './emphasis'
 
@@ -374,6 +374,19 @@ export function setFrozen(spreadsheet: Spreadsheet, sheetId: string, frozen: { r
 			if (value > 0) next[key] = value
 			else delete next[key]
 		}
+		return next
+	})
+}
+
+/**
+ * Shows or hides a part of a sheet's frame: its gridlines or its headings. Shown removes the key, so a sheet
+ * shown as it always was keeps the line it always had.
+ */
+export function setFramePart(spreadsheet: Spreadsheet, sheetId: string, part: SheetFramePart, shown: boolean): Spreadsheet {
+	return updateSheet(spreadsheet, sheetId, (sheet) => {
+		const next = { ...sheet }
+		if (shown) delete next[part]
+		else next[part] = false
 		return next
 	})
 }

@@ -60,6 +60,7 @@ import { watch } from './watch.svelte'
 import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 import { pdfScrollSurface, pdfWheelScroll } from './reader-input'
 import { WheelGlide } from './wheel-scroll'
+import { pluginColorHost } from '../../../shared/color-host'
 
 /*
 	──────────────────────────────
@@ -264,6 +265,8 @@ export class PdfEditor extends Component {
 				this.plugin.settings.data.drawings.brushes = brushes
 				this.plugin.settings.changed()
 			},
+			// The colour menus' tabs and My Palette, as a drawing's.
+			colors: pluginColorHost(this.plugin),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),

@@ -28,6 +28,7 @@ import { chartContextFor, findSheetChart } from './chart-host'
 
 import { drawingViewType } from './view-type'
 import { openCommentsPanel } from '../comments/components/open-panel'
+import { pluginColorHost } from '../../shared/color-host'
 
 export { drawingViewType }
 
@@ -96,6 +97,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 					Object.assign(plugin.settings.data.drawings, change)
 					plugin.settings.changed()
 				},
+				colors: pluginColorHost(plugin),
 				sheetChart: (note, name) => findSheetChart(this.app, note, name, this.file?.path ?? ''),
 				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 				embedLink: (path) => embedLink(this.app, path, this.file?.path ?? ''),

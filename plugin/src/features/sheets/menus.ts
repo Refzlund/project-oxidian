@@ -53,6 +53,7 @@ import { cleanupItems } from './cleanup-menu'
 import { offerSplitAfterPaste, pasteTransposedFromClipboard, toggleFormatPainter } from './cleanup-commands'
 import { autoSum } from './autosum'
 import { activeInconsistency, copyNeighbourFormula } from './formula-consistency'
+import { addViewItems, addViewSubmenu } from './view-menu'
 
 /** Reading and writing the system clipboard outside a copy or paste event (menu items). */
 export interface ClipboardAccess {
@@ -216,6 +217,7 @@ export function cellMenu(session: SheetSession, clipboard: ClipboardAccess, spot
 	item(cols.count === 1 ? 'Hide column' : 'Hide columns', 'lucide-eye-off', () => hideSelectedLines(session, 'col'), 'view')
 	if ((session.sheet.hiddenRows ?? []).length) item(hiddenNearSelection(session, 'row').length ? 'Show hidden rows here' : 'Show all hidden rows', 'lucide-eye', () => showHiddenLines(session, 'row'), 'view')
 	if ((session.sheet.hiddenCols ?? []).length) item(hiddenNearSelection(session, 'col').length ? 'Show hidden columns here' : 'Show all hidden columns', 'lucide-eye', () => showHiddenLines(session, 'col'), 'view')
+	addViewSubmenu(menu, session, 'view')
 	return menu
 }
 
@@ -293,6 +295,8 @@ export function tabMenu(session: SheetSession, sheetId: string, rename: () => vo
 	if (index > 0) item('Move left', 'lucide-arrow-left', () => moveTab(session, sheetId, index - 1), 'order')
 	if (index < sheets.length - 1) item('Move right', 'lucide-arrow-right', () => moveTab(session, sheetId, index + 1), 'order')
 	item('New sheet', 'lucide-plus', () => addTab(session), 'add')
+	// (This tab's gridlines and headings, ticked while they show: the tab may not be the one shown.)
+	addViewItems(menu, session, 'view', sheetId)
 	if (sheets.length > 1) item(`Delete “${sheet?.name ?? ''}”`, 'lucide-trash-2', () => deleteTab(session, sheetId), 'danger', true)
 	return menu
 }
@@ -306,8 +310,9 @@ export function rememberMenuPosition(x: number, y: number) {
 }
 
 /**
- * Keeps a menu inside the window while it grows: the tab colour picker gains its opacity row once a
- * colour is picked, and the tabs sit at the window's bottom, so the row would open below the edge.
+ * Keeps a menu inside the window while it grows: the tab colour picker grows with a long palette (and,
+ * without the colour tabs, gains its opacity row once a colour is picked), and the tabs sit at the window's
+ * bottom, so it would grow below the edge.
  */
 function keepOnScreen(menu: Menu): Menu {
 	const dom = (menu as unknown as { dom?: HTMLElement }).dom
@@ -323,8 +328,8 @@ function keepOnScreen(menu: Menu): Menu {
 	return menu
 }
 
-/** A tab's colour: the theme's colours as swatches, and its opacity (the style bar's picker). */
+/** A tab's colour: the colours as swatches (in their tabs, as the style bar's pickers), and its opacity. */
 function colorMenu(session: SheetSession, sheetId: string): Menu {
 	const current = () => session.spreadsheet.sheets.find((s) => s.sheet === sheetId)?.color
-	return pickerMenu('Tab colour', () => tabColorSections(current, (color) => colorTab(session, sheetId, color)))
+	return pickerMenu('Tab colour', () => tabColorSections(current, (color) => colorTab(session, sheetId, color), session.host.colors))
 }

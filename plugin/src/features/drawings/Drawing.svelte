@@ -32,8 +32,9 @@
 	import { unwrapLabel, wrapInShape } from './wrap'
 	import { selectableIds, withoutHidden } from './host-hidden'
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
-	import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
-	import { drawSwatch, opacitySection } from '../../shared/picker-swatches'
+	import { alphaOf, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
+	import { swatchSection } from '../../shared/picker-swatches'
+	import { defaultSwatch, drawingColorSections, sameAsLineSwatch } from './color-menus'
 	import {
 		boundsOfAll,
 		bringToFront,
@@ -476,13 +477,6 @@
 	const labelId = `${uid}-label`
 	const propertiesId = `oxidian-drawing-properties-${Math.random().toString(36).slice(2, 8)}`
 	const menus = new StyleMenus(() => session.options.menusOnHover)
-	let strokeInput: HTMLInputElement | undefined = $state()
-	let fillInput: HTMLInputElement | undefined = $state()
-	/** The system's colour picker for a one-colour mind map's lines. */
-	let mindColourInput: HTMLInputElement | undefined = $state()
-	let textFillInput: HTMLInputElement | undefined = $state()
-	let textColorInput: HTMLInputElement | undefined = $state()
-	let labelFillInput: HTMLInputElement | undefined = $state()
 
 	// The style new elements get; changed by the style bar.
 	let style = $state({ stroke: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
@@ -5490,7 +5484,6 @@
 
 	// ── The style bar (bottom right; works like the formatting bar in notes) ────────────
 
-	const colorChoices = colorNames.filter((c) => c !== 'muted')
 	const colorTitle = (c: string) => c[0].toUpperCase() + c.slice(1)
 	const widthChoices = [
 		{ value: 1, label: 'Thin' },
@@ -6207,7 +6200,9 @@
 					pick: (v) => changeLook({ colors: v })
 				}),
 				// One colour: which, and how opaque (a faint white, say).
-				...(look.colors === 'single' ? colorSections(mapColourChoices(), mapColour, setMapColour, mindColourInput, strokeCss, 'Line colour') : [])
+				...(look.colors === 'single'
+					? drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: mapColour, pick: setMapColour, title: 'Line colour' })
+					: [])
 			]
 		})
 	}
@@ -6344,9 +6339,9 @@
 			return pickerMenu('Colour of the selected text', () => {
 				const now = formatState(view.state).color ?? 'default'
 				return [
-					colorSection(
-						[{ value: 'default', label: 'Default', css: strokeCss('default') }, ...themeColors.map((c) => ({ value: c, label: colorTitle(c), css: strokeCss(c) }))],
-						now,
+					swatchSection(
+						[defaultSwatch, ...themeColors.map((c) => ({ value: c, label: colorTitle(c), css: strokeCss(c) }))],
+						() => now,
 						(v) => {
 							applyColor(view, v === 'default' ? null : v)
 							editorVersion++
@@ -6359,13 +6354,14 @@
 			const target = textColorSource
 			// (A text box, or the text tool's next one: their text colour is their line colour.)
 			const ownColor = !target || target.type === 'text'
-			const choices: ColorChoice[] = [
-				...(target && !ownColor ? [{ value: '', label: 'Same as the line', css: strokeCss(target.stroke) }] : []),
-				...colorChoices.map((c) => ({ value: c, label: colorTitle(c), css: strokeCss(c) })),
-				{ value: 'custom', label: 'Custom colour…', css: parseColor(textColorValue).base.startsWith('#') ? parseColor(textColorValue).base : '' }
-			]
 			// (A text box's colour is a line colour: unset is 'default'.)
-			return colorSections(choices, textColorValue || (ownColor ? 'default' : ''), (v) => setTextColor(v || undefined), textColorInput, strokeCss)
+			return drawingColorSections({
+				host: session.host.colors,
+				unset: target && !ownColor ? sameAsLineSwatch(target.stroke) : defaultSwatch,
+				css: strokeCss,
+				now: textColorValue || (ownColor ? 'default' : ''),
+				pick: (v) => setTextColor(v || undefined)
+			})
 		})
 	}
 
@@ -6399,14 +6395,9 @@
 
 	/** A text box's background colour. */
 	function textFillMenu(): Menu {
-		return pickerMenu('Background', () => {
-			const choices: ColorChoice[] = [
-				{ value: 'none', label: 'No background', css: '' },
-				...colorChoices.map((c) => ({ value: c, label: colorTitle(c), css: fillCss(c) })),
-				{ value: 'custom', label: 'Custom colour…', css: parseColor(textFillValue).base.startsWith('#') ? parseColor(textFillValue).base : '' }
-			]
-			return colorSections(choices, textFillValue, setTextFill, textFillInput, fillCss)
-		})
+		return pickerMenu('Background', () =>
+			drawingColorSections({ host: session.host.colors, unset: { value: 'none', label: 'No background', css: '' }, css: fillCss, now: textFillValue, pick: setTextFill })
+		)
 	}
 
 	/** A line label's background: a gap in the line, a solid box (in a colour), or nothing. */
@@ -6423,140 +6414,36 @@
 					pick: (v) => setStyle({ labelStyle: v } as Partial<DrawingElement>)
 				}),
 				...(labelStyleValue === 'solid'
-					? colorSections(
-							[
-								{ value: '', label: 'Same as the line', css: strokeCss(target?.stroke) },
-								...colorChoices.map((c) => ({ value: c, label: colorTitle(c), css: strokeCss(c) })),
-								{ value: 'custom', label: 'Custom colour…', css: parseColor(fill).base.startsWith('#') ? parseColor(fill).base : '' }
-							],
-							fill,
-							(v) => setStyle({ labelFill: v || undefined } as Partial<DrawingElement>),
-							labelFillInput,
-							strokeCss,
-							'Background'
-						)
+					? drawingColorSections({
+							host: session.host.colors,
+							unset: sameAsLineSwatch(target?.stroke),
+							css: strokeCss,
+							now: fill,
+							pick: (v) => setStyle({ labelFill: v || undefined } as Partial<DrawingElement>),
+							title: 'Background'
+						})
 					: [])
 			]
 		})
 	}
 
-	interface ColorChoice {
-		value: string
-		label: string
-		css: string
-	}
-
-	/**
-	 * Colour swatches in a picker: `custom` opens `input` (the system's colour picker); `none` is drawn
-	 * crossed out. A colour picked keeps the opacity the current one has (`red/50` → `blue/50`).
-	 */
-	function colorSection(choices: ColorChoice[], now: string, pick: (value: string) => void, input?: HTMLInputElement, title?: string) {
-		const { base } = parseColor(now)
-		return section({
-			title,
-			columns: 6,
-			cell: { w: 30, h: 30 },
-			options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c) })),
-			isOn: (v) => (v === 'custom' ? base.startsWith('#') : base === v),
-			pick: (v) => (v === 'custom' ? input?.click() : pick(v && v !== 'none' ? withAlpha(v, alphaOf(now)) : v))
-		})
-	}
-
-	/**
-	 * The colour swatches and, under them, how opaque the colour is (`opacitySection`): the colour kept, its
-	 * opacity changed. No opacity for no colour (`none`, or "same as the line").
-	 *
-	 * @param css - How the colour is drawn (a line's, or a fill's lighter tint), for the opacity tiles.
-	 */
-	function colorSections(choices: ColorChoice[], now: string, pick: (value: string) => void, input: HTMLInputElement | undefined, css: (value: string) => string, title?: string) {
-		const { base } = parseColor(now)
-		const swatches = colorSection(choices, now, pick, input, title)
-		const own = ownColorsSection(now, pick, css)
-		if (!base || base === 'none') return [own, swatches]
-		return [own, swatches, opacitySection((alpha) => css(withAlpha(base, alpha)), () => alphaOf(now), (alpha) => pick(withAlpha(base, alpha)))]
-	}
-
-	/** The system's screen colour picker (Chromium's `EyeDropper`), where there is one. */
-	type EyeDropperLike = new () => { open(): Promise<{ sRGBHex: string }> }
-	const eyeDropper = (globalThis as { EyeDropper?: EyeDropperLike }).EyeDropper
-
-	/** Most colours kept in "Your colours" (`DrawingsSettings.colorPicks`). */
-	const ownColorsMax = 12
-
-	/**
-	 * "Your colours", above every colour menu's swatches: a pipette that takes any colour on the screen (where
-	 * the system offers it), the colours the person kept (newest first), and a button keeping the colour now
-	 * chosen, or, when it's already kept, letting it go.
-	 */
-	function ownColorsSection(now: string, pick: (value: string) => void, css: (value: string) => string) {
-		const kept = session.options.colorPicks ?? []
-		const { base } = parseColor(now)
-		const keepable = !!base && base !== 'none' && base !== 'default'
-		const isKept = keepable && kept.includes(base)
-		const options: { value: string; label: string; draw: (g: SVGGElement, w: number, h: number) => void }[] = []
-		if (eyeDropper) options.push({ value: 'tool:pipette', label: 'Pick a colour from the screen', draw: (g, w, h) => drawToolGlyph(g, w, h, pipetteGlyph) })
-		for (const color of kept) options.push({ value: color, label: colorTitle(color), draw: (g, w, h) => drawSwatch(g, w, h, { value: color, label: color, css: css(color) }) })
-		if (keepable) options.push({ value: 'tool:keep', label: isKept ? 'Remove from your colours' : 'Keep this colour in your colours', draw: (g, w, h) => drawToolGlyph(g, w, h, isKept ? minusGlyph : plusGlyph) })
-		return section({
-			title: 'Your colours',
-			columns: 6,
-			cell: { w: 30, h: 30 },
-			options,
-			isOn: (v) => v === base,
-			pick: (v) => {
-				if (v === 'tool:pipette') {
-					// (Dismissed with Escape: the promise is refused, and nothing changes.)
-					new eyeDropper!().open().then(
-						(result) => pick(withAlpha(result.sRGBHex, alphaOf(now))),
-						(error: unknown) => {
-							if ((error as { name?: string })?.name !== 'AbortError') console.error('[Oxidian] Drawing: the screen colour picker failed.', error)
-						}
-					)
-				} else if (v === 'tool:keep') {
-					const next = isKept ? kept.filter((c) => c !== base) : [base, ...kept.filter((c) => c !== base)].slice(0, ownColorsMax)
-					session.options.colorPicks = next
-					session.host.saveSettings?.({ colorPicks: next })
-				} else pick(withAlpha(v, alphaOf(now)))
-			}
-		})
-	}
-
-	/** Lucide's pipette, plus and minus, in a 24 × 24 box. */
-	const pipetteGlyph = ['m2 22 1-1h3l9-9', 'M3 21v-3l9-9', 'm15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z']
-	const plusGlyph = ['M5 12h14', 'M12 5v14']
-	const minusGlyph = ['M5 12h14']
-
-	/** A tool's glyph in a swatch's place: drawn small in the middle of the cell. */
-	function drawToolGlyph(g: SVGGElement, w: number, h: number, paths: string[]) {
-		svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
-		const glyph = svgEl('g', { class: 'oxidian-picker-tool-glyph', transform: `translate(${w / 2 - 8} ${h / 2 - 8}) scale(${16 / 24})` }, g)
-		for (const d of paths) svgEl('path', { d }, glyph)
-	}
-
-	/** A custom colour from the system's picker (only ever opaque), given the opacity the current colour has. */
-	const customColor = (picked: string, now: string | undefined) => withAlpha(picked, alphaOf(now ?? ''))
-	/** What the system's colour picker shows for a colour: its hex, without opacity (or a grey). */
-	const pickerValue = (value: string | undefined) => {
-		const { base } = parseColor(value ?? '')
-		return base.startsWith('#') ? base : '#888888'
-	}
-
-	/** The colours a one-colour map can take, as the line colour's. */
-	function mapColourChoices(): ColorChoice[] {
-		const { base } = parseColor(mapColour)
-		return [...colorChoices.map((c) => ({ value: c, label: colorTitle(c), css: strokeCss(c) })), { value: 'custom', label: 'Custom colour…', css: base.startsWith('#') ? base : '' }]
-	}
-
+	/** A line's colour, or a shape's fill: the colour tabs and the opacity (`color-menus.ts`). */
 	function colorMenu(kind: 'stroke' | 'fill'): Menu {
-		return pickerMenu(kind === 'stroke' ? 'Line colour' : 'Fill', () => {
-			const now = kind === 'stroke' ? currentStroke : currentFill
-			const choices: ColorChoice[] = [
-				...(kind === 'fill' ? [{ value: 'none', label: 'No fill', css: '' }] : []),
-				...colorChoices.map((c) => ({ value: c, label: colorTitle(c), css: kind === 'fill' && c === 'default' ? fillCss(c) : strokeCss(c) })),
-				{ value: 'custom', label: 'Custom colour…', css: parseColor(now).base.startsWith('#') ? parseColor(now).base : '' }
-			]
-			return colorSections(choices, now, (v) => setStyle({ [kind]: v }), kind === 'stroke' ? strokeInput : fillInput, kind === 'fill' ? fillCss : strokeCss)
-		})
+		const pick = (v: string) => setStyle({ [kind]: v })
+		if (kind === 'stroke') {
+			return pickerMenu('Line colour', () => drawingColorSections({ host: session.host.colors, unset: defaultSwatch, css: strokeCss, now: currentStroke, pick }))
+		}
+		return pickerMenu('Fill', () =>
+			drawingColorSections({
+				host: session.host.colors,
+				unset: { value: 'none', label: 'No fill', css: '' },
+				// (A swatch shows the colour itself; the fill drawn, and its opacity tiles, a theme colour's tint.)
+				css: (v) => (v === 'default' ? fillCss(v) : strokeCss(v)),
+				opacityCss: fillCss,
+				now: currentFill,
+				pick
+			})
+		)
 	}
 
 	// (A borderless idea's line goes back to its branch's width.)
@@ -7446,14 +7333,6 @@
 			</div>
 			<SyncNotice notice={drawingNotice(session.syncNotice, readOnly)} />
 		</div>
-
-		<!-- Custom colours, opened from the colour menus. -->
-		<input bind:this={strokeInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(currentStroke)} onchange={(e) => setStyle({ stroke: customColor(e.currentTarget.value, currentStroke) })} />
-		<input bind:this={textColorInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(textColorValue)} onchange={(e) => setTextColor(customColor(e.currentTarget.value, textColorValue))} />
-		<input bind:this={labelFillInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(pathSelected?.labelFill)} onchange={(e) => setStyle({ labelFill: customColor(e.currentTarget.value, pathSelected?.labelFill) } as Partial<DrawingElement>)} />
-		<input bind:this={textFillInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(textFillValue)} onchange={(e) => setTextFill(customColor(e.currentTarget.value, textFillValue))} />
-		<input bind:this={mindColourInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(mapColour)} onchange={(e) => setMapColour(customColor(e.currentTarget.value, mapColour))} />
-		<input bind:this={fillInput} type="color" class="oxidian-drawing-color-input" tabindex="-1" aria-hidden="true" value={pickerValue(currentFill)} onchange={(e) => setStyle({ fill: customColor(e.currentTarget.value, currentFill) })} />
 
 		<!-- The hidden editor selected text is formatted in, without editing it ("Formatting without editing"). -->
 		<div class="oxidian-drawing-formatter" aria-hidden="true" inert bind:this={formatterHost}></div>

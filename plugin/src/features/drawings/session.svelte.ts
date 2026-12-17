@@ -15,6 +15,7 @@ import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
+import type { ColorHost } from '../../shared/color-tabs'
 import type { PaperArea } from './paper-split'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
@@ -64,10 +65,15 @@ export interface DrawingHost {
 	/** Saves the person's brushes (the plugin's settings), after one is added from the pen's style menu. */
 	saveBrushes?(brushes: SavedBrush[]): void
 	/**
-	 * Saves drawing settings changed from the canvas (the grid button, the quick colours); the editor's
-	 * `options` follow through the settings. Missing: such changes last only while the editor is open.
+	 * Saves drawing settings changed from the canvas (the grid button); the editor's `options` follow through
+	 * the settings. Missing: such changes last only while the editor is open.
 	 */
-	saveSettings?(change: Partial<Pick<DrawingsSettings, 'grid' | 'colorPicks'>>): void
+	saveSettings?(change: Partial<Pick<DrawingsSettings, 'grid'>>): void
+	/**
+	 * The colour menus' tabs and My Palette (`shared/color-tabs.ts`; the plugin's, `pluginColorHost`).
+	 * Missing: the menus offer the theme's colours alone (a drawing shown where nothing keeps a palette).
+	 */
+	colors?: ColorHost
 	/** Asks for a short name (a new brush's, an embed's caption); null when dismissed. */
 	askName?(title: string, initial: string, options?: AskNameOptions): Promise<string | null>
 	/** The vault images being dragged in from Obsidian; empty when none are. */
@@ -390,8 +396,6 @@ export interface DrawingOptions {
 	comments: boolean
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
-	/** The colour menus' quick row: colours the person put there, newest first (`DrawingsSettings.colorPicks`). */
-	colorPicks?: string[]
 	/** A selection box selects only what's wholly inside it (`DrawingsSettings.marqueeContains`). */
 	marqueeContains?: boolean
 	/**
@@ -422,7 +426,6 @@ export function drawingOptions(data: {
 		mapDefaults: mapDefaultsOf(data.drawings),
 		comments,
 		brushes: data.drawings.brushes ?? [],
-		colorPicks: data.drawings.colorPicks ?? [],
 		marqueeContains: data.drawings.marqueeContains ?? false
 	}
 }

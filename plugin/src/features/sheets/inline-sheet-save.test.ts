@@ -66,6 +66,10 @@ class SessionStandIn {
 	usedSize() {
 		return { rows: 1, cols: 1 }
 	}
+	/** The tab shown, as the session finds it. */
+	get sheet() {
+		return this.spreadsheet.sheets.find((s) => s.sheet === this.sheetId) ?? this.spreadsheet.sheets[0]
+	}
 }
 
 class ComponentStandIn {

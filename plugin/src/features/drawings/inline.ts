@@ -25,6 +25,7 @@ import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
 import { openCommentsPanel } from '../comments/components/open-panel'
+import { pluginColorHost } from '../../shared/color-host'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
@@ -155,6 +156,7 @@ export class InlineDrawing {
 				Object.assign(plugin.settings.data.drawings, change)
 				plugin.settings.changed()
 			},
+			colors: pluginColorHost(plugin),
 			sheetChart: (note, name) => findSheetChart(plugin.app, note, name, source.path),
 			openLink: (href, newTab) => openLink(plugin.app, href, source.path, newTab),
 			embedLink: (path) => embedLink(plugin.app, path, source.path),

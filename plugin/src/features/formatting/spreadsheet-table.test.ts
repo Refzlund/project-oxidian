@@ -245,6 +245,14 @@ describe('cells copied from an Oxidian sheet, end to end', () => {
 	})
 })
 
+describe('cells copied from an Oxidian sheet with `#hex` colours', () => {
+	// Mutant killed: a hex colour's opacity lost between the copy's JSON and the note's rule.
+	test('a fill and text colour with opacities paste into a note as they were', () => {
+		const html = toHtmlTable([['a'], ['x']], [], [[undefined], [{ style: { fill: '#ef4444/40', color: '#3b82f6/60' } }]])
+		expect(write(readSpreadsheetTable(html, parser)!).rules).toEqual(['o-1: #3b82f6/60; fill #ef4444/40'])
+	})
+})
+
 describe('what the reader refuses', () => {
 	test('a `data-oxidian-cell` from anywhere can’t write into the section: parts that don’t read are dropped', () => {
 		const cell = json({ style: { color: 'x\n-->\nVISIBLE', align: 'weird', fill: 'red', border: { top: { style: 'wavy', color: 'x y' } } } })

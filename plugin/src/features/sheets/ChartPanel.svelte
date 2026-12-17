@@ -89,6 +89,7 @@
 				columns={columnNames(table, headers)}
 				numericColumns={numericColumns(table, headers)}
 				sources={{ range: { placeholder: 'A1:C12' }, rows: false }}
+				colors={charts.session.host.colors}
 			/>
 			{/if}
 		</div>

@@ -13,9 +13,10 @@ export function mountSheet(target: HTMLElement, session: SheetSession): () => vo
 
 /**
  * Shows a spreadsheet read-only in `target` (an embed or a block in a note), limited to `area` of the tab
- * the session shows and at most `maxHeight` px tall; returns a function that removes it.
+ * the session shows and at most `maxHeight()` px tall (both read as the spreadsheet changes); returns a function
+ * that removes it.
  */
-export function mountSheetTable(target: HTMLElement, session: SheetSession, area: () => CellRange | null, maxHeight: number): () => void {
+export function mountSheetTable(target: HTMLElement, session: SheetSession, area: () => CellRange | null, maxHeight: () => number): () => void {
 	const component = mount(SheetTable, { target, props: { session, area, maxHeight } })
 	flushSync()
 	return () => void unmount(component)

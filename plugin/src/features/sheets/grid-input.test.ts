@@ -28,28 +28,78 @@ beforeAll(async () => {
 })
 afterAll(() => runes.remove())
 
-/** A session on a sheet holding `cells`, and the grid's input over a stand-in grid whose top-left cell starts at (46, 24). */
-function open(cells: Record<string, string>) {
+/**
+ * A session on a sheet holding `cells`, and the grid's input over a stand-in grid whose top-left cell starts at (46, 24),
+ * or at (0, 0) when the sheet hides its headings.
+ */
+function open(cells: Record<string, string>, headings = true) {
 	const session = new SheetSession({ openLink() {}, notify() {} } as unknown as SheetHost)
 	session.load(spreadsheetWith(cells), true)
 	session.hasFocus = () => true
-	const scroller = { getBoundingClientRect: () => ({ left: 0, top: 0 }), clientWidth: 800, clientHeight: 600, setPointerCapture() {} }
+	const left = headings ? 46 : 0
+	const top = headings ? 24 : 0
+	const scroller = {
+		getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600 }),
+		clientWidth: 800,
+		clientHeight: 600,
+		setPointerCapture() {},
+		/** Each `scrollBy(x, y)` the drag's scrolling made. */
+		scrolled: [] as number[][],
+		scrollBy(x: number, y: number) {
+			this.scrolled.push([x, y])
+		}
+	}
 	const view = {
 		session,
 		readonly: false,
 		scroller,
 		touch: false,
-		hit: (x: number, y: number) => ({ region: x < 46 || y < 24 ? 'row' : 'cell', row: Math.floor((y - 24) / 24), col: Math.floor((x - 46) / 100) }),
+		layout: { headerWidth: left, headerHeight: top },
+		hit: (x: number, y: number) => ({ region: x < left || y < top ? 'row' : 'cell', row: Math.floor((y - top) / 24), col: Math.floor((x - left) / 100) }),
 		edgeAt: () => null,
-		screenRect: (row: number, col: number) => ({ x: 46 + col * 100, y: 24 + row * 24, width: 100, height: 24 }),
+		screenRect: (row: number, col: number) => ({ x: left + col * 100, y: top + row * 24, width: 100, height: 24 }),
 		reveals: [] as unknown[],
 		reveal(at: unknown) {
 			this.reveals.push(at)
 		}
 	}
 	const input = new GridInput(view as never, { read: async () => ({ text: '', html: null }), write: async () => {} })
-	return { session, input, reveals: view.reveals }
+	return { session, input, reveals: view.reveals, scroller }
 }
+
+describe('a drag near the grid’s top left', () => {
+	/** The frames asked for, run one at a time by the test (the drag's scrolling asks for the next each frame). */
+	let frames: (() => void)[] = []
+	const real = { request: globalThis.requestAnimationFrame, cancel: globalThis.cancelAnimationFrame }
+	beforeAll(() => {
+		globalThis.requestAnimationFrame = ((step: () => void) => frames.push(step)) as never
+		globalThis.cancelAnimationFrame = (() => {}) as never
+	})
+	afterAll(() => {
+		globalThis.requestAnimationFrame = real.request
+		globalThis.cancelAnimationFrame = real.cancel
+	})
+
+	/** A press on a cell and a drag to (x, y), then one frame of the drag's scrolling: the scrolls it made. */
+	function dragTo(headings: boolean, x: number, y: number) {
+		frames = []
+		const { input, scroller } = open({ A1: '1' }, headings)
+		const at = { clientX: 250, clientY: 100, button: 0, pointerType: 'mouse', pointerId: 1, target: null, preventDefault() {} }
+		input.onPointerDown(at as unknown as PointerEvent)
+		input.onPointerMove({ ...at, clientX: x, clientY: y } as unknown as PointerEvent)
+		frames.shift()?.()
+		input.onPointerUp({ ...at, clientX: x, clientY: y } as unknown as PointerEvent)
+		return scroller.scrolled
+	}
+
+	test('over the row numbers and column letters, the grid scrolls back towards the first cell', () => {
+		expect(dragTo(true, 10, 10)).toEqual([[-36, -14]])
+	})
+
+	test('with the headings hidden, resting on the first cells scrolls nothing: they are no edge (mutant: the letters’ 46 and 24 kept)', () => {
+		expect(dragTo(false, 10, 10)).toEqual([])
+	})
+})
 
 describe('a double-click on a cell', () => {
 	test('edits it in place, with where it landed, for a maths field’s caret (mutant: the point not passed on)', () => {
