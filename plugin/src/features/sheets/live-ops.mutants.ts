@@ -10,6 +10,7 @@
 	    bun src/features/sheets/live-ops.mutants.ts                  every mutant
 	    bun src/features/sheets/live-ops.mutants.ts --only <words>   those whose name holds <words>
 	    bun src/features/sheets/live-ops.mutants.ts --check          only that each still finds its line, once
+	    bun src/features/sheets/live-ops.mutants.ts --from <n>       from the nth on (0 the first): a run cut short, resumed
 
 	→ GOTCHA: it rewrites source files while it runs, restoring each from the copy read before (never from git)
 	  and checking the restore. Don't run tests or edit these files meanwhile.
@@ -347,7 +348,8 @@ async function grade(mutant: Mutant): Promise<{ outcome: Outcome; failed: string
 
 const args = Bun.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
-const chosen = mutants.filter((m) => !only || m.name.toLowerCase().includes(only.toLowerCase()))
+const from = args.includes('--from') ? Number(args[args.indexOf('--from') + 1]) : 0
+const chosen = mutants.filter((m) => !only || m.name.toLowerCase().includes(only.toLowerCase())).slice(from)
 const counts = new Map<Outcome, number>()
 for (const mutant of chosen) {
 	const { outcome, failed } = await grade(mutant)
