@@ -120,7 +120,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		)
 		this.#applyOptions()
 		this.scope = new Scope(this.app.scope)
-		registerShortcuts(this.scope, this.#session, this.app.scope)
+		registerShortcuts(this.scope, this.#session, this.app.scope, { find: true })
 	}
 
 	getViewType() {

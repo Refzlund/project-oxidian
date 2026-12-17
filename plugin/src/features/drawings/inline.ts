@@ -190,7 +190,7 @@ export class InlineDrawing {
 		this.#session.file = source.path
 		this.#session.path = source.path
 		this.#scope = new Scope(plugin.app.scope)
-		registerShortcuts(this.#scope, this.#session, plugin.app.scope)
+		registerShortcuts(this.#scope, this.#session, plugin.app.scope, { find: true })
 		this.#session.options = drawingOptions(plugin.settings.data)
 		// (As the drawing view does: a setting changed while the note is open, new mind maps' defaults say, applies at once.)
 		this.#settingsOff = plugin.settings.onChange(() => (this.#session.options = drawingOptions(plugin.settings.data)))

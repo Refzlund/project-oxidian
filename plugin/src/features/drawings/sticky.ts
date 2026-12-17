@@ -83,7 +83,7 @@ export function stickyFit(el: BoxElement, measure: MeasureLabel): StickyFit {
 }
 
 /**
- * @description The sticky notes a change made or changed (new, or a new text or width) fitted to their text
+ * @description The sticky notes a change made or changed (new, or a new text, width or height) fitted to their text
  *   (`stickyFit`); every other note left exactly as it is. The same array when no note changed, so the editor
  *   can apply it on each change.
  *
@@ -99,7 +99,7 @@ export function fitStickies(elements: DrawingElement[], before: readonly Drawing
 	const out = elements.map((el) => {
 		if (el.type !== 'rectangle' || !el.sticky) return el
 		const old = was.get(el.id)
-		if (old && old.type === el.type && old.sticky && old.text === el.text && old.w === el.w) return el
+		if (old && old.type === el.type && old.sticky && old.text === el.text && old.w === el.w && old.h === el.h) return el
 		const box = el as BoxElement
 		const fit = stickyFit(box, measureFor(box))
 		const fontSize = box.fontSize ?? stickyFontMax

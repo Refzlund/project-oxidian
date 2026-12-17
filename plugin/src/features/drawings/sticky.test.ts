@@ -79,6 +79,9 @@ describe('fitting the sticky notes a change touched', () => {
 		expect(fitStickies([retyped], [note], () => () => 1000)[0]).toMatchObject({ fontSize: 12 })
 		const widened = { ...note, w: 150 }
 		expect(fitStickies([widened], [note], () => () => 1000)[0]).toMatchObject({ fontSize: 12 })
+		// (Dragged shorter: refitted, so its text doesn't spill out.)
+		const shortened = { ...note, h: 100 }
+		expect(fitStickies([shortened], [note], () => () => 1000)[0]).toMatchObject({ fontSize: 12 })
 	})
 
 	// (Ten units tall per character at any size and width: long texts overflow the 200-tall note.)

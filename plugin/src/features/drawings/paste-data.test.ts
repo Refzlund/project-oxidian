@@ -35,7 +35,7 @@ describe('reading pasted data as a table', () => {
 		])
 	})
 
-	test('decimal commas, as a Danish or German sheet copies them, read as the spreadsheet import reads them', () => {
+	test('decimal commas, as a Danish or German sheet copies them, are read when the data shows one (or uses ;)', () => {
 		// A decimal comma anywhere in tab-separated data: `1.250` is then one thousand two hundred and fifty.
 		expect(parseDelimited('Item\tCost\nRoof\t1.250\nDoor\t12,5')).toEqual([
 			['Item', 'Cost'],
