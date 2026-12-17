@@ -1,5 +1,11 @@
 # @oxidian/plugin
 
+## 0.4.1
+
+### Patch Changes
+
+- 7945fb5: Calendar: the layout button stays in one place when you switch layouts, so a second click lands on it again.
+
 ## 0.4.0
 
 ### Minor Changes
