@@ -7,13 +7,14 @@ import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
 import { inkOnCanvas } from '../view/canvas-elements'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
-import { textBoxesNote } from './note'
+import { textBoxesKey, textBoxesNote } from './note'
 
 /**
  * `{{variables}}` and `... =` answers in a PDF's text boxes (`note.ts`): works the values out as the drawing
  * view does (`session.values`, `valuesVersion`), at once when the texts change (as a drawing does them on each
- * change), and again when any note's metadata changes (the companion's properties, another note's values),
- * when values arrive in the background, and when the settings change. The view's `renderText` draws them
+ * change), and again when another note's metadata changes (its values), when the companion's own text changes
+ * what Variables reads (its properties, its words), when values arrive in the background, and when the
+ * settings change. Nothing is worked out for a change Variables doesn't read (`textBoxesKey`). The view's `renderText` draws them
  * (`renderDrawingText`, with the companion note as source).
  * @param service - the Variables feature's, shared by every view showing values
  */
@@ -39,8 +40,11 @@ function followValues(ctx: PdfViewContext, service: VariablesService): () => voi
 	const { app, session } = ctx
 	/** Counts reads of the companion, so a slow one that's been overtaken drops its result. */
 	let runs = 0
-	/** The note last worked out, so a change to no text (a stroke drawn) works nothing out again. */
-	let lastNote: string | null = null
+	/**
+	 * What Variables read for the values shown (`textBoxesKey`), so a change it doesn't read (a stroke drawn, a box
+	 * sized to its text, moved or coloured) works nothing out again and leaves every box as drawn.
+	 */
+	let lastKey: string | null = null
 	/**
 	 * The companion note's text as last read (null: the PDF has none yet), and the PDF it was read for. The texts'
 	 * changes are worked out against it at once; it's read again whenever a note's metadata changes, which its
@@ -54,15 +58,17 @@ function followValues(ctx: PdfViewContext, service: VariablesService): () => voi
 		// (Before the companion is read for this PDF, nothing: `reread` works them out once it is.)
 		if (pdf && read?.pdf !== pdf) return
 		const path = pdf?.store.path ?? null
-		const note = pdf && path ? textBoxesNote(read!.text, textBoxes(pdf)) : null
-		if (!force && (note?.text ?? null) === lastNote) return
-		lastNote = note?.text ?? null
+		const drawing = pdf && path ? textBoxes(pdf) : null
+		const key = drawing ? textBoxesKey(read!.text, drawing) : null
+		if (!force && key === lastKey) return
+		lastKey = key
+		const note = drawing && key !== null ? textBoxesNote(read!.text, drawing) : null
 		const hadValues = session.values !== null
 		session.values = note && path ? valuesFor(ctx.plugin, service, note.text, path, note.blockFrom) : null
 		if (hadValues || session.values) session.valuesVersion++
 	}
-	/** Reads the companion note again, then works the values out. */
-	const reread = async () => {
+	/** Reads the companion note again, then works the values out (`force`: even when what they read is the same). */
+	const reread = async (force: boolean) => {
 		const ticket = ++runs
 		const pdf = ctx.pdf
 		const path = pdf?.store.path ?? null
@@ -70,22 +76,27 @@ function followValues(ctx: PdfViewContext, service: VariablesService): () => voi
 		const text = companion ? await app.vault.cachedRead(companion) : null
 		if (ticket !== runs) return
 		read = pdf ? { pdf, text } : null
-		work(true)
+		work(force)
 	}
-	const run = () => void reread().catch((error: unknown) => console.error('[Oxidian] PDFs: the values in text boxes could not be worked out', error))
-	const elsewhere = debounce(run, 300, true)
+	const run = (force: boolean) =>
+		void reread(force).catch((error: unknown) => console.error('[Oxidian] PDFs: the values in text boxes could not be worked out', error))
+	const elsewhere = debounce(() => run(true), 300, true)
+	// The companion's own changes: mostly this view's saves of what the store already holds (a box's new size
+	// among them), worked out only when they change what Variables reads (its properties, its words).
+	const ownNote = debounce(() => run(false), 300, true)
 
-	const unwatchPdf = watch(() => ctx.pdf, run)
+	const unwatchPdf = watch(() => ctx.pdf, () => run(true))
 	// Every change to the annotations, this view's own and those made elsewhere: at once, so a box left shows its
 	// answer as it did while typed, with no moment without it.
 	const unwatchTexts = watch(() => ctx.pdf?.store.companion, () => work(false))
-	const metadata = app.metadataCache.on('changed', () => elsewhere())
+	const metadata = app.metadataCache.on('changed', (file) => (file.path === ctx.pdf?.store.path ? ownNote() : elsewhere()))
 	// (A spreadsheet read in the background, a maths answer: no metadata changes for those.)
 	const arrived = onValuesArrived(app, () => elsewhere())
 	const offSettings = ctx.plugin.settings.onChange(() => elsewhere())
 	return () => {
 		runs++
 		elsewhere.cancel()
+		ownNote.cancel()
 		unwatchPdf()
 		unwatchTexts()
 		app.metadataCache.offref(metadata)

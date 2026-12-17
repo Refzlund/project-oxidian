@@ -41,8 +41,10 @@ mock.module(watchPath, () => ({
 	}
 }))
 
-/** Debounced calls waiting for their time, which never comes here. */
+/** Debounced calls waiting for their time, which comes only when a test calls `elapse`. */
 const waiting = new Set<() => void>()
+/** The time debounced calls wait for passes: each runs once. */
+const elapse = () => [...waiting].forEach((fn) => (waiting.delete(fn), fn()))
 const original = { ...obsidian }
 mock.module('obsidian', () => ({
 	...original,
@@ -64,9 +66,16 @@ const box = (id: string, y: number, text: string) => ({ id, type: 'text', page: 
  * the annotations as the editor's changes do (the store, never `session.drawing`); `values` reads what the boxes show.
  */
 async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\n---\n') {
+	/** What hears Obsidian's metadata `changed`. */
+	let metadataChanged: (file: { path: string }) => void = () => {}
 	const app = {
 		vault: { getFileByPath: (path: string) => (path === 'Paper.pdf.annotations.md' ? { path } : null), cachedRead: async () => onDisk },
-		metadataCache: { on: () => ({}), offref() {}, getFirstLinkpathDest: () => null, getFileCache: () => ({ frontmatter: { author: 'Ada' } }) },
+		metadataCache: {
+			on: (_name: string, heard: typeof metadataChanged) => ((metadataChanged = heard), {}),
+			offref() {},
+			getFirstLinkpathDest: () => null,
+			getFileCache: () => ({ frontmatter: { author: 'Ada' } })
+		},
 		workspace: { on: () => ({}), offref() {} }
 	} as unknown as App
 	const on = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' }
@@ -90,6 +99,13 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 		edit(change: (now: InkAnnotation[]) => InkAnnotation[]) {
 			companion = { ...companion, annotations: change(companion.annotations as InkAnnotation[]) }
 			settle()
+		},
+		/** A note's metadata changed (the companion's `path` when it's written), and the debounce's wait passed. */
+		async noteChanged(path: string, text?: string) {
+			if (text !== undefined) onDisk = text
+			metadataChanged({ path })
+			elapse()
+			await Bun.sleep(0)
 		},
 		/** Each box's answers as values, by id. */
 		answers: () => new Map([...(session.values?.answers ?? [])].map(([id, list]) => [id, list.map((a) => ('value' in a.result ? a.result.value : a.result))]))
@@ -132,6 +148,48 @@ describe("a PDF's text boxes show their answers", () => {
 		expect(view.session.values!.evaluation.resolve(placed.references[0].target, placed.references[0].start)).toMatchObject({ value: 'Ada' })
 		// (Nothing waits on a debounce for the box's own change.)
 		expect(waiting.size).toBe(0)
+		view.stop()
+	})
+})
+
+describe('a change Variables does not read works nothing out again', () => {
+	/** The companion as this view writes it: its properties, then its block with the boxes' places. */
+	const written = (boxes: InkAnnotation[]) => `---\nauthor: Ada\n---\n\`\`\`oxidian-pdf\n${boxes.map((b) => JSON.stringify(b)).join('\n')}\n\`\`\`\n`
+
+	test('a box sized to its text, moved or coloured: the same values, no box drawn again', async () => {
+		const boxes = [box('a', 600, '**$x = 4**'), box('b', 300, '$x * 2 =')]
+		const view = await mounted(boxes)
+		const values = view.session.values
+		const version = view.session.valuesVersion
+		expect(view.answers().get('b')).toEqual([8])
+		view.edit((now) => now.map((a) => (a.id === 'b' ? { ...a, w: 260, h: 31 } : a)))
+		view.edit((now) => now.map((a) => (a.id === 'a' ? { ...a, x: 90, y: 620, stroke: 'red' } : a)))
+		expect(view.session.values).toBe(values)
+		expect(view.session.valuesVersion).toBe(version)
+		view.stop()
+	})
+
+	test('its own companion written with the new size: nothing; its properties changed: worked out again', async () => {
+		const boxes = [box('a', 600, 'By {{author}}')]
+		const view = await mounted(boxes, written(boxes))
+		const version = view.session.valuesVersion
+		const resized = boxes.map((a) => ({ ...a, w: 260 }))
+		view.edit(() => resized)
+		await view.noteChanged('Paper.pdf.annotations.md', written(resized))
+		expect(view.session.valuesVersion).toBe(version)
+		await view.noteChanged('Paper.pdf.annotations.md', written(resized).replace('Ada', 'Grace'))
+		expect(view.session.valuesVersion).toBeGreaterThan(version)
+		view.stop()
+	})
+
+	test('a move that changes the reading order, and another note changing, are worked out again', async () => {
+		const view = await mounted([box('a', 600, '**$x = 4**'), box('b', 300, '$x * 2 =')])
+		// (`b` now above `a`: `$x` isn't assigned yet where it's read.)
+		view.edit((now) => now.map((a) => (a.id === 'b' ? { ...a, y: 700 } : a)))
+		expect(view.answers().get('b')).toEqual([expect.objectContaining({ error: expect.any(String) })])
+		const version = view.session.valuesVersion
+		await view.noteChanged('Budget.md')
+		expect(view.session.valuesVersion).toBeGreaterThan(version)
 		view.stop()
 	})
 })
