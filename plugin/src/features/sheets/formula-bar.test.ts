@@ -70,8 +70,11 @@ describe('this device’s choice', () => {
 
 	test('one choice per vault, so every spreadsheet open follows it (mutant: a new choice each time)', () => {
 		const store = storage()
-		formulaBarOf(store).toggle()
-		expect(formulaBarOf(store).shown).toBe(false)
+		// (Two spreadsheets already open: the one not switched in follows, with nothing read again.)
+		const first = formulaBarOf(store)
+		const second = formulaBarOf(store)
+		first.toggle()
+		expect(second.shown).toBe(false)
 		expect(formulaBarOf(storage()).shown).toBe(true)
 	})
 })
