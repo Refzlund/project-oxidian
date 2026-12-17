@@ -1,10 +1,12 @@
 <!--
 	The bar above every calendar view: Today, the arrows, the title of what is shown, a date picker,
-	the quick-add box and, on the month, Write. Below it, the filter warning when there is one.
+	the quick-add box, the layout switcher (Day, Week, Month, Schedule) and, on the month, Write. Below it, the filter warning when there is one.
 -->
 <script lang="ts">
 	import { icon } from './icon'
 	import type { CalendarModel } from './model.svelte'
+	import { openModeMenu } from './mode-menu'
+	import { MODES } from './options'
 
 	interface Props {
 		model: CalendarModel
@@ -15,6 +17,7 @@
 	let { model, onwrite }: Props = $props()
 
 	let picker: HTMLInputElement | undefined = $state()
+	const modeName = $derived(MODES.find((m) => m.mode === model.mode)?.name ?? '')
 
 	/** Opens the browser's date picker; where `showPicker` is missing, the input takes focus instead. */
 	function pick() {
@@ -59,6 +62,9 @@
 		<span class="oxc-sr-only">Quick add an event</span>
 		<span class="oxc-quick-hint">7 AM jogging</span>
 		<span class="oxc-quick-plus" {@attach icon('lucide-plus')}></span>
+	</button>
+	<button class="oxc-mode" aria-haspopup="menu" aria-label="Layout: {modeName}" onclick={(e) => openModeMenu(model, e.currentTarget)}>
+		{modeName}<span class="oxc-mode-caret" {@attach icon('lucide-chevron-down')}></span>
 	</button>
 	{#if onwrite}
 		<button class="oxc-write" onclick={onwrite}>
@@ -130,6 +136,17 @@
 		color: var(--text-faint);
 	}
 	.oxc-quick-plus {
+		display: inline-flex;
+		color: var(--text-muted);
+	}
+	.oxc-mode {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--size-4-1);
+		border-radius: var(--radius-l);
+		--icon-size: var(--icon-xs);
+	}
+	.oxc-mode-caret {
 		display: inline-flex;
 		color: var(--text-muted);
 	}

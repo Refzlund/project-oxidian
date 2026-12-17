@@ -86,12 +86,10 @@ describe('the view options for patterns and brought-in calendars', () => {
 	})
 
 	test('every view offers both groups, the calendars as one list', () => {
-		for (const kind of ['month', 'week', 'schedule'] as const) {
-			const groups = optionSpecs(kind).filter((s) => s.type === 'group').map((s) => s.displayName)
-			expect(groups).toContain('Repeat every entry')
-			expect(groups).toContain(BRING_IN_GROUP)
-		}
-		const items = optionSpecs('month').flatMap((s) => (s.type === 'group' ? s.items : [s]))
+		const groups = optionSpecs().filter((s) => s.type === 'group').map((s) => s.displayName)
+		expect(groups).toContain('Repeat every entry')
+		expect(groups).toContain(BRING_IN_GROUP)
+		const items = optionSpecs().flatMap((s) => (s.type === 'group' ? s.items : [s]))
 		expect(items.find((s) => s.key === 'bringIn')).toMatchObject({ type: 'multitext', displayName: BRING_IN_LABEL })
 		const repeat = items.find((s) => s.key === 'repeatAll')
 		// Every choice offered is a rule the engine reads (or "Don't").

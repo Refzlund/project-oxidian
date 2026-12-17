@@ -165,7 +165,7 @@ const obsidian: Record<string, unknown> = {
 	EditorSuggest: Base,
 	SecretComponent: Base,
 	MarkdownRenderChild: Base,
-	// Bases views (Obsidian 1.10+): the calendar's Month, Week and Schedule views extend it.
+	// Bases views (Obsidian 1.10+): the calendar's Calendar view extends it.
 	BasesView: Base,
 	Platform: { isDesktopApp: true, isMobile: false, isDesktop: true },
 	debounce: (fn: (...a: unknown[]) => unknown) => Object.assign((...a: unknown[]) => void a, { cancel() {}, run() {} }),

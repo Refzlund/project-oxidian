@@ -3,7 +3,7 @@
 	   The Schedule in the sidebar
 	──────────────────────────────
 	A right-sidebar view listing deadlines and the coming days (ScheduleSidebar.svelte), opened by the
-	"Schedule" toolbar button of a month or week view, or the "Open schedule in sidebar" command.
+	"Schedule" toolbar button of a calendar view, or the "Open schedule in sidebar" command.
 
 	→ KEY: it follows the calendar picked at its top (plugin setting `scheduleSource`): that base's view
 	  is run unseen (view-runner.ts) WITH the calendars it brings in, so its filters, its own repeating

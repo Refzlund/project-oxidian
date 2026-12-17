@@ -48,7 +48,7 @@
 
 <SettingItem
 	name="How it works"
-	description="Events are notes with a Start property. The Month, Week and Schedule views show them in a base; New event and Quick add event make them."
+	description="Events are notes with a Start property. A Calendar view shows them in a base, by day, week, month or schedule; New event and Quick add event make them."
 />
 
 <SettingItem

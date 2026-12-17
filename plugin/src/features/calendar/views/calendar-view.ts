@@ -2,7 +2,8 @@
 	──────────────────────────────
 	   A calendar view in a base
 	──────────────────────────────
-	The `BasesView` Obsidian creates for each Month, Week-and-day or Schedule view in a base. It reads
+	The `BasesView` Obsidian creates for each Calendar view in a base, which switches between the Day,
+	Week, Month and Schedule layouts (a tab keeps its choice: mode-memory.ts). It reads
 	the base's results into events, keeps today and the time current, watches the Calendars note, and
 	mounts `CalendarRoot` into the view's container. All drawing is in the Svelte components.
 
@@ -29,7 +30,9 @@ import CalendarRoot from './CalendarRoot.svelte'
 import { filterWarning } from './filter-warning'
 import { feedOf, feedWantsIncludes, IncludedCalendar, type Feed } from './include'
 import { CalendarModel } from './model.svelte'
-import { includeText, OPTION, readOptions, sameOptions, type CalendarKind, type Include } from './options'
+import { includeText, OPTION, readOptions, sameOptions, type CalendarMode, type Include } from './options'
+import { layoutFor, ModeMemory } from './mode-memory'
+import { LEGACY_VIEW_TYPES } from './view-type-migration'
 import { FLAG_FONT } from './flag-font'
 import { withPattern } from './pattern'
 import { addToolbarButtons } from './toolbar-buttons'
@@ -37,12 +40,14 @@ import { openScheduleSidebar } from './schedule-sidebar'
 import { readReminderRules, remindersFor, type ReminderRule } from './reminder-rules'
 import { readRules, styleFor, valuesOf, type StyleRule } from './style-rules'
 
-/** The view ids in a `.base` file, namespaced so they can't clash with Obsidian's or other plugins'. */
-export const VIEW_IDS: Record<CalendarKind, string> = {
-	month: 'oxidian-calendar-month',
-	week: 'oxidian-calendar-week',
-	schedule: 'oxidian-calendar-schedule'
-}
+/** The view type in a `.base` file, namespaced so it can't clash with Obsidian's or other plugins'. */
+export const VIEW_ID = 'oxidian-calendar'
+
+/**
+ * Every type a calendar view is saved as: Calendar, and the three it replaced, so a base not yet rewritten
+ * by view-type-migration.ts is still listed as holding calendars (its views run once it is rewritten).
+ */
+export const CALENDAR_TYPES: readonly string[] = [VIEW_ID, ...Object.keys(LEGACY_VIEW_TYPES)]
 
 /** The view option the Style rules are saved in (style-rules.ts). */
 const STYLE_KEY = 'entryStyles'
@@ -73,20 +78,33 @@ export class CalendarBasesView extends BasesView {
 	#included = new Map<string, { runner: IncludedCalendar; entries: CalendarEntry[]; problem: string | null }>()
 	/** The warning about this view's own filters and lists, kept apart from a brought-in calendar's problem. */
 	#ownWarning: string | null = null
+	/** The layout each tab was left on. */
+	#modes: ModeMemory
+	/**
+	 * The tab and place the layout was last chosen for (`#tab`, joined); null until the view knows both.
+	 * A new place (Bases reuses this object when another Calendar view of the base is picked) chooses again.
+	 */
+	#chosenFor: string | null = null
 
 	/**
 	 * @param controller - Obsidian's query controller for this base
 	 * @param containerEl - the element below the Bases toolbar the view draws into
-	 * @param kind - which calendar view this is
 	 * @param plugin - the plugin, for the app and the Locations settings
 	 */
-	constructor(controller: QueryController, containerEl: HTMLElement, kind: CalendarKind, plugin: Plugin) {
+	constructor(controller: QueryController, containerEl: HTMLElement, plugin: Plugin) {
 		super(controller)
-		this.type = VIEW_IDS[kind]
+		this.type = VIEW_ID
 		this.#plugin = plugin
 		this.#el = containerEl
-		this.#model = new CalendarModel(plugin, kind)
+		this.#model = new CalendarModel(plugin)
 		this.#controller = controller
+		this.#modes = new ModeMemory(plugin.app)
+		this.#model.onswitch = (mode) => {
+			// Before Bases has given the view its config the place has no view name: nothing to key it by.
+			const tab = this.config ? this.#tab() : null
+			if (tab) this.#modes.set(tab.leaf, tab.place, mode)
+		}
+		this.#model.saveDefault = (mode) => this.config?.set(OPTION.mode, mode)
 	}
 
 	onload(): void {
@@ -148,6 +166,10 @@ export class CalendarBasesView extends BasesView {
 		this.registerDomEvent(document, 'visibilitychange', () => this.#tick())
 		this.registerDomEvent(window, 'focus', () => this.#tick())
 
+		// Chosen before mounting when Bases has already given the view its config (a data update started
+		// it). On `onload` it hasn't (Bases sets `config` right after loading the view), so the month
+		// shows until the first data update chooses.
+		this.#settleMode(false)
 		const target = this.#el.createDiv({ cls: 'oxidian-calendar-host' })
 		target.style.height = '100%'
 		// Flags in Style rules: the flag font first (Windows only; see flag-font.ts), Obsidian's after it.
@@ -165,7 +187,7 @@ export class CalendarBasesView extends BasesView {
 			hour12: () => this.#model.options.hour12,
 			// Only `.base` files are run for their rules (base-catalog.ts); a code block's view has no base file.
 			rulesRing: () => !!this.#baseFileOf(),
-			openSchedule: this.#model.kind === 'schedule' ? undefined : () => void openScheduleSidebar(this.app)
+			openSchedule: () => void openScheduleSidebar(this.app)
 		})
 	}
 
@@ -248,7 +270,7 @@ export class CalendarBasesView extends BasesView {
 	 * them. Listed BEFORE it starts: a problem can be reported the moment it loads.
 	 */
 	#run(include: Include, key: string): void {
-		const runner = new IncludedCalendar(this.app, this.#controller, this.#el, include, this.#baseFileOf(), Object.values(VIEW_IDS), (result) => {
+		const runner = new IncludedCalendar(this.app, this.#controller, this.#el, include, this.#baseFileOf(), CALENDAR_TYPES, (result) => {
 			const slot = this.#included.get(key)
 			if (slot?.runner !== runner) return
 			if ('problem' in result) {
@@ -320,13 +342,61 @@ export class CalendarBasesView extends BasesView {
 	#readOptions(): boolean {
 		const clock = (this.#plugin as Partial<OxidianPlugin>).settings?.data?.calendar?.clock ?? 'auto'
 		const options = readOptions((key) => this.config?.get(key), this.#model.settings, uses12Hour(clock, moment.locale()))
-		if (sameOptions(options, this.#model.options)) return false
+		// → GOTCHA: the layout is settled even when the options are unchanged: a view with every option at
+		//   its default reads the same as the model's starting options, and its tab's memory must still apply.
+		if (sameOptions(options, this.#model.options)) {
+			this.#settleMode(false)
+			return false
+		}
 		const namesChanged = JSON.stringify(options.names) !== JSON.stringify(this.#model.options.names)
 		const includesChanged = JSON.stringify(options.includes) !== JSON.stringify(this.#model.options.includes)
+		const opensOnChanged = options.mode !== this.#model.options.mode
 		this.#model.options = options
+		this.#settleMode(opensOnChanged)
 		this.#moveLegacyInclude(options.includes)
 		if (includesChanged) this.#bringIn()
 		return namesChanged
+	}
+
+	/**
+	 * Shows the layout this tab was left on, else the view's "Opens on" (`layoutFor` says when). Not for a
+	 * view run unseen, which draws nothing.
+	 * @param opensOnChanged - "Opens on" was just changed; a tab that hasn't switched itself follows it
+	 */
+	#settleMode(opensOnChanged: boolean): void {
+		if (this.#feed) return
+		const tab = this.config ? this.#tab() : null
+		const chosen = layoutFor({
+			chosenFor: this.#chosenFor,
+			// No config yet: nothing known. Config but no tab: a hover preview, which follows "Opens on".
+			at: !this.config ? null : tab ? `${tab.leaf}#${tab.place}` : '',
+			opensOnChanged,
+			remembered: tab ? this.#modes.get(tab.leaf, tab.place) : null,
+			opensOn: this.#model.options.mode
+		})
+		if (!chosen) return
+		this.#chosenFor = chosen.chosenFor
+		const mode: CalendarMode = chosen.mode
+		if (mode === this.#model.mode) return
+		this.#model.mode = mode
+		this.#model.popover = null
+	}
+
+	/**
+	 * The tab this calendar is in (its leaf id) and its place there: the base and view name, and the
+	 * embedding note when it is embedded. Null when it is in no tab (run unseen, or not yet attached).
+	 */
+	#tab(): { leaf: string; place: string } | null {
+		let found: { leaf: string; place: string } | null = null
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (found) return
+			const view = leaf.view as { file?: TFile | null; containerEl?: HTMLElement }
+			const id = (leaf as unknown as { id?: unknown }).id
+			if (typeof id !== 'string' || !view.containerEl?.contains(this.#el)) return
+			const embed = this.#el.closest('.internal-embed')?.getAttribute('src')
+			found = { leaf: id, place: `${view.file?.path ?? ''}|${embed ?? ''}|${this.config?.name ?? ''}` }
+		})
+		return found
 	}
 
 	/**

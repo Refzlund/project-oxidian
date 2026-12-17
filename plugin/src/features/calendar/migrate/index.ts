@@ -8,7 +8,7 @@
 	    and offers one Undo for the whole run. OPTIONAL since the property lists:
 	    listing `Start Date` under Start (Settings → Calendar → Property names)
 	    reads the notes as they are, and the modal says so;
-	  → "Set up calendar base" adds the filter and the three Oxidian views to
+	  → "Set up calendar base" adds the filter and the Calendar view to
 	    `Calendar/Calendar.base`, keeping its other views and keys (YAML comments
 	    in the file are not kept: it is written back from its parsed form).
 */
@@ -109,7 +109,7 @@ export async function convertNotes(app: App, items: { file: TFile; plan: NoteCon
 }
 
 /**
- * @description Writes the base with the filter and the three views. Undo writes back what was there, while the
+ * @description Writes the base with the filter and the Calendar view. Undo writes back what was there, while the
  * base is still as this left it: an option changed since in the Bases toolbar makes it refuse rather than be lost.
  */
 export async function setUpCalendarBase(app: App) {

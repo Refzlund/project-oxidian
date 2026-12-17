@@ -7,11 +7,11 @@ import org.json.JSONObject
 	──────────────────────────────
 	   Where a tap wants the app to go
 	──────────────────────────────
-	A widget or a notification opens MainActivity with a `Launch` (contract.ts) as a JSON string extra; a
+	A widget or a notification opens AppActivity with a `Launch` (contract.ts) as a JSON string extra; a
 	join link (`oxidian://join?…`) opens it with the link as its address (`launchOf`). The webview asks for
 	it once with `takeLaunch`, or gets it as a `launch` event when it's already open.
 
-	→ KEY: an extra from an Intent is outside input (any app can start the exported MainActivity), so it
+	→ KEY: an extra from an Intent is outside input (any app can start the exported AppActivity), so it
 	  is checked against the contract's shapes and rebuilt field by field before it reaches the webview.
 */
 

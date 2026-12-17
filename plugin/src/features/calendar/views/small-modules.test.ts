@@ -119,14 +119,22 @@ describe('options', () => {
 		expect(o).toMatchObject({ weekStart: 7, weekNumbers: false, hour12: true, days: 3, firstHour: 9, colorBy: 'note.Project' })
 	})
 
-	test('each view offers its own options and Colour by, and no calendars to hide', () => {
-		const specs = (kind: 'month' | 'week' | 'schedule') => optionSpecs(kind).flatMap((s) => (s.type === 'group' ? s.items : [s]))
-		const keys = (kind: 'month' | 'week' | 'schedule') => specs(kind).map((s) => s.key)
-		expect(keys('week')).toContain('days')
-		expect(keys('month')).not.toContain('days')
-		expect(keys('schedule')).toContain('weekHeadings')
-		expect(specs('month').find((s) => s.key === 'colorBy')?.type).toBe('property')
-		expect(keys('month').some((k) => k.startsWith('showCalendar:'))).toBe(false)
+	test("the view offers every layout's options, Opens on first, Colour by, and no calendars to hide", () => {
+		const specs = optionSpecs().flatMap((s) => (s.type === 'group' ? s.items : [s]))
+		const keys = specs.map((s) => s.key)
+		expect(keys[0]).toBe('mode')
+		expect(specs[0]).toMatchObject({ type: 'dropdown', default: 'month', options: { day: 'Day', week: 'Week', month: 'Month', schedule: 'Schedule' } })
+		expect(keys).toEqual(expect.arrayContaining(['days', 'firstHour', 'weekNumbers', 'weekHeadings']))
+		expect(specs.find((s) => s.key === 'colorBy')?.type).toBe('property')
+		expect(keys.some((k) => k.startsWith('showCalendar:'))).toBe(false)
+	})
+
+	test('Opens on reads the saved layout, the month when unset or unknown, and counts as a change', () => {
+		expect(readOptions(() => undefined, settings, false).mode).toBe('month')
+		expect(readOptions((k) => (k === 'mode' ? 'schedule' : undefined), settings, false).mode).toBe('schedule')
+		expect(readOptions((k) => (k === 'mode' ? 'year' : undefined), settings, false).mode).toBe('month')
+		const month = readOptions(() => undefined, settings, false)
+		expect(sameOptions(month, readOptions((k) => (k === 'mode' ? 'day' : undefined), settings, false))).toBe(false)
 	})
 
 	test('re-reading unchanged options gives the same options', () => {
@@ -138,7 +146,7 @@ describe('options', () => {
 	})
 
 	test('every view offers a Properties group, one list per overridable field, empty by default', () => {
-		const group = optionSpecs('month').find((s) => s.type === 'group' && s.displayName === 'Properties')
+		const group = optionSpecs().find((s) => s.type === 'group' && s.displayName === 'Properties')
 		expect(group?.type === 'group' && group.items.map((i) => [i.key, i.type, i.displayName])).toEqual(
 			VIEW_FIELDS.map((f) => [`properties:${f}`, 'multitext', PROP[f]])
 		)

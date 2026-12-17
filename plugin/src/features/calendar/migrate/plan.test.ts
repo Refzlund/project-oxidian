@@ -53,20 +53,23 @@ describe('Set up calendar base', () => {
 		views: [{ type: 'calendar', name: 'View', startDate: 'note.start date' }]
 	}
 
-	test('adds the filter and three views, keeping everything else', () => {
+	test('adds the filter and a Calendar view, keeping everything else', () => {
 		const { base, changes } = setUpBase(vaultBase)
 		expect(base).toEqual({
 			model: { version: 1, kind: 'Table', columns: [] },
 			pluginVersion: '1.0.0',
 			views: [
 				{ type: 'calendar', name: 'View', startDate: 'note.start date' },
-				{ type: 'oxidian-calendar-month', name: 'Month' },
-				{ type: 'oxidian-calendar-week', name: 'Week' },
-				{ type: 'oxidian-calendar-schedule', name: 'Schedule' }
+				{ type: 'oxidian-calendar', name: 'Calendar' }
 			],
 			filters: { and: ['file.inFolder("Calendar")', 'file.hasProperty("Start")'] }
 		})
-		expect(changes).toHaveLength(4)
+		expect(changes).toHaveLength(2)
+	})
+
+	test('adds no Calendar view to a base that still has an old calendar view', () => {
+		const { base } = setUpBase({ views: [{ type: 'oxidian-calendar-week', name: 'Week' }] })
+		expect(base.views).toEqual([{ type: 'oxidian-calendar-week', name: 'Week' }])
 	})
 
 	test('running it twice changes nothing', () => {
@@ -82,9 +85,9 @@ describe('Set up calendar base', () => {
 	})
 
 	test('an empty file gets a whole base; a view name in use gets a number', () => {
-		expect(setUpBase(null).base.views).toHaveLength(3)
-		const named = setUpBase({ views: [{ type: 'table', name: 'Month' }] }).base.views as { name: string }[]
-		expect(named.map((v) => v.name)).toEqual(['Month', 'Month 2', 'Week', 'Schedule'])
+		expect(setUpBase(null).base.views).toHaveLength(1)
+		const named = setUpBase({ views: [{ type: 'table', name: 'Calendar' }] }).base.views as { name: string }[]
+		expect(named.map((v) => v.name)).toEqual(['Calendar', 'Calendar 2'])
 	})
 })
 

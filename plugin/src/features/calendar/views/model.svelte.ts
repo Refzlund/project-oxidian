@@ -22,7 +22,7 @@ import { deadlineOfShown, deadlinesByEntry } from './deadlines'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
 import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
-import type { CalendarKind, ViewOptions } from './options'
+import type { CalendarMode, ViewOptions } from './options'
 
 /** The popover open over the view: an event's preview, or a day's full list ("+N more"). */
 export type Popover =
@@ -53,13 +53,20 @@ export interface Navigation {
 /** The day the view's quick-add and Write buttons start on. */
 export type DayFocus = () => Day
 
-const options0: ViewOptions = { weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null, names: DEFAULT_NAMES, pattern: null, includes: [] }
+const options0: ViewOptions = { mode: 'month', weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null, names: DEFAULT_NAMES, pattern: null, includes: [] }
 
 /** See the section note. */
 export class CalendarModel {
 	readonly plugin: Plugin
 	readonly app: App
-	readonly kind: CalendarKind
+	/** The layout on screen: Day, Week, Month or Schedule. Switched with `switchTo`. */
+	mode = $state<CalendarMode>('month')
+	/** The day the layout switched to opens on, so a switch keeps the date; taken by `startDay`. Not drawn. */
+	#keepDay: Day | null = null
+	/** Told of every switch the user makes (the view remembers it for the tab); set by the view. */
+	onswitch: (mode: CalendarMode) => void = () => {}
+	/** Makes a layout the one this view opens on ("Opens on"); set by the view. */
+	saveDefault: (mode: CalendarMode) => void = () => {}
 	entries = $state.raw<readonly CalendarEntry[]>([])
 	/** The saved new event's draft this view is done with (see draft-view.ts); set with the entries. */
 	settledDraft = $state.raw<EventDraft | null>(null)
@@ -149,13 +156,35 @@ export class CalendarModel {
 
 	/**
 	 * @param plugin - the plugin (for the app and the Locations settings)
-	 * @param kind - which view this is
 	 */
-	constructor(plugin: Plugin, kind: CalendarKind) {
+	constructor(plugin: Plugin) {
 		this.plugin = plugin
 		this.app = plugin.app
-		this.kind = kind
 		this.ink = new InkStore(plugin.app)
+	}
+
+	/**
+	 * @description Shows another layout, on the day the current one is on, and tells the view (`onswitch`).
+	 * @param mode - the layout to show
+	 */
+	switchTo(mode: CalendarMode): void {
+		if (mode === this.mode) return
+		// Day and Week are one component (WeekView), which stays on its day by itself.
+		const same = (m: CalendarMode) => (m === 'day' ? 'week' : m)
+		this.#keepDay = same(mode) === same(this.mode) ? null : this.focusDay()
+		this.mode = mode
+		this.popover = null
+		this.onswitch(mode)
+	}
+
+	/**
+	 * @description The day a layout opens on as it mounts: the day the previous layout was on after a
+	 * switch, else today. Taken once.
+	 */
+	startDay(): Day {
+		const day = this.#keepDay ?? this.today
+		this.#keepDay = null
+		return day
 	}
 
 	/** The calendar host (the editor side); an invariant that it is loaded while any view is. */

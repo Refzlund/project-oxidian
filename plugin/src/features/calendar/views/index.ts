@@ -2,30 +2,24 @@
 	──────────────────────────────
 	    The calendar Bases views
 	──────────────────────────────
-	Registers Month, Week and day, and Schedule as Bases view types. `features/calendar/index.ts`
-	calls `registerCalendarViews` after it has set the calendar host.
+	Registers Calendar as a Bases view type; it switches between Day, Week, Month and Schedule inside.
+	`features/calendar/index.ts` calls `registerCalendarViews` after it has set the calendar host.
 */
 
 import type { BasesAllOptions, Plugin } from 'obsidian'
 import { BaseCatalog, setBaseCatalog } from './base-catalog'
 import { loadFlagFont } from './flag-font'
-import { CalendarBasesView, VIEW_IDS } from './calendar-view'
-import { optionSpecs, type CalendarKind } from './options'
+import { CalendarBasesView, CALENDAR_TYPES, VIEW_ID } from './calendar-view'
+import { ModeMemory } from './mode-memory'
+import { optionSpecs } from './options'
 import { suggestPropertyNamesInViewOptions } from './option-suggest'
-
-/** Each view's name in the view picker, and its icon. */
-const VIEWS: { kind: CalendarKind; name: string; icon: string }[] = [
-	{ kind: 'month', name: 'Month', icon: 'lucide-calendar-days' },
-	{ kind: 'week', name: 'Week and day', icon: 'lucide-calendar-range' },
-	{ kind: 'schedule', name: 'Schedule', icon: 'lucide-list' }
-]
-
-
+import { migrateLegacyViews } from './view-type-migration'
 
 /**
- * @description Registers the three calendar views with Bases. Does nothing when Bases is turned off
- * in this vault (Obsidian then refuses the registration).
- * @param plugin - the plugin; the views are removed with it
+ * @description Registers the Calendar view with Bases, and turns the old Month, Week-and-day and
+ * Schedule views in the vault's bases into it. On an Obsidian without Bases views (before 1.10) it
+ * does nothing.
+ * @param plugin - the plugin; the view is removed with it
  */
 export function registerCalendarViews(plugin: Plugin): void {
 	// Bases views arrived in Obsidian 1.10; on an older Obsidian the rest of the plugin still loads.
@@ -34,17 +28,22 @@ export function registerCalendarViews(plugin: Plugin): void {
 		return
 	}
 	// Which bases hold calendars, for "Bring in a calendar" (its Base picker and View suggestions).
-	setBaseCatalog(new BaseCatalog(plugin, Object.values(VIEW_IDS)))
+	setBaseCatalog(new BaseCatalog(plugin, CALENDAR_TYPES))
 	plugin.register(() => setBaseCatalog(null))
 	suggestPropertyNamesInViewOptions(plugin)
 	loadFlagFont(plugin)
-	for (const view of VIEWS) {
-		plugin.registerBasesView(VIEW_IDS[view.kind], {
-			name: view.name,
-			icon: view.icon,
-			factory: (controller, containerEl) => new CalendarBasesView(controller, containerEl, view.kind, plugin),
-			// The option specs mirror Obsidian's option shapes field for field (see options.ts).
-			options: () => optionSpecs(view.kind) as BasesAllOptions[]
-		})
-	}
+	plugin.registerBasesView(VIEW_ID, {
+		name: 'Calendar',
+		icon: 'lucide-calendar-days',
+		factory: (controller, containerEl) => new CalendarBasesView(controller, containerEl, plugin),
+		// The option specs mirror Obsidian's option shapes field for field (see options.ts).
+		options: () => optionSpecs() as BasesAllOptions[]
+	})
+	migrateLegacyViews(plugin, VIEW_ID)
+	// A closed tab's layout choice is forgotten (mode-memory.ts).
+	const modes = new ModeMemory(plugin.app)
+	plugin.app.workspace.onLayoutReady(() => {
+		modes.forgetClosed()
+		plugin.registerEvent(plugin.app.workspace.on('layout-change', () => modes.forgetClosed()))
+	})
 }

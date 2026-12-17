@@ -38,7 +38,9 @@
 		}
 	})
 	/** Row 0's first day. Rows are counted in weeks from it. */
-	let anchor = $state<Day>(untrack(() => weekStartOf(model.today, model.options.weekStart)))
+	/** The day it opens on: today, or the day the previous layout was on. */
+	const opening = untrack(() => model.startDay())
+	let anchor = $state<Day>(untrack(() => weekStartOf(opening, model.options.weekStart)))
 	let selected = $state<Day | null>(null)
 
 	const weekStart = $derived(model.options.weekStart)
@@ -118,13 +120,13 @@
 		model.badge = ''
 	})
 
-	// First show: the current month at the top, once the scroller has a size.
+	// First show: the opening month at the top, once the scroller has a size.
 	let placed = false
 	$effect(() => {
 		if (placed || !scroller || !viewport) return
 		placed = true
-		goToMonth(model.today)
-		if (model.narrow) selected = model.today
+		goToMonth(opening)
+		if (model.narrow) selected = opening
 	})
 
 	// A new row height (the pane resized) keeps the same week at the top.

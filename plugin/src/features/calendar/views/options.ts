@@ -22,11 +22,26 @@ import { PROP, propertyNames, type CalendarSettings, type Field, type PropertyNa
 import { readPattern, type Pattern } from './pattern'
 import type { WeekStart } from './weeks'
 
-/** Which of the three views. */
-export type CalendarKind = 'month' | 'week' | 'schedule'
+/** Which layout a calendar shows; switched in its toolbar (mode-menu.ts). */
+export type CalendarMode = 'day' | 'week' | 'month' | 'schedule'
+
+/** Every layout, in the switcher's order, with its name there. */
+export const MODES: readonly { mode: CalendarMode; name: string }[] = [
+	{ mode: 'day', name: 'Day' },
+	{ mode: 'week', name: 'Week' },
+	{ mode: 'month', name: 'Month' },
+	{ mode: 'schedule', name: 'Schedule' }
+]
+
+/** A saved layout name, or null for anything else. */
+export function modeOf(value: unknown): CalendarMode | null {
+	return MODES.find((m) => m.mode === value)?.mode ?? null
+}
 
 /** Option keys in the `.base` file. */
 export const OPTION = {
+	/** The layout the calendar opens on in a new tab. */
+	mode: 'mode',
 	weekStart: 'weekStart',
 	weekNumbers: 'weekNumbers',
 	clock: 'clock',
@@ -56,15 +71,17 @@ export const VIEW_FIELDS: readonly Field[] = ['start', 'end', 'title', 'repeat',
 
 /** The options as a view uses them. */
 export interface ViewOptions {
+	/** The layout a new tab opens on ("Opens on"); a tab then keeps its own (mode-memory.ts). */
+	mode: CalendarMode
 	weekStart: WeekStart
 	weekNumbers: boolean
 	/** True for a 12-hour clock. */
 	hour12: boolean
-	/** Week view: days across; null when the base doesn't say (then the width decides). */
-	days: 1 | 3 | 5 | 7 | null
-	/** Week view: the hour scrolled to the top when it opens. */
+	/** Week layout: days across; null when the base doesn't say (then the width decides). The Day layout shows one. */
+	days: 3 | 5 | 7 | null
+	/** Day and Week layouts: the hour scrolled to the top when it opens. */
 	firstHour: number
-	/** Schedule: a heading for every week, including weeks with nothing in them. */
+	/** Schedule layout: a heading for every week, including weeks with nothing in them. */
 	weekHeadings: boolean
 	/** The property this view colours its events by (a Bases property id, `note.Project`); null: the vault's choice. */
 	colorBy: string | null
@@ -96,18 +113,16 @@ export type LeafSpec =
 export type OptionSpec = LeafSpec | { type: 'group'; displayName: string; items: LeafSpec[] }
 
 /**
- * @description The options a view offers.
- * @param kind - which view
+ * @description The options a calendar view offers: every layout's, as one view switches between them.
  */
-export function optionSpecs(kind: CalendarKind): OptionSpec[] {
+export function optionSpecs(): OptionSpec[] {
 	const out: OptionSpec[] = []
-	if (kind === 'week') {
-		out.push({ type: 'dropdown', key: OPTION.days, displayName: 'Days shown', default: 'auto', options: { auto: 'Fit the width', '1': '1 day', '3': '3 days', '5': 'Working week (5 days)', '7': 'Week (7 days)' } })
-		out.push({ type: 'slider', key: OPTION.firstHour, displayName: 'First hour shown', default: 7, min: 0, max: 23, step: 1 })
-	}
+	out.push({ type: 'dropdown', key: OPTION.mode, displayName: 'Opens on', default: 'month', options: Object.fromEntries(MODES.map((m) => [m.mode, m.name])) })
 	out.push({ type: 'dropdown', key: OPTION.weekStart, displayName: 'Week starts on', default: 'monday', options: { monday: 'Monday', sunday: 'Sunday', saturday: 'Saturday' } })
-	if (kind !== 'schedule') out.push({ type: 'toggle', key: OPTION.weekNumbers, displayName: 'Show week numbers', default: true })
-	if (kind === 'schedule') out.push({ type: 'toggle', key: OPTION.weekHeadings, displayName: 'Week headings', default: false })
+	out.push({ type: 'toggle', key: OPTION.weekNumbers, displayName: 'Show week numbers', default: true })
+	out.push({ type: 'dropdown', key: OPTION.days, displayName: 'Days in the week layout', default: 'auto', options: { auto: 'Fit the width', '3': '3 days', '5': 'Working week (5 days)', '7': 'Week (7 days)' } })
+	out.push({ type: 'slider', key: OPTION.firstHour, displayName: 'First hour shown', default: 7, min: 0, max: 23, step: 1 })
+	out.push({ type: 'toggle', key: OPTION.weekHeadings, displayName: 'Week headings in the schedule', default: false })
 	out.push({ type: 'dropdown', key: OPTION.clock, displayName: 'Clock', default: 'auto', options: { auto: 'As in Settings → Calendar', '24': '24-hour', '12': '12-hour' } })
 	out.push({ type: 'property', key: OPTION.colorBy, displayName: 'Colour by', placeholder: 'As in Settings → Calendar' })
 	out.push({
@@ -217,10 +232,12 @@ export function readOptions(get: (key: string) => unknown, settings: CalendarSet
 	const weekStart: WeekStart = weekStartText === 'sunday' ? 7 : weekStartText === 'saturday' ? 6 : 1
 	const clock = String(get(OPTION.clock) ?? 'auto')
 	const daysValue = Number(get(OPTION.days))
-	const days = daysValue === 1 || daysValue === 3 || daysValue === 5 || daysValue === 7 ? daysValue : null
+	// → 1 is the old week view's "1 day", now the Day layout (view-type-migration.ts): Week then fits the width.
+	const days = daysValue === 3 || daysValue === 5 || daysValue === 7 ? daysValue : null
 	const hour = Number(get(OPTION.firstHour))
 	const colorBy = get(OPTION.colorBy)
 	return {
+		mode: modeOf(get(OPTION.mode)) ?? 'month',
 		weekStart,
 		weekNumbers: !isOff(get(OPTION.weekNumbers)),
 		hour12: clock === '12' ? true : clock === '24' ? false : defaultHour12,
@@ -242,6 +259,7 @@ export function readOptions(get: (key: string) => unknown, settings: CalendarSet
  */
 export function sameOptions(a: ViewOptions, b: ViewOptions): boolean {
 	return (
+		a.mode === b.mode &&
 		a.weekStart === b.weekStart &&
 		a.weekNumbers === b.weekNumbers &&
 		a.hour12 === b.hour12 &&

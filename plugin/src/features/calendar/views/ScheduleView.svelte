@@ -27,8 +27,9 @@
 	const HORIZON_DAYS = 365 * 10
 
 	/** The day the list starts at (today, or a jumped-to day), the earliest loaded, and the last. */
-	// Opens on today; later days come from the toolbar, not from the clock crossing midnight.
-	const opening = untrack(() => model.today)
+	// Opens on today (or the day the previous layout was on); later days come from the toolbar, not from
+	// the clock crossing midnight.
+	const opening = untrack(() => model.startDay())
 	let start = $state<Day>(opening)
 	let from = $state<Day>(opening)
 	let to = $state<Day>(addDays(opening, STEP * 2))

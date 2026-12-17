@@ -196,7 +196,7 @@ export class IncludedCalendar extends Component {
 			return
 		}
 		if (!this.calendarTypes.includes(config.type ?? '')) {
-			this.report({ problem: `Couldn't bring in ${file.basename} › ${name}: only a Month, Week and day or Schedule view can be brought in.` })
+			this.report({ problem: `Couldn't bring in ${file.basename} › ${name}: only a Calendar view can be brought in.` })
 			return
 		}
 		// A brought-in calendar never brings in its own (one level only; see the section note).

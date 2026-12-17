@@ -2,7 +2,7 @@
 	──────────────────────────────
 	   Which bases hold calendars
 	──────────────────────────────
-	"Bring in calendars" suggests every Month, Week and day or Schedule view in the vault. Suggestions
+	"Bring in calendars" suggests every Calendar view in the vault. Suggestions
 	are asked for at every key, so the calendar views of every `.base` file are read ahead and kept
 	current as files change. It also knows which views have reminder rules, which run in the background
 	so their reminders ring (rule-reminders.ts).

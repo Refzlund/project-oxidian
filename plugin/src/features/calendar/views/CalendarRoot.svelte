@@ -1,5 +1,6 @@
 <!--
-	A calendar view as mounted in a base: the toolbar, the month, week or schedule, and what floats
+	A calendar view as mounted in a base: the toolbar, the layout on screen (day, week, month or
+	schedule), and what floats
 	over them (an event's preview, a day's full list, the ghost of a dragged event).
 -->
 <script lang="ts">
@@ -28,11 +29,11 @@
 </script>
 
 <div class="oxc-root" bind:this={root} bind:clientWidth={model.width} bind:clientHeight={model.height}>
-	<Toolbar {model} onwrite={model.kind === 'month' ? () => openInkWriter(model.host, model.focusDay()) : undefined} />
+	<Toolbar {model} onwrite={model.mode === 'month' ? () => openInkWriter(model.host, model.focusDay()) : undefined} />
 	<div class="oxc-body">
-		{#if model.kind === 'month'}
+		{#if model.mode === 'month'}
 			<MonthView {model} {origin} />
-		{:else if model.kind === 'week'}
+		{:else if model.mode === 'week' || model.mode === 'day'}
 			<WeekView {model} {origin} />
 		{:else}
 			<ScheduleView {model} {origin} />

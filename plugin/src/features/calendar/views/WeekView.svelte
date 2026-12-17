@@ -29,14 +29,15 @@
 	let { model, origin }: Props = $props()
 
 	/** The day the view is on; the page is built around it. */
-	let anchor = $state<Day>(untrack(() => model.today))
+	let anchor = $state<Day>(untrack(() => model.startDay()))
 	let scroller: HTMLDivElement | undefined = $state()
 	let columns: HTMLDivElement | undefined = $state()
 	/** What a drag in progress would make: drawn as a ghost in its column. */
 	let pending = $state<{ day: Day; start: number; end: number; color: string; title: string; key: string | null } | null>(null)
 	let allDayOpen = $state(false)
 
-	const count = $derived(model.options.days ?? daysForWidth(model.width))
+	// The Day layout is this view with one column.
+	const count = $derived(model.mode === 'day' ? 1 : (model.options.days ?? daysForWidth(model.width)))
 	const first = $derived(pageStart(anchor, count, model.options.weekStart))
 	const days = $derived(daysFrom(first, count))
 	const last = $derived(days[days.length - 1])

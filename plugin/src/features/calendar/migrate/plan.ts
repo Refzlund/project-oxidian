@@ -10,6 +10,8 @@
 	  not every note the old base showed (it had no filter: the whole vault).
 */
 
+import { LEGACY_VIEW_TYPES } from '../views/view-type-migration'
+
 /** The old Calendar Bases names and the fixed names they become. */
 export const RENAMES: readonly { from: string; to: string }[] = [
 	{ from: 'Start Date', to: 'Start' },
@@ -79,12 +81,11 @@ export function renameKeys(frontmatter: Record<string, unknown>, renames: readon
 	return done
 }
 
-/** The new views' types, as `views/` registers them. */
-export const VIEW_TYPES = [
-	{ type: 'oxidian-calendar-month', name: 'Month' },
-	{ type: 'oxidian-calendar-week', name: 'Week' },
-	{ type: 'oxidian-calendar-schedule', name: 'Schedule' }
-] as const
+/** The view added to the base: one Calendar, which switches between its layouts (`views/` registers it). */
+export const CALENDAR_VIEW = { type: 'oxidian-calendar', name: 'Calendar' } as const
+
+/** Types that already make the base a calendar: Calendar, and the three views it replaced. */
+const CALENDAR_TYPES = new Set<string>([CALENDAR_VIEW.type, ...Object.keys(LEGACY_VIEW_TYPES)])
 
 /** The base's filter with the standard names: notes in `Calendar/` that have `Start` (the Ink folder is inside it). */
 export const BASE_FILTERS = ['file.inFolder("Calendar")', 'file.hasProperty("Start")'] as const
@@ -129,10 +130,9 @@ export function setUpBase(base: unknown, startNames: readonly string[] = ['Start
 	}
 
 	const views = Array.isArray(next.views) ? [...next.views] : []
-	for (const view of VIEW_TYPES) {
-		if (views.some((v) => isRecord(v) && v.type === view.type)) continue
-		views.push({ type: view.type, name: uniqueName(views, view.name) })
-		changes.push(`View: ${view.name}`)
+	if (!views.some((v) => isRecord(v) && CALENDAR_TYPES.has(v.type as string))) {
+		views.push({ type: CALENDAR_VIEW.type, name: uniqueName(views, CALENDAR_VIEW.name) })
+		changes.push(`View: ${CALENDAR_VIEW.name}`)
 	}
 	next.views = views
 	return { base: next, changes }
