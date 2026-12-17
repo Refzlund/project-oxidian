@@ -17,10 +17,15 @@ export interface PickerOption<T> {
 	/** Draws the option into its cell, `w` × `h` from (0, 0). Strokes and fills should use `currentColor`. */
 	draw: (g: SVGGElement, w: number, h: number) => void
 	/**
-	 * Takes the option itself away (a colour of one's own): a small × on it (shown on hover and focus), a
-	 * right-click, or Delete or Backspace while it has the focus. The picture is drawn again after.
+	 * Takes the option itself away (a colour of one's own): a small × on it (shown on hover and focus), or
+	 * Delete or Backspace while it has the focus. The picture is drawn again after.
+	 *
+	 * → GOTCHA: not on a right-click: Android fires `contextmenu` for a long press, which would take a colour
+	 *   away from a finger that only rested on it.
 	 */
 	remove?: () => void
+	/** Picking it does something (opens a dialog) rather than choosing a value: read out as a button, never on. */
+	action?: boolean
 }
 
 /** One part of a picker: a set of choices (or, with `toggle`, switches that are each on or off). */
@@ -31,15 +36,13 @@ export interface PickerSection<T> {
 	columns: number
 	cell: { w: number; h: number }
 	isOn: (value: T) => boolean
-	/**
-	 * Picks an option. A pick that finishes later (a colour from the system's colour picker) returns a
-	 * promise, and the picture is drawn again once it settles, if the menu is still open. (Typed `void`, so
-	 * a pick written as an assignment, returning what it assigned, still fits.)
-	 */
 	pick: (value: T) => void
 	/** Each option switches on and off (a checkbox), instead of one being chosen (a radio). */
 	toggle?: boolean
-	/** The options are tabs (`tablist`): the one on says which choices the sections under it show. */
+	/**
+	 * The options are tabs (`tablist`): the one on says which choices the section right after shows. That
+	 * section is their tab panel (`aria-controls`).
+	 */
 	tabs?: boolean
 	/** Shown dimmed, and picking does nothing (the options can still be reached, and are read out as unavailable). */
 	disabled?: boolean
@@ -55,6 +58,9 @@ export const section = <T>(s: PickerSection<T>) => s as unknown as PickerSection
 const titleHeight = 18
 const gap = 6
 const pad = 4
+
+/** Pictures drawn so far, for ids unique in the page (a tab names the panel it controls). */
+let pictures = 0
 
 /**
  * A menu holding one picture of the choices, instead of a list: each part of it is a choice, the chosen one
@@ -144,6 +150,7 @@ interface DrawnCell {
  */
 export function drawPicture(host: HTMLElement, label: string, sections: () => PickerSection<unknown>[], scale = 1): PickerPicture {
 	const doc = host.ownerDocument
+	const uid = `oxidian-picker-${++pictures}`
 	let cells: DrawnCell[] = []
 
 	const draw = (focusKey: string | null) => {
@@ -163,10 +170,16 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 		height += pad - gap
 		const svg = svgEl('svg', { class: 'oxidian-picker', width: width * scale, height: height * scale, viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': label }, host)
 		cells = []
+		/** The ids of a tab and of the panel a tabs section's tabs control (the section after it). */
+		const tabId = (si: number, i: number) => `${uid}-tab-${si}-${i}`
+		const panelId = (si: number) => `${uid}-panel-${si}`
 		parts.forEach((s, si) => {
 			const left = pad + (width - pad * 2 - widths[si]) / 2
 			const role = s.tabs ? { group: 'tablist', cell: 'tab', state: 'aria-selected' } : s.toggle ? { group: 'group', cell: 'checkbox', state: 'aria-checked' } : { group: 'radiogroup', cell: 'radio', state: 'aria-checked' }
-			const group = svgEl('g', { class: s.disabled ? 'oxidian-picker-part is-disabled' : 'oxidian-picker-part', transform: `translate(${left} ${tops[si]})`, role: role.group, 'aria-label': s.title ?? label }, svg)
+			const tabs = parts[si - 1]?.tabs ? parts[si - 1] : null
+			const selected = tabs?.options.findIndex((o) => tabs.isOn(o.value)) ?? -1
+			const parent = tabs ? svgEl('g', { role: 'tabpanel', id: panelId(si), 'aria-labelledby': tabId(si - 1, Math.max(0, selected)) }, svg) : svg
+			const group = svgEl('g', { class: s.disabled ? 'oxidian-picker-part is-disabled' : 'oxidian-picker-part', transform: `translate(${left} ${tops[si]})`, role: role.group, 'aria-label': s.title ?? label }, parent)
 			if (s.title) {
 				const t = svgEl('text', { class: 'oxidian-picker-title', x: 2, y: -6, 'aria-hidden': 'true' }, group)
 				t.textContent = s.title
@@ -180,6 +193,12 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 				const on = s.isOn(option.value)
 				const key = keyOf(option.value)
 				const attrs: Record<string, string | number> = { class: on ? 'oxidian-picker-cell is-on' : 'oxidian-picker-cell', transform: `translate(${cx} ${cy})`, role: role.cell, [role.state]: String(on), 'aria-label': option.label, tabindex: -1 }
+				if (option.action) {
+					attrs.role = 'button'
+					delete attrs[role.state]
+				}
+				if (s.tabs) attrs.id = tabId(si, i)
+				if (s.tabs && parts[si + 1]) attrs['aria-controls'] = panelId(si + 1)
 				if (s.disabled) attrs['aria-disabled'] = 'true'
 				if (option.remove) attrs['aria-keyshortcuts'] = 'Delete'
 				const cell = svgEl('g', attrs, group)
@@ -188,9 +207,8 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 				option.draw(svgEl('g', { class: 'oxidian-picker-glyph' }, cell), s.cell.w, s.cell.h)
 				const choose = () => {
 					if (s.disabled) return
-					const done: unknown = s.pick(option.value)
+					s.pick(option.value)
 					draw(key)
-					if (done instanceof Promise) void done.then(() => host.isConnected && draw(key))
 				}
 				cell.addEventListener('click', (e) => {
 					e.preventDefault()
@@ -258,7 +276,7 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 
 /**
  * Makes a drawn cell removable (`PickerOption.remove`): a small × in its top right corner (CSS shows it on
- * hover and focus, and always on phones) and a right-click both take it away.
+ * hover and focus, and always on phones) takes it away.
  *
  * @param w - The cell's width, in picker units (the × sits in its corner).
  * @param redraw - Draws the picture again, the focus on the part beside the one taken away.
@@ -275,11 +293,6 @@ function removing(cell: SVGGElement, remove: () => void, w: number, redraw: () =
 	badge.addEventListener('click', (e) => {
 		e.preventDefault()
 		// (Before the cell's own click, which would pick it.)
-		e.stopPropagation()
-		run()
-	})
-	cell.addEventListener('contextmenu', (e) => {
-		e.preventDefault()
 		e.stopPropagation()
 		run()
 	})

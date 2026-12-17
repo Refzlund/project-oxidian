@@ -52,10 +52,10 @@ test('the system’s colour picker: one hidden input per window, started at the 
 	const window = new Window()
 	const doc = window.document as unknown as Document
 	const got: string[] = []
-	const made: HTMLInputElement[] = []
-	askSystemColor(doc, '#112233', (color) => got.push(`first ${color}`), (input) => made.push(input))
-	askSystemColor(doc, '#445566', (color) => got.push(`second ${color}`), (input) => made.push(input))
-	expect(made).toHaveLength(1)
+	const shown = new Set<HTMLInputElement>()
+	askSystemColor(doc, '#112233', (color) => got.push(`first ${color}`), shown)
+	askSystemColor(doc, '#445566', (color) => got.push(`second ${color}`), shown)
+	expect(shown.size).toBe(1)
 	const inputs = doc.querySelectorAll('input.oxidian-color-input')
 	expect(inputs).toHaveLength(1)
 	const input = inputs[0] as HTMLInputElement
@@ -63,4 +63,15 @@ test('the system’s colour picker: one hidden input per window, started at the 
 	input.value = '#ABCDEF'
 	input.dispatchEvent(new window.Event('change') as unknown as Event)
 	expect(got).toEqual(['second #abcdef'])
+})
+
+// Mutant killed: the input kept (and with it the closed window's whole page) until the plugin unloads.
+test('a pop-out window closing lets its input go', () => {
+	const window = new Window()
+	const doc = window.document as unknown as Document
+	const shown = new Set<HTMLInputElement>()
+	askSystemColor(doc, '#112233', () => {}, shown)
+	const [input] = shown
+	window.dispatchEvent(new window.Event('pagehide'))
+	expect([shown.size, input.isConnected]).toEqual([0, false])
 })

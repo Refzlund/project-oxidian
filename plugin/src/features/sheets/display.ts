@@ -26,8 +26,7 @@
 	  as text, in CSV and in the values section it is that value.
 */
 
-import { fillCss, strokeCss } from '../../shared/colors'
-import { textOnFill } from '../formatting/cell-look'
+import { fillCss, fillTextCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis, type InputShape } from './engine/input'
 import { wholeMaths } from '../variables/inline'
@@ -293,7 +292,7 @@ function borderCss(side: BorderSide): string {
 
 /**
  * @description The colour a cell's text is drawn in: its own, else black or white on a solid `#hex` fill,
- *   whichever reads on it (`textOnFill`); undefined for the theme's text colour.
+ *   whichever reads on it as drawn in the theme shown (`fillTextCss`); undefined for the theme's text colour.
  *
  * → KEY: the theme's text is light in a dark theme and dark in a light one, so on a bright yellow or a deep
  *   blue fill one of the two can't be read. A theme colour's fill is a light tint the theme's text reads on,
@@ -301,13 +300,17 @@ function borderCss(side: BorderSide): string {
  */
 export function cellInk(style: CellStyle | undefined): string | undefined {
 	if (style?.color) return strokeCss(style.color)
-	return style?.fill ? textOnFill(style.fill) : undefined
+	return style?.fill ? fillTextCss(style.fill) : undefined
 }
 
 /**
  * A cell's look as inline CSS: weight, slant, lines, text colour (`cellInk`), fill (a tint for theme
  * colours, drawn as a background image) and borders. Alignment and wrapping are left to classes. Empty for
  * a plain cell.
+ *
+ * → A text colour that comes from the fill is marked `--oxidian-fill-ink`, so a highlight in the cell is
+ *   drawn solid with black text (`styles.css`): its own see-through background over the fill would be a
+ *   third colour, which the fill's text colour wasn't chosen for.
  */
 export function cellCss(style: CellStyle | undefined): string {
 	if (!style) return ''
@@ -318,6 +321,7 @@ export function cellCss(style: CellStyle | undefined): string {
 	if (lines.length) parts.push(`text-decoration-line: ${lines.join(' ')}`)
 	const ink = cellInk(style)
 	if (ink) parts.push(`color: ${ink}`)
+	if (ink && !style.color) parts.push('--oxidian-fill-ink: 1')
 	// An image, so it lies over a merged cell's opaque background (which hides the gridlines under it).
 	if (style.fill && style.fill !== 'none') parts.push(`background-image: linear-gradient(${fillCss(style.fill)}, ${fillCss(style.fill)})`)
 	for (const side of ['top', 'right', 'bottom', 'left'] as const) {

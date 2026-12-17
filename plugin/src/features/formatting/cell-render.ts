@@ -4,8 +4,8 @@
 	──────────────────────────────
 	A rendered mark (`<o-5>` in Reading view, or in a Live Preview table's cell) whose rule has a cell look
 	(`cell-look.ts`) styles the `<td>`/`<th>` around it: fill and borders as a sheet draws them (`cellCss`,
-	which also gives a `#hex` fill text that reads on it, `textOnFill`), alignment, its number shown in the
-	rule's format, and a merge drawn as one cell spanning the others.
+	which also gives a `#hex` fill text that reads on it, `shared/colors.ts` `fillTextCss`), alignment, its
+	number shown in the rule's format, and a merge drawn as one cell spanning the others.
 
 	→ KEY: a cell has one look: its outermost mark with a cell look decides it (a coloured word inside a
 	  filled cell doesn't undo the fill). Each mark's number is its own.

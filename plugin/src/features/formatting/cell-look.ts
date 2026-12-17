@@ -18,7 +18,7 @@
 	  rules at `;` outside quotes only (`splitRuleParts`). A code holding `-->` or a line break can't be
 	  written at all: it would end the section's HTML comment.
 */
-import { fullHex, isColor, parseColor } from '../../shared/colors'
+import { isColor } from '../../shared/colors'
 
 /** A border line, from thinnest; the same lines a spreadsheet's border picker offers. */
 export const borderLines = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double'] as const
@@ -181,25 +181,3 @@ export function cellStyleParts(style: CellStyleFields): string[] {
 
 /** Whether a cell look draws anything (an empty `cell` is left out of a style). */
 export const hasCellLook = (look: CellLook | undefined): look is CellLook => !!look && Object.keys(look).length > 0
-
-/**
- * The text colour that reads on a `#hex` fill: black on a light one, white on a dark one. Undefined for a
- * theme colour (drawn as a light tint the theme's own text reads on) and a fill under half opacity.
- *
- * → A spreadsheet's fills are picked for its black text, so in a dark theme a pasted pale fill under the
- *   theme's light text can't be read; the cell's own text colour (a mark's colour) still wins.
- */
-export function textOnFill(fill: string): string | undefined {
-	const { base, alpha } = parseColor(fill)
-	// (The short form too: `#f80` is `#ff8800`.)
-	const hex = fullHex(base)
-	if (!hex || alpha < 50) return undefined
-	// Relative luminance (WCAG): each channel made linear, weighted by how bright it looks.
-	const linear = (at: number) => {
-		const c = Number.parseInt(hex.slice(at, at + 2), 16) / 255
-		return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-	}
-	const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
-	// (Where black and white text contrast equally: (L + 0.05) * (L + 0.05) = 1.05 * 0.05.)
-	return luminance > 0.179 ? '#000000' : '#ffffff'
-}

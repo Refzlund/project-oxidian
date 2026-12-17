@@ -398,7 +398,7 @@ describe('the colour tabs in the spreadsheet pickers', () => {
 		expect(calls.at(-1)).toEqual(['setStyle', { fill: '#ef4444' }])
 		expect(on(sections()[1])).toEqual(['Red'])
 		expect(fillCss('#ef4444')).toBe('#ef4444')
-		expect(cellCss({ fill: '#ef4444' })).toBe('color: #000000; background-image: linear-gradient(#ef4444, #ef4444)')
+		expect(cellCss({ fill: '#ef4444' })).toBe('color: #000000; --oxidian-fill-ink: 1; background-image: linear-gradient(#ef4444, #ef4444)')
 	})
 
 	// Mutant killed: a colour from another tab dropping the opacity chosen.

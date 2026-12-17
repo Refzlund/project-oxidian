@@ -19,7 +19,7 @@
 
 import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 import { colorTabSections, type ColorHost, type ColorTabsOptions } from '../../shared/color-tabs'
-import { opacitySection, swatchSection } from '../../shared/picker-swatches'
+import { idleOpacitySection, opacitySection, swatchSection } from '../../shared/picker-swatches'
 import { section, svgEl, textLines, type PickerSection } from '../../shared/visual-picker'
 import type { BorderChoice } from './edit'
 import type { BorderSide, CellStyle, NumberFormat } from './model'
@@ -67,12 +67,6 @@ function swatchesOf(swatches: Swatches, colors: ColorHost | undefined): PickerSe
 }
 
 /**
- * The opacity row while there is no colour to fade ("No fill", a tab with no colour): there, so the picker
- * doesn't change size when a colour is picked, but dimmed and doing nothing, its title saying why.
- */
-const idleOpacity = (title: string) => ({ ...opacitySection((alpha) => strokeCss(withAlpha('default', alpha)), () => -1, () => {}, title), disabled: true })
-
-/**
  * Text colour or fill: the swatches (`swatchesOf`), after "Default" (the text colour) or "No fill", and the
  * opacity. A new colour keeps the opacity chosen.
  *
@@ -107,7 +101,7 @@ export function colorSections(target: StyleTarget, key: 'color' | 'fill', colors
 				(alpha) => target.setStyle({ [key]: stored(withAlpha(fadable() ?? 'default', alpha)) })
 			)
 		)
-	} else if (colors) sections.push(idleOpacity('Opacity (needs a fill)'))
+	} else if (colors) sections.push(idleOpacitySection('Opacity (needs a fill)'))
 	return sections
 }
 
@@ -132,7 +126,7 @@ export function tabColorSections(current: () => string | undefined, set: (color:
 	)
 	const base = parseColor(now()).base
 	if (base !== 'none') sections.push(opacitySection((alpha) => strokeCss(withAlpha(base, alpha)), () => alphaOf(now()), (alpha) => set(withAlpha(base, alpha))))
-	else if (colors) sections.push(idleOpacity('Opacity (needs a colour)'))
+	else if (colors) sections.push(idleOpacitySection('Opacity (needs a colour)'))
 	return sections
 }
 

@@ -9,7 +9,7 @@ import type { PickerSection } from './visual-picker'
 const labels = (s: PickerSection<unknown>) => s.options.map((o) => o.label)
 /** The labels of the options shown as chosen. */
 const on = (s: PickerSection<unknown>) => s.options.filter((o) => s.isOn(o.value)).map((o) => o.label)
-/** Picks the option labelled `label`, giving back what the pick returned (a promise for a colour asked for). */
+/** Picks the option labelled `label`. */
 const pick = (s: PickerSection<unknown>, label: string) => s.pick(s.options.find((o) => o.label === label)!.value)
 
 /** A fill picker's tabbed swatches over a fake host, recording the colours picked. */
@@ -88,20 +88,38 @@ describe('the colour tabs', () => {
 })
 
 describe('My Palette', () => {
-	// Mutants killed: the colour picked not added; not applied; the picker not drawn again (no promise).
-	test('“Add colour…” opens the system’s colour picker at the current colour, then adds the colour picked and applies it', async () => {
-		const { sections, asked, answer, state, picked } = fillPicker({ tab: 'palette' }, '#F80')
-		const swatches = sections()[1]
-		expect(labels(swatches)).toEqual(['No fill', 'Add colour…'])
-		const done = pick(swatches, 'Add colour…')
-		expect(done).toBeInstanceOf(Promise)
-		expect(asked).toEqual(['#ff8800'])
+	// Mutants killed: the colour picked not added; not applied.
+	test('“Add colour…” opens the system’s colour picker at the current colour, then adds the colour picked and applies it', () => {
+		const { sections, asked, answer, state, picked } = fillPicker({ tab: 'palette' }, '#123')
+		pick(sections()[1], 'Add colour…')
+		expect(asked).toEqual(['#112233'])
 		answer('#ABCDEF')
-		await done
 		expect(state.palette).toEqual(['#abcdef'])
 		expect(picked).toEqual(['#abcdef'])
 		expect(labels(sections()[1])).toEqual(['No fill', '#abcdef', 'Add colour…'])
 		expect(on(sections()[1])).toEqual(['#abcdef'])
+	})
+
+	// Mutants killed: no swatch for the colour now (OK on it in the system's picker adds nothing, as it fires no
+	// event: the coordinator's case 2); picking it applying, or not adding; offered when it is in the palette.
+	test('the colour now, a hex not in the palette, has a swatch adding it as it is; once added, it is the palette’s', () => {
+		const { sections, state, picked, asked } = fillPicker({ tab: 'palette', palette: ['#111111'] }, '#F80')
+		expect(labels(sections()[1])).toEqual(['No fill', '#111111', 'Add #ff8800, the colour now', 'Add colour…'])
+		pick(sections()[1], 'Add #ff8800, the colour now')
+		expect(state.palette).toEqual(['#111111', '#ff8800'])
+		expect([picked, asked]).toEqual([[], []])
+		expect(labels(sections()[1])).toEqual(['No fill', '#111111', '#ff8800', 'Add colour…'])
+		expect(on(sections()[1])).toEqual(['#ff8800'])
+	})
+
+	test('a theme colour now has no such swatch (it is in Faded, by name)', () => {
+		expect(labels(fillPicker({ tab: 'palette' }, 'red').sections()[1])).toEqual(['No fill', 'Add colour…'])
+	})
+
+	// Mutant killed: the adding swatches read out as colours to choose (radios) rather than actions.
+	test('the adding swatches are actions; the colours are not', () => {
+		const swatches = fillPicker({ tab: 'palette', palette: ['#111111'] }, '#F80').sections()[1]
+		expect(swatches.options.map((o) => !!o.action)).toEqual([false, false, true, true])
 	})
 
 	test('with no hex colour now, the system’s picker starts at grey; cancelled, nothing is added or applied', () => {
@@ -113,30 +131,28 @@ describe('My Palette', () => {
 	})
 
 	// Mutant killed: a colour already there added again.
-	test('a colour already in the palette is applied, not added twice', async () => {
+	test('a colour already in the palette is applied, not added twice', () => {
 		const { sections, answer, state, picked } = fillPicker({ tab: 'palette', palette: ['#abcdef'] })
-		const done = pick(sections()[1], 'Add colour…')
+		pick(sections()[1], 'Add colour…')
 		answer('#ABCDEF')
-		await done
 		expect(state.palette).toEqual(['#abcdef'])
 		expect(picked).toEqual(['#abcdef'])
 	})
 
 	// Mutants killed: a full palette growing anyway; the person not told; the colour not applied; told it is
 	// full when the colour picked is in it already.
-	test('a full palette says so and still applies the colour; a colour already in it is just applied', async () => {
+	test('a full palette says so and still applies the colour; a colour already in it is just applied', () => {
 		const full = Array.from({ length: maxPaletteColors }, (_, i) => `#0000${i.toString(16).padStart(2, '0')}`)
 		const { sections, answer, state, picked, notices } = fillPicker({ tab: 'palette', palette: full })
-		const add = async (color: string) => {
-			const done = pick(sections()[1], 'Add colour…')
+		const add = (color: string) => {
+			pick(sections()[1], 'Add colour…')
 			answer(color)
-			await done
 		}
-		await add('#abcdef')
+		add('#abcdef')
 		expect(state.palette).toEqual(full)
 		expect(picked).toEqual(['#abcdef'])
-		expect(notices).toEqual([`My Palette holds ${maxPaletteColors} colours. To add another, remove one: right-click it, or press Delete on it.`])
-		await add('#000001')
+		expect(notices).toEqual([`My Palette holds ${maxPaletteColors} colours. To add another, remove one: its ×, or Delete on it.`])
+		add('#000001')
 		expect(picked).toEqual(['#abcdef', '#000001'])
 		expect(notices).toHaveLength(1)
 	})

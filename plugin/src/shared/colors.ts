@@ -116,3 +116,54 @@ export function fillCss(value: string | undefined): string {
 	// (The tint's own strength scaled by the opacity: one mix, not two.)
 	return `color-mix(in srgb, ${v} ${Math.round(22 * alpha) / 100}%, transparent)`
 }
+
+/*
+	──────────────────────────────
+	     Text on a solid fill
+	──────────────────────────────
+	A `#hex` fill is drawn solid (a theme colour's is a light tint the theme's text reads on), so the theme's
+	text can't be read on every one: light text on a bright yellow, dark text on a deep blue. A see-through
+	fill is mixed with the page under it, so the text is chosen for the colour as drawn, which differs
+	between a light and a dark theme.
+*/
+
+/**
+ * The page a see-through fill is drawn over, per theme: Obsidian's default `--background-primary`.
+ * → NOTE: a theme with another page colour is close enough for a choice between black and white.
+ */
+export const pageColors = { light: '#ffffff', dark: '#1e1e1e' } as const
+
+/**
+ * @description The text colour that reads on a `#hex` fill as it is drawn: the fill mixed over `page` at its
+ *   opacity, then black or white, whichever contrasts more with that (WCAG relative luminance).
+ * @param fill - a fill value (`#ff8800`, `#f80/60`)
+ * @param page - the page's colour under the fill, `#rrggbb` (`pageColors`)
+ * @returns `#000000` or `#ffffff`; undefined for a theme colour's tint, and for a fill under half opacity
+ *   (mostly the page, which the theme's own text reads on)
+ */
+export function textOnFill(fill: string, page: string): string | undefined {
+	const { base, alpha } = parseColor(fill)
+	const color = fullHex(base)
+	const under = fullHex(page)
+	if (!color || !under || alpha < 50) return undefined
+	// Mixed as the browser composites: in sRGB, each channel weighted by the opacity.
+	const channel = (at: number) => (Number.parseInt(color.slice(at, at + 2), 16) * alpha + Number.parseInt(under.slice(at, at + 2), 16) * (100 - alpha)) / 100 / 255
+	// Relative luminance (WCAG): each channel made linear, weighted by how bright it looks.
+	const linear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+	const luminance = 0.2126 * linear(channel(1)) + 0.7152 * linear(channel(3)) + 0.0722 * linear(channel(5))
+	// (Where black and white text contrast equally: (L + 0.05) * (L + 0.05) = 1.05 * 0.05.)
+	return luminance > 0.179 ? '#000000' : '#ffffff'
+}
+
+/**
+ * @description The CSS text colour for a `#hex` fill (`textOnFill`) in whichever theme is shown: one colour
+ *   when light and dark pages agree, else a mix the theme decides, through `--oxidian-dark` (1 under
+ *   `.theme-dark`, 0 under `.theme-light`: `styles.css`), so a theme switch needs no redrawing.
+ * @returns undefined where `textOnFill` is (the theme's own text colour then)
+ */
+export function fillTextCss(fill: string): string | undefined {
+	const light = textOnFill(fill, pageColors.light)
+	const dark = textOnFill(fill, pageColors.dark)
+	if (!light || !dark) return undefined
+	return light === dark ? light : `color-mix(in srgb, ${dark} calc(var(--oxidian-dark, 0) * 100%), ${light})`
+}

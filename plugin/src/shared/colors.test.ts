@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { alphaOf, fillCss, isColor, parseColor, strokeCss, withAlpha } from './colors'
+import { alphaOf, fillCss, fillTextCss, isColor, pageColors, parseColor, strokeCss, textOnFill, withAlpha } from './colors'
 
 describe('colour values with an opacity', () => {
 	test('a value splits into its colour and opacity; without a suffix it is fully opaque and comes back whole', () => {
@@ -48,5 +48,29 @@ describe('colour values with an opacity', () => {
 		expect(fillCss('default/40')).toBe('color-mix(in srgb, var(--background-secondary) 40%, transparent)')
 		expect(fillCss('#00ff00/80')).toBe('color-mix(in srgb, #00ff00 80%, transparent)')
 		expect(fillCss('none')).toBe('none')
+	})
+})
+
+describe('text on a solid fill', () => {
+	// Mutant killed: the fill's own colour judged, not the colour drawn (grey at 60% over a white page is a
+	// light grey, and its white text read at about 2.4:1).
+	test('a see-through fill is judged as drawn: mixed over the page, light and dark, at 60% and 80%', () => {
+		const grey = (alpha: number, page: string) => textOnFill(`#6b7280/${alpha}`, page)
+		expect([grey(60, pageColors.light), grey(80, pageColors.light)]).toEqual(['#000000', '#000000'])
+		expect([grey(60, pageColors.dark), grey(80, pageColors.dark)]).toEqual(['#ffffff', '#ffffff'])
+		// Solid, the page doesn't matter.
+		expect([textOnFill('#6b7280', pageColors.light), textOnFill('#6b7280', pageColors.dark)]).toEqual(['#ffffff', '#ffffff'])
+	})
+
+	test('short hex reads; a theme colour, a fill under half opacity and `none` have none', () => {
+		expect(textOnFill('#ff0', pageColors.dark)).toBe('#000000')
+		expect(['red', '#000000/40', 'none'].map((fill) => textOnFill(fill, pageColors.light))).toEqual([undefined, undefined, undefined])
+	})
+
+	// Mutants killed: one theme's answer used for both; the theme switch wired the wrong way round.
+	test('in CSS: one colour where the themes agree, else a mix the theme flag decides (1 in a dark theme)', () => {
+		expect(fillTextCss('#6b7280')).toBe('#ffffff')
+		expect(fillTextCss('#6b7280/60')).toBe('color-mix(in srgb, #ffffff calc(var(--oxidian-dark, 0) * 100%), #000000)')
+		expect(fillTextCss('blue')).toBeUndefined()
 	})
 })

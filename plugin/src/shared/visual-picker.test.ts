@@ -71,21 +71,24 @@ describe('the picture', () => {
 		expect(host.querySelector('svg')!.getAttribute('viewBox')).toBe('0 0 188 98')
 	})
 
-	// Mutants killed: a pick's promise not waited for (the colour added later would not show until reopened);
-	// drawn again after the menu closed.
-	test('a pick that finishes later draws the picture again when it has', async () => {
+	// Mutants killed: tabs not naming the part they control; that part not a tab panel named by the open tab.
+	test('tabs control the part after them, a tab panel named by the open tab', () => {
 		const host = holder()
-		let chosen = ''
-		let finish = () => {}
-		const later = new Promise<void>((resolve) => (finish = resolve))
-		drawPicture(host, 'Fill', () => [letters(['a'], [], { isOn: (v) => v === chosen, pick: () => later })])
-		click(cellOf(host, 'A'))
-		chosen = 'a'
-		expect(cellOf(host, 'A').getAttribute('aria-checked')).toBe('false')
-		finish()
-		await later
-		await Promise.resolve()
-		expect(cellOf(host, 'A').getAttribute('aria-checked')).toBe('true')
+		drawPicture(host, 'Fill', () => [letters(['a', 'b'], [], { tabs: true, isOn: (v) => v === 'b' }), letters(['x'], [])])
+		const panel = host.querySelector('[role="tabpanel"]')!
+		expect(panel.querySelector('[aria-label="X"]')).not.toBeNull()
+		const tabs = [...host.querySelectorAll('[role="tab"]')]
+		expect(tabs.map((tab) => tab.getAttribute('aria-controls'))).toEqual([panel.id, panel.id])
+		expect(panel.getAttribute('aria-labelledby')).toBe(tabs[1].id)
+		expect(new Set([panel.id, tabs[0].id, tabs[1].id]).size).toBe(3)
+	})
+
+	// Mutant killed: an action ("Add colour…") read out as a radio, chosen or not, rather than as a button.
+	test('an action is read out as a button, with no chosen state', () => {
+		const host = holder()
+		drawPicture(host, 'Fill', () => [section<string>({ columns: 6, cell: { w: 30, h: 30 }, options: [{ value: 'add', label: 'Add colour…', draw: () => {}, action: true }], isOn: () => false, pick: () => {} })])
+		const add = cellOf(host, 'Add colour…')
+		expect([add.getAttribute('role'), add.hasAttribute('aria-checked')]).toEqual(['button', false])
 	})
 })
 
@@ -121,13 +124,14 @@ describe('removable options', () => {
 		expect(document.activeElement?.getAttribute('aria-label')).toBe('A')
 	})
 
-	// Mutants killed: the × picking the colour as well (its click reaching the cell); a right-click not removing.
-	test('its × and a right-click remove it, without picking it', () => {
+	// Mutant killed: the × picking the colour as well (its click reaching the cell). A right-click doesn't
+	// remove: Android fires it for a long press.
+	test('its × removes it, without picking it; a right-click (or a long press) doesn’t', () => {
 		const { host, left, picked } = removable(['a', 'b'])
 		click(cellOf(host, 'A').querySelector('.oxidian-picker-remove')!)
 		expect(left).toEqual(['b'])
 		cellOf(host, 'B').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }) as unknown as Event)
-		expect(left).toEqual([])
+		expect(left).toEqual(['b'])
 		expect(picked).toEqual([])
 	})
 
