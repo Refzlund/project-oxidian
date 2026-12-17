@@ -4,6 +4,7 @@
 	fix; then the five sub-pages, each with a line on where it stands.
 -->
 <script lang="ts">
+	import { MediaQuery } from 'svelte/reactivity'
 	import { goto } from '$app/navigation'
 	import AppLogo from '#lib/components/AppLogo.svelte'
 	import Icon from '#lib/components/Icon.svelte'
@@ -12,7 +13,8 @@
 	import { call } from '#lib/native/index.ts'
 	import type { WidgetKind } from '#lib/native/contract.ts'
 	import { askPermission } from '#lib/settings/actions.ts'
-	import { COLLAPSE, HERO, heroAt } from '#lib/settings/hero.ts'
+	import { COLLAPSE, HERO, heroAt, heroTransform, LOGO_BOX, STAGES } from '#lib/settings/hero.ts'
+	import { settleOnRelease } from '#lib/settings/hero-settle.ts'
 	import { aboutSummary, calendarSummary, remindersSummary, suggestionToShow, syncedText, vaultSummary, widgetsSummary } from '#lib/settings/home.ts'
 	import { updates } from '#lib/settings/updates.svelte.ts'
 	import SettingRow from '#lib/settings/ui/SettingRow.svelte'
@@ -23,15 +25,24 @@
 
 	/* ─────────────── The shrinking header ─────────────── */
 
-	let scrollY = $state(0)
+	// → KEY: where the webview can tie CSS animations to the scroll, they move the header in step with the page
+	//   (the script only hands them heroAt's two ends); elsewhere the script places each piece on every scroll.
+	// → GOTCHA: app.css turns every animation off for reduced motion, which would freeze the header expanded.
+	//   Following the finger isn't motion of its own, so then the script places it instead.
+	const reducedMotion = new MediaQuery('prefers-reduced-motion: reduce')
+	const scrollLinked = $derived(CSS.supports('animation-timeline: scroll()') && !reducedMotion.current)
+
 	let width = $state(384)
-	/** The title's width at its current size, measured. */
+	/** The title's width at its full size, measured (its transform doesn't change it). */
 	let titleWidth = $state(0)
-	const layout = $derived.by(() => {
-		// Text width grows with its size, so the measured width gives the width at the bar's 20 px.
-		const size = heroAt(scrollY, width, 0).title.size
-		return heroAt(scrollY, width, (titleWidth * 20) / size)
-	})
+	/** How far the page has scrolled (only the script-placed header reads it). */
+	let scrolled = $state(window.scrollY)
+
+	const expanded = $derived(heroAt(0, width, titleWidth))
+	const collapsed = $derived(heroAt(COLLAPSE, width, titleWidth))
+	const layout = $derived(scrollLinked ? null : heroAt(scrolled, width, titleWidth))
+
+	$effect(() => settleOnRelease(window))
 
 	/* ─────────────── "Not now" ─────────────── */
 
@@ -99,19 +110,45 @@
 	})
 </script>
 
-<svelte:window bind:scrollY />
+<svelte:window onscroll={() => (scrolled = window.scrollY)} />
 
-<header class="hero" style:height="{layout.height}px" bind:clientWidth={width}>
-	<div class="logo" style:left="{layout.logo.left}px" style:top="{layout.logo.top}px" style:width="{layout.logo.size}px" style:height="{layout.logo.size}px">
-		<AppLogo tiled={false} size={layout.logo.size} />
+<!--
+	The header's two ends go to the CSS animations as custom properties; `layout` (only without scroll-linked
+	animations) places each piece directly instead.
+-->
+<header
+	class="hero"
+	bind:clientWidth={width}
+	style:height="{HERO.bottom}px"
+	style:--collapse="{COLLAPSE}px"
+	style:--bull-done="{STAGES.bull.to * COLLAPSE}px"
+	style:--caption-gone="{STAGES.caption.to * COLLAPSE}px"
+	style:--divider-from="{STAGES.divider.from * COLLAPSE}px"
+	style:--logo-expanded={heroTransform(expanded.logo)}
+	style:--logo-collapsed={heroTransform(collapsed.logo)}
+	style:--title-expanded={heroTransform(expanded.title)}
+	style:--title-collapsed={heroTransform(collapsed.title)}
+	style:--caption-expanded="translateY({expanded.caption.y}px)"
+	style:--caption-collapsed="translateY({collapsed.caption.y}px)"
+>
+	<!-- The header's background: its bottom edge rises with the content until it is the bar's. -->
+	<div class="backdrop" style:transform={layout && `translateY(${layout.height - HERO.bottom}px)`}>
+		<div class="divider" style:opacity={layout?.divider}></div>
 	</div>
-	<h1 class="title" style:left="{layout.title.centre}px" style:top="{layout.title.top}px" style:font-size="{layout.title.size}px" bind:offsetWidth={titleWidth}>Settings</h1>
-	{#if layout.caption.opacity > 0 && status}
-		<p class="caption" class:supporter={app.supporter} style:top="{layout.caption.top}px" style:opacity={layout.caption.opacity}>
+	<div class="logo" style:width="{LOGO_BOX}px" style:height="{LOGO_BOX}px" style:transform={layout && heroTransform(layout.logo)}>
+		<AppLogo tiled={false} size={LOGO_BOX} />
+	</div>
+	<h1 class="title" style:font-size="{HERO.title}px" style:transform={layout && heroTransform(layout.title)} bind:offsetWidth={titleWidth}>Settings</h1>
+	{#if status}
+		<p
+			class="caption"
+			class:supporter={app.supporter}
+			style:transform={layout && `translateY(${layout.caption.y}px)`}
+			style:opacity={layout?.caption.opacity}
+		>
 			{app.supporter ? 'Thank you for supporting Project Oxidian!' : `Project Oxidian Companion · ${status.version}`}
 		</p>
 	{/if}
-	<div class="divider" style:opacity={layout.divider}></div>
 	<!-- Search stays at the top right however far the header has collapsed (centred in the bar). -->
 	<div class="search"><IconButton icon="search" label="Search settings" onclick={() => void goto('/settings/search')} /></div>
 </header>
@@ -157,7 +194,10 @@
 </main>
 
 <style>
-	/* The header stays put while the page scrolls under it; its height shrinks with the scroll (hero.ts). */
+	/*
+		The header stays put while the page scrolls under it (hero.ts). It keeps its full height; its background
+		rises with the content, and below the background it lets touches through to the cards.
+	*/
 	.hero {
 		position: fixed;
 		top: var(--safe-top);
@@ -165,22 +205,39 @@
 		right: var(--safe-right);
 		z-index: 10;
 		overflow: hidden;
+		pointer-events: none;
+	}
+	/* It takes touches, so a tap on the bar never reaches a card scrolled under it. */
+	.backdrop {
+		position: absolute;
+		inset: 0;
 		background: var(--bg);
+		pointer-events: auto;
+	}
+	/*
+		Placed by a transform from the top-left corner (heroTransform), at full size. Expanded until an animation
+		or the script moves it, so no frame shows a piece at the corner before the scroll timeline first ticks.
+	*/
+	.logo,
+	.title,
+	.caption {
+		position: absolute;
+		top: 0;
+		left: 0;
+		transform-origin: 0 0;
 	}
 	.logo {
-		position: absolute;
+		transform: var(--logo-expanded);
 	}
 	.title {
-		position: absolute;
+		transform: var(--title-expanded);
 		margin: 0;
-		transform: translateX(-50%);
 		font-weight: 700;
 		line-height: 1.3;
 		white-space: nowrap;
 	}
 	.caption {
-		position: absolute;
-		left: 0;
+		transform: var(--caption-expanded);
 		right: 0;
 		margin: 0;
 		padding: 0 16px;
@@ -196,6 +253,7 @@
 		position: absolute;
 		top: 6px;
 		right: 4px;
+		pointer-events: auto;
 	}
 	.divider {
 		position: absolute;
@@ -203,6 +261,89 @@
 		right: 0;
 		bottom: 0;
 		border-top: 1px solid color-mix(in srgb, var(--outline) 70%, transparent);
+		opacity: 0;
+	}
+
+	/*
+		Scroll-linked: each piece goes from its expanded end to its collapsed one over its stretch of the first
+		--collapse px of scroll (hero.ts' STAGES), straight, holding either end outside it. The same condition as
+		the script's `scrollLinked`.
+		→ GOTCHA: `animation-timeline` after the `animation` shorthand, which resets it.
+	*/
+	@supports (animation-timeline: scroll()) {
+		@media (prefers-reduced-motion: no-preference) {
+			.backdrop {
+				animation: backdrop-rise linear both;
+				animation-timeline: scroll(root block);
+				animation-range: 0px var(--collapse);
+			}
+			.divider {
+				animation: fade-in linear both;
+				animation-timeline: scroll(root block);
+				animation-range: var(--divider-from) var(--collapse);
+			}
+			.logo {
+				animation: logo-collapse linear both;
+				animation-timeline: scroll(root block);
+				animation-range: 0px var(--bull-done);
+			}
+			.title {
+				animation: title-collapse linear both;
+				animation-timeline: scroll(root block);
+				animation-range: 0px var(--collapse);
+			}
+			.caption {
+				animation:
+					caption-rise linear both,
+					fade-out linear both;
+				animation-timeline: scroll(root block), scroll(root block);
+				animation-range:
+					0px var(--collapse),
+					0px var(--caption-gone);
+			}
+		}
+	}
+	@keyframes backdrop-rise {
+		to {
+			transform: translateY(calc(-1 * var(--collapse)));
+		}
+	}
+	@keyframes logo-collapse {
+		from {
+			transform: var(--logo-expanded);
+		}
+		to {
+			transform: var(--logo-collapsed);
+		}
+	}
+	@keyframes title-collapse {
+		from {
+			transform: var(--title-expanded);
+		}
+		to {
+			transform: var(--title-collapsed);
+		}
+	}
+	@keyframes caption-rise {
+		from {
+			transform: var(--caption-expanded);
+		}
+		to {
+			transform: var(--caption-collapsed);
+		}
+	}
+	@keyframes fade-in {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+	@keyframes fade-out {
+		to {
+			opacity: 0;
+		}
 	}
 	.menu {
 		max-width: 720px;
