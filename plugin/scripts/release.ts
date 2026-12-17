@@ -46,7 +46,7 @@ try {
 	await Bun.write(versionsPath, JSON.stringify(versions, null, '\t') + '\n');
 	await Bun.write(
 		join(dir, 'README.md'),
-		`<img src="app/src-tauri/icons/icon-source.svg" alt="Project Oxidian logo" width="128" align="right" />
+		`<img src="logo/svg/oxidian-bull.svg" alt="Project Oxidian logo" height="160" align="right" />
 
 # Project Oxidian
 
