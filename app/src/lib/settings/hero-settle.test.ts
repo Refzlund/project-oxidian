@@ -67,35 +67,200 @@ describe('the gesture’s direction', () => {
 })
 
 describe('settling on release', () => {
-	/** A window stand-in: scrolling it and lifting fingers fire the listeners the page would get. */
+	/**
+	 * A window stand-in: scrolling it and lifting fingers fire the listeners the page would get. Its clock and its
+	 * animation frames only move when a test moves them; an instant scroll moves the page (and fires `scroll`).
+	 */
 	function fakeWindow(options: { scrollEnd: boolean; reducedMotion?: boolean; scrollY?: number }) {
 		const listeners = new Map<string, Set<(event: Event) => void>>()
 		const scrolls: ScrollToOptions[] = []
-		const win = {
-			scrollY: options.scrollY ?? 0,
-			scrollTo: (to: ScrollToOptions) => void scrolls.push(to),
-			addEventListener: (type: string, listener: (event: Event) => void) => void listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)),
-			removeEventListener: (type: string, listener: (event: Event) => void) => void listeners.get(type)?.delete(listener),
-			matchMedia: (query: string) => ({ matches: query.includes('reduce') && !!options.reducedMotion })
-		}
-		if (options.scrollEnd) Object.assign(win, { onscrollend: null })
+		let frames = new Map<number, (now: number) => void>()
+		let nextFrame = 1
+		const clock = { now: 0 }
 		const fire = (type: string, event = {} as Event) => {
 			for (const listener of listeners.get(type) ?? []) listener(event)
 		}
+		const win = {
+			scrollY: options.scrollY ?? 0,
+			scrollTo: (to: ScrollToOptions) => {
+				scrolls.push(to)
+				if (to.behavior !== 'instant') return
+				win.scrollY = to.top ?? win.scrollY
+				fire('scroll')
+			},
+			addEventListener: (type: string, listener: (event: Event) => void) => void listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)),
+			removeEventListener: (type: string, listener: (event: Event) => void) => void listeners.get(type)?.delete(listener),
+			matchMedia: (query: string) => ({ matches: query.includes('reduce') && !!options.reducedMotion }),
+			performance: { now: () => clock.now },
+			requestAnimationFrame: (callback: (now: number) => void) => {
+				frames.set(nextFrame, callback)
+				return nextFrame++
+			},
+			cancelAnimationFrame: (id: number) => void frames.delete(id),
+			document: { documentElement: { style: { overflow: '' } } }
+		}
+		if (options.scrollEnd) Object.assign(win, { onscrollend: null })
 		return {
 			win: win as unknown as SettleWindow,
 			scrolls,
 			listeners,
+			clock,
+			/** The root's overflow: 'hidden' while touch can't scroll the page. */
+			overflow: () => win.document.documentElement.style.overflow,
 			scrollTo(...positions: number[]) {
 				for (const y of positions) {
 					win.scrollY = y
 					fire('scroll')
 				}
 			},
-			fingers: (count: number) => fire(count ? 'touchstart' : 'touchend', { touches: { length: count } } as unknown as Event),
+			/** A finger dragging the page through `steps` ([ms, px] apart from the last), then lifting. */
+			swipe(...steps: [number, number][]) {
+				this.fingers(1)
+				for (const [ms, y] of steps) {
+					clock.now += ms
+					this.scrollTo(y)
+				}
+				this.fingers(0)
+			},
+			/** Runs the animation frames, `ms` apart, until none is asked for (at most `limit`). */
+			runFrames(ms = 16, limit = 100) {
+				for (let i = 0; i < limit && frames.size; i++) {
+					clock.now += ms
+					const due = frames
+					frames = new Map()
+					for (const callback of due.values()) callback(clock.now)
+				}
+			},
+			now: () => win.scrollY,
+			fingers: (count: number) => fire(count ? 'touchstart' : 'touchend', { type: count ? 'touchstart' : 'touchend', touches: { length: count } } as unknown as Event),
+			cancel: () => fire('touchcancel', { type: 'touchcancel', touches: { length: 0 } } as unknown as Event),
 			scrollEnd: () => fire('scrollend')
 		}
 	}
+
+	test('a quick swipe that would run out part-way glides straight on to the end, at once', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		// 700 px/s down from the top: its momentum would stop about 100 px in, part-way.
+		page.swipe([16, 11], [16, 22], [16, 33])
+		expect(page.overflow()).toBe('hidden')
+		page.runFrames()
+		expect(page.now()).toBe(COLLAPSE)
+		expect(page.overflow()).toBe('')
+		// One glide, every step forward, and no waiting for the scroll to end first.
+		const steps = page.scrolls.map((s) => s.top as number)
+		expect(page.scrolls.every((s) => s.behavior === 'instant')).toBe(true)
+		expect(steps.every((y, i) => i === 0 || y >= steps[i - 1])).toBe(true)
+		page.scrollEnd()
+		expect(page.scrolls.some((s) => s.behavior === 'smooth')).toBe(false)
+	})
+
+	test('a quick little swipe from the bar that would fall short of the middle springs back to the bar', () => {
+		const page = fakeWindow({ scrollEnd: true, scrollY: COLLAPSE })
+		settleOnRelease(page.win)
+		// 375 px/s up: its momentum would stop about 30 px above the bar, under 30% of the way.
+		page.swipe([16, COLLAPSE - 6], [16, COLLAPSE - 12])
+		page.runFrames()
+		expect(page.now()).toBe(COLLAPSE)
+	})
+
+	test('a swipe that would stop in the middle goes its own way, even past half-way', () => {
+		const page = fakeWindow({ scrollEnd: true, scrollY: COLLAPSE })
+		settleOnRelease(page.win)
+		// About 460 px/s up from the bar: its momentum would stop about 63% of the way, still more collapsed than not.
+		page.swipe([16, COLLAPSE - 7.33], [16, COLLAPSE - 14.67], [16, COLLAPSE - 22])
+		page.runFrames()
+		expect(page.now()).toBe(0)
+	})
+
+	test('a swipe that would carry past either end is left to its own momentum', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		// 2500 px/s down: well past the bar, into the list.
+		page.swipe([16, 40], [16, 80])
+		page.runFrames()
+		expect(page.overflow()).toBe('')
+		expect(page.scrolls).toEqual([])
+	})
+
+	test('scrolling that ends while it glides doesn’t start a second glide', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		page.runFrames(16, 3)
+		page.scrollEnd()
+		page.runFrames()
+		expect(page.scrolls.some((s) => s.behavior === 'smooth')).toBe(false)
+		expect(page.now()).toBe(COLLAPSE)
+	})
+
+	test('the glide carries on from where the finger lifted: no jump, and every step between there and the end', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		page.runFrames()
+		const steps = page.scrolls.map((s) => s.top as number)
+		// The first frame moves on by about a frame of the swipe's 690 px/s, not more.
+		expect(steps[0]).toBeGreaterThan(33)
+		expect(steps[0]).toBeLessThan(33 + 20)
+		expect(steps.every((y) => y >= 33 && y <= COLLAPSE)).toBe(true)
+	})
+
+	test('a finger that stops the glide and lifts without moving lets it settle then', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		page.runFrames(16, 3)
+		page.fingers(1)
+		page.fingers(0)
+		expect(page.scrolls.at(-1)).toEqual({ top: COLLAPSE, behavior: 'smooth' })
+	})
+
+	test('a cancelled touch is no swipe: the page settles when it comes to rest instead', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		page.fingers(1)
+		for (const [ms, y] of [
+			[16, 11],
+			[16, 22],
+			[16, 33]
+		]) {
+			page.clock.now += ms
+			page.scrollTo(y)
+		}
+		page.cancel()
+		page.runFrames()
+		expect(page.overflow()).toBe('')
+		expect(page.scrolls).toEqual([])
+	})
+
+	test('a finger touching down stops the glide where it is and gives scrolling back', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		page.runFrames(16, 3)
+		const where = page.now()
+		page.fingers(1)
+		page.runFrames()
+		expect(page.now()).toBe(where)
+		expect(page.overflow()).toBe('')
+	})
+
+	test('with reduced motion a short swipe jumps to the end instead', () => {
+		const page = fakeWindow({ scrollEnd: true, reducedMotion: true })
+		settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		expect(page.scrolls).toEqual([{ top: COLLAPSE, behavior: 'auto' }])
+		expect(page.overflow()).toBe('')
+	})
+
+	test('stopping mid-glide gives scrolling back', () => {
+		const page = fakeWindow({ scrollEnd: true })
+		const stop = settleOnRelease(page.win)
+		page.swipe([16, 11], [16, 22], [16, 33])
+		stop()
+		expect(page.overflow()).toBe('')
+	})
 
 	test('a pull past the middle that comes to rest glides on to collapsed', () => {
 		const page = fakeWindow({ scrollEnd: true })
