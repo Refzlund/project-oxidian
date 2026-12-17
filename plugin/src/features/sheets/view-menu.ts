@@ -15,6 +15,7 @@ import { Menu, type MenuItem } from 'obsidian'
 import { toggleFormulaBar, toggleFramePart } from './commands'
 import { showsFramePart, type SheetFramePart } from './model'
 import type { SheetSession } from './session.svelte'
+import { checkedMenuItem } from '../../shared/checked-menu-item'
 
 /** One View toggle: its command, its menu item, and what it switches. */
 interface ViewToggle {
@@ -74,7 +75,9 @@ export const viewCommands = viewToggles.map((toggle) => ({
 }))
 
 /**
- * The View toggles as ticked items in one section of a menu.
+ * The View toggles as ticked items in one section of a menu, read out as checkboxes (`checkedMenuItem`).
+ * In a note this person may only read, what is saved on the sheet is shown but disabled: the session refuses the
+ * change, and an item that does nothing when clicked reads as broken. The formula bar, this device's own, still switches.
  * @param tab - a tab's menu: that tab's id, and only what is saved on a sheet is offered; absent, the sheet shown
  *   and the device's formula bar too
  */
@@ -84,14 +87,10 @@ export function addViewItems(menu: Menu, session: SheetSession, section: string,
 		if (tab !== undefined && !toggle.perSheet) continue
 		const shown = toggle.shown(session, sheetId)
 		if (shown === null) continue
-		menu.addItem((item) =>
-			item
-				.setTitle(toggle.title)
-				.setIcon(toggle.icon)
-				.setSection(section)
-				.setChecked(shown)
-				.onClick(() => toggle.toggle(session, sheetId))
-		)
+		menu.addItem((item) => {
+			checkedMenuItem(item.setTitle(toggle.title).setIcon(toggle.icon).setSection(section), shown)
+			item.setDisabled(toggle.perSheet && session.readOnly).onClick(() => toggle.toggle(session, sheetId))
+		})
 	}
 }
 

@@ -346,6 +346,7 @@ describe('the View toggles', () => {
 					setIcon: () => item,
 					setSection: (section: string) => ((made.section = section), item),
 					setChecked: (checked: boolean) => ((made.checked = checked), item),
+					setDisabled: () => item,
 					onClick: (run: () => void) => ((made.click = run), item)
 				}
 				build(item)

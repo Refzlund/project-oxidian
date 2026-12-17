@@ -119,8 +119,16 @@ describe('drawn in the grid', () => {
 		})
 		SheetSession = (await svelte.load<{ SheetSession: typeof SheetSession }>('session')).SheetSession
 		GridView = (await svelte.load<{ GridView: typeof GridView }>('grid-view')).GridView
+		// The plugin's own stylesheet, so a row's drawn border is read as the page computes it.
+		styles = doc.createElement('style')
+		styles.textContent = await Bun.file(`${import.meta.dir}/../../../styles.css`).text()
+		doc.head.appendChild(styles)
 	})
-	afterAll(() => svelte.remove())
+	afterAll(() => {
+		styles.remove()
+		svelte.remove()
+	})
+	let styles: HTMLStyleElement
 
 	/**
 	 * A sheet with text in A1 and a border under B2 (the user's own), its first row frozen and B2 selected, shown in a
@@ -148,9 +156,18 @@ describe('drawn in the grid', () => {
 		const rowStyles = () => [...page.querySelectorAll('.oxidian-sheet-row')].map((row) => row.getAttribute('style') ?? '')
 		const cellStyle = (row: number, col: number) => page.querySelector(`[id$="-${row}-${col}"]`)?.getAttribute('style') ?? ''
 		const paneClass = () => page.querySelector('.oxidian-sheet-pane')?.getAttribute('class') ?? ''
+		/** Each drawn row's bottom border width, as the stylesheet computes it. */
+		const rowBorders = () => [...page.querySelectorAll('.oxidian-sheet-row')].map((row) => (window as unknown as Window).getComputedStyle(row as never).borderBottomWidth)
+		/** The pane's own size, as set on it. */
+		const paneSize = () => {
+			const el = page.querySelector<HTMLElement>('.oxidian-sheet-pane')
+			return { width: el?.style.width, height: el?.style.height }
+		}
 		return {
 			count,
 			rowStyles,
+			rowBorders,
+			paneSize,
 			cellStyle,
 			paneClass,
 			remove() {
@@ -162,12 +179,13 @@ describe('drawn in the grid', () => {
 
 	/** The column letters, row numbers and select-all corners drawn in all four panes. */
 	function headingsOf(view: Grid) {
-		const out = { letters: 0, numbers: 0, corners: 0 }
+		const out = { letters: 0, numbers: 0, corners: 0, headerRows: 0 }
 		for (const pane of ['corner', 'top', 'left', 'main'] as const) {
 			const drawn = draw(view, pane)
 			out.letters += drawn.count('.oxidian-sheet-col-header')
 			out.numbers += drawn.count('.oxidian-sheet-row-header')
 			out.corners += drawn.count('.oxidian-sheet-corner-button')
+			out.headerRows += drawn.count('.oxidian-sheet-header-row, .oxidian-sheet-header-line')
 			drawn.remove()
 		}
 		return out
@@ -177,7 +195,11 @@ describe('drawn in the grid', () => {
 		const { view } = sheetHiding()
 		const main = draw(view, 'main')
 		expect(main.count('.oxidian-sheet-vline')).toBeGreaterThan(0)
-		expect(main.rowStyles().some((style) => style.includes('transparent'))).toBe(false)
+		const borders = main.rowBorders()
+		expect(borders.length).toBeGreaterThan(0)
+		// (happy-dom computes no width from the shorthand `1px solid var(…)`; what matters is that none is taken away.)
+		expect(borders.includes('0px')).toBe(false)
+		expect(main.paneClass()).not.toContain('is-gridless')
 		main.remove()
 	})
 
@@ -187,7 +209,9 @@ describe('drawn in the grid', () => {
 		expect(main.count('.oxidian-sheet-vline')).toBe(0)
 		const rows = main.rowStyles()
 		expect(rows.length).toBeGreaterThan(0)
-		expect(rows.every((style) => /border-bottom-color:\s*transparent/.test(style))).toBe(true)
+		// (Its width, not its colour: forced-colors mode repaints a transparent border.)
+		expect(main.paneClass()).toContain('is-gridless')
+		expect(main.rowBorders().every((width) => width === '0px')).toBe(true)
 		expect(main.cellStyle(1, 1)).toContain('var(--color-red)')
 		expect(main.count('.oxidian-sheet-outline.is-active')).toBe(1)
 		expect(main.count('.oxidian-sheet-outline.is-selection')).toBe(1)
@@ -203,15 +227,16 @@ describe('drawn in the grid', () => {
 
 	test('shown, the headings are drawn and take their room', () => {
 		const { view } = sheetHiding()
-		expect(headingsOf(view)).toMatchObject({ letters: expect.any(Number), numbers: expect.any(Number), corners: 1 })
-		expect(headingsOf(view).letters * headingsOf(view).numbers).toBeGreaterThan(0)
+		const { letters, numbers, corners, headerRows } = headingsOf(view)
+		expect([letters > 0, numbers > 0, corners, headerRows > 0]).toEqual([true, true, 1, true])
 		expect(view.rectOf({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } })).toMatchObject({ x: 46, y: 24 })
 		expect(view.hit(5, 5).region).toBe('corner')
 	})
 
 	test('hidden, no row number, column letter or corner is drawn, and the cells start at the edge (mutant: headers drawn, or their room kept)', () => {
 		const { view } = sheetHiding('headings')
-		expect(headingsOf(view)).toEqual({ letters: 0, numbers: 0, corners: 0 })
+		// (No empty header row either, which a screen reader would still be handed.)
+		expect(headingsOf(view)).toEqual({ letters: 0, numbers: 0, corners: 0, headerRows: 0 })
 		expect(view.rectOf({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } })).toMatchObject({ x: 0, y: 0 })
 		expect(view.layout.width).toBe(view.layout.cols.total)
 		// A press at the top-left corner lands on A1, not on a corner that isn't there.
@@ -239,6 +264,39 @@ describe('drawn in the grid', () => {
 		view.charts.beginPlacing(chart, 'move', 0, 0)
 		view.charts.place(0, 0)
 		expect(view.charts.placing?.anchor).toMatchObject({ cell: 'B2', dx: 0, dy: 0 })
+		// The gridlines: column A's right edge, and the scrolling rows starting under the frozen one.
+		expect(view.gridlines('main')[0]).toBe(100 - 1)
+		expect(view.rowSpan('main').top).toBe(24)
+		// A press inside B3 (not just near the corner) finds B3.
+		expect(view.hit(120, 60)).toEqual({ region: 'cell', row: 2, col: 1 })
+		// The frozen row's pane is the frozen row's height, the left pane (no frozen columns) nothing wide.
+		const top = draw(view, 'top')
+		expect(top.paneSize().height).toBe('24px')
+		top.remove()
+		const left = draw(view, 'left')
+		expect(left.paneSize().width).toBe('0px')
+		left.remove()
+	})
+
+	test('hidden headings: a scroll back to a cell, a peer’s name tag and a lone active cell are placed from the edge too (mutant: the letters’ room kept there)', () => {
+		const { session, view } = sheetHiding('headings')
+		// Scrolled past B3: bringing it back puts it right under the frozen row, at the left edge.
+		const scrolledTo: unknown[] = []
+		view.scroller = { clientHeight: 600, clientWidth: 1000, scrollTo: (to: unknown) => scrolledTo.push(to) } as never
+		view.scroll = { top: 240, left: 300 }
+		view.reveal({ row: 2, col: 1 })
+		expect(scrolledTo).toEqual([{ top: 24, left: 100 }])
+
+		// Someone else on B3: their tag fits above it, under the frozen row.
+		const peer = { id: 7, name: 'Peer', color: '#3949ab', place: { kind: 'sheet', sheet: 's1', ranges: [{ r1: 2, c1: 1, r2: 2, c2: 1 }], row: 2, col: 1, editing: false } }
+		const watched = new (GridView as unknown as new (session: Session, options: { peers: () => unknown[] }) => Grid)(session, { peers: () => [peer] })
+		watched.viewport = { width: 1000, height: 600 }
+		expect(watched.peerMarks[0]?.tag?.top).toBe(48 - 16)
+
+		// Every column frozen: the scrolling pane has none to draw, and still holds the active cell, past them.
+		session.apply((s) => ({ ...s, sheets: [{ ...s.sheets[0], frozenRows: 0, frozenCols: 26 }] }))
+		session.select({ row: 2, col: 30 })
+		expect(view.rowsIn('main').map((row) => [row.row, row.top])).toEqual([[2, 48]])
 	})
 
 	test('hiding the headings keeps the gridlines, and hiding the gridlines keeps the headings', () => {
@@ -278,6 +336,6 @@ describe('drawn in the grid', () => {
 		const main = draw(embedded, 'main')
 		expect(main.count('.oxidian-sheet-vline')).toBe(0)
 		main.remove()
-		expect(headingsOf(embedded)).toEqual({ letters: 0, numbers: 0, corners: 0 })
+		expect(headingsOf(embedded)).toEqual({ letters: 0, numbers: 0, corners: 0, headerRows: 0 })
 	})
 })

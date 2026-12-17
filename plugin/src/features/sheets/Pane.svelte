@@ -72,7 +72,7 @@
 {/snippet}
 
 <div
-	class={['oxidian-sheet-pane', `is-${pane}`, { 'has-frozen-rows': showsColumns && layout.frozenRows > 0, 'has-frozen-cols': showsRows && layout.frozenCols > 0 }]}
+	class={['oxidian-sheet-pane', `is-${pane}`, { 'has-frozen-rows': showsColumns && layout.frozenRows > 0, 'has-frozen-cols': showsRows && layout.frozenCols > 0, 'is-gridless': !layout.gridlines }]}
 	style:width={`${width}px`}
 	style:height={`${height}px`}
 	role="presentation"
@@ -82,16 +82,7 @@
 	{/each}
 
 	{#each rows as row (row.row)}
-		<!-- (A row's bottom edge is its gridline: kept in its place, only not drawn, while the sheet hides its gridlines.) -->
-		<div
-			class="oxidian-sheet-row"
-			role="row"
-			aria-rowindex={row.row + 2}
-			style:top={`${row.top}px`}
-			style:height={`${row.height}px`}
-			style:width={`${width}px`}
-			style:border-bottom-color={layout.gridlines ? undefined : 'transparent'}
-		>
+		<div class="oxidian-sheet-row" role="row" aria-rowindex={row.row + 2} style:top={`${row.top}px`} style:height={`${row.height}px`} style:width={`${width}px`}>
 			{#each row.cells as cell (cell.key)}
 				<div
 					id={cell.id}
@@ -151,7 +142,8 @@
 		</div>
 	{/each}
 
-	{#if showsColumns}
+	<!-- (Hidden headings: no header row at all, so a screen reader isn't handed an empty one.) -->
+	{#if showsColumns && layout.headings}
 		<div class="oxidian-sheet-header-row" role="row" aria-rowindex={1} style:width={`${width}px`}>
 			{#each columnHeaders as header (header.index)}
 				<div

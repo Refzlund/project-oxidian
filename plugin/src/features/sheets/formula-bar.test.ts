@@ -132,4 +132,25 @@ describe('the formula bar drawn', () => {
 		unmount()
 		page.remove()
 	})
+
+	test('hidden, it is drawn while the typing moves into it, and goes again when the typing ends (mutant: the component reads the stored choice)', () => {
+		const choice = new FormulaBarChoice(storage({ 'oxidian-sheet-formula-bar': false }))
+		const session = new SheetSession({ openLink() {}, notify() {}, formulaBar: choice })
+		session.load(spreadsheetWith({ A1: '1' }), true)
+		const input = { session, view: { session }, assist: { suggestions: [], links: [], braces: [], entries: [] }, useEditor: () => () => {}, onEditorKeyDown() {} }
+		const page = doc.createElement('div')
+		doc.body.appendChild(page)
+		const unmount = svelte.mount('FormulaBar', page, { input })
+		const field = () => page.querySelectorAll('.oxidian-sheet-formula-field').length
+		expect(field()).toBe(0)
+		session.startEdit({ text: '=' })
+		session.editIn('bar')
+		svelte.flush()
+		expect(field()).toBe(1)
+		session.commitEdit(null)
+		svelte.flush()
+		expect(field()).toBe(0)
+		unmount()
+		page.remove()
+	})
 })

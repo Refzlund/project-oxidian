@@ -16,6 +16,10 @@ class ItemStandIn {
 	checked: boolean | null = null
 	click: ((event: unknown) => void) | null = null
 	submenu: MenuStandIn | null = null
+	disabled = false
+	/** The item's element, as far as its attributes go. */
+	attributes = new Map<string, string>()
+	dom = { setAttribute: (name: string, value: string) => void this.attributes.set(name, value) }
 	constructor(readonly submenus: boolean) {}
 	setTitle(title: unknown) {
 		this.title = title
@@ -34,6 +38,10 @@ class ItemStandIn {
 		return this
 	}
 	setWarning() {
+		return this
+	}
+	setDisabled(disabled: boolean) {
+		this.disabled = disabled
 		return this
 	}
 	onClick(run: (event: unknown) => void) {
@@ -138,6 +146,33 @@ describe('the View items', () => {
 		const next = new MenuStandIn()
 		addViewItems(next as never, session, 'view')
 		expect(ticks(next)).toEqual(['Show gridlines: false', 'Show headings: false', 'Show formula bar: false'])
+	})
+
+	test('read out as checkboxes, on or off as ticked (mutant: `setChecked` alone)', () => {
+		const { session } = sessionOn()
+		session.apply((s) => ({ ...s, sheets: s.sheets.map((sheet) => (sheet.sheet === 's1' ? { ...sheet, headings: false as const } : sheet)) }))
+		const menu = new MenuStandIn()
+		addViewItems(menu as never, session, 'view')
+		expect(menu.items.map((item) => `${item.attributes.get('role')} ${item.attributes.get('aria-checked')}`)).toEqual([
+			'menuitemcheckbox true',
+			'menuitemcheckbox false',
+			'menuitemcheckbox true'
+		])
+	})
+
+	test('in a note this person may only read: gridlines and headings shown but disabled, the device’s formula bar still on offer (mutant: all enabled)', () => {
+		const { session } = sessionOn()
+		session.live = { readOnly: true } as never
+		const menu = new MenuStandIn()
+		addViewItems(menu as never, session, 'view')
+		expect(menu.items.map((item) => `${String(item.title)}: ${item.disabled ? 'disabled' : 'enabled'}`)).toEqual([
+			'Show gridlines: disabled',
+			'Show headings: disabled',
+			'Show formula bar: enabled'
+		])
+		const writable = new MenuStandIn()
+		addViewItems(writable as never, sessionOn().session, 'view')
+		expect(writable.items.some((item) => item.disabled)).toBe(false)
 	})
 
 	test('without a formula bar choice (a host with none), no formula bar item', () => {

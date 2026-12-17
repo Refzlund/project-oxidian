@@ -121,9 +121,9 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
 }))
-/** The most each read-only table drawn may grow to, in px, in the order they were drawn. */
-const tableHeights: number[] = []
-mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: (_target: unknown, _session: unknown, _area: unknown, maxHeight: number) => (tableHeights.push(maxHeight), () => {}) }))
+/** What each read-only table drawn reads as the most it may grow to, in px, in the order they were drawn. */
+const tableHeights: (() => number)[] = []
+mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: (_target: unknown, _session: unknown, _area: unknown, maxHeight: () => number) => (tableHeights.push(maxHeight), () => {}) }))
 mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
 mock.module('./SheetChartView.svelte', () => ({ default: {} }))
 // A chart embed mounts its component through Svelte; nothing is drawn here.
@@ -298,13 +298,21 @@ describe('an embed of a sheet hiding its headings', () => {
 		const capWith = async (extra: object) => {
 			const note = `---\noxidian-sheet: true\n---\n${format.sheetBlock({ ...spreadsheetWith({ A1: '1' }), sheets: [{ sheet: 's1', name: 'Old', order: 0, ...extra }] })}\n`
 			await embed(fakeVault({ Budget: { text: note, frontmatter: { 'oxidian-sheet': true } } }))
-			return tableHeights.at(-1)!
+			return tableHeights.at(-1)!()
 		}
 		const shown = await capWith({})
 		// (15 rows shown, the vault's setting, at 24px, under 24px of letters and over 16px of scrollbar and borders.)
 		expect(shown).toBe(24 + 15 * 24 + 16)
 		expect(await capWith({ headings: false })).toBe(shown - 24)
 		expect(await capWith({ gridlines: false })).toBe(shown)
+	})
+
+	test('hidden or shown while the embed is open, it is read again: the table follows (mutant: worked out once, as drawn)', async () => {
+		const { session } = await embed(fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } }))
+		const maxHeight = tableHeights.at(-1)!
+		const shown = maxHeight()
+		session.load({ ...session.spreadsheet, sheets: session.spreadsheet.sheets.map((sheet) => ({ ...sheet, headings: false as const })) })
+		expect(maxHeight()).toBe(shown - 24)
 	})
 })
 
