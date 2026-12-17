@@ -1,4 +1,5 @@
 import { Menu } from 'obsidian'
+import { pickerTooltips } from './picker-tooltip'
 
 const ns = 'http://www.w3.org/2000/svg'
 
@@ -116,6 +117,8 @@ export function pickerMenu(label: string, sections: () => PickerSection<unknown>
 	menu.register(() => {
 		const active = doc.activeElement
 		if (opener?.isConnected && (!active || active === doc.body || host.contains(active))) opener.focus({ preventScroll: true })
+		// (Obsidian hides its tooltips on pointer events only, and Escape closes the menu with none.)
+		picture.hideTooltip()
 	})
 	return menu
 }
@@ -126,6 +129,8 @@ export interface PickerPicture {
 	onKey(e: KeyboardEvent): boolean
 	/** Puts the focus on the current choice (a menu opened from the keyboard). */
 	focusCurrent(): void
+	/** Takes away the tooltip naming a part (and one waiting to show): the menu is closing. */
+	hideTooltip(): void
 }
 
 /** One drawn part of the picture, where it is (its centre, for the arrow keys) and what it does. */
@@ -152,10 +157,13 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 	const doc = host.ownerDocument
 	const uid = `oxidian-picker-${++pictures}`
 	let cells: DrawnCell[] = []
+	const tooltips = pickerTooltips(host)
 
 	const draw = (focusKey: string | null) => {
 		// (Kept in the picture only if it was there: a mouse pick leaves keys with the drawing.)
 		const hadFocus = host.contains(doc.activeElement)
+		// (The part it named may be gone or another; the focus, put back below, shows its own.)
+		tooltips.hide()
 		host.replaceChildren()
 		const parts = sections()
 		const rowsOf = (s: PickerSection<unknown>) => Math.max(s.rows ?? 0, Math.ceil(s.options.length / s.columns))
@@ -169,6 +177,10 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 		})
 		height += pad - gap
 		const svg = svgEl('svg', { class: 'oxidian-picker', width: width * scale, height: height * scale, viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': label }, host)
+		// → GOTCHA: Obsidian's automatic tooltip throws on an SVG element with an `aria-label` (every part here has
+		//   one, for screen readers): it's turned off for the picture and all in it, and `pickerTooltips` shows
+		//   the names instead (see there).
+		svg.style.setProperty('--no-tooltip', 'true')
 		cells = []
 		/** The ids of a tab and of the panel a tabs section's tabs control (the section after it). */
 		const tabId = (si: number, i: number) => `${uid}-tab-${si}-${i}`
@@ -271,7 +283,7 @@ export function drawPicture(host: HTMLElement, label: string, sections: () => Pi
 			e.stopPropagation()
 		}
 	})
-	return { onKey, focusCurrent: () => cells.find((c) => c.el.getAttribute('tabindex') === '0')?.el.focus() }
+	return { onKey, focusCurrent: () => cells.find((c) => c.el.getAttribute('tabindex') === '0')?.el.focus(), hideTooltip: tooltips.hide }
 }
 
 /**

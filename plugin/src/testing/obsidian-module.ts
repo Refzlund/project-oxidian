@@ -32,6 +32,7 @@ mock.module('obsidian', () => ({
 	AbstractInputSuggest: Inert,
 	Component: Inert,
 	debounce: (fn: () => void) => Object.assign(fn, { cancel() {}, run() {} }),
+	displayTooltip: () => {},
 	EditorSuggest: EditorSuggestStandIn,
 	editorInfoField: {},
 	editorLivePreviewField: {},
