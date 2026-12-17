@@ -45,6 +45,21 @@ export function drawnElements(
 /** What Select all selects (Ctrl+A and the menu's): every element but comment pins, which are never selected, and locked ones. */
 export const selectableIds = (elements: readonly DrawingElement[]): Set<string> => new Set(canvasElements(elements).filter((el) => !el.locked).map((el) => el.id))
 
+/**
+ * @description A selection without locked elements: the same set when none in it is locked, so keeping a
+ *   selection up to date changes nothing until something in it is locked (by this person's undo, or another's
+ *   change). The one rule that keeps every key, menu and panel from acting on a locked element, however it
+ *   came to be selected.
+ */
+export function withoutLocked(selected: Set<string>, elements: readonly DrawingElement[]): Set<string> {
+	if (!selected.size) return selected
+	const locked = elements.filter((el) => el.locked && selected.has(el.id))
+	if (!locked.length) return selected
+	const out = new Set(selected)
+	for (const el of locked) out.delete(el.id)
+	return out
+}
+
 /** What copying, cutting or duplicating takes of `ids`: those elements, never a pin (pins come along by `copiesWithPins`). */
 export const copiedElements = (elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] => canvasElements(elements).filter((el) => ids.has(el.id))
 

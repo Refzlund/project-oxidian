@@ -1,4 +1,6 @@
 import type { ChartDefinition } from '../charts/definition'
+import { detectDelimiter } from '../sheets/csv'
+import { withDecimalPoint } from '../sheets/decimal-comma'
 import { defaultChartSize } from './chart-element'
 import type { Point } from './geometry'
 import type { ChartElement } from './model'
@@ -15,6 +17,10 @@ import type { ChartElement } from './model'
 	  commas has the shape of a CSV now and then; it never has the numbers.
 	→ GOTCHA: in CSV a comma separates cells, so `1,234` unquoted is two cells. Thousands separators are
 	  read only where a comma can't be a separator: in tab-separated data and inside quotes.
+	→ NOTE: decimal commas (`12,5`, `1.234,5`, as Danish and German sheets copy them) are read as the
+	  spreadsheet's import reads them (`sheets/decimal-comma.ts`): in `;`-separated data, and in
+	  tab-separated data that shows a decimal comma somewhere. A tab-separated `1.250` with no other sign
+	  is still 1.25: nothing in it tells the two apart.
 */
 
 /** One cell as read: a number, text, or null for an empty cell. */
@@ -30,13 +36,20 @@ const plain = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i
  * @param thousands - whether commas grouping digits in threes may be read as thousands separators
  * @param quoted - whether it was in quotes (its spaces are then its own, not trimmed)
  */
-function cellValue(raw: string, thousands: boolean, quoted: boolean): PastedCell {
-	const bare = raw.trim()
-	if (!bare) return null
+function cellValue(raw: string, thousands: boolean, quoted: boolean, decimalComma = false): PastedCell {
+	const written = raw.trim()
+	if (!written) return null
+	const bare = decimalComma ? withDecimalPoint(written) : written
 	if (plain.test(bare)) return Number(bare)
 	if (thousands && grouped.test(bare)) return Number(bare.replace(/,/g, ''))
-	return quoted ? raw : bare
+	return quoted ? raw : written
 }
+
+/**
+ * A decimal comma in tab-separated cells: `1.234,5` (points grouping thousands), or `12,5` and `3,25` (one or
+ * two digits after the comma). Never `1,200`: three digits after a lone comma read as thousands.
+ */
+const decimalCommaCell = /^[-+\u2212]?\d{1,3}(?:\.\d{3})+,\d+$|^[-+\u2212]?\d+,\d{1,2}$/
 
 /**
  * The cells of delimited text, by RFC 4180: a cell starting with `"` runs to the next lone `"` (`""`
@@ -101,7 +114,8 @@ function splitCells(text: string, separator: string): { raw: string; quoted: boo
  * @example parseDelimited('Year\tSales\n2023\t1,200\n2024\t1,450') // [['Year', 'Sales'], [2023, 1200], [2024, 1450]]
  */
 export function parseDelimited(text: string): PastedCell[][] | null {
-	const separator = text.includes('\t') ? '\t' : text.includes(',') ? ',' : null
+	// (Tabs first, as a spreadsheet copies; else `;` where the sheet's import would pick it, else commas.)
+	const separator = text.includes('\t') ? '\t' : detectDelimiter(text) === ';' ? ';' : text.includes(',') ? ',' : null
 	if (!separator) return null
 	const cells = splitCells(text, separator)
 	if (!cells) return null
@@ -111,7 +125,9 @@ export function parseDelimited(text: string): PastedCell[][] | null {
 	const width = cells[0].length
 	if (width < 2 || cells.some((row) => row.length !== width)) return null
 
-	const rows = cells.map((row) => row.map((cell) => cellValue(cell.raw, separator === '\t' || cell.quoted, cell.quoted)))
+	const decimalComma = separator === ';' || (separator === '\t' && cells.some((row) => row.some((cell) => decimalCommaCell.test(cell.raw.trim()))))
+	// (Decimal commas come back from `withDecimalPoint` with commas grouping thousands: read those.)
+	const rows = cells.map((row) => row.map((cell) => cellValue(cell.raw, decimalComma || separator === '\t' || cell.quoted, cell.quoted, decimalComma)))
 	const hasValues = rows.some((row, r) => r > 0 && row.some((cell, c) => c > 0 && typeof cell === 'number'))
 	return hasValues ? rows : null
 }

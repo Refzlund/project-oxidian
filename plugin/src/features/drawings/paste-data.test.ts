@@ -28,10 +28,31 @@ describe('reading pasted data as a table', () => {
 			[2024, 12345678, null]
 		])
 		// Badly grouped digits stay text.
-		expect(parseDelimited('A\tB\nx\t1,23\ny\t4')).toEqual([
+		expect(parseDelimited('A\tB\nx\t1,2345\ny\t4')).toEqual([
 			['A', 'B'],
-			['x', '1,23'],
+			['x', '1,2345'],
 			['y', 4]
+		])
+	})
+
+	test('decimal commas, as a Danish or German sheet copies them, read as the spreadsheet import reads them', () => {
+		// A decimal comma anywhere in tab-separated data: `1.250` is then one thousand two hundred and fifty.
+		expect(parseDelimited('Item\tCost\nRoof\t1.250\nDoor\t12,5')).toEqual([
+			['Item', 'Cost'],
+			['Roof', 1250],
+			['Door', 12.5]
+		])
+		// Semicolons: a decimal-comma CSV (mutant: `;` never taken as a separator).
+		expect(parseDelimited('Item;Cost\nRoof;1.234,5\nDoor;99')).toEqual([
+			['Item', 'Cost'],
+			['Roof', 1234.5],
+			['Door', 99]
+		])
+		// No sign of a decimal comma: a point is a decimal point, as before.
+		expect(parseDelimited('Item\tCost\nRoof\t1.250\nDoor\t3')).toEqual([
+			['Item', 'Cost'],
+			['Roof', 1.25],
+			['Door', 3]
 		])
 	})
 

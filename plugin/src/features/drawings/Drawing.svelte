@@ -25,7 +25,7 @@
 	import { arcAngleAt, arcHandles, arcPathD, isArc, withArcEnd } from './ellipse-arc'
 	import { closedPathD, closePath, openPath } from './polygon'
 	import { fitStickies, newSticky, type MeasureLabel } from './sticky'
-	import { alignElements, bringForward, distributeElements, flipElements, nextInStack, numberedCopies, sendBackward, stackAt, switchShapeType, type AlignEdge, type Axis, type ShapeType } from './arrange'
+	import { setLocked, alignElements, bringForward, distributeElements, flipElements, nextInStack, numberedCopies, sendBackward, stackAt, switchShapeType, type AlignEdge, type Axis, type ShapeType } from './arrange'
 	import { connectedNeighbour, nextShapeFrom, type FlowDirection } from './flowchart'
 	import { chartElementFromRows, parseDelimited, perLineLayout, splitLines } from './paste-data'
 	import { unwrapLabel, wrapInShape } from './wrap'
@@ -58,6 +58,7 @@
 		type AttachTargets,
 		type HostStep,
 		deleteWithHostMarks,
+		withoutLocked,
 		TextEditStep
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
@@ -611,7 +612,8 @@
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
 		chartEditRemembered = false
 		// (Pins follow what they're on: gone with it, or their saved `x`/`y` kept up to date: `comment-pins.ts`.)
-		const after = followTargets(settled(next), before)
+		// (Sticky notes this change touched fit their text: smaller letters, then a taller note, `sticky.ts`.)
+		const after = followTargets(settled(fitStickies(next, before, measureLabelOf)), before)
 		// (A colour picked for a text box being placed is part of placing it: no step of its own.)
 		if (textStep.change(editing, before, after)) historyVersion++
 		elements = after
@@ -802,9 +804,7 @@
 	/** The elements with every mind map sized to its text and laid out, lines attached to its ideas following. */
 	function settled(next: DrawingElement[]): DrawingElement[] {
 		const out = settleMindMaps(next, measureIdea)
-		// (Sticky notes fit their text: smaller letters, then a taller note, `sticky.ts`.)
-		const fitted = fitStickies(out, measureLabelOf)
-		return fitted === next ? next : reroute(fitted)
+		return out === next ? next : reroute(out)
 	}
 
 	/**
@@ -1081,7 +1081,8 @@
 
 	// What the host hides while it's selected leaves the selection, so no key or menu acts on what can't be seen.
 	$effect(() => {
-		const kept = withoutHidden(selected, elements, hostHides)
+		// (Nor anything locked: however it came to be selected, by a key, a menu, an undo or another person's lock.)
+		const kept = withoutLocked(withoutHidden(selected, elements, hostHides), elements)
 		if (kept !== selected) selected = kept
 	})
 
@@ -1247,7 +1248,7 @@
 		| { kind: 'pan'; start: Point; camera: { x: number; y: number } }
 		| { kind: 'zoom'; anchor: Point }
 		/** `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked. */
-		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null }
+		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: Point | null }
 		| { kind: 'marquee'; start: Point; add: boolean; lasso: boolean }
 		| { kind: 'arc'; before: DrawingElement[]; base: BoxElement; which: 'from' | 'to' }
 		| { kind: 'resize'; handle: Handle; before: DrawingElement[]; box: Rect & { angle?: number }; ids: string[]; grab: Point }
@@ -1504,12 +1505,6 @@
 					gesture = { kind: 'label', before: elements, id: hit.id }
 					return
 				}
-				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
-				const stacked = e.altKey && !e.shiftKey && hit ? nextInStack(stackAt(pickable, world, tolerance), selected) : null
-				if (stacked) {
-					selected = selectionFor(elements, stacked)
-					return
-				}
 				if (hit) {
 					const group = selectionFor(elements, hit)
 					const wasSelected = selected.size === 1 && selected.has(hit.id)
@@ -1531,7 +1526,10 @@
 					// or pen) only on an idea already selected, so tapping around a map doesn't keep opening the keyboard.
 					const tapped = e.pointerType === 'mouse' || wasSelected
 					const edit = mindOf(hit) && tapped && !e.shiftKey && selected.size === 1 && selected.has(hit.id) ? hit.id : null
-					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit }
+					// (Alt-click, released without moving, picks what's stacked under the pointer: `onPointerUp`. Alt-drag
+					// still moves, without snapping.)
+					const cycle = e.altKey && !e.shiftKey ? world : null
+					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle }
 					mindHeld = ids
 				} else {
 					if (!e.shiftKey) selected = new Set()
@@ -1960,6 +1958,11 @@
 				mindDrop = null
 				mindHeld = new Set()
 				if (g.moved) commit(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
+				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
+				else if (g.cycle) {
+					const stacked = nextInStack(stackAt(pickable, g.cycle, 6 / camera.zoom), selected)
+					if (stacked) selected = selectionFor(elements, stacked)
+				}
 				// (A click on a link in its text follows the link, as in a note.)
 				else if (link && isClickOn(link, e)) followLink(link, e)
 				// (A click on an idea: straight into its text, the cursor where it was clicked.)
@@ -2423,7 +2426,12 @@
 			else delete next.text
 			// (A line's label goes back to the middle once it's gone.)
 			if (!text && isPath(el)) delete next.labelAt
-			elements = elements.map((x) => (x.id === id ? next : x))
+			// (A sticky note fits what was typed into it.)
+			elements = fitStickies(
+				elements.map((x) => (x.id === id ? next : x)),
+				elements,
+				measureLabelOf
+			)
 		}
 		newTextId = null
 		if (end.untouched) return
@@ -3517,6 +3525,16 @@
 		if (mode !== 'edit' || editing || renaming || inField(root?.ownerDocument.activeElement ?? null)) return false
 		// Read only: select all and copying stay; any other key that would change the drawing is taken and does
 		// nothing (handed on, Obsidian's own would act on the note's Markdown: Ctrl+D deletes a paragraph).
+		// (Find and the command palette only look: they work read-only too.)
+		if (readOnly && key.toLowerCase() === 'f' && !shift) {
+			findOpen = true
+			findAsked++
+			return true
+		}
+		if (readOnly && (key === '/' || (key.toLowerCase() === 'p' && shift))) {
+			openCommands()
+			return true
+		}
 		if (readOnly && key.toLowerCase() !== 'a' && key.toLowerCase() !== 'c') return true
 		// Keys inside an embed's content are its own (undo in an embedded sheet, select all in a note), and so
 		// is copying text selected there (the drawing has the keyboard then: the text isn't focusable).
@@ -3574,6 +3592,8 @@
 				// Find in the drawing (a host with its own Find, a PDF's, hears Ctrl/Cmd+F first).
 				if (shift) return false
 				findOpen = true
+				// (Already open: its field takes the keys again.)
+				findAsked++
 				return true
 			case 'p':
 				if (!shift) return false
@@ -3629,6 +3649,13 @@
 		const key = e.key.toLowerCase()
 		if (mod && shortcut(key, e.shiftKey)) {
 			e.preventDefault()
+		} else if (e.altKey && !mod && !e.shiftKey && (e.code === 'KeyZ' || e.code === 'KeyM' || e.code === 'Slash')) {
+			// Zen (Alt+Z), the map (Alt+M) and the position fields (Alt+/), read-only too: they only look. (By the
+			// key's place: Alt+Z types Ω on a Mac.)
+			e.preventDefault()
+			if (e.code === 'KeyZ') zen = !zen
+			else if (e.code === 'KeyM') setPanel('minimap', !panels.minimap)
+			else setPanel('fields', !panels.fields)
 		} else if (readOnly && e.key !== 'Escape') {
 			// Read only: a bare key picks Select or Move the view, or hides or shows comments; nothing else
 			// (Delete, Enter, the arrows, an idea's keys) is acted on.
@@ -3730,17 +3757,6 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
-		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyZ') {
-			// (By the key's place: Alt+Z types Ω on a Mac.)
-			e.preventDefault()
-			zen = !zen
-		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'Slash') {
-			// Alt+/: the position and size fields, as Excalidraw's stats.
-			e.preventDefault()
-			setPanel('fields', !panels.fields)
-		} else if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyM') {
-			e.preventDefault()
-			setPanel('minimap', !panels.minimap)
 		} else if (!mod && !e.altKey) {
 			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
 			const action = bareKey(key, e.shiftKey, shownHostTools, hiddenTools, commenting)
@@ -3782,7 +3798,9 @@
 			// As in most editors: what's under the pointer becomes the selection, unless it's already in it.
 			if (hit && !selected.has(hit.id)) selected = selectionFor(elements, hit)
 			else if (!hit) selected = new Set()
-			if (!hit) lockedHit = elementAt(shown.filter((el) => el.locked), world, 6 / camera.zoom)
+			// (The topmost thing under the pointer, picked or not: a locked shape inside a frame still offers Unlock.)
+			const top = elementAt(shown, world, 6 / camera.zoom)
+			if (top?.locked) lockedHit = top
 		}
 		const has = selected.size > 0
 		const clipboard = navigator.clipboard
@@ -4076,7 +4094,9 @@
 			return
 		}
 		if (key === 'angle') {
-			commit(reroute(update(elements, ids, (el) => (isPath(el) ? el : turned(el, center(el), value - (el.angle ?? 0))))))
+			// (Only what's selected turns: not what's in a selected frame, nor a selected idea's branches.)
+			const turning = selectableIds(elements, hostHides, [...selected])
+			commit(reroute(update(elements, turning, (el) => (isPath(el) ? el : turned(el, center(el), value - (el.angle ?? 0))))))
 			return
 		}
 		// (Width and height: one element only, from its top left; a size of at least 1.)
@@ -4089,6 +4109,8 @@
 	// ── Find in the drawing (Ctrl/Cmd+F) ──────────────────────────────────────────────────────────
 
 	let findOpen = $state(false)
+	/** Counts Ctrl/Cmd+F presses, so one while the bar is open puts the cursor back in it. */
+	let findAsked = $state(0)
 	let findQuery = $state('')
 	let findIndex = $state(-1)
 	const findMatches = $derived(findOpen ? searchMatches(shown, findQuery) : [])
@@ -4214,7 +4236,8 @@
 		if (mode !== 'edit') return []
 		const marks: { id: string; target: string; title: string; x: number; y: number }[] = []
 		for (const el of shown) {
-			if (typeof el.linkTo !== 'string' || el.linkTo === el.id) continue
+			// (Not while it's selected: the mark would sit on its top right resize and rotate corner.)
+			if (typeof el.linkTo !== 'string' || el.linkTo === el.id || selected.has(el.id)) continue
 			const target = shownById.get(el.linkTo)
 			if (!target) continue
 			const b = boundsOf(el)
@@ -4260,20 +4283,15 @@
 	 */
 	function lockSelected() {
 		if (!selected.size || readOnly) return
-		const ids = movingIds(elements, selected)
-		commit(update(elements, ids, (el) => ({ ...el, locked: true })))
+		// (A frame takes what's in it along, as moving it would; pins are never locked: `setLocked`.)
+		commit(setLocked(elements, movingIds(elements, selected), true))
 		selected = new Set()
 	}
 
-	/** Unlocks these elements, and selects them (so they can be moved straight away). */
+	/** Unlocks these elements and (a frame) what's in it, as locking took them, and selects them (to move straight away). */
 	function unlock(ids: ReadonlySet<string>) {
-		commit(
-			update(elements, ids, (el) => {
-				const next: Record<string, unknown> = { ...el }
-				delete next.locked
-				return next as DrawingElement
-			})
-		)
+		const all = movingIds(elements, ids)
+		commit(setLocked(elements, all, false))
 		selected = new Set(ids)
 	}
 
@@ -6960,14 +6978,6 @@
 				{/if}
 			{/if}
 
-			{#if single && isArc(single) && !readOnly}
-				<!-- A slice's two ends: drag either round the ellipse to change how much of it there is. -->
-				{@const ends = arcHandles(single)}
-				{@const a = screen(ends.from)}
-				{@const b = screen(ends.to)}
-				<circle class="oxidian-drawing-handle is-point" data-handle="arc-from" cx={a.x} cy={a.y} r="6" />
-				<circle class="oxidian-drawing-handle is-point" data-handle="arc-to" cx={b.x} cy={b.y} r="6" />
-			{/if}
 			{#if selectionBox && 'path' in selectionBox && selectionBox.path}
 				{@const pts = absolutePoints(selectionBox.path)}
 				{@const route = selectionBox.path.route ?? 'straight'}
@@ -7020,6 +7030,15 @@
 					{/if}
 				</g>
 			{/if}
+			{#if single && isArc(single) && !readOnly && tool === 'select'}
+				<!-- A slice's two ends: drag either round the ellipse to change how much of it there is. Drawn after
+				     the resize zones, which reach over the outline, so a press on a handle is the handle's. -->
+				{@const ends = arcHandles(single)}
+				{@const a = screen(ends.from)}
+				{@const b = screen(ends.to)}
+				<circle class="oxidian-drawing-handle is-point" data-handle="arc-from" cx={a.x} cy={a.y} r="6" />
+				<circle class="oxidian-drawing-handle is-point" data-handle="arc-to" cx={b.x} cy={b.y} r="6" />
+			{/if}
 			{#each mindAddButtons as button (button.key)}
 				<!-- A new idea from the selected one (where its ideas grow), or beside it. A larger circle,
 				     unpainted, takes the press around the small one. -->
@@ -7043,14 +7062,16 @@
 			<DrawingMinimap elements={shown} {camera} {size} move={(next) => (camera = next)} close={() => setPanel('minimap', false)} onwheel={onWheel} />
 		{/if}
 		{#if findOpen}
+			{#key findAsked}
 			<DrawingFind count={findMatches.length} index={findIndex} bind:query={findQuery} onquery={() => (findIndex = -1)} next={() => stepFind(1)} previous={() => stepFind(-1)} close={closeFind} />
+			{/key}
 		{/if}
 		{#if palette}
 			<DrawingCommands commands={paletteCommands} recent={palette.kind === 'commands' ? recentCommands : []} run={runCommand} close={closePalette} />
 		{/if}
 		{#if mode === 'edit' && panels.fields && fieldValues && !zen}
 			<div class="oxidian-drawing-fields-panel" role="group" aria-label="Position and size">
-				<DrawingFields values={fieldValues} set={setField} disabled={{ w: selected.size > 1, h: selected.size > 1, angle: fieldValues.angle === null && selectedElements.some(isPath), x: readOnly, y: readOnly }} />
+				<DrawingFields values={fieldValues} set={setField} disabled={readOnly ? { x: true, y: true, w: true, h: true, angle: true } : { w: selected.size > 1, h: selected.size > 1, angle: selectedElements.some(isPath) }} />
 			</div>
 		{/if}
 		{#each linkMarks as mark (mark.id)}
@@ -7477,10 +7498,12 @@
 					{/if}
 					{#if pathSelected}
 						<span class="oxidian-format-separator"></span>
+						{#if !pathSelected.closed}
 						<span id={`${uid}-end-hint`} hidden>Click to show or hide; right-click for the kind of end</span>
 						<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-glyph-button', { 'is-active': startHeadValue !== 'none' }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label="Line start" aria-describedby={`${uid}-end-hint`} aria-haspopup="menu" aria-pressed={startHeadValue !== 'none'} {@attach styleButton({ menu: () => headMenu(true), toggle: () => toggleHead(true) })} {@attach glyphButton((g) => drawHead(g, 24, 24, startHeadValue, true, 10, 2))}></button>
 						<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-glyph-button', { 'is-active': endHeadValue !== 'none' }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label="Line end" aria-describedby={`${uid}-end-hint`} aria-haspopup="menu" aria-pressed={endHeadValue !== 'none'} {@attach styleButton({ menu: () => headMenu(false), toggle: () => toggleHead(false) })} {@attach glyphButton((g) => drawHead(g, 24, 24, endHeadValue, false, 10, 2))}></button>
 						<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-glyph-button', { 'is-active': changed.route }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label="Connection" {@attach styleButton({ menu: routeMenu, clear: () => setStyle({ route: 'straight', avoid: false, jump: false } as Partial<DrawingElement>) })} {@attach glyphButton((g) => drawRoute(g, 24, 24, routeValue, { x: 3, y: 4 }))}></button>
+						{/if}
 						{#if labelTarget?.text}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', 'oxidian-glyph-button', { 'is-active': changed.label }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label="Label background" {@attach styleButton({ menu: labelMenu, clear: () => setStyle({ labelStyle: defaultLabelStyle, labelFill: undefined } as Partial<DrawingElement>) })} {@attach glyphButton((g) => drawLabelStyle(g, 24, 24, labelStyleValue))}></button>
 						{/if}

@@ -29,6 +29,24 @@ const ellipseSamples = 32
  * Boxes are closed: their turned corners (a diamond's tips, points round an ellipse). Lines and strokes
  * are their drawn points, open unless the line is closed.
  */
+/** The box around some points. */
+function boundsOfPoints(points: readonly Point[]): { x0: number; y0: number; x1: number; y1: number } {
+	let x0 = Infinity
+	let y0 = Infinity
+	let x1 = -Infinity
+	let y1 = -Infinity
+	for (const p of points) {
+		x0 = Math.min(x0, p.x)
+		y0 = Math.min(y0, p.y)
+		x1 = Math.max(x1, p.x)
+		y1 = Math.max(y1, p.y)
+	}
+	return { x0, y0, x1, y1 }
+}
+
+/** Whether two boxes touch or overlap. */
+const boxesMeet = (a: ReturnType<typeof boundsOfPoints>, b: ReturnType<typeof boundsOfPoints>) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+
 function outlineOf(el: DrawingElement): { points: Point[]; closed: boolean } {
 	if (!isBox(el)) return { points: drawnPoints(el), closed: isPath(el) && el.closed === true }
 	const c = center(el)
@@ -113,6 +131,9 @@ export function lassoSelects(lasso: readonly Point[], el: DrawingElement, mode: 
 	if (isComment(el) || lasso.length < 3) return false
 	const outline = outlineOf(el)
 	if (!outline.points.length) return false
+	// (Bounds first: a lasso far from an element can't take it, and the point and edge tests below are slow
+	// for a long lasso over many pen strokes.)
+	if (!boxesMeet(boundsOfPoints(lasso), boundsOfPoints(outline.points))) return false
 	if (mode === 'contain' || el.type === 'frame') return outline.points.every((p) => insidePolygon(lasso, p))
 	if (outline.points.some((p) => insidePolygon(lasso, p))) return true
 	const lassoEdges = edgesOf(lasso, true)

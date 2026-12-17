@@ -482,10 +482,11 @@ export function switchShapeType(elements: DrawingElement[], ids: ReadonlySet<str
 
 /**
  * What a number is never taken from: a formatting mark (`<o-12>`, a comment's `<oc-…>`, as `withoutFormatting`
- * knows them), a wikilink (`[[Note 2#^ab12]]`) and a Markdown link's address (`](https://…/2)`). Changing one
- * of those would break the formatting or the link, not number the text.
+ * knows them), a wikilink (`[[Note 2#^ab12]]`), a Markdown link's address (`](https://…/2)`), inline maths
+ * (`$r^2$`), inline code, a value or cell reference (`{{Budget:A1}}`) and a bare web address. Changing one
+ * of those would break the formatting, the maths or the link, not number the text.
  */
-const notCounted = /(?<!\\)<\/?(?:o-\d{1,6}|oc-[a-z0-9]{8})>|\[\[[^\]]*\]\]|\]\([^)]*\)/g
+const notCounted = /(?<!\\)<\/?(?:o-\d{1,6}|oc-[a-z0-9]{8})>|\[\[[^\]]*\]\]|\]\([^)]*\)|\$[^$\n]*\$|`[^`\n]*`|\{\{[^}]*\}\}|https?:\/\/\S+/g
 
 /**
  * @description The text with its last number one higher, its zero padding kept: what a duplicate is named.

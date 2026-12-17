@@ -370,6 +370,13 @@ describe('numbering duplicates', () => {
 		expect(nextNumbered('id 12345678901234567890')).toBe('id 12345678901234567891')
 	})
 
+	test('numbers inside maths, code, value references and web addresses are left alone', () => {
+		expect(nextNumbered('Area 1 $r^2$')).toBe('Area 2 $r^2$')
+		expect(nextNumbered('See 4 `x2`')).toBe('See 5 `x2`')
+		expect(nextNumbered('Row 7 {{Budget:A1}}')).toBe('Row 8 {{Budget:A1}}')
+		expect(nextNumbered('Page 1 https://x.com/p/2')).toBe('Page 2 https://x.com/p/2')
+	})
+
 	test('formatting marks, links and the rules section are not numbers', () => {
 		expect(nextNumbered('<o-1>Step 3</o-1>')).toBe('<o-1>Step 4</o-1>')
 		expect(nextNumbered('Part 5 of [[Note 2]]')).toBe('Part 6 of [[Note 2]]')

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, TextEditStep, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, withoutLocked, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, TextEditStep, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -454,6 +454,14 @@ describe("the editor's pin filters, each in one tested place (Drawing.svelte cal
 
 	test('Select all selects every element but pins', () => {
 		expect([...selectableIds([rect('a'), pin('p'), arrow('l')])]).toEqual(['a', 'l'])
+	})
+
+	test('a selection never keeps a locked element; the same set when none is locked', () => {
+		const els: DrawingElement[] = [rect('a'), { ...rect('k', 200), locked: true }]
+		const both = new Set(['a', 'k'])
+		expect([...withoutLocked(both, els)]).toEqual(['a'])
+		const one = new Set(['a'])
+		expect(withoutLocked(one, els)).toBe(one)
 	})
 
 	test('Select all and the eraser leave locked elements alone (mutant: locked ignored)', () => {

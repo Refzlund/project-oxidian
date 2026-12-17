@@ -83,14 +83,23 @@ export function stickyFit(el: BoxElement, measure: MeasureLabel): StickyFit {
 }
 
 /**
- * @description Every sticky note fitted to its text (`stickyFit`): its font size and height kept as they are
- *   when they already fit. The same array when no note changed, so the editor can apply it on each change.
+ * @description The sticky notes a change made or changed (new, or a new text or width) fitted to their text
+ *   (`stickyFit`); every other note left exactly as it is. The same array when no note changed, so the editor
+ *   can apply it on each change.
+ *
+ *   → KEY: only notes this change touched. Measuring uses this device's font; fitting every note on every
+ *     change would make two devices with different fonts change each other's notes back and forth, inside
+ *     unrelated undo steps.
+ * @param before - the elements before the change (the touched notes are found against them)
  * @param measureFor - how to measure a note's text (`MeasureLabel`), given the note
  */
-export function fitStickies(elements: DrawingElement[], measureFor: (el: BoxElement) => MeasureLabel): DrawingElement[] {
+export function fitStickies(elements: DrawingElement[], before: readonly DrawingElement[], measureFor: (el: BoxElement) => MeasureLabel): DrawingElement[] {
+	const was = new Map(before.map((el) => [el.id, el]))
 	let changed = false
 	const out = elements.map((el) => {
 		if (el.type !== 'rectangle' || !el.sticky) return el
+		const old = was.get(el.id)
+		if (old && old.type === el.type && old.sticky && old.text === el.text && old.w === el.w) return el
 		const box = el as BoxElement
 		const fit = stickyFit(box, measureFor(box))
 		const fontSize = box.fontSize ?? stickyFontMax
