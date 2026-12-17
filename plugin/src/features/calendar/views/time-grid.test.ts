@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { packColumns, segmentsOn, snap, minutesAtY } from './time-grid'
+import { layoutRow } from './month-layout'
+import { lastsADay } from './occurrences'
+import { shownOf } from './test-events'
+import { daysFrom } from './weeks'
 import { one } from './test-events'
 
 describe('segmentsOn', () => {
@@ -74,5 +78,28 @@ describe('snapping', () => {
 		expect(snap(608)).toBe(615)
 		expect(snap(607.4, 15, false)).toBe(607)
 		expect(minutesAtY(96, 48)).toBe(120)
+	})
+})
+
+describe('entries lasting a day or more (Arthur, 2026-12-17)', () => {
+	test('a timed entry of 24 hours or more is only in the all-day row; a shorter one over midnight stays in the hours', () => {
+		const trip = shownOf('Trip', { Start: '2026-12-25T03:00', End: '2027-01-01T11:00' }, '2026-12-21', '2027-01-03')[0]
+		const overnight = shownOf('Night', { Start: '2026-12-21T22:00', End: '2026-12-22T20:00' }, '2026-12-21', '2027-01-03')[0]
+		const exactlyADay = shownOf('Day', { Start: '2026-12-23T09:00', End: '2026-12-24T09:00' }, '2026-12-21', '2027-01-03')[0]
+
+		expect(lastsADay(trip.occurrence)).toBe(true)
+		expect(lastsADay(exactlyADay.occurrence)).toBe(true)
+		expect(lastsADay(overnight.occurrence)).toBe(false)
+		for (const day of ['2026-12-25', '2026-12-28', '2027-01-01']) expect(segmentsOn(day, [trip])).toEqual([])
+		expect(segmentsOn('2026-12-22', [overnight])).toMatchObject([{ start: 0, end: 1200, fromBefore: true }])
+
+		const week = daysFrom('2026-12-21', 7)
+		const row = layoutRow(week, [overnight, exactlyADay, trip], 3, false)
+		expect(row.bars.map((b) => [b.shown.entry.event.title, b.startCol, b.endCol])).toEqual([
+			['Day', 2, 3],
+			['Trip', 4, 6]
+		])
+		// The month view keeps every entry over midnight as a bar.
+		expect(layoutRow(week, [overnight, trip], 3).bars.map((b) => b.shown.entry.event.title)).toEqual(['Night', 'Trip'])
 	})
 })

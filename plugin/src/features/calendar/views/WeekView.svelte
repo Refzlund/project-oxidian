@@ -262,6 +262,7 @@
 			{/each}
 			<div class="oxc-week-allday-events" class:has-ink={hasInk}>
 				{#each allDay.bars as bar (bar.shown.key + bar.startCol)}
+					{@const o = bar.shown.occurrence}
 					<div
 						class="oxc-week-bar"
 						class:oxc-draft={bar.shown.draft}
@@ -278,7 +279,9 @@
 						onpointerdown={(e) => pressAllDay(e, bar.shown)}
 						onkeydown={(e) => keyOpen(e, bar.shown)}
 					>
-						{#if !bar.shown.occurrence.allDay && bar.shown.occurrence.startMinutes !== null && !bar.continuesBefore}{clockText(bar.shown.occurrence.startMinutes, model.options.hour12)}&nbsp;{/if}<EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} />
+						<span class="oxc-week-bar-title">{#if !o.allDay && o.startMinutes !== null && !bar.continuesBefore}{clockText(o.startMinutes, model.options.hour12)}&nbsp;{/if}<EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} /></span>
+						<!-- A timed entry lasting days shows its end time where it ends (Arthur, 2026-12-17). -->
+						{#if !o.allDay && o.endMinutes !== null && !bar.continuesAfter}<span class="oxc-week-bar-end">{clockText(o.endMinutes, model.options.hour12)}</span>{/if}
 					</div>
 				{/each}
 				{#each allDay.more as more, col (col)}
@@ -493,6 +496,21 @@
 		cursor: var(--cursor);
 		user-select: none;
 		touch-action: pan-y;
+	}
+	.oxc-week-bar {
+		display: flex;
+		gap: var(--size-4-2);
+	}
+	.oxc-week-bar-title {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.oxc-week-bar-end {
+		flex: none;
+		opacity: 0.85;
+		font-variant-numeric: tabular-nums;
 	}
 	.oxc-week-bar.is-open-left {
 		border-top-left-radius: 0;

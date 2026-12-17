@@ -10,7 +10,7 @@
 */
 
 import { addDays, type Day } from '@oxidian/calendar'
-import type { Shown } from './occurrences'
+import { lastsADay, type Shown } from './occurrences'
 
 /** The shortest an event is drawn, in minutes, so a zero-length event stays clickable. */
 export const MIN_DRAWN_MINUTES = 20
@@ -37,13 +37,14 @@ export interface PlacedSegment extends DaySegment {
 /**
  * @description The pieces of timed events drawn on `day`.
  * @param day - the day
- * @param shown - occurrences that may touch it; all-day ones and handwriting are skipped
+ * @param shown - occurrences that may touch it; all-day ones, handwriting and timed ones lasting a day or more
+ *   (drawn in the all-day row instead) are skipped
  */
 export function segmentsOn(day: Day, shown: readonly Shown[]): DaySegment[] {
 	const out: DaySegment[] = []
 	for (const s of shown) {
 		const o = s.occurrence
-		if (o.allDay || s.entry.event.ink || o.start > day || o.end < day) continue
+		if (o.allDay || lastsADay(o) || s.entry.event.ink || o.start > day || o.end < day) continue
 		const start = o.start < day ? 0 : (o.startMinutes ?? 0)
 		const end = o.end > day ? 1440 : (o.endMinutes ?? 0)
 		const startsHere = o.start === day
