@@ -400,6 +400,40 @@ describe('the rest', () => {
 		])
 	})
 
+	test('a text box sized to its text is never wrapped: a line per line, its box grown to hold them in the copy’s font', async () => {
+		// (Its rect is the editor's measure of "Total cost" in the screen font: tighter than Helvetica's.)
+		const tight: ExportItem = { kind: 'text', id: 'auto', page: 1, rect: [100, 500, 180, 524], text: 'Total cost\nand $\\frac{a}{b} + c$', fontSize: 20, color: '#000000', unwrapped: true }
+		const { bytes } = await corpusFile('text')
+		const result = await exportAnnotations(bytes, [tight, { ...tight, id: 'fixed', rect: [100, 300, 180, 324], unwrapped: undefined }], { mode: 'editable' })
+		const doc = await PDFDocument.load(result.bytes)
+		const rects = doc.getPages()[0].node.Annots()!.asArray().map((ref) => doc.context.lookup(ref, PDFDict).lookup(PDFName.of('Rect'))!.toString())
+		const [auto, fixed] = rects.map((rect) => rect.slice(1, -1).trim().split(/\s+/).map(Number))
+		const helvetica = await doc.embedFont('Helvetica')
+		const widest = helvetica.widthOfTextAtSize('and $\\frac{a}{b} + c$', 20)
+		// Grown right to the widest line and down to its two lines; the top left stays.
+		expect(auto[0]).toBe(100)
+		expect(auto[3]).toBe(524)
+		expect(auto[2]).toBeCloseTo(100 + widest + 4, 1)
+		expect(auto[1]).toBeLessThan(524 - 20 * 1.2 - 20)
+		// A fixed-width box keeps its rect (and wraps in it).
+		expect(fixed).toEqual([100, 300, 180, 324])
+		// Flattened, the text drawn: the auto box's two lines as written, the fixed one wrapped.
+		const flat = await exportAnnotations(bytes, [tight, { ...tight, id: 'fixed', rect: [100, 300, 180, 324], unwrapped: undefined }], { mode: 'flatten' })
+		const items = (await (await (await readWithPdfjs(flat.bytes)).getPage(1)).getTextContent()).items.flatMap((i) => ('str' in i && i.str.trim() ? [{ str: i.str, y: i.transform[5] }] : []))
+		const linesAt = (top: number) => items.filter((i) => i.y < top && i.y > top - 80).map((i) => i.str)
+		expect(linesAt(524)).toEqual(['Total cost', 'and $\\frac{a}{b} + c$'])
+		expect(linesAt(324).length).toBeGreaterThan(2)
+	})
+
+	test('a text box sized to its text that the font can’t show is pictured unwrapped too: room for every letter of its lines', async () => {
+		let asked = { width: 0, height: 0 }
+		const greek: ExportItem = { kind: 'text', id: 'g', page: 1, rect: [100, 500, 130, 514], text: 'Αλφα βήτα\nγ', fontSize: 14, color: '#000000', unwrapped: true }
+		const { bytes } = await corpusFile('text')
+		await exportAnnotations(bytes, [greek], { mode: 'editable', pictureText: async (item) => ((asked = item), png(0, 0, 0)) })
+		expect(asked.width).toBeGreaterThanOrEqual(9 * 14)
+		expect(asked.height).toBeGreaterThanOrEqual(2 * 14 * 1.2)
+	})
+
 	test('text wraps by words to the width', async () => {
 		const doc = await PDFDocument.create()
 		const font = await doc.embedFont('Helvetica')

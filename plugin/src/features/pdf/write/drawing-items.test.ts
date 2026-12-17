@@ -87,6 +87,14 @@ describe('elements as items', () => {
 		expect(items).toEqual([{ kind: 'text', id: 't', page: 2, rect: [5, 6, 55, 26], text: 'A bold link', fontSize: 20, color: '#112233', align: 'left' }])
 	})
 
+	test('a text box sized to its text is written unwrapped; a fixed one, and a shape’s label, wrap in their box', async () => {
+		const text = { id: 't', type: 'text', x: 5, y: 6, w: 50, h: 20, text: 'Total cost', stroke: '#112233' }
+		expect((await drawingItems(at({ ...text, autoSize: true }), deps)).items[0]).toMatchObject({ kind: 'text', unwrapped: true })
+		expect((await drawingItems(at(text), deps)).items[0]).not.toHaveProperty('unwrapped')
+		const shape = await drawingItems(at({ ...text, type: 'rectangle', autoSize: true }), deps)
+		expect(shape.items.find((i) => i.kind === 'text')).not.toHaveProperty('unwrapped')
+	})
+
 	test('something the copy can’t draw goes through the caller’s picture, or is left out with a note', async () => {
 		const chart = at({ id: 'c', type: 'chart', x: 0, y: 0, w: 10, h: 10 })
 		expect(await drawingItems(chart, deps)).toEqual({ items: [], notes: ["Page 2: a chart is left out: the copy can't draw it"] })
