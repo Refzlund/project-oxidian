@@ -14,8 +14,10 @@
 
 import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement, StrokeStyle } from '@oxidian/drawing/model'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
+import { isArc, sliceOf } from '../../drawings/ellipse-arc'
 import { dashArray } from '../../drawings/line-style'
-import type { ExportItem, LineEnd } from './annotations'
+import { isAutoSized } from '../../drawings/text-size'
+import type { CurvedOutline, ExportItem, LineEnd } from './annotations'
 
 /** What mapping elements needs from the caller (the plugin's drawing engine and vault). */
 export interface DrawingItemDeps {
@@ -88,11 +90,13 @@ const lineEnds: Record<HeadType, LineEnd> = {
 }
 
 /**
- * A line pattern as PDF dashes. The editor draws dots as dashes of 0.1 with round caps; PDF lines here have
- * flat caps, so a dot becomes a dash as long as the line is wide.
+ * A line pattern as PDF dashes. The editor draws dots as dashes of 0.1 with round caps. Written with round caps
+ * too (`roundCaps`: a slice's or a closed line's appearance, `annotations.ts`), a 0.1 dash draws that same dot;
+ * with flat caps it would draw nothing, so a dot becomes a dash as long as the line is wide.
  */
-function dashes(style: StrokeStyle | undefined, width: number): number[] | undefined {
-	return dashArray(style, width)?.map((d) => (d < 1 ? Math.max(1, width) : d))
+function dashes(style: StrokeStyle | undefined, width: number, roundCaps = false): number[] | undefined {
+	const pattern = dashArray(style, width) ?? undefined
+	return roundCaps ? pattern : pattern?.map((d) => (d < 1 ? Math.max(1, width) : d))
 }
 
 /**
@@ -141,7 +145,25 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 	const place = placer(el)
 	const width = el.strokeWidth ?? defaults.strokeWidth
 	if (el.route && el.route !== 'straight') notes.push(`${describe(el)} is drawn straight between its points (its ${el.route} route isn't kept)`)
-	const dash = dashes(el.strokeStyle, width)
+	const dash = dashes(el.strokeStyle, width, !!el.closed)
+	if (el.closed) {
+		// A closed line is a polygon, filled as a shape is (`drawings/polygon.ts`): never routed, no ends.
+		const stroke = paint(el.stroke ?? defaults.stroke, deps.colour)
+		const fill = paint(el.fill, deps.fillColour ?? deps.colour)
+		return {
+			kind: 'shape',
+			id: el.id,
+			page: el.page,
+			shape: 'polygon',
+			rect: boxOf(el),
+			points: el.points.map(([x, y]) => place(x, y)),
+			width,
+			...(stroke && width > 0 ? { stroke } : {}),
+			...(fill ? { fill } : {}),
+			...(dash ? { dash } : {}),
+			...(el.opacity !== undefined ? { opacity: el.opacity } : {})
+		}
+	}
 	return {
 		kind: 'line',
 		id: el.id,
@@ -178,16 +200,53 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		fontSize,
 		color,
 		align: el.align ?? (label ? 'center' : 'left'),
+		// (A text box sized to its text: its lines as written, the box grown to hold them in the copy's font.)
+		...(!label && isAutoSized(el) ? { unwrapped: true } : {}),
 		...(fill ? { fill } : {}),
 		...(el.opacity !== undefined ? { opacity: el.opacity } : {})
 	}
 }
 
+/**
+ * An ellipse cut to a slice (`drawings/ellipse-arc.ts`) as a `curve` shape's fields, in user space: the wedge
+ * through the centre, or with `arcOpen` only the curve, as cubic Béziers of at most a quarter turn each (the
+ * standard `4/3·tan(θ/4)` handles), and points along it every 3° or closer for `/Vertices`.
+ *
+ * → KEY: a slice's angles are the ellipse's parametric angles clockwise from 3 o'clock as SEEN (y down). The
+ *   element's frame here is y up (`core/coords.ts` only flips it), so the point at θ is (w/2·(1 + cos θ),
+ *   h/2·(1 − sin θ)) from its bottom-left; `placer` then turns it. Both maps are affine, so they carry a Bézier's
+ *   control points with it.
+ */
+function sliceOutline(el: BoxElement): { shape: 'curve'; curve: CurvedOutline; points: UserPoint[] } {
+	const place = placer(el)
+	const { from, sweep } = sliceOf(el)
+	// A point of the unit circle (y down, as seen) in the element's frame, placed in user space.
+	const at = (u: number, v: number) => place((el.w / 2) * (1 + u), (el.h / 2) * (1 - v))
+	const rad = (degrees: number) => (degrees * Math.PI) / 180
+	const onCurve = (degrees: number) => at(Math.cos(rad(degrees)), Math.sin(rad(degrees)))
+
+	const count = Math.ceil(sweep / 90)
+	const pieces: CurvedOutline['pieces'] = []
+	for (let i = 0; i < count; i++) {
+		const a = rad(from + (sweep * i) / count)
+		const b = rad(from + (sweep * (i + 1)) / count)
+		const k = (4 / 3) * Math.tan((b - a) / 4)
+		pieces.push([at(Math.cos(a) - k * Math.sin(a), Math.sin(a) + k * Math.cos(a)), at(Math.cos(b) + k * Math.sin(b), Math.sin(b) - k * Math.cos(b)), at(Math.cos(b), Math.sin(b))])
+	}
+	const steps = Math.max(8, Math.ceil(sweep / 3))
+	const along = Array.from({ length: steps + 1 }, (_, i) => onCurve(from + (sweep * i) / steps))
+
+	if (el.arcOpen) return { shape: 'curve', curve: { start: onCurve(from), pieces, closed: false }, points: along }
+	const middle = at(0, 0)
+	return { shape: 'curve', curve: { start: middle, pieces: [[onCurve(from)], ...pieces], closed: true }, points: [middle, ...along] }
+}
+
 /** A rectangle, ellipse or diamond, turned by its angle, with its label. */
 function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): ExportItem[] {
 	const width = el.strokeWidth ?? defaults.strokeWidth
-	const dash = dashes(el.strokeStyle, width)
-	const stroke = paint(el.stroke ?? defaults.stroke, deps.colour)
+	const dash = dashes(el.strokeStyle, width, isArc(el))
+	// (No width is no outline, a sticky note's (`drawings/sticky.ts`): a PDF's `0 w` would be the thinnest line.)
+	const stroke = width > 0 ? paint(el.stroke ?? defaults.stroke, deps.colour) : undefined
 	const fill = paint(el.fill, deps.fillColour ?? deps.colour)
 	if (el.type === 'rectangle' && el.radius) notes.push(`${describe(el)} has square corners in the copy`)
 	const shape: ExportItem = {
@@ -197,7 +256,8 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 		shape: el.type as 'rectangle' | 'ellipse' | 'diamond',
 		rect: boxOf(el),
 		width,
-		...(el.angle ? { angle: -el.angle } : {}),
+		// (A slice of an ellipse: its own outline, turned already, `sliceOutline`.)
+		...(isArc(el) ? sliceOutline(el) : el.angle ? { angle: -el.angle } : {}),
 		...(stroke ? { stroke } : {}),
 		...(fill ? { fill } : {}),
 		...(dash ? { dash } : {}),

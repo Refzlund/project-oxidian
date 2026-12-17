@@ -38,7 +38,7 @@ import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
-import { pdfEditorOptions } from './editor-options'
+import { pdfEditorOptions, pdfHiddenFeatures } from './editor-options'
 import { ClearedMarkers } from './cleared-markers'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
@@ -272,6 +272,7 @@ export class PdfEditor extends Component {
 			saveView: (saved) => this.#nav.remember(saved),
 			background,
 			hiddenTools,
+			hiddenFeatures: pdfHiddenFeatures,
 			// (Reads `controls.paper`, so the elements take their colours again when the pages' paper changes.)
 			paperAt: (x, y) => {
 				void this.#controls.paper
@@ -407,19 +408,8 @@ export class PdfEditor extends Component {
 		this.#host = host
 
 		this.scope = new Scope(this.app.scope)
-		registerViewKeys(this.scope, this.#session, this.app.scope)
-		// (Find and the sidebar are the view's: an embed has neither.)
-		if (!embed) {
-			this.scope.register(['Mod'], 'f', () => {
-				this.#controls.openFind()
-				return false
-			})
-			// Bookmark here (the design's Ctrl/Cmd+Shift+B).
-			this.scope.register(['Mod', 'Shift'], 'b', () => {
-				this.#sidebar?.source.addBookmark()
-				return false
-			})
-		}
+		// (Find and the sidebar are the view's: an embed has neither, and its Ctrl/Cmd+F goes on to Obsidian.)
+		registerViewKeys(this.scope, this.#session, this.app.scope, embed ? null : { find: () => this.#controls.openFind(), bookmark: () => this.#sidebar?.source.addBookmark() })
 		// The view's bare keys: Z back to the zoom before a zoom to area, U held shows what cleared areas cover.
 		this.#keys.add((e, down) => bareKey(e, 'z') && !e.shiftKey && down && !e.repeat && this.#zoomArea.back())
 		this.#keys.add((e, down) => {

@@ -260,3 +260,19 @@ test('pages turned on their own and an embed’s pages only: the shown page turn
 	expect([shown.w, shown.h]).toEqual([792, 612])
 	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
 })
+
+test('the editor’s lock and link on an element reach the note in its page’s user space, and come back the same', () => {
+	const onPage1 = stroke('s1', 1, 100, 700)
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const opened = openedWith(1, [onPage1])
+	bridge.layout(opened)
+	const [shown] = editor.elements
+	// Locked and linked in the editor (its right-click menu, Ctrl/Cmd+Shift+L, the palette's Link).
+	editor.elements = [{ ...shown, locked: true, linkTo: 'h1' } as DrawingElement]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+	expect(opened.store.companion.annotations[0]).toEqual({ ...onPage1, locked: true, linkTo: 'h1' } as InkAnnotation)
+	// Shown again from the note: the editor gets them back.
+	bridge.show(opened)
+	expect(editor.elements[0]).toMatchObject({ locked: true, linkTo: 'h1' })
+})

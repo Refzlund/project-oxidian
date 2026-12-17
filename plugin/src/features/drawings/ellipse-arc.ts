@@ -15,7 +15,7 @@ import type { DrawingElement } from './model'
 */
 
 /** Where a slice starts and how far round it goes, in degrees; a whole ellipse is a sweep of 360. */
-interface Slice {
+export interface Slice {
 	from: number
 	sweep: number
 }
@@ -44,7 +44,7 @@ export function isArc(el: DrawingElement): boolean {
 }
 
 /** An ellipse's slice: its own when it's an arc, else the whole ellipse from its `arcFrom` (or 3 o'clock). */
-function sliceOf(el: DrawingElement): Slice {
+export function sliceOf(el: DrawingElement): Slice {
 	const from = typeof el.arcFrom === 'number' && Number.isFinite(el.arcFrom) ? turn(el.arcFrom) : 0
 	return { from, sweep: isArc(el) ? (el.arcSweep as number) : 360 }
 }
