@@ -32,7 +32,7 @@ import { shownStyle } from './emphasis'
 import { comparesAtTop, expressionText, splitInput } from './engine/input'
 import { parseExpression } from './engine/parse'
 import { tokenize } from './engine/tokens'
-import { isCellError, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
+import { isCellError, showsFramePart, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
 import { renameSheets, rewriteFunctions } from './xlsx-input'
 import { colorToHex, columnPadding, firstCustomFormatId, pixelsPerChar, pixelsPerPoint, writeNumberFormat } from './xlsx-styles'
 import { escapeXml, xmlDeclaration, xmlElement } from './xlsx-xml'
@@ -352,7 +352,7 @@ function worksheetXml(sheet: SheetData, context: WorksheetContext): string {
 	const body =
 		(tab ? xmlElement('sheetPr', {}, xmlElement('tabColor', { rgb: argb(tab) })) : '') +
 		xmlElement('dimension', { ref: formatRange({ start: { row: 0, col: 0 }, end: extent }) }) +
-		xmlElement('sheetViews', {}, xmlElement('sheetView', { tabSelected: context.selected, workbookViewId: 0 }, paneXml(sheet))) +
+		xmlElement('sheetViews', {}, xmlElement('sheetView', sheetViewAttributes(sheet, context.selected), paneXml(sheet))) +
 		xmlElement('sheetFormatPr', { defaultRowHeight: 15 }) +
 		colsXml(sheet) +
 		(sheetData ? xmlElement('sheetData', {}, sheetData) : xmlElement('sheetData', {})) +
@@ -475,6 +475,16 @@ export function excelFormula(input: string, start: number, renames: ReadonlyMap<
 	}
 	const renamed = renameSheets(formula, renames)
 	return rewriteFunctions(renamed, (name) => (worksheetFunctions.has(name) ? `_xlfn._xlws.${name}` : prefixedFunctions.has(name) ? `_xlfn.${name}` : name)).slice(1)
+}
+
+/** A sheet view's attributes: hidden gridlines and headings (Excel leaves out what shows), and whether its tab is the one selected. */
+function sheetViewAttributes(sheet: SheetData, selected: boolean) {
+	return {
+		showGridLines: showsFramePart(sheet, 'gridlines') ? undefined : 0,
+		showRowColHeaders: showsFramePart(sheet, 'headings') ? undefined : 0,
+		tabSelected: selected,
+		workbookViewId: 0
+	}
 }
 
 /** The frozen pane of a sheet view, or nothing. */

@@ -83,6 +83,8 @@ import { openLink } from '../../shared/open-link'
 import { pluginColorHost } from '../../shared/color-host'
 import type { SheetCells } from './cells-service'
 import { loadSheetView, saveSheetView } from './view-store'
+import { formulaBarOf } from './formula-bar.svelte'
+import { addViewItems } from './view-menu'
 import { onValuesArrived } from '../../shared/values-arrived'
 import { openCommentsPanel } from '../comments/components/open-panel'
 
@@ -229,6 +231,7 @@ export class SheetView extends TextFileView implements LiveHost {
 	) {
 		super(leaf)
 		const path = () => this.file?.path ?? ''
+		const app = this.app
 		this.#session = new SheetSession(
 			{
 				renderMarkdown: (text) => this.#renderMarkdown(text),
@@ -256,7 +259,12 @@ export class SheetView extends TextFileView implements LiveHost {
 				},
 				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
 				app: this.app,
-				colors: pluginColorHost(plugin)
+				colors: pluginColorHost(plugin),
+				// (A getter, read once the grid is drawn: made here, its `$state` would run uncompiled where `view.test.ts`
+				// builds the view around a stand-in session.)
+				get formulaBar() {
+					return formulaBarOf(app)
+				}
 			},
 			(next) => this.#changed(next)
 		)
@@ -533,6 +541,8 @@ export class SheetView extends TextFileView implements LiveHost {
 				.setSection('action')
 				.onClick(() => this.#session.gridActions?.insertChart())
 		)
+		// Excel's View tab: gridlines and headings of the sheet shown, and this device's formula bar, ticked while shown.
+		addViewItems(menu, this.#session, 'view')
 		super.onPaneMenu(menu, source)
 	}
 

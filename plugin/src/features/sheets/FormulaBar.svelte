@@ -1,7 +1,8 @@
 <!--
 	The formula bar above the grid: the name box (the active cell's address; type an address or a named
 	range to go there) and the active cell's whole input, editable, its maths drawn as maths as the cell's
-	editor draws it (`FormulaInput.svelte`, `math-cell.ts`). Draws only.
+	editor draws it (`FormulaInput.svelte`, `math-cell.ts`). Hidden (View › Show formula bar, this device's choice:
+	`SheetSession.formulaBarShown`), only its room is kept, so the toolbars after it stay at the right. Draws only.
 -->
 <script lang="ts">
 	import Assist from './Assist.svelte'
@@ -32,13 +33,17 @@
 	}
 </script>
 
-<div class="oxidian-sheet-formula">
-	<input bind:this={box} class="oxidian-sheet-name-box" type="text" value={name} aria-label="Name box: the selected cell; type an address or a named range to go there" spellcheck="false" autocomplete="off" onkeydown={onNameKey} onfocus={(e) => e.currentTarget.select()} />
-	<span class="oxidian-sheet-fx" aria-hidden="true">fx</span>
-	<div class="oxidian-sheet-formula-field">
-		<FormulaInput {session} {input} place="bar" {label} />
-		{#if session.editing?.place === 'bar' && !session.editing.inField}
-			<Assist assist={input.assist} choose={(fn) => input.complete(fn)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
-		{/if}
+{#if session.formulaBarShown}
+	<div class="oxidian-sheet-formula">
+		<input bind:this={box} class="oxidian-sheet-name-box" type="text" value={name} aria-label="Name box: the selected cell; type an address or a named range to go there" spellcheck="false" autocomplete="off" onkeydown={onNameKey} onfocus={(e) => e.currentTarget.select()} />
+		<span class="oxidian-sheet-fx" aria-hidden="true">fx</span>
+		<div class="oxidian-sheet-formula-field">
+			<FormulaInput {session} {input} place="bar" {label} />
+			{#if session.editing?.place === 'bar' && !session.editing.inField}
+				<Assist assist={input.assist} choose={(fn) => input.complete(fn)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
+			{/if}
+		</div>
 	</div>
-</div>
+{:else}
+	<div class="oxidian-sheet-formula-gap" aria-hidden="true"></div>
+{/if}

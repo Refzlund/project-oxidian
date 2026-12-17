@@ -17,8 +17,8 @@
 		session: SheetSession
 		/** The cells to show (read as it changes). */
 		area: () => CellRange | null
-		/** The most it grows to, in px, before it scrolls. */
-		maxHeight: number
+		/** The most it grows to, in px, before it scrolls (read as it changes: the sheet's headings shown or hidden). */
+		maxHeight: () => number
 	}
 
 	let { session, area, maxHeight }: Props = $props()
@@ -30,7 +30,7 @@
 
 	/** Room for a scrollbar when the table is wider than the note. */
 	const scrollbar = $derived(width > 0 && view.layout.width > width ? 14 : 0)
-	const height = $derived(Math.min(maxHeight, view.layout.height + 2 + scrollbar))
+	const height = $derived(Math.min(maxHeight(), view.layout.height + 2 + scrollbar))
 </script>
 
 <!-- (A spreadsheet is a size container, so it has no width of its own to fit: it's given the grid's.) -->

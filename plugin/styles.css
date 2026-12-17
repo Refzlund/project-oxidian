@@ -3646,6 +3646,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	min-width: 0;
 }
 
+/* The formula bar's room while it is hidden: the toolbars after it stay at the right. */
+.oxidian-sheet-formula-gap {
+	flex: 1;
+}
+
 .oxidian-sheet .oxidian-sheet-name-box {
 	flex: none;
 	width: 6.5em;
@@ -3822,6 +3827,15 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	box-sizing: border-box;
 	border-bottom: 1px solid var(--background-modifier-border);
 	pointer-events: none;
+}
+
+/*
+	A sheet hiding its gridlines (View › Show gridlines): a row's bottom edge, its gridline, goes. Its width, not its
+	colour, so forced-colors mode (which repaints every border) has nothing to draw; the row keeps its height, so
+	nothing moves. Borders drawn on cells are the cells' own and stay.
+*/
+.oxidian-sheet-pane.is-gridless .oxidian-sheet-row {
+	border-bottom-width: 0;
 }
 
 .oxidian-sheet-cell {
