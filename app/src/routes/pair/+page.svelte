@@ -70,7 +70,7 @@
 				return
 			}
 			// → GOTCHA: the camera covers the app with no cancel button, and Back with no page to go back to only
-			//   sends the app to the background (AppActivity), so reopening it showed the camera again. While
+			//   sends the app to the background (MainActivity), so reopening it showed the camera again. While
 			//   scanning, Back cancels the scan instead (the "cancelled" error below is harmless).
 			const { onBackButtonPress } = await import('@tauri-apps/api/app')
 			const back = await onBackButtonPress(() => void scanner.cancel())

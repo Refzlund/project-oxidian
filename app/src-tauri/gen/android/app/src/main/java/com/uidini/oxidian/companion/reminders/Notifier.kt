@@ -13,7 +13,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.uidini.oxidian.companion.AppActivity
+import com.uidini.oxidian.companion.MainActivity
 import com.uidini.oxidian.companion.R
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
@@ -73,7 +73,7 @@ object Notifier {
     /** @description The intent that opens the event in the app. */
     private fun openEvent(context: Context, ring: Ring): PendingIntent {
         val launch = Launches.event(ring.fileId, ring.original)
-        val intent = Intent(context, AppActivity::class.java)
+        val intent = Intent(context, MainActivity::class.java)
             .setAction("com.uidini.oxidian.companion.OPEN_EVENT")
             // Distinct per reminder, so two notifications don't share one PendingIntent's extras.
             .setData(Uri.parse("oxidian-companion://reminder/${ring.notificationId}"))

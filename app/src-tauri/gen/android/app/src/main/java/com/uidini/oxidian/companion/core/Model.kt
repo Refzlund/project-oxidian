@@ -71,19 +71,13 @@ data class Prefs(
     val clock: String = "auto",
     /** 1 = weeks start on Monday, 7 = on Sunday. */
     val weekStart: Int = 1,
-    /**
-     * The supporter look (gold horns on the bull, and the gold launcher icon), switched by tapping About ten
-     * times; null until switched, which means this build's default (`LauncherIcon.wantsGold`).
-     */
-    val supporter: Boolean? = null,
 ) {
-    /** @description The contract's `Prefs` object; `supporter` only once it has been switched. */
+    /** @description The contract's `Prefs` object. */
     fun toJson(): JSONObject = JSONObject()
         .put("alarms", alarms)
         .put("snoozeMinutes", snoozeMinutes)
         .put("clock", clock)
         .put("weekStart", weekStart)
-        .apply { if (supporter != null) put("supporter", supporter) }
 
     /**
      * @description These prefs with the fields a `setPrefs` call sends; fields it leaves out, or sends with
@@ -95,7 +89,6 @@ data class Prefs(
         snoozeMinutes = patch.long("snoozeMinutes")?.toInt()?.takeIf { it in 1..240 } ?: snoozeMinutes,
         clock = patch.str("clock")?.takeIf { it in setOf("auto", "24h", "12h") } ?: clock,
         weekStart = patch.long("weekStart")?.toInt()?.takeIf { it == 1 || it == 7 } ?: weekStart,
-        supporter = patch.opt("supporter") as? Boolean ?: supporter,
     )
 
     companion object {
