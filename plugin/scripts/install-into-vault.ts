@@ -2,8 +2,8 @@
 	──────────────────────────────
 	   Installing a build into a vault
 	──────────────────────────────
-	After each successful build, checks it (one file; loads without throwing, also in an Obsidian older than
-	its `minAppVersion`) and copies `main.js`, `manifest.json` and `styles.css` into
+	After each successful build, checks it (one file; requires only what Obsidian provides; loads without
+	throwing, also in an Obsidian older than its `minAppVersion`) and copies `main.js`, `manifest.json` and `styles.css` into
 	`<vault>/.obsidian/plugins/<id>/`.
 
 	→ GOTCHA: this runs in `writeBundle`, never `closeBundle`. Rolldown calls `closeBundle` after a
@@ -16,6 +16,7 @@
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Plugin } from 'vite'
+import { unprovidedRequires } from './runtime-modules'
 import { strayFiles } from './single-file'
 
 /**
@@ -64,6 +65,12 @@ export function installIntoVault(options: InstallOptions): Plugin {
 			const strays = strayFiles(outDir)
 			if (strays.length) {
 				this.error(`Not installed: the build must be main.js alone, but it also wrote ${strays.join(', ')}.`)
+			}
+			// A module left as a `require` that Obsidian doesn't provide fails in Obsidian only ("Cannot find module"):
+			// the load check below runs where the workspace's own packages can be found (`runtime-modules.ts`).
+			const missing = unprovidedRequires(await Bun.file(mainJs).text())
+			if (missing.length) {
+				this.error(`Not installed: main.js requires ${missing.join(', ')}, which Obsidian doesn't provide, so the plugin would fail to load. The bundler couldn't find it: run \`bun install\` at the repository's root and build again.`)
 			}
 			// A plugin that fails to load isn't installed (Obsidian would only say "Failed to load"): not in an Obsidian
 			// new enough, and not in one older than its minAppVersion, which Obsidian loads it in all the same.
