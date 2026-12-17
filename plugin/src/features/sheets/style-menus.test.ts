@@ -27,6 +27,10 @@ class ItemStandIn {
 	setIcon() {
 		return this
 	}
+	// (The tab menu's View items can be disabled, in a read-only note.)
+	setDisabled() {
+		return this
+	}
 	setSection() {
 		return this
 	}
