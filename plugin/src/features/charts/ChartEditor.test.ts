@@ -87,6 +87,9 @@ for (const name of [...names, 'window', 'document', 'navigator', 'customElements
 	g[name] = page[name]
 }
 g.requestAnimationFrame = (fn: () => void) => setTimeout(fn, 0)
+// (Obsidian's: the document of the window with the focus, where a picker menu finds its opener.)
+saved.activeDocument = g.activeDocument
+g.activeDocument = window.document
 
 let mount: (component: unknown, options: { target: Element; props: Record<string, unknown> }) => unknown
 let unmount: (component: unknown) => unknown
