@@ -210,10 +210,10 @@ export type WidgetKind = 'month' | 'day' | 'list' | 'note' | 'strip'
 /**
  * How a widget shows deadlines (entries with a `Deadline`, see packages/calendar/src/deadline.ts). Every widget
  * keeps all of them; each kind uses its own: the list widget `show` to `overdueFirst`, the strip `within`,
- * `timeUsed`, `urgency`, `overdueFirst` and `alwaysRings`, the month widget `monthStyle`.
+ * `timeUsed`, `urgency`, `overdueFirst` and `alwaysRings`, the month widget `show` and `monthStyle`.
  */
 export interface DeadlineOptions {
-	/** List widget: the Deadlines section above the days. */
+	/** List widget: the Deadlines section above the days. Month widget: any deadline at all (flags, tints, lanes, chips). */
 	show: boolean
 	/** List widget: a bar per deadline, or all of them as one row of rings. */
 	style: 'bars' | 'rings'

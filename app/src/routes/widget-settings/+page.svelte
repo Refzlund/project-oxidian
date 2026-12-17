@@ -162,10 +162,13 @@
 		{#if options.kind === 'month'}
 			<section aria-labelledby="h-deadlines">
 				<h2 id="h-deadlines">Deadlines</h2>
-				<div class="choice">
-					<Segmented label="How deadlines show" options={MONTH_STYLE_CHOICES} value={settings.deadlines.monthStyle} onchange={(style) => void settings.setDeadline('monthStyle', style)} />
-				</div>
-				<p class="note">{monthStyleText(settings.deadlines.monthStyle)}</p>
+				{@render deadlineSwitch('show', 'Show deadlines', settings.deadlines.show ? 'Deadlines are marked on the month, in the style below.' : 'The month shows only its days and events.')}
+				{#if settings.deadlines.show}
+					<div class="choice">
+						<Segmented label="How deadlines show" options={MONTH_STYLE_CHOICES} value={settings.deadlines.monthStyle} onchange={(style) => void settings.setDeadline('monthStyle', style)} />
+					</div>
+					<p class="note">{monthStyleText(settings.deadlines.monthStyle)}</p>
+				{/if}
 			</section>
 		{/if}
 
