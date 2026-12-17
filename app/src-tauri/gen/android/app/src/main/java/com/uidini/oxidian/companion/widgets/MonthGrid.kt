@@ -334,12 +334,14 @@ private fun drawFlags(canvas: Canvas, colors: List<String>, x: Float, centerY: F
 data class ChipLook(
     /** The entry's title (cut short to fit). */
     val title: String,
-    /** The identity colour, for the dot and, when selected, the fill and the outline. */
+    /** The identity colour, for the dot. */
     val color: String,
     /** The red pill's text ("2d late") for an overdue deadline, else null. */
     val late: String?,
     /** True for the selected deadline (One at a time). */
     val selected: Boolean,
+    /** True while another chip is selected: this one's name is dimmer. Never in Lanes, which selects none. */
+    val dimmed: Boolean,
 )
 
 /** Sizes in pixels for a chip (the design's legend: 11px bold label, 7px dot, pill radius, 7/3 padding). */
@@ -350,6 +352,8 @@ class ChipMetrics(private val density: Float, private val fontScale: Float) {
     val padX = dp(7f)
     val inner = dp(4f)
     val dot = dp(7f)
+    /** The selected chip's dot, bigger than [dot] (the design's W5 "One at a time"). */
+    val selectedDot = dp(10f)
     val text = sp(11f)
     val pillText = sp(10f)
     val pillPadX = dp(5f)
@@ -359,11 +363,18 @@ class ChipMetrics(private val density: Float, private val fontScale: Float) {
     val stroke = dp(1f)
 }
 
-/** @description The paint for a chip's title: bold, light, with the soft shadow light text gets on a wallpaper. */
-private fun chipTitlePaint(m: ChipMetrics): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+/**
+ * @description The paint for a chip's title: bold, with the soft shadow light text gets on a wallpaper; pure white
+ * on the selected chip, dimmer on the others while one is selected, and the usual light text when none is (Lanes).
+ */
+private fun chipTitlePaint(m: ChipMetrics, look: ChipLook): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
     textSize = m.text
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    color = WidgetColors.text.toArgb()
+    color = when {
+        look.selected -> android.graphics.Color.WHITE
+        look.dimmed -> WidgetColors.text.copy(alpha = 0.75f).toArgb()
+        else -> WidgetColors.text.toArgb()
+    }
     // The design's `0 1px 3px #00000080`; a widget's own Text can't carry a shadow, which is one reason chips are pictures.
     setShadowLayer(m.stroke * 1.5f, 0f, m.stroke, 0x80000000.toInt())
 }
@@ -379,18 +390,24 @@ private fun chipPillPaint(m: ChipMetrics): TextPaint = TextPaint(Paint.ANTI_ALIA
 private fun chipTitle(look: ChipLook, paint: TextPaint, m: ChipMetrics): String =
     TextUtils.ellipsize(look.title, paint, m.maxTitle, TextUtils.TruncateAt.END).toString()
 
+/** @description A chip's dot diameter in pixels: bigger on the selected chip. */
+private fun chipDot(look: ChipLook, m: ChipMetrics): Float = if (look.selected) m.selectedDot else m.dot
+
 /** @description A chip's width in pixels: dot, title, the pill when overdue, and the padding. */
 fun chipWidth(look: ChipLook, m: ChipMetrics): Float {
-    val title = chipTitlePaint(m)
-    var width = m.padX + m.dot + m.inner + title.measureText(chipTitle(look, title, m)) + m.padX
+    val title = chipTitlePaint(m, look)
+    var width = m.padX + chipDot(look, m) + m.inner + title.measureText(chipTitle(look, title, m)) + m.padX
     look.late?.let { width += m.inner + chipPillPaint(m).measureText(it) + 2 * m.pillPadX }
     return width
 }
 
 /**
- * @description Draws one chip: a pill (white at 8%, or the deadline's colour with its outline when selected),
- * its colour dot, its title, and for an overdue deadline a solid red "2d late" pill with white text, never a red
- * outline.
+ * @description Draws one chip: a faint pill (white at 8%), its colour dot, its title, and for an overdue deadline a
+ * solid red "2d late" pill with white text, never a red outline.
+ *
+ * → KEY: the selected chip (One at a time) has the same pill as the others, never a colour fill or an outline (the
+ *   owner turned those down as "borders" on the ring widget); only its dot is bigger and its name white while the
+ *   others' dim ([ChipLook.dimmed]), as the design's W5 draws it. In Lanes nothing is selected and no name dims.
  */
 fun renderChip(look: ChipLook, m: ChipMetrics): Bitmap {
     val width = kotlin.math.ceil(chipWidth(look, m)).toInt().coerceAtLeast(1)
@@ -400,22 +417,16 @@ fun renderChip(look: ChipLook, m: ChipMetrics): Bitmap {
     val color = calendarColor(look.color).toArgb()
     val r = height / 2f
 
-    val body = RectF(m.stroke / 2, m.stroke / 2, width - m.stroke / 2, height - m.stroke / 2)
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = if (look.selected) color else android.graphics.Color.WHITE
-        alpha = if (look.selected) SELECTED_ALPHA else 0x14
-    }
+    val body = RectF(0f, 0f, width.toFloat(), height.toFloat())
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = android.graphics.Color.WHITE; alpha = 0x14 }
     canvas.drawRoundRect(body, r, r, fill)
-    if (look.selected) {
-        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.STROKE; strokeWidth = m.stroke }
-        canvas.drawRoundRect(body, r, r, outline)
-    }
 
     val cy = height / 2f
+    val dot = chipDot(look, m)
     var x = m.padX
-    canvas.drawCircle(x + m.dot / 2, cy, m.dot / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
-    x += m.dot + m.inner
-    val titlePaint = chipTitlePaint(m)
+    canvas.drawCircle(x + dot / 2, cy, dot / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    x += dot + m.inner
+    val titlePaint = chipTitlePaint(m, look)
     val title = chipTitle(look, titlePaint, m)
     canvas.drawText(title, x, cy - (titlePaint.descent() + titlePaint.ascent()) / 2, titlePaint)
     x += titlePaint.measureText(title)
