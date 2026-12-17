@@ -92,6 +92,18 @@ describe('installIntoVault', () => {
 		expect(await Bun.file(installed()).exists()).toBe(false)
 	}, 60_000)
 
+	test('refuses a build that leaves a module Obsidian lacks as a require, though it loads here (mutant: no check of what main.js requires)', async () => {
+		// The 2026-12-17 shape: the bundler couldn't find a workspace package's new subpath (a stale `bun install`)
+		// and left it as a require. Here it's only reached later, so loading the build doesn't trip over it.
+		await Bun.write(join(root, 'src', 'unresolved.js'), gated('', 'this.addSettingTab({}); this.later = () => require("@oxidian/comments/section")'))
+		const leftOut: Plugin = {
+			name: 'left-out',
+			resolveId: (id) => (id === '@oxidian/comments/section' ? { id, external: true } : null)
+		}
+		await expect(buildWith([leftOut], 'unresolved.js')).rejects.toThrow('main.js requires @oxidian/comments/section, which Obsidian doesn')
+		expect(await Bun.file(installed()).exists()).toBe(false)
+	}, 60_000)
+
 	test('refuses a build that fails to load in an Obsidian older than its minAppVersion', async () => {
 		await expect(buildWith([], 'eager.js')).rejects.toThrow('throws while loading in Obsidian 1.7.6')
 		expect(await Bun.file(installed()).exists()).toBe(false)
