@@ -147,6 +147,27 @@ describe('field by field', () => {
 		expect(companion.annotations[0]).toMatchObject({ color: 'red', style: 'underline' })
 	})
 
+	test('a drawing element’s lock and link (`locked`, `linkTo`) are fields like any other: written, read back and merged', () => {
+		// Two elements on page 1, as the drawing editor stores them in a PDF's note.
+		const box = { id: 'r1', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 50, h: 40, locked: true } as Annotation
+		const target = { id: 'r2', type: 'ellipse', page: 1, map: 0, x: 300, y: 100, w: 50, h: 40 } as Annotation
+		const both = stored({ ...base, annotations: [...base.annotations, box, target] })
+		// (Read back whole: a field this version gives no meaning to would be kept the same way.)
+		expect(both.annotations.find((a) => a.id === 'r1')).toEqual(box)
+		// One side unlocks it, the other links it to the ellipse: both changes kept.
+		const unlocked = stored({ ...both, annotations: both.annotations.map((a) => (a.id === 'r1' ? (({ locked: _, ...rest }) => rest)(a as Annotation & { locked?: boolean }) as Annotation : a)) })
+		const linked = stored({ ...both, annotations: both.annotations.map((a) => (a.id === 'r1' ? ({ ...a, linkTo: 'r2' } as Annotation) : a)) })
+		for (const [ours, theirs] of [
+			[unlocked, linked],
+			[linked, unlocked]
+		]) {
+			const { companion, conflicts } = mergeAnnotations(both, ours, theirs)
+			expect(conflicts).toEqual([])
+			expect(companion.annotations.find((a) => a.id === 'r1')).toEqual({ ...box, locked: undefined, linkTo: 'r2' } as unknown as Annotation)
+			expect(companion.annotations.find((a) => a.id === 'r1')).not.toHaveProperty('locked')
+		}
+	})
+
 	test('a field both changed differently: ours, reported', () => {
 		const mine = stored({ ...base, annotations: [{ ...base.annotations[0], color: 'red' }, base.annotations[1]] })
 		const yours = stored({ ...base, annotations: [{ ...base.annotations[0], color: 'blue' }, base.annotations[1]] })

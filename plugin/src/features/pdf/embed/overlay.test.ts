@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import type { DrawingElement } from '@oxidian/drawing/model'
+import { arcPathD } from '../../drawings/ellipse-arc'
+import { closedPathD } from '../../drawings/polygon'
 import { drawMarks, type OverlayOptions } from './overlay'
 
 /*
@@ -42,5 +44,50 @@ describe('a text box in an embed', () => {
 		const rule = css.slice(css.indexOf('.oxidian-pdf-embed-text.is-auto {'))
 		const body = rule.slice(0, rule.indexOf('}'))
 		for (const line of ['width: max-content;', 'overflow: visible;', 'white-space: pre;']) expect(body).toContain(line)
+	})
+})
+
+/*
+	The drawing editor's newer shapes in an embed, drawn with the editor's own path data (`drawings/ellipse-arc.ts`,
+	`drawings/polygon.ts`), so what an embed shows is what the view shows.
+*/
+describe('slices, closed lines and sticky notes in an embed', () => {
+	/** The one element drawn, as the overlay's SVG has it. */
+	function shape(el: DrawingElement) {
+		const doc = new Window().document as unknown as Document
+		const svg = drawMarks(doc, { highlights: [], covers: [], elements: [el], bookmarks: [] }, options)!
+		return svg.querySelector('.oxidian-pdf-embed-elements > g > *')!
+	}
+
+	test('a wedge: the editor’s outline at its box, filled', () => {
+		const path = shape({ id: 'w', type: 'ellipse', x: 10, y: 20, w: 100, h: 50, arcFrom: 300, arcSweep: 200, fill: 'red' } as DrawingElement)
+		expect(path.tagName.toLowerCase()).toBe('path')
+		expect(path.getAttribute('d')).toBe(arcPathD(100, 50, 300, 200, false))
+		expect(path.getAttribute('transform')).toBe('translate(10 20)')
+		expect(path.getAttribute('fill')).not.toBe('none')
+	})
+
+	test('an arc: only the curve, never filled', () => {
+		const path = shape({ id: 'a', type: 'ellipse', x: 10, y: 20, w: 100, h: 50, arcFrom: 0, arcSweep: 90, arcOpen: true, fill: 'red' } as DrawingElement)
+		expect(path.getAttribute('d')).toBe(arcPathD(100, 50, 0, 90, true))
+		expect(path.getAttribute('fill')).toBe('none')
+	})
+
+	test('a whole ellipse is still an ellipse', () => {
+		expect(shape({ id: 'e', type: 'ellipse', x: 10, y: 20, w: 100, h: 50, arcSweep: 360 } as DrawingElement).tagName.toLowerCase()).toBe('ellipse')
+	})
+
+	test('a closed line: the editor’s polygon, filled by the even-odd rule', () => {
+		const path = shape({ id: 'p', type: 'line', x: 10, y: 20, w: 80, h: 60, closed: true, points: [[0, 0], [80, 0], [40, 60]], fill: 'blue' } as unknown as DrawingElement)
+		expect(path.tagName.toLowerCase()).toBe('path')
+		expect(path.getAttribute('d')).toBe(closedPathD([{ x: 10, y: 20 }, { x: 90, y: 20 }, { x: 50, y: 80 }]))
+		expect(path.getAttribute('fill-rule')).toBe('evenodd')
+		expect(path.getAttribute('fill')).not.toBe('none')
+	})
+
+	test('a sticky note: filled, with no outline', () => {
+		const rect = shape({ id: 'n', type: 'rectangle', sticky: true, x: 0, y: 0, w: 200, h: 200, fill: 'yellow', strokeWidth: 0 } as DrawingElement)
+		expect(rect.getAttribute('stroke-width')).toBe('0')
+		expect(rect.getAttribute('fill')).not.toBe('none')
 	})
 })

@@ -59,13 +59,22 @@ export type ExportItem =
 	  })
 	| (Placed & {
 			kind: 'shape'
-			shape: 'rectangle' | 'ellipse' | 'diamond' | 'polygon'
+			/**
+			 * `polygon`: a closed line, through `points`, filled by the even-odd rule as the editor fills it.
+			 * `curve`: an ellipse cut to a slice, drawn from `curve`, `points` following its outline.
+			 */
+			shape: 'rectangle' | 'ellipse' | 'diamond' | 'polygon' | 'curve'
 			/** The unturned box (rectangle, ellipse, diamond). */
 			rect: UserRect
 			/** Turn around the box's middle, degrees counter-clockwise in user space. */
 			angle?: number
-			/** Corners, for `polygon`. */
+			/**
+			 * Corners, for `polygon`; for `curve`, points along its outline (the annotation's `/Vertices`, for
+			 * readers that draw it again, and the box it paints).
+			 */
 			points?: UserPoint[]
+			/** The outline of a `curve`, in user space. */
+			curve?: CurvedOutline
 			stroke?: string
 			fill?: string
 			width: number
@@ -91,6 +100,15 @@ export type ExportItem =
 	| (Placed & { kind: 'cover'; rect: UserRect; color: string })
 	| { kind: 'bookmark'; id: string; page: PageNumber; y: number; name: string; order?: number }
 	| { kind: 'field'; id: string; name: string; value: string | boolean | string[] }
+
+/** An outline of straight pieces and cubic Bézier curves in user space: a slice of an ellipse. */
+export interface CurvedOutline {
+	start: UserPoint
+	/** Each piece from where the one before ended: a line to one point, or a curve through two controls to the third. */
+	pieces: ([UserPoint] | [UserPoint, UserPoint, UserPoint])[]
+	/** True: back to `start` and fillable (a wedge); false: only the curve, never filled (an arc). */
+	closed: boolean
+}
 
 /** How to write. A protected input needs `keepPassword` or `dropPassword` (`encrypt.ts`). */
 export interface ExportOptions extends PasswordChoice {
@@ -206,6 +224,13 @@ const union = (a: UserRect, b: UserRect): UserRect => [Math.min(a[0], b[0]), Mat
 
 /** A closed polygon path. */
 const polygon = (points: UserPoint[]) => points.map((p, i) => `${num(p.x)} ${num(p.y)} ${i ? 'l' : 'm'}`).join(' ') + ' h'
+
+/** A curved outline's path operators: `m`, then `l` or `c` per piece, and `h` when it's closed. */
+function curvePath({ start, pieces, closed }: CurvedOutline): string {
+	const at = (p: UserPoint) => `${num(p.x)} ${num(p.y)}`
+	const drawn = pieces.map((piece) => `${piece.map(at).join(' ')} ${piece.length === 1 ? 'l' : 'c'}`)
+	return [`${at(start)} m`, ...drawn].join(' ') + (closed ? ' h' : '')
+}
 
 /** A rectangle's corners turned around its middle. */
 function turned([l, b, r, t]: UserRect, angle = 0, corners: UserPoint[] = [{ x: l, y: b }, { x: r, y: b }, { x: r, y: t }, { x: l, y: t }]): UserPoint[] {
@@ -383,14 +408,21 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 	if (item.kind === 'shape') {
 		const outlineOf = () => {
 			if (item.shape === 'ellipse') return ellipse(item.rect, item.angle)
+			if (item.shape === 'curve' && item.curve) return { path: curvePath(item.curve), points: item.points?.length ? item.points : [item.curve.start] }
 			const [l, b, r, t] = item.rect
 			const corners = item.shape === 'polygon' ? (item.points ?? []) : item.shape === 'diamond' ? turned(item.rect, item.angle, [{ x: (l + r) / 2, y: b }, { x: r, y: (b + t) / 2 }, { x: (l + r) / 2, y: t }, { x: l, y: (b + t) / 2 }]) : turned(item.rect, item.angle)
 			return { path: polygon(corners), points: corners }
 		}
 		const { path, points } = outlineOf()
-		const paint = item.fill && item.stroke ? 'B' : item.fill ? 'f' : 'S'
-		const colours = `${item.fill ? fillColor(item.fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
-		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
+		// (An arc, only the curve, is never filled, as the editor draws it. A closed line is filled by the
+		// even-odd rule, as the editor fills it: a line crossing itself leaves holes.)
+		const fill = item.shape === 'curve' && !item.curve?.closed ? undefined : item.fill
+		const rule = item.shape === 'polygon' ? '*' : ''
+		const paint = fill && item.stroke ? `B${rule}` : fill ? `f${rule}` : item.stroke ? 'S' : 'n'
+		const colours = `${fill ? fillColor(fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
+		// (Slices and closed lines have the editor's round ends and corners.)
+		const round = item.shape === 'curve' || item.shape === 'polygon' ? '1 J 1 j ' : ''
+		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${round}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
 	}
 
 	if (item.kind === 'line') {
@@ -582,8 +614,12 @@ function annotationDict(doc: PDFDocument, item: ExportItem, bounds: UserRect, pa
 			const [l, b, r, t] = item.rect
 			return dictOf(doc, { ...common, ...opacity, ...colours, ...border(item.width, item.dash), Subtype: item.shape === 'rectangle' ? 'Square' : 'Circle', Rect: [l - pad, b - pad, r + pad, t + pad] })
 		}
+		// (A reader drawing it again from its points: an arc is a polyline, never filled.)
+		if (item.shape === 'curve' && !item.curve?.closed) {
+			return dictOf(doc, { ...common, ...opacity, C: item.stroke ? rgbOf(item.stroke) : [], ...border(item.width, item.dash), Subtype: 'PolyLine', Vertices: (item.points ?? []).flatMap((p) => [p.x, p.y]) })
+		}
 		const [l, b, r, t] = item.rect
-		const corners = item.shape === 'polygon' ? (item.points ?? []) : item.shape === 'diamond' ? turned(item.rect, item.angle, [{ x: (l + r) / 2, y: b }, { x: r, y: (b + t) / 2 }, { x: (l + r) / 2, y: t }, { x: l, y: (b + t) / 2 }]) : item.shape === 'ellipse' ? ellipse(item.rect, item.angle).points : turned(item.rect, item.angle)
+		const corners = item.shape === 'polygon' || item.shape === 'curve' ? (item.points ?? []) : item.shape === 'diamond' ? turned(item.rect, item.angle, [{ x: (l + r) / 2, y: b }, { x: r, y: (b + t) / 2 }, { x: (l + r) / 2, y: t }, { x: l, y: (b + t) / 2 }]) : item.shape === 'ellipse' ? ellipse(item.rect, item.angle).points : turned(item.rect, item.angle)
 		return dictOf(doc, { ...common, ...opacity, ...colours, ...border(item.width, item.dash), Subtype: 'Polygon', Vertices: corners.flatMap((p) => [p.x, p.y]) })
 	}
 	if (item.kind === 'line') {

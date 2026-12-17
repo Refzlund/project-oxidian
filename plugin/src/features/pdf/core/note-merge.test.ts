@@ -53,6 +53,15 @@ describe('a companion note merged for sync', () => {
 		expect(merged).toContain('tags: [reading]')
 	})
 
+	test('a drawing element locked on one side and linked on the other: both kept', () => {
+		const box = { id: 'r1', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 50, h: 40 } as Annotation
+		const start = note(companion(highlight('h1', 1), box))
+		const disk = note(companion(highlight('h1', 1), { ...box, locked: true } as Annotation))
+		const doc = note(companion(highlight('h1', 1), { ...box, linkTo: 'h1' } as Annotation))
+		const merged = companionNoteMerge(start, disk, doc)!
+		expect(readCompanionNote(merged).companion.annotations.find((a) => a.id === 'r1')).toEqual({ ...box, locked: true, linkTo: 'h1' } as Annotation)
+	})
+
 	test('deleted on one side and edited on the other: the edit is kept, whichever side made it', () => {
 		const deleted = note(companion(highlight('h1', 1)))
 		const edited = note(companion(highlight('h1', 1), highlight('h2', 2, 'green')))

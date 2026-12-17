@@ -3,7 +3,9 @@ import { registerShortcuts, type DrawingCamera } from '../../drawings/session.sv
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
 import { markTools, selectTextTool, ZoomArea } from './host-tools'
 import { RegionTool } from '../region/region-tool'
-import { pdfKeys, registerViewKeys } from './keys'
+import { join } from 'node:path'
+import { pdfHiddenFeatures } from './editor-options'
+import { bareKey, pdfKeys, registerViewKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
 function shortcutKeys(): string[] {
@@ -34,13 +36,50 @@ test('Q stays free for the comment tool the comments system adds', () => {
 	expect([...pdfKeys.map((k) => k.key), ...hostTools().map((t) => t.key)]).not.toContain('q')
 })
 
-test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts, but those shared on purpose, which the editor has", () => {
+test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts, but those shared on purpose, or that replace a view the PDF view leaves out", () => {
 	const shortcuts = new Set(shortcutKeys())
-	for (const { modifiers, key, does, shared } of pdfKeys.filter((k) => k.modifiers.length)) {
-		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: !!shared })
+	for (const { modifiers, key, does, shared, replaces } of pdfKeys.filter((k) => k.modifiers.length)) {
+		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: !!shared || !!replaces })
+		if (replaces) expect(pdfHiddenFeatures).toContain(replaces)
 	}
-	// Copying an embed is one of them (design → Keys).
+	// Copying an embed is one of them (design → Keys); find replaces the editor's find in the drawing.
 	expect(pdfKeys.find((k) => k.key === 'c' && k.modifiers.includes('Shift'))?.shared).toBe(true)
+	expect(pdfKeys.find((k) => k.key === 'f' && k.modifiers.length === 1)?.replaces).toBe('find')
+})
+
+test("the editor's newer Ctrl/Cmd keys are among those checked: palette, grid, find, order, lock", () => {
+	// (Lists read wrongly would make the clash check above pass on nothing.)
+	expect(shortcutKeys()).toEqual(expect.arrayContaining(['Mod+/', 'Mod+Shift+p', "Mod+'", 'Mod+f', 'Mod+]', 'Mod+[', 'Mod+Shift+]', 'Mod+Shift+[', 'Mod+Shift+l']))
+})
+
+test("the editor's keys outside its shortcuts (Alt+Z, Alt+M, Alt+/, Shift+H, Shift+V) take none of the PDF view's", async () => {
+	// The editor's own key handler, read where it is (`Drawing.svelte`'s `onKeyDown`): the Alt keys by their place
+	// on the keyboard, and the flips. A new one there fails this, to be checked against the PDF view's keys.
+	const source = await Bun.file(join(import.meta.dir, '../../drawings/Drawing.svelte')).text()
+	expect([...new Set([...source.matchAll(/e\.code === '(\w+)'/g)].map((m) => m[1]))].sort()).toEqual(['KeyM', 'KeyZ', 'Slash'])
+	expect(source).toContain("e.shiftKey && !mod && !e.altKey && (key === 'h' || key === 'v') && selected.size")
+
+	// The PDF view has no Alt keys, and none of its bare keys (heard with Shift too, `bareKey`) is H or V.
+	expect(pdfKeys.filter((k) => k.modifiers.includes('Alt'))).toEqual([])
+	const bare = [...pdfKeys.filter((k) => !k.modifiers.length).map((k) => k.key), ...hostTools().map((t) => t.key?.toLowerCase())]
+	for (const key of ['h', 'v', 'm', '/']) expect({ key, taken: bare.includes(key) }).toEqual({ key, taken: false })
+	// (Bare Z is the view's Back; Alt+Z isn't it: `bareKey` passes any key with Alt.)
+	expect(bareKeyHeard({ key: 'z', altKey: true })).toBe(false)
+	expect(bareKeyHeard({ key: 'z' })).toBe(true)
+})
+
+test('the view takes its own Ctrl/Cmd keys before the editor does', () => {
+	const handlers: { combo: string; mine: boolean }[] = []
+	let mine = false
+	const scope = { register: (modifiers: string[], key: string) => void handlers.push({ combo: `${[...modifiers].sort().join('+')}+${key}`, mine }) }
+	registerViewKeys(scope as never, { handleShortcut: () => true } as never, {} as never, () => {
+		mine = true
+		scope.register(['Mod'], 'f')
+		mine = false
+	})
+	// Obsidian asks the first handler registered for a key: the view's find, not the editor's.
+	expect(handlers.find((h) => h.combo === 'Mod+f')).toEqual({ combo: 'Mod+f', mine: true })
+	expect(handlers.filter((h) => h.combo === 'Mod+f')).toHaveLength(2)
 })
 
 test('the view takes a shared key before the editor does', () => {
@@ -104,3 +143,9 @@ test('an area can be waited for (Sign): the next drag gives it after zooming; an
 	zoom.cancelPick()
 	expect(await clicked).toBeNull()
 })
+
+/** Whether the view's bare-key test hears a key typed on the canvas (no field), with these modifiers. */
+function bareKeyHeard(init: { key: string; altKey?: boolean }): boolean {
+	const e = { ctrlKey: false, metaKey: false, altKey: false, target: null, ...init } as unknown as KeyboardEvent
+	return bareKey(e, init.key)
+}
