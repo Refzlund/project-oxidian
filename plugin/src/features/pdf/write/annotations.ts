@@ -420,7 +420,8 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 		const rule = item.shape === 'polygon' ? '*' : ''
 		const paint = fill && item.stroke ? `B${rule}` : fill ? `f${rule}` : item.stroke ? 'S' : 'n'
 		const colours = `${fill ? fillColor(fill) : ''} ${item.stroke ? strokeColor(item.stroke) : ''}`
-		// (Slices and closed lines have the editor's round ends and corners.)
+		// (Slices and closed lines have the editor's round ends and corners; their dots are kept as its 0.1 dashes,
+		// which round caps draw as dots: `dashes` in `drawing-items.ts`.)
 		const round = item.shape === 'curve' || item.shape === 'polygon' ? '1 J 1 j ' : ''
 		return { ops: `q ${state(false)}${colours} ${num(item.width)} w ${round}${dash(item.dash)}${path} ${paint} Q`, bounds: around(points, item.width / 2 + 1), states, fonts, images }
 	}

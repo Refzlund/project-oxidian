@@ -90,11 +90,13 @@ const lineEnds: Record<HeadType, LineEnd> = {
 }
 
 /**
- * A line pattern as PDF dashes. The editor draws dots as dashes of 0.1 with round caps; PDF lines here have
- * flat caps, so a dot becomes a dash as long as the line is wide.
+ * A line pattern as PDF dashes. The editor draws dots as dashes of 0.1 with round caps. Written with round caps
+ * too (`roundCaps`: a slice's or a closed line's appearance, `annotations.ts`), a 0.1 dash draws that same dot;
+ * with flat caps it would draw nothing, so a dot becomes a dash as long as the line is wide.
  */
-function dashes(style: StrokeStyle | undefined, width: number): number[] | undefined {
-	return dashArray(style, width)?.map((d) => (d < 1 ? Math.max(1, width) : d))
+function dashes(style: StrokeStyle | undefined, width: number, roundCaps = false): number[] | undefined {
+	const pattern = dashArray(style, width) ?? undefined
+	return roundCaps ? pattern : pattern?.map((d) => (d < 1 ? Math.max(1, width) : d))
 }
 
 /**
@@ -143,7 +145,7 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 	const place = placer(el)
 	const width = el.strokeWidth ?? defaults.strokeWidth
 	if (el.route && el.route !== 'straight') notes.push(`${describe(el)} is drawn straight between its points (its ${el.route} route isn't kept)`)
-	const dash = dashes(el.strokeStyle, width)
+	const dash = dashes(el.strokeStyle, width, !!el.closed)
 	if (el.closed) {
 		// A closed line is a polygon, filled as a shape is (`drawings/polygon.ts`): never routed, no ends.
 		const stroke = paint(el.stroke ?? defaults.stroke, deps.colour)
@@ -242,7 +244,7 @@ function sliceOutline(el: BoxElement): { shape: 'curve'; curve: CurvedOutline; p
 /** A rectangle, ellipse or diamond, turned by its angle, with its label. */
 function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): ExportItem[] {
 	const width = el.strokeWidth ?? defaults.strokeWidth
-	const dash = dashes(el.strokeStyle, width)
+	const dash = dashes(el.strokeStyle, width, isArc(el))
 	// (No width is no outline, a sticky note's (`drawings/sticky.ts`): a PDF's `0 w` would be the thinnest line.)
 	const stroke = width > 0 ? paint(el.stroke ?? defaults.stroke, deps.colour) : undefined
 	const fill = paint(el.fill, deps.fillColour ?? deps.colour)

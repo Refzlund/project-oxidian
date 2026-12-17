@@ -7157,7 +7157,7 @@
 		{#if mode === 'edit' && panels.minimap && offers('minimap') && !zen}
 			<DrawingMinimap elements={shown} {camera} {size} move={(next) => (camera = next)} close={() => setPanel('minimap', false)} onwheel={onWheel} />
 		{/if}
-		{#if findOpen}
+		{#if findOpen && offers('find')}
 			{#key findAsked}
 			<DrawingFind count={findMatches.length} index={findIndex} bind:query={findQuery} onquery={() => (findIndex = -1)} next={() => stepFind(1)} previous={() => stepFind(-1)} close={closeFind} />
 			{/key}

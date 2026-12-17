@@ -27,11 +27,12 @@ describe("each view a host leaves out is never opened (Drawing.svelte's source)"
 		for (const feature of all) expect({ feature, gated: new RegExp(`if \\(offers\\('${feature}'\\)( && [^)]*\\))?\\) add\\('${feature}'`).test(source) }).toEqual({ feature, gated: true })
 	})
 
-	test('the zoom menu and the panels: the map and the position fields', () => {
+	test('the zoom menu and what is drawn: the map, the position fields and the find bar', () => {
 		expect(source).toContain("if (offers('minimap')) menu.addItem((i) => i.setTitle(titleWithShortcut('Map of the drawing'")
 		expect(source).toContain("if (offers('fields')) menu.addItem((i) => i.setTitle(titleWithShortcut('Position and size'")
 		// (Shown or not is remembered on the device, for every drawing: the host's choice must still win.)
 		expect(source).toContain("{#if mode === 'edit' && panels.minimap && offers('minimap') && !zen}")
 		expect(source).toContain("{#if mode === 'edit' && panels.fields && offers('fields') && fieldValues && !zen}")
+		expect(source).toContain("{#if findOpen && offers('find')}")
 	})
 })

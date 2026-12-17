@@ -132,8 +132,10 @@ export interface DrawingHost {
 	hiddenTools?: string[]
 	/**
 	 * The editor's own views the host leaves out (`CanvasFeature`): their keys do nothing in the editor (a
-	 * Ctrl/Cmd key goes on to Obsidian, or to the host's own), and the command palette and menus don't offer them.
-	 * Absent: all of them, as in a drawing.
+	 * Ctrl/Cmd key goes on to Obsidian, or to the host's own), the command palette and menus don't offer them, and
+	 * the find bar, map and fields are never drawn. Absent: all of them, as in a drawing.
+	 * → NOTE: the grid is drawn, and snapped to, whenever `options.grid` is on: a host leaving it out keeps that
+	 *   option off too (a PDF's `pdfEditorOptions`). Drawing it alone off would leave an unseen snap.
 	 */
 	hiddenFeatures?: readonly CanvasFeature[]
 	/**
@@ -478,8 +480,7 @@ export function registerShortcuts(scope: Scope, session: DrawingSession, obsidia
 	// The canvas's own, taken only when they act (a selection to order or lock): otherwise Obsidian's. On a Mac,
 	// Cmd+Shift+] and [ are Obsidian's next and previous tab.
 	// → GOTCHA: Ctrl/Cmd+F only where the host says find is the drawing's (`own.find`: a drawing note, a drawing
-	//   inside a note, where it's otherwise the note's search). A host with a Find of its own, a PDF's, registers
-	//   its key after this, and Obsidian stops at the first registered match.
+	//   inside a note, where it's otherwise the note's search). Elsewhere it is the host's own (a PDF's Find).
 	for (const key of [']', '[']) {
 		passOn(['Mod'], key)
 		passOn(['Mod', 'Shift'], key)

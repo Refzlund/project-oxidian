@@ -167,6 +167,24 @@ describe('slices, closed lines and sticky notes', () => {
 		expect(await meanColour(result.bytes, [401, 401, 499, 499])).toEqual([255, 255, 0])
 		expect(await meanColour(result.bytes, [398, 420, 399.6, 480])).toEqual(white)
 	})
+
+	test('dotted: a slice and a closed line keep round dots as wide as the line, as the editor draws them, not dashes', async () => {
+		const { bytes } = await corpusFile('text')
+		// Width 4, dotted: a dot every 10.1 units, from where the outline starts. A slice starts at its centre and
+		// runs out to 3 o'clock; a closed line runs from its first corner to its second.
+		const dottedWedge = { id: 'dw', type: 'ellipse', x: 100, y: 100, w: 200, h: 200, arcFrom: 0, arcSweep: 270, stroke: '#000000', strokeWidth: 4, strokeStyle: 'dotted' }
+		const dottedPolygon = { id: 'dp', type: 'line', x: 300, y: 420, w: 200, h: 100, closed: true, points: [[0, 0], [200, 0], [100, 100]], stroke: '#000000', strokeWidth: 4, strokeStyle: 'dotted' }
+		const result = await exportAnnotations(bytes, [...(await made(dottedWedge)), ...(await made(dottedPolygon))], { mode: 'flatten' })
+		const grey = async (rect: UserRect) => (await meanColour(result.bytes, rect))[0]
+		for (const [x, y] of [
+			[200, 200],
+			[300, 420]
+		]) {
+			// A dot 10.1 along: ink. Halfway between the dots: none (a dash as long as the line is wide reaches it).
+			expect(await grey([x + 9.6, y - 0.5, x + 10.6, y + 0.5])).toBeLessThan(150)
+			expect(await grey([x + 4.6, y - 0.5, x + 5.6, y + 0.5])).toBeGreaterThan(240)
+		}
+	})
 })
 
 describe('writing beside pages', () => {
