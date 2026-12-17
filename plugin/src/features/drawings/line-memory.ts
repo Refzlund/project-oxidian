@@ -36,15 +36,15 @@ function sameLook(a: LineLook, b: LineLook): boolean {
 /**
  * The line or arrow made or restyled in a change from `before` to `after`. Lines only moved (or re-routed
  * as their shapes moved) don't count. One new line counts; several new ones (a pasted or inserted diagram)
- * teach nothing. Several restyled count when they all look alike (one restyle of several selected). Null
- * otherwise.
+ * teach nothing. Several restyled count when they all look alike (one restyle of several selected). A closed
+ * line (a polygon) never counts: it has no ends or route, and the next line drawn isn't one. Null otherwise.
  */
 export function touchedLine(before: readonly DrawingElement[], after: readonly DrawingElement[]): PathElement | null {
 	const old = new Map(before.map((el) => [el.id, el]))
 	const found: PathElement[] = []
 	let made = 0
 	for (const el of after) {
-		if (el.type !== 'line' && el.type !== 'arrow') continue
+		if ((el.type !== 'line' && el.type !== 'arrow') || el.closed) continue
 		const was = old.get(el.id)
 		if (was === el) continue
 		if (!was || was.type !== el.type || !sameLook(lineLookOf(was as PathElement), lineLookOf(el as PathElement))) found.push(el as PathElement)

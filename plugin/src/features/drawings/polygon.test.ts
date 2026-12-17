@@ -24,13 +24,16 @@ describe('closing a line', () => {
 			startHead: 'circle',
 			endHead: 'arrow',
 			route: 'elbow',
+			avoid: true,
+			jump: true,
 			strokeWidth: 3
 		})
 		const closed = closePath(open)
 		expect(closed.closed).toBe(true)
 		expect(closed.points).toEqual([[0, 0], [100, 0], [100, 100]])
 		expect([closed.x, closed.y, closed.w, closed.h]).toEqual([0, 0, 100, 100])
-		for (const key of ['start', 'end', 'startHead', 'endHead', 'route']) expect(key in closed).toBe(false)
+		// (`avoid` too: kept, the polygon would be routed round shapes and lose its corner handles.)
+		for (const key of ['start', 'end', 'startHead', 'endHead', 'route', 'avoid', 'jump']) expect(key in closed).toBe(false)
 		// Its look stays.
 		expect(closed.strokeWidth).toBe(3)
 		expect(closed.type).toBe('arrow')

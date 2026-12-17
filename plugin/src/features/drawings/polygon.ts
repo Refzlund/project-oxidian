@@ -29,7 +29,8 @@ export function closePath<T extends PathElement>(el: T): T {
 	if (new Set(points.map((p) => `${p.x},${p.y}`)).size < 3) return el
 
 	const next: T = { ...el, closed: true }
-	for (const key of ['start', 'end', 'startHead', 'endHead', 'route'] as const) delete next[key]
+	// (Nor going round shapes, or hopping lines: a polygon is drawn through its corners.)
+	for (const key of ['start', 'end', 'startHead', 'endHead', 'route', 'avoid', 'jump'] as const) delete next[key]
 	// (The box is worked out again: dropping the last point may shrink it by up to a unit.)
 	return withPoints(next, points)
 }

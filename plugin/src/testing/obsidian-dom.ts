@@ -6,9 +6,12 @@
 	Importing this gives a happy-dom page the ones the rendering code uses, as globals, and returns
 	its document.
 
-	→ GOTCHA: happy-dom's prototypes are shared by every page in the process. Never define a stand-in
-	  on them non-configurably in a test file: that stops every later file setting it, and their tests
-	  stop running in the full suite. Import this module instead.
+	→ GOTCHA: happy-dom's prototypes are shared by every page in the process, including a `new Window()`
+	  a test file makes for itself. Never put a stand-in on them in a test file, by assignment or by
+	  `defineProperty`: this module runs once per process, so a file that replaces `createDiv` after it
+	  has run replaces it for every later file (bun runs shallower folders first, then each folder's
+	  files by name), and theirs then build the wrong elements. A non-configurable one also stops every
+	  later file setting it. Import this module instead, and add a missing helper here.
 */
 
 import { Window } from 'happy-dom'
@@ -55,6 +58,10 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 	},
 	setText(this: HTMLElement, text: string) {
 		this.textContent = text
+	},
+	// (As Obsidian's: the properties go onto the inline style, camel-cased, and others are kept.)
+	setCssStyles(this: HTMLElement, styles: Partial<CSSStyleDeclaration>) {
+		Object.assign(this.style, styles)
 	},
 	// (As Obsidian's: hidden by an inline `display: none`, shown by removing it.)
 	toggle(this: HTMLElement, show: boolean) {

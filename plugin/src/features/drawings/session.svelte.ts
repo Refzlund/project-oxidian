@@ -444,11 +444,14 @@ export function mapDefaultsOf(drawings: Partial<DrawingsSettings>): MapDefaults 
 /**
  * Gives the editor Ctrl/Cmd+Z, Y, A, D and G (and Shift variants), Ctrl/Cmd+Shift+C (copy a frame's
  * embed link), Ctrl/Cmd+/ (collapse a mind map idea), F2 (edit an idea) and Ctrl/Cmd+B and I (bold and italic
- * on several selected texts), before Obsidian's own hotkeys.
+ * on several selected texts), before Obsidian's own hotkeys; and the canvas's own (Ctrl/Cmd+] and [ with or
+ * without Shift, Ctrl/Cmd+', Ctrl/Cmd+Shift+L and P), handed on to Obsidian when the drawing doesn't act.
  *
- * @param obsidian - Obsidian's own scope (`app.scope`): F2 the editor doesn't take goes on to it.
+ * @param obsidian - Obsidian's own scope (`app.scope`): keys the editor doesn't take go on to it.
+ * @param own - keys the host leaves to the drawing that a host of another kind keeps: `find`, Ctrl/Cmd+F as the
+ *   drawing's find (a drawing note, or a drawing inside a note; not the PDF view, whose Find is its own)
  */
-export function registerShortcuts(scope: Scope, session: DrawingSession, obsidian?: Scope) {
+export function registerShortcuts(scope: Scope, session: DrawingSession, obsidian?: Scope, own: { find?: boolean } = {}) {
 	const take = (key: string, shift: boolean) => scope.register(shift ? ['Mod', 'Shift'] : ['Mod'], key, () => !(session.handleShortcut?.(key, shift) ?? false))
 	// A key the drawing takes only sometimes: otherwise handed on to Obsidian's scope (see the GOTCHA below).
 	const parent = obsidian as unknown as { handleKey?(evt: KeyboardEvent, ctx: unknown): unknown } | undefined
@@ -473,14 +476,16 @@ export function registerShortcuts(scope: Scope, session: DrawingSession, obsidia
 	//   the spreadsheet's keys are (`sheets/session.svelte.ts`).
 	passOn([], 'F2')
 	// The canvas's own, taken only when they act (a selection to order or lock): otherwise Obsidian's. On a Mac,
-	// Cmd+Shift+] and [ are Obsidian's next and previous tab; Ctrl/Cmd+F is the note's search in a drawing
-	// inside a note.
+	// Cmd+Shift+] and [ are Obsidian's next and previous tab.
+	// → GOTCHA: Ctrl/Cmd+F only where the host says find is the drawing's (`own.find`: a drawing note, a drawing
+	//   inside a note, where it's otherwise the note's search). A host with a Find of its own, a PDF's, registers
+	//   its key after this, and Obsidian stops at the first registered match.
 	for (const key of [']', '[']) {
 		passOn(['Mod'], key)
 		passOn(['Mod', 'Shift'], key)
 	}
 	passOn(['Mod'], "'")
-	passOn(['Mod'], 'f')
+	if (own.find) passOn(['Mod'], 'f')
 	passOn(['Mod', 'Shift'], 'l')
 	passOn(['Mod', 'Shift'], 'p')
 }

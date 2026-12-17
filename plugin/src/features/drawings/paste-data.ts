@@ -17,10 +17,12 @@ import type { ChartElement } from './model'
 	  commas has the shape of a CSV now and then; it never has the numbers.
 	→ GOTCHA: in CSV a comma separates cells, so `1,234` unquoted is two cells. Thousands separators are
 	  read only where a comma can't be a separator: in tab-separated data and inside quotes.
-	→ NOTE: decimal commas (`12,5`, `1.234,5`, as Danish and German sheets copy them) are read as the
-	  spreadsheet's import reads them (`sheets/decimal-comma.ts`): in `;`-separated data, and in
-	  tab-separated data that shows a decimal comma somewhere. A tab-separated `1.250` with no other sign
-	  is still 1.25: nothing in it tells the two apart.
+	→ NOTE: decimal commas (`12,5`, `1.234,5`, as Danish and German sheets copy them) are read with the
+	  spreadsheet's own reader (`sheets/decimal-comma.ts`), in `;`-separated data, and in tab-separated
+	  data that shows a decimal comma somewhere.
+	→ GOTCHA: unlike the spreadsheet's import, this doesn't know the device's locale. A Danish table of
+	  whole amounts (`8.500`, `3.000`), with no decimal comma anywhere, reads as 8.5 and 3: nothing in the
+	  pasted text tells the two apart.
 */
 
 /** One cell as read: a number, text, or null for an empty cell. */

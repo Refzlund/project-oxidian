@@ -1260,7 +1260,7 @@
 		| { kind: 'pan'; start: Point; camera: { x: number; y: number } }
 		| { kind: 'zoom'; anchor: Point }
 		/** `snaps`: to other shapes and the grid (not ideas their map places); `edit`: an idea, edited if it was just clicked. */
-		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: Point | null }
+		| { kind: 'move'; start: Point; before: DrawingElement[]; ids: Set<string>; moved: boolean; snaps: boolean; edit: string | null; cycle: { at: Point; before: Set<string> } | null }
 		| { kind: 'marquee'; start: Point; add: boolean; lasso: boolean }
 		| { kind: 'arc'; before: DrawingElement[]; base: BoxElement; which: 'from' | 'to' }
 		| { kind: 'resize'; handle: Handle; before: DrawingElement[]; box: Rect & { angle?: number }; ids: string[]; grab: Point }
@@ -1517,6 +1517,8 @@
 					gesture = { kind: 'label', before: elements, id: hit.id }
 					return
 				}
+				// (What was selected before this press: an Alt-click cycles from there, `onPointerUp`.)
+				const selectedBefore = selected
 				if (hit) {
 					const group = selectionFor(elements, hit)
 					const wasSelected = selected.size === 1 && selected.has(hit.id)
@@ -1540,7 +1542,7 @@
 					const edit = mindOf(hit) && tapped && !e.shiftKey && selected.size === 1 && selected.has(hit.id) ? hit.id : null
 					// (Alt-click, released without moving, picks what's stacked under the pointer: `onPointerUp`. Alt-drag
 					// still moves, without snapping.)
-					const cycle = e.altKey && !e.shiftKey ? world : null
+					const cycle = e.altKey && !e.shiftKey ? { at: world, before: selectedBefore } : null
 					gesture = { kind: 'move', start: world, before: elements, ids, moved: false, snaps: !placed, edit, cycle }
 					mindHeld = ids
 				} else {
@@ -1974,7 +1976,7 @@
 				if (g.moved) commit(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
 				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
 				else if (g.cycle) {
-					const stacked = nextInStack(stackAt(pickable, g.cycle, 6 / camera.zoom), selected)
+					const stacked = nextInStack(stackAt(pickable, g.cycle.at, 6 / camera.zoom), g.cycle.before)
 					if (stacked) selected = selectionFor(elements, stacked)
 				}
 				// (A click on a link in its text follows the link, as in a note.)
@@ -3604,6 +3606,8 @@
 			openCommands()
 			return true
 		}
+		// (Ordering keys change nothing read-only: handed on, as Cmd+Shift+] and [ switch tabs on a Mac.)
+		if (readOnly && (key === ']' || key === '[' || key === '}' || key === '{')) return false
 		if (readOnly && key.toLowerCase() !== 'a' && key.toLowerCase() !== 'c') return true
 		// Keys inside an embed's content are its own (undo in an embedded sheet, select all in a note), and so
 		// is copying text selected there (the drawing has the keyboard then: the text isn't focusable).
@@ -3863,12 +3867,13 @@
 		let lockedHit: DrawingElement | null = null
 		if (!fromKeyboard) {
 			const point = { x: world.x, y: world.y, w: 0, h: 0 }
-			const hit = pickAt(world, 6 / camera.zoom) ?? [...shown].reverse().find((el) => el.type === 'frame' && contains(boundsOf(el), point))
+			const hit = pickAt(world, 6 / camera.zoom) ?? [...pickable].reverse().find((el) => el.type === 'frame' && contains(boundsOf(el), point))
 			// As in most editors: what's under the pointer becomes the selection, unless it's already in it.
 			if (hit && !selected.has(hit.id)) selected = selectionFor(elements, hit)
 			else if (!hit) selected = new Set()
 			// (The topmost thing under the pointer, picked or not: a locked shape inside a frame still offers Unlock.)
-			const top = elementAt(shown, world, 6 / camera.zoom)
+			// (Or a locked frame the pointer is inside, as the frame would be picked there were it not locked.)
+			const top = elementAt(shown, world, 6 / camera.zoom) ?? [...shown].reverse().find((el) => el.type === 'frame' && contains(boundsOf(el), point))
 			if (top?.locked) lockedHit = top
 		}
 		const has = selected.size > 0
