@@ -1,5 +1,5 @@
 import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type Frame, type ServerMessage } from '@oxidian/protocol';
-import { fileOfKey, joinTexts, layoutText, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
+import { fileOfKey, joinTexts, layoutText, recordLinesOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import type { Api } from './api';
@@ -385,9 +385,9 @@ export class NoteDocs {
 		→ KEY: everything is fetched before anything changes here, and from the last fetch to the swap nothing waits:
 		  a failed request leaves the old layout to be taken again, and a keystroke can't land in a document between
 		  being read and being destroyed.
-		→ GOTCHA: a server older than 0.1.35, or a copy collected after about 30 days, leaves no base. Edits this
-		  device may still owe the server (`unsent`) then go to a conflict copy whenever the texts differ: visible,
-		  where a guess could drop them.
+		→ GOTCHA: a server that keeps no copies (it answers the request with a 404: an unknown route), or a copy
+		  collected after about 30 days, leaves no base. Edits this device may still owe the server (`unsent`) then
+		  go to a conflict copy whenever the texts differ: visible, where a guess could drop them.
 	*/
 
 	/**
@@ -464,7 +464,8 @@ export class NoteDocs {
 	/**
 	 * @description What the server last had of each of a note's replaced segments, rebuilt here as a document of its
 	 *   own (`serverCopy`), by key.
-	 * @returns null when the server keeps no copy of one (older than 0.1.35, or collected)
+	 * @returns null when the server keeps no copy of one: any 404, whether it names the copy as collected
+	 *   (`not-found`) or knows no such request at all (a server that keeps no copies; its answer may have no body)
 	 * @throws when a request fails otherwise
 	 */
 	private async serverCopies(keys: string[]): Promise<Map<string, Y.Doc> | null> {
@@ -473,7 +474,7 @@ export class NoteDocs {
 			for (const key of keys) copies.set(key, await this.serverCopy(key, await this.doc(key)));
 		} catch (e) {
 			for (const copy of copies.values()) copy.destroy();
-			if (e instanceof SyncError && e.code === 'not-found') return null;
+			if (e instanceof SyncError && (e.code === 'not-found' || e.status === 404)) return null;
 			throw e;
 		}
 		return copies;
@@ -1002,7 +1003,7 @@ export class NoteDocs {
 					for (const [id, made] of this.edited) if (made <= n) this.edited.delete(id);
 					this.saveEdited();
 				})
-				.catch(() => {})
+				.catch((e: unknown) => this.markFailed(e))
 				.finally(() => (this.markingHttp = null));
 			return;
 		}
@@ -1015,6 +1016,15 @@ export class NoteDocs {
 	}
 
 	private markingHttp: Promise<unknown> | null = null;
+
+	/**
+	 * @description A mark over HTTP that threw. A sync error (offline, refused) is RECOVERED: the count stays unsent,
+	 *   and the next mark (after the next edit, catch-up or idle) says it again. Anything else is a bug: REPORTED.
+	 */
+	private markFailed(error: unknown): void {
+		if (error instanceof SyncError) return;
+		console.error('[Oxidian] Sync: telling the server which edits it has failed.', error);
+	}
 
 	/** "Open", with this device's state vector of every segment it has. */
 	private sendOpen(fileId: string): void {
@@ -1096,13 +1106,13 @@ function editsOver(
 }
 
 /**
- * @description Writes edits moved onto a note's segments a whole line at a time (`setSegmentsText`'s `wholeLines`).
- *   The merge that moved them decided line by line; written letter by letter instead, another device changing one
- *   of those lines at the same moment (a spreadsheet's cell, a drawing's shape: one line each, written whole by
- *   their views) gets the letters of both mixed into one broken line, where whole lines leave both versions whole.
+ * @description Writes edits moved onto a note's segments: a record line (a spreadsheet's cell, a drawing's shape:
+ *   `recordLinesOf`) whole, everything else letter by letter. Their views write records whole, so another device
+ *   changing the same record at the same moment keeps two whole lines, where letters would mix both into one broken
+ *   line; prose keeps letters, so an edit someone else makes elsewhere in the same line merges into it.
  */
 function writeMoved(texts: readonly Y.Text[], text: string): void {
-	setSegmentsText(texts, text, 'rebase', true);
+	setSegmentsText(texts, text, 'rebase', recordLinesOf(joinTexts(texts)));
 }
 
 /** An update that carries nothing encodes as two zero bytes. */

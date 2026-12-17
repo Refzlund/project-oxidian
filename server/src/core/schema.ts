@@ -232,7 +232,7 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	(sql) => {
 		addColumn(sql, 'invites', 'used_by', 'TEXT');
 	},
-	// 23 (server 0.1.35): segments a layout change replaced, kept (their stored updates stay in `note_parts`) for as
+	// 23: segments a layout change replaced, kept (their stored updates stay in `note_parts`) for as
 	// long as replaced versions are, so a device with edits to one that never reached the server can read what the
 	// server last had of it and move those edits onto the new segments (`noteRetired`). `retired`: when.
 	`

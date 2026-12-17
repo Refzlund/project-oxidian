@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { joinTexts, setSegmentsText, textOf, Y } from '@oxidian/notes';
-import { FRAME, fromBase64, SyncError, toBase64 } from '@oxidian/protocol';
+import { FRAME, fromBase64, toBase64 } from '@oxidian/protocol';
 import { offline, online, until, World, type TestDevice } from './harness';
 
 /*
@@ -21,8 +21,12 @@ import { offline, online, until, World, type TestDevice } from './harness';
 let world: World;
 let laptop: TestDevice;
 let phone: TestDevice;
-/** While true, the phone's catch-up of a note's edits (`POST notes/<key>`) fails as if offline. */
-const held = { notes: false };
+/**
+ * `notes`: while true, the phone's catch-up of a note's edits (`POST notes/<key>`) fails as if offline.
+ * `olderServer`: while true, the phone's server answers a request for a replaced segment's copy as a server without
+ * that route does: a 404 with no body.
+ */
+const held = { notes: false, olderServer: false };
 /** Every failure the phone's sync reported on the console while a test ran. */
 let reported: unknown[][] = [];
 const originalError = console.error;
@@ -45,7 +49,9 @@ const filesIn = (d: TestDevice, folder: string) => [...d.fs.files.keys()].filter
 const phoneFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 	const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 	const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-	if (held.notes && method === 'POST' && /\/notes\/[A-Za-z0-9_~-]+$/.test(new URL(url).pathname)) return Promise.reject(new TypeError('held by the test'));
+	const pathname = new URL(url).pathname;
+	if (held.notes && method === 'POST' && /\/notes\/[A-Za-z0-9_~-]+$/.test(pathname)) return Promise.reject(new TypeError('held by the test'));
+	if (held.olderServer && /\/notes\/[A-Za-z0-9_~-]+\/retired$/.test(pathname)) return Promise.resolve(new Response('Not Found', { status: 404 }));
 	return fetch(input, init);
 }) as typeof fetch;
 
@@ -245,50 +251,93 @@ test('an unsent edit right next to a line another device changed after the split
 	expect(filesIn(phone, 'Rebase/Neighbours')).toEqual([path]);
 }, 30_000);
 
-test('a record line two devices change at once stays two whole lines: the moved edit is written a line at a time, never letters into another line', async () => {
-	const path = 'Rebase/Records.md';
-	const record = (i: number) => `{"id":"r${String(i).padStart(6, '0')}","v":"${'lorem ipsum dolor sit amet '.repeat(3)}"}\n`;
-	const records = (from: number, n: number) => Array.from({ length: n }, (_, i) => record(from + i)).join('');
-	const target = '{"id":"target","x":40}\n';
-	const body = records(0, 1000) + target + records(1000, 2400);
+/**
+ * The phone's unsent edit and the laptop's edit, made at the same moment to one line, after the laptop split the
+ * note. The laptop's is made against the new segment as it is and reaches the server only once the phone's moved
+ * edit is there (held frames can't promise that order: a dropped socket sends a live note's edits over HTTP).
+ * @param mine - the line and the phone's version of it
+ * @param theirs - the same line and the laptop's version of it
+ * @param wholeLine - whether the laptop writes its change whole, as a spreadsheet's or drawing's view does, or by letters
+ * @returns the note's text on the server once every device settled, which each device's disk must hold too
+ */
+async function sameLineAtOnce(path: string, body: string, mine: [string, string], theirs: [string, string], wholeLine: boolean): Promise<string> {
 	const id = await freshNote(path, body);
-	await phoneEditsUnsent(path, id, (t) => t.replace(target, '{"id":"target","x":25}\n'), '"x":25');
+	await phoneEditsUnsent(path, id, (t) => t.replace(mine[0], mine[1]), mine[1].trim());
 	await laptopSplits(path, id);
-	// The laptop changes the same record at the same moment, as a spreadsheet's view does (the whole line), against
-	// the segment as it is now: made here, it reaches the server only once the phone's moved edit is there.
-	// (Held frames can't promise that: a dropped socket sends a live note's edits over HTTP.)
-	const key = core().segments.layout(id).keys.find((k) => core().notes.text(k).includes(target))!;
+	const key = core().segments.layout(id).keys.find((k) => core().notes.text(k).includes(theirs[0]))!;
 	const segment = new Y.Doc();
 	Y.applyUpdate(segment, fromBase64((await laptop.engine.api.noteState(key, toBase64(Y.encodeStateVector(new Y.Doc())))).update));
 	const before = Y.encodeStateVector(segment);
-	setSegmentsText([textOf(segment)], textOf(segment).toString().replace(target, '{"id":"target","x":41}\n'), 'laptop', true);
+	setSegmentsText([textOf(segment)], textOf(segment).toString().replace(theirs[0], theirs[1]), 'laptop', wholeLine);
 	const laptopEdit = Y.encodeStateAsUpdate(segment, before);
 	await phoneReturns();
-	// (Bounded, not asserted: the line's absence is reported by the assertions below, by content.)
-	await within(() => core().segments.text(id).includes('"x":25'), 5000);
+	// (Bounded, not asserted: a missing line is reported by each test's assertions, by content.)
+	await within(() => core().segments.text(id).includes(mine[1].trim()), 5000);
 	await laptop.engine.api.noteUpdate(key, toBase64(laptopEdit));
 	await world.settle();
-
 	const server = core().segments.text(id);
-	const allowed = new Set([...(body + PASTE).split('\n'), '{"id":"target","x":25}', '{"id":"target","x":41}']);
-	expect(server.split('\n').filter((l) => !allowed.has(l))).toEqual([]);
-	expect(server.split('\n').filter((l) => l.includes('target')).sort()).toEqual(['{"id":"target","x":25}', '{"id":"target","x":41}']);
 	expect(phone.fs.text(path)).toBe(server);
 	expect(laptop.fs.text(path)).toBe(server);
+	expect(conflicts(phone)).toEqual([]);
+	return server;
+}
+
+/** A record block's note: frontmatter flag, the block of `records` around `target`, and its generated section. */
+function recordNote(language: 'oxidian-sheet' | 'oxidian-drawing', record: (i: number) => string, target: string, generated: string): string {
+	const records = (from: number, n: number) => Array.from({ length: n }, (_, i) => record(from + i)).join('');
+	return `---\n${language}: true\n---\n\`\`\`${language}\n{"version":1}\n${records(0, 1000)}${target}${records(1000, 2400)}\`\`\`\n${generated}\n`;
+}
+
+test('a spreadsheet cell two devices change at once stays two whole lines: the moved edit is written a whole line, never letters into another', async () => {
+	const path = 'Rebase/Sheet.md';
+	const target = '{"sheet":"s1","cell":"Z9","value":"40"}\n';
+	const body = recordNote('oxidian-sheet', (i) => `{"sheet":"s1","cell":"A${i}","value":"${'lorem ipsum dolor sit amet '.repeat(3)}"}\n`, target, '<!-- oxidian-sheet-values -->\n| 40 |\n<!-- /oxidian-sheet-values -->');
+	const ours = '{"sheet":"s1","cell":"Z9","value":"25"}\n';
+	const theirs = '{"sheet":"s1","cell":"Z9","value":"41"}\n';
+	const server = await sameLineAtOnce(path, body, [target, ours], [target, theirs], true);
+
+	const allowed = new Set([...(body + PASTE).split('\n'), ours.trim(), theirs.trim()]);
+	expect(server.split('\n').filter((l) => !allowed.has(l))).toEqual([]);
+	expect(server.split('\n').filter((l) => l.includes('"Z9"')).sort()).toEqual([ours.trim(), theirs.trim()]);
 }, 30_000);
 
-test('a server that keeps no copy of the replaced segments (older, or the copy was collected): unsent edits go to a conflict copy, never lost', async () => {
+test('a drawing shape two devices change at once stays two whole lines, as a sheet cell does', async () => {
+	const path = 'Rebase/Drawing.md';
+	const target = '{"id":"target","type":"rect","x":40,"y":10}\n';
+	const body = recordNote('oxidian-drawing', (i) => `{"id":"e${String(i).padStart(6, '0')}","type":"text","text":"${'lorem ipsum dolor sit amet '.repeat(3)}"}\n`, target, '<!-- oxidian-drawing-text -->\nlabels\n<!-- /oxidian-drawing-text -->');
+	const ours = '{"id":"target","type":"rect","x":25,"y":10}\n';
+	const theirs = '{"id":"target","type":"rect","x":41,"y":10}\n';
+	const server = await sameLineAtOnce(path, body, [target, ours], [target, theirs], true);
+
+	const allowed = new Set([...(body + PASTE).split('\n'), ours.trim(), theirs.trim()]);
+	expect(server.split('\n').filter((l) => !allowed.has(l))).toEqual([]);
+	expect(server.split('\n').filter((l) => l.includes('"target"')).sort()).toEqual([ours.trim(), theirs.trim()]);
+}, 30_000);
+
+test('a line of prose two devices change at once, in different words: both edits in the one line, letter by letter', async () => {
+	const path = 'Rebase/Prose.md';
+	const target = 'The meeting is on Monday in the small room with everyone.\n';
+	const body = BODY.replace(line(10), target);
+	const ours = 'The meeting is on Tuesday in the small room with everyone.\n';
+	const theirs = 'The meeting is on Monday in the large hall with everyone.\n';
+	const server = await sameLineAtOnce(path, body, [target, ours], [target, theirs], false);
+
+	const merged = 'The meeting is on Tuesday in the large hall with everyone.';
+	const allowed = new Set([...(body + PASTE).split('\n'), merged]);
+	expect(server.split('\n').filter((l) => !allowed.has(l))).toEqual([]);
+	expect(server).toContain(`${merged}\n`);
+}, 30_000);
+
+test('a server that keeps no copies of replaced segments (it answers 404: no such route): unsent edits go to a conflict copy, never lost', async () => {
 	const path = 'Rebase/NoCopy.md';
 	const id = await freshNote(path);
 	await phoneEditsUnsent(path, id, (t) => t.replace(line(30), 'PHONE NO COPY\n'), 'PHONE NO COPY');
 	await laptopSplits(path, id);
-	const api = notesOf(phone).api;
-	const original = api.noteRetired;
-	api.noteRetired = () => Promise.reject(new SyncError('not-found', 404));
+	held.olderServer = true;
 	try {
 		await phoneReturns();
 	} finally {
-		api.noteRetired = original;
+		held.olderServer = false;
 	}
 	const clash = conflicts(phone);
 	expect(clash.map((e) => e.type)).toEqual(['conflict']);
@@ -312,7 +361,7 @@ test('a replaced segment stays readable, never writable, for 30 days; then the d
 	};
 	// The one segment the note had (keyed by its id) is the server's text when it was replaced.
 	expect(await kept()).toBe(BODY + PASTE);
-	// It takes no edit, and a plain read still says the layout moved on (devices before 0.1.35 rely on that).
+	// It takes no edit, and a plain read still says the layout moved on (older devices rely on that).
 	expect(await code(api.noteState(id, EMPTY_SV))).toBe('old-epoch');
 	expect(await code(api.noteUpdate(id, toBase64(Y.encodeStateAsUpdate(new Y.Doc()))))).toBe('old-epoch');
 	// A segment still in the layout was never replaced.

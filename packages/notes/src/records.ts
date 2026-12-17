@@ -1,0 +1,70 @@
+import type { TextChange } from './segments';
+
+/*
+	──────────────────────────────
+	     Record lines in notes
+	──────────────────────────────
+	A spreadsheet and a drawing are saved as a fenced block of one JSON object per line (`oxidian-sheet`,
+	`oxidian-drawing`): a cell, a shape, a header. A block is the whole of a sheet's or drawing's own note, or sits
+	among prose in any other note. Their views write each changed line whole, so two devices changing one record at
+	once keep two whole lines; prose is written letter by letter, so two people typing in one paragraph line keep
+	both edits in it. Whoever writes a merged text into a note asks here which of its changes are which.
+
+	→ KEY: only the block's lines are records. Frontmatter, a sheet's generated values section, a drawing's text
+	  section and prose around an embedded block stay letters, in the same note.
+	→ NOTE: the fence scan is the one `findDrawingBlocks` (`@oxidian/drawing`) and the plugin's `findSheetBlocks`
+	  make, for both languages at once; this package can depend on neither.
+*/
+
+/** The fenced blocks whose every line is one record: a spreadsheet's and a drawing's. */
+export const RECORD_BLOCKS = ['oxidian-sheet', 'oxidian-drawing'] as const;
+
+/**
+ * @description Which changes to a note's text touch a record line, a line inside an `oxidian-sheet` or
+ *   `oxidian-drawing` block: those are written whole lines at a time (`setSegmentsText`'s `wholeLines`), the rest
+ *   letter by letter. An insertion at either end of a block's lines (a record added first or last) counts.
+ * @param text - the note's text the changes are made to; changes are in its offsets
+ * @returns the test, for `setSegmentsText`
+ * @example setSegmentsText(texts, merged, 'rebase', recordLinesOf(joinTexts(texts)))
+ */
+export function recordLinesOf(text: string): (change: TextChange) => boolean {
+	const blocks = recordBlocks(text);
+	return (c) => blocks.some(([from, to]) => (c.remove === 0 ? c.at >= from && c.at <= to : c.at < to && c.at + c.remove > from));
+}
+
+/**
+ * The lines of a note's record blocks, as `[from, to)` offsets: from the line after the opening fence to the start
+ * of the closing fence line (the note's end, for a block never closed). Skips frontmatter, and blocks of any other
+ * language.
+ */
+function recordBlocks(text: string): [number, number][] {
+	const blocks: [number, number][] = [];
+	let offset = 0;
+	let inFrontmatter = false;
+	let fence: { marker: string; records: boolean; contentFrom: number } | null = null;
+	const lines = text.split('\n');
+	for (let index = 0; index < lines.length; index++) {
+		const lineStart = offset;
+		offset += lines[index].length + 1;
+		const content = lines[index].replace(/\r$/, '');
+		if (index === 0 && content === '---') {
+			inFrontmatter = true;
+			continue;
+		}
+		if (inFrontmatter) {
+			if (content === '---' || content === '...') inFrontmatter = false;
+			continue;
+		}
+		if (fence) {
+			const close = new RegExp(`^\\s{0,3}${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`);
+			if (!close.test(content)) continue;
+			if (fence.records) blocks.push([fence.contentFrom, lineStart]);
+			fence = null;
+			continue;
+		}
+		const open = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(content);
+		if (open) fence = { marker: open[1], records: (RECORD_BLOCKS as readonly string[]).includes(open[2].toLowerCase()), contentFrom: Math.min(offset, text.length) };
+	}
+	if (fence?.records) blocks.push([fence.contentFrom, text.length]);
+	return blocks;
+}

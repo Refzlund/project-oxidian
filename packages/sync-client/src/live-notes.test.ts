@@ -270,6 +270,33 @@ describe('a new layout from the server, with an edit here it never got', () => {
 	});
 });
 
+describe('a mark over HTTP that fails', () => {
+	test('is reported when it is a bug, not when the server was out of reach', async () => {
+		const reported: string[] = [];
+		const error = console.error;
+		console.error = (...args: unknown[]) => void reported.push(args.map(String).join(' '));
+		try {
+			for (const [fails, count] of [
+				[new SyncError('network', 0), 0],
+				[new TypeError('a bug on the way'), 1]
+			] as const) {
+				const s = overHttp();
+				s.api.mark = async () => {
+					throw fails;
+				};
+				textOf(await s.notes.doc('n1')).insert(0, 'one');
+				await s.notes.flush();
+				s.runTimers();
+				await Bun.sleep(5);
+				expect(reported.length).toBe(count);
+			}
+			expect(reported[0]).toContain('a bug on the way');
+		} finally {
+			console.error = error;
+		}
+	});
+});
+
 describe("an opening's callbacks", () => {
 	/** The server's answer to opening `fileId` in one segment, with the person's `level`. */
 	const opened = (fileId: string, level: 'read' | 'edit') =>

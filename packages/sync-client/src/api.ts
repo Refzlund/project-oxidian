@@ -290,8 +290,9 @@ export class Api {
 		this.authed<{ update: string; sv: string }>(`notes/${fileId}?sv=${encodeURIComponent(sv)}`);
 
 	/**
-	 * What the server last had of a segment a layout change replaced, as `noteState` answers for a live one (servers
-	 * 0.1.35+). Throws `not-found` from an older server, or once the copy was collected (after about 30 days).
+	 * What the server last had of a segment a layout change replaced, as `noteState` answers for a live one. Throws
+	 * with status 404 from a server that keeps no such copies (an unknown route), and once the copy was collected
+	 * (after about 30 days, `not-found`).
 	 * @param key - the replaced segment's key
 	 * @param sv - this device's state vector of its copy, base64 (an empty one: the whole state)
 	 */
