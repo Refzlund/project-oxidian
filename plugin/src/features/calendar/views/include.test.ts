@@ -1,26 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { Window } from 'happy-dom'
+// The shared page, with the element helpers Obsidian adds that `feedRoot` uses (`createDiv`, `setCssStyles`).
+// → GOTCHA: not stand-ins of this file's own on a `new Window()`: happy-dom's prototypes are shared by every
+//   page in the process, and its `createDiv` (no `text`, `cls` arrays joined with commas) replaced the shared
+//   one for every later file in the full suite, breaking twelve PDF tests (see `obsidian-dom.ts`).
+import { doc } from '../../../testing/obsidian-dom'
 import { feedOf, feedRoot, feedWantsIncludes } from './include'
-
-// A page with the two element helpers Obsidian adds that `feedRoot` uses.
-const window = new Window()
-const document = window.document as unknown as Document
-const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>
-proto.createDiv = function (this: HTMLElement, options?: { cls?: string; attr?: Record<string, string> }) {
-	const div = this.ownerDocument.createElement('div')
-	if (options?.cls) div.className = options.cls
-	for (const [k, v] of Object.entries(options?.attr ?? {})) div.setAttribute(k, v)
-	this.appendChild(div)
-	return div
-}
-proto.setCssStyles = function (this: HTMLElement, styles: Record<string, string>) {
-	Object.assign(this.style, styles)
-}
 
 describe('feeds: which calendar views bring in theirs', () => {
 	test('the sidebar\'s view brings in its calendars; one brought in inside it never does (one level only)', () => {
 		const outerFeed = () => {}
-		const outer = feedRoot(document.body, outerFeed, true)
+		const outer = feedRoot(doc.body, outerFeed, true)
 		const sidebarView = outer.root.createDiv()
 		expect(feedOf(sidebarView)).toBe(outerFeed)
 		expect(feedWantsIncludes(sidebarView)).toBe(true)
@@ -35,10 +24,10 @@ describe('feeds: which calendar views bring in theirs', () => {
 	})
 
 	test('a view run for its reminder rules brings in nothing; an ordinary view is not fed', () => {
-		const rules = feedRoot(document.body, () => {})
+		const rules = feedRoot(doc.body, () => {})
 		expect(feedWantsIncludes(rules.root.createDiv())).toBe(false)
 		rules.remove()
-		const plain = document.body.createDiv()
+		const plain = doc.body.createDiv()
 		expect(feedOf(plain)).toBeNull()
 		expect(feedWantsIncludes(plain)).toBe(false)
 		plain.remove()
