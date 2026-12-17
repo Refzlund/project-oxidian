@@ -14,7 +14,7 @@
 */
 
 import { daysBetween, type Day } from '@oxidian/calendar'
-import { lastDayOf, spansDays, type Shown } from './occurrences'
+import { lastDayOf, lastsADay, spansDays, type Shown } from './occurrences'
 
 /** A bar's visible stretch in one row. */
 export interface BarSegment {
@@ -61,7 +61,8 @@ export const isBar = (shown: Shown): boolean => shown.occurrence.allDay || spans
  * @param days - the row's days, one column each, consecutive
  * @param shown - every occurrence touching the row, in `compareShown` order
  * @param capacity - lanes that fit in a day below its number; Infinity for a row that grows
- * @param timed - whether timed one-day events take lanes too (false in the week view's all-day row)
+ * @param timed - whether timed one-day events take lanes too (false in the week view's all-day row, which
+ *   then holds only all-day entries and timed ones lasting a day or more; shorter ones are in the hours)
  */
 export function layoutRow(days: readonly Day[], shown: readonly Shown[], capacity: number, timed = true): RowLayout {
 	const cols = days.length
@@ -82,7 +83,7 @@ export function layoutRow(days: readonly Day[], shown: readonly Shown[], capacit
 			ink[c].push(s)
 			continue
 		}
-		if (isBar(s)) {
+		if (timed ? isBar(s) : o.allDay || lastsADay(o)) {
 			const startCol = Math.max(0, col(o.start))
 			const endCol = Math.min(cols - 1, col(lastDayOf(o)))
 			bars.push({ shown: s, lane: -1, startCol, endCol })
