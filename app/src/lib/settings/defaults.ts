@@ -28,6 +28,14 @@ export interface CalendarDefaults {
 	colorBy: string | null
 }
 
+/** The swatches the Calendar page offers for the default colour. */
+export const DEFAULT_COLOURS = ['#4f6bed', '#2e7d32', '#e8710a', '#d81b60', '#8e24aa', '#00897b', '#f4511e', '#3949ab', '#7cb342', '#616161']
+
+/** @description The swatches to offer: the note's own colour first when it isn't one of DEFAULT_COLOURS, so it stays choosable. */
+export function swatchesFor(color: string): string[] {
+	return DEFAULT_COLOURS.includes(color.toLowerCase()) ? DEFAULT_COLOURS : [color, ...DEFAULT_COLOURS]
+}
+
 /** The four properties `defaultsCommand` writes, in the order the note lists them. */
 export const DEFAULTS_PROPS = [SETTINGS_PROP.defaultReminders, SETTINGS_PROP.defaultAllDayReminders, SETTINGS_PROP.defaultColor, SETTINGS_PROP.colorBy] as const
 

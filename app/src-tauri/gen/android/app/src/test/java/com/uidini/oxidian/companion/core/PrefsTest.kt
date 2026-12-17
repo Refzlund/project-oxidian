@@ -20,6 +20,21 @@ class PrefsTest {
     }
 
     @Test
+    fun theSupporterLookIsUnsetUntilSwitchedAndThenKept() {
+        // Never switched: absent, so the build's default decides (LauncherIcon.wantsGold).
+        assertEquals(null, Prefs.fromStored(null).supporter)
+        assertFalse(Prefs().toJson().has("supporter"))
+        // Switched off is a choice too, and must survive storing (the Play build's default is on).
+        val off = Prefs().merged(JSONObject().put("supporter", false))
+        assertEquals(false, Prefs.fromStored(off.toJson()).supporter)
+        val on = off.merged(JSONObject().put("supporter", true))
+        assertEquals(true, Prefs.fromStored(on.toJson()).supporter)
+        // A patch that leaves it out, or sends something else, keeps it.
+        assertEquals(true, on.merged(JSONObject().put("snoozeMinutes", 10)).supporter)
+        assertEquals(true, on.merged(JSONObject().put("supporter", "no")).supporter)
+    }
+
+    @Test
     fun prefsStoredWithAlarmCalendarsTurnAlarmsOnUntilTheyAreChosenAgain() {
         val old = JSONObject().put("alarmCalendars", JSONArray(listOf("Work"))).put("hiddenCalendars", JSONArray(listOf("Main"))).put("snoozeMinutes", 10)
         val read = Prefs.fromStored(old)

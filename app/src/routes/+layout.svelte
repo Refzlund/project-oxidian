@@ -25,7 +25,7 @@
 	$effect(() => {
 		if (!app.ready || announced) return
 		announced = true
-		void announceUpdate(() => void goto('/settings#updates'))
+		void announceUpdate(() => void goto('/settings/about'))
 	})
 
 	// While paired, changes arrive over a live connection when the app is on screen (pushes otherwise).

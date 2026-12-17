@@ -3,7 +3,7 @@
 	saved per widget on the phone (`setWidgetOptions`, WidgetOptions.kt).
 */
 
-import type { DeadlineOptions, WidgetKind } from '#lib/native/contract.ts'
+import type { DeadlineOptions, WidgetKind, WidgetOptions } from '#lib/native/contract.ts'
 
 /**
  * The list widget's "days ahead" choices; 14 was the example asked for. The largest must stay the widget's
@@ -38,7 +38,7 @@ export function widgetTitle(kind: WidgetKind): string {
 		case 'day':
 			return 'Day widget'
 		case 'list':
-			return 'List widget'
+			return 'Schedule widget'
 		case 'note':
 			return 'Note widget'
 		case 'strip':
@@ -46,10 +46,26 @@ export function widgetTitle(kind: WidgetKind): string {
 	}
 }
 
-/** @description What a list widget with `days` shows, as a sentence. */
-export function daysText(days: number): string {
-	if (days <= 1) return 'Shows today’s events.'
-	return `Shows events in the next ${days} days, today included.`
+/**
+ * @description One placed widget's settings in a few words, for its row on the Widgets page ("Next 7 days,
+ * deadlines as bars").
+ */
+export function widgetLine(options: WidgetOptions): string {
+	const d = options.deadlines
+	switch (options.kind) {
+		case 'list': {
+			const days = options.days <= 1 ? 'Today' : `Next ${options.days} days`
+			return `${days}, ${d.show ? `deadlines as ${d.style}` : 'no deadlines'}`
+		}
+		case 'month':
+			return d.show ? (d.monthStyle === 'lanes' ? 'Deadlines in lanes' : 'Deadlines marked one at a time') : 'No deadlines'
+		case 'strip':
+			return `Due within ${d.within} ${d.within === 1 ? 'day' : 'days'}`
+		case 'note':
+			return options.note?.kind === 'daily' ? 'Daily note' : options.note ? options.note.path.replace(/^.*\//, '').replace(/\.md$/i, '') : 'No note picked'
+		case 'day':
+			return 'Today’s events'
+	}
 }
 
 /**
@@ -126,12 +142,7 @@ export const MONTH_STYLE_CHOICES = [
 ] as const satisfies readonly { value: DeadlineOptions['monthStyle']; label: string }[]
 
 /** Which notes are deadlines, for the read-only line under the list widget's and the strip's options. */
-export const DEADLINE_SOURCE_TEXT = 'A deadline is a calendar note with a Deadline property, such as 14 or 2 weeks: how long before its start the countdown begins. You can rename the property in Obsidian, in the Calendars settings under Property Names.'
-
-/** @description What `within` keeps, as a sentence. */
-export function withinText(days: number): string {
-	return `Shows deadlines due within ${days} ${days === 1 ? 'day' : 'days'}.`
-}
+export const DEADLINE_SOURCE_TEXT = 'A note is a deadline when it has a Deadline property, such as 14 or 2 weeks.'
 
 /** @description What the bars and rings fill with, as the detail under the "Show time used" switch. */
 export function timeUsedText(timeUsed: boolean): string {

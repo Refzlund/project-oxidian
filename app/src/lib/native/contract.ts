@@ -176,6 +176,12 @@ export interface Prefs {
 	/** 'auto' follows the phone's 24-hour setting. */
 	clock: 'auto' | '24h' | '12h'
 	weekStart: 1 | 7
+	/**
+	 * The supporter look: gold horns on the bull (in the app and on the launcher icon). Switched by tapping About
+	 * ten times; absent until then, which means the build's default: on in the paid Play build, off in the free APK
+	 * (`AppState.supporter`, Kotlin `LauncherIcon.wantsGold`).
+	 */
+	supporter?: boolean
 }
 
 /** What the free APK's updater knows (the Google Play build: `enabled` false, nothing else). */

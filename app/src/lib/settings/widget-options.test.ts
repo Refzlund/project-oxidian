@@ -3,7 +3,6 @@ import {
 	alwaysRingsText,
 	DAY_CHOICES,
 	DEADLINE_DEFAULTS,
-	daysText,
 	MAX_CHOICES,
 	MONTH_STYLE_CHOICES,
 	monthStyleText,
@@ -15,8 +14,8 @@ import {
 	urgencyText,
 	WITHIN_CHOICES,
 	widgetIdFrom,
-	widgetTitle,
-	withinText
+	widgetLine,
+	widgetTitle
 } from './widget-options'
 
 test('the widget comes from the address, and follows it when the address changes', () => {
@@ -41,11 +40,9 @@ test('a saved value selects the nearest choice', () => {
 	expect(nearestDayChoice(60)).toBe(60)
 })
 
-test('the wording names the widget and the days', () => {
-	expect(widgetTitle('list')).toBe('List widget')
+test('the wording names the widget', () => {
+	expect(widgetTitle('list')).toBe('Schedule widget')
 	expect(widgetTitle('strip')).toBe('Deadline strip')
-	expect(daysText(1)).toBe('Shows today’s events.')
-	expect(daysText(14)).toBe('Shows events in the next 14 days, today included.')
 })
 
 test('the deadline defaults are the phone’s', () => {
@@ -89,12 +86,23 @@ test('a saved value selects the nearest choice of any list', () => {
 })
 
 test('each switch’s detail says what its current value does', () => {
-	expect(withinText(30)).toBe('Shows deadlines due within 30 days.')
-	expect(withinText(1)).toBe('Shows deadlines due within 1 day.')
 	expect(timeUsedText(true)).not.toBe(timeUsedText(false))
 	expect(urgencyText(false)).toBe('Each deadline keeps its note’s own colour.')
 	expect(overdueFirstText(true)).toBe('Overdue deadlines come first.')
 	expect(alwaysRingsText(false)).toBe('1 to 3 deadlines show as bars, 4 or more as rings.')
 	expect(monthStyleText('lanes')).toContain('thin line')
 	expect(monthStyleText('one')).toContain('Tap its chip')
+})
+
+test('each placed widget is summed up in a few words', () => {
+	const base = { opacity: 85, days: 7, note: null, deadlines: { ...DEADLINE_DEFAULTS } }
+	expect(widgetLine({ ...base, kind: 'list' })).toBe('Next 7 days, deadlines as bars')
+	expect(widgetLine({ ...base, kind: 'list', days: 1, deadlines: { ...DEADLINE_DEFAULTS, show: false } })).toBe('Today, no deadlines')
+	expect(widgetLine({ ...base, kind: 'month' })).toBe('Deadlines marked one at a time')
+	expect(widgetLine({ ...base, kind: 'month', deadlines: { ...DEADLINE_DEFAULTS, monthStyle: 'lanes' } })).toBe('Deadlines in lanes')
+	expect(widgetLine({ ...base, kind: 'strip' })).toBe('Due within 30 days')
+	expect(widgetLine({ ...base, kind: 'note' })).toBe('No note picked')
+	expect(widgetLine({ ...base, kind: 'note', note: { kind: 'note', fileId: 'f', path: 'Lists/Groceries.md' } })).toBe('Groceries')
+	expect(widgetLine({ ...base, kind: 'note', note: { kind: 'daily', folder: 'Calendar/Notes', format: 'YYYY-MM-DD', path: 'Calendar/Notes/2026-12-17.md' } })).toBe('Daily note')
+	expect(widgetLine({ ...base, kind: 'day' })).toBe('Today’s events')
 })
