@@ -438,9 +438,12 @@ export function mapDefaultsOf(drawings: Partial<DrawingsSettings>): MapDefaults 
 /**
  * Gives the editor Ctrl/Cmd+Z, Y, A, D and G (and Shift variants), Ctrl/Cmd+Shift+C (copy a frame's
  * embed link), Ctrl/Cmd+/ (collapse a mind map idea), F2 (edit an idea) and Ctrl/Cmd+B and I (bold and italic
- * on several selected texts), before Obsidian's own hotkeys.
+ * on several selected texts), before Obsidian's own hotkeys; and the canvas's own (Ctrl/Cmd+] and [ with or
+ * without Shift, Ctrl/Cmd+', Ctrl/Cmd+Shift+L and P), handed on to Obsidian when the drawing doesn't act.
  *
- * @param obsidian - Obsidian's own scope (`app.scope`): F2 the editor doesn't take goes on to it.
+ * @param obsidian - Obsidian's own scope (`app.scope`): keys the editor doesn't take go on to it.
+ * @param own - keys the host leaves to the drawing that a host of another kind keeps: `find`, Ctrl/Cmd+F as the
+ *   drawing's find (a drawing note, or a drawing inside a note; not the PDF view, whose Find is its own)
  */
 export function registerShortcuts(scope: Scope, session: DrawingSession, obsidian?: Scope, own: { find?: boolean } = {}) {
 	const take = (key: string, shift: boolean) => scope.register(shift ? ['Mod', 'Shift'] : ['Mod'], key, () => !(session.handleShortcut?.(key, shift) ?? false))
