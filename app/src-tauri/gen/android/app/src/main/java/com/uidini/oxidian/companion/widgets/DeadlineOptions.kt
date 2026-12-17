@@ -33,7 +33,7 @@ private object Keys {
 
 /** How a widget shows deadlines; the defaults are what a widget nobody changed shows. */
 data class DeadlineOptions(
-    /** List widget: the Deadlines section above the days. */
+    /** List widget: the Deadlines section above the days. Month widget: any deadline at all (flags, tints, lanes, chips). */
     val show: Boolean = true,
     /** List widget: a bar per deadline (`false`), or all of them as one row of rings. */
     val rings: Boolean = false,

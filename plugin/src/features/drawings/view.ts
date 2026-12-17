@@ -92,6 +92,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 					plugin.settings.data.drawings.brushes = brushes
 					plugin.settings.changed()
 				},
+				saveSettings: (change) => {
+					Object.assign(plugin.settings.data.drawings, change)
+					plugin.settings.changed()
+				},
 				sheetChart: (note, name) => findSheetChart(this.app, note, name, this.file?.path ?? ''),
 				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 				embedLink: (path) => embedLink(this.app, path, this.file?.path ?? ''),
@@ -116,7 +120,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		)
 		this.#applyOptions()
 		this.scope = new Scope(this.app.scope)
-		registerShortcuts(this.scope, this.#session, this.app.scope)
+		registerShortcuts(this.scope, this.#session, this.app.scope, { find: true })
 	}
 
 	getViewType() {

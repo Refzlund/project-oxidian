@@ -151,6 +151,10 @@ export interface DrawingsSettings {
 	mindLineOpacity: number
 	/** The person's own brushes, picked from the pen's style menu (`drawings/brushes.ts`). */
 	brushes: SavedBrush[]
+	/** Colours the person put on the colour menus' quick row (dragged there, or "Add to quick colours"), newest first. */
+	colorPicks: string[]
+	/** A selection box selects only what's wholly inside it, rather than anything it touches. */
+	marqueeContains: boolean
 }
 
 export interface SpreadsheetsSettings {
@@ -441,7 +445,9 @@ export const defaultSettings: OxidianSettings = {
 		// (The text colour at 40%: `singleColour`, as a name and an opacity.)
 		mindLineColour: 'default',
 		mindLineOpacity: 40,
-		brushes: []
+		brushes: [],
+		colorPicks: [],
+		marqueeContains: false
 	},
 	spreadsheets: {
 		enabled: true,
@@ -525,7 +531,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 				mindSpacing: oneOf(mindSpacings),
 				mindColours: oneOf(mindColorModes),
 				mindLineColour: oneOf(colorNames),
-				mindLineOpacity: oneOf(opacityLevels)
+				mindLineOpacity: oneOf(opacityLevels),
+				colorPicks: (v) => Array.isArray(v) && v.length <= 24 && v.every((c) => typeof c === 'string')
 			}),
 			// (Each brush checked on its own: one a newer version wrote doesn't lose the others.)
 			brushes: savedBrushesOf(isRecord(data.drawings) ? data.drawings.brushes : undefined)

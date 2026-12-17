@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A selected deadline's bar, tile or ring (DeadlineKit.kt `selectedLook`): a thin light outline and no fill,
+     so nothing is drawn behind the text and a widget at 0% opacity keeps no background. The faint dark line
+     under it keeps it visible on a light wallpaper, as the text's shadow does. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="10dp" />
+            <stroke android:width="3dp" android:color="#66000000" />
+        </shape>
+    </item>
+    <item android:left="0.75dp" android:top="0.75dp" android:right="0.75dp" android:bottom="0.75dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="9.25dp" />
+            <stroke android:width="1.5dp" android:color="#B3F2F2F2" />
+        </shape>
+    </item>
+</layer-list>

@@ -10,9 +10,11 @@ import type { HostTool } from './session.svelte'
 
 	→ KEY: `tools` is the only list of the editor's tool keys: the editor picks tools from it, and
 	  `clashingKeys` checks a host's keys against it.
+	→ NOTE: every letter is taken (by the editor's tools, or by the PDF view's own S, X, U and Z), so
+	  tools added since (sticky note, fill) have no bare key; the command palette (Ctrl/Cmd+/) reaches them.
 */
 
-export type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'embed' | 'web' | 'mermaid' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame' | 'comment'
+export type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'sticky' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'embed' | 'web' | 'mermaid' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'bucket' | 'frame' | 'comment'
 
 /** What a tool's button shows: built-in or a host's. */
 export interface ToolInfo {
@@ -24,13 +26,14 @@ export interface ToolInfo {
 	key?: string
 }
 
-/** The editor's own tools, with the bare key that picks each. */
-export const tools: readonly (ToolInfo & { id: Tool; key: string })[] = [
+/** The editor's own tools, with the bare key that picks each (none for the few added once the letters ran out). */
+export const tools: readonly (ToolInfo & { id: Tool })[] = [
 	{ id: 'select', icon: 'lucide-mouse-pointer-2', label: 'Select', key: 'v' },
 	{ id: 'hand', icon: 'lucide-hand', label: 'Move the view', key: 'h' },
 	{ id: 'rectangle', icon: 'lucide-square', label: 'Rectangle', key: 'r' },
 	{ id: 'ellipse', icon: 'lucide-circle', label: 'Ellipse', key: 'o' },
 	{ id: 'diamond', icon: 'lucide-diamond', label: 'Diamond', key: 'd' },
+	{ id: 'sticky', icon: 'lucide-sticky-note', label: 'Sticky note' },
 	{ id: 'chart', icon: 'lucide-chart-column', label: 'Chart', key: 'q' },
 	{ id: 'plot', icon: 'lucide-chart-spline', label: 'Function plot', key: 'y' },
 	{ id: 'arrow', icon: 'lucide-move-up-right', label: 'Arrow', key: 'a' },
@@ -46,6 +49,8 @@ export const tools: readonly (ToolInfo & { id: Tool; key: string })[] = [
 	{ id: 'pen', icon: 'lucide-pen-tool', label: 'Pen', key: 'p' },
 	{ id: 'highlighter', icon: 'lucide-highlighter', label: 'Highlighter', key: 'm' },
 	{ id: 'eraser', icon: 'lucide-eraser', label: 'Eraser', key: 'e' },
+	// (Click a shape to give it the fill chosen in the style bar.)
+	{ id: 'bucket', icon: 'lucide-paint-bucket', label: 'Fill' },
 	{ id: 'frame', icon: 'lucide-frame', label: 'Frame', key: 'f' },
 	// (C as in Figma, and in the PDF view, which takes this list; Shift+C hides or shows comments. Only where the
 	// host shows comments: `DrawingHost.comments`.)
@@ -62,17 +67,17 @@ export type ToolSlot = { group: string; label: string; tools: string[] } | { too
 /** The editor's own bottom bar. */
 export const toolbar: readonly ToolSlot[] = [
 	{ group: 'pointer', label: 'Select and move', tools: ['select', 'hand'] },
-	{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
+	{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'sticky', 'line', 'chart', 'plot'] },
 	{ tool: 'arrow' },
 	{ tool: 'mindmap' },
 	{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
-	{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
+	{ group: 'pen', label: 'Pen, highlighter, eraser and fill', tools: ['pen', 'highlighter', 'eraser', 'bucket'] },
 	{ tool: 'frame' }
 	// (The Comment tool isn't a slot: the shared "Add comment" button stands for it, `CommentButton.svelte`.)
 ]
 
 const builtInIds = new Set<string>(tools.map((t) => t.id))
-const builtInKey = new Map(tools.map((t) => [t.key, t.id]))
+const builtInKey = new Map(tools.flatMap((t) => (t.key ? [[t.key, t.id] as const] : [])))
 
 /** A host tool's key as the editor compares keys (`KeyboardEvent.key`, lower case). */
 const keyOf = (tool: HostTool) => tool.key?.toLowerCase()

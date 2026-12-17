@@ -135,6 +135,10 @@
 		<Toggle label="Grid" checked={drawings.grid} onchange={(v) => setDrawings('grid', v)} />
 	</SettingItem>
 
+	<SettingItem name="Select only what's wholly inside" description="A selection box (dragging on empty space) selects only what's wholly inside it. Off: anything it touches. Frames always need to be wholly inside.">
+		<Toggle label="Select only what's wholly inside" checked={drawings.marqueeContains} onchange={(v) => setDrawings('marqueeContains', v)} />
+	</SettingItem>
+
 	{#if drawings.grid}
 		<SettingItem name="Grid size">
 			<Slider label="Grid size" min={5} max={50} step={5} value={drawings.gridSize} onchange={(v) => setDrawings('gridSize', v)} />

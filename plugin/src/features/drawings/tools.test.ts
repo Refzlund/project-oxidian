@@ -6,8 +6,8 @@ import { bareKey, clashingIds, clashingKeys, toolbar, toolbarWith, toolForKey, t
 const hostTool = (id: string, key?: string, group?: string): HostTool => ({ id, icon: 'lucide-circle', label: id, key, group })
 
 describe("the editor's tool keys and a host's", () => {
-	test('each of the editor\'s tools has its own bare key', () => {
-		const keys = tools.map((t) => t.key)
+	test('each of the editor\'s tools with a bare key has its own', () => {
+		const keys = tools.flatMap((t) => (t.key ? [t.key] : []))
 		expect(new Set(keys).size).toBe(keys.length)
 		for (const key of keys) expect(key).toMatch(/^[a-z]$/)
 	})
@@ -74,11 +74,12 @@ describe("the bottom bar with a host's tools", () => {
 		// (Written out, not read from `toolbar`: a tool dropped from the list must fail here.)
 		const before = [
 			{ group: 'pointer', label: 'Select and move', tools: ['select', 'hand'] },
-			{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
+			// (The sticky note and the fill tool joined their groups later.)
+			{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'sticky', 'line', 'chart', 'plot'] },
 			{ tool: 'arrow' },
 			{ tool: 'mindmap' },
 			{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
-			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
+			{ group: 'pen', label: 'Pen, highlighter, eraser and fill', tools: ['pen', 'highlighter', 'eraser', 'bucket'] },
 			{ tool: 'frame' }
 			// (The Comment tool is the shared "Add comment" button at the bar's end, not a slot.)
 		]
@@ -87,7 +88,9 @@ describe("the bottom bar with a host's tools", () => {
 		// And the keys, as they were (but C and Q: the Comment tool took C, and the Chart tool moved to Q).
 		expect(Object.fromEntries(tools.map((t) => [t.id, t.key]))).toEqual({
 			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'q', plot: 'y', arrow: 'a', line: 'l',
-			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'c'
+			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'c',
+			// (Added once every letter was taken: no bare key.)
+			sticky: undefined, bucket: undefined
 		})
 		// (With comments hidden or not, the slots are the same: the button stands for the tool.)
 		expect(toolbarWith([], ['comment'])).toEqual(before)
@@ -100,7 +103,7 @@ describe("the bottom bar with a host's tools", () => {
 	})
 
 	test('hidden tools are left out: an emptied group goes, one left with one tool is that tool', () => {
-		const hidden = ['frame', 'mindmap', 'table', 'chart', 'plot', 'rectangle', 'ellipse', 'diamond', 'hand']
+		const hidden = ['frame', 'mindmap', 'table', 'chart', 'plot', 'rectangle', 'ellipse', 'diamond', 'sticky', 'hand']
 		const bar = toolbarWith([], hidden)
 		const ids = bar.flatMap((slot) => ('group' in slot ? slot.tools : [slot.tool]))
 		for (const id of hidden) expect(ids).not.toContain(id)
@@ -111,7 +114,7 @@ describe("the bottom bar with a host's tools", () => {
 	})
 
 	test("a group of hidden tools still takes the host's tools", () => {
-		const bar = toolbarWith([hostTool('highlight', 's', 'shapes'), hostTool('underline', 'u', 'shapes')], ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'])
+		const bar = toolbarWith([hostTool('highlight', 's', 'shapes'), hostTool('underline', 'u', 'shapes')], ['rectangle', 'ellipse', 'diamond', 'sticky', 'line', 'chart', 'plot'])
 		expect(bar).toContainEqual({ group: 'shapes', label: 'Shapes', tools: ['highlight', 'underline'] })
 	})
 
