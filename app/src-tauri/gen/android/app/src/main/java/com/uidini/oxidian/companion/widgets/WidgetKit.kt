@@ -143,6 +143,38 @@ object Widgets {
         }
     }
 
+    /**
+     * The widget kinds whose selected deadline only waits for its second tap: let go after [SELECTION_LASTS_MS]
+     * ([SelectionLapse]) and when the app leaves the screen. Names from [WidgetKinds] (WidgetKindsTest checks each
+     * resolves).
+     */
+    internal val PASSING_SELECTION_KINDS = setOf("list", "strip")
+
+    /**
+     * @description Lets go of the selected deadline on every list widget and strip, so a deadline opened from one
+     * isn't still drawn as selected once the home screen is back. The month widget keeps its
+     * selection: there it picks which deadline tints the days. Writes the state only; the redraws that follow
+     * draw it.
+     */
+    private suspend fun forgetDeadlineSelections(context: Context) {
+        val manager = GlanceAppWidgetManager(context)
+        for (kind in WidgetKinds.all.filter { it.name in PASSING_SELECTION_KINDS }) {
+            try {
+                for (appWidgetId in WidgetKinds.placedIds(context, kind)) {
+                    updateAppWidgetState(context, manager.getGlanceIdBy(appWidgetId)) { prefs ->
+                        prefs.remove(SELECTED_DEADLINE)
+                        prefs.remove(SELECTED_AT)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // REPORT: the selection stays drawn until the next tap; the redraws below still run.
+                Log.e(TAG, "[oxidian-companion] clearing the ${kind.name} widgets' selected deadline failed", e)
+            }
+        }
+    }
+
     /** @description Bumps one widget's version and redraws it. */
     private suspend fun bump(context: Context, widget: GlanceAppWidget, id: GlanceId, now: Long) {
         updateAppWidgetState(context, id) { prefs -> prefs[VERSION] = now }
@@ -162,7 +194,8 @@ object Widgets {
     private var leaving: Job? = null
 
     /**
-     * @description Draws every widget again soon after the app left the screen (`MainActivity.onStop`).
+     * @description Draws every widget again soon after the app left the screen (`MainActivity.onStop`), first
+     * letting go of the list widgets' and strips' selected deadline ([forgetDeadlineSelections]).
      * → KEY: on the owner's Samsung phone (One UI), a new opacity from a widget's settings showed only at the next
      *   redraw made while the home screen was showing: the next calendar change, or a background fetch 30–60 s
      *   later. The Pixel home screen shows it at once. Suspected, not seen in One UI's code: its home screen
@@ -173,6 +206,7 @@ object Widgets {
         val app = context.applicationContext
         leaving?.cancel()
         leaving = leavingScope.launch {
+            forgetDeadlineSelections(app)
             for (wait in LEAVING_REDRAWS_MS) {
                 delay(wait)
                 updateAll(app)
