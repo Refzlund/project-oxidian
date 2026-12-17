@@ -16,7 +16,7 @@
 	import { addDays, addMinutes, daysBetween, weekday, type Day, type NewTimes } from '@oxidian/calendar'
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { hourText, timeText, WEEKDAY_SHORT } from '../calendar/format'
-	import { layoutDay, type Block } from '../calendar/time-grid'
+	import { allDayRow, layoutDay, type Block } from '../calendar/time-grid'
 	import InkView from '../components/InkView.svelte'
 	import { app } from '../state.svelte'
 
@@ -42,7 +42,7 @@
 	const placed = $derived(occurrencesIn(app.entries, from, to, app.zone))
 	const perDay = $derived(byDay(placed, from, to))
 	const blocks = $derived(new Map(days.map((d) => [d, layoutDay(perDay.get(d) ?? [], d)])))
-	const allDay = $derived(new Map(days.map((d) => [d, (perDay.get(d) ?? []).filter((p) => p.occ.allDay)])))
+	const allDay = $derived(new Map(days.map((d) => [d, allDayRow(perDay.get(d) ?? [], d)])))
 	const hasAllDayRow = $derived(days.some((d) => (allDay.get(d)?.length ?? 0) > 0 || app.ink.has(d)))
 
 	let body = $state<HTMLDivElement>()
@@ -206,8 +206,13 @@
 			<span class="gutter label">All day</span>
 			{#each days as day (day)}
 				<div class="all-day-cell">
-					{#each allDay.get(day) ?? [] as p (p.entry.item.fileId + p.occ.original)}
-						<button type="button" class="chip" style:background={p.entry.color} onclick={() => void goto(`/event?id=${encodeURIComponent(p.entry.item.fileId)}&o=${p.occ.original}`)}>{p.entry.event.title || '(No title)'}</button>
+					{#each allDay.get(day) ?? [] as chip (chip.placed.entry.item.fileId + chip.placed.occ.original)}
+						{@const p = chip.placed}
+						<button type="button" class="chip" style:background={p.entry.color} onclick={() => void goto(`/event?id=${encodeURIComponent(p.entry.item.fileId)}&o=${p.occ.original}`)}>
+							{#if chip.from !== null}<span class="from">{timeText(chip.from, app.clock)}</span>{/if}
+							<span class="name">{p.entry.event.title || '(No title)'}</span>
+							{#if chip.until !== null}<span class="until">{timeText(chip.until, app.clock)}</span>{/if}
+						</button>
 					{/each}
 					{#each app.ink.get(day) ?? [] as one (one.entry.item.fileId)}
 						<a class="ink" href="/write?day={day}" aria-label="Handwriting on {day}"><InkView ink={one.ink} /></a>
@@ -327,6 +332,10 @@
 		padding: 0 1px;
 	}
 	.chip {
+		/* A timed one lasting days: its start time at the left on its first day, its end time at the right on its last. */
+		display: flex;
+		align-items: center;
+		gap: 4px;
 		min-height: 24px;
 		padding: 2px 6px;
 		border: none;
@@ -337,8 +346,18 @@
 		text-align: left;
 		white-space: nowrap;
 		overflow: hidden;
-		text-overflow: ellipsis;
 		cursor: pointer;
+	}
+	.chip .name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.chip .from,
+	.chip .until {
+		flex: none;
+		font-weight: 700;
 	}
 	.ink {
 		display: block;

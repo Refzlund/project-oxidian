@@ -250,3 +250,16 @@ fun unusedExceptions(event: CalEvent): UnusedExceptions {
     }
     return UnusedExceptions(pauses.map(::formatPause), changes)
 }
+
+/**
+ * Whether a timed occurrence lasts a whole day or more (24 hours or longer). A day view draws such an entry
+ * only with the all-day ones, with its start and end times, rather than as a block filling every hour of
+ * every day it covers; a shorter one crossing midnight (22:00 to 20:00) stays a block in the hours
+ * (Arthur, 2026-12-17). The day widget's hour grid uses it.
+ */
+fun lastsADay(occurrence: Occurrence): Boolean {
+    val startMinutes = occurrence.startMinutes
+    if (occurrence.allDay || startMinutes == null) return false
+    val minutes = daysBetween(occurrence.start, occurrence.end) * 1440 + (occurrence.endMinutes ?: 0) - startMinutes
+    return minutes >= 1440
+}

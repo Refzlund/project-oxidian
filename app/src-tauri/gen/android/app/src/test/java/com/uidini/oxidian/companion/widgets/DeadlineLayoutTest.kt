@@ -209,7 +209,7 @@ class DeadlineLayoutTest {
         val model = CalendarModel.from(null, listOf(due("far", 20, 30)))
         val deadlines = pickDeadlines(model.deadlines(now, zone), DeadlineOptions(within = 10))
         val rows: List<AgendaRow> = listOf(AgendaRow.Day(today.plusDays(20))) +
-            model.byDay(today.plusDays(20), today.plusDays(20), zone).values.flatten().map { AgendaRow.Event(it) }
+            model.byDay(today.plusDays(20), today.plusDays(20), zone).values.flatten().map { AgendaRow.Event(it, today.plusDays(20)) }
         assertTrue(dueRowDeadlines(rows, today, deadlines).isEmpty())
         assertEquals(1, dueRowDeadlines(rows, today, pickDeadlines(model.deadlines(now, zone), DeadlineOptions())).size)
     }
