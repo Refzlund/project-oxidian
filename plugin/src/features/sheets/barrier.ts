@@ -345,8 +345,10 @@ export class Barrier {
 	/**
 	 * This pane is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out.
 	 * Its asker waits for it as for any other: until it is gone from the note's awareness (after its last text:
-	 * `ViewBindings.unbind`), or another pane of the device answers (this one then takes that hold on: `adopt`), or
-	 * `intentWait` runs out.
+	 * `ViewBindings.unbind`), or another pane of the device that was bound when the intent arrived answers it (this
+	 * one then takes that hold on: `adopt`), or `intentWait` runs out. A pane bound after the intent arrived never
+	 * sees it (it was history at binding), so with only such panes left the asker waits out `intentWait` and is
+	 * refused, with a notice.
 	 */
 	leave(): void {
 		this.#leaving = true

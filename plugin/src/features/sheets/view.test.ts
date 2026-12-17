@@ -244,7 +244,7 @@ function fakeApp(notes: Record<string, string>) {
 	const local = new Map<string, unknown>()
 	let holding = false
 	const held: (() => void)[] = []
-	let views: { onModify(file: TFile): void }[] = []
+	const views: { onModify(file: TFile): void }[] = []
 	const state = { duringWrite: null as (() => Promise<void>) | null }
 	const modified = (file: TFile) => {
 		for (const view of views) view.onModify(file)
@@ -290,16 +290,20 @@ function fakeApp(notes: Record<string, string>) {
 			for (const answer of held.splice(0)) answer()
 			await Bun.sleep(0)
 		},
-		watch: (view: { onModify(file: TFile): void }) => void (views = [view])
+		/** Another view of this vault told of every modify, as Obsidian tells every open view of the file. */
+		watch: (view: { onModify(file: TFile): void }) => void views.push(view)
 	}
 }
 
 /** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
 type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
 
-/** A spreadsheet view in the stand-in vault, with the note `name` open. */
-async function openView(notes: Record<string, string>, name: string, prepare?: (app: ReturnType<typeof fakeApp>['app']) => void) {
-	const vault = fakeApp(notes)
+/**
+ * A spreadsheet view in the stand-in vault, with the note `name` open.
+ * @param into - a vault already open (another pane of it), its notes left as they are; a new one holding `notes` by default
+ */
+async function openView(notes: Record<string, string>, name: string, prepare?: (app: ReturnType<typeof fakeApp>['app']) => void, into?: ReturnType<typeof fakeApp>) {
+	const vault = into ?? fakeApp(notes)
 	// (What the device had before this opening: its storage, say.)
 	prepare?.(vault.app)
 	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
@@ -606,11 +610,13 @@ describe('two people in one spreadsheet, live', () => {
 		carries?: boolean
 		/** The note's awareness as this person's device has it (default: one of its own, so nobody else is present). */
 		awareness?: InstanceType<typeof Awareness>
+		/** The device's vault, for another pane of it (default: a vault of its own, holding the note's text). */
+		vault?: ReturnType<typeof fakeApp>
 	}
 
 	/** One person: their view and vault, bound live to `doc` (their copy of the note's document). */
-	async function person(text: string, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()) }: Device = {}) {
-		const opened = await openView({ Budget: text }, 'Budget')
+	async function person(text: string, doc: InstanceType<typeof Y.Doc>, { carries = true, awareness = new Awareness(new Y.Doc()), vault }: Device = {}) {
+		const opened = await openView({ Budget: text }, 'Budget', undefined, vault)
 		const ytext = doc.getText('content')
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness, level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
@@ -1754,9 +1760,10 @@ describe('two people in one spreadsheet, live', () => {
 
 	/**
 	 * The probe's second pane (`Arms.pane`): one person's device opens the spreadsheet again while its first pane holds
-	 * its sends or waits for answers, bound to the same document and awareness (as `ViewBindings` binds a second view of
-	 * a note). It types 1 or 2 cells under L12 or L13, where nobody else types, so two panes of one device never write
-	 * one cell. In a quarter of trials the first pane then closes among its steps, and in another quarter the second
+	 * its sends or waits for answers, bound to the same document and awareness, on the same vault (as `ViewBindings`
+	 * binds a second view of a note). It types 1 or 2 cells under L12 or L13, where nobody else types, so two panes of
+	 * one device never write one cell, and Obsidian saves each pane once among those steps, telling the other pane of the
+	 * file's change. In a quarter of trials the first pane then closes among its steps, and in another quarter the second
 	 * does, as Obsidian closes a pane; once one let go, the other advertises again in the same frame
 	 * (`ViewBindings.unbind`'s relink).
 	 * @param pick - a random stream of its own (the trial's other steps play as without it until the pane opens)
@@ -1795,9 +1802,16 @@ describe('two people in one spreadsheet, live', () => {
 			async open() {
 				log(`${who} opens a second pane`)
 				acting = who
-				const pane = await person(first.ytext.toString(), first.doc, { awareness })
+				const pane = await person(first.ytext.toString(), first.doc, { awareness, vault: first.vault })
 				second = pane
 				paneSteps.push(...cells.map((cell, i) => () => typeInto(pane, who, cell, 50 + i, typed, log)))
+				// Obsidian saves each pane among them (one vault: the other pane is told of the file's change).
+				for (const [which, saved] of [['first', first], ['second', pane]] as const) {
+					paneSteps.splice(pick(paneSteps.length + 1), 0, () => {
+						log(`${who} saves the ${which} pane`)
+						void saved.view.save()
+					})
+				}
 				if (closing === 'first') paneSteps.splice(pick(paneSteps.length + 1), 0, close('first', first, pane))
 				// (After what it types, or among it.)
 				if (closing === 'second') paneSteps.splice(1 + pick(paneSteps.length), 0, close('second', pane, first))
@@ -2611,7 +2625,7 @@ describe('two people in one spreadsheet, live', () => {
 		*/
 
 		/** `side`'s device opens the note in another pane (a split): bound to the same document and awareness. */
-		const secondPane = (side: Person, awareness: InstanceType<typeof Awareness>) => person(side.ytext.toString(), side.doc, { awareness })
+		const secondPane = (side: Person, awareness: InstanceType<typeof Awareness>) => person(side.ytext.toString(), side.doc, { awareness, vault: side.vault })
 
 		/**
 		 * `leaver` closes as Obsidian closes a pane; once it let the note go, `stays` advertises again, in the same
@@ -2694,6 +2708,98 @@ describe('two people in one spreadsheet, live', () => {
 			expect(notices.slice(told)).toEqual([])
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
+
+		for (const when of ['opened after her answer', 'open before his intent', 'opened after her answer, her first pane closing'] as const) {
+			test(`a pane's save while it holds is no outside edit to the other pane of the note on that vault (${when}): what it typed stays beside its record`, async () => {
+				const { insertLines } = await import('./structure')
+				const told = notices.length
+				const both = await steppedPair(records(true), [2, 7], true)
+				const early = when === 'open before his intent' ? await secondPane(both.b, both.awareness[1]) : null
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				const split = early ?? (await secondPane(both.b, both.awareness[1]))
+				// Basia types in name5's row in her first pane, holding; Obsidian saves it (or closes it: its save before the
+				// wait), and tells every view of the file, the split's too.
+				both.b.session.type('C5', 'typed while holding')
+				await settle()
+				const closing = when.endsWith('closing')
+				const closed = closing ? closeOne(both.b, split, both.awareness[1]) : both.b.view.save()
+				await settle()
+				expect(both.b.vault.disk('Budget')).toContain('typed while holding')
+				await oneByOne(both)
+				await closed
+				await oneByOne(both)
+				for (const side of closing ? [both.a, split] : [both.a, both.b, split]) {
+					expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+					expect(byRecord(side).name4).toEqual({ B: 'v4' })
+					expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed while holding' })
+					expect(side.view.liveAgreeing).toBe(false)
+				}
+				expect(notices.slice(told)).toEqual([])
+				for (const side of [both.a, both.b, split]) side.view.liveAttach(null)
+			})
+		}
+
+		test("after the other pane's save, an edit of the file from elsewhere is merged against that save: its held cells aren't taken for that edit", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const split = await secondPane(both.b, both.awareness[1])
+			both.b.session.type('C5', 'typed while holding')
+			await settle()
+			await both.b.view.save()
+			await settle()
+			// The properties sidebar adds a property to the file, saved as it was.
+			both.b.vault.outside('Budget', both.b.vault.disk('Budget').replace('oxidian-sheet: true\n', 'oxidian-sheet: true\ntags: x\n'))
+			await settle()
+			await oneByOne(both)
+			for (const side of [both.a, both.b, split]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(byRecord(side).name4).toEqual({ B: 'v4' })
+				expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed while holding' })
+			}
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, both.b, split]) side.view.liveAttach(null)
+		})
+
+		test(
+			"a closing pane whose hold ran out takes on what the split answered meanwhile before it sends anything",
+			async () => {
+				const { insertLines } = await import('./structure')
+				const group = await steppedGroup(records(true), [2, 5, 9], true)
+				const hop = (label: string) => group.hops().find((one) => one.label === label)!.run(true)
+				const { a, b, c } = group.people as Record<'a' | 'b' | 'c', Person>
+				// Arthur asks; Basia answers, opens a split, types, and closes her first pane. His change never comes (her
+				// answer never reaches him); Carl asks too, and only her split answers him (his wait goes on).
+				a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				await settle()
+				hop('a → server')
+				hop('server → b')
+				await settle()
+				const split = await secondPane(b, group.awareness[1])
+				b.session.type('C5', 'typed while holding')
+				await settle()
+				void closeOne(b, split, group.awareness[1])
+				await settle()
+				c.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+				await settle()
+				hop('c → server')
+				hop('server → b')
+				await settle()
+				await Bun.sleep(holdWait + 300)
+				// Her first pane's wait for his change ran out: it holds for Carl's now, and has sent nothing it typed.
+				expect(b.ytext.toString()).not.toContain('typed while holding')
+				expect(b.view.liveSettling()).not.toBeNull()
+				for (const one of [a, b, c, split]) one.view.liveAttach(null)
+			},
+			holdWait + 5000
+		)
 
 		test('two panes open when another device asks: the device answers once, and both hold', async () => {
 			const { insertLines } = await import('./structure')

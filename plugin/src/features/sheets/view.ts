@@ -150,6 +150,24 @@ function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] 
 	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
 }
 
+/** How many of its latest saves each note keeps in `savedByViews`: a save comes back as `modify` within moments. */
+const savesKept = 8
+/** The latest texts this device's spreadsheet views bound live saved, by app (vault) and note path (`noteSaved`). */
+const savedByViews = new WeakMap<object, Map<string, string[]>>()
+
+/** A spreadsheet view bound live saved `text` as the note at `path` (see `savedByAView`). */
+function noteSaved(app: object, path: string, text: string): void {
+	let byPath = savedByViews.get(app)
+	if (!byPath) savedByViews.set(app, (byPath = new Map()))
+	const texts = [...(byPath.get(path) ?? []).filter((saved) => saved !== text), text]
+	byPath.set(path, texts.slice(-savesKept))
+}
+
+/** Whether `text`, read from the note at `path`, is what one of this device's spreadsheet views bound live saved lately. */
+function savedByAView(app: object, path: string, text: string): boolean {
+	return !!savedByViews.get(app)?.get(path)?.includes(text)
+}
+
 /** A wait of `SheetView.#agreedBeforeLeaving`, ended (`settle`) once the view holds its sends no more (`#settled`). */
 function waitToSettle(): { settled: Promise<void>; settle: () => void } {
 	let settle = () => {}
@@ -432,6 +450,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
+		if (this.#live && this.file) noteSaved(this.app, this.file.path, written)
 		// Bound live, text written straight into `data` (comments) goes to the live document too.
 		if (this.#live && written !== this.#onDisk) {
 			this.#pending = true
@@ -921,7 +940,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		const quiet = barrier.silence()
 		console.warn(`[Oxidian] ${this.file?.path}: ${quiet.length} device(s) with it open didn't answer in time; a change of rows or columns is made without them`)
 		// (Holding for another's change, it is made once that one arrived: `#proceed`.)
-		if (!barrier.holding) this.#makeAgreed()
+		if (!barrier.answered) this.#makeAgreed()
 	}
 
 	/** The change this device held its sends for never came (its author went away): it sends again, and goes on. */
@@ -930,9 +949,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!this.#barrier?.answered) return
 		console.warn(`[Oxidian] ${this.file?.path}: a change of rows or columns another device asked for never came; sending again`)
 		this.#barrier.stopHolding()
+		// (Settled first: a closing pane takes on what another pane of the note here answered meanwhile before it sends,
+		// `#agreedBeforeLeaving`, as the wait's end comes before the send scheduled here.)
+		this.#settled()
 		this.#proceed()
 		this.#live?.changed()
-		this.#settled()
 	}
 
 	#clearHoldTimer() {
@@ -956,7 +977,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#advertise(link)
 		// One that left isn't waited for (its edits meet the change later, as before): see `barrier.ts`.
 		const onChange = () => {
-			if (this.#barrier?.mine && this.#barrier.present(peersOf(link.awareness).capable) && !this.#barrier.holding) this.#makeAgreed()
+			if (this.#barrier?.mine && this.#barrier.present(peersOf(link.awareness).capable) && !this.#barrier.answered) this.#makeAgreed()
 		}
 		link.awareness.on('change', onChange)
 		this.#unwatchPeers = () => {
@@ -1073,6 +1094,10 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!live || this.file?.path !== file.path) return
 		this.#writeData()
 		if (text === this.#diskText || text === this.data || text === this.#onDisk) return
+		// Another pane of the note here saved it (Obsidian tells every view of the file): no outside edit. What it holds
+		// back while holding for another device's change, taken in here as one, would be sent from here at the cells'
+		// places before that change, beside other records; that pane sends it itself, moved with the change.
+		if (savedByAView(this.app, file.path, text)) return void (this.#diskText = text)
 		const base = this.#diskText
 		this.#diskText = text
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
