@@ -68,7 +68,7 @@ import { OwnChanges } from './own-changes'
 import { isLostLine, isSheetOp, lineOpBetween, madeBy, type LineOp, type LostLine, type RaceAnswer, type SheetOp } from './sheet-ops'
 import { sameLineOp, transformRuns } from './line-transform'
 import { movedCell, replayOp } from './op-replay'
-import { awayAfter, Barrier, holdWait, intentWait, peersOf, sheetLiveField, type BarrierEntry, type Peers, type SheetLiveState } from './barrier'
+import { awayAfter, Barrier, deviceAnswers, holdWait, intentWait, peersOf, sheetLiveField, type BarrierEntry, type Peers, type SheetLiveState } from './barrier'
 import { writeSheetWithValues } from './note-values'
 import { followSheetRename } from './rename-links'
 import { anchorCell } from './sheet-charts'
@@ -148,6 +148,13 @@ interface Held {
 function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] {
 	const lines = new Map(theirs.cells.map((cell) => [`cell ${cell.sheet}!${cell.cell}`, cellLine(cell)]))
 	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
+}
+
+/** A wait of `SheetView.#agreedBeforeLeaving`, ended (`settle`) once the view holds its sends no more (`#settled`). */
+function waitToSettle(): { settled: Promise<void>; settle: () => void } {
+	let settle = () => {}
+	const settled = new Promise<void>((resolve) => (settle = resolve))
+	return { settled, settle }
 }
 
 /** This device's structural change, agreed with the others before it is made (`barrier.ts`). */
@@ -315,18 +322,16 @@ export class SheetView extends TextFileView implements LiveHost {
 	 *   send, racing the change (`liveLeaving`). Obsidian quitting unbinds nothing: it saves open views, and a pane
 	 *   closed just before is saved only by the save before this wait. Either way the cells typed while holding are
 	 *   saved where they were before the change, and the plugin's next start names them (`#heldAtSave`).
-	 * → GOTCHA: two panes of one note on this device share its awareness: one letting go clears this device's part in
-	 *   the agreement, and the binding has the other advertise it again in the same task (`ViewBindings.unbind`), which
-	 *   goes out with the clear as one awareness frame (`live-notes.ts`). But a pane bound during another's wait doesn't
-	 *   know of the change being waited for: what it types then races that change, and may land beside another record
-	 *   without a word. Not handled.
+	 * → KEY: two panes of one note on this device share its awareness, and so its part in the agreement (`barrier.ts`):
+	 *   one letting go clears that part, and the binding has the other advertise it again in the same task
+	 *   (`ViewBindings.unbind`), which goes out with the clear as one awareness frame (`live-notes.ts`). What another
+	 *   pane answered meanwhile holds this one too, once its own wait is over (`Barrier.adopt`): it then waits for that
+	 *   change as well, since its last send would race it. (That pane answers in the same task as the change this one
+	 *   waited for arrives, so it is known by then.)
 	 */
 	async #agreedBeforeLeaving(): Promise<void> {
-		// (Obsidian letting go again meanwhile waits for the same.)
 		if (!this.#settling && this.#holds()) {
-			let settle = () => {}
-			const settled = new Promise<void>((resolve) => (settle = resolve))
-			this.#settling = { settled, settle }
+			this.#settling = waitToSettle()
 			let go = () => {}
 			this.#letGo = { done: new Promise<void>((resolve) => (go = resolve)), go }
 			this.#barrier?.leave()
@@ -335,7 +340,13 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#session.commitEdit(null)
 			await this.save()
 		}
-		await this.#settling?.settled
+		// (Obsidian letting go again meanwhile waits for the same, the changes taken on too.)
+		for (let settling = this.#settling; settling; settling = this.#settling) {
+			await settling.settled
+			if (this.#settling || !this.#live || !this.#barrier?.adopt()) continue
+			this.#startHoldTimer()
+			this.#settling = waitToSettle()
+		}
 	}
 
 	/** Whether, bound, this view holds its sends (for a change it answered, or a race's answer): see `#agreedBeforeLeaving`. */
@@ -611,11 +622,15 @@ export class SheetView extends TextFileView implements LiveHost {
 		const step = this.#barrier?.arrived((arrived ?? []).map((one) => one.op)) ?? null
 		for (const one of arrived ?? []) if (isSheetOp(one.op)) for (const waiting of this.#pendingChanges()) waiting.landed.push(one.op)
 		if (step?.released) this.#clearHoldTimer()
+		// (Holding at once for a change another pane of the note here answered: it sends no answer of its own.)
+		else if (step?.held) this.#startHoldTimer()
 		const more = this.#liveIncoming(text, arrived)
 		this.#tellLost()
-		// (Not while holding for another's change: that one goes first, and this one is made after it, through it.)
+		// (Not while holding for another's change, or answering one: that one goes first, and this one is made after it,
+		// through it. Answered in the same arrival as the last answer to ours: one pane of a device answered ours while
+		// another asked for its own, which goes first.)
 		if (step?.released) this.#proceed()
-		else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()
+		else if (step?.ready && !this.#barrier?.answered) this.#makeAgreed()
 		this.#settled()
 		// (An answer, or a change made once agreed, goes out at once.)
 		return more || !!step?.released || !!step?.ready || !!this.#barrier?.outgoing
@@ -726,7 +741,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		const barrier = this.#barrier
 		if (!barrier) return
 		// (Each change answered gets its full wait: one answered while holding for another restarts it.)
-		if (!barrier.sent()) return
+		if (barrier.sent()) this.#startHoldTimer()
+	}
+
+	/** Holding begins for a change answered (anew, or again: the wait restarts), which may never come (`holdWait`). */
+	#startHoldTimer() {
 		this.#clearHoldTimer()
 		this.#holdTimer = setTimeout(() => this.#endHolding(), holdWait)
 	}
@@ -813,7 +832,9 @@ export class SheetView extends TextFileView implements LiveHost {
 		const waiting = this.#waiting
 		const live = this.#live
 		const barrier = this.#barrier
-		if (!waiting || waiting.timer || !live || !barrier || barrier.mine) return
+		// (Not while letting go: it is given up as the pane lets go, `liveLeaving`. Asked, it would wait on the others while
+		// this pane holds for what another pane of the note here answered them meanwhile: `#agreedBeforeLeaving`.)
+		if (!waiting || waiting.timer || !live || !barrier || barrier.mine || barrier.leaving) return
 		const peers = peersOf(live.awareness)
 		if (this.#refused(peers)) {
 			this.#waiting = null
@@ -927,8 +948,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#waiting = null
 		this.#asked = []
 		this.#clearHoldTimer()
-		this.#barrier = link ? new Barrier(link.awareness.clientID) : null
+		this.#barrier = null
 		if (!link) return
+		const barrier = (this.#barrier = new Barrier(link.awareness.clientID, deviceAnswers(link.awareness)))
+		// Bound while another pane of the note here holds: this one holds for the same changes (see `barrier.ts`).
+		if (barrier.adopt()) this.#startHoldTimer()
 		this.#advertise(link)
 		// One that left isn't waited for (its edits meet the change later, as before): see `barrier.ts`.
 		const onChange = () => {

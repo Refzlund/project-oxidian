@@ -1404,8 +1404,9 @@ describe('two people in one spreadsheet, live', () => {
 		them, not anyone), unless it is still in the text as a second line nobody wrote over yet, or someone typed over
 		it having seen it. In an eighth of trials someone closes the spreadsheet among their steps (in a quarter of those,
 		sync stops under them instead, as the plugin unloading does: the binding lets go at once, racing a change they held
-		their sends for), and in an eighth
-		someone's view is bound again to the note. A change not made, with a notice to its author, is not a fault, but it
+		their sends for), in an eighth
+		someone's view is bound again to the note, and in an eighth someone opens it in a second pane while they hold
+		or wait (`Arms.pane`). A change not made, with a notice to its author, is not a fault, but it
 		is counted and reported: refusals are a cost, not a pass. Nobody clears a cell but where the probe says so, so a
 		notice that one was cleared is a fault.
 		→ NOTE: drafts and undo during a wait need the real session (`session.test.ts` grades them), not this stand-in.
@@ -1415,12 +1416,35 @@ describe('two people in one spreadsheet, live', () => {
 	const probeStart = () =>
 		noteText(Object.fromEntries([...[1, 2, 3, 4, 5, 6].flatMap((k) => [[`A${k}`, `name${k}`], [`B${k}`, `v${k}`]]), ...Array.from({ length: 24 }, (_, i) => [formatCell({ row: 9, col: i + 1 }), `L${i + 1}`])]))
 
+	/** While `oneFrame` runs: the awareness changes made in it, which go out together once it is done. */
+	let framing: Map<() => void, true> | null = null
+
+	/**
+	 * Runs `fn` with every awareness change it makes going out as one frame once it is done, as `live-notes.ts` sends
+	 * the changes of one task (a pane letting go clears the device's `sheetLive`, and another pane sets it again).
+	 */
+	function oneFrame(fn: () => void) {
+		framing = new Map()
+		try {
+			fn()
+		} finally {
+			const sends = [...framing.keys()]
+			framing = null
+			for (const send of sends) send()
+		}
+	}
+
 	/** Joins people's awareness: each one's own state reaches the others at once (who is there doesn't race). */
 	function joinAwareness(all: readonly InstanceType<typeof Awareness>[]) {
 		for (const from of all) {
+			// (Read when it goes: in one frame, the state as the task left it.)
+			const send = () => {
+				for (const to of all) if (to !== from) applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [from.clientID]), 'remote')
+			}
 			from.on('update', ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
 				if (origin === 'remote') return
 				const changed = [...added, ...updated, ...removed]
+				if (framing && changed.every((client) => client === from.clientID)) return void framing.set(send, true)
 				for (const to of all) if (to !== from) applyAwarenessUpdate(to, encodeAwarenessUpdate(from, changed), 'remote')
 			})
 		}
@@ -1699,7 +1723,7 @@ describe('two people in one spreadsheet, live', () => {
 		/** Changes of rows or columns asked for, and those refused with a notice. */
 		changes: { asked: number; refused: number }
 		/** The arms (`Arms`) that came up in it: what its faults are counted under. */
-		arm: 'closes' | 'unloads' | 'rebound' | null
+		arm: 'closes' | 'unloads' | 'rebound' | 'pane' | 'pane, first closes' | 'pane, second closes' | null
 	}
 
 	/**
@@ -1719,10 +1743,90 @@ describe('two people in one spreadsheet, live', () => {
 		close?: boolean
 		/** In an eighth of trials, one person's view is bound again to the same note among their steps (its level came). */
 		rebind?: boolean
+		/**
+		 * In an eighth of trials (drawn from a random stream of its own, so the other trials play as before), one person
+		 * opens the spreadsheet in a second pane while their first holds its sends or waits for answers (`liveAgreeing`):
+		 * bound to the same document and awareness, as `ViewBindings` binds it. It types 1 or 2 cells; in a quarter of
+		 * those trials the first pane then closes, in another quarter the second (`secondPane`).
+		 */
+		pane?: boolean
+	}
+
+	/**
+	 * The probe's second pane (`Arms.pane`): one person's device opens the spreadsheet again while its first pane holds
+	 * its sends or waits for answers, bound to the same document and awareness (as `ViewBindings` binds a second view of
+	 * a note). It types 1 or 2 cells under L12 or L13, where nobody else types, so two panes of one device never write
+	 * one cell. In a quarter of trials the first pane then closes among its steps, and in another quarter the second
+	 * does, as Obsidian closes a pane; once one let go, the other advertises again in the same frame
+	 * (`ViewBindings.unbind`'s relink).
+	 * @param pick - a random stream of its own (the trial's other steps play as without it until the pane opens)
+	 */
+	function secondPane(pick: (n: number) => number, group: Awaited<ReturnType<typeof steppedGroup>>, steps: Record<Who, (() => unknown)[]>, typed: Typed[], log: (line: string) => void) {
+		const who = group.names[pick(group.names.length)]
+		const first = group.people[who]
+		const awareness = group.awareness[group.names.indexOf(who)]
+		const cells = Array.from({ length: 1 + pick(2) }, () => ({ record: `name${1 + pick(6)}`, label: pick(2) ? 'L12' : 'L13' }))
+		const closing = (['first', 'second', null, null] as const)[pick(4)]
+		let second: Person | null = null
+		/** The pane that closed (`closed`), and whether its binding let the note go once its wait was over (`unbound`). */
+		const closed = { pane: null as 'first' | 'second' | null, unbound: false }
+		const paneSteps: (() => unknown)[] = []
+		/** `leaver` closes as Obsidian closes a pane; once it let go, `stays` advertises again, in one frame. */
+		const close = (which: 'first' | 'second', leaver: Person, stays: Person) => () => {
+			log(`${who} closes the ${which} pane`)
+			closed.pane = which
+			if (which === 'first') steps[who].length = 0
+			else paneSteps.length = 0
+			void closePane(leaver).then(() =>
+				oneFrame(() => {
+					closed.unbound = true
+					leaver.view.liveAttach(null)
+					stays.view.liveAttach({ changed: () => stays.live.changed(), awareness, readOnly: false })
+				})
+			)
+		}
+		return {
+			who,
+			/** The second pane's steps once it opened, in order. */
+			steps: paneSteps,
+			/** Whether it may open now: not yet, and its device holds or waits. */
+			mayOpen: () => !second && first.view.liveAgreeing,
+			pending: () => paneSteps.length > 0,
+			async open() {
+				log(`${who} opens a second pane`)
+				acting = who
+				const pane = await person(first.ytext.toString(), first.doc, { awareness })
+				second = pane
+				paneSteps.push(...cells.map((cell, i) => () => typeInto(pane, who, cell, 50 + i, typed, log)))
+				if (closing === 'first') paneSteps.splice(pick(paneSteps.length + 1), 0, close('first', first, pane))
+				// (After what it types, or among it.)
+				if (closing === 'second') paneSteps.splice(1 + pick(paneSteps.length), 0, close('second', pane, first))
+			},
+			/** The pane `who`'s device is graded on: the second, once the first closed. */
+			gradedFor: (graded: Who) => (graded === who && closed.pane === 'first' ? second : null),
+			/** Whether the pane that typed `who`'s values in shared cells closed (it can't be told one lost then). */
+			firstClosed: () => closed.pane === 'first',
+			/** What the two panes ended with that they shouldn't have. */
+			faults(): string[] {
+				if (!second) return []
+				const faults: string[] = []
+				const staying = closed.pane === 'first' ? second : first
+				if (staying.view.liveAgreeing) faults.push(`the ${closed.pane === 'first' ? 'second' : 'first'} pane still waits for a change of rows or columns`)
+				if (closed.pane && !closed.unbound) faults.push(`the ${closed.pane} pane never let the note go`)
+				// (Cell by cell: the two may hold the same cells in another order.)
+				const one = byAddress(first.session.spreadsheet)
+				const two = byAddress(second.session.spreadsheet)
+				const differ = [...new Set([...Object.keys(one), ...Object.keys(two)])].filter((cell) => one[cell] !== two[cell])
+				if (!closed.pane && differ.length) faults.push(`the two panes of one device show ${differ.join(', ')} otherwise`)
+				return faults
+			},
+			label: () => (second ? `${who} opens a second pane${closed.pane ? ` and closes the ${closed.pane}` : ''}` : ''),
+			arm: () => (second ? (closed.pane ? `pane, ${closed.pane} closes` : 'pane') : null) as Stepped['arm']
+		}
 	}
 
 	/** One stepped trial (see above): with `present`, everyone sees the others in the note's awareness. */
-	async function steppedTrial(seed: number, present: boolean, arms: Arms = { three: true, clears: true, close: true, rebind: true }): Promise<Stepped> {
+	async function steppedTrial(seed: number, present: boolean, arms: Arms = { three: true, clears: true, close: true, rebind: true, pane: true }): Promise<Stepped> {
 		const pick = seeded(seed)
 		const ids = seeded(seed ^ 0x5bd1e995)
 		const random = Math.random
@@ -1754,7 +1858,10 @@ describe('two people in one spreadsheet, live', () => {
 			const unbound = new Set<Who>()
 			/** Those of `left` under whom sync stopped instead. */
 			const unloaders = new Set<Who>()
+			/** Someone closes the spreadsheet among their steps (no second pane opens then: `Arms.pane`). */
+			let closing = false
 			if (arms.close && pick(8) === 0) {
+				closing = true
 				const who = group.names[pick(group.names.length)]
 				const unloads = pick(4) === 0
 				steps[who].splice(1 + pick(steps[who].length), 0, () => {
@@ -1779,6 +1886,8 @@ describe('two people in one spreadsheet, live', () => {
 					person.view.liveAttach({ changed: () => person.live.changed(), awareness: group.awareness[group.names.indexOf(who)], readOnly: false })
 				})
 			}
+			const panePick = seeded(seed ^ 0x2545f491)
+			const pane = arms.pane && !closing && panePick(8) === 0 ? secondPane(panePick, group, steps, typed, log) : null
 			// (One who closed drops out of the others' awareness after its last updates, as one socket passes both on.)
 			const goneOnceSent = () => {
 				for (const who of left) {
@@ -1789,9 +1898,17 @@ describe('two people in one spreadsheet, live', () => {
 				}
 			}
 			// Offline: nothing is delivered until everyone has done all they will.
-			const pending = () => group.names.some((who) => steps[who].length)
+			const pending = () => group.names.some((who) => steps[who].length) || !!pane?.pending()
 			while (pending() || (!offline && group.hops().length)) {
+				// (A second pane opens while its device holds or waits, taken at once half the times it may be.)
+				if (pane?.mayOpen() && panePick(2) === 0) {
+					await pane.open()
+					await settle()
+					goneOnceSent()
+					continue
+				}
 				const choices = [
+					...(pane?.steps.length ? [() => ((acting = pane.who), pane.steps.shift()!())] : []),
 					...group.names.filter((who) => steps[who].length).map((who) => () => ((acting = who), steps[who].shift()!())),
 					...(offline ? [] : group.hops()).map((hop) => () => {
 						const all = !!pick(2)
@@ -1809,12 +1926,16 @@ describe('two people in one spreadsheet, live', () => {
 			// (What its going sets off is sent after the current task.)
 			await settle()
 			await drainGroup(group)
-			// (Graded on those still there: one who closed takes in nothing more.)
+			// (Graded on those still there: one who closed takes in nothing more. A device whose first pane closed while a
+			// second stayed is graded on the second.)
 			const everyone = group.names.map((who) => group.people[who])
-			const people = group.names.filter((who) => !left.has(who)).map((who) => group.people[who])
+			const people = group.names.filter((who) => !left.has(who)).map((who) => (pane?.gradedFor(who) ?? group.people[who]))
 			const changes = group.names.flatMap((who) => plans[who]!.changes)
 			const labels = group.names.flatMap((who) => plans[who]!.labels)
-			const { faults, conflicts } = gradeStepped(people, typed, notices.slice(told), changes, labels, cleared, noticesBy.slice(toldBy), left)
+			// (A first pane that closed can't be told its value lost either, though its device stays.)
+			const untold = pane?.firstClosed() ? new Set([...left, pane.who]) : left
+			const { faults, conflicts } = gradeStepped(people, typed, notices.slice(told), changes, labels, cleared, noticesBy.slice(toldBy), untold)
+			if (pane) faults.push(...pane.faults())
 			if (people.some((person) => person.view.liveAgreeing)) faults.push('a change of rows or columns still waits for answers')
 			// With the others present, each change asked for is made once, or a notice says it wasn't.
 			const asked = everyone.reduce((sum, person) => sum + person.session.asked + person.session.unchanged, 0)
@@ -1823,8 +1944,8 @@ describe('two people in one spreadsheet, live', () => {
 			if (present && made + refused !== asked) faults.push(`${asked} changes of rows or columns asked for, ${made} made and ${refused} refused with a notice`)
 			if (Bun.env.LIVE_PROBE_DEBUG) console.log(`${people[0].ytext.toString()}\n${notices.slice(told).join('\n')}`)
 			const label = group.names.map((who) => plans[who]!.changes.map((c) => c.label).join(' + ')).join(' / ')
-			const more = [offline ? 'offline' : '', same ? `all type ${same}` : '', cleared.length ? `clears ${cleared.join(' ')}` : '', left.size ? `${[...left].join('')} ${unloaders.size ? 'unloads' : 'closes'}` : ''].filter(Boolean)
-			const arm = unloaders.size ? 'unloads' : left.size ? 'closes' : rebound ? 'rebound' : null
+			const more = [offline ? 'offline' : '', same ? `all type ${same}` : '', cleared.length ? `clears ${cleared.join(' ')}` : '', left.size ? `${[...left].join('')} ${unloaders.size ? 'unloads' : 'closes'}` : '', pane?.label() ?? ''].filter(Boolean)
+			const arm = unloaders.size ? 'unloads' : left.size ? 'closes' : pane?.arm() ?? (rebound ? 'rebound' : null)
 			return { label: [label, ...more].join(', '), faults, conflicts, changes: { asked, refused }, arm }
 		} finally {
 			Math.random = random
@@ -2483,6 +2604,296 @@ describe('two people in one spreadsheet, live', () => {
 			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'after' })
 			for (const side of [both.a, both.b]) expect(side.view.liveAgreeing).toBe(false)
 		})
+
+		/*
+			Two panes of the note on one device: both bound to its document, sharing its awareness (and so its client id,
+			by which the others count answers), as `ViewBindings` binds a second view of a note (`secondPane`).
+		*/
+
+		/** `side`'s device opens the note in another pane (a split): bound to the same document and awareness. */
+		const secondPane = (side: Person, awareness: InstanceType<typeof Awareness>) => person(side.ytext.toString(), side.doc, { awareness })
+
+		/**
+		 * `leaver` closes as Obsidian closes a pane; once it let the note go, `stays` advertises again, in the same
+		 * awareness frame (`ViewBindings.unbind`'s relink).
+		 * @returns what settles once that is done
+		 */
+		const closeOne = (leaver: Person, stays: Person, awareness: InstanceType<typeof Awareness>) =>
+			closePane(leaver).then(() =>
+				oneFrame(() => {
+					leaver.view.liveAttach(null)
+					stays.view.liveAttach({ changed: () => stays.live.changed(), awareness, readOnly: false })
+				})
+			)
+
+		/** Every frame waiting, passed on one at a time, hers before his each round, until neither has anything left. */
+		async function oneByOne(both: Awaited<ReturnType<typeof steppedPair>>, check = () => {}) {
+			for (let round = 0; round < 30 && (both.queued.a.length || both.queued.b.length); round++) {
+				for (const from of ['b', 'a'] as const) {
+					both.deliver(from, false)
+					await settle()
+					check()
+				}
+			}
+		}
+
+		/** The ACKs of `client` in `side`'s document (`live-ops`): its device's answers. */
+		const acksOf = (side: Person, client: number) => side.doc.getArray<{ op: { kind?: string; client?: number } }>('live-ops').toArray().filter((entry) => entry.op.kind === 'ack' && entry.op.client === client).length
+
+		test('a second pane opened while the first holds holds too: what it types reaches the others with the change, beside its record', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// Basia answered his change and holds; she opens the spreadsheet in a split, and types in name5's row there.
+			const split = await secondPane(both.b, both.awareness[1])
+			expect(split.view.liveAgreeing).toBe(true)
+			split.session.type('C5', 'typed in the split')
+			await settle()
+			// Her frames reach him one at a time: her answer first, so his change is made from what he had then. Her split's
+			// cell never shows beside another record of his.
+			const besideAnother = () => Object.entries(byRecord(both.a)).filter(([name, row]) => row.C === 'typed in the split' && name !== 'name5')
+			await oneByOne(both, () => expect(besideAnother()).toEqual([]))
+			expect(cells(both.a).A2).toBe('name1')
+			for (const side of [both.a, both.b, split]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed in the split' })
+				expect(side.view.liveAgreeing).toBe(false)
+			}
+			// The change came: a pane opened now holds for nothing.
+			const third = await secondPane(both.b, both.awareness[1])
+			expect(third.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, both.b, split, third]) side.view.liveAttach(null)
+		})
+
+		test("closed at once, the split waits for the change too: what it typed isn't left beside another record", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const split = await secondPane(both.b, both.awareness[1])
+			split.session.type('C5', 'typed in the split')
+			const closed = closeOne(split, both.b, both.awareness[1])
+			await settle()
+			expect(split.view.liveSettling()).not.toBeNull()
+			await oneByOne(both)
+			await closed
+			await oneByOne(both)
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			for (const side of [both.a, both.b]) {
+				expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed in the split' })
+				expect(side.view.liveAgreeing).toBe(false)
+			}
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test('two panes open when another device asks: the device answers once, and both hold', async () => {
+			const { insertLines } = await import('./structure')
+			const both = await steppedPair(records(true), [2, 7], true)
+			const split = await secondPane(both.b, both.awareness[1])
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			expect(acksOf(both.b, 7)).toBe(1)
+			for (const side of [both.b, split]) expect(side.view.liveAgreeing).toBe(true)
+			both.b.session.type('C2', 'first pane')
+			split.session.type('D2', 'split')
+			await settle()
+			// (Nothing but the answer went out: both hold what they type.)
+			expect(both.queued.b).toHaveLength(1)
+			await oneByOne(both)
+			for (const side of [both.a, both.b, split]) {
+				expect(byRecord(side).name2).toEqual({ B: 'v2', C: 'first pane', D: 'split' })
+				expect(side.view.liveAgreeing).toBe(false)
+			}
+			for (const side of [both.a, both.b, split]) side.view.liveAttach(null)
+		})
+
+		test('the first pane closing while both hold: the split keeps holding, and goes on with the change once it came', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const split = await secondPane(both.b, both.awareness[1])
+			const seen: unknown[] = []
+			both.awareness[0].on('change', () => seen.push(both.awareness[0].getStates().get(7)?.sheetLive))
+			const closed = closeOne(both.b, split, both.awareness[1])
+			await settle()
+			split.session.type('C5', 'typed in the split')
+			await settle()
+			expect(split.view.liveAgreeing).toBe(true)
+			await oneByOne(both)
+			await closed
+			await oneByOne(both)
+			// Let go: the split goes on alone, holding nothing, and the others never saw the device drop out.
+			expect(split.view.liveAgreeing).toBe(false)
+			expect(seen.every((state) => state != null)).toBe(true)
+			split.session.type('D6', 'after')
+			await settle()
+			await oneByOne(both)
+			expect(split.ytext.toString()).toBe(both.a.ytext.toString())
+			expect(byRecord(both.a).name5).toEqual({ B: 'v5', C: 'typed in the split', D: 'after' })
+			expect(both.a.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, split]) side.view.liveAttach(null)
+		})
+
+		test('a pane letting go holds for what the split answered meanwhile too: its last send never races that change', async () => {
+			const { deleteLines, insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			// Arthur inserts a row at the top, and then deletes name1's row: the second goes out with the first's DONE.
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			both.a.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const split = await secondPane(both.b, both.awareness[1])
+			// Basia types in name2's row in her first pane (held), and closes it: it waits for his first change.
+			both.b.session.type('C2', 'typed while holding')
+			const closed = closeOne(both.b, split, both.awareness[1])
+			let letGo = false
+			void closed.then(() => (letGo = true))
+			await settle()
+			both.deliver('b', true)
+			await settle()
+			// His first change and his second's intent arrive together: the split answers the second, and the closing pane
+			// waits for that one too.
+			both.deliver('a', true)
+			await settle()
+			expect(acksOf(both.b, 7)).toBe(2)
+			expect(letGo).toBe(false)
+			await oneByOne(both)
+			await closed
+			await oneByOne(both)
+			expect(split.ytext.toString()).toBe(both.a.ytext.toString())
+			expect(Object.keys(byRecord(both.a))).toEqual(['name2', 'name3', 'name4', 'name5', 'name6'])
+			expect(byRecord(both.a).name2).toEqual({ B: 'v2', C: 'typed while holding' })
+			for (const side of [both.a, split]) expect(side.view.liveAgreeing).toBe(false)
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, split]) side.view.liveAttach(null)
+		})
+
+		test(
+			'a pane letting go that took on what the split answered gives up at that wait’s end, when the change never comes',
+			async () => {
+				const { deleteLines, insertLines } = await import('./structure')
+				const both = await steppedPair(records(true), [2, 7], true)
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				both.a.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				const split = await secondPane(both.b, both.awareness[1])
+				const closed = closeOne(both.b, split, both.awareness[1])
+				let letGo = false
+				void closed.then(() => (letGo = true))
+				await settle()
+				both.deliver('b', true)
+				await settle()
+				// His first change and his second's intent reach her; then he goes away, his second never made.
+				both.a.view.liveAttach(null)
+				both.awareness[0].setLocalState(null)
+				both.deliver('a', true)
+				await settle()
+				expect(letGo).toBe(false)
+				await Bun.sleep(holdWait + 300)
+				expect(letGo).toBe(true)
+				expect(split.view.liveAgreeing).toBe(false)
+				split.view.liveAttach(null)
+			},
+			holdWait + 5000
+		)
+
+		test("a pane letting go asks for no change of its own: it would wait on the others while it holds for one they're waiting on", async () => {
+			const { deleteLines, insertLines } = await import('./structure')
+			const told = notices.length
+			// (Basia's client id is the lower: a change of hers goes before his second.)
+			const both = await steppedPair(records(true), [7, 2], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			both.a.session.apply((s) => deleteLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			// She answered his first, and asks for a column of her own (it waits); then opens a split, and closes the first.
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			const split = await secondPane(both.b, both.awareness[1])
+			const closed = closeOne(both.b, split, both.awareness[1])
+			await settle()
+			await drain(both)
+			await closed
+			await drain(both)
+			expect(split.ytext.toString()).toBe(both.a.ytext.toString())
+			expect(Object.keys(byRecord(both.a))).toEqual(['name2', 'name3', 'name4', 'name5', 'name6'])
+			for (const side of [both.a, split]) expect(side.view.liveAgreeing).toBe(false)
+			// (Hers given up as the pane let go, said.)
+			expect(notices.slice(told)).toEqual(["Oxidian: your change of rows or columns wasn't made: the others with Budget open hadn't answered when this pane let it go."])
+			for (const side of [both.a, split]) side.view.liveAttach(null)
+		})
+
+		test("answered by one pane while another asked for its own, which goes first: the asker waits for that one, not making its own at once", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			// (Basia's client id is the lower: her change goes first.)
+			const both = await steppedPair(records(true), [7, 2], true)
+			const split = await secondPane(both.b, both.awareness[1])
+			both.b.session.apply((s) => insertLines(s, 's1', 'col', 1, 1))
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			// His intent reaches her: her first pane leaves it for after her own, the split answers it for the device.
+			both.deliver('a', true)
+			await settle()
+			// Her intent and the split's answer reach him together: he answers hers, and makes his only once hers came.
+			both.deliver('b', true)
+			await settle()
+			expect(cells(both.a).A1).toBe('name1')
+			await drain(both)
+			for (const side of [both.a, both.b, split]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(cells(side).A2).toBe('name1')
+				expect(cells(side).C2).toBe('v1')
+				expect(side.view.liveAgreeing).toBe(false)
+			}
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, both.b, split]) side.view.liveAttach(null)
+		})
+
+		test(
+			"the change never coming: every pane gives up holding at its wait's end, and one opened then holds for nothing",
+			async () => {
+				const { insertLines } = await import('./structure')
+				const both = await steppedPair(records(true), [2, 7], true)
+				// One split open as his intent arrives, one opened once the first pane answered.
+				const before = await secondPane(both.b, both.awareness[1])
+				both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+				await settle()
+				both.deliver('a', true)
+				await settle()
+				const after = await secondPane(both.b, both.awareness[1])
+				// He goes away before making it.
+				both.a.view.liveAttach(null)
+				both.awareness[0].setLocalState(null)
+				for (const side of [both.b, before, after]) expect(side.view.liveAgreeing).toBe(true)
+				await Bun.sleep(holdWait + 300)
+				for (const side of [both.b, before, after]) expect(side.view.liveAgreeing).toBe(false)
+				const later = await secondPane(both.b, both.awareness[1])
+				expect(later.view.liveAgreeing).toBe(false)
+				for (const side of [both.b, before, after, later]) side.view.liveAttach(null)
+			},
+			holdWait + 5000
+		)
 
 		test('refused, with a notice, while someone that may write has it open without taking part (an earlier version)', async () => {
 			const { insertLines } = await import('./structure')
