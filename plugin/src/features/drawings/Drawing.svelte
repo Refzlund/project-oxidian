@@ -17,7 +17,7 @@
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
-	import { fittedSize, fixedByResize, isAutoSized, pastedTextSize, refitsOnChange, withSizing } from './text-size'
+	import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, withSizing, type FittedSize } from './text-size'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
@@ -512,6 +512,7 @@
 		chartEditRemembered = false
 		lastSaved = next
 		elements = next.elements
+		owedSizes.clear()
 		selected = new Set()
 		editing = null
 		renaming = null
@@ -533,6 +534,7 @@
 		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
 		textStep.before = held.editBefore
 		elements = idle ? next.elements : held.elements
+		owedSizes.arrived(lastSaved.elements, next.elements)
 		lastSaved = next
 		historyVersion++
 		// (The chart panel's open undo step ends, so one undo doesn't also take back what came in between.)
@@ -571,13 +573,10 @@
 	}
 
 	/**
-	 * Auto-sized texts changed here (their text, size or sizing) whose size, measured in the next moments, is
-	 * saved too (`measure`), by when (`performance.now()`). Other sizes measured stay on screen until the next
-	 * change (`refitsOnChange`).
-	 * → NOTE: a moment, not the first measurement: maths and fonts can settle a frame or two after the text.
+	 * Auto-sized texts changed here (their text, size or sizing), whose size as measured is saved too, however
+	 * late it settles (`measure`). Other sizes measured stay on screen until the next change (`OwedSizes`).
 	 */
-	const refitting = new Map<string, number>()
-	const refitFor = 2000
+	const owedSizes = new OwedSizes()
 
 	function save() {
 		// (Read only: a change that got past every entry point is taken back, not saved, so what's shown never
@@ -587,8 +586,7 @@
 			return
 		}
 		const drawing: ParsedDrawing = { ...lastSaved, elements }
-		const before = new Map(lastSaved.elements.map((el) => [el.id, el]))
-		for (const el of elements) if (refitsOnChange(before.get(el.id), el)) refitting.set(el.id, performance.now() + refitFor)
+		owedSizes.saved(lastSaved.elements, elements)
 		lastSaved = drawing
 		session.onChange(drawing)
 	}
@@ -2291,6 +2289,9 @@
 		const id = editing
 		if (!id) return
 		editing = null
+		// (A text sized to its text takes the size it was typed at.)
+		if (typedSize?.id === id) elements = elements.map((x) => (x.id === id ? withTypedSize(x) : x))
+		typedSize = null
 		// (A text left with no words but its rules, as a table emptied by hand, is empty: its rules go with it.)
 		const typed = editText.replace(/\s+$/, '')
 		const text = hasWords(typed) ? typed : ''
@@ -2791,14 +2792,12 @@
 			if (!element || element.type !== 'text' || !el.isConnected || el.offsetHeight === 0 || !el.textContent?.trim()) return
 			// (A pixel over its laid-out width: offsets are rounded, and the box mustn't clip its last letter.)
 			const size = fittedSize(element, { w: el.offsetWidth + 1, h: el.offsetHeight })
-			const fresh = (refitting.get(current) ?? 0) > performance.now()
-			if (!fresh) refitting.delete(current)
 			if (!size) return
 			elements = elements.map((x) => (x.id === current ? { ...x, ...size } : x))
 			// Only on screen: the size is saved with the next real change, so just opening a drawing never
 			// rewrites it (devices with different fonts would otherwise keep overwriting each other). An
-			// auto-sized text just changed here is that change: its new width is saved with it.
-			if (fresh && !gesture) save()
+			// auto-sized text changed here is that change: its size is saved whenever it settles (`OwedSizes`).
+			if (owedSizes.owes(element) && !gesture) save()
 		}
 		observer.observe(el)
 		return {
@@ -2813,9 +2812,19 @@
 	}
 
 	/**
-	 * While a text sized to its text is typed, its box (`w`, `h`) follows the editor's size, on screen only: what
-	 * it's selected, hit and drawn on by is right as it's typed, and saved with the text as editing ends (then
-	 * measured again as rendered, `measure`).
+	 * The size of the text sized to its text being typed, as the editor lays it out (`followTypedSize`): its
+	 * background is drawn to it, and it's given to the element as editing ends (`finishEditing`).
+	 * → NOTE: held apart from `elements` while typing: every derived reading the elements (all of a PDF's ink)
+	 *   would otherwise be worked out again at each letter.
+	 */
+	let typedSize: ({ id: string } & FittedSize) | null = $state.raw(null)
+
+	/** The element with the size it's being typed at (`typedSize`), when it's the one being typed. */
+	const withTypedSize = <T extends DrawingElement>(el: T): T => (typedSize?.id === el.id ? { ...el, ...typedSize, id: el.id } : el)
+
+	/**
+	 * While a text sized to its text is typed, its size follows the editor's (`typedSize`), once a frame at most;
+	 * it's saved with the text as editing ends, then measured again as rendered (`measure`).
 	 * → GOTCHA: it follows `editing`, as `mountTextEditor` does: going straight from one text to the next keeps
 	 *   the box, so without that the first text's size would be given to the next.
 	 */
@@ -2826,11 +2835,12 @@
 			const win = box.ownerDocument.defaultView ?? window
 			let frame = 0
 			const follow = () => {
-				const element = elements.find((x) => x.id === id)
-				if (!element || !isAutoSized(element) || !box.isConnected || box.offsetWidth === 0) return
+				const stored = elements.find((x) => x.id === id)
+				if (!stored || !isAutoSized(stored) || !box.isConnected || box.offsetWidth === 0) return
+				const element = withTypedSize(stored)
 				const zoom = camera.zoom
 				const size = fittedSize(element, { w: (box.offsetWidth + 1) / zoom, h: box.offsetHeight / zoom })
-				if (size) elements = elements.map((x) => (x.id === id ? { ...x, ...size } : x))
+				if (size) typedSize = { id, w: element.w, h: element.h, ...size }
 			}
 			// (Measured after the observer returns, as in `measure`.)
 			const observer = new ResizeObserver(() => {
@@ -5990,7 +6000,7 @@
 		{:else if isEmbed(el)}
 			<DrawingEmbed element={el} live={mode !== 'edit' || (tool === 'select' && !cropping)} transform={transformOf(el)} renderEmbed={session.host.renderEmbed} open={openEmbedSource} select={(additive) => selectEmbed(el.id, additive)} release={releaseEmbed} />
 		{:else if el.type === 'text'}
-			{@const background = textBackground(el)}
+			{@const background = textBackground(withTypedSize(el))}
 			{#if background}
 				<!-- (Drawn while editing too: the text is edited on its background.) -->
 				<rect x={background.x} y={background.y} width={background.w} height={background.h} rx="4" fill={background.css} transform={transformOf(el)} />

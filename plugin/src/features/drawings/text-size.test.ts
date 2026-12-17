@@ -4,7 +4,7 @@ import { mergeDrawings } from '@oxidian/drawing/merge'
 import { parseCompanion, serializeCompanion } from '../pdf/core/companion'
 import { parseDrawing, serializeDrawing } from './format'
 import type { BoxElement, DrawingElement } from './model'
-import { fittedSize, fixedByResize, isAutoSized, pastedTextSize, pastedTextWidth, refitsOnChange, withSizing } from './text-size'
+import { fittedSize, fixedByResize, isAutoSized, OwedSizes, pastedTextSize, pastedTextWidth, refitsOnChange, withSizing } from './text-size'
 
 /*
 	A text box sized to its text (`autoSize`) or with a fixed width its text wraps in (`text-size.ts`). The
@@ -93,6 +93,50 @@ describe('when a measured size is saved', () => {
 	})
 })
 
+describe('which measured sizes are saved (`OwedSizes`)', () => {
+	const auto = text({ autoSize: true })
+
+	test('a drawing just opened owes nothing: no size measured on opening is saved, however it differs', () => {
+		const opened = new OwedSizes()
+		expect(opened.owes(auto)).toBe(false)
+		expect(opened.owes(text({ autoSize: true, id: 'other' }))).toBe(false)
+		// (Nor after this person changes something else: a move, a fixed text's words.)
+		opened.saved([auto, text({ id: 'f' })], [{ ...auto, x: 50 }, text({ id: 'f', text: 'changed' })])
+		expect(opened.owes(auto)).toBe(false)
+		expect(opened.owes(text({ id: 'f', autoSize: true }))).toBe(false)
+	})
+
+	test('a text this person changed owes its size for as long as it’s shown, however late it settles', () => {
+		const owed = new OwedSizes()
+		owed.saved([auto], [{ ...auto, text: 'longer' }])
+		expect(owed.owes(auto)).toBe(true)
+		// (Its own measured size saved, and the maths typeset later: still owed.)
+		owed.saved([{ ...auto, text: 'longer' }], [{ ...auto, text: 'longer', w: 300 }])
+		expect(owed.owes(auto)).toBe(true)
+		// (A new one too, and one switched to auto size; one switched to a fixed width owes nothing.)
+		const fresh = new OwedSizes()
+		fresh.saved([text()], [auto, text({ id: 'n', autoSize: true })])
+		expect([fresh.owes(auto), fresh.owes(text({ id: 'n', autoSize: true })), fresh.owes(text())]).toEqual([true, true, false])
+	})
+
+	test('it stops owing when its content changes elsewhere, when it goes, or when another note is shown', () => {
+		const owed = new OwedSizes()
+		const typed = { ...auto, text: 'longer' }
+		owed.saved([auto], [typed])
+		// (Its own save coming back, rounded, changes nothing.)
+		owed.arrived([typed], [{ ...typed, w: 84.004 }])
+		expect(owed.owes(typed)).toBe(true)
+		owed.arrived([typed], [{ ...typed, text: 'theirs' }])
+		expect(owed.owes(typed)).toBe(false)
+		owed.saved([auto], [typed])
+		owed.saved([typed], [])
+		expect(owed.owes(typed)).toBe(false)
+		owed.saved([auto], [typed])
+		owed.clear()
+		expect(owed.owes(typed)).toBe(false)
+	})
+})
+
 describe('a pasted text', () => {
 	/** Ten pixels a letter. */
 	const measure = (line: string) => line.length * 10
@@ -159,9 +203,22 @@ describe('the editor sizes text boxes so (read from `Drawing.svelte`)', async ()
 		for (const rule of ['.oxidian-drawing-text.is-auto {\n\twidth: max-content;', '.oxidian-drawing-textbox.is-auto {\n\twidth: max-content;']) expect(css).toContain(rule)
 	})
 
-	test('a size measured after a change here is saved with it, not one measured on just opening', () => {
-		expect(body('save')).toContain('if (refitsOnChange(before.get(el.id), el)) refitting.set(el.id')
-		expect(body('measure')).toContain('if (fresh && !gesture) save()')
+	test('a measured size is saved only when owed: the ledger is fed by this person’s saves alone', () => {
+		// (Opening a drawing doesn't save, so nothing is owed and nothing measured on opening is saved.)
+		expect(source.match(/owedSizes\.saved\(/g)).toHaveLength(1)
+		expect(body('save')).toContain('owedSizes.saved(lastSaved.elements, elements)')
+		expect(body('takeElsewhere')).toContain('owedSizes.arrived(lastSaved.elements, next.elements)')
+		expect(body('showOtherNote')).toContain('owedSizes.clear()')
+		const measure = body('measure')
+		expect(measure).toContain('if (owedSizes.owes(element) && !gesture) save()')
+		expect(measure.match(/save\(\)/g)).toHaveLength(1)
+	})
+
+	test('while typing, the size is held apart from the elements and given to the element as editing ends', () => {
+		const follow = body('followTypedSize')
+		expect(follow).toContain('if (size) typedSize = { id, w: element.w, h: element.h, ...size }')
+		expect(follow).not.toContain('elements =')
+		expect(body('finishEditing')).toContain('if (typedSize?.id === id) elements = elements.map((x) => (x.id === id ? withTypedSize(x) : x))')
 	})
 
 	test('a side handle’s drag fixes the width; the style bar switches it', () => {
@@ -174,7 +231,5 @@ describe('the editor sizes text boxes so (read from `Drawing.svelte`)', async ()
 
 	test('no outline round a text box being typed: the selection’s box shows it once it is not', () => {
 		expect(css).toContain('.oxidian-drawing-textbox.is-text {\n\toutline: none;')
-		// (The selection's box and handles are left out while editing.)
-		expect(source).toContain('if (mode !== \'edit\' || !selected.size || editing || cropping) return null')
 	})
 })

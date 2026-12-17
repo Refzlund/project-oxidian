@@ -73,6 +73,54 @@ export function refitsOnChange(before: DrawingElement | undefined, after: Drawin
 	return !before || before.text !== after.text || before.fontSize !== after.fontSize || !isAutoSized(before)
 }
 
+/**
+ * The auto-sized texts whose measured size is saved, not just shown: those whose text, text size or sizing this
+ * person changed here (`refitsOnChange`). Each owes its size for as long as it's shown, so a size that settles
+ * late (maths typeset after its first load, an answer arriving) is saved too, however late.
+ * → KEY: nothing else owes one. A drawing just opened owes nothing, so opening it never rewrites sizes (devices
+ *   with other fonts would otherwise keep overwriting each other's), and a text changed elsewhere stops owing:
+ *   its size is the other device's to keep.
+ */
+export class OwedSizes {
+	readonly #owed = new Set<string>()
+
+	/** This person saved `after` over `before`: the texts they changed owe their size; those gone, nothing. */
+	saved(before: readonly DrawingElement[], after: readonly DrawingElement[]): void {
+		const was = new Map(before.map((el) => [el.id, el]))
+		const now = new Set<string>()
+		for (const el of after) {
+			now.add(el.id)
+			if (refitsOnChange(was.get(el.id), el)) this.#owed.add(el.id)
+		}
+		for (const id of this.#owed) if (!now.has(id)) this.#owed.delete(id)
+	}
+
+	/**
+	 * A change arrived from elsewhere, `before` being what was last saved: a text whose content it changed, or
+	 * that it removed, owes nothing any more. Only content counts, as `refitsOnChange` reads it: this person's
+	 * own save coming back (rounded, its fields reordered) changes none, so the text keeps owing.
+	 */
+	arrived(before: readonly DrawingElement[], after: readonly DrawingElement[]): void {
+		if (!this.#owed.size) return
+		const now = new Map(after.map((el) => [el.id, el]))
+		for (const el of before) {
+			if (!this.#owed.has(el.id)) continue
+			const next = now.get(el.id)
+			if (!next || refitsOnChange(el, next) || next.text !== el.text || next.fontSize !== el.fontSize) this.#owed.delete(el.id)
+		}
+	}
+
+	/** Another note is shown: nothing is owed. */
+	clear(): void {
+		this.#owed.clear()
+	}
+
+	/** Whether a size measured for this text is saved: it owes one, and is still sized to its text. */
+	owes(el: DrawingElement): boolean {
+		return this.#owed.has(el.id) && isAutoSized(el)
+	}
+}
+
 /** The widest a pasted text is sized to its text; a wider one wraps at this width. */
 export const pastedTextWidth = 480
 
