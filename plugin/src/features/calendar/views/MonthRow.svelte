@@ -189,6 +189,8 @@
 					{:else if !narrow}
 						{#if !o.allDay && !bar.continuesBefore && o.startMinutes !== null}<span class="oxc-time">{clockText(o.startMinutes, model.options.hour12)}</span>{/if}
 						<span class="oxc-title"><EntryTitle text={bar.shown.entry.event.title || '(No title)'} style={bar.shown.entry.style} /></span>
+						<!-- A timed entry over several days shows its end time where it ends, as the week view does. -->
+						{#if !o.allDay && !bar.continuesAfter && o.endMinutes !== null}<span class="oxc-bar-end">{clockText(o.endMinutes, model.options.hour12)}</span>{/if}
 					{/if}
 				</div>
 			{/each}
@@ -370,6 +372,7 @@
 		user-select: none;
 	}
 	.oxc-bar {
+		display: flex;
 		padding: 0 6px;
 		border-radius: var(--radius-s);
 		font-weight: var(--font-medium);
@@ -428,6 +431,16 @@
 	.oxc-time {
 		flex: none;
 		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.oxc-bar .oxc-title {
+		flex: 1;
+		min-width: 0;
+	}
+	.oxc-bar-end {
+		flex: none;
+		margin-left: 6px;
+		opacity: 0.85;
 		font-variant-numeric: tabular-nums;
 	}
 	.oxc-bar .oxc-time {
