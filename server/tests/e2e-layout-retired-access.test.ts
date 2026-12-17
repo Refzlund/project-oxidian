@@ -88,3 +88,18 @@ test('shared but still in the sharing wait when it was replaced: not shown, even
 	expect(basia.fs.text('Waiting.md')).toBe(BODY + PASTE);
 	expect(await code(basia.engine.api.noteRetired(id, EMPTY_SV))).toBe('not-found');
 }, 60_000);
+
+test('could read it when it was replaced, but not any more: refused', async () => {
+	arthur.fs.put('Withdrawn.md', BODY);
+	await world.settle();
+	const id = await idOf('Withdrawn.md');
+	expect(basia.fs.text('Withdrawn.md')).toBe(BODY);
+	await arthurSplits('Withdrawn.md', id);
+	expect(await code(basia.engine.api.noteRetired(id, EMPTY_SV))).toBe('ok');
+	// Hidden from her now (at once: making something private never waits).
+	await arthur.engine.api.setPathSetting('file', id, 'hidden');
+	await world.settle(2, false);
+	expect(basia.fs.text('Withdrawn.md')).toBeUndefined();
+	expect(await code(basia.engine.api.noteRetired(id, EMPTY_SV))).toBe('not-found');
+	expect(await code(arthur.engine.api.noteRetired(id, EMPTY_SV))).toBe('ok');
+}, 60_000);

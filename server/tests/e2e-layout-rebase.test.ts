@@ -386,7 +386,7 @@ test('a server that keeps no copies of replaced segments (it answers 404: no suc
  * typing must land exactly once either way. `retiredMs` delays each read of a replaced segment's copy: long, the
  * answer's swap comes first; none, the announcement's take finishes first.
  */
-async function ownSplitWhileTyping(path: string, retiredMs: number): Promise<string> {
+async function ownSplitWhileTyping(path: string, retiredMs: number, afterSwap?: (a: LiveNoteOf) => void): Promise<string> {
 	const id = await freshNote(path);
 	laptop.events.length = 0;
 	const a = (await laptop.engine.openNote(path))!;
@@ -409,6 +409,11 @@ async function ownSplitWhileTyping(path: string, retiredMs: number): Promise<str
 		const end = joinTexts(a.segments()).length;
 		applyChange(a.segments(), end, end, PASTE, 'editor');
 		await until(() => core().segments.layout(id).layout > 0, 15_000);
+		if (afterSwap) {
+			// The new segments are this device's, with the typing moved onto them: edit on, as a person would.
+			await until(() => a.segments().length > 1 && joinTexts(a.segments()).includes('TYPED ONE\n'), 20_000);
+			afterSwap(a);
+		}
 		// Both the answer and every take it raced are done.
 		await until(() => answered && !notes.adopting.size, 20_000);
 		await Bun.sleep(500);
@@ -426,6 +431,21 @@ async function ownSplitWhileTyping(path: string, retiredMs: number): Promise<str
 	expect(reported).toEqual([]);
 	return server;
 }
+
+/** An open note, as `openNote` gives it. */
+type LiveNoteOf = NonNullable<Awaited<ReturnType<TestDevice['engine']['openNote']>>>;
+
+test("the device's own split while it types, then edits that line again: one whole line, never the typing moved a second time", async () => {
+	// (A single insertion moved twice merges with itself as the same change. Changed again after the swap, a second,
+	// stale move of the first version shows: as another line, or as half of one.)
+	const server = await ownSplitWhileTyping('Rebase/OwnSplitEdited.md', 3500, (a) => {
+		const at = joinTexts(a.segments()).indexOf('TYPED ONE\n') + 'TYPED ONE'.length;
+		applyChange(a.segments(), at, at, ' AND TWO', 'editor');
+	});
+	expect(server.split('TYPED ONE AND TWO').length - 1).toBe(1);
+	expect(server.split('\n').filter((l) => l.includes('TYPED'))).toEqual(['TYPED ONE AND TWO']);
+	expect(server.startsWith('TYPED ONE AND TWO\n')).toBe(true);
+}, 60_000);
 
 test("the device's own split while it types: the typing lands once when the answer's swap comes first", async () => {
 	const server = await ownSplitWhileTyping('Rebase/OwnSplitSlow.md', 3500);
