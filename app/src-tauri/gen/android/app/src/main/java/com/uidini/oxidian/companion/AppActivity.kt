@@ -17,7 +17,7 @@ import com.uidini.oxidian.companion.widgets.Widgets
  *   manifest's VIEW filter) as the intent's address. A cold start keeps it for `takeLaunch`; one while the app
  *   is open reaches the plugin's `onNewIntent`, which sends it as a `launch` event.
  */
-class MainActivity : TauriActivity() {
+class AppActivity : TauriActivity() {
   /** @description Keeps the Launch the app was opened with, before the webview exists to ask for it. */
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -51,11 +51,16 @@ class MainActivity : TauriActivity() {
     })
   }
 
-  /** @description Leaving the screen: the widgets are drawn again once the home screen is back (see `Widgets`). */
+  /**
+   * @description Leaving the screen: the widgets are drawn again once the home screen is back (see `Widgets`), and
+   * the launcher icon follows the supporter look (`LauncherIcon`, which must not switch while the app is in front).
+   */
   override fun onStop() {
     super.onStop()
     // A rotation stops the activity too, but the app never left the screen.
-    if (!isChangingConfigurations) Widgets.redrawAfterLeaving(this)
+    if (isChangingConfigurations) return
+    Widgets.redrawAfterLeaving(this)
+    LauncherIcon.applySoon(this)
   }
 
   /** @description Makes `getIntent()` the latest tap's intent, then lets the plugins see it. */

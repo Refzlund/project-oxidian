@@ -22,16 +22,16 @@ export function sizeText(bytes: number): string {
 }
 
 /**
- * @description The Updates section's status line.
+ * @description The Updates section's status, the line under "Version …".
  * @param info - the updater's answer, or null while the first check runs
  */
 export function updateLine(info: UpdateInfo | null): UpdateLine {
 	if (!info) return { text: 'Checking for updates…', tone: 'normal' }
-	if (info.latest) return { text: `Version ${info.latest.version} is available (${sizeText(info.latest.size)}). You have ${info.current}.`, tone: 'available' }
-	if (info.error === 'offline') return { text: 'Couldn’t check for updates: the phone is offline, or GitHub can’t be reached.', tone: 'warning' }
+	if (info.latest) return { text: `Version ${info.latest.version} is available (${sizeText(info.latest.size)})`, tone: 'available' }
+	if (info.error === 'offline') return { text: 'Couldn’t check: the phone is offline, or GitHub can’t be reached', tone: 'warning' }
 	if (info.error === 'bad-release') return { text: 'The latest release on GitHub can’t be installed by the app (it lacks its APK or checksum). Try again later.', tone: 'warning' }
-	if (info.checkedAt === null) return { text: `You have version ${info.current}.`, tone: 'normal' }
-	return { text: `You have the latest version (${info.current}).`, tone: 'normal' }
+	if (info.checkedAt === null) return { text: 'Not checked yet', tone: 'normal' }
+	return { text: 'You have the latest version', tone: 'normal' }
 }
 
 /**

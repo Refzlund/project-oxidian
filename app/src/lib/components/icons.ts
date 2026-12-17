@@ -7,6 +7,7 @@ export const ICONS = {
 	menu: 'M4 6h16M4 12h16M4 18h16',
 	search: 'M11 4a7 7 0 1 1 0 14a7 7 0 0 1 0-14zM20 20l-4-4',
 	plus: 'M12 5v14M5 12h14',
+	minus: 'M5 12h14',
 	back: 'M15 5l-7 7l7 7',
 	forward: 'M9 5l7 7l-7 7',
 	close: 'M6 6l12 12M18 6L6 18',

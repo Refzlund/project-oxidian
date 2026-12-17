@@ -48,6 +48,11 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
 
         buildConfigField("String", "FLAVOR_NAME", quoted(flavorName))
+        // Which launcher entry the manifest enables (AndroidManifest.xml's two aliases): the look the build starts
+        // with, as LauncherIcon.wantsGold has it when nothing was switched. The paid Play build is gold from the
+        // install on, so it never has to disable the entry Play put on the home screen (which would remove that icon).
+        manifestPlaceholders["purpleIconEnabled"] = (flavorName == "direct").toString()
+        manifestPlaceholders["goldIconEnabled"] = (flavorName == "play").toString()
         // The free APK updates itself from this public repository's GitHub releases (update/Updater.kt).
         val updateRepo = if (flavorName == "direct") setting("OXIDIAN_UPDATE_REPO") ?: "Refzlund/oxidian-companion" else ""
         buildConfigField("String", "UPDATE_REPO", quoted(updateRepo))

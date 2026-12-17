@@ -26,7 +26,7 @@ import androidx.glance.layout.Box
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.unit.ColorProvider
-import com.uidini.oxidian.companion.MainActivity
+import com.uidini.oxidian.companion.AppActivity
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.LAUNCH_EXTRA
 import com.uidini.oxidian.companion.core.Prefs
@@ -78,7 +78,7 @@ val OFFSET = longPreferencesKey("offset")
 
 /** @description An Intent that opens the app at a Launch (unique per Launch, so PendingIntents don't merge). */
 fun launchIntent(context: Context, launch: JSONObject): Intent =
-    Intent(context, MainActivity::class.java)
+    Intent(context, AppActivity::class.java)
         .setAction(Intent.ACTION_VIEW)
         .setData(Uri.parse("oxidian-companion://launch/" + Uri.encode(launch.toString())))
         .putExtra(LAUNCH_EXTRA, launch.toString())
@@ -89,7 +89,7 @@ fun openApp(context: Context, launch: JSONObject): Action = actionStartActivity(
 
 /** @description A Glance action that just opens the app (no Launch). */
 fun openAppPlain(context: Context): Action =
-    actionStartActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    actionStartActivity(Intent(context, AppActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
 
 /** @description Whether to show 24-hour times, by the app's clock pref (`auto` follows the phone). */
 fun is24(context: Context, prefs: Prefs): Boolean = when (prefs.clock) {
@@ -194,7 +194,7 @@ object Widgets {
     private var leaving: Job? = null
 
     /**
-     * @description Draws every widget again soon after the app left the screen (`MainActivity.onStop`), first
+     * @description Draws every widget again soon after the app left the screen (`AppActivity.onStop`), first
      * letting go of the list widgets' and strips' selected deadline ([forgetDeadlineSelections]).
      * → KEY: on the owner's Samsung phone (One UI), a new opacity from a widget's settings showed only at the next
      *   redraw made while the home screen was showing: the next calendar change, or a background fetch 30–60 s

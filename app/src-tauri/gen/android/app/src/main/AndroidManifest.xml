@@ -33,16 +33,13 @@
         android:theme="@style/Theme.oxidian_companion"
         android:allowBackup="false"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- The app's one screen. The launcher opens it through one of the two aliases below. -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"
             android:label="@string/main_activity_title"
-            android:name=".MainActivity"
+            android:name=".AppActivity"
             android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- Join links (the join page's "Open in the app"): oxidian://join?s=…&v=…&c=…&n=…. Opening one only
                  shows the join screen; nothing is used until the person taps Join (core/Launch.kt `launchOf`). -->
             <intent-filter>
@@ -52,6 +49,39 @@
                 <data android:scheme="oxidian" android:host="join" />
             </intent-filter>
         </activity>
+
+        <!-- The launcher icon: exactly one of these two is enabled (LauncherIcon.kt), the purple bull or the
+             supporter look's gold-horned one. Which one a build starts with is set in build.gradle.kts: purple in
+             the free APK, gold in the paid Play build.
+             → KEY: the purple one keeps the name `.MainActivity`, the activity's own name until the supporter look
+               came, so home-screen icons placed earlier still point at something that exists. Renaming it would
+               make launchers drop those icons when the update installs.
+             → NOTE: `tauri android dev` starts the app as `.MainActivity`, so it can't start it on a phone where
+               the supporter look is on (that entry is then disabled); open it from the launcher instead. -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:targetActivity=".AppActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/main_activity_title"
+            android:enabled="${purpleIconEnabled}"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGold"
+            android:targetActivity=".AppActivity"
+            android:icon="@mipmap/ic_launcher_gold"
+            android:label="@string/main_activity_title"
+            android:enabled="${goldIconEnabled}"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- The reminder screen, over the lock screen. -->
         <activity

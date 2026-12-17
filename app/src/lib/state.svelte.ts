@@ -24,6 +24,7 @@ import { dayOfDate, viewerZone } from './calendar/now'
 import { call, listen, sendCommand } from './native'
 import { browserSocket, LiveUpdates } from './live-updates'
 import type { Command, CommandResult, Launch, Prefs, Snapshot, Status } from './native/contract'
+import { supporterLook } from './settings/about-taps'
 import { CALENDARS_NOTE } from '@oxidian/calendar'
 
 const EMPTY: Snapshot = { events: [], calendars: null, calendarsFileId: null, notes: {}, updated: null }
@@ -60,6 +61,8 @@ class AppState {
 	ink = $derived(inkDays(this.entries))
 	clock: ClockStyle = $derived(this.prefs.clock === 'auto' ? localeClock() : this.prefs.clock)
 	paired = $derived(!!this.status?.pairing)
+	/** The supporter look (gold horns): as switched, else on only in the paid Play build. */
+	supporter = $derived(supporterLook(this.prefs.supporter, this.status?.flavor))
 	/** The Calendars note's file id, for editing it; null when the vault has none (yet). */
 	calendarsFileId = $derived(this.snapshot.calendarsFileId ?? this.snapshot.events.find((e) => e.path === CALENDARS_NOTE)?.fileId ?? null)
 

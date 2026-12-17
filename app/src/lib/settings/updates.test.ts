@@ -6,18 +6,18 @@ import { installErrorText, progressText, sizeText, updateLine } from './updates'
 const info = (change: Partial<UpdateInfo> = {}): UpdateInfo => ({ enabled: true, current: '0.1.0', latest: null, checkedAt: 1, error: null, canInstall: true, ...change })
 
 describe('the Updates section', () => {
-	test('says a newer version is there, its size, and what you have', () => {
+	test('says a newer version is there, and its size', () => {
 		const line = updateLine(info({ latest: { version: '0.2.0', notes: '', page: 'https://github.com/x', size: 18_400_000 } }))
-		expect(line).toEqual({ text: 'Version 0.2.0 is available (18.4 MB). You have 0.1.0.', tone: 'available' })
+		expect(line).toEqual({ text: 'Version 0.2.0 is available (18.4 MB)', tone: 'available' })
 	})
 
 	test('says when it is up to date, and when it could not check', () => {
-		expect(updateLine(info()).text).toBe('You have the latest version (0.1.0).')
+		expect(updateLine(info()).text).toBe('You have the latest version')
 		expect(updateLine(info({ error: 'offline' })).tone).toBe('warning')
 		// A release the app can't use is said, never taken for "you have the latest".
 		expect(updateLine(info({ error: 'bad-release' })).text).toContain('can’t be installed by the app')
 		// Never checked yet: no claim that it is the latest.
-		expect(updateLine(info({ checkedAt: null })).text).toBe('You have version 0.1.0.')
+		expect(updateLine(info({ checkedAt: null })).text).toBe('Not checked yet')
 		expect(updateLine(null).text).toBe('Checking for updates…')
 	})
 
