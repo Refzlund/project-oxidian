@@ -1,6 +1,6 @@
 <!--
 	The bar above every calendar view: Today, the arrows, the title of what is shown, a date picker,
-	the quick-add box, the layout switcher (Day, Week, Month, Schedule) and, on the month, Write. Below it, the filter warning when there is one.
+	the quick-add box, on the month Write, and last the layout switcher (Day, Week, Month, Schedule). Below it, the filter warning when there is one.
 -->
 <script lang="ts">
 	import { icon } from './icon'
@@ -63,15 +63,24 @@
 		<span class="oxc-quick-hint">7 AM jogging</span>
 		<span class="oxc-quick-plus" {@attach icon('lucide-plus')}></span>
 	</button>
-	<button class="oxc-mode" aria-haspopup="menu" aria-label="Layout: {modeName}" onclick={(e) => openModeMenu(model, e.currentTarget)}>
-		{modeName}<span class="oxc-mode-caret" {@attach icon('lucide-chevron-down')}></span>
-	</button>
 	{#if onwrite}
 		<button class="oxc-write" onclick={onwrite}>
 			<span class="oxc-sr-only">Write on the calendar</span>
 			<span {@attach icon('lucide-pen-line')}></span>{#if !model.narrow}Write{/if}
 		</button>
 	{/if}
+	<!--
+		Last in the bar and as wide as the longest layout name, so it stays put when the layout changes
+		and a second click lands on it again. Write, which only Month has, sits to its left for the same reason.
+	-->
+	<button class="oxc-mode" aria-haspopup="menu" aria-label="Layout: {modeName}" onclick={(e) => openModeMenu(model, e.currentTarget)}>
+		<span class="oxc-mode-names">
+			{#each MODES as m (m.mode)}
+				<span class="oxc-mode-name" class:is-shown={m.mode === model.mode} aria-hidden="true">{m.name}</span>
+			{/each}
+		</span>
+		<span class="oxc-mode-caret" {@attach icon('lucide-chevron-down')}></span>
+	</button>
 </div>
 {#if model.warning}
 	<div class="oxc-warning" role="note"><span {@attach icon('lucide-filter')}></span>{model.warning}</div>
@@ -145,6 +154,18 @@
 		gap: var(--size-4-1);
 		border-radius: var(--radius-l);
 		--icon-size: var(--icon-xs);
+	}
+	/* Every name in one grid cell: the cell takes the widest, only the current one is visible. */
+	.oxc-mode-names {
+		display: inline-grid;
+		text-align: start;
+	}
+	.oxc-mode-name {
+		grid-area: 1 / 1;
+		visibility: hidden;
+	}
+	.oxc-mode-name.is-shown {
+		visibility: visible;
 	}
 	.oxc-mode-caret {
 		display: inline-flex;
