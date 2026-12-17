@@ -90,7 +90,10 @@ function overHttp() {
 	let timers: (() => void)[] = [];
 	const clock = { now: () => 0, after: (_ms: number, fn: () => void) => (timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
 	const store = new MemoryStore();
-	const notes = new NoteDocs(api as unknown as Api, store, { connected: false, send: () => false } as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+	// No socket: what would go on it is kept (control messages, as text), and nothing is sent.
+	const sent: string[] = [];
+	const conn = { connected: false, send: (data: unknown) => (typeof data === 'string' && sent.push(data), false) };
+	const notes = new NoteDocs(api as unknown as Api, store, conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
 	const hold = (what: 'update' | 'mark') => {
 		let release = () => {};
 		held[what] = new Promise((resolve) => (release = resolve));
@@ -123,7 +126,7 @@ function overHttp() {
 	};
 	/** The note's whole text on the server, in its layout. */
 	const noteText = (fileId: string) => layoutOf(fileId).keys.map((k) => textOf(serverDoc(k)).toString()).join('');
-	return { notes, store, hold, runTimers, marks, api, relayout, noteText, text: (key: string) => textOf(serverDoc(key)).toString() };
+	return { notes, store, hold, runTimers, marks, api, relayout, noteText, sent, text: (key: string) => textOf(serverDoc(key)).toString() };
 }
 
 describe('edits over HTTP, with no socket', () => {
@@ -267,6 +270,124 @@ describe('a new layout from the server, with an edit here it never got', () => {
 		expect(reported.length).toBe(1);
 		expect(reported[0]).toContain('n1');
 		expect(reported[0]).toContain('a bug on the way');
+	});
+
+	test('the same layout announced again and again while its take fails: taken once, reported once', async () => {
+		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		const layout = s.relayout('n1', 2);
+		let reads = 0;
+		const read = s.api.noteRetired;
+		s.api.noteRetired = async () => {
+			reads++;
+			await Bun.sleep(5);
+			throw new TypeError('a bug on the way');
+		};
+		// As every frame the server refuses brings the layout again.
+		for (let i = 0; i < 5; i++) s.notes.handle({ t: 'layout', file: 'n1', layout: layout.layout, keys: layout.keys });
+		await Bun.sleep(30);
+		expect(reads).toBe(1);
+		expect(reported.length).toBe(1);
+		s.api.noteRetired = read;
+	});
+
+	test('the layout moving on again while it is taken (old-epoch) is expected: not reported, and taken again', async () => {
+		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		const layout = s.relayout('n1', 2);
+		const read = s.api.noteRetired;
+		s.api.noteRetired = async () => {
+			s.api.noteRetired = read;
+			throw new SyncError('old-epoch', 409);
+		};
+		s.notes.handle({ t: 'layout', file: 'n1', layout: layout.layout, keys: layout.keys });
+		await Bun.sleep(5);
+		s.runTimers();
+		await s.notes.flush();
+		expect(reported).toEqual([]);
+		expect(s.noteText('n1')).toBe(EDITED(TEXT));
+	});
+
+	test('met on opening but not taken: the catch-up that takes it opens the note live again', async () => {
+		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		await s.notes.open('n1');
+		const opens = () => s.sent.filter((m) => JSON.parse(m).t === 'open').length;
+		const before = opens();
+		const layout = s.relayout('n1', 2);
+		const read = s.api.noteRetired;
+		s.api.noteRetired = async () => {
+			s.api.noteRetired = read;
+			throw new TypeError('a bug on the way');
+		};
+		const empty = toBase64(Y.encodeStateVector(new Y.Doc()));
+		s.notes.handle({ t: 'opened', file: 'n1', layout: layout.layout, keys: layout.keys, level: 'edit', update: '', sv: empty, svs: {} } as never);
+		await Bun.sleep(5);
+		expect(opens()).toBe(before);
+		s.runTimers();
+		await s.notes.flush();
+		expect(await s.notes.layoutOf('n1')).toEqual(layout);
+		expect(opens()).toBe(before + 1);
+	});
+
+	test('a note dropped while its new layout is fetched: the take gives up and leaves nothing of it behind', async () => {
+		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		const layout = s.relayout('n1', 2);
+		const state = s.api.noteState;
+		s.api.noteState = async (key: string, sv: string) => {
+			if (key === layout.keys[0]) await s.notes.drop('n1');
+			return state(key, sv);
+		};
+		await s.notes.adoptLayout('n1', layout);
+		await s.notes.saved();
+		expect(await s.store.get('layout:n1')).toBeUndefined();
+		for (const key of layout.keys) expect(await s.store.get(`doc:${key}`)).toBeUndefined();
+	});
+
+	test('an opening is told of the new segments right after the swap, before anything waits', async () => {
+		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		const opening = await s.notes.open('n1');
+		let told = 0;
+		opening.onLayout(() => told++);
+		// What the opening had been told when a replaced segment's document left the store (after the swap's waits).
+		const toldAtRemoval: number[] = [];
+		const remove = s.store.delete.bind(s.store);
+		s.store.delete = async (key: string) => {
+			if (key.startsWith('doc:n1')) toldAtRemoval.push(told);
+			return remove(key);
+		};
+		// Taken from the server.
+		await s.notes.adoptLayout('n1', s.relayout('n1', 2));
+		expect(toldAtRemoval).toEqual([1]);
+		// This device's own split.
+		toldAtRemoval.length = 0;
+		opening.segments()[0].insert(0, 'x\n'.repeat(LIMITS.segmentSplitAt / 2 + 1));
+		await s.notes.checkLayout('n1');
+		expect(toldAtRemoval.length).toBeGreaterThan(0);
+		expect(toldAtRemoval.every((n) => n === 2)).toBe(true);
+	});
+});
+
+describe('a catch-up over HTTP that fails', () => {
+	test('is reported with the note unless the network is down, and stays to be sent', async () => {
+		const reported: string[] = [];
+		const error = console.error;
+		console.error = (...args: unknown[]) => void reported.push(args.map(String).join(' '));
+		try {
+			for (const [fails, count] of [
+				[new SyncError('network', 0), 0],
+				[new TypeError('a bug on the way'), 1]
+			] as const) {
+				const s = overHttp();
+				s.api.noteUpdate = async () => {
+					throw fails;
+				};
+				textOf(await s.notes.doc('n1')).insert(0, 'one');
+				await s.notes.flush();
+				expect(reported.length).toBe(count);
+				expect(s.notes.pending()).toBe(true);
+			}
+			expect(reported[0]).toContain('n1');
+		} finally {
+			console.error = error;
+		}
 	});
 });
 

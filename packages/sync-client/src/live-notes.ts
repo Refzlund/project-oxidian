@@ -393,16 +393,37 @@ export class NoteDocs {
 	/**
 	 * @description The note's segments changed on the server: the new ones are fetched and taken, and this device's
 	 *   edits to the replaced ones that the server never got are moved onto them (see the section note). On a clash
-	 *   with another device's change, the server's text stays and ours is handed to `layoutConflict`. Changes of one
-	 *   note are taken one at a time, in the order asked, so two never move the same edits twice.
+	 *   with another device's change, the server's text stays and ours is handed to `layoutConflict`. It runs in this
+	 *   note's turns (`inTurn`), so it never interleaves with another take or this device's own split landing, and
+	 *   asking again for a change already waiting joins it.
 	 * @returns the bytes of the server's state received for the new segments, and whether the note's text here
 	 *   changed with them (`sync`'s `changed`)
 	 * @throws when a request fails: nothing changed here then, and the next catch-up or opening takes it again
 	 */
 	adoptLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
-		const take = () => this.takeLayout(fileId, layout);
-		// After the one before it, whether that worked or not: its own caller hears how it went.
-		const turn = (this.adopting.get(fileId) ?? Promise.resolve()).then(take, take);
+		// (An open note whose take keeps failing is announced the layout again on every refused frame.)
+		const waiting = this.takes.get(fileId);
+		if (waiting && sameLayout(waiting.layout, layout)) return waiting.turn;
+		const turn = this.inTurn(fileId, () => this.takeLayout(fileId, layout));
+		this.takes.set(fileId, { layout, turn });
+		const done = () => {
+			if (this.takes.get(fileId)?.turn === turn) this.takes.delete(fileId);
+		};
+		turn.then(done, done);
+		return turn;
+	}
+
+	/** Each note's latest asked-for layout change, while it waits or runs: an ask for the same layout joins it. */
+	private readonly takes = new Map<string, { layout: Layout; turn: Promise<{ received: number; changed: boolean }> }>();
+
+	/**
+	 * @description Runs `work` after every earlier turn of this note's layout changes, whether those worked or not
+	 *   (each caller hears its own turn's outcome). A change taken from the server (`takeLayout`) and this device's
+	 *   own split or join landing (`landProposal`) are both turns, so neither ever reads documents the other is
+	 *   swapping, and no edit is moved twice.
+	 */
+	private inTurn<T>(fileId: string, work: () => Promise<T>): Promise<T> {
+		const turn = (this.adopting.get(fileId) ?? Promise.resolve()).then(work, work);
 		this.adopting.set(fileId, turn);
 		const done = () => {
 			if (this.adopting.get(fileId) === turn) this.adopting.delete(fileId);
@@ -411,10 +432,13 @@ export class NoteDocs {
 		return turn;
 	}
 
-	/** `adoptLayout`'s work, for one change at a time. */
+	/** `adoptLayout`'s work, in one of the note's turns. */
 	private async takeLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
 		const old = await this.layoutOf(fileId);
-		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return { received: 0, changed: false };
+		if (sameLayout(old, layout)) {
+			this.reopenIfOwed(fileId);
+			return { received: 0, changed: false };
+		}
 		// → GOTCHA: documents this device never had state for read as empty text, which is no edit of ours: merged
 		//   as one, it would delete the whole note.
 		const hadState = await this.hasState(fileId);
@@ -423,13 +447,29 @@ export class NoteDocs {
 
 		const copies = hadState ? await this.serverCopies(removed) : null;
 		let received = 0;
+		const made: [string, Y.Doc][] = [];
 		for (const key of layout.keys) {
 			if (old.keys.includes(key)) continue;
+			const isNew = !this.docs.has(key);
 			const doc = await this.doc(key);
+			if (isNew) made.push([key, doc]);
 			const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
 			const theirs = fromBase64(state.update);
 			Y.applyUpdate(doc, theirs, REMOTE);
 			if (hasContent(theirs)) received += theirs.length;
+		}
+
+		// Moved meanwhile outside these turns (the note was dropped, say): this take is stale, and leaves nothing.
+		if (this.layouts.get(fileId) !== old) {
+			for (const copy of copies?.values() ?? []) copy.destroy();
+			for (const [key, doc] of made) {
+				doc.destroy();
+				if (this.docs.get(key) !== doc) continue;
+				this.docs.delete(key);
+				await this.saving;
+				await this.store.delete(`doc:${key}`);
+			}
+			return { received, changed: false };
 		}
 
 		// From here to the swap nothing waits (see the section note).
@@ -453,12 +493,30 @@ export class NoteDocs {
 			if ('text' in merged) writeMoved(texts, merged.text);
 			else this.layoutConflict(fileId, edits.ours);
 		} else if (keepAside) this.layoutConflict(fileId, oldText);
+		this.layoutSwapped(fileId);
+		this.reopenIfOwed(fileId);
 
 		await stored;
 		await this.saving;
 		for (const key of removed) await this.store.delete(`doc:${key}`);
-		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
 		return { received, changed: theirs !== oldText };
+	}
+
+	/**
+	 * Tells the note's openings its segments changed, right after the swap and before anything waits: an editor
+	 * binds to the new documents at once. Told later, it went on typing into destroyed ones, and rebinding then reset
+	 * the editor over that typing.
+	 */
+	private layoutSwapped(fileId: string): void {
+		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
+	}
+
+	/** Notes whose new layout met on opening couldn't be taken: once it is, the note is opened again (`reopenIfOwed`). */
+	private readonly reopen = new Set<string>();
+
+	/** Opens a note live again once its layout is taken, if an opening's take of it failed (`reopen`). */
+	private reopenIfOwed(fileId: string): void {
+		if (this.reopen.delete(fileId) && this.live.has(fileId)) this.sendOpen(fileId);
 	}
 
 	/**
@@ -533,14 +591,21 @@ export class NoteDocs {
 
 	/**
 	 * @description A new layout announced over the socket (or met on opening) that couldn't be taken: a request
-	 *   failed, and nothing changed here. Reported unless the network is just down; the note is caught up over HTTP
-	 *   soon, which meets the change again (`sync`, on `old-epoch`) and takes it.
+	 *   failed, and nothing changed here. Reported once per failure (asks joined to one take share it), unless it is
+	 *   expected (`expectedSyncError`); the note is caught up over HTTP soon, which meets the change again (`sync`,
+	 *   on `old-epoch`) and takes it.
 	 */
 	private layoutFailed(fileId: string, error: unknown): void {
-		if (!(error instanceof SyncError && error.code === 'network')) console.error(`[Oxidian] Sync: couldn't take note ${fileId}'s new segments; trying again.`, error);
+		if (!expectedSyncError(error) && !this.reported.has(error as object)) {
+			if (typeof error === 'object' && error) this.reported.add(error);
+			console.error(`[Oxidian] Sync: couldn't take note ${fileId}'s new segments; trying again.`, error);
+		}
 		this.dirty.add(fileId);
 		this.scheduleFlush();
 	}
+
+	/** Failures already reported, so one shared by several callers is reported once. */
+	private readonly reported = new WeakSet<object>();
 
 	/**
 	 * Proposes a layout change when a segment passed twice the target size (split at line starts) or shrank to
@@ -589,21 +654,42 @@ export class NoteDocs {
 			if (e instanceof SyncError) return;
 			throw e;
 		}
-		// The new segments are exactly the documents sent; anything typed here meanwhile moves onto them.
+		await this.inTurn(fileId, () => this.landProposal(fileId, now, { result, at, replace, docs, before }));
+	}
+
+	/**
+	 * @description This device's own split or join, answered (in one of the note's turns, `inTurn`): the documents it
+	 *   sent become the new segments, and anything typed here meanwhile moves onto them. Unless the note's layout is no
+	 *   longer the one proposed from: the server announces the change on the socket too, often before the answer, and
+	 *   `takeLayout` has taken it then, typing included.
+	 * @param base - the layout proposed from, as `layoutOf` held it
+	 */
+	private async landProposal(
+		fileId: string,
+		base: Layout,
+		proposal: { result: Layout; at: number; replace: string[]; docs: Y.Doc[]; before: string }
+	): Promise<void> {
+		const { result, at, replace, docs, before } = proposal;
+		if ((await this.layoutOf(fileId)) !== base) {
+			docs.forEach((d) => d.destroy());
+			return;
+		}
+
+		// From here to the swap nothing waits (as in `takeLayout`).
 		const typed = replace.map((k) => textOf(this.docs.get(k)!).toString()).join('');
-		const fresh = result.keys.slice(at, at + docs.length);
-		fresh.forEach((k, i) => this.adopt(k, docs[i]));
-		// The new layout first, then the old segments go: in between, a view reading the note's segments (an
-		// update for another segment arriving) must find every one it lists.
-		await this.setLayout(fileId, result);
+		result.keys.slice(at, at + docs.length).forEach((k, i) => this.adopt(k, docs[i]));
+		const stored = this.setLayout(fileId, result);
 		for (const k of replace) {
 			this.docs.get(k)?.destroy();
 			this.docs.delete(k);
-			await this.saving;
-			await this.store.delete(`doc:${k}`);
 		}
+		// The new segments are exactly the documents sent.
 		if (typed !== before) writeMoved(docs.map((d) => textOf(d)), typed);
-		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
+		this.layoutSwapped(fileId);
+
+		await stored;
+		await this.saving;
+		for (const k of replace) await this.store.delete(`doc:${k}`);
 	}
 
 	/** The name and colour this device's cursors carry. */
@@ -784,7 +870,11 @@ export class NoteDocs {
 				// Its segments changed while it was closed here: take the new layout, then open again.
 				void this.adoptLayout(msg.file, { layout: msg.layout ?? 0, keys }).then(
 					() => this.live.get(msg.file) && this.sendOpen(msg.file),
-					(e: unknown) => this.layoutFailed(msg.file, e)
+					(e: unknown) => {
+						// The catch-up that takes it instead opens the note live again.
+						this.reopen.add(msg.file);
+						this.layoutFailed(msg.file, e);
+					}
 				);
 				return;
 			}
@@ -930,8 +1020,10 @@ export class NoteDocs {
 					if (e instanceof SyncError && (e.code === 'forbidden' || e.code === 'not-found' || e.code === 'too-large')) {
 						this.dirty.delete(fileId);
 						this.refused(fileId, e.code);
+						continue;
 					}
-					// otherwise it stays dirty and is tried again on the next flush
+					// Otherwise it stays dirty and is tried again on the next flush; reported unless that's expected.
+					if (!expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 				}
 			}
 		})().finally(() => {
@@ -1052,6 +1144,15 @@ export class NoteDocs {
 		);
 	}
 }
+
+/**
+ * Whether a sync failure is one that comes and goes on its own and is tried again anyway: the network down, or the
+ * note's layout moving on again while this device took it (`old-epoch`). Those aren't reported.
+ */
+const expectedSyncError = (error: unknown) => error instanceof SyncError && (error.code === 'network' || error.code === 'old-epoch');
+
+/** Whether two layouts are the same one: its number and its segments. */
+const sameLayout = (a: Layout, b: Layout) => a.layout === b.layout && a.keys.join() === b.keys.join();
 
 /**
  * @description Each replaced segment's text as the server had it (`base`) and with this device's edits it never got

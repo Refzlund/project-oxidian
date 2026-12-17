@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { joinTexts, setSegmentsText, textOf, Y } from '@oxidian/notes';
+import { applyChange, joinTexts, setSegmentsText, textOf, Y } from '@oxidian/notes';
 import { FRAME, fromBase64, toBase64 } from '@oxidian/protocol';
 import { offline, online, until, World, type TestDevice } from './harness';
 
@@ -170,6 +170,28 @@ test('an edit read in from disk but not yet sent survives another device splitti
 	expect(reported).toEqual([]);
 }, 30_000);
 
+test('an unsent edit that only deletes a line survives the split too: no new text, so the deletion alone marks it ours', async () => {
+	const path = 'Rebase/DeleteOnly.md';
+	const id = await freshNote(path);
+	held.notes = true;
+	phone.fs.put(path, phone.fs.text(path)!.replace(line(50), ''));
+	await world.settle(2);
+	// The premise: the phone's document lost the line (a deletion only, no new item), the server still has it.
+	expect(await notesOf(phone).text(id)).not.toContain(line(50));
+	expect(core().segments.text(id)).toContain(line(50));
+	await offline(phone);
+	await laptopSplits(path, id);
+	await phoneReturns();
+
+	const server = core().segments.text(id);
+	expect(server).not.toContain(line(50));
+	expect(server).toContain(line(49) + line(51));
+	expect(server).toContain(PASTE);
+	expect(phone.fs.text(path)).toBe(server);
+	expect(laptop.fs.text(path)).toBe(server);
+	expect(conflicts(phone)).toEqual([]);
+}, 30_000);
+
 test('an open note: typing the server never got, next to typing it did get, moves onto the new segments with no conflict copy', async () => {
 	const path = 'Rebase/Open.md';
 	const id = await freshNote(path);
@@ -314,6 +336,19 @@ test('a drawing shape two devices change at once stays two whole lines, as a she
 	expect(server.split('\n').filter((l) => l.includes('"target"')).sort()).toEqual([ours.trim(), theirs.trim()]);
 }, 30_000);
 
+test('a comment message two devices change at once stays two whole lines of JSON, as a sheet cell does', async () => {
+	const path = 'Rebase/Comments.md';
+	const message = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"first words"}\n';
+	const body = `${BODY}\n<!-- oxidian-comments\n{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}\n${message}-->\n`;
+	const ours = message.replace('first words', 'phone words');
+	const theirs = message.replace('first words', 'laptop words');
+	const server = await sameLineAtOnce(path, body, [message, ours], [message, theirs], true);
+
+	const allowed = new Set([...(body + PASTE).split('\n'), ours.trim(), theirs.trim()]);
+	expect(server.split('\n').filter((l) => !allowed.has(l))).toEqual([]);
+	expect(server.split('\n').filter((l) => l.includes('"m1"')).sort()).toEqual([theirs.trim(), ours.trim()]);
+}, 30_000);
+
 test('a line of prose two devices change at once, in different words: both edits in the one line, letter by letter', async () => {
 	const path = 'Rebase/Prose.md';
 	const target = 'The meeting is on Monday in the small room with everyone.\n';
@@ -344,6 +379,65 @@ test('a server that keeps no copies of replaced segments (it answers 404: no suc
 	expect(phone.fs.text((clash[0].value as { copy: string }).copy)).toContain('PHONE NO COPY\n');
 	expect(phone.fs.text(path)).toBe(core().segments.text(id));
 }, 30_000);
+
+/**
+ * The laptop splits a note it has open and types while its proposal's answer is on the way. The server announces
+ * the new layout on the socket too, before the answer: the announcement's take and the answer's swap race, and the
+ * typing must land exactly once either way. `retiredMs` delays each read of a replaced segment's copy: long, the
+ * answer's swap comes first; none, the announcement's take finishes first.
+ */
+async function ownSplitWhileTyping(path: string, retiredMs: number): Promise<string> {
+	const id = await freshNote(path);
+	laptop.events.length = 0;
+	const a = (await laptop.engine.openNote(path))!;
+	await until(() => notesOf(laptop).isLive(id));
+	const notes = notesOf(laptop) as unknown as { adopting: Map<string, unknown>; api: Record<string, (...args: unknown[]) => Promise<unknown>> };
+	const { proposeLayout, noteRetired } = notes.api;
+	let answered = false;
+	notes.api.proposeLayout = async (...args) => {
+		const answer = await proposeLayout(...args);
+		applyChange(a.segments(), 0, 0, 'TYPED ONE\n', 'editor');
+		await Bun.sleep(3000);
+		answered = true;
+		return answer;
+	};
+	notes.api.noteRetired = async (...args) => {
+		await Bun.sleep(retiredMs);
+		return noteRetired(...args);
+	};
+	try {
+		const end = joinTexts(a.segments()).length;
+		applyChange(a.segments(), end, end, PASTE, 'editor');
+		await until(() => core().segments.layout(id).layout > 0, 15_000);
+		// Both the answer and every take it raced are done.
+		await until(() => answered && !notes.adopting.size, 20_000);
+		await Bun.sleep(500);
+		await until(() => !notes.adopting.size, 20_000);
+	} finally {
+		notes.api.proposeLayout = proposeLayout;
+		notes.api.noteRetired = noteRetired;
+	}
+	a.close();
+	await world.settle();
+	const server = core().segments.text(id);
+	expect(laptop.fs.text(path)).toBe(server);
+	expect(phone.fs.text(path)).toBe(server);
+	expect(conflicts(laptop)).toEqual([]);
+	expect(reported).toEqual([]);
+	return server;
+}
+
+test("the device's own split while it types: the typing lands once when the answer's swap comes first", async () => {
+	const server = await ownSplitWhileTyping('Rebase/OwnSplitSlow.md', 3500);
+	expect(server.split('TYPED ONE').length - 1).toBe(1);
+	expect(server.startsWith('TYPED ONE\n')).toBe(true);
+}, 60_000);
+
+test("the device's own split while it types: the typing lands once when the socket's announcement is taken first", async () => {
+	const server = await ownSplitWhileTyping('Rebase/OwnSplitFast.md', 0);
+	expect(server.split('TYPED ONE').length - 1).toBe(1);
+	expect(server.startsWith('TYPED ONE\n')).toBe(true);
+}, 60_000);
 
 // Last: it moves the server's clock a month on.
 test('a replaced segment stays readable, never writable, for 30 days; then the daily clean-up deletes it', async () => {
