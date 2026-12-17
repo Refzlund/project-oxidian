@@ -13,7 +13,7 @@
 	import { call } from '#lib/native/index.ts'
 	import type { WidgetKind } from '#lib/native/contract.ts'
 	import { askPermission } from '#lib/settings/actions.ts'
-	import { COLLAPSE, HERO, heroAt, heroTransform, LOGO_BOX, STAGES } from '#lib/settings/hero.ts'
+	import { bendEasing, COLLAPSE, CURVES, HERO, heroAt, heroTransform, LOGO_BOX, STAGES, titleTransforms } from '#lib/settings/hero.ts'
 	import { settleOnRelease } from '#lib/settings/hero-settle.ts'
 	import { aboutSummary, calendarSummary, remindersSummary, suggestionToShow, syncedText, vaultSummary, widgetsSummary } from '#lib/settings/home.ts'
 	import { updates } from '#lib/settings/updates.svelte.ts'
@@ -121,13 +121,16 @@
 	bind:clientWidth={width}
 	style:height="{HERO.bottom}px"
 	style:--collapse="{COLLAPSE}px"
-	style:--bull-done="{STAGES.bull.to * COLLAPSE}px"
+	style:--bull-easing={bendEasing(CURVES.bull)}
+	style:--title-slide-easing={bendEasing(CURVES.titleSlide)}
 	style:--caption-gone="{STAGES.caption.to * COLLAPSE}px"
 	style:--divider-from="{STAGES.divider.from * COLLAPSE}px"
 	style:--logo-expanded={heroTransform(expanded.logo)}
 	style:--logo-collapsed={heroTransform(collapsed.logo)}
-	style:--title-expanded={heroTransform(expanded.title)}
-	style:--title-collapsed={heroTransform(collapsed.title)}
+	style:--title-slide-expanded={titleTransforms(expanded.title).slide}
+	style:--title-slide-collapsed={titleTransforms(collapsed.title).slide}
+	style:--title-rise-expanded={titleTransforms(expanded.title).rise}
+	style:--title-rise-collapsed={titleTransforms(collapsed.title).rise}
 	style:--caption-expanded="translateY({expanded.caption.y}px)"
 	style:--caption-collapsed="translateY({collapsed.caption.y}px)"
 >
@@ -138,7 +141,12 @@
 	<div class="logo" style:width="{LOGO_BOX}px" style:height="{LOGO_BOX}px" style:transform={layout && heroTransform(layout.logo)}>
 		<AppLogo tiled={false} size={LOGO_BOX} />
 	</div>
-	<h1 class="title" style:font-size="{HERO.title}px" style:transform={layout && heroTransform(layout.title)} bind:offsetWidth={titleWidth}>Settings</h1>
+	<!-- Two boxes, since the title slides left on a curve and rises steadily (hero.ts, CURVES). -->
+	<div class="title-slide" style:transform={layout && titleTransforms(layout.title).slide}>
+		<h1 class="title" style:font-size="{HERO.title}px" style:transform={layout && titleTransforms(layout.title).rise} bind:offsetWidth={titleWidth}>
+			Settings
+		</h1>
+	</div>
 	{#if status}
 		<p
 			class="caption"
@@ -219,7 +227,7 @@
 		or the script moves it, so no frame shows a piece at the corner before the scroll timeline first ticks.
 	*/
 	.logo,
-	.title,
+	.title-slide,
 	.caption {
 		position: absolute;
 		top: 0;
@@ -229,8 +237,12 @@
 	.logo {
 		transform: var(--logo-expanded);
 	}
+	.title-slide {
+		transform: var(--title-slide-expanded);
+	}
 	.title {
-		transform: var(--title-expanded);
+		transform: var(--title-rise-expanded);
+		transform-origin: 0 0;
 		margin: 0;
 		font-weight: 700;
 		line-height: 1.3;
@@ -265,10 +277,11 @@
 	}
 
 	/*
-		Scroll-linked: each piece goes from its expanded end to its collapsed one over its stretch of the first
-		--collapse px of scroll (hero.ts' STAGES), straight, holding either end outside it. The same condition as
-		the script's `scrollLinked`.
-		→ GOTCHA: `animation-timeline` after the `animation` shorthand, which resets it.
+		Scroll-linked: each piece goes from its expanded end to its collapsed one over the first --collapse px of
+		scroll (the fades over their STAGES), holding either end outside it, the bull and the title's slide on
+		hero.ts' CURVES as easings. The same condition as the script's `scrollLinked`.
+		→ GOTCHA: `animation-timeline` and `animation-timing-function` after the `animation` shorthand, which
+		  resets them.
 	*/
 	@supports (animation-timeline: scroll()) {
 		@media (prefers-reduced-motion: no-preference) {
@@ -283,12 +296,19 @@
 				animation-range: var(--divider-from) var(--collapse);
 			}
 			.logo {
-				animation: logo-collapse linear both;
+				animation: logo-collapse both;
+				animation-timing-function: var(--bull-easing);
 				animation-timeline: scroll(root block);
-				animation-range: 0px var(--bull-done);
+				animation-range: 0px var(--collapse);
+			}
+			.title-slide {
+				animation: title-slide both;
+				animation-timing-function: var(--title-slide-easing);
+				animation-timeline: scroll(root block);
+				animation-range: 0px var(--collapse);
 			}
 			.title {
-				animation: title-collapse linear both;
+				animation: title-rise linear both;
 				animation-timeline: scroll(root block);
 				animation-range: 0px var(--collapse);
 			}
@@ -316,12 +336,20 @@
 			transform: var(--logo-collapsed);
 		}
 	}
-	@keyframes title-collapse {
+	@keyframes title-slide {
 		from {
-			transform: var(--title-expanded);
+			transform: var(--title-slide-expanded);
 		}
 		to {
-			transform: var(--title-collapsed);
+			transform: var(--title-slide-collapsed);
+		}
+	}
+	@keyframes title-rise {
+		from {
+			transform: var(--title-rise-expanded);
+		}
+		to {
+			transform: var(--title-rise-collapsed);
 		}
 	}
 	@keyframes caption-rise {
