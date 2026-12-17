@@ -59,8 +59,8 @@ import java.time.ZoneId
 	Above the days, the Deadlines section (W1): a "DEADLINES" label, then the top deadlines as bars with the
 	rest folded into "+N more", or one row of rings; each deadline also shows once on its due day in the list,
 	flagged ⚑ with its countdown. Which ones, and how, is decided in DeadlineLayout.kt; the pieces are drawn by
-	DeadlineKit.kt. A tap on a bar or ring selects that deadline (kept per widget, drawn on a block in its own
-	colour); a tap on the selected one opens its entry. A due-day row is an event row, and opens at once.
+	DeadlineKit.kt. A tap on a bar or ring selects that deadline (kept per widget, drawn with a light outline);
+	a tap on the selected one opens its entry. A due-day row is an event row, and opens at once.
 	→ NOTE: the due-day countdown follows the section's `within`, not its `show`: turning the section off
 	  leaves the countdowns on the due days.
 */

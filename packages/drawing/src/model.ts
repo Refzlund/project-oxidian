@@ -88,6 +88,10 @@ interface Base {
 	groups?: string[];
 	/** Settings worked out from an expression, such as `{ "h": "$a * 10" }`. */
 	bind?: Partial<Record<BindableKey, string>>;
+	/** Locked: it can't be selected, moved or erased until unlocked (from the right-click menu). */
+	locked?: boolean;
+	/** Another element's id (a shape or a frame): clicking this one's link mark shows that one. */
+	linkTo?: string;
 	/** Unknown fields from newer versions are kept as they are. */
 	[key: string]: unknown;
 }
@@ -118,6 +122,20 @@ export interface BoxElement extends Base {
 	mind?: MindLink;
 	/** A `pdf` or `quote` element's source: a link to the PDF's passage or region (`[[Paper.pdf#page=3&rect=…]]`). */
 	link?: string;
+	/**
+	 * A sticky note (a rectangle): always filled, its label shrinking to fit and the note growing taller when
+	 * it can't shrink further. Readers that don't know it draw a rectangle.
+	 */
+	sticky?: boolean;
+	/**
+	 * An ellipse cut to part of itself: where the part starts, in degrees clockwise from the right (3 o'clock).
+	 * Only with `arcSweep`.
+	 */
+	arcFrom?: number;
+	/** An ellipse cut to part of itself: how far round the part goes, in degrees (0–360); the whole ellipse when missing. */
+	arcSweep?: number;
+	/** With `arcSweep`: `true` draws only the curve (an arc); a wedge, closed through the centre, when missing. */
+	arcOpen?: boolean;
 }
 
 /**
@@ -201,6 +219,8 @@ export interface PathElement extends Base {
 	labelStyle?: LabelStyle;
 	/** A solid label's colour; the line's colour by default. */
 	labelFill?: string;
+	/** Closed: its last point joins its first, and it can be filled (a polygon). Never attached at either end. */
+	closed?: boolean;
 }
 
 export interface StrokeElement extends Base {

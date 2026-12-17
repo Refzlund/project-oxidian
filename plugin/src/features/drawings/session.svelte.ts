@@ -63,6 +63,11 @@ export interface DrawingHost {
 	askMermaid?(initial?: string): Promise<string | null>
 	/** Saves the person's brushes (the plugin's settings), after one is added from the pen's style menu. */
 	saveBrushes?(brushes: SavedBrush[]): void
+	/**
+	 * Saves drawing settings changed from the canvas (the grid button, the quick colours); the editor's
+	 * `options` follow through the settings. Missing: such changes last only while the editor is open.
+	 */
+	saveSettings?(change: Partial<Pick<DrawingsSettings, 'grid' | 'colorPicks'>>): void
 	/** Asks for a short name (a new brush's, an embed's caption); null when dismissed. */
 	askName?(title: string, initial: string, options?: AskNameOptions): Promise<string | null>
 	/** The vault images being dragged in from Obsidian; empty when none are. */
@@ -377,6 +382,10 @@ export interface DrawingOptions {
 	comments: boolean
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
+	/** The colour menus' quick row: colours the person put there, newest first (`DrawingsSettings.colorPicks`). */
+	colorPicks?: string[]
+	/** A selection box selects only what's wholly inside it (`DrawingsSettings.marqueeContains`). */
+	marqueeContains?: boolean
 	/**
 	 * The toolbar shows only the tool in use until it's clicked or a mouse points at it, then every tool until
 	 * one is picked or the pointer leaves (`tools-hover.ts`; a PDF's *Collapse the tools (expand on hover)*
@@ -394,7 +403,20 @@ export function drawingOptions(data: {
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
 	const comments = data.comments?.enabled ?? true
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), comments, brushes: data.drawings.brushes ?? [] }
+	return {
+		grid,
+		gridSize,
+		palmRejection,
+		shapeSnap,
+		menusOnHover: data.wysiwyg.formatBarHover,
+		showActiveStyle: data.wysiwyg.formatBarActive,
+		textStyles: data.textStyles.enabled,
+		mapDefaults: mapDefaultsOf(data.drawings),
+		comments,
+		brushes: data.drawings.brushes ?? [],
+		colorPicks: data.drawings.colorPicks ?? [],
+		marqueeContains: data.drawings.marqueeContains ?? false
+	}
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -426,7 +448,7 @@ export function registerShortcuts(scope: Scope, session: DrawingSession, obsidia
 	const parent = obsidian as unknown as { handleKey?(evt: KeyboardEvent, ctx: unknown): unknown } | undefined
 	const passOn = (modifiers: Modifier[], key: string) =>
 		scope.register(modifiers, key, (evt, ctx) => {
-			if (session.handleShortcut?.(key, false)) return false
+			if (session.handleShortcut?.(key, modifiers.includes('Shift'))) return false
 			return typeof parent?.handleKey === 'function' ? (parent.handleKey(evt, ctx) as boolean | void) : true
 		})
 	for (const key of ['z', 'y', 'a', 'd', 'g']) {
@@ -444,6 +466,17 @@ export function registerShortcuts(scope: Scope, session: DrawingSession, obsidia
 	//   drawing doesn't use is handed to Obsidian's scope by hand (its `handleKey`, not in the typings), as
 	//   the spreadsheet's keys are (`sheets/session.svelte.ts`).
 	passOn([], 'F2')
+	// The canvas's own, taken only when they act (a selection to order or lock): otherwise Obsidian's. On a Mac,
+	// Cmd+Shift+] and [ are Obsidian's next and previous tab; Ctrl/Cmd+F is the note's search in a drawing
+	// inside a note.
+	for (const key of [']', '[']) {
+		passOn(['Mod'], key)
+		passOn(['Mod', 'Shift'], key)
+	}
+	passOn(['Mod'], "'")
+	passOn(['Mod'], 'f')
+	passOn(['Mod', 'Shift'], 'l')
+	passOn(['Mod', 'Shift'], 'p')
 }
 
 /** State shared by the host and the Svelte component; the host updates it, the component follows. */

@@ -1086,7 +1086,7 @@ body:not(.is-mobile) .oxidian-format-bar {
 	cursor: grab;
 }
 
-.oxidian-drawing-editor:is(.is-tool-rectangle, .is-tool-ellipse, .is-tool-diamond, .is-tool-line, .is-tool-chart, .is-tool-arrow, .is-tool-mindmap, .is-tool-frame, .is-tool-pen, .is-tool-highlighter) .oxidian-drawing-canvas {
+.oxidian-drawing-editor:is(.is-tool-rectangle, .is-tool-ellipse, .is-tool-diamond, .is-tool-sticky, .is-tool-line, .is-tool-chart, .is-tool-arrow, .is-tool-mindmap, .is-tool-frame, .is-tool-pen, .is-tool-highlighter) .oxidian-drawing-canvas {
 	cursor: crosshair;
 }
 
@@ -1096,6 +1096,11 @@ body:not(.is-mobile) .oxidian-format-bar {
 
 .oxidian-drawing-editor.is-tool-eraser .oxidian-drawing-canvas {
 	cursor: cell;
+}
+
+/* The Fill tool: a pointer that says "click a shape". */
+.oxidian-drawing-editor.is-tool-bucket .oxidian-drawing-canvas {
+	cursor: copy;
 }
 
 /* While the eraser's circle shows, the circle is the pointer. */
@@ -1562,6 +1567,15 @@ body.theme-dark {
 
 .oxidian-picker-cell.is-on .oxidian-picker-ring {
 	opacity: 1;
+}
+
+/* A tool among the swatches ("Your colours": the pipette, keep and remove). */
+.oxidian-picker-tool-glyph {
+	fill: none;
+	stroke: var(--icon-color);
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
 /* Dashes moving along a line (`flow`): the dash offset runs one pattern length, over and over. */
@@ -7809,6 +7823,36 @@ button.oxidian-comments-card:hover {
 	background-color: var(--scrollbar-active-thumb-bg);
 }
 
+/* Zen (Alt+Z): the drawing alone, with one button to bring the rest back. */
+.oxidian-drawing-editor.is-zen > :is(.oxidian-drawing-corner, .oxidian-drawing-toolbar, .oxidian-drawing-style-bar, .oxidian-comment-button) {
+	display: none;
+}
+
+.oxidian-drawing-zen-exit {
+	position: absolute;
+	z-index: 3;
+	top: 8px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	opacity: 0.6;
+}
+
+.oxidian-drawing-zen-exit:hover,
+.oxidian-drawing-zen-exit:focus-visible {
+	opacity: 1;
+}
+
+.oxidian-drawing-zen-exit kbd {
+	font-size: inherit;
+}
+
 .oxidian-sheet-grid.is-commenting .oxidian-sheet-scroller {
 	cursor: crosshair;
 }
@@ -8028,4 +8072,41 @@ button.oxidian-comments-card:hover {
 
 .oxidian-comments-pdf-tint.is-open {
 	--oxidian-comments-tint: 40%;
+}
+
+/* A link from one element to another (`linkTo`): a small button at its top right corner. */
+.oxidian-drawing-link-mark {
+	position: absolute;
+	z-index: 1;
+	transform: translate(-50%, -50%);
+	padding: 3px;
+	min-width: 0;
+	min-height: 0;
+	border-radius: 50%;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	--icon-size: 14px;
+}
+
+/* The map (`DrawingMinimap.svelte`) sits above the style button, and the find bar under the top right
+   buttons. (Doubled class: the components' own scoped rules place them at the corner.) */
+.oxidian-drawing-editor > .oxidian-drawing-minimap.oxidian-drawing-minimap {
+	bottom: 64px;
+}
+
+.oxidian-drawing-editor > .oxidian-drawing-find.oxidian-drawing-find {
+	top: 52px;
+}
+
+/* The position and size fields (Alt+/): under the undo buttons. */
+.oxidian-drawing-fields-panel {
+	position: absolute;
+	z-index: 2;
+	top: 52px;
+	left: 8px;
+	padding: 4px 6px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
 }

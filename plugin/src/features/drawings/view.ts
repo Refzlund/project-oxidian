@@ -92,6 +92,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 					plugin.settings.data.drawings.brushes = brushes
 					plugin.settings.changed()
 				},
+				saveSettings: (change) => {
+					Object.assign(plugin.settings.data.drawings, change)
+					plugin.settings.changed()
+				},
 				sheetChart: (note, name) => findSheetChart(this.app, note, name, this.file?.path ?? ''),
 				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 				embedLink: (path) => embedLink(this.app, path, this.file?.path ?? ''),

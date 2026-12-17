@@ -170,11 +170,13 @@ fun tapAction(context: Context, tap: DeadlineTap): Action = when (tap) {
 }
 
 /**
- * @description The selected look: a rounded block in the deadline's own colour behind it, as the month's
- * selected chip has. Nothing for one that isn't selected, so selecting never moves what's drawn.
+ * @description The selected look: a thin light outline round it (res/drawable/bg_deadline_selected.xml), with no
+ * fill. Nothing for one that isn't selected, so selecting never moves what's drawn.
+ * → GOTCHA: not a fill. 0.1.7 filled it with the note's own colour, under a countdown that can be drawn in that
+ *   same colour: the text couldn't be read, and on a widget set to 0% opacity it read as a stray background.
  */
-private fun GlanceModifier.selectedLook(d: DeadlineShown, selected: Boolean): GlanceModifier =
-    if (selected) background(d.identity.copy(alpha = SELECTED_ALPHA / 255f)).cornerRadius(10.dp) else this
+private fun GlanceModifier.selectedLook(selected: Boolean): GlanceModifier =
+    if (selected) background(ImageProvider(R.drawable.bg_deadline_selected)) else this
 
 /** @description A round dot in a deadline's own colour. */
 @Composable
@@ -222,7 +224,7 @@ fun DeadlineBar(fill: Float, color: Color, width: Dp, height: Dp = 4.dp) {
 fun DeadlineBarRow(d: DeadlineShown, width: Dp, shadow: Boolean, selected: String?) {
     val context = LocalContext.current
     Row(
-        modifier = GlanceModifier.fillMaxWidth().selectedLook(d, d.fileId == selected).padding(horizontal = TILE_PAD.dp, vertical = 5.dp)
+        modifier = GlanceModifier.fillMaxWidth().selectedLook(d.fileId == selected).padding(horizontal = TILE_PAD.dp, vertical = 5.dp)
             .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -253,7 +255,7 @@ fun DeadlineBarRow(d: DeadlineShown, width: Dp, shadow: Boolean, selected: Strin
 fun DeadlineTile(d: DeadlineShown, width: Dp, titleLines: Int, shadow: Boolean, selected: String?, modifier: GlanceModifier) {
     val context = LocalContext.current
     Column(
-        modifier = modifier.fillMaxHeight().selectedLook(d, d.fileId == selected).padding(horizontal = TILE_PAD.dp)
+        modifier = modifier.fillMaxHeight().selectedLook(d.fileId == selected).padding(horizontal = TILE_PAD.dp)
             .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -284,7 +286,8 @@ fun DeadlineTile(d: DeadlineShown, width: Dp, titleLines: Int, shadow: Boolean, 
 fun DeadlineRingTile(d: DeadlineShown, width: Dp, ring: Dp, shadow: Boolean, selected: String?, modifier: GlanceModifier = GlanceModifier) {
     val context = LocalContext.current
     Column(
-        modifier = modifier.width(width).selectedLook(d, d.fileId == selected)
+        // No margin inside the outline here: one would shrink every ring on a short strip (RING_TILE_EXTRA).
+        modifier = modifier.width(width).selectedLook(d.fileId == selected)
             .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

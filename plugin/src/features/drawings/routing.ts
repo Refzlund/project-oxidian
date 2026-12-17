@@ -14,8 +14,8 @@ const bendCost = 24
 /** Shapes considered when avoiding, nearest first (keeps routing quick in big drawings). */
 const maxObstacles = 80
 
-/** Whether a line is drawn other than straight through its points. */
-export const isRouted = (el: PathElement) => (!!el.route && el.route !== 'straight') || !!el.avoid
+/** Whether a line is drawn other than straight through its points. Never a closed line: a polygon is drawn through its corners. */
+export const isRouted = (el: PathElement) => !el.closed && ((!!el.route && el.route !== 'straight') || !!el.avoid)
 
 const f = (n: number) => Math.round(n * 100) / 100
 const polyD = (pts: Point[]) => pts.map((p, i) => `${i ? 'L' : 'M'}${f(p.x)},${f(p.y)}`).join(' ')
