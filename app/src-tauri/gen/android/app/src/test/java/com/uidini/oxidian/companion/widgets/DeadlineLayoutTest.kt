@@ -58,6 +58,19 @@ class DeadlineLayoutTest {
     }
 
     @Test
+    fun `a list widget's or strip's selection lapses once its second tap is due no more`() {
+        val at = 1_000_000L
+        assertEquals("gifts", passingSelection("gifts", at, at))
+        assertEquals("gifts", passingSelection("gifts", at, at + SELECTION_LASTS_MS - 1))
+        // The boundary: at exactly the wait it's gone, so a tap selects again rather than opening.
+        assertNull(passingSelection("gifts", at, at + SELECTION_LASTS_MS))
+        assertNull(passingSelection(null, at, at))
+        // No time stored (a widget selected before 0.1.9), or a clock set back: not selected.
+        assertNull(passingSelection("gifts", null, at))
+        assertNull(passingSelection("gifts", at, at - 1))
+    }
+
+    @Test
     fun `overdue comes first, then by due date, and without overdueFirst it's by due date only`() {
         assertEquals(listOf("insurance", "gifts", "dinero", "ips", "borger"), ids(pickDeadlines(five, DeadlineOptions())))
         // A deadline due later today sorts before one due tomorrow, and an overdue one by its (past) due date.
@@ -196,7 +209,7 @@ class DeadlineLayoutTest {
         val model = CalendarModel.from(null, listOf(due("far", 20, 30)))
         val deadlines = pickDeadlines(model.deadlines(now, zone), DeadlineOptions(within = 10))
         val rows: List<AgendaRow> = listOf(AgendaRow.Day(today.plusDays(20))) +
-            model.byDay(today.plusDays(20), today.plusDays(20), zone).values.flatten().map { AgendaRow.Event(it) }
+            model.byDay(today.plusDays(20), today.plusDays(20), zone).values.flatten().map { AgendaRow.Event(it, today.plusDays(20)) }
         assertTrue(dueRowDeadlines(rows, today, deadlines).isEmpty())
         assertEquals(1, dueRowDeadlines(rows, today, pickDeadlines(model.deadlines(now, zone), DeadlineOptions())).size)
     }
@@ -209,12 +222,27 @@ class DeadlineLayoutTest {
             assertFalse("$n", layout.rings)
             assertEquals(n, layout.shown.size)
         }
-        // Three tiles' text and bars share the row less two 14 dp gaps and the outer 4 dp margins: 350 / 3 dp each.
-        assertEquals(350f / 3, stripLayout(four.take(3), false, 386f, 92f).tileWidth, 1e-3f)
+        // Three bar tiles share the row less two 14 dp gaps, edge to edge, as the app icons' columns do.
+        assertEquals((386f - 2 * 14f) / 3, stripLayout(four.take(3), false, 386f, 92f).tileWidth, 1e-3f)
         val rings = stripLayout(four, alwaysRings = false, widthDp = 386f, heightDp = 92f)
         assertTrue(rings.rings)
         assertEquals(4, rings.shown.size)
-        assertEquals(RING_TILE_MAX - 4, rings.tileWidth, 0f)
+        // Four rings share out the row (less three 6 dp gaps): 92 dp each, wider than a 72 dp ring tile.
+        assertEquals(92f, rings.tileWidth, 1e-3f)
+    }
+
+    @Test
+    fun `a ring's title gets the room there is`() {
+        // The owner's one-cell strip: a single ring in about 76 dp took a 56 dp tile, cutting its title short.
+        val one = stripLayout(listOf(shown("ips")), alwaysRings = false, widthDp = 76f, heightDp = 92f)
+        assertTrue(one.rings)
+        assertEquals(76f, one.tileWidth, 1e-3f)
+        // One ring alone in a 4-cell strip gets the whole row.
+        assertEquals(386f, stripLayout(listOf(shown("ips")), true, 386f, 92f).tileWidth, 1e-3f)
+        // Never narrower than the tile the count was made at, and none shown leaves that tile.
+        assertEquals(LIST_RING_TILE, ringTileWidth(300f, 5, LIST_RING_GAP, LIST_RING_TILE), 0f)
+        assertEquals((362f - 4 * LIST_RING_GAP) / 5, ringTileWidth(362f, 5, LIST_RING_GAP, LIST_RING_TILE), 1e-3f)
+        assertEquals(LIST_RING_TILE, ringTileWidth(362f, 0, LIST_RING_GAP, LIST_RING_TILE), 0f)
     }
 
     @Test

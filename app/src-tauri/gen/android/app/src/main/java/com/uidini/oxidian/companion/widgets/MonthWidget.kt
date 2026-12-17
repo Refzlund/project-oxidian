@@ -62,7 +62,8 @@ import java.util.Locale
 	on it; the smallest sizes show dots instead of titles.
 
 	Deadlines (MonthDeadlines.kt) are drawn into the grid, and listed as chips under it, in the style the
-	widget's settings pick (DeadlineOptions.lanes; One at a time by default). In One at a time a chip tap
+	widget's settings pick (DeadlineOptions.lanes; One at a time by default), unless its "Show deadlines"
+	(DeadlineOptions.show) is off, which leaves only the days and events. In One at a time a chip tap
 	selects that deadline, kept per widget like the month; a tap on the selected chip opens its entry.
 
 	→ GOTCHA: the selected chip's tap opens the app straight from the chip, not from an ActionCallback.
@@ -148,7 +149,7 @@ private fun MonthContent(preview: Boolean) {
             //   wide and was stretched into a blur. Draw previews at the widget's 4×4 default size instead.
             val size = if (preview) DpSize(300.dp, 300.dp) else LocalSize.current
             val options = DeadlineOptions.of(state)
-            val deadlines = model.deadlines(Instant.now(), zone)
+            val deadlines = monthDeadlines(model.deadlines(Instant.now(), zone), options)
             val selected = if (options.lanes) null else selectedDeadline(state[SELECTED_DEADLINE], deadlines, today)
             val days = monthDays(month, prefs.weekStart)
             val marks = monthMarks(deadlines, days.first(), days.last(), today, zone, options.lanes, selected)

@@ -40,3 +40,21 @@ test('the swatch drawn for a hostile colour gets no declarations of its own', as
 		host.document = before
 	}
 })
+
+// Mutant killed: the pipette drawn as a colour (an empty disc, `css: ''`), so My Palette shows a blank swatch.
+test('the pipette swatch is drawn as a pipette (the tool glyph), not as a colour', async () => {
+	const { Window } = await import('happy-dom')
+	const { drawSwatch } = await import('./picker-swatches')
+	const window = new Window()
+	const host = globalThis as { document?: unknown }
+	const before = host.document
+	host.document = window.document
+	try {
+		const g = window.document.createElementNS('http://www.w3.org/2000/svg', 'g') as unknown as SVGGElement
+		drawSwatch(g, 30, 30, { value: 'pipette', label: 'Pick a colour from the screen', css: '' })
+		expect(g.querySelectorAll('.oxidian-picker-tool-glyph path')).toHaveLength(3)
+		expect(g.querySelector('.oxidian-picker-swatch')).toBeNull()
+	} finally {
+		host.document = before
+	}
+})

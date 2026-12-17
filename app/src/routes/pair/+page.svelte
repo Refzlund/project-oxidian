@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
+	import AppLogo from '#lib/components/AppLogo.svelte'
 	import Button from '#lib/components/Button.svelte'
 	import Field from '#lib/components/Field.svelte'
 	import { defaultDeviceName } from '#lib/device-name.ts'
@@ -92,7 +93,7 @@
 
 <main class="pair">
 	<header>
-		<div class="logo" aria-hidden="true"></div>
+		<AppLogo />
 		<h1>Project Oxidian Companion App</h1>
 		<p class="lead">Your calendar, reminders and lists from your Obsidian vault, on this phone.</p>
 	</header>
@@ -133,12 +134,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 28px;
-	}
-	.logo {
-		width: 56px;
-		height: 56px;
-		border-radius: 16px;
-		background: linear-gradient(135deg, var(--primary), #8e5cf7);
 	}
 	h1 {
 		margin: 16px 0 8px;

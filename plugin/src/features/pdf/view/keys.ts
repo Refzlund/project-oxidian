@@ -12,6 +12,11 @@ import { registerShortcuts, type DrawingSession } from '../../drawings/session.s
 	  frame's embed in drawings, the same idea in each. The view takes it first (`takeSharedKeys`); on its
 	  element the selection pop-up hears it first over selected text (`highlighter.ts`, its *Copy region*), and
 	  the *Region* tool's extension otherwise (`region/region-tool.ts`: the region just drawn, else the page).
+	→ NOTE: the editor's find in the drawing, grid (Ctrl/Cmd+'), map (Alt+M) and position fields (Alt+/) are left
+	  out (`pdfHiddenFeatures` in `editor-options.ts`): the editor isn't given Ctrl/Cmd+F here (`registerShortcuts`
+	  without `own.find`), so it is the view's Find, or in an embed Obsidian's search in the note. Its other new keys keep their meaning: the command
+	  palette (Ctrl/Cmd+/, Ctrl/Cmd+Shift+P), order (Ctrl/Cmd+] and [, with Shift all the way), lock
+	  (Ctrl/Cmd+Shift+L), zen (Alt+Z) and, with a selection, flip (Shift+H, Shift+V). None is one of the view's.
 */
 
 /** One key of the PDF view. */
@@ -28,11 +33,21 @@ export interface PdfKey {
 	 * (`takeSharedKeys`). `keys.test.ts` checks the editor really has it, so the claim can't go stale.
 	 */
 	shared?: true
+	/** What it runs, from the view's scope (`registerViewKeys`); without it, the key is heard elsewhere. */
+	runs?: keyof ViewActions
+}
+
+/** What the view's own Ctrl/Cmd keys do. An embed has none: its Ctrl/Cmd+F goes on to Obsidian's search. */
+export interface ViewActions {
+	/** Opens the view's find (Ctrl/Cmd+F). */
+	find(): void
+	/** Bookmarks the page in view (Ctrl/Cmd+Shift+B). */
+	bookmark(): void
 }
 
 export const pdfKeys: readonly PdfKey[] = [
-	{ modifiers: ['Mod'], key: 'f', does: 'Find', built: true },
-	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true },
+	{ modifiers: ['Mod'], key: 'f', does: 'Find', built: true, runs: 'find' },
+	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true, runs: 'bookmark' },
 	{ modifiers: ['Mod', 'Shift'], key: 'c', does: 'Copy embed: the region just drawn, the selected text’s region, else the page in view', built: true, shared: true },
 	{ modifiers: [], key: 'z', does: 'Back to the previous zoom, after zoom to area', built: true },
 	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas', built: true },
@@ -58,12 +73,25 @@ export function takeSharedKeys(scope: Pick<Scope, 'register'>): void {
 }
 
 /**
- * The keys of a PDF view's scope, in the order Obsidian must ask them: the view's shared keys first
- * (`takeSharedKeys`), then the editor's shortcuts (`registerShortcuts`). The other way round, Ctrl/Cmd+Shift+C
+ * Every key of a PDF view's scope, in the order Obsidian asks them: the view's shared keys first
+ * (`takeSharedKeys`), then its own (`runs`, each ending Obsidian's search), then the editor's shortcuts
+ * (`registerShortcuts`, without `own.find`: Ctrl/Cmd+F is the view's). The other way round, Ctrl/Cmd+Shift+C
  * would run the editor's frame-embed copy and never reach *Copy embed*.
+ * → NOTE: no own key is the editor's today (`keys.test.ts` fails on one that is), so their place before the
+ *   editor's only decides who would win a clash added later: the view, whose key it is in this view.
  * @param obsidian - Obsidian's own scope, the view scope's parent: keys the editor hands on go there
+ * @param actions - what the view's own keys do; null for an embed, which has none
  */
-export function registerViewKeys(scope: Scope, session: DrawingSession, obsidian: Scope): void {
+export function registerViewKeys(scope: Scope, session: DrawingSession, obsidian: Scope, actions: ViewActions | null): void {
 	takeSharedKeys(scope)
+	if (actions) {
+		for (const { modifiers, key, runs } of pdfKeys) {
+			if (!runs) continue
+			scope.register(modifiers, key, () => {
+				actions[runs]()
+				return false
+			})
+		}
+	}
 	registerShortcuts(scope, session, obsidian)
 }

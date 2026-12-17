@@ -49,9 +49,9 @@ function targetOf(session: SheetSession): StyleTarget {
 	}
 }
 
-/** Text colour or fill: the theme's colours, by name, so they follow light and dark themes. */
+/** Text colour or fill: the colours in their tabs (Vibrant, Faded, My Palette) where the host keeps them, and the opacity. */
 export function colorMenu(session: SheetSession, key: 'color' | 'fill'): Menu {
-	return pickerMenu(key === 'fill' ? 'Fill' : 'Text colour', () => colorSections(targetOf(session), key))
+	return pickerMenu(key === 'fill' ? 'Fill' : 'Text colour', () => colorSections(targetOf(session), key, session.host.colors))
 }
 
 /** Alignment: a 3 × 3 grid of left, centre, right by top, middle, bottom. */
@@ -71,7 +71,7 @@ export function bordersMenu(session: SheetSession): Menu {
 	const existing = border?.top ?? border?.right ?? border?.bottom ?? border?.left
 	if (existing) pens.set(session, { ...existing })
 	const pen: BorderPen = { get: () => pens.get(session) ?? { style: 'thin' }, set: (side) => pens.set(session, side) }
-	return pickerMenu('Borders', () => borderSections(targetOf(session), pen))
+	return pickerMenu('Borders', () => borderSections(targetOf(session), pen, session.host.colors))
 }
 
 /** The currency a device's region uses, for the currency format (USD when it can't tell). */

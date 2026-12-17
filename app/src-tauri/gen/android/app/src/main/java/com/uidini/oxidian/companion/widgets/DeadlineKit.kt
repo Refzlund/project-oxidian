@@ -1,5 +1,6 @@
 package com.uidini.oxidian.companion.widgets
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -50,11 +52,18 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.uidini.oxidian.companion.R
 import com.uidini.oxidian.companion.core.Launches
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /*
 	──────────────────────────────
@@ -139,6 +148,9 @@ fun dueLabel(day: LocalDate): String = day.format(DateTimeFormatter.ofPattern("M
 /** Glance state: the fileId of the deadline selected on this widget (any kind; each widget keeps its own). */
 val SELECTED_DEADLINE = stringPreferencesKey("deadlines.selected")
 
+/** Glance state: when [SELECTED_DEADLINE] was selected, epoch ms (a list widget's or strip's lapses: [passingSelection]). */
+val SELECTED_AT = longPreferencesKey("deadlines.selectedAt")
+
 /**
  * A tap on a deadline that isn't selected: selects it. Shared by every widget that draws deadlines.
  * → GOTCHA: only selecting runs here. Opening the selected one's entry is decided while drawing
@@ -147,19 +159,77 @@ val SELECTED_DEADLINE = stringPreferencesKey("deadlines.selected")
  *   this Select. Opening takes a tap on the one already drawn as selected, on every widget.
  */
 class DeadlineSelect : ActionCallback {
-    /** @description Stores the tapped deadline as the widget's selected one, and redraws that widget. */
+    /**
+     * @description Stores the tapped deadline as the widget's selected one and redraws that widget; on a list
+     * widget or strip, also lets it go once its second tap is due no more ([SelectionLapse]).
+     */
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val fileId = parameters[FILE_ID] ?: return
-        updateAppWidgetState(context, glanceId) { prefs -> prefs[SELECTED_DEADLINE] = fileId }
+        val at = System.currentTimeMillis()
+        updateAppWidgetState(context, glanceId) { prefs ->
+            prefs[SELECTED_DEADLINE] = fileId
+            prefs[SELECTED_AT] = at
+        }
         val widgetId = GlanceAppWidgetManager(context).getAppWidgetId(glanceId)
         // RECOVER: no kind means the widget left the home screen since the tap; there is nothing to redraw.
         val kind = WidgetSettings.kindOf(context, widgetId)?.let(WidgetKinds::named) ?: return
         kind.make().update(context, glanceId)
+        if (kind.name in Widgets.PASSING_SELECTION_KINDS) SelectionLapse.schedule(context, widgetId, fileId, at)
     }
 
     companion object {
         /** The tapped deadline's entry. */
         val FILE_ID = ActionParameters.Key<String>("fileId")
+    }
+}
+
+/**
+ * Lets a list widget's or strip's selected deadline go once its second tap is due no more ([SELECTION_LASTS_MS]),
+ * and redraws the widget, unless something has been selected there since. Drawing already ignores a lapsed
+ * selection ([passingSelection]); this redraw is what takes its mark away.
+ * → GOTCHA: WorkManager, not a coroutine with a delay. The tap's callback leaves no screen open, so Android may end
+ *   the app's process within the wait, and a redraw waiting in it would go with it.
+ */
+class SelectionLapse(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    /** @description Clears the selection if it's still the one scheduled, then redraws the widget. */
+    override suspend fun doWork(): Result {
+        val app = applicationContext
+        val widgetId = inputData.getInt(WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        val fileId = inputData.getString(FILE_ID)
+        val selectedAt = inputData.getLong(SELECTED_AT_MS, 0L)
+        // RECOVER: no kind means the widget left the home screen within the wait; there is nothing to clear.
+        val kind = WidgetSettings.kindOf(app, widgetId)?.let(WidgetKinds::named) ?: return Result.success()
+        val id = GlanceAppWidgetManager(app).getGlanceIdBy(widgetId)
+        var lapsed = false
+        updateAppWidgetState(app, id) { prefs ->
+            if (prefs[SELECTED_DEADLINE] == fileId && prefs[SELECTED_AT] == selectedAt) {
+                prefs.remove(SELECTED_DEADLINE)
+                prefs.remove(SELECTED_AT)
+                lapsed = true
+            }
+        }
+        if (lapsed) kind.make().update(app, id)
+        return Result.success()
+    }
+
+    companion object {
+        private const val WIDGET_ID = "widgetId"
+        private const val FILE_ID = "fileId"
+        private const val SELECTED_AT_MS = "selectedAt"
+
+        /**
+         * @description Schedules the lapse of one widget's selection, replacing the one before (a newer tap's wins).
+         * @param widgetId - the app widget id
+         * @param fileId - the deadline selected
+         * @param selectedAt - when it was selected (`SELECTED_AT`), epoch ms
+         */
+        fun schedule(context: Context, widgetId: Int, fileId: String, selectedAt: Long) {
+            val work = OneTimeWorkRequestBuilder<SelectionLapse>()
+                .setInitialDelay(SELECTION_LASTS_MS, TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf(WIDGET_ID to widgetId, FILE_ID to fileId, SELECTED_AT_MS to selectedAt))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork("deadline-selection-$widgetId", ExistingWorkPolicy.REPLACE, work)
+        }
     }
 }
 
@@ -169,12 +239,23 @@ fun tapAction(context: Context, tap: DeadlineTap): Action = when (tap) {
     is DeadlineTap.Select -> actionRunCallback<DeadlineSelect>(actionParametersOf(DeadlineSelect.FILE_ID to tap.fileId))
 }
 
+/*
+	The selected look: a selected deadline's bar or ring is drawn thicker, and nothing is drawn round or behind it.
+	→ GOTCHA: the owner rejected both boxes. 0.1.7 put a block in the note's own colour behind the deadline: its
+	  countdown, in that same colour, couldn't be read, and on a see-through widget it read as a background. 0.1.8
+	  drew a thin outline instead, which read as a border. Keep the cue on the bar or ring itself.
+*/
+
+/** A bar's thickness, dp, and a selected deadline's. */
+private const val BAR_DP = 4f
+private const val BAR_SELECTED_DP = 6f
+
 /**
- * @description The selected look: a rounded block in the deadline's own colour behind it, as the month's
- * selected chip has. Nothing for one that isn't selected, so selecting never moves what's drawn.
+ * How much thicker a selected deadline's ring is drawn.
+ * → NOTE: it thickens inward, so a countdown that only just fits ("Tomorrow", an overdue pill) is drawn a little
+ *   smaller while its ring is selected.
  */
-private fun GlanceModifier.selectedLook(d: DeadlineShown, selected: Boolean): GlanceModifier =
-    if (selected) background(d.identity.copy(alpha = SELECTED_ALPHA / 255f)).cornerRadius(10.dp) else this
+private const val RING_SELECTED_STROKE = 1.4f
 
 /** @description A round dot in a deadline's own colour. */
 @Composable
@@ -201,14 +282,19 @@ fun Countdown(d: DeadlineShown, size: TextUnit, shadow: Boolean) {
 }
 
 /**
- * @description A thin bar: the track, and the fill in the deadline's accent colour from the left.
+ * @description A thin bar: the track, and the fill in the deadline's accent colour from the left. A selected
+ * deadline's is thicker; every bar sits in a box as tall as a selected one, so selecting moves nothing.
  * @param fill - 0 to 1
  * @param width - the bar's width (Glance has no fractional width, so the fill's is worked out from it)
+ * @param selected - the deadline is the widget's selected one
  */
 @Composable
-fun DeadlineBar(fill: Float, color: Color, width: Dp, height: Dp = 4.dp) {
-    Box(modifier = GlanceModifier.width(width).height(height).background(TRACK).cornerRadius(height / 2)) {
-        Box(modifier = GlanceModifier.width(barFillWidth(fill, width.value, height.value).dp).height(height).background(color).cornerRadius(height / 2)) {}
+fun DeadlineBar(fill: Float, color: Color, width: Dp, selected: Boolean) {
+    val height = (if (selected) BAR_SELECTED_DP else BAR_DP).dp
+    Box(modifier = GlanceModifier.width(width).height(BAR_SELECTED_DP.dp), contentAlignment = Alignment.CenterStart) {
+        Box(modifier = GlanceModifier.width(width).height(height).background(TRACK).cornerRadius(height / 2)) {
+            Box(modifier = GlanceModifier.width(barFillWidth(fill, width.value, height.value).dp).height(height).background(color).cornerRadius(height / 2)) {}
+        }
     }
 }
 
@@ -222,7 +308,7 @@ fun DeadlineBar(fill: Float, color: Color, width: Dp, height: Dp = 4.dp) {
 fun DeadlineBarRow(d: DeadlineShown, width: Dp, shadow: Boolean, selected: String?) {
     val context = LocalContext.current
     Row(
-        modifier = GlanceModifier.fillMaxWidth().selectedLook(d, d.fileId == selected).padding(horizontal = TILE_PAD.dp, vertical = 5.dp)
+        modifier = GlanceModifier.fillMaxWidth().padding(vertical = 5.dp)
             .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -235,17 +321,16 @@ fun DeadlineBarRow(d: DeadlineShown, width: Dp, shadow: Boolean, selected: Strin
                 Countdown(d, 14.sp, shadow)
             }
             Spacer(GlanceModifier.height(5.dp))
-            // The row less its two TILE_PAD margins, the dot and the gap after it.
-            DeadlineBar(d.fill, d.accent, width - 16.dp - (2 * TILE_PAD).dp)
+            DeadlineBar(d.fill, d.accent, width - 16.dp, d.fileId == selected)
         }
     }
 }
 
 /**
  * @description The strip's bar tile: the title, the countdown with the dot and due date at the right, and the
- * bar, all from the left edge (inside a [TILE_PAD] margin) and centred vertically. Overdue: the pill, and the dot
- * alone at the right. A tap selects it; a tap on the selected one opens the entry.
- * @param width - the tile's width inside its margins (`StripLayout.tileWidth`): the bar's
+ * bar, all from the left edge and centred vertically. Overdue: the pill, and the dot alone at the right. A tap
+ * selects it; a tap on the selected one opens the entry.
+ * @param width - the tile's width (`StripLayout.tileWidth`): the bar's
  * @param titleLines - 1 or 2
  * @param selected - the widget's selected deadline's fileId, or null
  */
@@ -253,8 +338,7 @@ fun DeadlineBarRow(d: DeadlineShown, width: Dp, shadow: Boolean, selected: Strin
 fun DeadlineTile(d: DeadlineShown, width: Dp, titleLines: Int, shadow: Boolean, selected: String?, modifier: GlanceModifier) {
     val context = LocalContext.current
     Column(
-        modifier = modifier.fillMaxHeight().selectedLook(d, d.fileId == selected).padding(horizontal = TILE_PAD.dp)
-            .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
+        modifier = modifier.fillMaxHeight().clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         WidgetText(d.title, WidgetColors.text, 12.sp, GlanceModifier.fillMaxWidth(), bold = true, shadow = shadow, lines = titleLines)
@@ -269,7 +353,7 @@ fun DeadlineTile(d: DeadlineShown, width: Dp, titleLines: Int, shadow: Boolean, 
             }
         }
         Spacer(GlanceModifier.height(5.dp))
-        DeadlineBar(d.fill, d.accent, width)
+        DeadlineBar(d.fill, d.accent, width, d.fileId == selected)
     }
 }
 
@@ -284,12 +368,11 @@ fun DeadlineTile(d: DeadlineShown, width: Dp, titleLines: Int, shadow: Boolean, 
 fun DeadlineRingTile(d: DeadlineShown, width: Dp, ring: Dp, shadow: Boolean, selected: String?, modifier: GlanceModifier = GlanceModifier) {
     val context = LocalContext.current
     Column(
-        modifier = modifier.width(width).selectedLook(d, d.fileId == selected)
-            .clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
+        modifier = modifier.width(width).clickable(tapAction(context, deadlineTap(d.fileId, d.original, selected))),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(
-            provider = ImageProvider(renderRing(context, d, ring.value, shadow)),
+            provider = ImageProvider(renderRing(context, d, ring.value, shadow, d.fileId == selected)),
             contentDescription = "${d.title}, ${d.countdown}",
             modifier = GlanceModifier.size(ring),
             contentScale = ContentScale.Fit,
@@ -306,9 +389,10 @@ fun DeadlineRingTile(d: DeadlineShown, width: Dp, ring: Dp, shadow: Boolean, sel
  * the countdown inside (in the red pill when overdue).
  * @param sizeDp - the ring's full size, stroke included, dp
  * @param shadow - a shadow under the countdown, as the widget's other light text has
+ * @param selected - the deadline is the widget's selected one: its ring is drawn thicker
  * @returns a square bitmap at the screen's density (capped at [RING_MAX_SCALE])
  */
-fun renderRing(context: Context, d: DeadlineShown, sizeDp: Float, shadow: Boolean): Bitmap {
+fun renderRing(context: Context, d: DeadlineShown, sizeDp: Float, shadow: Boolean, selected: Boolean): Bitmap {
     val metrics = context.resources.displayMetrics
     val scale = minOf(metrics.density, RING_MAX_SCALE)
     val fontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.3f)
@@ -316,7 +400,7 @@ fun renderRing(context: Context, d: DeadlineShown, sizeDp: Float, shadow: Boolea
     val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    val stroke = RING_STROKE * scale * (sizeDp / RING_MAX).coerceIn(0.7f, 1f)
+    val stroke = RING_STROKE * scale * (sizeDp / RING_MAX).coerceIn(0.7f, 1f) * (if (selected) RING_SELECTED_STROKE else 1f)
     val inset = stroke / 2 + 1
     val oval = RectF(inset, inset, px - inset, px - inset)
     val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {

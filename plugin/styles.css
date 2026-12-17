@@ -1086,7 +1086,7 @@ body:not(.is-mobile) .oxidian-format-bar {
 	cursor: grab;
 }
 
-.oxidian-drawing-editor:is(.is-tool-rectangle, .is-tool-ellipse, .is-tool-diamond, .is-tool-line, .is-tool-chart, .is-tool-arrow, .is-tool-mindmap, .is-tool-frame, .is-tool-pen, .is-tool-highlighter) .oxidian-drawing-canvas {
+.oxidian-drawing-editor:is(.is-tool-rectangle, .is-tool-ellipse, .is-tool-diamond, .is-tool-sticky, .is-tool-line, .is-tool-chart, .is-tool-arrow, .is-tool-mindmap, .is-tool-frame, .is-tool-pen, .is-tool-highlighter) .oxidian-drawing-canvas {
 	cursor: crosshair;
 }
 
@@ -1096,6 +1096,11 @@ body:not(.is-mobile) .oxidian-format-bar {
 
 .oxidian-drawing-editor.is-tool-eraser .oxidian-drawing-canvas {
 	cursor: cell;
+}
+
+/* The Fill tool: a pointer that says "click a shape". */
+.oxidian-drawing-editor.is-tool-bucket .oxidian-drawing-canvas {
+	cursor: copy;
 }
 
 /* While the eraser's circle shows, the circle is the pointer. */
@@ -1231,6 +1236,11 @@ body.theme-dark {
 	-webkit-user-select: text;
 }
 
+/* A text box sized to its text (`text-size.ts`): laid out unwrapped, its width measured as the box's. */
+.oxidian-drawing-text.is-auto {
+	width: max-content;
+}
+
 .oxidian-drawing-label {
 	width: 100%;
 	height: 100%;
@@ -1354,9 +1364,25 @@ body.theme-dark {
 	outline-offset: 2px;
 }
 
-/* (A table's drag handles and + buttons sit just outside it: the outline goes round them, not through.) */
-.oxidian-drawing-textbox:has(.cm-table-widget) {
-	outline-offset: calc(var(--size-4-4, 16px) + 4px);
+/* (A text box being typed has no outline: the caret is enough. Selected and not typed in, the selection's
+   box and handles show where it is.) */
+.oxidian-drawing-textbox.is-text {
+	outline: none;
+}
+
+/* A text box sized to its text grows with what's typed, unwrapped (its box follows: `followTypedSize`). */
+.oxidian-drawing-textbox.is-auto {
+	width: max-content;
+}
+
+/* (Its content's own width: CodeMirror's content otherwise counts as 0 wide in a box sized to it.) */
+.oxidian-drawing-textbox.is-auto .oxidian-drawing-md-editor .cm-content {
+	width: max-content;
+}
+
+.oxidian-drawing-textbox.is-auto .oxidian-drawing-textarea {
+	width: auto;
+	min-width: 1ch;
 }
 
 .oxidian-drawing-textbox.is-label {
@@ -1541,6 +1567,106 @@ body.theme-dark {
 
 .oxidian-picker-cell.is-on .oxidian-picker-ring {
 	opacity: 1;
+}
+
+/* A part of a picker that does nothing yet (the opacity row while there is no fill): its choices dimmed, its
+   title (which says why) left readable. */
+.oxidian-picker-part.is-disabled .oxidian-picker-cell {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* (Nothing to pick there, so no hover ring or brightening either.) */
+.oxidian-picker-part.is-disabled .oxidian-picker-cell:hover {
+	color: var(--text-faint);
+}
+
+.oxidian-picker-part.is-disabled .oxidian-picker-cell:hover .oxidian-picker-ring {
+	opacity: 0;
+}
+
+/* Tabs over colour swatches (`shared/color-tabs.ts`): a line under them all, a bar under the open one. */
+.oxidian-picker-tab-line {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+
+.oxidian-picker-tab-bar {
+	opacity: 0;
+}
+
+.oxidian-picker-cell.is-on .oxidian-picker-tab-bar {
+	opacity: 1;
+}
+
+/* "Add colour…": a plus in a dashed circle. */
+.oxidian-picker-swatch.is-add {
+	fill: none;
+	stroke: currentColor;
+	stroke-dasharray: 2.5 2;
+}
+
+.oxidian-picker-swatch-plus {
+	stroke: currentColor;
+	stroke-width: 1.5;
+}
+
+/* The small plus on a colour to add to one's own ("Add #ef4444, the colour now"). */
+.oxidian-picker-swatch-badge {
+	fill: var(--background-primary);
+	stroke: currentColor;
+	stroke-width: 1;
+}
+
+/* The × that takes a colour of one's own away (or Delete on it): shown on hover and keyboard focus, always on
+   phones (no hover). */
+.oxidian-picker-remove {
+	opacity: 0;
+	cursor: pointer;
+}
+
+.oxidian-picker-remove circle {
+	fill: var(--background-primary);
+	stroke: var(--text-muted);
+	stroke-width: 1;
+}
+
+.oxidian-picker-remove path {
+	fill: none;
+	stroke: var(--text-muted);
+	stroke-width: 1.25;
+	stroke-linecap: round;
+}
+
+.oxidian-picker-cell:hover .oxidian-picker-remove,
+.oxidian-picker-cell:focus-visible .oxidian-picker-remove,
+.is-mobile .oxidian-picker-remove {
+	opacity: 1;
+}
+
+.oxidian-picker-remove:hover circle,
+.oxidian-picker-remove:hover path {
+	stroke: var(--text-error);
+}
+
+/* The system's colour picker opens from this input (`shared/color-host.ts`), never seen itself. */
+.oxidian-color-input {
+	position: fixed;
+	right: 24px;
+	bottom: 24px;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* A tool among the swatches (My Palette's pipette, `shared/picker-swatches.ts`). */
+.oxidian-picker-tool-glyph {
+	fill: none;
+	stroke: var(--icon-color);
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
 /* Dashes moving along a line (`flow`): the dash offset runs one pattern length, over and over. */
@@ -2024,16 +2150,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	bottom: var(--oxidian-drawing-bottom);
 	z-index: 3;
 	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
-}
-
-.oxidian-drawing-color-input {
-	position: absolute;
-	right: 24px;
-	bottom: 24px;
-	width: 1px;
-	height: 1px;
-	opacity: 0;
-	pointer-events: none;
 }
 
 .oxidian-drawing-menu-swatch.is-none {
@@ -3409,6 +3525,19 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	width: 16px;
 	height: 16px;
 }
+
+/* A series' colour where the colour tabs are kept: a button showing it, opening the tabbed picker. */
+.oxidian-chart-editor .oxidian-chart-color-button {
+	display: inline-flex;
+	align-items: center;
+	align-self: flex-start;
+	gap: 6px;
+}
+
+.oxidian-chart-editor .oxidian-chart-color-button .oxidian-color-swatch {
+	width: 16px;
+	height: 16px;
+}
 .oxidian-chart-editor .oxidian-chart-swatch:hover {
 	background: var(--background-modifier-hover);
 }
@@ -3540,6 +3669,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	gap: 6px;
 	flex: 1;
 	min-width: 0;
+}
+
+/* The formula bar's room while it is hidden: the toolbars after it stay at the right. */
+.oxidian-sheet-formula-gap {
+	flex: 1;
 }
 
 .oxidian-sheet .oxidian-sheet-name-box {
@@ -3720,6 +3854,15 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	pointer-events: none;
 }
 
+/*
+	A sheet hiding its gridlines (View › Show gridlines): a row's bottom edge, its gridline, goes. Its width, not its
+	colour, so forced-colors mode (which repaints every border) has nothing to draw; the row keeps its height, so
+	nothing moves. Borders drawn on cells are the cells' own and stay.
+*/
+.oxidian-sheet-pane.is-gridless .oxidian-sheet-row {
+	border-bottom-width: 0;
+}
+
 .oxidian-sheet-cell {
 	position: absolute;
 	top: 0;
@@ -3782,6 +3925,30 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 */
 .oxidian-sheet-cell.has-color :is(strong, em, del, mark) {
 	color: inherit;
+}
+
+/*
+	Which theme is shown, as a number a colour can be mixed by: the text on a see-through `#hex` fill is
+	chosen for the fill as drawn over each theme's page (`shared/colors.ts` `fillTextCss`).
+*/
+.theme-light {
+	--oxidian-dark: 0;
+}
+
+.theme-dark {
+	--oxidian-dark: 1;
+}
+
+/*
+	A highlight in a cell whose text colour comes from its solid fill (`--oxidian-fill-ink`, `display.ts`
+	`cellCss`): the highlight's own see-through colour over the fill is a third colour that the text wasn't
+	chosen for, so it is drawn solid (the theme's highlight colour, made opaque) with black text.
+*/
+:is(.oxidian-sheet-cell, td, th)[style*='--oxidian-fill-ink'] :is(mark, .cm-highlight) {
+	background-color: #ffd000;
+	/* (Relative colour syntax keeps the origin's alpha unless told: `/ 1` makes it opaque.) */
+	background-color: rgb(from var(--text-highlight-bg) r g b / 1);
+	color: #000000;
 }
 
 /* An error: a small mark in the corner, the reason on hover (its label). */
@@ -6530,6 +6697,14 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	overflow-wrap: anywhere;
 }
 
+/* A text box sized to its text (`text-size.ts`): its lines as written, past its box rather than cut. */
+.oxidian-pdf-embed-text.is-auto {
+	width: max-content;
+	height: auto;
+	overflow: visible;
+	white-space: pre;
+}
+
 .oxidian-pdf-embed-text.is-center {
 	text-align: center;
 }
@@ -7780,6 +7955,36 @@ button.oxidian-comments-card:hover {
 	background-color: var(--scrollbar-active-thumb-bg);
 }
 
+/* Zen (Alt+Z): the drawing alone, with one button to bring the rest back. */
+.oxidian-drawing-editor.is-zen > :is(.oxidian-drawing-corner, .oxidian-drawing-toolbar, .oxidian-drawing-style-bar, .oxidian-comment-button) {
+	display: none;
+}
+
+.oxidian-drawing-zen-exit {
+	position: absolute;
+	z-index: 3;
+	top: 8px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	opacity: 0.6;
+}
+
+.oxidian-drawing-zen-exit:hover,
+.oxidian-drawing-zen-exit:focus-visible {
+	opacity: 1;
+}
+
+.oxidian-drawing-zen-exit kbd {
+	font-size: inherit;
+}
+
 .oxidian-sheet-grid.is-commenting .oxidian-sheet-scroller {
 	cursor: crosshair;
 }
@@ -7999,4 +8204,41 @@ button.oxidian-comments-card:hover {
 
 .oxidian-comments-pdf-tint.is-open {
 	--oxidian-comments-tint: 40%;
+}
+
+/* A link from one element to another (`linkTo`): a small button at its top right corner. */
+.oxidian-drawing-link-mark {
+	position: absolute;
+	z-index: 1;
+	transform: translate(-50%, -50%);
+	padding: 3px;
+	min-width: 0;
+	min-height: 0;
+	border-radius: 50%;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	--icon-size: 14px;
+}
+
+/* The map (`DrawingMinimap.svelte`) sits above the style button, and the find bar under the top right
+   buttons. (Doubled class: the components' own scoped rules place them at the corner.) */
+.oxidian-drawing-editor > .oxidian-drawing-minimap.oxidian-drawing-minimap {
+	bottom: 64px;
+}
+
+.oxidian-drawing-editor > .oxidian-drawing-find.oxidian-drawing-find {
+	top: 52px;
+}
+
+/* The position and size fields (Alt+/): under the undo buttons. */
+.oxidian-drawing-fields-panel {
+	position: absolute;
+	z-index: 2;
+	top: 52px;
+	left: 8px;
+	padding: 4px 6px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
 }

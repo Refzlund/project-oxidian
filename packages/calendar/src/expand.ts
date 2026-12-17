@@ -199,3 +199,17 @@ export function unusedExceptions(event: CalEvent): { pauses: string[]; changes: 
 	});
 	return { pauses: pauses.map((p) => (p.from === p.to ? p.from : `${p.from} to ${p.to}`)), changes };
 }
+
+/**
+ * @description Whether a timed occurrence lasts a whole day or more (24 hours or longer). A week or day view
+ * draws such an entry only in its all-day row, from its start time to its end time, rather than as a block
+ * filling every hour of every day it covers; a shorter one crossing midnight (22:00 to 20:00) stays a block
+ * in the hours (Arthur, 2026-12-17). Shared by the plugin's and the app's week views.
+ * → GOTCHA: mirrored in the Kotlin port (`app/src-tauri/gen/android/calendar/src/main/kotlin/com/uidini/oxidian/calendar/Expand.kt`),
+ *   which the phone's Day widget (its hour grid) uses; change one, change both.
+ */
+export function lastsADay(occurrence: Occurrence): boolean {
+	if (occurrence.allDay || occurrence.startMinutes === null) return false;
+	const minutes = daysBetween(occurrence.start, occurrence.end) * 1440 + (occurrence.endMinutes ?? 0) - occurrence.startMinutes;
+	return minutes >= 1440;
+}

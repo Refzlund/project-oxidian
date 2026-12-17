@@ -40,15 +40,8 @@ const val ROW_MAX_ITEMS = 10
 /** The strip shows bars for up to this many deadlines; more switch it to rings. */
 const val STRIP_MAX_BARS = 3
 
-/** The strip's gap between bar tiles' text, dp (the app icons' gap in the design). */
+/** The strip's gap between bar tiles, dp (the app icons' gap in the design). */
 const val STRIP_BAR_GAP = 14f
-
-/**
- * A bar row's and a bar tile's margin inside its own box, dp, each side: the room between a selected one's
- * block and its text and bar (Glance's rounded corners clip what reaches them). Kept when not selected, so
- * selecting moves nothing; the strip takes it out of the gap between tiles, which stays [STRIP_BAR_GAP].
- */
-const val TILE_PAD = 4f
 
 /** The strip's gap between ring tiles, dp. */
 const val STRIP_RING_GAP = 6f
@@ -184,6 +177,17 @@ fun ringCapacity(widthDp: Float, tileDp: Float, gapDp: Float): Int =
     floor((widthDp + gapDp) / (tileDp + gapDp)).toInt().coerceIn(1, ROW_MAX_ITEMS)
 
 /**
+ * @description A ring tile's width: the row shared out among the rings shown, so a title gets all the room there
+ * is (one ring in a wide strip isn't cut to a ring's width), and never narrower than `leastDp`.
+ * @param widthDp - the room, dp
+ * @param count - how many rings the row shows
+ * @param gapDp - the least gap between two tiles, dp
+ * @param leastDp - the narrowest a tile may be, dp
+ */
+fun ringTileWidth(widthDp: Float, count: Int, gapDp: Float, leastDp: Float): Float =
+    if (count <= 0) leastDp else maxOf(leastDp, (widthDp - (count - 1) * gapDp) / count)
+
+/**
  * @description The width of the fill inside a bar: its share of the bar, never less than a round dot of the
  * bar's height (so an empty bar still shows where it starts), never more than the bar.
  * @param fill - 0 to 1
@@ -202,8 +206,9 @@ fun ringLabel(d: DeadlineShown): String = if (d.overdue) "${-d.daysLeft}d!" else
 /* ── Taps ───────────────────────────────────────────────── */
 
 /**
- * How strongly a selected deadline's own colour fills what's behind it (alpha, 0 to 255): the design's selected
- * chip (`${color}55`), used for the month's chips and the list widget's and strip's bars and rings alike.
+ * How strongly a selected month chip is filled with its deadline's own colour (alpha, 0 to 255): the design's
+ * selected chip (`${color}55`). The list widget's and strip's bars and rings are drawn thicker instead
+ * (DeadlineKit.kt), as a fill there sat under their text.
  */
 const val SELECTED_ALPHA = 0x55
 
@@ -225,6 +230,22 @@ sealed interface DeadlineTap {
  */
 fun deadlineTap(fileId: String, original: String?, selected: String?): DeadlineTap =
     if (fileId == selected) DeadlineTap.Open(fileId, original) else DeadlineTap.Select(fileId)
+
+/**
+ * How long a list widget's or strip's selected deadline waits for its second tap, ms. There, selecting only arms
+ * the tap that opens; a selection left standing read to the owner as a stray border.
+ */
+const val SELECTION_LASTS_MS = 15_000L
+
+/**
+ * @description The list widget's or strip's selected deadline now: the stored one while its second tap may still
+ * come, else none. (The month widget's selection lasts: there it picks which deadline tints the days.)
+ * @param fileId - the stored selection (`SELECTED_DEADLINE`), or null
+ * @param selectedAt - when it was selected (`SELECTED_AT`), epoch ms, or null
+ * @param nowMs - now, epoch ms
+ */
+fun passingSelection(fileId: String?, selectedAt: Long?, nowMs: Long): String? =
+    fileId?.takeIf { selectedAt != null && nowMs - selectedAt in 0 until SELECTION_LASTS_MS }
 
 /* ── W1 · the list widget's Deadlines section ───────────── */
 
@@ -291,7 +312,7 @@ fun sectionRowCount(section: DeadlineSection?): Int {
  * The strip, decided.
  * @property rings - rings (true), or bar tiles filling the row
  * @property shown - the deadlines drawn, in order
- * @property tileWidth - each tile's width, dp: a bar tile's inside its [TILE_PAD] margins, a ring tile's whole
+ * @property tileWidth - each tile's width, dp
  * @property ring - a ring's full size, dp (rings only)
  * @property titleLines - the bar tiles' title lines, 1 or 2
  */
@@ -300,7 +321,7 @@ data class StripLayout(val rings: Boolean, val shown: List<DeadlineShown>, val t
 /**
  * @description The strip's layout: 1–3 deadlines as bar tiles sharing the row, 4 or more as rings (or rings
  * at any count with `alwaysRings`, or when bar tiles would be too narrow). Rings are as many as fit; the rest
- * are left off, the most pressing first.
+ * are left off, the most pressing first. The rings shown share the whole row, so their titles get the room.
  * @param deadlines - the strip's deadlines, picked and ordered
  * @param alwaysRings - the strip's "Always show rings"
  * @param widthDp - the room, dp
@@ -308,14 +329,15 @@ data class StripLayout(val rings: Boolean, val shown: List<DeadlineShown>, val t
  */
 fun stripLayout(deadlines: List<DeadlineShown>, alwaysRings: Boolean, widthDp: Float, heightDp: Float): StripLayout {
     val n = deadlines.size
-    // A bar tile's text and bar: the row less the gaps between tiles and the first and last tile's outer margin.
-    val barTile = if (n == 0) widthDp else (widthDp - (n - 1) * STRIP_BAR_GAP - 2 * TILE_PAD) / n
+    val barTile = if (n == 0) widthDp else (widthDp - (n - 1) * STRIP_BAR_GAP) / n
     val rings = n > 0 && (alwaysRings || n > STRIP_MAX_BARS || barTile < STRIP_MIN_BAR_TILE)
     val ring = (heightDp - RING_TILE_EXTRA).coerceIn(RING_MIN, RING_MAX)
     if (!rings) {
         val lines = if (barTile >= TILE_ONE_LINE_WIDTH || heightDp < TILE_TWO_LINE_HEIGHT) 1 else 2
         return StripLayout(false, deadlines, barTile, ring, lines)
     }
+    // How many fit is counted at the design's tile width; the rings shown then share out the row.
     val tile = floor((widthDp - 4 * STRIP_RING_GAP) / 5).coerceIn(RING_TILE_MIN, RING_TILE_MAX)
-    return StripLayout(true, deadlines.take(ringCapacity(widthDp, tile, STRIP_RING_GAP)), tile, ring, 1)
+    val shown = deadlines.take(ringCapacity(widthDp, tile, STRIP_RING_GAP))
+    return StripLayout(true, shown, ringTileWidth(widthDp, shown.size, STRIP_RING_GAP, tile), ring, 1)
 }

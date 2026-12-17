@@ -8,6 +8,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
+	import AppLogo from '#lib/components/AppLogo.svelte'
 	import Button from '#lib/components/Button.svelte'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
 	import Field from '#lib/components/Field.svelte'
@@ -100,7 +101,7 @@
 
 <main class="join">
 	<header>
-		<div class="logo" aria-hidden="true"></div>
+		<AppLogo />
 		<h1>{preview ? `Join ${preview.info.vaultName}` : 'Join a vault'}</h1>
 	</header>
 
@@ -185,12 +186,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
-	}
-	.logo {
-		width: 56px;
-		height: 56px;
-		border-radius: 16px;
-		background: linear-gradient(135deg, var(--primary), #8e5cf7);
 	}
 	h1 {
 		margin: 16px 0 0;

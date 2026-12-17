@@ -73,10 +73,25 @@ interface Base {
 	align?: TextAlign;
 	/** Where the text sits up and down in its shape (labels; a text box is as tall as its text). */
 	valign?: VerticalAlign;
+	/**
+	 * A text box sized to its text (`true`, as new ones are): as wide as its longest line and as tall as its
+	 * lines, never wrapping; `w` and `h` are kept to that size. Missing: its width is fixed and its text wraps
+	 * in it (text boxes saved before this field).
+	 * → GOTCHA: `w` is the editor's measure of the text as it renders it (Markdown, maths typeset, the screen's
+	 *   font). Laid out any other way (its source, another font), the text is wider or narrower than `w`, so a
+	 *   reader must lay it out a line per line and never wrap or cut it at `w` (the plugin's PDF copy and PDF
+	 *   embeds do so). A reader that doesn't know the field wraps it at `w`: right only where it renders as the
+	 *   editor does.
+	 */
+	autoSize?: boolean;
 	/** Group ids, innermost first. Elements sharing a group are selected together. */
 	groups?: string[];
 	/** Settings worked out from an expression, such as `{ "h": "$a * 10" }`. */
 	bind?: Partial<Record<BindableKey, string>>;
+	/** Locked: it can't be selected, moved or erased until unlocked (from the right-click menu). */
+	locked?: boolean;
+	/** Another element's id (a shape or a frame): clicking this one's link mark shows that one. */
+	linkTo?: string;
 	/** Unknown fields from newer versions are kept as they are. */
 	[key: string]: unknown;
 }
@@ -107,6 +122,20 @@ export interface BoxElement extends Base {
 	mind?: MindLink;
 	/** A `pdf` or `quote` element's source: a link to the PDF's passage or region (`[[Paper.pdf#page=3&rect=…]]`). */
 	link?: string;
+	/**
+	 * A sticky note (a rectangle): always filled, its label shrinking to fit and the note growing taller when
+	 * it can't shrink further. Readers that don't know it draw a rectangle.
+	 */
+	sticky?: boolean;
+	/**
+	 * An ellipse cut to part of itself: where the part starts, in degrees clockwise from the right (3 o'clock).
+	 * Only with `arcSweep`.
+	 */
+	arcFrom?: number;
+	/** An ellipse cut to part of itself: how far round the part goes, in degrees (0–360); the whole ellipse when missing. */
+	arcSweep?: number;
+	/** With `arcSweep`: `true` draws only the curve (an arc); a wedge, closed through the centre, when missing. */
+	arcOpen?: boolean;
 }
 
 /**
@@ -190,6 +219,8 @@ export interface PathElement extends Base {
 	labelStyle?: LabelStyle;
 	/** A solid label's colour; the line's colour by default. */
 	labelFill?: string;
+	/** Closed: its last point joins its first, and it can be filled (a polygon). Never attached at either end. */
+	closed?: boolean;
 }
 
 export interface StrokeElement extends Base {

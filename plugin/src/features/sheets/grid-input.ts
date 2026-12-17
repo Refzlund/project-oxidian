@@ -367,8 +367,13 @@ export class GridInput {
 			const pointer = this.#pointer
 			if (!this.#drag || !scroller || !pointer || this.#drag.kind === 'resize') return
 			const rect = scroller.getBoundingClientRect()
-			const dx = pointer.x < rect.left + 46 ? pointer.x - rect.left - 46 : pointer.x > rect.right ? pointer.x - rect.right : 0
-			const dy = pointer.y < rect.top + 24 ? pointer.y - rect.top - 24 : pointer.y > rect.bottom ? pointer.y - rect.bottom : 0
+			// Past the edge means over the row numbers or column letters, or beyond the scroll area. (Hidden headings take
+			// no room: a fixed 46 and 24 there scrolled on their own while the pointer rested on the first cells.)
+			const { headerWidth, headerHeight } = this.view.layout
+			const left = rect.left + headerWidth
+			const top = rect.top + headerHeight
+			const dx = pointer.x < left ? pointer.x - left : pointer.x > rect.right ? pointer.x - rect.right : 0
+			const dy = pointer.y < top ? pointer.y - top : pointer.y > rect.bottom ? pointer.y - rect.bottom : 0
 			if (!dx && !dy) return
 			scroller.scrollBy(Math.sign(dx) * Math.min(40, Math.abs(dx)), Math.sign(dy) * Math.min(40, Math.abs(dy)))
 			this.#dragTo(pointer.x, pointer.y)

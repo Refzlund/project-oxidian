@@ -37,7 +37,8 @@ import java.time.ZoneId
 	(title, countdown, bar from the left edge; the dot by the due date at the right), 4 or more as rings, or
 	rings always with "Always show rings". No background by default, so its light text has a shadow. Which
 	deadlines and which layout is decided in DeadlineLayout.kt (`pickDeadlines`, `stripLayout`). A tap selects
-	a deadline (kept per widget, drawn on a block in its own colour); a tap on the selected one opens its entry.
+	a deadline (its ring or bar drawn thicker) for 15 seconds, or until the app leaves the screen; a tap on the
+	selected one opens its entry.
 */
 
 /** The size a generated picker preview is drawn for: the design's row, 386 by 92 dp. */
@@ -101,10 +102,11 @@ private fun StripContent(preview: Boolean) {
         val options = DeadlineOptions.of(state)
         val deadlines = pickDeadlines(model.deadlines(Instant.now(), zone), options)
         val layout = stripLayout(deadlines, options.alwaysRings, size.width.value - 2 * pad.value, size.height.value)
+        val selected = passingSelection(state[SELECTED_DEADLINE], state[SELECTED_AT], System.currentTimeMillis())
         when {
             layout.shown.isEmpty() -> StripMessage(context, "No deadlines coming up", shadow)
-            layout.rings -> StripRings(layout, shadow, state[SELECTED_DEADLINE])
-            else -> StripBars(layout, shadow, state[SELECTED_DEADLINE])
+            layout.rings -> StripRings(layout, shadow, selected)
+            else -> StripBars(layout, shadow, selected)
         }
     }
 }
@@ -118,8 +120,7 @@ private fun StripBars(layout: StripLayout, shadow: Boolean, selected: String?) {
     Row(modifier = GlanceModifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         layout.shown.forEachIndexed { i, d ->
             // Spacers are safe here only because bars stop at STRIP_MAX_BARS: 3 bars are 5 children (see ROW_MAX_ITEMS).
-            // Each tile has its own TILE_PAD margin, so the text columns stay STRIP_BAR_GAP apart.
-            if (i > 0) Spacer(GlanceModifier.width((STRIP_BAR_GAP - 2 * TILE_PAD).dp))
+            if (i > 0) Spacer(GlanceModifier.width(STRIP_BAR_GAP.dp))
             DeadlineTile(d, layout.tileWidth.dp, layout.titleLines, shadow, selected, GlanceModifier.defaultWeight())
         }
     }

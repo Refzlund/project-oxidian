@@ -87,8 +87,8 @@ describe('numbers as typed', () => {
 
 describe('text on a fill', () => {
 	test('a pale hex fill gets black text, a dark one white; a theme colour’s tint keeps the theme’s', async () => {
-		const { textOnFill } = await import('./cell-look')
-		expect(['#b7e1cd', '#ffff00', '#1155cc', '#000000', '#ffffff/30', 'yellow'].map(textOnFill)).toEqual(['#000000', '#000000', '#ffffff', '#ffffff', undefined, undefined])
+		const { textOnFill, pageColors } = await import('../../shared/colors')
+		expect(['#b7e1cd', '#ffff00', '#1155cc', '#000000', '#ffffff/30', 'yellow'].map((fill) => textOnFill(fill, pageColors.light))).toEqual(['#000000', '#000000', '#ffffff', '#ffffff', undefined, undefined])
 	})
 
 	test('the cell takes it, and a restyle without the fill takes it off', () => {

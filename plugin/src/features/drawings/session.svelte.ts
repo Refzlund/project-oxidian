@@ -15,6 +15,7 @@ import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
+import type { ColorHost } from '../../shared/color-tabs'
 import type { PaperArea } from './paper-split'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
@@ -63,6 +64,16 @@ export interface DrawingHost {
 	askMermaid?(initial?: string): Promise<string | null>
 	/** Saves the person's brushes (the plugin's settings), after one is added from the pen's style menu. */
 	saveBrushes?(brushes: SavedBrush[]): void
+	/**
+	 * Saves drawing settings changed from the canvas (the grid button); the editor's `options` follow through
+	 * the settings. Missing: such changes last only while the editor is open.
+	 */
+	saveSettings?(change: Partial<Pick<DrawingsSettings, 'grid'>>): void
+	/**
+	 * The colour menus' tabs and My Palette (`shared/color-tabs.ts`; the plugin's, `pluginColorHost`).
+	 * Missing: the menus offer the theme's colours alone (a drawing shown where nothing keeps a palette).
+	 */
+	colors?: ColorHost
 	/** Asks for a short name (a new brush's, an embed's caption); null when dismissed. */
 	askName?(title: string, initial: string, options?: AskNameOptions): Promise<string | null>
 	/** The vault images being dragged in from Obsidian; empty when none are. */
@@ -125,6 +136,14 @@ export interface DrawingHost {
 	hostTools?: HostTool[]
 	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
 	hiddenTools?: string[]
+	/**
+	 * The editor's own views the host leaves out (`CanvasFeature`): their keys do nothing in the editor (a
+	 * Ctrl/Cmd key goes on to Obsidian, or to the host's own), the command palette and menus don't offer them, and
+	 * the find bar, map and fields are never drawn. Absent: all of them, as in a drawing.
+	 * → NOTE: the grid is drawn, and snapped to, whenever `options.grid` is on: a host leaving it out keeps that
+	 *   option off too (a PDF's `pdfEditorOptions`). Drawing it alone off would leave an unseen snap.
+	 */
+	hiddenFeatures?: readonly CanvasFeature[]
 	/**
 	 * Whether a double-click on empty canvas with Select starts a text there. Absent or true: it does, as in a
 	 * drawing. False: it does nothing (a PDF, where a double-click missing a word meant to be selected mustn't
@@ -377,6 +396,8 @@ export interface DrawingOptions {
 	comments: boolean
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
+	/** A selection box selects only what's wholly inside it (`DrawingsSettings.marqueeContains`). */
+	marqueeContains?: boolean
 	/**
 	 * The toolbar shows only the tool in use until it's clicked or a mouse points at it, then every tool until
 	 * one is picked or the pointer leaves (`tools-hover.ts`; a PDF's *Collapse the tools (expand on hover)*
@@ -394,7 +415,19 @@ export function drawingOptions(data: {
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
 	const comments = data.comments?.enabled ?? true
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), comments, brushes: data.drawings.brushes ?? [] }
+	return {
+		grid,
+		gridSize,
+		palmRejection,
+		shapeSnap,
+		menusOnHover: data.wysiwyg.formatBarHover,
+		showActiveStyle: data.wysiwyg.formatBarActive,
+		textStyles: data.textStyles.enabled,
+		mapDefaults: mapDefaultsOf(data.drawings),
+		comments,
+		brushes: data.drawings.brushes ?? [],
+		marqueeContains: data.drawings.marqueeContains ?? false
+	}
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -416,17 +449,20 @@ export function mapDefaultsOf(drawings: Partial<DrawingsSettings>): MapDefaults 
 /**
  * Gives the editor Ctrl/Cmd+Z, Y, A, D and G (and Shift variants), Ctrl/Cmd+Shift+C (copy a frame's
  * embed link), Ctrl/Cmd+/ (collapse a mind map idea), F2 (edit an idea) and Ctrl/Cmd+B and I (bold and italic
- * on several selected texts), before Obsidian's own hotkeys.
+ * on several selected texts), before Obsidian's own hotkeys; and the canvas's own (Ctrl/Cmd+] and [ with or
+ * without Shift, Ctrl/Cmd+', Ctrl/Cmd+Shift+L and P), handed on to Obsidian when the drawing doesn't act.
  *
- * @param obsidian - Obsidian's own scope (`app.scope`): F2 the editor doesn't take goes on to it.
+ * @param obsidian - Obsidian's own scope (`app.scope`): keys the editor doesn't take go on to it.
+ * @param own - keys the host leaves to the drawing that a host of another kind keeps: `find`, Ctrl/Cmd+F as the
+ *   drawing's find (a drawing note, or a drawing inside a note; not the PDF view, whose Find is its own)
  */
-export function registerShortcuts(scope: Scope, session: DrawingSession, obsidian?: Scope) {
+export function registerShortcuts(scope: Scope, session: DrawingSession, obsidian?: Scope, own: { find?: boolean } = {}) {
 	const take = (key: string, shift: boolean) => scope.register(shift ? ['Mod', 'Shift'] : ['Mod'], key, () => !(session.handleShortcut?.(key, shift) ?? false))
 	// A key the drawing takes only sometimes: otherwise handed on to Obsidian's scope (see the GOTCHA below).
 	const parent = obsidian as unknown as { handleKey?(evt: KeyboardEvent, ctx: unknown): unknown } | undefined
 	const passOn = (modifiers: Modifier[], key: string) =>
 		scope.register(modifiers, key, (evt, ctx) => {
-			if (session.handleShortcut?.(key, false)) return false
+			if (session.handleShortcut?.(key, modifiers.includes('Shift'))) return false
 			return typeof parent?.handleKey === 'function' ? (parent.handleKey(evt, ctx) as boolean | void) : true
 		})
 	for (const key of ['z', 'y', 'a', 'd', 'g']) {
@@ -444,7 +480,26 @@ export function registerShortcuts(scope: Scope, session: DrawingSession, obsidia
 	//   drawing doesn't use is handed to Obsidian's scope by hand (its `handleKey`, not in the typings), as
 	//   the spreadsheet's keys are (`sheets/session.svelte.ts`).
 	passOn([], 'F2')
+	// The canvas's own, taken only when they act (a selection to order or lock): otherwise Obsidian's. On a Mac,
+	// Cmd+Shift+] and [ are Obsidian's next and previous tab.
+	// → GOTCHA: Ctrl/Cmd+F only where the host says find is the drawing's (`own.find`: a drawing note, a drawing
+	//   inside a note, where it's otherwise the note's search). Elsewhere it is the host's own (a PDF's Find).
+	for (const key of [']', '[']) {
+		passOn(['Mod'], key)
+		passOn(['Mod', 'Shift'], key)
+	}
+	passOn(['Mod'], "'")
+	if (own.find) passOn(['Mod'], 'f')
+	passOn(['Mod', 'Shift'], 'l')
+	passOn(['Mod', 'Shift'], 'p')
 }
+
+/**
+ * One of the editor's own views a host can leave out (`DrawingHost.hiddenFeatures`): the grid (Ctrl/Cmd+'),
+ * zen (Alt+Z), the map of the drawing (Alt+M), the position and size fields (Alt+/), and find in the drawing
+ * (Ctrl/Cmd+F).
+ */
+export type CanvasFeature = 'grid' | 'zen' | 'minimap' | 'fields' | 'find'
 
 /** State shared by the host and the Svelte component; the host updates it, the component follows. */
 export class DrawingSession {

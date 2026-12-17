@@ -55,6 +55,15 @@ describe('what follows the paper', () => {
 		expect(followsPaper({ ...line, endHead: 'none' } as DrawingElement)).toBe(false)
 	})
 
+	test("a closed line's fill is a shape's: named, it follows the paper; custom or open, it doesn't", () => {
+		const polygon = { id: 'p', type: 'line', x: 0, y: 0, w: 9, h: 9, points: [[0, 0], [9, 0], [9, 9]], stroke: '#123456', closed: true } as DrawingElement
+		expect(followsPaper(polygon)).toBe(false)
+		expect(followsPaper({ ...polygon, fill: 'blue' } as DrawingElement)).toBe(true)
+		expect(followsPaper({ ...polygon, fill: '#654321' } as DrawingElement)).toBe(false)
+		// (An open line's fill isn't drawn.)
+		expect(followsPaper({ ...polygon, closed: undefined, fill: 'blue' } as DrawingElement)).toBe(false)
+	})
+
 	test('text, labels, pictures and the rest are drawn once, in the paper under their centre', () => {
 		expect(followsPaper({ id: 't', type: 'text', x: 0, y: 0, w: 9, h: 9, text: 'hi' })).toBe(false)
 		expect(followsPaper({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 9, h: 9, text: 'label' })).toBe(false)

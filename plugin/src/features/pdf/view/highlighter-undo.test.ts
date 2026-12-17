@@ -134,13 +134,38 @@ describe('a lit style button takes the style off (a toggle), as one undo step', 
 		expect(marks()).toEqual([])
 	})
 
-	test('on a highlight clicked, its lit style deletes it, and with nothing left on the words the pop-up closes', () => {
+	test('on a highlight clicked, its lit style deletes it, and with nothing left the pop-up stays on the bare words', () => {
 		const { highlighter, open, marks } = setUp()
 		open(contrast)
 		highlighter.popup.actions.pickStyle('strike')
 		open({ ...contrast, highlight: marks()[0] })
 		highlighter.popup.actions.pickStyle('strike')
 		expect(marks()).toEqual([])
+		expect(highlighter.popup.selection).not.toBeNull()
+		expect([highlighter.popup.focus, highlighter.popup.styles]).toEqual([[], {}])
+		// The gone mark is forgotten: no handles on it, and copied links make a new anchor rather than its id.
+		expect(highlighter.popup.selection?.highlight).toBeUndefined()
+	})
+
+	test('Highlight, Highlight again, Highlight a third time: marked, taken off with the pop-up still open, marked again (Arthur, 2026-12-16: "keep the menu open until user clicks away")', () => {
+		const { highlighter, open, marks } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('highlight')
+		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight'])
+		highlighter.popup.actions.pickStyle('highlight')
+		expect(marks()).toEqual([])
+		expect(highlighter.popup.selection?.text).toBe(contrast.text)
+		highlighter.popup.actions.pickStyle('highlight')
+		expect(marks().map((m) => m.style ?? 'highlight')).toEqual(['highlight'])
+		expect(highlighter.popup.styles).toEqual({ highlight: expect.any(String) })
+	})
+
+	test('on the bare words, Escape closes the pop-up', () => {
+		const { highlighter, open } = setUp()
+		open(contrast)
+		highlighter.popup.actions.pickStyle('highlight')
+		highlighter.popup.actions.pickStyle('highlight')
+		highlighter.key({ key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false } as KeyboardEvent, true)
 		expect(highlighter.popup.selection).toBeNull()
 	})
 
@@ -255,7 +280,8 @@ describe('several marks on the same words, from the one pop-up (Arthur, 2026-12-
 		expect(popup.selection?.highlight?.id).toBe(marks()[0].id)
 		popup.actions.remove()
 		expect(marks()).toEqual([])
-		expect(popup.selection).toBeNull()
+		// (Nothing left on the words: the pop-up stays on them, nothing lit, until a press elsewhere.)
+		expect([popup.selection?.text, popup.focus, popup.styles]).toEqual([contrast.text, [], {}])
 		// Each one step.
 		history.undo('ink')
 		history.undo('ink')

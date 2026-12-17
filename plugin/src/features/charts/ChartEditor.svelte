@@ -12,6 +12,9 @@
 	  are written out so they can be changed. Absent: every column but the labels.
 	- `sources` — which kinds of data the place offers (see `ChartEditorSources`). Absent: a range and rows.
 	- `showHeight` — show a height field (charts in notes; a sheet's or a drawing's chart is sized by its box).
+	- `colors` — where the colour tabs keep the tab and the person's own palette (`shared/color-tabs.ts`).
+	  Given, a series' colour is a button opening the same tabbed picker as a spreadsheet's colours
+	  (`series-color-picker.ts`); absent (a drawing's chart, for now), the chart's own colours as swatches.
 
 	→ KEY: this file only draws; every change is a pure function of `editor-model.ts`.
 	→ NOTE: no fixed widths: rows stack (label above control) in a narrow pane or on a phone, through a
@@ -32,6 +35,9 @@
 <script lang="ts">
 	import { setIcon } from 'obsidian'
 	import { alphaOf, opacityLevels, parseColor, strokeCss, withAlpha } from '../../shared/colors'
+	import type { ColorHost } from '../../shared/color-tabs'
+	import { pickerMenu } from '../../shared/visual-picker'
+	import { seriesColorSections } from './series-color-picker'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
@@ -70,9 +76,10 @@
 		numericColumns?: readonly number[]
 		sources?: ChartEditorSources
 		showHeight?: boolean
+		colors?: ColorHost
 	}
 
-	let { definition, onChange, columns, numericColumns, sources = { range: true, rows: true }, showHeight = false }: Props = $props()
+	let { definition, onChange, columns, numericColumns, sources = { range: true, rows: true }, showHeight = false, colors }: Props = $props()
 
 	const uid = $props.id()
 	const kind = $derived(dataKind(definition.data))
@@ -109,6 +116,12 @@
 
 	/** An Obsidian icon drawn into a button. */
 	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
+
+	/** Opens a series' colour picker under its button (each pick a change, the picker drawn again from the chart as it is then). */
+	function openSeriesColors(button: HTMLElement, index: number, host: ColorHost) {
+		const rect = button.getBoundingClientRect()
+		pickerMenu(`Colour of series ${index + 1}`, () => seriesColorSections(() => definition, index, change, host)).showAtPosition({ x: rect.left, y: rect.bottom }, button.ownerDocument)
+	}
 </script>
 
 {#snippet typeIcon(type: ChartType)}
@@ -245,7 +258,12 @@
 						<button type="button" class="clickable-icon" aria-label={`Remove series ${i + 1}`} onclick={() => change(removeSeries(definition, i))} {@attach icon('lucide-trash-2')}></button>
 					</div>
 					<!-- (A pie colours its slices by category, so a series' colour means nothing there.) -->
-					{#if !pie}
+					{#if !pie && colors}
+						{@const host = colors}
+						<button type="button" class="oxidian-chart-color-button" aria-haspopup="menu" aria-label={`Colour of series ${i + 1}`} onclick={(e) => openSeriesColors(e.currentTarget, i, host)}>
+							{#if s.color}<span class="oxidian-color-swatch" style:color={strokeCss(s.color)}></span>{:else}Automatic{/if}
+						</button>
+					{:else if !pie}
 						{@const base = s.color ? parseColor(s.color).base : undefined}
 						<div class="oxidian-chart-swatches" role="radiogroup" aria-label={`Colour of series ${i + 1}`}>
 							<button type="button" class={['oxidian-chart-swatch', 'is-auto', { 'is-on': !s.color }]} role="radio" aria-checked={!s.color} aria-label="Automatic" onclick={() => change(withSeriesColor(definition, i, undefined))}>Auto</button>

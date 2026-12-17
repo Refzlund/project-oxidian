@@ -36,6 +36,7 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import com.uidini.oxidian.calendar.Occurrence
 import com.uidini.oxidian.calendar.isoWeek
 import com.uidini.oxidian.companion.R
 import com.uidini.oxidian.companion.core.CalendarModel
@@ -59,8 +60,9 @@ import java.time.ZoneId
 	Above the days, the Deadlines section (W1): a "DEADLINES" label, then the top deadlines as bars with the
 	rest folded into "+N more", or one row of rings; each deadline also shows once on its due day in the list,
 	flagged ⚑ with its countdown. Which ones, and how, is decided in DeadlineLayout.kt; the pieces are drawn by
-	DeadlineKit.kt. A tap on a bar or ring selects that deadline (kept per widget, drawn on a block in its own
-	colour); a tap on the selected one opens its entry. A due-day row is an event row, and opens at once.
+	DeadlineKit.kt. A tap on a bar or ring selects that deadline (its bar or ring drawn thicker) for 15 seconds,
+	or until the app leaves the screen; a tap on the selected one opens its entry. A due-day row is an event row,
+	and opens at once.
 	→ NOTE: the due-day countdown follows the section's `within`, not its `show`: turning the section off
 	  leaves the countdowns on the due days.
 */
@@ -122,8 +124,23 @@ sealed class AgendaRow {
     /** A week heading ("Week 51 of 2026"). */
     data class Week(val week: Int, val year: Int) : AgendaRow()
 
-    /** An event. */
-    data class Event(val shown: Shown) : AgendaRow()
+    /** An event, listed under `day` (a multi-day one is listed under each of its days). */
+    data class Event(val shown: Shown, val day: LocalDate) : AgendaRow()
+}
+
+/**
+ * @description The time an event's row shows under one of its days: the start time on its first day; "All day" on
+ * the days between, as the owner asked and as the app's schedule says; "Until 11:00" on its last day; none for an
+ * all-day event. So a trip from 03:00 on the 25th to 11:00 on the 1st no longer reads "03:00" every day.
+ * @param o - the occurrence
+ * @param day - the day the row is listed under
+ * @param clock24 - 24-hour times
+ */
+fun eventTimeText(o: Occurrence, day: LocalDate, clock24: Boolean): String? = when {
+    o.allDay -> null
+    !day.isAfter(o.start) -> clockText(o.startMinutes ?: 0, clock24)
+    day.isBefore(o.end) -> "All day"
+    else -> "Until " + clockText(o.endMinutes ?: 0, clock24)
 }
 
 /**
@@ -150,7 +167,7 @@ fun agendaRows(byDay: Map<LocalDate, List<Shown>>, from: LocalDate, days: Long, 
             val (week, year) = isoWeek(day)
             rows.add(AgendaRow.Week(week, year))
         }
-        events.forEach { rows.add(AgendaRow.Event(it)) }
+        events.forEach { rows.add(AgendaRow.Event(it, day)) }
     }
     return rows
 }
@@ -208,13 +225,14 @@ private fun AgendaContent(preview: Boolean) {
         }
         val due = dueRowDeadlines(rows, today, deadlines)
         LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-            if (section != null) deadlineSectionItems(section, width, shadow, state[SELECTED_DEADLINE])
+            val selected = passingSelection(state[SELECTED_DEADLINE], state[SELECTED_AT], System.currentTimeMillis())
+            if (section != null) deadlineSectionItems(section, width, shadow, selected)
             if (rows.isEmpty()) item { WidgetText(empty, WidgetColors.muted, 13.sp, GlanceModifier.padding(vertical = 8.dp), shadow = shadow) }
             itemsIndexed(rows) { index, row ->
                 when (row) {
                     is AgendaRow.Day -> DayHeadingRow(context, row.day, today, shadow)
                     is AgendaRow.Week -> MarkRow("Week ${row.week} of ${row.year}", WidgetColors.muted, null, shadow)
-                    is AgendaRow.Event -> EventRow(context, row.shown, clock24, today, shadow, due[index])
+                    is AgendaRow.Event -> EventRow(context, row.shown, row.day, clock24, shadow, due[index])
                 }
             }
         }
@@ -236,10 +254,12 @@ private fun LazyListScope.deadlineSectionItems(section: DeadlineSection, width: 
     }
     if (section.rings) {
         item {
+            // The rings share out the row, so a title gets the room there is.
+            val tile = ringTileWidth(width.value, section.shown.size, LIST_RING_GAP, LIST_RING_TILE)
             Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 section.shown.forEach { d ->
                     Box(modifier = GlanceModifier.defaultWeight(), contentAlignment = Alignment.TopCenter) {
-                        DeadlineRingTile(d, LIST_RING_TILE.dp, RING_MAX.dp, shadow, selected)
+                        DeadlineRingTile(d, tile.dp, RING_MAX.dp, shadow, selected)
                     }
                 }
             }
@@ -291,13 +311,14 @@ private fun MarkRow(text: String, color: androidx.compose.ui.graphics.Color, tim
 }
 
 /**
- * @description An event: its start time (none for all-day) and title, in its calendar's colour.
+ * @description An event: its time under this day ([eventTimeText]) and title, in its calendar's colour.
+ * @param day - the day the row is listed under
  * @param deadline - when this is a deadline on its due day, the deadline (its countdown shows)
  */
 @Composable
-private fun EventRow(context: Context, s: Shown, clock24: Boolean, today: LocalDate, shadow: Boolean, deadline: DeadlineShown?) {
+private fun EventRow(context: Context, s: Shown, day: LocalDate, clock24: Boolean, shadow: Boolean, deadline: DeadlineShown?) {
     val o = s.occurrence
     val color = calendarColor(s.entry.color)
-    val time = if (o.allDay || o.start.isBefore(today)) null else clockText(o.startMinutes ?: 0, clock24)
+    val time = eventTimeText(o, day, clock24)
     MarkRow(s.entry.event.title, color, time, shadow, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)), deadline)
 }

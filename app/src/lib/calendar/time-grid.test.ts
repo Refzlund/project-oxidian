@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import type { Occurrence } from '@oxidian/calendar'
+import { lastsADay, type Occurrence } from '@oxidian/calendar'
 import type { Placed } from './entries'
-import { layoutDay, snapMinutes } from './time-grid'
+import { allDayRow, layoutDay, snapMinutes } from './time-grid'
 
 const occ = (start: string, startMinutes: number | null, end: string, endMinutes: number | null): Occurrence => ({
 	original: start,
@@ -49,6 +49,29 @@ describe('one day of the time grid', () => {
 
 	test('all-day occurrences are not blocks', () => {
 		expect(layoutDay([placed('holiday', occ(D, null, D, null))], D)).toEqual([])
+	})
+
+	test('a timed event of a day or more is not a block but an all-day chip, timed at its ends', () => {
+		// The owner's Poland trip: Fri 25 Dec 03:00 to Fri 1 Jan 11:00.
+		const trip = placed('trip', occ('2026-12-25', 180, '2027-01-01', 660))
+		for (const day of ['2026-12-25', '2026-12-28', '2027-01-01']) expect(layoutDay([trip], day)).toEqual([])
+		expect(allDayRow([trip], '2026-12-25').map((c) => [c.from, c.until])).toEqual([[180, null]])
+		expect(allDayRow([trip], '2026-12-28').map((c) => [c.from, c.until])).toEqual([[null, null]])
+		expect(allDayRow([trip], '2027-01-01').map((c) => [c.from, c.until])).toEqual([[null, 660]])
+		// An all-day one is a chip with no times.
+		expect(allDayRow([placed('holiday', occ(D, null, D, null))], D).map((c) => [c.from, c.until])).toEqual([[null, null]])
+	})
+
+	test('a day is the line: under 24 hours across midnight stays a block, 24 hours exactly does not', () => {
+		const night = placed('night', occ('2026-12-10', 1320, D, 1200))
+		expect(lastsADay(night.occ)).toBe(false)
+		expect(layoutDay([night], D).map((b) => [b.top, b.bottom])).toEqual([[0, 1200]])
+		expect(allDayRow([night], D)).toEqual([])
+		const whole = placed('whole', occ('2026-12-10', 600, D, 600))
+		expect(lastsADay(whole.occ)).toBe(true)
+		expect(layoutDay([whole], D)).toEqual([])
+		expect(lastsADay(occ('2026-12-10', 600, D, 599))).toBe(false)
+		expect(lastsADay(occ(D, null, D, null))).toBe(false)
 	})
 
 	test('dragging snaps to 15 minutes within the day', () => {

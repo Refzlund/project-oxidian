@@ -52,6 +52,7 @@ class TextFileViewStandIn {
 		return this.data ?? ''
 	}
 	setViewData(_data: string, _clear: boolean) {}
+	onPaneMenu(_menu: unknown, _source: string) {}
 	clear() {}
 	setEphemeralState(_state: unknown) {}
 	async onRename(_file: TFile) {}
@@ -220,6 +221,14 @@ mock.module('obsidian', () => ({
 }))
 mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
 mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+/** This device's formula bar choice (`formula-bar.svelte.ts`, whose rune can't run here): shown until switched. */
+const deviceBar = {
+	shown: true,
+	toggle() {
+		this.shown = !this.shown
+	}
+}
+mock.module('./formula-bar.svelte', () => ({ formulaBarOf: () => deviceBar }))
 
 const { SheetView, tellHeldSaves } = await import('./view')
 
@@ -306,7 +315,7 @@ async function openView(notes: Record<string, string>, name: string, prepare?: (
 	const vault = into ?? fakeApp(notes)
 	// (What the device had before this opening: its storage, say.)
 	prepare?.(vault.app)
-	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
+	const plugin = { app: vault.app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
 	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
 	await view.onOpen()
 	vault.watch(view)
@@ -325,6 +334,75 @@ describe('the selection’s sum', () => {
 		const host = session.host as { showsSum?: boolean; setStatus?: unknown }
 		expect(host.showsSum).toBe(true)
 		expect(host.setStatus).toBeUndefined()
+	})
+})
+
+describe('the colour pickers’ memory', () => {
+	// Mutant killed: the view's host made without the plugin's colour host (its pickers would have no tabs).
+	test('the view’s pickers keep the tab last shown on the device', async () => {
+		const { vault, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const host = session.host as { colors?: { setTab(tab: string): void } }
+		host.colors!.setTab('vibrant')
+		expect(vault.app.loadLocalStorage('oxidian-color-tab')).toBe('vibrant')
+	})
+})
+
+describe('the View toggles', () => {
+	/** A menu as Obsidian's builds it: each item's title, section, tick and click. */
+	function menuStandIn() {
+		const items: { title: unknown; section: string; checked: boolean | null; click: () => void }[] = []
+		const menu = {
+			items,
+			addItem(build: (item: unknown) => void) {
+				const made = { title: '' as unknown, section: '', checked: null as boolean | null, click: () => {} }
+				const item = {
+					setTitle: (title: unknown) => ((made.title = title), item),
+					setIcon: () => item,
+					setSection: (section: string) => ((made.section = section), item),
+					setChecked: (checked: boolean) => ((made.checked = checked), item),
+					setDisabled: () => item,
+					onClick: (run: () => void) => ((made.click = run), item)
+				}
+				build(item)
+				items.push(made)
+				return menu
+			}
+		}
+		return menu
+	}
+
+	test('the pane’s “More options” menu offers them, ticked while shown, and a click switches one (mutant: left out of the pane menu)', async () => {
+		deviceBar.shown = true
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const menu = menuStandIn()
+		view.onPaneMenu(menu as never, 'more-options')
+		const toggles = menu.items.filter((item) => item.section === 'view')
+		expect(toggles.map((item) => `${String(item.title)}: ${item.checked}`)).toEqual(['Show gridlines: true', 'Show headings: true', 'Show formula bar: true'])
+		toggles[0].click()
+		expect(session.spreadsheet.sheets[0].gridlines).toBe(false)
+		toggles[2].click()
+		expect(deviceBar.shown).toBe(false)
+		deviceBar.shown = true
+	})
+
+	test('the palette lists them as spreadsheet commands, acting on the spreadsheet in the active pane (mutant: not listed)', async () => {
+		deviceBar.shown = true
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const { registerSheetCommands } = await import('./palette')
+		const commands: { id: string; name: string; checkCallback(checking: boolean): boolean }[] = []
+		registerSheetCommands({ app: { workspace: { getActiveViewOfType: () => view } }, addCommand: (command: (typeof commands)[number]) => commands.push(command) } as never)
+		const command = (id: string) => commands.find((c) => c.id === `spreadsheet-${id}`)!
+		expect(['toggle-gridlines', 'toggle-headings', 'toggle-formula-bar'].map((id) => command(id).name)).toEqual([
+			'Spreadsheet: toggle gridlines',
+			'Spreadsheet: toggle headings (row numbers and column letters)',
+			'Spreadsheet: toggle formula bar'
+		])
+		expect(command('toggle-headings').checkCallback(true)).toBe(true)
+		command('toggle-headings').checkCallback(false)
+		expect(session.spreadsheet.sheets[0].headings).toBe(false)
+		command('toggle-formula-bar').checkCallback(false)
+		expect(deviceBar.shown).toBe(false)
+		deviceBar.shown = true
 	})
 })
 

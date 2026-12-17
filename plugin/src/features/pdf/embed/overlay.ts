@@ -2,8 +2,11 @@ import type { DrawingElement } from '@oxidian/drawing/model'
 import { isPath, isStroke } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
+import { arcPathD, isArc } from '../../drawings/ellipse-arc'
 import { highlighterPaint } from '../../drawings/paper'
+import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
+import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
 import type { PageMarks } from './layers'
 
@@ -76,6 +79,12 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
 		return
 	}
+	if (isPath(el) && el.closed) {
+		// A closed line: a polygon, filled by the even-odd rule as the editor fills it (`drawings/polygon.ts`).
+		const corners = el.points.map((p) => ({ x: el.x + p[0], y: el.y + p[1] }))
+		make(doc, 'path', { d: closedPathD(corners), fill: fillCss(el.fill), 'fill-rule': 'evenodd', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		return
+	}
 	if (isPath(el)) {
 		const points = el.points.map((p) => `${el.x + p[0]},${el.y + p[1]}`).join(' ')
 		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
@@ -98,6 +107,12 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			break
 		}
 		case 'ellipse':
+			// A slice: the editor's own outline (`drawings/ellipse-arc.ts`); an arc, only the curve, is never filled.
+			if (isArc(el)) {
+				const d = arcPathD(el.w, el.h, el.arcFrom ?? 0, el.arcSweep as number, !!el.arcOpen)
+				make(doc, 'path', { d, transform: `translate(${el.x} ${el.y})`, ...paint, fill: el.arcOpen ? 'none' : paint.fill, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+				break
+			}
 			make(doc, 'ellipse', { cx: el.x + el.w / 2, cy: el.y + el.h / 2, rx: box.width / 2, ry: box.height / 2, ...paint }, g)
 			break
 		case 'diamond':
@@ -115,9 +130,12 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			}
 	}
 	if (typeof el.text === 'string' && el.text.trim()) {
-		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height) }, g)
+		// A text box sized to its text was measured as the editor renders it (Markdown, maths typeset, its font):
+		// its source, shown here, is laid out a line per line, never wrapped or cut at that size.
+		const unwrapped = isAutoSized(el)
+		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped ? { overflow: 'visible' } : {}) }, g)
 		const div = doc.createElement('div')
-		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}`
+		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : ''}`
 		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
 		div.style.color = el.type === 'text' ? stroke : strokeCss(el.textColor ?? el.stroke)
 		div.textContent = el.text

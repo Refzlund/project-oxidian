@@ -2,6 +2,7 @@ import { pictureStyles, type PictureStyle } from '../features/image-properties/p
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
+import { savedPaletteOf } from '../shared/color-palette'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 import { fractionSizes, typedTimesSigns, type FractionSize, type TypedTimesSign } from '../features/math/notation-symbols'
@@ -150,6 +151,8 @@ export interface DrawingsSettings {
 	mindLineOpacity: number
 	/** The person's own brushes, picked from the pen's style menu (`drawings/brushes.ts`). */
 	brushes: SavedBrush[]
+	/** A selection box selects only what's wholly inside it, rather than anything it touches. */
+	marqueeContains: boolean
 }
 
 export interface SpreadsheetsSettings {
@@ -163,6 +166,15 @@ export interface SpreadsheetsSettings {
 	fillLists: string
 	/** A faint Flash Fill preview shows under the second example typed in a column. */
 	flashFillPreview: boolean
+}
+
+/** What the colour pickers keep for the person (`shared/color-tabs.ts`); the tab last shown is the device's, not here. */
+export interface ColorsSettings {
+	/**
+	 * My Palette: the person's own colours, each `#rrggbb` or a theme colour's name, in the order added
+	 * (`shared/color-palette.ts`).
+	 */
+	palette: string[]
 }
 
 export const pdfThemeModes = ['theme', 'original', 'sepia'] as const
@@ -330,6 +342,7 @@ export interface OxidianSettings {
 	textStyles: TextStylesSettings
 	drawings: DrawingsSettings
 	spreadsheets: SpreadsheetsSettings
+	colors: ColorsSettings
 	autoScroll: AutoScrollSettings
 	pdf: PdfSettings
 	comments: CommentsSettings
@@ -433,7 +446,8 @@ export const defaultSettings: OxidianSettings = {
 		// (The text colour at 40%: `singleColour`, as a name and an opacity.)
 		mindLineColour: 'default',
 		mindLineOpacity: 40,
-		brushes: []
+		brushes: [],
+		marqueeContains: false
 	},
 	spreadsheets: {
 		enabled: true,
@@ -442,6 +456,7 @@ export const defaultSettings: OxidianSettings = {
 		fillLists: '',
 		flashFillPreview: true
 	},
+	colors: { palette: [] },
 	autoScroll: { enabled: true },
 	// Arthur's choices (Docs/PDFs (design).md): companions hidden (2026-12-12); pages in their original colours in
 	// every theme, as any PDF reader shows them, with only what's around them following the theme (2026-12-16).
@@ -524,6 +539,10 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
+		// (Each colour checked on its own: one that doesn't read doesn't lose the others.) The drawings' kept
+		// colours (`drawings.colorPicks`, before My Palette) join it after its own, in the order they were shown;
+		// the drawing settings no longer hold them, so the next save keeps them here alone.
+		colors: { palette: savedPaletteOf([...listIn(data.colors, 'palette'), ...listIn(data.drawings, 'colorPicks')]) },
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
 		pdf: section(withOriginalPages(withEmbedLayerKinds(data.pdf)), defaultSettings.pdf, {
 			embedLayers: (v) => isRecord(v) && embedKinds.every((kind) => typeof v[kind] === 'string'),
@@ -601,6 +620,16 @@ function withOriginalPages(saved: unknown): unknown {
 
 /** A check that a saved value is one of a list's. */
 const oneOf = (values: readonly unknown[]) => (v: unknown) => values.includes(v)
+
+/**
+ * @description A list saved in a section, or none.
+ * @param saved - the section as read from data.json
+ * @param key - the list's name in it
+ */
+function listIn(saved: unknown, key: string): unknown[] {
+	const list = isRecord(saved) ? saved[key] : undefined
+	return Array.isArray(list) ? list : []
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)

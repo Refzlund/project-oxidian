@@ -25,6 +25,7 @@ import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
 import { openCommentsPanel } from '../comments/components/open-panel'
+import { pluginColorHost } from '../../shared/color-host'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
@@ -151,6 +152,11 @@ export class InlineDrawing {
 				plugin.settings.data.drawings.brushes = brushes
 				plugin.settings.changed()
 			},
+			saveSettings: (change) => {
+				Object.assign(plugin.settings.data.drawings, change)
+				plugin.settings.changed()
+			},
+			colors: pluginColorHost(plugin),
 			sheetChart: (note, name) => findSheetChart(plugin.app, note, name, source.path),
 			openLink: (href, newTab) => openLink(plugin.app, href, source.path, newTab),
 			embedLink: (path) => embedLink(plugin.app, path, source.path),
@@ -186,7 +192,7 @@ export class InlineDrawing {
 		this.#session.file = source.path
 		this.#session.path = source.path
 		this.#scope = new Scope(plugin.app.scope)
-		registerShortcuts(this.#scope, this.#session, plugin.app.scope)
+		registerShortcuts(this.#scope, this.#session, plugin.app.scope, { find: true })
 		this.#session.options = drawingOptions(plugin.settings.data)
 		// (As the drawing view does: a setting changed while the note is open, new mind maps' defaults say, applies at once.)
 		this.#settingsOff = plugin.settings.onChange(() => (this.#session.options = drawingOptions(plugin.settings.data)))

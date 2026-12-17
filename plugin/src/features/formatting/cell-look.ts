@@ -181,23 +181,3 @@ export function cellStyleParts(style: CellStyleFields): string[] {
 
 /** Whether a cell look draws anything (an empty `cell` is left out of a style). */
 export const hasCellLook = (look: CellLook | undefined): look is CellLook => !!look && Object.keys(look).length > 0
-
-/**
- * The text colour that reads on a `#hex` fill: black on a light one, white on a dark one. Undefined for a
- * theme colour (drawn as a light tint the theme's own text reads on) and a fill under half opacity.
- *
- * → A spreadsheet's fills are picked for its black text, so in a dark theme a pasted pale fill under the
- *   theme's light text can't be read; the cell's own text colour (a mark's colour) still wins.
- */
-export function textOnFill(fill: string): string | undefined {
-	const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:\/(\d{1,3}))?$/i.exec(fill)
-	if (!m || (m[4] !== undefined && Number(m[4]) < 50)) return undefined
-	// Relative luminance (WCAG): each channel made linear, weighted by how bright it looks.
-	const linear = (hex: string) => {
-		const c = Number.parseInt(hex, 16) / 255
-		return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-	}
-	const luminance = 0.2126 * linear(m[1]) + 0.7152 * linear(m[2]) + 0.0722 * linear(m[3])
-	// (Where black and white text contrast equally: (L + 0.05) * (L + 0.05) = 1.05 * 0.05.)
-	return luminance > 0.179 ? '#000000' : '#ffffff'
-}

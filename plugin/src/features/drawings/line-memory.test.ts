@@ -31,6 +31,12 @@ describe('the last line’s look', () => {
 		expect(touchedLine([rect, a, b], [rect, { ...a, x: 40 }, restyled])).toBe(restyled)
 	})
 
+	test('closing a line into a polygon teaches nothing (it drops the ends and route the next arrow would keep)', () => {
+		const a = arrow('a', { stroke: 'red', endHead: 'arrow', route: 'elbow' })
+		const closed: PathElement = { ...a, closed: true, endHead: undefined, route: undefined }
+		expect(touchedLine([rect, a], [rect, closed])).toBeNull()
+	})
+
 	test('several new lines at once (a pasted or inserted diagram) teach nothing; several restyled alike do', () => {
 		expect(touchedLine([rect], [rect, arrow('a', { strokeStyle: 'dotted' }), arrow('b')])).toBeNull()
 		expect(touchedLine([rect], [rect, arrow('a'), arrow('b')])).toBeNull()

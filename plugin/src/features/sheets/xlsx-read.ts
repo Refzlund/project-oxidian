@@ -552,7 +552,12 @@ function readSheetLayout(root: XmlElement, sheet: SheetData, palette: ExcelPalet
 	if (Object.keys(rows).length) sheet.rows = rows
 	if (hiddenRows.size) sheet.hiddenRows = [...hiddenRows].sort((a, b) => a - b)
 
-	const pane = child(child(child(root, 'sheetViews'), 'sheetView'), 'pane')
+	const view = child(child(root, 'sheetViews'), 'sheetView')
+	// (Excel writes `0`; the schema's boolean also allows `false`.)
+	const off = (name: string) => attr(view, name) === '0' || attr(view, name) === 'false'
+	if (off('showGridLines')) sheet.gridlines = false
+	if (off('showRowColHeaders')) sheet.headings = false
+	const pane = child(view, 'pane')
 	const state = attr(pane, 'state')
 	if (state === 'frozen' || state === 'frozenSplit') {
 		const frozenRows = Math.round(Number(attr(pane, 'ySplit') ?? 0))

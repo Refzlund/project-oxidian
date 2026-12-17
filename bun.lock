@@ -12,7 +12,7 @@
     },
     "app": {
       "name": "@oxidian/app",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "dependencies": {
         "@oxidian/calendar": "workspace:*",
         "@oxidian/drawing": "workspace:*",
@@ -92,6 +92,7 @@
       "name": "@oxidian/notes",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/protocol": "workspace:*",
         "yjs": "^13.6.33",

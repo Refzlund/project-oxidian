@@ -7,7 +7,7 @@
 	drawing editor, the spreadsheet's style bar and the calendar's event colour all draw their swatches with it.
 */
 
-import { opacityLevels } from './colors'
+import { opacityLevels, strokeCss, withAlpha } from './colors'
 import { section, svgEl, type PickerSection } from './visual-picker'
 
 /** One swatch: the value picked, its name (tooltip and screen readers), and the CSS colour drawn. */
@@ -16,8 +16,14 @@ export interface SwatchChoice {
 	value: string
 	/** The colour's name, such as "Red" or "No fill". */
 	label: string
-	/** The CSS colour the swatch is filled with (ignored for `none`). */
+	/** The CSS colour the swatch is filled with (ignored for `none`, `add` and `pipette`). */
 	css: string
+	/** Takes the swatch's colour away (one of the person's own, `color-palette.ts`); see `PickerOption.remove`. */
+	remove?: () => void
+	/** Picking it does something rather than choosing it ("Add colour…"); see `PickerOption.action`. */
+	action?: boolean
+	/** Drawn with a small plus: a colour picking adds (to one's own colours). */
+	plus?: boolean
 }
 
 /**
@@ -33,22 +39,33 @@ export function swatchSection(choices: readonly SwatchChoice[], now: () => strin
 		title,
 		columns: 6,
 		cell: { w: 30, h: 30 },
-		options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c) })),
+		options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c), remove: c.remove, action: c.action })),
 		isOn: (v) => now() === v,
 		pick
 	})
 }
 
+/** Lucide's pipette, in its 24 × 24 box. */
+const pipetteGlyph = ['m2 22 1-1h3l9-9', 'M3 21v-3l9-9', 'm15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z']
+
 /**
  * Draws one swatch centred in a `w` × `h` cell: the ring (shown when chosen or hovered) round a filled disc.
  * `none` is drawn crossed out; `custom` (the system's colour picker) as a little colour wheel until a custom
- * colour is chosen, then as that colour.
+ * colour is chosen, then as that colour; `add` (a colour added to one's own, `color-tabs.ts`) as a plus in a
+ * dashed circle; `pipette` (a colour taken from the screen, `color-tabs.ts`) as a pipette. A swatch with
+ * `plus` has a small plus in its corner.
  */
 export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice) {
 	svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
-	if (c.value === 'none') {
+	if (c.value === 'pipette') {
+		const glyph = svgEl('g', { class: 'oxidian-picker-tool-glyph', transform: `translate(${w / 2 - 8} ${h / 2 - 8}) scale(${16 / 24})` }, g)
+		for (const d of pipetteGlyph) svgEl('path', { d }, glyph)
+	} else if (c.value === 'none') {
 		svgEl('circle', { class: 'oxidian-picker-swatch is-none', cx: w / 2, cy: h / 2, r: 8.5 }, g)
 		svgEl('line', { class: 'oxidian-picker-swatch-slash', x1: w / 2 - 6, y1: h / 2 + 6, x2: w / 2 + 6, y2: h / 2 - 6 }, g)
+	} else if (c.value === 'add') {
+		svgEl('circle', { class: 'oxidian-picker-swatch is-add', cx: w / 2, cy: h / 2, r: 8.5 }, g)
+		svgEl('path', { class: 'oxidian-picker-swatch-plus', d: `M${w / 2 - 4.5},${h / 2} H${w / 2 + 4.5} M${w / 2},${h / 2 - 4.5} V${h / 2 + 4.5}` }, g)
 	} else if (c.value === 'custom' && !c.css) {
 		const hues = ['#e5484d', '#f5a524', '#f7d61c', '#30a46c', '#0091ff', '#8e4ec6']
 		const r = 8.5
@@ -58,6 +75,10 @@ export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice
 			svgEl('path', { d: `M${w / 2},${h / 2} L${w / 2 + r * Math.cos(a0)},${h / 2 + r * Math.sin(a0)} A${r},${r} 0 0,1 ${w / 2 + r * Math.cos(a1)},${h / 2 + r * Math.sin(a1)} Z`, style: `fill: ${hue}; stroke: none` }, g)
 		})
 	} else svgEl('circle', { class: 'oxidian-picker-swatch', cx: w / 2, cy: h / 2, r: 8.5, style: `fill: ${swatchFill(c.css)}` }, g)
+	if (c.plus) {
+		svgEl('circle', { class: 'oxidian-picker-swatch-badge', cx: w / 2 + 6.5, cy: h / 2 + 6.5, r: 4.5 }, g)
+		svgEl('path', { class: 'oxidian-picker-swatch-plus', d: `M${w / 2 + 4.5},${h / 2 + 6.5} H${w / 2 + 8.5} M${w / 2 + 6.5},${h / 2 + 4.5} V${h / 2 + 8.5}` }, g)
+	}
 }
 
 /**
@@ -91,6 +112,16 @@ export function opacitySection(cssAt: (alpha: number) => string, now: () => numb
 		isOn: (v) => now() === v,
 		pick
 	})
+}
+
+/**
+ * The opacity row while there is no colour to fade ("No fill", no colour of its own): there, so the picker
+ * doesn't change size when a colour is picked, but dimmed and doing nothing, its title saying why.
+ *
+ * @param title - Says what the row waits for: "Opacity (needs a fill)".
+ */
+export function idleOpacitySection(title: string): PickerSection<unknown> {
+	return { ...opacitySection((alpha) => strokeCss(withAlpha('default', alpha)), () => -1, () => {}, title), disabled: true }
 }
 
 /** Size of a checkerboard square, in picker units. */

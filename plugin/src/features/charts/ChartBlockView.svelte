@@ -12,6 +12,7 @@
 	import type { ChartBlockState } from './chart-block.svelte'
 	import type { ChartDefinition } from './definition'
 	import type { PointInfo } from './interaction'
+	import type { ColorHost } from '../../shared/color-tabs'
 	import { columnName } from '../sheets/address'
 
 	interface Props {
@@ -26,9 +27,11 @@
 		onCancel: () => void
 		/** A point was clicked or chosen with Enter (not tapped, which shows its values): its cell, if the data is a sheet's. */
 		onPoint?: (info: PointInfo, newTab: boolean) => void
+		/** The colour tabs' memory, for the series colours (`shared/color-tabs.ts`). */
+		colors?: ColorHost
 	}
 
-	let { block, onEdit, onChange, onDone, onCancel, onPoint }: Props = $props()
+	let { block, onEdit, onChange, onDone, onCancel, onPoint, colors }: Props = $props()
 
 	const data = $derived(block.data)
 	const table = $derived(data && 'table' in data ? data.table : null)
@@ -90,6 +93,7 @@
 					numericColumns={block.numeric}
 					sources={{ range: true, tables: block.tables, rows: true }}
 					showHeight
+					{colors}
 				/>
 			</div>
 			<div class="oxidian-chart-block-done">

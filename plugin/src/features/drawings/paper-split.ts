@@ -61,13 +61,15 @@ const themed = (value: string): boolean => {
 /**
  * Whether an element would look different over paper than beside it, and can be drawn twice: a highlighter
  * (its palette and blend follow the paper), or a stroke, shape or line without text whose line or fill is a
- * named colour (a line's open end is filled with the background, so a line with ends counts too). A custom
+ * named colour (a line's open end is filled with the background, so a line with ends counts too; a closed
+ * line's fill counts as a shape's). A custom
  * `#rrggbb` colour is the same everywhere, so such an element is drawn once.
  */
 export function followsPaper(el: DrawingElement): boolean {
 	if (el.text) return false
 	if (isStroke(el)) return !!el.highlighter || themed(el.stroke ?? 'default') || (el.fill !== undefined && themed(el.fill))
-	if (isPath(el)) return themed(el.stroke ?? 'default') || !!(el.startHead && el.startHead !== 'none') || !!(el.endHead && el.endHead !== 'none')
+	// (A closed line, a polygon, is filled as a shape is: its fill follows the paper too.)
+	if (isPath(el)) return themed(el.stroke ?? 'default') || !!(el.startHead && el.startHead !== 'none') || !!(el.endHead && el.endHead !== 'none') || (!!el.closed && el.fill !== undefined && themed(el.fill))
 	if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') return themed(el.stroke ?? 'default') || (el.fill !== undefined && themed(el.fill))
 	return false
 }

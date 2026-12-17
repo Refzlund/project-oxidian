@@ -1,6 +1,6 @@
-import { drawingBlock, type ParsedDrawing } from '@oxidian/drawing/format'
+import { drawingBlock, orderedTexts, type ParsedDrawing } from '@oxidian/drawing/format'
 import { textsOf } from '@oxidian/drawing/model'
-import { companionTextEnd, companionTextStart } from '../core/companion'
+import { companionTextEnd, companionTextStart, findFencedBlocks } from '../core/companion'
 
 /*
 	──────────────────────────────
@@ -42,8 +42,31 @@ export interface TextBoxesNote {
  */
 export function textBoxesNote(companionText: string | null, drawing: ParsedDrawing): TextBoxesNote | null {
 	const texts = textsOf(drawing)
-	if (!texts.some((el) => /\{\{|=/.test(el.text as string))) return null
+	if (!mayShowValues(texts)) return null
 	const note = (companionText ?? '').replace(textSection, '').trimEnd()
 	const head = note ? `${note}\n\n` : ''
 	return { text: `${head}${drawingBlock({ version: drawing.version, elements: texts })}\n`, blockFrom: head.length }
+}
+
+/** Whether some text could show a value or an answer: a `{{` or an `=` in it. */
+const mayShowValues = (texts: readonly { text?: unknown }[]) => texts.some((el) => /\{\{|=/.test(el.text as string))
+
+/**
+ * What Variables reads in `textBoxesNote`'s note, and nothing else: the companion's own text (its properties and
+ * words), then each box's id and text in reading order. Equal keys give equal values, so a change that leaves
+ * it the same needs nothing worked out again.
+ *
+ * → KEY: a box's size, place and look are left out. Text boxes size themselves to their text, so every edit
+ *   also writes a new `w`/`h`, and each write would otherwise work out every value and draw every box again.
+ *   A move that changes the reading order still changes the key.
+ * → NOTE: the companion's own `oxidian-pdf` block is left out with its text section: it holds the same
+ *   boxes' places, and Variables reads it as code, never as values.
+ * @returns null exactly when `textBoxesNote` is
+ */
+export function textBoxesKey(companionText: string | null, drawing: ParsedDrawing): string | null {
+	const texts = orderedTexts(drawing)
+	if (!mayShowValues(texts)) return null
+	let own = (companionText ?? '').replace(textSection, '')
+	for (const block of findFencedBlocks(own).reverse()) own = own.slice(0, block.from) + own.slice(block.to)
+	return JSON.stringify([own, texts.map((el) => [el.id, el.text])])
 }
