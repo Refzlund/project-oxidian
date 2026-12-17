@@ -45,8 +45,8 @@ const val STRIP_BAR_GAP = 14f
 
 /**
  * A bar row's and a bar tile's margin inside its own box, dp, each side: the room between a selected one's
- * block and its text and bar (Glance's rounded corners clip what reaches them). Kept when not selected, so
- * selecting moves nothing; the strip takes it out of the gap between tiles, which stays [STRIP_BAR_GAP].
+ * outline and its text and bar. Kept when not selected, so selecting moves nothing; the strip takes it out of
+ * the gap between bar tiles, which stays [STRIP_BAR_GAP].
  */
 const val TILE_PAD = 4f
 
@@ -202,8 +202,9 @@ fun ringLabel(d: DeadlineShown): String = if (d.overdue) "${-d.daysLeft}d!" else
 /* ── Taps ───────────────────────────────────────────────── */
 
 /**
- * How strongly a selected deadline's own colour fills what's behind it (alpha, 0 to 255): the design's selected
- * chip (`${color}55`), used for the month's chips and the list widget's and strip's bars and rings alike.
+ * How strongly a selected month chip is filled with its deadline's own colour (alpha, 0 to 255): the design's
+ * selected chip (`${color}55`). The list widget's and strip's bars and rings get an outline instead
+ * (DeadlineKit's `selectedLook`), as a fill there sat under their text.
  */
 const val SELECTED_ALPHA = 0x55
 

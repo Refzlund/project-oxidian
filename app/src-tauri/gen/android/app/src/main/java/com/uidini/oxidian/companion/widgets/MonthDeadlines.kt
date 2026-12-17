@@ -267,6 +267,15 @@ fun monthMarks(
 /* ── Selection and chips ──────────────────────────────── */
 
 /**
+ * @description The deadlines the month widget draws: every present one, or none when its "Show deadlines"
+ * (`DeadlineOptions.show`) is off, which leaves no flag, tint, lane, selection or chip row.
+ * @param present - the present deadlines (`CalendarModel.deadlines`)
+ * @param options - the widget's deadline options
+ */
+fun monthDeadlines(present: List<MonthDeadline>, options: DeadlineOptions): List<MonthDeadline> =
+    if (options.show) present else emptyList()
+
+/**
  * @description The deadline selected when none is stored: the most pressing upcoming one (the first that isn't
  * overdue and is due today or later; the list is by due day), else the first.
  * → GOTCHA: an entry running now that began before today ("Now", a trip under way) sorts ahead of every upcoming

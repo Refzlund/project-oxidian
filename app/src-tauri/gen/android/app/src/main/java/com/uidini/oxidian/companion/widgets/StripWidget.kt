@@ -37,7 +37,7 @@ import java.time.ZoneId
 	(title, countdown, bar from the left edge; the dot by the due date at the right), 4 or more as rings, or
 	rings always with "Always show rings". No background by default, so its light text has a shadow. Which
 	deadlines and which layout is decided in DeadlineLayout.kt (`pickDeadlines`, `stripLayout`). A tap selects
-	a deadline (kept per widget, drawn on a block in its own colour); a tap on the selected one opens its entry.
+	a deadline (kept per widget, drawn with a light outline); a tap on the selected one opens its entry.
 */
 
 /** The size a generated picker preview is drawn for: the design's row, 386 by 92 dp. */

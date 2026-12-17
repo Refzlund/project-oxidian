@@ -155,6 +155,19 @@ class MonthDeadlinesTest {
     }
 
     @Test
+    fun showDeadlinesOffLeavesTheMonthWithoutAnyDeadline() {
+        assertEquals(list, monthDeadlines(list, DeadlineOptions()))
+        val off = monthDeadlines(list, DeadlineOptions(show = false))
+        assertEquals(emptyList<MonthDeadline>(), off)
+        // With none: no flag or tint in either style, no selection, no chip row.
+        val days = monthDays(YearMonth.of(2026, 12), 1)
+        assertEquals(MonthMarks.NONE, monthMarks(off, days.first(), days.last(), today, zone, lanes = false, selected = null))
+        assertEquals(MonthMarks.NONE, monthMarks(off, days.first(), days.last(), today, zone, lanes = true, selected = null))
+        assertNull(selectedDeadline("gifts", off, today))
+        assertFalse(chipRowShown(off.size, 300f))
+    }
+
+    @Test
     fun theDefaultSelectionIsTheMostPressingUpcomingDeadline() {
         assertEquals("gifts", defaultSelection(list, today))
         // With nothing upcoming, the first (most overdue) is selected.
