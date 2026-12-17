@@ -468,6 +468,8 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#live.changed()
 		}
 		await super.save(clear)
+		// (This view's reads of the file wait for its save, `#serial`: one telling of a change that landed mid-write comes
+		// after this.)
 		this.#diskText = written
 		this.#heldAtSave(written)
 		if (!this.#live) {
@@ -1104,6 +1106,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		const live = this.#live
 		if (!live || this.file?.path !== file.path) return
 		this.#writeData()
+		// (Read before: Obsidian telling of one change again, or this view's own save. Taken in once.)
+		if (text === this.#diskText) return
 		// Merged against what the file changed from, as this device saw it (`changedFrom`): a save of another pane of the
 		// note here, coming back, is no outside edit. What that pane holds back while holding for another device's change,
 		// taken in here as one, would be sent from here at the cells' places before that change, beside other records;
@@ -1163,6 +1167,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			// holds its sends, or a comment written. The sheet itself is merged above, and written into it next.)
 			const around = mergeAroundSheet(this.#onDisk, this.data, text)
 			if (around.lost.length) new Notice(`Oxidian: in ${this.file?.basename ?? 'this spreadsheet'}, ${around.lost.map((what) => (what.startsWith('property ') || what === 'what you wrote around the sheet' ? what : `“${what}”`)).join(', ')} ${around.lost.length > 1 ? 'were' : 'was'} changed here and elsewhere at the same moment: the other change was kept, and yours wasn't.`)
+			if (around.overruled.length) new Notice(`Oxidian: in ${this.file?.basename ?? 'this spreadsheet'}, you removed ${around.overruled.map((line) => `“${line}”`).join(', ')}, but ${around.overruled.length > 1 ? 'they were' : 'it was'} changed elsewhere at the same moment, so the change was kept.`)
 			this.data = around.text
 			this.#dirty = true
 			this.requestSave()

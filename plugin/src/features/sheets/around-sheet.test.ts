@@ -9,7 +9,7 @@ describe('what is around the sheet, merged', () => {
 	test('nothing of ours changed around it: theirs as it is, values section and all', () => {
 		const base = note(['a: 1'], 'x')
 		const theirs = note(['a: 2'], 'y', 'their prose')
-		expect(mergeAroundSheet(base, note(['a: 1'], 'mine'), theirs)).toEqual({ text: theirs, lost: [] })
+		expect(mergeAroundSheet(base, note(["a: 1"], "mine"), theirs)).toEqual({ text: theirs, lost: [], overruled: [] })
 	})
 
 	test('a property of ours and a property of theirs, each added at the end: both kept, the sheet block theirs', () => {
@@ -67,7 +67,7 @@ describe('what is around the sheet, merged', () => {
 		expect(beside.text).toContain('one\nTWO\nours after two\nthree\n')
 	})
 
-	test('every line named lost is absent from the result', () => {
+	test('in these clashes, every line named lost is absent from the result', () => {
 		const base = note(['a: 1'], 'x', 'one\ntwo\nthree\nfour')
 		const cases = [
 			[note(['a: 1'], 'x', 'one\nmine\nthree\nfour'), note(['a: 1'], 'x', 'one\ntheirs\nthree\nfour')],
@@ -80,6 +80,23 @@ describe('what is around the sheet, merged', () => {
 			const lines = merged.text.split('\n').map((line) => line.trim())
 			for (const line of merged.lost) expect(lines).not.toContain(line)
 		}
+	})
+
+	test('a clashing line of ours is named though the same text stands elsewhere in the result', () => {
+		const base = note([], 'x', 'one\n- a\ntwo\nthree')
+		const merged = mergeAroundSheet(base, note([], 'x', 'one\n- a\n- a\nthree'), note([], 'x', 'one\n- a\ntheirs\nthree'))
+		expect(merged.text).toContain('one\n- a\ntheirs\nthree\n')
+		expect(merged.lost).toEqual(['- a'])
+	})
+
+	test('a line we removed that they changed: their change is kept, and the line named', () => {
+		const base = note([], 'x', 'one\ntwo\nthree')
+		const merged = mergeAroundSheet(base, note([], 'x', 'one\nthree'), note([], 'x', 'one\nTWO\nthree'))
+		expect(merged.text).toContain('one\nTWO\nthree\n')
+		expect(merged.overruled).toEqual(['two'])
+		expect(merged.lost).toEqual([])
+		// (Removed on both sides, or only by us where they left it: nothing to name.)
+		expect(mergeAroundSheet(base, note([], 'x', 'one\nthree'), note([], 'x', 'one\nthree\nfour')).overruled).toEqual([])
 	})
 
 	test('a frontmatter one side took out whole leaves no empty one behind', () => {

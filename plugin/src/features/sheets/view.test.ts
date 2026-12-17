@@ -2863,6 +2863,41 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
+		test('a line she removed on disk while holding, that he changed: his change is kept, and she is told', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const prose = (line: string) => (text: string) => `${text}\n${line}\n`
+			const both = await steppedPair(prose('A note to review.')(records(true)), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.a.vault.outside('Budget', both.a.vault.disk('Budget').replace('A note to review.', 'A note, reviewed.'))
+			both.b.vault.outside('Budget', both.b.vault.disk('Budget').replace('\nA note to review.\n', '\n'))
+			await settle()
+			await oneByOne(both)
+			for (const side of [both.a, both.b]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(side.ytext.toString()).toContain('A note, reviewed.')
+			}
+			expect(notices.slice(told)).toEqual(['Oxidian: in Budget, you removed “A note to review.”, but it was changed elsewhere at the same moment, so the change was kept.'])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test('one change on disk told of twice is taken in once: a reader is told once its edit is not kept', async () => {
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.b.view.liveAttach({ changed: () => both.b.live.changed(), awareness: both.awareness[1], readOnly: true })
+			const edited = withTag(both.b.vault.disk('Budget'))
+			both.b.vault.outside('Budget', edited)
+			await settle()
+			// (Obsidian telling of the same change again: the file as it was.)
+			both.b.vault.outside('Budget', edited)
+			await settle()
+			expect(notices.slice(told)).toEqual(["Oxidian: you can only read Budget, so this change to it isn't kept."])
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
 		test('an outside edit that puts the file back as the view saved it, with no save between, is taken in too', async () => {
 			const both = await steppedPair(records(true), [2, 7], true)
 			both.b.session.type('C2', 'typed')

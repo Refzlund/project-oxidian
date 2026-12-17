@@ -11,7 +11,9 @@
 	  differently (theirs is kept, and ours named lost). Two properties added at the end on two sides are both kept.
 	→ KEY: the rest merges line by line (`mergeLines`): a line either side deleted goes, and what each side wrote is
 	  kept, theirs first, unless both replaced the same lines differently: then theirs is kept, and ours named lost.
-	→ KEY: what is named lost is only what isn't in the result: the same edit made on both sides names nothing.
+	→ KEY: what is named lost is a line of ours left out where both replaced lines, counted there (one they wrote there
+	  too isn't lost): the same edit made on both sides names nothing. A line we removed that they changed: their
+	  change is kept, and the line named (`overruled`).
 	→ KEY: the sheet block stands as one fixed line, the same on every side, so nothing merges into it; the values
 	  section is left out, as the view writes it afresh from the sheet (`writeSheetNote`).
 */
@@ -26,6 +28,8 @@ export interface AroundSheetMerge {
 	text: string
 	/** What of ours clashed with theirs and isn't in `text`, in words: `property tags`, or a line (trimmed). */
 	lost: string[]
+	/** Lines we removed that they changed, so their change was kept (trimmed). */
+	overruled: string[]
 }
 
 /** The line the sheet block stands as while merging: the same on every side. */
@@ -104,9 +108,10 @@ function writtenBefore(base: readonly string[], side: readonly string[], match: 
 /**
  * Three texts merged line by line (see the section note): a base line goes where either side deleted it; what each
  * side wrote before a base line is kept, theirs first, but where both replaced lines there, differently: theirs, and
- * ours lost. `null` when they differ too much to diff cheaply.
+ * ours lost (`lost`: each of ours not written by them there too). A base line we removed that they replaced is gone,
+ * their replacement kept: named in `overruled`. `null` when they differ too much to diff cheaply.
  */
-function mergeLines(base: string, ours: string, theirs: string, lost: string[]): string | null {
+function mergeLines(base: string, ours: string, theirs: string, lost: string[], overruled: string[]): string | null {
 	const o = splitLines(base)
 	const a = splitLines(ours)
 	const b = splitLines(theirs)
@@ -116,7 +121,6 @@ function mergeLines(base: string, ours: string, theirs: string, lost: string[]):
 	const mine = writtenBefore(o, a, ma)
 	const other = writtenBefore(o, b, mb)
 	const out: string[] = []
-	const dropped: string[] = []
 	for (let i = 0; i <= o.length; i++) {
 		const [ours, theirs] = [mine.lines.get(i) ?? [], other.lines.get(i) ?? []]
 		const same = ours.join('') === theirs.join('')
@@ -125,12 +129,26 @@ function mergeLines(base: string, ours: string, theirs: string, lost: string[]):
 		else if (!theirs.length || mine.pure.has(i) || other.pure.has(i)) out.push(...theirs, ...ours)
 		else {
 			out.push(...theirs)
-			dropped.push(...ours)
+			// (Lost by count, here: a line of ours they wrote here too isn't, one that only matches text elsewhere is.)
+			const written = theirs.map((line) => line.trim())
+			for (const line of ours.map((one) => one.trim())) {
+				const at = written.indexOf(line)
+				if (at >= 0) written.splice(at, 1)
+				else if (line && line !== sheetMark) lost.push(line)
+			}
 		}
 		if (i < o.length && ma[i] >= 0 && mb[i] >= 0) out.push(o[i])
 	}
-	const kept = new Set(out.map((line) => line.trim()))
-	for (const line of dropped.map((one) => one.trim())) if (line && line !== sheetMark && !kept.has(line)) lost.push(line)
+	// A base line both removed, where they wrote a replacement and we wrote none: we removed a line they changed.
+	const next = (match: Int32Array, from: number) => {
+		for (let i = from + 1; i < o.length; i++) if (match[i] >= 0) return i
+		return o.length
+	}
+	for (let j = 0; j < o.length; j++) {
+		if (ma[j] >= 0 || mb[j] >= 0 || !o[j].trim() || o[j].trim() === sheetMark) continue
+		const theirsAt = next(mb, j)
+		if (other.lines.get(theirsAt)?.length && !other.pure.has(theirsAt) && !mine.lines.get(next(ma, j))?.length) overruled.push(o[j].trim())
+	}
 	return out.join('')
 }
 
@@ -142,15 +160,16 @@ function mergeLines(base: string, ours: string, theirs: string, lost: string[]):
 export function mergeAroundSheet(base: string, ours: string, theirs: string): AroundSheetMerge {
 	const [was, mine, other] = [base, ours, theirs].map(around)
 	const lost: string[] = []
+	const overruled: string[] = []
 	const sameFront = JSON.stringify(mine.front) === JSON.stringify(was.front)
-	if (sameFront && mine.rest === was.rest) return { text: theirs, lost }
+	if (sameFront && mine.rest === was.rest) return { text: theirs, lost, overruled }
 	const front = sameFront ? other.front : (other.front ?? mine.front)
 	const body = sameFront ? (other.front?.body ?? []) : mergeProperties(was.front?.body ?? [], mine.front?.body ?? [], other.front?.body ?? [], lost)
 	// (A frontmatter left with nothing in it, where a side took it out whole, goes.)
 	const dropped = !body.length && (!mine.front || !other.front)
 	const head = front && !dropped ? front.open + body.join('') + front.close : ''
-	const rest = mergeLines(was.rest, mine.rest, other.rest, lost)
+	const rest = mergeLines(was.rest, mine.rest, other.rest, lost, overruled)
 	if (rest === null && mine.rest !== was.rest) lost.push('what you wrote around the sheet')
 	const block = findSheetBlocks(theirs)[0]
-	return { text: (head + (rest ?? other.rest)).replace(sheetMark, () => (block ? theirs.slice(block.from, block.to) : '')), lost }
+	return { text: (head + (rest ?? other.rest)).replace(sheetMark, () => (block ? theirs.slice(block.from, block.to) : '')), lost, overruled }
 }
