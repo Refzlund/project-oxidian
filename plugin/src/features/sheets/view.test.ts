@@ -2863,6 +2863,52 @@ describe('two people in one spreadsheet, live', () => {
 			for (const side of [both.a, both.b]) side.view.liveAttach(null)
 		})
 
+		test('an outside edit that puts the file back as the view saved it, with no save between, is taken in too', async () => {
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.b.session.type('C2', 'typed')
+			await settle()
+			await both.b.view.save()
+			const saved = both.b.vault.disk('Budget')
+			// The properties sidebar adds a property (taken in, not saved), then takes it out again.
+			both.b.vault.outside('Budget', withTag(saved))
+			await settle()
+			expect(both.b.ytext.toString()).toContain('tags: x')
+			both.b.vault.outside('Budget', saved)
+			await settle()
+			await drain(both)
+			for (const side of [both.a, both.b]) {
+				expect(side.ytext.toString()).not.toContain('tags: x')
+				expect(byRecord(side).name2).toEqual({ B: 'v2', C: 'typed' })
+			}
+			for (const side of [both.a, both.b]) side.view.liveAttach(null)
+		})
+
+		test("an outside edit landing while one pane's save is under way: the other pane takes in that edit only, not the cells the first holds", async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			const split = await secondPane(both.b, both.awareness[1])
+			both.b.session.type('C5', 'typed while holding')
+			await settle()
+			// The properties sidebar writes while her first pane's save is under way: both panes read the file after both.
+			both.b.vault.state.duringWrite = async () => both.b.vault.outside('Budget', withTag(both.b.vault.disk('Budget')))
+			await both.b.view.save()
+			await settle()
+			await oneByOne(both)
+			for (const side of [both.a, both.b, split]) {
+				expect(side.ytext.toString()).toBe(both.a.ytext.toString())
+				expect(side.ytext.toString()).toContain('tags: x')
+				expect(byRecord(side).name4).toEqual({ B: 'v4' })
+				expect(byRecord(side).name5).toEqual({ B: 'v5', C: 'typed while holding' })
+			}
+			expect(notices.slice(told)).toEqual([])
+			for (const side of [both.a, both.b, split]) side.view.liveAttach(null)
+		})
+
 		test('an outside edit that puts the file back as an earlier save of the view is taken in, not passed over as that save', async () => {
 			const both = await steppedPair(records(true), [2, 7], true)
 			both.b.session.type('C2', 'typed')

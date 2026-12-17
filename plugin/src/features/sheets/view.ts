@@ -152,12 +152,32 @@ function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] 
 }
 
 /**
- * The note's text as this device's spreadsheet views bound live to it last saved it, by the note's awareness (one per
- * device and note, shared by its panes; it follows a rename and goes with the note). Obsidian tells every view of the
- * file of a save, and a read returns the file as it is now, so only the latest save can come back as `modify`: an
- * outside edit that puts back an earlier one is a real edit (`#diskChange`).
+ * What this device last knew of a note's file, by the note's awareness (one per device and note, shared by its panes;
+ * it follows a rename and goes with the note): the file's text (`latest`), and the text it changed from (`from`:
+ * the same text when a pane here saved it). See `changedFrom`.
  */
-const lastSaved = new WeakMap<object, string>()
+const diskSeen = new WeakMap<object, { latest: string; from: string }>()
+
+/** A pane bound live to the note whose awareness `awareness` is saved `text`: a read of it is that save coming back. */
+function savedHere(awareness: object, text: string): void {
+	diskSeen.set(awareness, { latest: text, from: text })
+}
+
+/**
+ * The text the note's file changed from, read as `text` (`#diskChange`): the same for every pane of the note, the
+ * first to read it deciding. Obsidian tells every view of the file of a change, and a read returns the file as it is
+ * now, so the base is what the device knew of the file just before: a save of a pane here (whose held cells another
+ * pane mustn't take for an outside edit), or the last text read. `text` itself when it is a save here coming back. An
+ * outside edit that puts back an earlier text is a change from the latest, never taken for that earlier save.
+ * @param fallback - this view's own last disk text, when the device knew nothing of the file yet
+ */
+function changedFrom(awareness: object, text: string, fallback: string): string {
+	const seen = diskSeen.get(awareness)
+	if (seen?.latest === text) return seen.from
+	const from = seen?.latest ?? fallback
+	diskSeen.set(awareness, { latest: text, from })
+	return from
+}
 
 /** A wait of `SheetView.#agreedBeforeLeaving`, ended (`settle`) once the view holds its sends no more (`#settled`). */
 function waitToSettle(): { settled: Promise<void>; settle: () => void } {
@@ -441,7 +461,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#writeData()
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
-		if (this.#live) lastSaved.set(this.#live.awareness, written)
+		if (this.#live) savedHere(this.#live.awareness, written)
 		// Bound live, text written straight into `data` (comments) goes to the live document too.
 		if (this.#live && written !== this.#onDisk) {
 			this.#pending = true
@@ -1084,13 +1104,13 @@ export class SheetView extends TextFileView implements LiveHost {
 		const live = this.#live
 		if (!live || this.file?.path !== file.path) return
 		this.#writeData()
-		if (text === this.#diskText || text === this.data || text === this.#onDisk) return
-		// Another pane of the note here saved it (Obsidian tells every view of the file): no outside edit. What it holds
-		// back while holding for another device's change, taken in here as one, would be sent from here at the cells'
-		// places before that change, beside other records; that pane sends it itself, moved with the change.
-		if (lastSaved.get(live.awareness) === text) return void (this.#diskText = text)
-		const base = this.#diskText
+		// Merged against what the file changed from, as this device saw it (`changedFrom`): a save of another pane of the
+		// note here, coming back, is no outside edit. What that pane holds back while holding for another device's change,
+		// taken in here as one, would be sent from here at the cells' places before that change, beside other records;
+		// that pane sends it itself, moved with the change.
+		const base = changedFrom(live.awareness, text, this.#diskText)
 		this.#diskText = text
+		if (base === text || text === this.data || text === this.#onDisk) return
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
 		if (live.readOnly) {
 			// A reader's change (the properties sidebar) can't be sent (the server refuses a reader's edits): said

@@ -50,6 +50,48 @@ describe('what is around the sheet, merged', () => {
 		expect(merged.text).toContain('one\ntheirs\nmine\n')
 	})
 
+	test('lines we deleted, one of which they also deleted beside an edit of theirs: our deletions stay', () => {
+		const base = note([], 'x', 'one\ntwo\nthree\nfour')
+		const merged = mergeAroundSheet(base, note([], 'x', 'one\nfour'), note([], 'x', 'ONE\ntwo\nfour'))
+		expect(merged.lost).toEqual([])
+		expect(merged.text).toContain('ONE\nfour\n')
+		expect(merged.text).not.toContain('two')
+	})
+
+	test('the same edit on both sides names nothing lost; a line we add beside a line they edited is kept', () => {
+		const base = note([], 'x', 'one\ntwo\nthree')
+		const same = mergeAroundSheet(base, note([], 'x', 'one\nTWO\nthree'), note([], 'x', 'one\nTWO\nthree'))
+		expect(same.lost).toEqual([])
+		const beside = mergeAroundSheet(base, note([], 'x', 'one\ntwo\nours after two\nthree'), note([], 'x', 'one\nTWO\nthree'))
+		expect(beside.lost).toEqual([])
+		expect(beside.text).toContain('one\nTWO\nours after two\nthree\n')
+	})
+
+	test('every line named lost is absent from the result', () => {
+		const base = note(['a: 1'], 'x', 'one\ntwo\nthree\nfour')
+		const cases = [
+			[note(['a: 1'], 'x', 'one\nmine\nthree\nfour'), note(['a: 1'], 'x', 'one\ntheirs\nthree\nfour')],
+			[note(['a: 1'], 'x', 'one\nTWO\nthree\nfour (mine)'), note(['a: 1'], 'x', 'one\nTWO\nthree\nfour (theirs)')],
+			[note(['a: 1'], 'x', 'one\nshared\nmine only\nfour'), note(['a: 1'], 'x', 'one\nshared\ntheirs only\nfour')]
+		]
+		for (const [ours, theirs] of cases) {
+			const merged = mergeAroundSheet(base, ours, theirs)
+			expect(merged.lost.length).toBeGreaterThan(0)
+			const lines = merged.text.split('\n').map((line) => line.trim())
+			for (const line of merged.lost) expect(lines).not.toContain(line)
+		}
+	})
+
+	test('a frontmatter one side took out whole leaves no empty one behind', () => {
+		const base = note(['a: 1'], 'x', 'prose')
+		const noFront = (cell: string, after: string) => note([], cell, after).replace('---\n---\n', '')
+		const ours = mergeAroundSheet(base, noFront('x', 'prose, ours'), note(['a: 1'], 'y', 'prose'))
+		expect(ours.text.startsWith('```oxidian-sheet')).toBe(true)
+		expect(ours.text).toContain('prose, ours')
+		const theirs = mergeAroundSheet(base, note(['a: 1'], 'x', 'prose, ours'), noFront('y', 'prose'))
+		expect(theirs.text.startsWith('```oxidian-sheet')).toBe(true)
+	})
+
 	test('an arriving text whose sheet block is unclosed: ours is still merged, nothing named lost', () => {
 		const base = note(['a: 1'], 'x')
 		const unclosed = '---\na: 1\n---\n```oxidian-sheet\n{"type":"oxidian-sheet","version":1}\n'
