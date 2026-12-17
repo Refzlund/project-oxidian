@@ -156,7 +156,7 @@ export class VaultCore {
 		this.people = new People(sql, now);
 		this.files = new Files(sql, this.configDir, now);
 		this.notes = new NoteHost(sql);
-		this.segments = new NoteSegments(sql, this.notes);
+		this.segments = new NoteSegments(sql, this.notes, now);
 		this.history = new NoteHistory(sql, now);
 		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
 		this.files.sharing = this.sharing;
@@ -333,6 +333,9 @@ export class VaultCore {
 		if (Number(meta('gc_at') ?? 0) <= this.now()) this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", String(this.now() + GC_EVERY_MS));
 		this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_retry_at', ?)", String(this.now() + GC_RETRY_MS));
 		this.history.collect(VERSION_KEEP_MS);
+		// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
+		// unsent edits to it as a conflict copy instead of merged.
+		this.segments.collectRetired(this.now() - VERSION_KEEP_MS);
 		return this.files.collect(VERSION_KEEP_MS, CHUNK_GRACE_MS);
 	}
 
@@ -1214,6 +1217,21 @@ export class VaultCore {
 	noteUpdate(p: Principal, key: string, update: string): void {
 		const reader = this.people.authorize(p);
 		this.applyNoteUpdate(reader, key, fromBase64(update), null, `${p.device}:sync`);
+	}
+
+	/**
+	 * @description What the server last had of a segment a layout change replaced (`NoteSegments.retiredState`): a
+	 *   device moves its edits to that segment that never reached the server onto the new segments by merging
+	 *   against it. Readable by whoever may read the note, as the segment was.
+	 * @param key - the replaced segment's key
+	 * @param sv - the device's state vector of its copy of that segment, base64 (an empty one: the whole state)
+	 * @throws SyncError `not-found` when the note can't be read, or the segment was never replaced here or its copy
+	 *   was collected
+	 */
+	noteRetired(p: Principal, key: string, sv: string): { update: string; sv: string } {
+		this.readable(this.people.authorize(p), fileOfKey(key));
+		const state = this.segments.retiredState(key, fromBase64(sv));
+		return { update: toBase64(state.update), sv: toBase64(state.sv) };
 	}
 
 	/** A note's segments, in order. */
