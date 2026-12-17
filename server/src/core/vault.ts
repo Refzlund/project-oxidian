@@ -156,7 +156,7 @@ export class VaultCore {
 		this.people = new People(sql, now);
 		this.files = new Files(sql, this.configDir, now);
 		this.notes = new NoteHost(sql);
-		this.segments = new NoteSegments(sql, this.notes, now);
+		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
 		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
 		this.files.sharing = this.sharing;
@@ -1222,16 +1222,30 @@ export class VaultCore {
 	/**
 	 * @description What the server last had of a segment a layout change replaced (`NoteSegments.retiredState`): a
 	 *   device moves its edits to that segment that never reached the server onto the new segments by merging
-	 *   against it. Readable by whoever may read the note, as the segment was.
+	 *   against it. Only for someone who may read the note now and could when the segment was replaced.
 	 * @param key - the replaced segment's key
 	 * @param sv - the device's state vector of its copy of that segment, base64 (an empty one: the whole state)
-	 * @throws SyncError `not-found` when the note can't be read, or the segment was never replaced here or its copy
-	 *   was collected
+	 * @throws SyncError `not-found` when the note can't be read, the segment was never replaced here or its copy was
+	 *   collected, or the caller couldn't read the note when it was replaced
 	 */
 	noteRetired(p: Principal, key: string, sv: string): { update: string; sv: string } {
-		this.readable(this.people.authorize(p), fileOfKey(key));
-		const state = this.segments.retiredState(key, fromBase64(sv));
+		const reader = this.people.authorize(p);
+		this.readable(reader, fileOfKey(key));
+		const state = this.segments.retiredState(key, fromBase64(sv), reader.person);
 		return { update: toBase64(state.update), sv: toBase64(state.sv) };
+	}
+
+	/**
+	 * The people who may read a note now, by person id: its owner and everyone its sharing shows it to, but not
+	 * someone still in a sharing wait (`Sharing.readers` counts those).
+	 */
+	private readersNow(fileId: string): string[] {
+		const row = getFile(this.sql, fileId);
+		if (!row) return [];
+		return this.sharing.readers(row).filter((person) => {
+			const reader = this.people.readerFor(person);
+			return !!reader && this.sharing.level(reader, row) !== 'hidden';
+		});
 	}
 
 	/** A note's segments, in order. */

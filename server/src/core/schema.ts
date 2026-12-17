@@ -234,9 +234,10 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	},
 	// 23: segments a layout change replaced, kept (their stored updates stay in `note_parts`) for as
 	// long as replaced versions are, so a device with edits to one that never reached the server can read what the
-	// server last had of it and move those edits onto the new segments (`noteRetired`). `retired`: when.
+	// server last had of it and move those edits onto the new segments (`noteRetired`). `retired`: when. `readers`: the
+	// people who could read the note then (a JSON list), the only ones it is shown to.
 	`
-	CREATE TABLE IF NOT EXISTS retired_segments (seg_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, retired INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS retired_segments (seg_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, retired INTEGER NOT NULL, readers TEXT NOT NULL);
 	CREATE INDEX IF NOT EXISTS retired_segments_at ON retired_segments (retired)
 	`
 ];

@@ -22,7 +22,9 @@ export class NoteSegments {
 		private readonly sql: Sql,
 		private readonly notes: NoteHost,
 		/** The server's clock, for when a segment was replaced (`retired`). */
-		private readonly now: () => number = Date.now
+		private readonly now: () => number = Date.now,
+		/** Who may read a note now, by person id: a replaced segment is shown to them only (`retiredState`). */
+		private readonly readersOf: (fileId: string) => string[] = () => []
 	) {}
 
 	layout(fileId: string): Layout {
@@ -168,10 +170,11 @@ export class NoteSegments {
 			next
 		);
 		// The replaced segments leave the layout but keep their stored state, read-only, for devices that still have
-		// edits to them the server never got (`retiredState`).
+		// edits to them the server never got (`retiredState`), with who could read them now.
+		const readers = JSON.stringify(this.readersOf(fileId));
 		for (const k of current.keys.slice(at, at + count)) {
 			this.notes.forget(k);
-			this.sql.run('INSERT OR REPLACE INTO retired_segments (seg_key, file_id, retired) VALUES (?, ?, ?)', k, fileId, this.now());
+			this.sql.run('INSERT OR REPLACE INTO retired_segments (seg_key, file_id, retired, readers) VALUES (?, ?, ?, ?)', k, fileId, this.now(), readers);
 			this.sql.run('DELETE FROM seg_facts WHERE seg_key = ?', k);
 		}
 		return { layout, facts: keys.length === 1 && keys[0] === fileId ? factsOf(path, this.notes.text(fileId), wasPrivate) : this.readFrom(fileId, path, at, wasPrivate) };
@@ -181,12 +184,17 @@ export class NoteSegments {
 	 * @description What the server last had of a segment a layout change replaced, as `NoteHost.state` answers for a
 	 *   live one: what a device with `stateVector` is missing of it, and its state vector. Read-only: nothing is ever
 	 *   applied to a replaced segment. Not kept in memory after.
+	 * → KEY: shown only to someone who could read the note when the segment was replaced, as a note's earlier versions
+	 *   are only its owner's: someone it was shared with later would otherwise read text removed before they could.
 	 * @param key - a segment key no longer in its note's layout
 	 * @param stateVector - the asking device's state vector of its copy of that segment (empty: the whole state)
-	 * @throws SyncError `not-found` when the key was never replaced here, or its copy was collected (`collectRetired`)
+	 * @param person - who asks
+	 * @throws SyncError `not-found` when the key was never replaced here, its copy was collected (`collectRetired`), or
+	 *   `person` couldn't read the note when it was replaced
 	 */
-	retiredState(key: string, stateVector: Uint8Array): { update: Uint8Array; sv: Uint8Array } {
-		if (!this.sql.all('SELECT 1 FROM retired_segments WHERE seg_key = ?', key).length) throw new SyncError('not-found');
+	retiredState(key: string, stateVector: Uint8Array, person: string): { update: Uint8Array; sv: Uint8Array } {
+		const row = this.sql.all<{ readers: string }>('SELECT readers FROM retired_segments WHERE seg_key = ?', key)[0];
+		if (!row || !(JSON.parse(row.readers) as string[]).includes(person)) throw new SyncError('not-found');
 		try {
 			return this.notes.state(key, stateVector);
 		} finally {
