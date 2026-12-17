@@ -227,6 +227,24 @@ test('an unsent edit of a line another device changed after the split is a real 
 	expect(phone.fs.text(copy)).toContain(PASTE);
 }, 30_000);
 
+test('an unsent edit right next to a line another device changed after the split: both kept, no conflict copy', async () => {
+	const path = 'Rebase/Neighbours.md';
+	const id = await freshNote(path);
+	await phoneEditsUnsent(path, id, (t) => t.replace(line(40), 'PHONE CHANGED 40\n'), 'PHONE CHANGED');
+	await laptopSplits(path, id);
+	laptop.fs.put(path, laptop.fs.text(path)!.replace(line(41), 'LAPTOP CHANGED 41\n'));
+	await world.settle(1);
+	await until(() => core().segments.text(id).includes('LAPTOP CHANGED'));
+	await phoneReturns();
+
+	const server = core().segments.text(id);
+	expect(server).toContain('PHONE CHANGED 40\nLAPTOP CHANGED 41\n');
+	expect(phone.fs.text(path)).toBe(server);
+	expect(laptop.fs.text(path)).toBe(server);
+	expect(conflicts(phone)).toEqual([]);
+	expect(filesIn(phone, 'Rebase/Neighbours')).toEqual([path]);
+}, 30_000);
+
 test('a record line two devices change at once stays two whole lines: the moved edit is written a line at a time, never letters into another line', async () => {
 	const path = 'Rebase/Records.md';
 	const record = (i: number) => `{"id":"r${String(i).padStart(6, '0')}","v":"${'lorem ipsum dolor sit amet '.repeat(3)}"}\n`;

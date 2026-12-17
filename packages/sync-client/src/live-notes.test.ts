@@ -218,14 +218,19 @@ describe('a new layout from the server, with an edit here it never got', () => {
 	test('two changes in a row are taken in the order they came, even when the first one is slower', async () => {
 		const s = await noteWithUnsentEdit(TEXT, EDITED);
 		const first = s.relayout('n1', 2);
+		const empty = toBase64(Y.encodeStateVector(new Y.Doc()));
+		// The server's answers about the first layout's segments, made before it moved on and arriving after: taken
+		// out of turn, the first change would land last and put the note back on the layout the server left.
+		const late = new Map(await Promise.all(first.keys.map(async (k) => [k, await s.api.noteState(k, empty)] as const)));
 		const second = s.relayout('n1', 3);
-		// The first layout's segments are slow to arrive (the second's would be read first, taken out of turn).
 		const state = s.api.noteState;
 		s.api.noteState = async (key: string, sv: string) => {
-			if (first.keys.includes(key)) await Bun.sleep(20);
-			return state(key, sv);
+			const answer = late.get(key);
+			if (!answer) return state(key, sv);
+			await Bun.sleep(20);
+			return answer;
 		};
-		await Promise.all([s.notes.adoptLayout('n1', first).catch(() => null), s.notes.adoptLayout('n1', second)]);
+		await Promise.all([s.notes.adoptLayout('n1', first), s.notes.adoptLayout('n1', second)]);
 		expect(await s.notes.layoutOf('n1')).toEqual(second);
 		expect(await notesText(s)).toBe(EDITED(TEXT));
 		s.runTimers();
