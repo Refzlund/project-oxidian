@@ -197,6 +197,14 @@ describe('a new layout from the server, with an edit here it never got', () => {
 
 	test('announced over the socket but not taken (a request failed): reported with the note, and the next catch-up takes it', async () => {
 		const s = await noteWithUnsentEdit(TEXT, EDITED);
+		// Sent, as into a socket, and lost on the way: nothing here is waiting to go any more.
+		const update = s.api.noteUpdate;
+		s.api.noteUpdate = async () => {};
+		s.runTimers();
+		await s.notes.flush();
+		s.api.noteUpdate = update;
+		expect(s.notes.pending()).toBe(false);
+		expect(s.noteText('n1')).toBe(TEXT);
 		const layout = s.relayout('n1', 2);
 		const read = s.api.noteRetired;
 		s.api.noteRetired = async () => {
