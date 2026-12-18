@@ -138,13 +138,13 @@
 	<main class="content">
 		{#if calendarView.view === 'month'}
 			<div class="month-pane">
-				<MonthView bind:month onselect={(day) => (calendarView.selected = day)} onnew={(day) => void goto(`/edit?day=${day}`)} />
+				<MonthView bind:month onselect={(day) => (calendarView.selected = day)} onnew={(day) => void goto(`/edit?day=${day}`)} {onmove} />
 			</div>
 			<div class="day-pane">
 				{#if calendarView.selected}<DayList day={calendarView.selected} />{/if}
 			</div>
 		{:else if calendarView.view === 'week'}
-			<WeekView from={weekFrom} span={calendarView.span} onnew={(day, minutes) => void goto(`/edit?day=${day}&time=${minutes}`)} {onmove} onshift={shiftWeek} />
+			<WeekView from={weekFrom} span={calendarView.span} onnew={(day, minutes, length) => void goto(`/edit?day=${day}&time=${minutes}${length ? `&length=${length}` : ''}`)} {onmove} onshift={shiftWeek} />
 		{:else}
 			<ScheduleView />
 		{/if}

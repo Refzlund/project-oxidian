@@ -2,13 +2,19 @@
 	@component
 	The month: ONE continuous vertical scroll of weeks (up = back in time, down = forward), the
 	current month first. Only the weeks on screen are rendered (`month-window.ts`). Each day shows
-	its events as coloured lines and its handwriting, scaled to fit. Tapping a day selects it;
-	tapping the selected day again starts a new event on it.
+	its events as coloured lines and its handwriting, scaled to fit, and a ⚑ when a deadline is due
+	on it (in the most pressing one's colour). Tapping a day selects it; tapping the selected day
+	again starts a new event on it.
+
+	→ Long-press an event's line, then drag: it moves to the day it's dropped on, keeping its times
+	  (the line nearest the finger is taken; the ghost names it). Like the week view's drag (450 ms),
+	  so scrolling never moves anything; a repeating event asks which repetitions (the page's scope sheet).
 -->
 <script lang="ts">
 	import { untrack } from 'svelte'
-	import { addDays, parts, weekday, type Day } from '@oxidian/calendar'
-	import { byDay, occurrencesIn } from '../calendar/entries'
+	import { addDays, daysBetween, parts, weekday, type Day, type NewTimes } from '@oxidian/calendar'
+	import { deadlineOfPlaced, mostUrgent } from '../calendar/deadlines'
+	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { MONTH_SHORT, WEEKDAY_LETTER } from '../calendar/format'
 	import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, WEEK_SPAN, weekDay } from '../calendar/month-window'
 	import { calendarView } from '../calendar/view-state.svelte'
@@ -21,9 +27,11 @@
 		onselect: (day: Day) => void
 		/** A tap on the day already selected. */
 		onnew: (day: Day) => void
+		/** A dragged event was dropped on another day: its new times (same times of day, other days). */
+		onmove: (placed: Placed, to: NewTimes) => void
 	}
 
-	let { month = $bindable(), onselect, onnew }: Props = $props()
+	let { month = $bindable(), onselect, onnew, onmove }: Props = $props()
 
 	const MIN = -WEEK_SPAN
 	const MAX = WEEK_SPAN
@@ -91,6 +99,127 @@
 
 	const isWeekend = (day: Day) => weekday(day) === 7
 	const lineLimit = $derived(rowHeight >= 100 ? 4 : 3)
+	const keyOf = (p: Placed) => p.entry.item.fileId + p.occ.original
+
+	/*
+		──────────────────────────────
+		   Long-press and drag
+		──────────────────────────────
+		The day cells stay buttons (tap: select, tap again: new event); a press held still for
+		LONG_PRESS_MS picks up the event line nearest the finger instead.
+	*/
+
+	const LONG_PRESS_MS = 450
+	const SLOP = 8
+
+	/** The press under way. */
+	interface Press {
+		pointerId: number
+		x: number
+		y: number
+		/** The day pressed (where the grabbed part of the event is). */
+		day: Day
+		/** 'press' until it moves (a scroll) or the long press picks an event up ('drag'). */
+		mode: 'press' | 'drag' | 'scroll'
+		timer: ReturnType<typeof setTimeout> | undefined
+		placed: Placed | null
+	}
+
+	let press: Press | null = null
+	/** The event being dragged, where the finger is, and the day under it. */
+	let ghost = $state<{ key: string; title: string; color: string; x: number; y: number; target: Day | null } | null>(null)
+	/** Set when a press ends in a drag (or a long press), so the click that follows doesn't select the day. */
+	let swallowClick = false
+
+	/** The day cell under a point, or null outside the grid. */
+	function dayAt(x: number, y: number): Day | null {
+		const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-day]')
+		return (cell?.dataset.day as Day | undefined) ?? null
+	}
+
+	/** The occurrence whose line is nearest a point in a day cell (by height), or null when the cell shows none. */
+	function lineNearest(cell: HTMLElement, y: number, list: readonly Placed[]): Placed | null {
+		let best: { key: string; distance: number } | null = null
+		for (const line of cell.querySelectorAll<HTMLElement>('[data-key]')) {
+			const rect = line.getBoundingClientRect()
+			const distance = Math.abs(rect.top + rect.height / 2 - y)
+			if (!best || distance < best.distance) best = { key: line.dataset.key!, distance }
+		}
+		return best ? (list.find((p) => keyOf(p) === best.key) ?? null) : null
+	}
+
+	function down(e: PointerEvent) {
+		if (press) return
+		// A drag's pointer is captured by the scroller, so its click may land there and never reach `tap`.
+		swallowClick = false
+		const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-day]')
+		if (!cell) return
+		const day = cell.dataset.day as Day
+		const started: Press = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, day, mode: 'press', timer: undefined, placed: null }
+		press = started
+		started.timer = setTimeout(() => {
+			if (press !== started || started.mode !== 'press') return
+			const placed = lineNearest(cell, started.y, days.get(day) ?? [])
+			if (!placed) return
+			started.mode = 'drag'
+			started.placed = placed
+			swallowClick = true
+			navigator.vibrate?.(12)
+			scroller?.setPointerCapture(started.pointerId)
+			ghost = { key: keyOf(placed), title: placed.entry.event.title || '(No title)', color: placed.entry.color, x: started.x, y: started.y, target: day }
+		}, LONG_PRESS_MS)
+	}
+
+	function move(e: PointerEvent) {
+		const p = press
+		if (!p || e.pointerId !== p.pointerId) return
+		if (p.mode === 'press' && Math.hypot(e.clientX - p.x, e.clientY - p.y) > SLOP) {
+			clearTimeout(p.timer)
+			p.mode = 'scroll'
+			return
+		}
+		if (p.mode === 'drag' && ghost) ghost = { ...ghost, x: e.clientX, y: e.clientY, target: dayAt(e.clientX, e.clientY) }
+	}
+
+	function up(e: PointerEvent) {
+		const p = press
+		if (!p || e.pointerId !== p.pointerId) return
+		clearTimeout(p.timer)
+		press = null
+		const target = ghost?.target ?? null
+		ghost = null
+		if (p.mode !== 'drag' || !p.placed || !target || target === p.day) return
+		// The whole occurrence moves by the days between the day grabbed and the day dropped on.
+		const shift = daysBetween(p.day, target)
+		const o = p.placed.occ
+		onmove(p.placed, { start: addDays(o.start, shift), startMinutes: o.startMinutes, end: addDays(o.end, shift), endMinutes: o.endMinutes })
+	}
+
+	function cancel(e: PointerEvent) {
+		if (!press || e.pointerId !== press.pointerId) return
+		clearTimeout(press.timer)
+		press = null
+		ghost = null
+	}
+
+	function tap(day: Day) {
+		if (swallowClick) {
+			swallowClick = false
+			return
+		}
+		if (day === calendarView.selected) onnew(day)
+		else onselect(day)
+	}
+
+	// While dragging, the weeks must not scroll under the finger.
+	$effect(() => {
+		if (!scroller) return
+		const stop = (e: TouchEvent) => {
+			if (press?.mode === 'drag') e.preventDefault()
+		}
+		scroller.addEventListener('touchmove', stop, { passive: false })
+		return () => scroller?.removeEventListener('touchmove', stop)
+	})
 </script>
 
 <div class="month">
@@ -99,7 +228,8 @@
 			<span class:sunday={isWeekend(day)}>{WEEKDAY_LETTER[weekday(day) - 1]}</span>
 		{/each}
 	</div>
-	<div class="scroller" bind:this={scroller} bind:clientHeight={viewport} onscroll={onScroll}>
+	<!-- svelte-ignore a11y_no_static_element_interactions (the day buttons inside are the controls; this only follows a long press) -->
+	<div class="scroller" bind:this={scroller} bind:clientHeight={viewport} onscroll={onScroll} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel}>
 		<div class="track" style:height="{(MAX - MIN + 1) * rowHeight}px">
 			{#each rows as index (index)}
 				{@const start = weekDay(anchor, index)}
@@ -110,26 +240,33 @@
 						{@const ink = app.ink.get(day)}
 						{@const p = parts(day)}
 						{@const tint = list.find((x) => x.occ.allDay)?.entry.color}
+						{@const due = mostUrgent(list.map((x) => deadlineOfPlaced(app.deadlines, x)).filter((d) => d !== null))}
 						<button
 							type="button"
 							class="day"
 							class:other={p.m !== month.m || p.y !== month.y}
 							class:selected={day === calendarView.selected}
 							class:today={day === app.today}
+							class:target={ghost?.target === day}
 							style:--tint={tint ?? 'transparent'}
-							aria-label="{day}{list.length ? `, ${list.length} event${list.length === 1 ? '' : 's'}` : ''}{ink ? ', handwriting' : ''}"
+							data-day={day}
+							aria-label="{day}{list.length ? `, ${list.length} event${list.length === 1 ? '' : 's'}` : ''}{due ? `, deadline ${due.countdown}` : ''}{ink ? ', handwriting' : ''}"
 							aria-pressed={day === calendarView.selected}
-							onclick={() => (day === calendarView.selected ? onnew(day) : onselect(day))}
+							onclick={() => tap(day)}
 						>
 							<span class="number" class:sunday={isWeekend(day)}>{p.d === 1 && rowHeight >= 80 ? `${p.d} ${MONTH_SHORT[p.m - 1]}` : p.d}</span>
+							{#if due}<span class="flag" class:late={due.stage === 'overdue'} style:--stage={due.color ?? 'var(--muted)'} aria-hidden="true">⚑</span>{/if}
 							{#if ink}
 								<span class="ink">
 									{#each ink as one (one.entry.item.fileId)}<InkView ink={one.ink} />{/each}
 								</span>
 							{/if}
 							<span class="lines">
-								{#each list.slice(0, lineLimit) as item (item.entry.item.fileId + item.occ.original)}
-									<span class="line" style:background={item.entry.color}><span class="label">{item.entry.event.title || '(No title)'}</span></span>
+								{#each list.slice(0, lineLimit) as item (keyOf(item))}
+									{@const dl = deadlineOfPlaced(app.deadlines, item)}
+									<span class="line" class:dragging={ghost?.key === keyOf(item)} data-key={keyOf(item)} style:background={item.entry.color}>
+										<span class="label">{dl ? '⚑ ' : ''}{item.entry.event.title || '(No title)'}{dl ? ` · ${dl.countdown}` : ''}</span>
+									</span>
 								{/each}
 								{#if list.length > lineLimit}<span class="more">+{list.length - lineLimit}</span>{/if}
 							</span>
@@ -139,6 +276,9 @@
 			{/each}
 		</div>
 	</div>
+	{#if ghost}
+		<div class="ghost" style:left="{ghost.x}px" style:top="{ghost.y}px" style:--color={ghost.color} aria-hidden="true">{ghost.title}</div>
+	{/if}
 </div>
 
 <style>
@@ -200,6 +340,51 @@
 	}
 	.day.selected {
 		border-color: var(--muted);
+	}
+	/* A long press is a drag here, never the WebView's text selection or callout. */
+	.day {
+		-webkit-touch-callout: none;
+		user-select: none;
+	}
+	.day.target {
+		border-color: var(--primary);
+		border-style: dashed;
+	}
+	.flag {
+		position: absolute;
+		top: 3px;
+		right: 5px;
+		z-index: 1;
+		font-size: 12px;
+		line-height: 1;
+		color: var(--stage);
+	}
+	/* Overdue: the solid red pill, as everywhere a late deadline shows. */
+	.flag.late {
+		padding: 1px 3px;
+		border-radius: 5px;
+		background: #ff4d5e;
+		color: #ffffff;
+	}
+	.line.dragging {
+		opacity: 0.35;
+	}
+	.ghost {
+		position: fixed;
+		z-index: 30;
+		max-width: 50vw;
+		padding: 4px 10px;
+		border-radius: 8px;
+		background: var(--color);
+		color: #fff;
+		font-size: 14px;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transform: translate(-50%, calc(-100% - 16px));
+		box-shadow: var(--shadow);
+		pointer-events: none;
 	}
 	.number {
 		position: relative;

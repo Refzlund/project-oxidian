@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { DEFAULT_SETTINGS, toInstant } from '@oxidian/calendar'
-import { deadlineOfPlaced, deadlinesByFile, deadlineWords, overdueBanner, taskCount } from './deadlines'
+import { deadlineHintText, deadlineLabel, deadlineOfPlaced, deadlinesByFile, deadlineWords, mostUrgent, overdueBanner, taskCount } from './deadlines'
 import { entriesOf, occurrencesIn } from './entries'
 
 const Z = 'Europe/Copenhagen'
@@ -40,5 +40,32 @@ describe('deadlines on the phone', () => {
 		expect(taskCount('---\nStart: 2026-12-18\n---\n- [x] Draft\n- [ ] Send\n* [X] Print\n```\n- [ ] not a task\n```')).toEqual({ done: 2, total: 3 })
 		expect(taskCount('No tasks here')).toBeNull()
 		expect(taskCount(undefined)).toBeNull()
+	})
+})
+
+describe('the Deadline field on the phone', () => {
+	test('the row says the preset, the typed lead-up, or that it is not a deadline', () => {
+		expect(deadlineLabel('')).toBe('Not a deadline')
+		expect(deadlineLabel('7')).toBe('1 week before')
+		expect(deadlineLabel('1 week')).toBe('1 week before')
+		expect(deadlineLabel(' 3 hours ')).toBe('3 hours before')
+	})
+
+	test('the hint says when it starts counting down', () => {
+		expect(deadlineHintText('7', '2026-12-31', null, 2026)).toBe('Counts down from Thu, Dec 24 to its start.')
+		expect(deadlineHintText('3 hours', '2026-12-31', 15 * 60, 2026)).toBe('Counts down on the day itself, up to its start.')
+		expect(deadlineHintText('2 weeks', '2027-01-05', null, 2026)).toBe('Counts down from Tue, Dec 22 to its start.')
+		expect(deadlineHintText('soon', '2026-12-31', null, 2026)).toBeNull()
+	})
+})
+
+describe("a crowded day's flag", () => {
+	test('is drawn for the most pressing deadline: overdue first, then the one due soonest', () => {
+		const late = stateOf({ Start: '2026-12-14', Deadline: 7 })
+		const tomorrow = stateOf({ Start: '2026-12-17', Deadline: 7 })
+		const later = stateOf({ Start: '2026-12-22', Deadline: 30 })
+		expect(mostUrgent([later, tomorrow])).toBe(tomorrow)
+		expect(mostUrgent([tomorrow, late, later])).toBe(late)
+		expect(mostUrgent([])).toBeNull()
 	})
 })

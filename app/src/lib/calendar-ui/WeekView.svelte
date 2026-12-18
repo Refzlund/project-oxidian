@@ -1,10 +1,12 @@
 <!--
 	@component
 	The week and day view: 1, 3, 5 or 7 days of hours, with all-day events (and handwriting) in a
-	row on top, overlapping events side by side (`time-grid.ts`), and the red now-line.
+	row on top, overlapping events side by side (`time-grid.ts`), the red now-line, and a deadline's
+	countdown on the repetition that's due.
 
 	Touch:
-	→ tap an empty hour: a new event there (15-minute steps);
+	→ tap an empty hour: a new event there (15-minute steps); long-press one, then drag: a new event
+	  over the hours dragged across (as the desktop's drag on empty hours);
 	→ tap an event: open it;
 	→ long-press an event, then drag: move it (also to another day); long-press its bottom edge,
 	  then drag: change when it ends. 15-minute steps. Scrolling never moves an event by accident.
@@ -14,16 +16,19 @@
 	import { goto } from '$app/navigation'
 	import { untrack } from 'svelte'
 	import { addDays, addMinutes, daysBetween, weekday, type Day, type NewTimes } from '@oxidian/calendar'
+	import { deadlineOfPlaced } from '../calendar/deadlines'
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { hourText, timeText, WEEKDAY_SHORT } from '../calendar/format'
 	import { allDayRow, layoutDay, type Block } from '../calendar/time-grid'
 	import InkView from '../components/InkView.svelte'
 	import { app } from '../state.svelte'
+	import DeadlineTag from './DeadlineTag.svelte'
 
 	interface Props {
 		from: Day
 		span: number
-		onnew: (day: Day, minutes: number) => void
+		/** A tap on empty hours (an hour there), or hours dragged over after a long press (`length` minutes). */
+		onnew: (day: Day, minutes: number, length?: number) => void
 		/** A dragged event was dropped: its new times in the phone's clock. */
 		onmove: (placed: Placed, to: NewTimes) => void
 		/** A sideways swipe: move by this many days. */
@@ -69,8 +74,10 @@
 		/** The day column it started in. */
 		dayIndex: number
 		block: Block | null
-		/** 'press' until it moves or the long press fires. */
-		mode: 'press' | 'move' | 'resize' | 'scroll'
+		/** 'press' until it moves or the long press fires ('create' on empty hours). */
+		mode: 'press' | 'move' | 'resize' | 'create' | 'scroll'
+		/** On empty hours: the minute pressed, on the 15-minute grid. */
+		anchor: number
 		timer: ReturnType<typeof setTimeout> | undefined
 	}
 
@@ -95,7 +102,18 @@
 		const target = (e.target as HTMLElement).closest<HTMLElement>('[data-block]')
 		const dayIndex = columnAt(e.clientX)
 		const block = target ? (blocks.get(days[dayIndex])?.find((b) => keyOf(b) === target.dataset.block) ?? null) : null
-		gesture = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, dayIndex, block, mode: 'press', timer: undefined }
+		const anchor = Math.min(1425, Math.floor(minutesAt(e.clientY) / 15) * 15)
+		gesture = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, dayIndex, block, mode: 'press', timer: undefined, anchor }
+		if (!block) {
+			const started = gesture
+			started.timer = setTimeout(() => {
+				if (gesture !== started || started.mode !== 'press') return
+				started.mode = 'create'
+				navigator.vibrate?.(12)
+				columns?.setPointerCapture(started.pointerId)
+				ghost = { key: 'new', dayIndex, top: anchor, bottom: Math.min(1440, anchor + 60), color: 'var(--primary)', title: 'New event' }
+			}, LONG_PRESS_MS)
+		}
 		if (block) {
 			const nearBottom = (target!.getBoundingClientRect().bottom - e.clientY) < 16 && !block.continuesAfter
 			const started = gesture
@@ -117,6 +135,12 @@
 		if (g.mode === 'press' && Math.hypot(dx, dy) > SLOP) {
 			clearTimeout(g.timer)
 			g.mode = 'scroll'
+			return
+		}
+		if (ghost && g.mode === 'create') {
+			// From the minute pressed to the one under the finger, either way, at least 15 minutes.
+			const at = Math.max(0, Math.min(1440, Math.round(minutesAt(e.clientY) / 15) * 15))
+			ghost = at >= g.anchor ? { ...ghost, top: g.anchor, bottom: Math.max(g.anchor + 15, at) } : { ...ghost, top: at, bottom: g.anchor + 15 }
 			return
 		}
 		if (!ghost || !g.block || (g.mode !== 'move' && g.mode !== 'resize')) return
@@ -147,7 +171,8 @@
 			if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) onshift(dx < 0 ? span : -span)
 			return
 		}
-		if (ghost && g.block) drop(g.block, g.dayIndex, ghost, g.mode)
+		if (ghost && g.mode === 'create') onnew(days[g.dayIndex], ghost.top, ghost.bottom - ghost.top)
+		else if (ghost && g.block && (g.mode === 'move' || g.mode === 'resize')) drop(g.block, g.dayIndex, ghost, g.mode)
 		ghost = null
 	}
 
@@ -181,7 +206,7 @@
 	$effect(() => {
 		if (!columns) return
 		const stop = (e: TouchEvent) => {
-			if (gesture && (gesture.mode === 'move' || gesture.mode === 'resize')) e.preventDefault()
+			if (gesture && (gesture.mode === 'move' || gesture.mode === 'resize' || gesture.mode === 'create')) e.preventDefault()
 		}
 		columns.addEventListener('touchmove', stop, { passive: false })
 		return () => columns?.removeEventListener('touchmove', stop)
@@ -208,9 +233,11 @@
 				<div class="all-day-cell">
 					{#each allDay.get(day) ?? [] as chip (chip.placed.entry.item.fileId + chip.placed.occ.original)}
 						{@const p = chip.placed}
+						{@const dl = deadlineOfPlaced(app.deadlines, p)}
 						<button type="button" class="chip" style:background={p.entry.color} onclick={() => void goto(`/event?id=${encodeURIComponent(p.entry.item.fileId)}&o=${p.occ.original}`)}>
 							{#if chip.from !== null}<span class="from">{timeText(chip.from, app.clock)}</span>{/if}
 							<span class="name">{p.entry.event.title || '(No title)'}</span>
+							{#if dl}<DeadlineTag deadline={dl} onColor />{/if}
 							{#if chip.until !== null}<span class="until">{timeText(chip.until, app.clock)}</span>{/if}
 						</button>
 					{/each}
@@ -229,11 +256,12 @@
 					{#if h}<span style:top="{h * HOUR}px">{hourText(h, app.clock)}</span>{/if}
 				{/each}
 			</div>
-			<div class="columns" bind:this={columns} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} role="grid" aria-label="Hours. Tap an empty hour to add an event; long-press an event to move it." tabindex="-1">
+			<div class="columns" bind:this={columns} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} role="grid" aria-label="Hours. Tap an empty hour to add an event, or long-press and drag over the hours it takes; long-press an event to move it." tabindex="-1">
 				{#each days as day, dayIndex (day)}
 					<div class="column" class:today={day === app.today} role="row">
 						{#each blocks.get(day) ?? [] as block (keyOf(block))}
 							{@const event = block.placed.entry.event}
+							{@const dl = deadlineOfPlaced(app.deadlines, block.placed)}
 							<div
 								class="block"
 								class:dragging={ghost?.key === keyOf(block)}
@@ -252,6 +280,7 @@
 								style:width="calc({100 / block.columns}% - 3px)"
 								style:--color={block.placed.entry.color}
 							>
+								{#if dl}<span class="tag"><DeadlineTag deadline={dl} onColor /></span>{/if}
 								<span class="title">{event.title || '(No title)'}</span>
 								{#if block.bottom - block.top >= 45}<span class="time">{timeText(block.top, app.clock)}</span>{/if}
 								<span class="handle" aria-hidden="true"></span>
@@ -427,6 +456,9 @@
 	}
 	.block.dragging {
 		opacity: 0.35;
+	}
+	.block .tag {
+		align-self: flex-start;
 	}
 	.cut-top {
 		border-top-left-radius: 0;

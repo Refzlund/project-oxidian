@@ -11,7 +11,7 @@
 	→ KEY: only a one-day entry that doesn't repeat can be overdue (the engine decides; see deadline.ts).
 */
 
-import { deadlineState, fromInstant, type DeadlineState } from '@oxidian/calendar'
+import { CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, deadlineStartDay, deadlineState, fromInstant, NO_DEADLINE, type Day, type DeadlineStage, type DeadlineState } from '@oxidian/calendar'
 import { tasks } from '../note/tasks'
 import type { Entry, Placed } from './entries'
 import { dayText } from './format'
@@ -41,6 +41,23 @@ export function deadlinesByFile(entries: readonly Entry[], now: number, zone: st
 export function deadlineOfPlaced(byFile: ReadonlyMap<string, DeadlineState>, placed: Placed): DeadlineState | null {
 	const state = byFile.get(placed.entry.item.fileId)
 	return state && state.occurrence.original === placed.occ.original ? state : null
+}
+
+/** How pressing each stage is, for picking the one a crowded day's flag is drawn in. */
+const URGENCY: Readonly<Record<DeadlineStage, number>> = { far: 0, soon: 1, near: 2, today: 3, now: 3, overdue: 4 }
+
+/**
+ * @description The most pressing of some deadlines (overdue first, then the one due soonest).
+ * @param states - the deadlines due on one day
+ * @returns that deadline, or null when there are none
+ */
+export function mostUrgent(states: readonly DeadlineState[]): DeadlineState | null {
+	let best: DeadlineState | null = null
+	for (const state of states) {
+		const ahead = best === null || URGENCY[state.stage] > URGENCY[best.stage] || (URGENCY[state.stage] === URGENCY[best.stage] && state.dueAt < best.dueAt)
+		if (ahead) best = state
+	}
+	return best
 }
 
 /** How the event page words a deadline. */
@@ -113,4 +130,31 @@ export function taskCount(text: string | undefined): { done: number; total: numb
 	const all = text ? tasks(text) : []
 	if (!all.length) return null
 	return { done: all.filter((t) => t.done).length, total: all.length }
+}
+
+/**
+ * @description The Deadline row's label in the editor: the preset's words, the typed lead-up, or "Not a deadline".
+ * @param text - the field's text ('' for none)
+ * @example deadlineLabel('7') // '1 week before'; deadlineLabel('3 hours') // '3 hours before'
+ */
+export function deadlineLabel(text: string): string {
+	const choice = deadlineChoice(text)
+	if (choice === NO_DEADLINE) return 'Not a deadline'
+	if (choice === CUSTOM_DEADLINE) return `${text.trim()} before`
+	return DEADLINE_PRESETS.find((p) => p.value === choice)!.label
+}
+
+/**
+ * @description The line under the Deadline field: when the entry starts counting down (the desktop's hint).
+ * @param text - the field's text
+ * @param start - the entry's start day (what it's due by)
+ * @param startMinutes - its start time; null for all-day (midnight)
+ * @param thisYear - the year now, so dates in it leave the year out
+ * @returns the line, or null when there's no deadline or the text can't be read
+ */
+export function deadlineHintText(text: string, start: Day, startMinutes: number | null, thisYear: number): string | null {
+	const from = deadlineStartDay(text, start, startMinutes)
+	if (from === null) return null
+	if (from === start) return 'Counts down on the day itself, up to its start.'
+	return `Counts down from ${dayText(from, thisYear)} to its start.`
 }

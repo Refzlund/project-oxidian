@@ -3,10 +3,11 @@
 	The schedule (Google's schedule view): upcoming days with their events, today first with the
 	red now-line between what's over and what's next. Days without events are left out; a week
 	heading marks each new week. Scrolling down loads more days; "Show past" loads earlier ones.
+	Overdue deadlines lead today, wherever their day was (as the desktop's agenda lists them first).
 -->
 <script lang="ts">
 	import { addDays, isoWeek, type Day } from '@oxidian/calendar'
-	import { byDay, occurrencesIn } from '../calendar/entries'
+	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { relativeDayText } from '../calendar/format'
 	import Button from '../components/Button.svelte'
 	import { app } from '../state.svelte'
@@ -24,6 +25,15 @@
 	const to = $derived(addDays(app.today, futureDays))
 	const perDay = $derived(byDay(occurrencesIn(app.entries, from, to, app.zone), from, to))
 	const days = $derived([...perDay].filter(([day, items]) => items.length || day === app.today))
+	/** Deadlines past their day and not done, oldest first: they stay at the top of today until they are. */
+	const overdue = $derived.by((): Placed[] => {
+		const out: Placed[] = []
+		for (const entry of app.entries) {
+			const state = app.deadlines.get(entry.item.fileId)
+			if (state?.stage === 'overdue') out.push({ entry, occ: state.occurrence })
+		}
+		return out.sort((a, b) => (a.occ.start < b.occ.start ? -1 : a.occ.start > b.occ.start ? 1 : 0))
+	})
 
 	/** True when a timed occurrence on `day` has already started (before the now-line). */
 	const isPast = (day: Day, startDay: Day, minutes: number | null) => startDay < day || minutes === null || minutes <= app.nowMinutes
@@ -73,10 +83,11 @@
 				{@const done = items.filter((p) => !p.occ.allDay && isPast(day, p.occ.start, p.occ.startMinutes))}
 				{@const allDay = items.filter((p) => p.occ.allDay)}
 				{@const later = items.filter((p) => !p.occ.allDay && !isPast(day, p.occ.start, p.occ.startMinutes))}
+				{#each overdue as placed (`overdue-${placed.entry.item.fileId}`)}<EventRow {placed} dated={relativeDayText(placed.occ.start, app.today)} />{/each}
 				{#each [...allDay, ...done] as placed (placed.entry.item.fileId + placed.occ.original)}<EventRow {placed} {day} />{/each}
 				<div class="now" aria-label="Now"></div>
 				{#each later as placed (placed.entry.item.fileId + placed.occ.original)}<EventRow {placed} {day} />{/each}
-				{#if !items.length}<p class="empty">Nothing planned today</p>{/if}
+				{#if !items.length && !overdue.length}<p class="empty">Nothing planned today</p>{/if}
 			{:else}
 				{#each items as placed (placed.entry.item.fileId + placed.occ.original)}<EventRow {placed} {day} />{/each}
 			{/if}

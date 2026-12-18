@@ -3,8 +3,9 @@
 	   The mock vault's contents
 	──────────────────────────────
 	Realistic notes for running the app in a desktop browser: a repeating Tue–Thu work event
-	with a pause and a change, yearly all-day holidays, a multi-day trip, a Time Zone call, a
-	linked location, overlapping events, a handwriting note and two Note-widget lists.
+	with a pause and a change, yearly all-day holidays, a multi-day trip, a Time Zone call, two
+	deadlines (one overdue), a linked location, overlapping events, a handwriting note and two
+	Note-widget lists.
 
 	→ Dates are relative to today, so every screenshot has something to show.
 */
@@ -98,6 +99,9 @@ export function seedEvents(today: Day): NoteItem[] {
 		entry('Dentist', { Start: at(addDays(today, 3), '14:30'), End: at(addDays(today, 3), '15:00'), Reminders: ['1 day before', '1 hour before'] }),
 		entry('Call with New York', { Start: at(addDays(today, 2), '10:00'), End: at(addDays(today, 2), '11:00'), 'Time Zone': 'America/New_York', Calendar: 'Work' }),
 		entry('Event 2026-01-01 19.24', { Start: at(addDays(today, 1), '19:30'), Title: '' }),
+		// Deadlines: one overdue (a one-day entry, so it stays until it's marked done) and one coming up.
+		entry('Tax return', { Start: addDays(today, -2), Deadline: 7, Calendar: 'Main' }, { text: '---\nStart: …\n---\n- [x] Collect the receipts\n- [ ] Fill in the form\n- [ ] Send it\n' }),
+		entry('Grant report', { Start: at(addDays(today, 4), '12:00'), End: at(addDays(today, 4), '13:00'), Deadline: '2 weeks', Calendar: 'Work' }),
 		{
 			fileId: mockId(),
 			path: `Calendar/Ink/${today}.md`,

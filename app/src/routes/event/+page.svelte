@@ -1,15 +1,18 @@
 <!--
-	One event: title, times, repeat, reminders, the value it's coloured by, location with Open in Maps, the note's
-	text shown simply, and its actions (Edit, Delete, Make this one its own note, Open in Obsidian).
+	One event: title, times, its deadline (countdown, or the overdue banner, with Mark done), repeat, reminders,
+	the value it's coloured by, location with Open in Maps, the note's text shown simply, and its actions (Edit,
+	Delete, Make this one its own note, Write on this day, Open in Obsidian).
 	`?id=` is the note's file id, `?o=` the occurrence's original day (for repeating events).
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
 	import { defaultRemindersFor, formatRule, formatReminder, parts, type EditScope } from '@oxidian/calendar'
+	import { canMarkDone } from '#lib/calendar/done.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { occurrenceTimes, relativeDayText, dayText } from '#lib/calendar/format.ts'
-	import { deleteEvent, splitOffEvent } from '#lib/calendar-ui/actions.ts'
+	import { deleteEvent, markDone, splitOffEvent } from '#lib/calendar-ui/actions.ts'
+	import DeadlineBlock from '#lib/calendar-ui/DeadlineBlock.svelte'
 	import Button from '#lib/components/Button.svelte'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
 	import IconButton from '#lib/components/IconButton.svelte'
@@ -28,6 +31,13 @@
 	const event = $derived(entry?.event ?? null)
 	// Opened without a repetition (a notification for the event itself): show the next one.
 	const occ = $derived(entry ? (original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) : null)
+
+	// A deadline shows on the repetition that's due, as on the desktop; the others stay plain.
+	const deadline = $derived.by(() => {
+		const state = entry ? app.deadlines.get(entry.item.fileId) : undefined
+		return state && (!occ || state.occurrence.original === occ.original) ? state : null
+	})
+	const editHref = $derived(`/edit?id=${encodeURIComponent(id)}${occ ? `&o=${occ.original}` : ''}`)
 
 	const thisYear = $derived(parts(app.today).y)
 	const when = $derived.by(() => {
@@ -92,7 +102,7 @@
 <TopBar onback={() => history.length > 1 ? history.back() : void goto('/')}>
 	{#snippet actions()}
 		{#if entry && !event?.ink}
-			<IconButton icon="edit" label="Edit" onclick={() => void goto(`/edit?id=${encodeURIComponent(id)}${occ ? `&o=${occ.original}` : ''}`)} />
+			<IconButton icon="edit" label="Edit" onclick={() => void goto(editHref)} />
 			<IconButton icon="trash" label="Delete" onclick={() => (deleting = true)} />
 		{/if}
 	{/snippet}
@@ -115,6 +125,11 @@
 				{#if original && !occ}<p class="warn">This repetition no longer happens.</p>{/if}
 			</div>
 		</header>
+
+		{#if deadline}
+			{@const done = canMarkDone(entry, deadline) ? () => void markDone(entry) : null}
+			<DeadlineBlock {deadline} color={entry.color} text={entry.item.text} ondone={done} onnewdate={() => void goto(editHref)} />
+		{/if}
 
 		<div class="rows">
 			{#if repeatText}<Row icon="repeat" label={repeatText} detail={occ?.changed ? 'This one was changed' : null} />{/if}
@@ -143,6 +158,7 @@
 			{#if event.rule && occ}
 				<Button variant="outline" icon="split" onclick={() => void split()}>Make this one its own note</Button>
 			{/if}
+			<Button variant="outline" icon="pen" onclick={() => void goto(`/write?day=${occ?.start ?? event.start}`)}>Write on this day</Button>
 			<Button variant="outline" icon="open" onclick={() => void openInObsidian().catch((e) => notices.show(String(e), { tone: 'error' }))}>Open in Obsidian</Button>
 		</div>
 	</main>

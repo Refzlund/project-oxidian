@@ -1,13 +1,16 @@
 <!--
-	The event editor, laid out like Samsung's form: title and colour, all day, start → end,
-	location, reminders, repeat (with pauses and changes), notes; Cancel and Save float
-	at the bottom. `?id=&o=` edits an event (one occurrence of a repeating one); `?day=&time=`
-	starts a new one. The logic is in `#lib/editor/editor.svelte.ts`.
+	The event editor, laid out like Samsung's form: title and colour, all day, start → end, time
+	zone, location, reminders, repeat (with pauses and changes), deadline, notes; Cancel and Save
+	float at the bottom. `?id=&o=` edits an event (one occurrence of a repeating one);
+	`?day=&time=&length=` starts a new one (`length` in minutes, from hours dragged over in the week).
+	The logic is in `#lib/editor/editor.svelte.ts`.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
-	import { clock, colorOf, defaultRemindersFor, formatReminder, parseChange, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
+	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, formatReminder, NO_DEADLINE, parseChange, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
+	import { deadlineHintText, deadlineLabel } from '#lib/calendar/deadlines.ts'
+	import { toEventClock } from '#lib/calendar/edit.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { dayText, timeText } from '#lib/calendar/format.ts'
 	import { repeatChoices } from '#lib/calendar/repeat-choices.ts'
@@ -23,8 +26,10 @@
 	import Toggle from '#lib/components/Toggle.svelte'
 	import CustomReminderSheet from '#lib/editor/CustomReminderSheet.svelte'
 	import CustomRepeatSheet from '#lib/editor/CustomRepeatSheet.svelte'
+	import DeadlineSheet from '#lib/editor/DeadlineSheet.svelte'
 	import { EventEditor } from '#lib/editor/editor.svelte.ts'
 	import PauseSheet from '#lib/editor/PauseSheet.svelte'
+	import ZoneSheet from '#lib/editor/ZoneSheet.svelte'
 	import { call } from '#lib/native/index.ts'
 	import { plainPreview } from '#lib/note/render.ts'
 	import { app } from '#lib/state.svelte.ts'
@@ -40,11 +45,12 @@
 	const occ = entry ? ((original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) ?? occurrenceOf(entry.event, entry.event.start, app.zone)) : null
 	const startDay = parseWhen(params.get('day'))?.day ?? app.today
 	const startTime = params.get('time')
-	const editor = new EventEditor(entry, occ, { day: startDay, minutes: startTime === null ? null : Math.max(0, Math.min(1425, Number(startTime) || 0)), allDay: params.get('allday') === '1' })
+	const length = Number(params.get('length')) || undefined
+	const editor = new EventEditor(entry, occ, { day: startDay, minutes: startTime === null ? null : Math.max(0, Math.min(1425, Number(startTime) || 0)), allDay: params.get('allday') === '1', length })
 	const form = editor.form
 	const missing = !!id && !entry
 
-	type SheetName = 'color' | 'reminder' | 'customReminder' | 'repeat' | 'customRepeat' | 'pause' | 'scope' | 'discard' | null
+	type SheetName = 'color' | 'reminder' | 'customReminder' | 'repeat' | 'customRepeat' | 'pause' | 'deadline' | 'customDeadline' | 'zone' | 'scope' | 'discard' | 'write' | null
 	let sheet = $state<SheetName>(null)
 
 	const thisYear = $derived(parts(app.today).y)
@@ -57,6 +63,18 @@
 	const repeatLabel = $derived(form.repeat ? (repeatList.find((c) => c.value === form.repeat)?.label ?? form.repeat) : 'Don’t repeat')
 	const scopeChoices = $derived(SCOPE_CHOICES.filter((c) => !(c.value === 'one' && editor.ruleChanged)))
 	const noteText = $derived(entry?.item.text ? plainPreview(entry.item.text, 220) : '')
+	const deadlineHint = $derived(deadlineHintText(form.deadline, form.startDay, form.allDay ? null : form.startMinutes, thisYear))
+	const deadlineChoices = $derived([
+		{ value: NO_DEADLINE, label: 'Not a deadline', selected: deadlineChoice(form.deadline) === NO_DEADLINE },
+		...DEADLINE_PRESETS.map((p) => ({ ...p, selected: deadlineChoice(form.deadline) === p.value })),
+		{ value: CUSTOM_DEADLINE, label: 'Custom…', selected: deadlineChoice(form.deadline) === CUSTOM_DEADLINE }
+	])
+	/** When a zoned event starts in its own zone, for the line under the times (the form shows the phone's). */
+	const zonedStart = $derived.by(() => {
+		if (form.allDay || !form.zone || form.zone === app.zone) return null
+		const at = toEventClock({ zone: form.zone }, form.startDay, form.startMinutes, app.zone)
+		return `${dayText(at.day, thisYear)}, ${timeText(at.minutes, app.clock)}`
+	})
 
 	function close() {
 		if (history.length > 1) history.back()
@@ -80,6 +98,25 @@
 
 	async function resolve(keep: 'mine' | 'theirs') {
 		if ((await editor.resolve(keep)) === 'saved') close()
+	}
+
+	function pickDeadline(value: string) {
+		if (value === CUSTOM_DEADLINE) {
+			sheet = 'customDeadline'
+			return
+		}
+		form.deadline = value
+		sheet = null
+	}
+
+	/** Opens the handwriting on the new event's day; what was typed in the form is lost (asked first). */
+	function write(confirmed = false) {
+		if (editor.dirty && !confirmed) {
+			sheet = 'write'
+			return
+		}
+		sheet = null
+		void goto(`/write?day=${form.startDay}`, { replaceState: true })
 	}
 
 	function addReminder(text: string) {
@@ -137,7 +174,10 @@
 				</div>
 			</div>
 			{#if editor.problem}<p class="problem" role="alert">{editor.problem}</p>{/if}
-			{#if entry?.event.zone}<p class="hint">Times are shown in this phone’s time zone. The event keeps its own ({entry.event.zone}).</p>{/if}
+			{#if !form.allDay}
+				<Row icon="globe" label={form.zone ? form.zone.replace(/_/g, ' ') : 'No time zone'} placeholder={!form.zone} detail={form.zone ? null : 'At these times wherever you are'} onclick={() => (sheet = 'zone')} />
+				{#if zonedStart}<p class="hint">Times are shown in this phone’s time zone. In {form.zone} it starts {zonedStart}.</p>{/if}
+			{/if}
 
 			<div class="divider"></div>
 			<LocationField bind:location={form.location} bind:coordinates={form.coordinates} />
@@ -175,9 +215,18 @@
 				</section>
 			{/if}
 
+			<div class="divider"></div>
+			<Row icon="flag" label={deadlineLabel(form.deadline)} placeholder={!form.deadline.trim()} detail={editor.deadlineError ?? deadlineHint} tone={editor.deadlineError ? 'danger' : 'normal'} onclick={() => (sheet = 'deadline')} />
+
+			<div class="divider"></div>
 			{#if entry}
-				<div class="divider"></div>
 				<Row icon="notes" label={noteText || 'Notes'} placeholder={!noteText} detail="Notes are edited in Obsidian" onclick={() => void call('openInObsidian', { path: entry.item.path })} />
+			{:else}
+				<label class="notes">
+					<span class="visually-hidden">Notes</span>
+					<textarea rows="3" placeholder="Add notes" bind:value={form.notes}></textarea>
+				</label>
+				<Row icon="pen" label="Write on this day" onclick={() => write()} />
 			{/if}
 		</div>
 	</main>
@@ -185,7 +234,7 @@
 	<div class="floating" role="toolbar" aria-label="Save or cancel">
 		<button type="button" onclick={cancel}>Cancel</button>
 		<span class="sep" aria-hidden="true"></span>
-		<button type="button" class="save" disabled={editor.saving || !!editor.problem} onclick={() => void save()}>{editor.saving ? 'Saving…' : 'Save'}</button>
+		<button type="button" class="save" disabled={editor.saving || !!editor.problem || !!editor.deadlineError} onclick={() => void save()}>{editor.saving ? 'Saving…' : 'Save'}</button>
 	</div>
 {/if}
 
@@ -251,6 +300,41 @@
 		if (!form.pauses.includes(item)) form.pauses = [...form.pauses, item]
 		sheet = null
 	}}
+	onclose={() => (sheet = null)}
+/>
+
+<ChoiceSheet open={sheet === 'deadline'} title="Deadline" message="How long before the start it shows as a deadline, counting down." choices={deadlineChoices} onpick={pickDeadline} onclose={() => (sheet = null)} />
+<DeadlineSheet
+	open={sheet === 'customDeadline'}
+	current={form.deadline}
+	start={form.startDay}
+	startMinutes={form.allDay ? null : form.startMinutes}
+	onsave={(text) => {
+		form.deadline = text
+		sheet = null
+	}}
+	onclose={() => (sheet = null)}
+/>
+<ZoneSheet
+	open={sheet === 'zone'}
+	current={form.zone}
+	phoneZone={app.zone}
+	onpick={(zone) => {
+		form.zone = zone
+		sheet = null
+	}}
+	onclose={() => (sheet = null)}
+/>
+
+<ChoiceSheet
+	open={sheet === 'write'}
+	title="Write on this day?"
+	message="The new event is closed without saving; what you typed in it is lost."
+	choices={[
+		{ value: true, label: 'Write', icon: 'pen' },
+		{ value: false, label: 'Keep editing', icon: 'edit' }
+	]}
+	onpick={(go) => (go ? write(true) : (sheet = null))}
 	onclose={() => (sheet = null)}
 />
 
@@ -359,6 +443,21 @@
 	}
 	.exceptions {
 		margin-left: 40px;
+	}
+	.notes {
+		display: block;
+		padding: 4px 20px 8px 60px;
+	}
+	.notes textarea {
+		width: 100%;
+		min-height: 72px;
+		padding: 10px 12px;
+		border: 1px solid var(--outline);
+		border-radius: var(--radius-s);
+		background: var(--bg);
+		font: inherit;
+		font-size: 16px;
+		resize: vertical;
 	}
 	.floating {
 		position: fixed;

@@ -1,14 +1,17 @@
 <!--
 	@component
 	One occurrence in a list (a day's events, the schedule, search results): its time, its
-	colour bar, its title, and its times and place underneath. Opens the event.
+	colour bar, its title, and its times and place underneath; a deadline's countdown on the right
+	when this is the occurrence that's due. Opens the event.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { parts } from '@oxidian/calendar'
+	import { deadlineOfPlaced } from '../calendar/deadlines'
 	import type { Placed } from '../calendar/entries'
 	import { occurrenceTimes, timeText } from '../calendar/format'
 	import { app } from '../state.svelte'
+	import DeadlineTag from './DeadlineTag.svelte'
 
 	interface Props {
 		placed: Placed
@@ -30,6 +33,7 @@
 	const location = $derived(placed.entry.item.linkedLocation?.address ?? event.location?.replace(/^\[\[|\]\]$/g, '') ?? null)
 	const detail = $derived([dated, occurrenceTimes(occ, app.clock, parts(app.today).y), location].filter(Boolean).join(' · '))
 	const title = $derived(event.title || '(No title)')
+	const deadline = $derived(deadlineOfPlaced(app.deadlines, placed))
 	const href = $derived(`/event?id=${encodeURIComponent(placed.entry.item.fileId)}&o=${occ.original}`)
 </script>
 
@@ -40,6 +44,7 @@
 		<span class="title" class:untitled={!event.title}>{title}</span>
 		<span class="detail">{detail}</span>
 	</span>
+	{#if deadline}<span class="deadline"><DeadlineTag {deadline} /></span>{/if}
 	{#if event.rule}<span class="repeat" aria-label="Repeats" title="Repeats">↻</span>{/if}
 </button>
 
@@ -97,5 +102,8 @@
 	.repeat {
 		color: var(--muted);
 		padding-top: 2px;
+	}
+	.deadline {
+		padding-top: 3px;
 	}
 </style>
