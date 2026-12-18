@@ -949,7 +949,9 @@ export class CompanionStore {
 		const before = this.companion.header
 		const theirs = readCompanionNote(text).companion
 		const base = this.#base(held)
-		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs)
+		// (The other notes as they are now: a part this device or file sync put here is where a trimmed note's pages went.)
+		const others = new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, note.companion]))
+		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs, others)
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
 		this.exists = this.#notes.has(mainPart)

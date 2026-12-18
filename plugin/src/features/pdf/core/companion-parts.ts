@@ -30,6 +30,9 @@ import type { Annotation, Companion } from './types'
 	→ GOTCHA: a change made in one note is that note's own change (`withNoteChange`), never the notes joined
 	  again: joined, an annotation also in another note (moved there and not yet emptied here) shadowed an
 	  edit or a deletion made in this one.
+	→ GOTCHA: notes arrive by file sync in any order. A main note trimmed by a split that arrives after its parts
+	  drops every annotation past page 50: taken as deletions, they were gone on that device (701 → 251). A note
+	  that let go of a part's whole range moved what it held there (`withNoteChange`, `others`).
 */
 
 /** Where an annotation's line is kept: the main note (`''`), or a part named by its pages (`'51-100'`). */
@@ -141,6 +144,9 @@ export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>, written: R
 	return joined
 }
 
+/** The note a split companion keeps an annotation in (`layoutCompanion`): comments and *Couldn't place* stay in the main note. */
+const homeOf = (annotation: Annotation): PartKey => (annotation.type === 'comment' || annotation.unplaced ? mainPart : partOfPage(annotation.page))
+
 /**
  * The companion after ONE of its notes changed on disk: that note's own change since `before` (what it added,
  * changed and dropped) made to the whole, wherever those annotations are held now.
@@ -148,21 +154,41 @@ export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>, written: R
  * - Added or changed in the note: the note's version, in place of any copy the whole holds.
  * - Dropped from the note: removed only when the whole holds it as the note had it. One that differs moved on
  *   to another note (and changed there): it stays.
+ * - Dropped from the note, which now holds nothing of the part it belongs in (a split trimmed the note), while
+ *   that part holds it: moved there, not deleted. The part's version stays, the same or not, since the note
+ *   says nothing about that part's pages any more. A note that still holds some of that part's pages (the
+ *   main note after a join) dropped it: deleted, whatever a part not yet emptied still holds.
  * - The main note's header is the whole's; a part's header changes nothing.
  *
  * @param whole - what the notes held together before (as last read or written)
  * @param key - the note that changed
  * @param before - what it held before (an empty companion for a note new to the reader)
  * @param after - what it holds now
+ * @param others - the other notes as held now, by key (without them, a drop is never taken for a move)
  */
-export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion): Companion {
+export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion, others: ReadonlyMap<PartKey, Companion> = new Map()): Companion {
 	const had = new Map(allOf(before).map((a) => [a.id, a]))
 	const has = new Map(allOf(after).map((a) => [a.id, a]))
+	const stillHolds = new Set(allOf(after).map(homeOf))
+	// The copy a part it belongs in holds, if this note let go of that part's pages altogether.
+	const movedTo = (annotation: Annotation): Annotation | undefined => {
+		const home = homeOf(annotation)
+		if (home === key || stillHolds.has(home)) return undefined
+		return allOf(others.get(home) ?? emptyCompanion()).find((a) => a.id === annotation.id)
+	}
 	const result: Annotation[] = []
 	const kept = new Set<string>()
 	for (const annotation of allOf(whole)) {
 		const old = had.get(annotation.id)
 		const now = has.get(annotation.id)
+		if (old && !now) {
+			const moved = movedTo(old)
+			if (moved) {
+				result.push(moved)
+				kept.add(annotation.id)
+				continue
+			}
+		}
 		if (old && !now && sameJson(annotation, old)) continue
 		// (Unchanged in the note and held as the note has it: the note's own object, so it reads as unchanged there.)
 		const same = old && now && sameJson(now, old)

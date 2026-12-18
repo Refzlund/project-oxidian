@@ -487,4 +487,86 @@ describe('a companion in parts, and live binding', () => {
 			await b.store.close(big)
 		})
 	}
+
+	/** Both devices hold all 701 (700 and the one that split it), each once, in memory and on disk, the same main note. */
+	const allThere = (...devices: Device[]) => {
+		const want = [...Array.from({ length: 700 }, (_, i) => `s${i}`), 'new'].sort()
+		for (const side of devices) {
+			expect(idsOf(side)).toEqual(want)
+			expect(onDisk(side.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		}
+		expect(devices[1].vault.text(notePath)).toBe(devices[0].vault.text(notePath)!)
+	}
+
+	test('split order: the parts arrive before the trimmed main note (live slower than file sync): nothing lost on either', async () => {
+		const text = textbook()
+		const net = twoDevices(text, 400)
+		const a = await device(net.a, { [notePath]: text })
+		const b = await device(net.b, { [notePath]: text })
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		carry(a, b, partPaths)
+		await settled(b)
+		// B is in parts now (never bound so), the main note still whole on its disk until file sync brings it.
+		expect([b.state.letGo, b.state.bound]).toEqual([1, false])
+		await net.quiet()
+		carry(a, b, [notePath])
+		await settled(a, b)
+		allThere(a, b)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	for (const order of ['parts first', 'main note first'] as const) {
+		test(`split order: a device offline during the split catches up, ${order}: nothing lost on either`, async () => {
+			const text = textbook()
+			const net = twoDevices(text, delayMs)
+			const a = await device(net.a, { [notePath]: text })
+			const b = await device(net.b, { [notePath]: text })
+			net.cut()
+			a.store.add(inked('new', 70))
+			await a.store.flush()
+			await settled(a)
+			expect(a.state.letGo).toBe(1)
+			if (order === 'parts first') {
+				carry(a, b, partPaths)
+				await settled(b)
+				net.reconnect()
+				await net.quiet()
+				carry(a, b, [notePath])
+			} else {
+				// Back online while still bound: the trimmed main note comes live, the parts after it.
+				net.reconnect()
+				await net.quiet()
+				await settled(a, b)
+				carry(a, b, partPaths)
+				await settled(a, b)
+				await net.quiet()
+			}
+			await settled(a, b)
+			allThere(a, b)
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
+
+	test('split order: a device with the PDF closed during the split opens it with the parts, then the trimmed main note arrives', async () => {
+		const text = textbook()
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		await net.quiet()
+		// On B's disk: the main note from before the split, and the parts file sync brought.
+		const b = await device(net.b, { [notePath]: text, ...Object.fromEntries(partPaths.map((path) => [path, a.vault.text(path)!])) })
+		expect([b.store.liveFile(), b.state.bound]).toEqual([null, false])
+		expect(b.store.companion.annotations).toHaveLength(701)
+		carry(a, b, [notePath])
+		await settled(a, b)
+		allThere(a, b)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
 })

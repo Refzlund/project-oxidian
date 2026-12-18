@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { pdfPathForCompanion } from './companion'
-import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove } from './companion-parts'
+import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
 import type { Annotation, Companion } from './types'
 
 const stroke = (id: string, page: number): Annotation => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
@@ -123,3 +123,71 @@ describe('writing notes in an order that loses nothing', () => {
 
 /** A companion's annotation ids, placed and not, in order. */
 const allIds = (c: Companion) => [...c.annotations, ...(c.unplaced ?? [])].map((a) => a.id).join(' ')
+
+describe('one note changed, the others as they are (withNoteChange)', () => {
+	// Pages 1–50 in the main note, 51–100 in a part, as a split lays them out.
+	const early = [stroke('a', 3), stroke('b', 40)]
+	const late = [stroke('x', 70), stroke('y', 90)]
+	const ids = (c: Companion) => allIds(c).split(' ').filter(Boolean).sort()
+	/** This device: the main note still whole (from before the split), and the part the split made. */
+	const staleMain = () => {
+		const main = companion([...early, ...late])
+		const part = companion(late, { header: { version: 1, pageMap: 2, remaps: [], part: '51-100' } })
+		const notes = new Map([
+			[mainPart, main],
+			['51-100', part]
+		])
+		return { main, part, whole: joinCompanion(notes) }
+	}
+
+	test('the main note trimmed by a split, arriving after its part: what it let go of moved there, nothing is deleted', () => {
+		const { main, part, whole } = staleMain()
+		const result = withNoteChange(whole, mainPart, main, companion(early), new Map([['51-100', part]]))
+		expect(ids(result)).toEqual(['a', 'b', 'x', 'y'])
+	})
+
+	test('without the other notes (the old behaviour), the same trim deletes every annotation past page 50', () => {
+		const { main, whole } = staleMain()
+		expect(ids(withNoteChange(whole, mainPart, main, companion(early)))).toEqual(['a', 'b'])
+	})
+
+	test('a real deletion still deletes: one on the main note’s own pages, with no copy anywhere', () => {
+		const { main, part, whole } = staleMain()
+		const result = withNoteChange(whole, mainPart, main, companion([early[1]]), new Map([['51-100', part]]))
+		expect(ids(result)).toEqual(['b', 'x', 'y'])
+	})
+
+	test('a copy in the part that differs in one field: still a move, and the part’s version stays', () => {
+		const { main, whole } = staleMain()
+		const recoloured = { ...late[0], color: '#ff0000' } as Annotation
+		const part = companion([recoloured, late[1]], { header: { version: 1, pageMap: 2, remaps: [], part: '51-100' } })
+		const result = withNoteChange(whole, mainPart, main, companion(early), new Map([['51-100', part]]))
+		expect(ids(result)).toEqual(['a', 'b', 'x', 'y'])
+		expect(result.annotations.find((a) => a.id === 'x')).toEqual(recoloured)
+	})
+
+	test('a deletion in the joined main note stays deleted, though a part not yet emptied still holds it', () => {
+		// Joined: the main note holds pages 51–100 again, so dropping `x` from it is a deletion.
+		const joinedMain = companion([...early, ...late])
+		const stalePart = companion(late, { header: { version: 1, pageMap: 2, remaps: [], part: '51-100' } })
+		const whole = joinCompanion(new Map([[mainPart, joinedMain], ['51-100', stalePart]]))
+		const result = withNoteChange(whole, mainPart, joinedMain, companion([...early, late[1]]), new Map([['51-100', stalePart]]))
+		expect(ids(result)).toEqual(['a', 'b', 'y'])
+	})
+
+	test('a deletion in a part stays deleted, though the main note here still holds it from before the split', () => {
+		// The part's own pages: the main note isn't where `x` belongs, so its copy is no destination.
+		const { main, part, whole } = staleMain()
+		const result = withNoteChange(whole, '51-100', part, companion([late[1]], { header: part.header }), new Map([[mainPart, main]]))
+		expect(ids(result)).toEqual(['a', 'b', 'y'])
+	})
+
+	test('a comment dropped from the trimmed main note is deleted: comments stay in the main note', () => {
+		const comment = { ...stroke('c', 70), type: 'comment' } as Annotation
+		const main = companion([...early, comment, ...late])
+		const part = companion([comment, ...late], { header: { version: 1, pageMap: 2, remaps: [], part: '51-100' } })
+		const whole = joinCompanion(new Map([[mainPart, main], ['51-100', part]]))
+		const result = withNoteChange(whole, mainPart, main, companion(early), new Map([['51-100', part]]))
+		expect(ids(result)).toEqual(['a', 'b', 'x', 'y'])
+	})
+})

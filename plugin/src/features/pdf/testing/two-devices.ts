@@ -33,7 +33,13 @@ const REMOTE = Symbol('remote')
 export function twoDevices(text: string, delayMs: number, level: ['edit' | 'read', 'edit' | 'read'] = ['edit', 'edit']) {
 	const inFlight: InFlight = { count: 0 }
 	const sides = [0, 1].map((i) => side(text, level[i]))
+	// While cut (`cut`), what either side sends waits here, delivered in order once `reconnect` is called.
+	let held: (() => void)[] | null = null
 	const send = (to: DeviceNote, apply: (to: DeviceNote) => void) => {
+		if (held) {
+			held.push(() => send(to, apply))
+			return
+		}
 		inFlight.count++
 		setTimeout(() => {
 			inFlight.count--
@@ -56,6 +62,16 @@ export function twoDevices(text: string, delayMs: number, level: ['edit' | 'read
 	return {
 		a: sides[0],
 		b: sides[1],
+		/** The network goes down: nothing either side sends arrives until `reconnect` (a device offline). */
+		cut(): void {
+			held ??= []
+		},
+		/** The network is back: what was sent meanwhile goes out now, in order. */
+		reconnect(): void {
+			const waiting = held ?? []
+			held = null
+			for (const deliver of waiting) deliver()
+		},
 		/** Waits until nothing is on its way (and the tasks it starts have run). */
 		async quiet(): Promise<void> {
 			for (let i = 0; i < 200; i++) {
