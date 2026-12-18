@@ -28,6 +28,11 @@ export interface VaultFs {
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
 	remove(path: string, trash: boolean): Promise<void>;
+	/**
+	 * `read` holds the whole file in memory before its first piece (a phone's file system has no stream): a file then
+	 * costs its whole size in memory while it's read, not one chunk, and the engine counts it so (`transferBytes`).
+	 */
+	readonly readsWhole?: boolean;
 	/** Removes the folder and folders in it that hold no files (after this device stops keeping them). Optional. */
 	removeEmptyFolders?(path: string): Promise<void>;
 }

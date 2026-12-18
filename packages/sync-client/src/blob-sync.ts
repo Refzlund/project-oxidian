@@ -11,7 +11,7 @@ export async function diskState(ctx: Ctx, path: string, rec: TreeRecord | undefi
 	if (!stat) return { exists: false };
 	if (rec && rec.kind === 'blob' && unchanged(rec, stat)) return { exists: true, hash: rec.hash, ...stat };
 	const hashed = await ctx.transfers.hashFile(path);
-	return { exists: true, hash: hashed.hash, size: hashed.size, mtime: stat.mtime };
+	return { exists: true, hash: hashed.hash, size: hashed.size, mtime: stat.mtime, chunks: hashed.chunks.map((c) => c.hash) };
 }
 
 /** The server's current state of a file this device knows, or null when it's gone or hidden. */
@@ -26,20 +26,21 @@ export async function remoteOf(ctx: Ctx, rec: TreeRecord | undefined): Promise<F
 }
 
 /**
- * @description Whether a file kept whole holds on disk exactly what was last synced, so a look from this side has
- *   nothing to send (a file read again because it was just written, say). When it does, its time and size are
- *   recorded again, so once old enough they're trusted without reading it.
- * → NOTE: this says nothing about the server's side, which comes through its log, as a note's does. A caller that
- *   must hear the server's version anyway (a fetch left over from before a restart) asks with `syncBlob`.
+ * @description Whether a file kept whole is exactly as this device last recorded it, read again only because it was
+ *   recorded within seconds of its own time (`unchanged`: a write in the same clock tick would look the same), as
+ *   every file sync has just written is. Its time and size must be the record's, and its content the recorded
+ *   content. Then it's recorded again, so once old enough its time and size are trusted without reading it.
+ * → NOTE: this says nothing about the server's side, which comes through its log. A file touched since (a new time,
+ *   the same bytes) is not this case: a server change put off by that touch (`Ctx.again`) must still be asked for.
  */
 export async function sameAsSynced(ctx: Ctx, path: string): Promise<boolean> {
 	const rec = ctx.tree.get(path);
 	if (rec?.kind !== 'blob' || rec.placeholder) return false;
+	const stat = await ctx.fs.stat(path);
+	if (!stat || stat.mtime !== rec.mtime || stat.size !== rec.size) return false;
 	const disk = await diskState(ctx, path, rec);
 	if (!disk.exists || disk.hash !== rec.hash) return false;
-	if (disk.size !== rec.size || disk.mtime !== rec.mtime || (rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS)) {
-		await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
-	}
+	await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
 	return true;
 }
 
@@ -75,7 +76,7 @@ async function execute(
 			return;
 		case 'upload':
 		case 'upload-new':
-			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth);
+			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth, disk);
 		case 'download':
 			return download(ctx, path, remote!, disk);
 		case 'record':
@@ -99,7 +100,11 @@ async function execute(
 	}
 }
 
-async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth: number): Promise<void> {
+/**
+ * Uploads the file at `path` and commits it. `disk`: what the plan read of it, whose chunk hashes (if it was read)
+ * stand for the first of the upload's two reads (see `Transfers.upload`).
+ */
+async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth: number, disk?: DiskState): Promise<void> {
 	const before = await ctx.fs.stat(path);
 	if (!before) return;
 	// The vault's version waits in staging to replace it: nothing to send.
@@ -113,8 +118,10 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		return;
 	}
 	const refused = ctx.refused.get(path);
-	if (refused && refused === (await ctx.transfers.hashFile(path)).hash) return;
-	const up = await ctx.transfers.upload(path);
+	const read = disk?.exists && disk.chunks ? disk : null;
+	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return;
+	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
+	const up = await ctx.transfers.upload(path, known);
 	const after = await ctx.fs.stat(path);
 	// Changed while uploading: look again rather than commit a half-old state.
 	if (!after || after.mtime !== before.mtime || after.size !== before.size) {

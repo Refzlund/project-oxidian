@@ -108,3 +108,39 @@ test('a nudge on a socket that looks open pings it, and one that doesn\'t answer
 	expect(states).toEqual([true, false]);
 	conn.stop();
 });
+
+test('a nudge that keeps the backoff (the network carries HTTP, the socket may still be blocked) tries once, then backs off further', async () => {
+	const time = manualClock();
+	const net = sockets();
+	const conn = new Connection(api, net.open, time.clock, { message() {}, frame() {}, state() {} });
+	conn.start();
+	await settle();
+	for (let i = 0; i < 4; i++) {
+		net.made.at(-1)!.onclose?.({ code: 1006, reason: '' });
+		time.fire();
+		await settle();
+	}
+	net.made.at(-1)!.onclose?.({ code: 1006, reason: '' });
+	expect(time.pending()).toEqual([8_000]);
+	const tries = net.made.length;
+
+	conn.nudge(false);
+	await settle();
+	expect(net.made.length).toBe(tries + 1);
+	net.made.at(-1)!.onclose?.({ code: 1006, reason: '' });
+	expect(time.pending()).toEqual([16_000]);
+	conn.stop();
+});
+
+test('a connection the server closed for good says it has stopped', async () => {
+	const time = manualClock();
+	const net = sockets();
+	const conn = new Connection(api, net.open, time.clock, { message() {}, frame() {}, state() {} });
+	expect(conn.stopped).toBe(true);
+	conn.start();
+	await settle();
+	expect(conn.stopped).toBe(false);
+	net.made[0].onclose?.({ code: 4003, reason: 'revoked' });
+	expect(conn.stopped).toBe(true);
+	expect(time.pending()).toEqual([]);
+});

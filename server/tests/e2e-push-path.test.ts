@@ -32,13 +32,13 @@ async function twoDevices(files: Record<string, string> = {}): Promise<{ laptop:
 	return { laptop, phone };
 }
 
-/** Waits for the phone to show `check`, through the push alone, and says how long it took. */
-async function pushed(check: () => boolean): Promise<number> {
+/** Waits for the phone to show `check`, through the push alone (within `limit` ms), and says how long it took. */
+async function pushed(check: () => boolean, limit = PUSHED_MS): Promise<number> {
 	const start = Date.now();
-	await until(check, PUSHED_MS);
-	const ms = Date.now() - start;
-	console.log(`pushed in ${ms} ms`);
-	return ms;
+	await until(check, limit);
+	const took = Date.now() - start;
+	console.log(`pushed in ${took} ms`);
+	return took;
 }
 
 describe('a file operation reaches the other device through the push alone', () => {
@@ -99,7 +99,9 @@ describe('a file operation reaches the other device through the push alone', () 
 		await pushed(() => phone.fs.text('Untitled.md') === '');
 		laptop.fs.put('Untitled.md', 'first words\n');
 		laptop.engine.fileChanged('Untitled.md');
-		await pushed(() => phone.fs.text('Untitled.md') === 'first words\n');
+		// The server logs a new note's first text `noteFirstLogMs` after its making, at most; then the usual margin.
+		// Far under the 30 s (`noteLogMs`) it waited before.
+		await pushed(() => phone.fs.text('Untitled.md') === 'first words\n', LIMITS.noteFirstLogMs + PUSHED_MS);
 	}, 30_000);
 });
 
@@ -164,6 +166,100 @@ describe('when the push alone cannot carry it', () => {
 		// The scan was still going when the delete landed.
 		expect(phone.engine.progress.scan).not.toBeNull();
 		await pass;
+	}, 60_000);
+});
+
+/** A network that counts requests by method and path (ids left out), and can make chunk uploads slow. */
+function counting(slowPutMs = 0) {
+	const seen: string[] = [];
+	const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+		const rest = new URL(String(input)).pathname.replace(/^.*\/api\/vaults\/[^/]+\//, '').replace(/\/[^/]{12,}$/, '/<id>');
+		seen.push(`${init?.method ?? 'GET'} ${rest}`);
+		if (slowPutMs && init?.method === 'PUT') await Bun.sleep(slowPutMs);
+		return fetch(input, init);
+	}) as typeof fetch;
+	return { fetch: fetcher, count: (kind: string) => seen.filter((k) => k === kind).length, reset: () => void (seen.length = 0) };
+}
+
+/** A socket closed by the server for good: this device was removed (4003). */
+function refusedSocket(): SocketLike {
+	const socket: SocketLike = { binaryType: '', readyState: 3, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null };
+	setTimeout(() => socket.onclose?.({ code: 4003, reason: 'revoked' }), 0);
+	return socket;
+}
+
+describe('the poll while the socket is down', () => {
+	/** A laptop, and a phone whose socket is `socket` and whose waits run 20 times faster; `data.csv` on both. */
+	async function cutOff(socket: () => SocketLike, slowPutMs = 0) {
+		world = new World(undefined, false, { noteLogMs: LIMITS.noteLogMs });
+		const laptop = await world.setup('Arthur');
+		laptop.fs.put('data.csv', 'a,b\n');
+		await online(laptop);
+		const net = counting(slowPutMs);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { socket, clock: fastClock(20), fetch: net.fetch });
+		await online(phone);
+		await world.settle();
+		expect(phone.fs.text('data.csv')).toBe('a,b\n');
+		return { laptop, phone, net };
+	}
+
+	test('a socket blocked where HTTP works (a proxy) backs off: no ticket for each read that gets through', async () => {
+		const { phone, net } = await cutOff(deadSocket);
+		await phone.engine.idle();
+		net.reset();
+		// 120 s of the phone's time: twelve reads of the log.
+		await Bun.sleep(120_000 / 20);
+		expect(net.count('GET changes')).toBeGreaterThanOrEqual(8);
+		// Backoff alone (doubling to 30 s) asks about four times in a steady 120 s.
+		expect(net.count('POST ticket')).toBeLessThan(10);
+	}, 30_000);
+
+	test('a device removed (its socket refused for good) stops reading the log', async () => {
+		const { phone, net } = await cutOff(refusedSocket);
+		await phone.engine.idle();
+		net.reset();
+		await Bun.sleep(60_000 / 20);
+		expect(net.count('GET changes')).toBe(0);
+	}, 30_000);
+
+	test("a poll's read during a long scan runs between the scan's files", async () => {
+		const { laptop, phone } = await cutOff(deadSocket, 200);
+		for (let i = 0; i < 120; i++) phone.fs.put(`Inbox/f${i}.csv`, `${i}\n`);
+		const pass = phone.engine.syncNow();
+		await until(() => (phone.engine.progress.scan?.done ?? 0) > 0 || phone.engine.progress.uploaded.bytes > 0, 10_000);
+		await laptop.fs.remove('data.csv', true);
+		laptop.engine.fileDeleted('data.csv');
+		await pushed(() => !phone.fs.files.has('data.csv'));
+		expect(phone.engine.progress.scan).not.toBeNull();
+		await pass;
+	}, 60_000);
+});
+
+describe('a long scan of edited files (each looked at on its own)', () => {
+	test('a delete pushed meanwhile is applied between its files', async () => {
+		const files: Record<string, string> = { 'data.csv': 'a,b\n' };
+		for (let i = 0; i < 80; i++) files[`Docs/f${i}.csv`] = `${i}\n`;
+		world = new World(undefined, false, { noteLogMs: LIMITS.noteLogMs });
+		const laptop = await world.setup('Arthur');
+		for (const [path, text] of Object.entries(files)) laptop.fs.put(path, text);
+		await online(laptop);
+		const net = counting(200);
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net.fetch });
+		await online(phone);
+		await world.settle();
+		await until(() => phone.engine.connected);
+
+		// Every file edited (not new: so each goes the one-by-one way, several at once, and none in a batch).
+		for (let i = 0; i < 80; i++) phone.fs.put(`Docs/f${i}.csv`, `${i} edited\n`);
+		net.reset();
+		const pass = phone.engine.syncNow();
+		await until(() => net.count('PUT chunks/<id>') > 4, 10_000);
+		await laptop.fs.remove('data.csv', true);
+		laptop.engine.fileDeleted('data.csv');
+		await pushed(() => !phone.fs.files.has('data.csv'));
+		expect(phone.engine.progress.scan).not.toBeNull();
+		await pass;
+		expect(net.count('POST commit')).toBeGreaterThan(40);
 	}, 60_000);
 });
 

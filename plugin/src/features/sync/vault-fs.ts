@@ -22,6 +22,18 @@ export class ObsidianVaultFs implements VaultFs {
 		this.adapter = app.vault.adapter
 	}
 
+	/** Off Electron (a phone), `read` holds the whole file: no stream from disk there (see `VaultFs.readsWhole`). */
+	get readsWhole(): boolean {
+		return !this.streams()
+	}
+
+	/** Electron: files can be streamed from disk with Node's fs. */
+	private streams(): boolean {
+		const adapter = this.adapter
+		// Duck-typed rather than instanceof, so this module needs nothing from Obsidian at runtime.
+		return 'getFullPath' in adapter && typeof (adapter as FileSystemAdapter).getFullPath === 'function'
+	}
+
 	private repos: string[] = []
 
 	gitRepos(): string[] {
@@ -62,8 +74,7 @@ export class ObsidianVaultFs implements VaultFs {
 
 	async *read(path: string): AsyncIterable<Uint8Array> {
 		const adapter = this.adapter
-		// Duck-typed rather than instanceof, so this module needs nothing from Obsidian at runtime.
-		if ('getFullPath' in adapter && typeof (adapter as FileSystemAdapter).getFullPath === 'function') {
+		if (this.streams()) {
 			// Electron: a real stream from disk, so a file of any size is held one piece at a time.
 			const fs = (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
 			const stream = fs.createReadStream((adapter as FileSystemAdapter).getFullPath(path), { highWaterMark: PIECE })

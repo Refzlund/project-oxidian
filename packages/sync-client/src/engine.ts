@@ -171,13 +171,12 @@ export class SyncEngine {
 	private passQueued = false;
 	/**
 	 * The paths being looked at now (`look`), each with the last problem (an error or a refusal) reported while it
-	 * runs, or null: the look failed if it has one. Several run at once in a pass, so a problem goes to the look of
-	 * its own path; one naming no path, or a path no look is on (a conflict copy's, say), goes to every look running.
+	 * runs, or null: the look failed if it has one. Several run at once in a pass (see `problem`).
 	 */
 	private readonly looking = new Map<string, string | null>();
 	/**
-	 * How many files a pass or a read of the log syncs at once, and the chunk bytes they may hold (see `KeyedPool`).
-	 * A file holds at most one chunk at a time (`chunk`, the largest), so it counts as its size up to that.
+	 * How many files a pass or a read of the log syncs at once, and the bytes they may hold (see `KeyedPool`). A file
+	 * counts as its size up to `chunk`: the largest chunk where files stream, everything where they're read whole.
 	 */
 	private readonly pool: { size: number; budget: number; chunk: number };
 	/** A push (or a poll) asked for the log to be read, and no read has started since (see `pull`). */
@@ -256,7 +255,8 @@ export class SyncEngine {
 		this.pool = {
 			size: Math.max(1, ports.transfers ?? LIMITS.transfersDesktop),
 			budget: ports.transferBytes ?? LIMITS.transferBytes,
-			chunk: ports.chunking?.max ?? LIMITS.chunkMax
+			// A file read whole (a phone) holds all of it at once; otherwise one chunk at a time.
+			chunk: ports.fs.readsWhole ? Infinity : (ports.chunking?.max ?? LIMITS.chunkMax)
 		};
 		this.notes.refused = (fileId, code) => this.enqueue(() => this.refusedNote(fileId, code));
 		this.notes.leveled = (fileId, level) => this.enqueue(() => this.learnLevel(fileId, level));
@@ -405,13 +405,14 @@ export class SyncEngine {
 
 	/**
 	 * While the socket is down, reads the log every `LIMITS.offlinePollMs` (the log only, never a scan of the disk),
-	 * so a change made elsewhere doesn't wait for the next full pass. Stops once the socket is back, or the engine is.
+	 * so a change made elsewhere doesn't wait for the next full pass. Stops once the socket is back, or the engine is,
+	 * or the connection gave up for good (this device removed, or its Oxidian too old: the server refuses it anyway).
 	 */
 	private schedulePoll(): void {
-		if (this.stopPoll || !this.started) return;
+		if (this.stopPoll || !this.started || this.conn.stopped) return;
 		this.stopPoll = this.clock().after(LIMITS.offlinePollMs, () => {
 			this.stopPoll = null;
-			if (!this.started || this.conn.connected) return;
+			if (!this.started || this.conn.connected || this.conn.stopped) return;
 			this.trace('poll', {});
 			this.readLogQuietly('poll');
 			this.schedulePoll();
@@ -425,15 +426,17 @@ export class SyncEngine {
 
 	/**
 	 * Queues one read of the log whose network failures are expected (offline, the app just woken), so they aren't
-	 * reported: the next poll, or the socket once back, tries again. A read that got through while the socket is
-	 * still down means the network is back: the socket is nudged to reconnect now.
+	 * reported: the next poll, or the socket once back, tries again. Wanted like a push's (`pullWanted`), so a scan
+	 * under way reads it between two files rather than this waiting for the scan.
 	 */
 	private readLogQuietly(reason: 'poll' | 'nudge'): void {
+		this.pullWanted = true;
 		if (this.quietRead) return;
 		this.quietRead = true;
 		this.enqueue(async () => {
 			this.quietRead = false;
-			if (!(await this.loaded())) return;
+			// Read already, between two files of a scan.
+			if (!this.pullWanted || !(await this.loaded())) return;
 			try {
 				this.trace('pull', { reason });
 				await this.pullNow();
@@ -441,22 +444,32 @@ export class SyncEngine {
 				// RECOVER: a read that couldn't reach the server waits for the next poll, push or pass; anything else is a
 				// real failure, reported as any read's is.
 				if (!transient(e)) throw e;
-				return;
 			}
-			if (!this.conn.connected) this.conn.nudge();
 		});
 	}
 
-	/** A debug line with its time (see `Ports.trace`); nothing is built when no one listens. */
+	/**
+	 * Whether the last read of the log reached the server. When one does after reads that didn't, with the socket
+	 * still down, the network is back: the socket is tried now (see `readLog`).
+	 */
+	private logReachable = true;
+
+	/** A debug line with its time (see `Ports.trace`). The caller builds `fields` either way; nothing more is when no one listens. */
 	private trace(event: TraceEvent, fields: Record<string, unknown>): void {
 		const out = this.ports.trace;
 		if (out) out(event, { at: this.clock().now(), ...fields });
 	}
 
-	/** An error or refusal was reported: it fails the look at its path, or every look running (see `looking`). */
+	/**
+	 * An error or refusal was reported: it fails the look at its own path, if one is running. One naming no path fails
+	 * the look running when it's the only one (as when looks went one at a time); with several, none can be blamed.
+	 */
 	private problem(path: string | undefined, message: string): void {
-		if (path !== undefined && this.looking.has(path)) this.looking.set(path, message);
-		else for (const key of this.looking.keys()) this.looking.set(key, message);
+		if (path !== undefined) {
+			if (this.looking.has(path)) this.looking.set(path, message);
+			return;
+		}
+		if (this.looking.size === 1) for (const key of this.looking.keys()) this.looking.set(key, message);
 	}
 
 	/**
@@ -2311,7 +2324,7 @@ export class SyncEngine {
 		await this.catchUpDeviceModes();
 		await this.retryFailedRemote();
 		// Plugin files staged before a restart: the log has moved past them, so they're fetched again.
-		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path, true)).code) await this.ctx.staging!.settled(path);
+		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path)).code) await this.ctx.staging!.settled(path);
 		await this.placeStagedPlugins();
 		await this.resendFolderMoves();
 		await this.resendPlaceholderMoves();
@@ -2428,6 +2441,11 @@ export class SyncEngine {
 				if (!page.more) break;
 			}
 			this.wholeCount = null;
+			// The network is back after reads that failed, and the socket still down: tried now, not at the end of its
+			// backoff. Once per return, and the backoff isn't started over: a socket blocked where HTTP gets through (a
+			// proxy) still backs off rather than asking for a ticket at every read.
+			if (!this.logReachable && !this.conn.connected) this.conn.nudge(false);
+			this.logReachable = true;
 			// Placeholders whose notes' properties changed are rewritten now (one request for up to 200), and those moved
 			// into a part this device keeps whole come down now, not at the next pass.
 			if ((await this.listed(STALE_HEADS)).length) await this.refreshHeads();
@@ -2438,6 +2456,7 @@ export class SyncEngine {
 			await this.placeStagedPlugins();
 		} catch (e) {
 			this.progressOf.pullFailed = e instanceof Error ? e.message : String(e);
+			if (transient(e)) this.logReachable = false;
 			throw e;
 		}
 	}
@@ -2746,11 +2765,15 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Syncs one path from what the disk holds now. `askServer`: a file kept whole whose disk copy is as last synced
-	 * is still checked against the server (a fetch left over from before a restart); otherwise it's left alone, as
-	 * the server's changes come through its log (`sameAsSynced`), which saves a request per file just downloaded.
+	 * Syncs one path from what the disk holds now, asking the server about a file kept whole as `plan` needs.
+	 * `skipUnchanged`: the caller knows nothing from the server waits for this path (the scan, right after files
+	 * came down), so a file whose disk copy is as last synced is only recorded again (`sameAsSynced`): a request
+	 * saved per file just downloaded.
+	 * → GOTCHA: never for a look put off from applying the log (`Ctx.again`), a retry, or anything else that may
+	 *   stand for a server change already read past: the record is then older than the server, the disk agrees with
+	 *   the record, and skipping would lose that change for good.
 	 */
-	private async syncPath(path: string, askServer = false): Promise<void> {
+	private async syncPath(path: string, skipUnchanged = false): Promise<void> {
 		const cls = classify(this.ctx, path);
 		if (!syncs(cls)) return;
 		const stand = this.tree.get(path);
@@ -2764,7 +2787,7 @@ export class SyncEngine {
 			const rec = this.tree.get(path);
 			// An open note belongs to its editor; its saves aren't read back in while it's open. A delete still is.
 			if (rec && this.ctx.held.has(rec.fileId) && (await this.ports.fs.stat(path))) return;
-			if (rec && rec.kind !== 'note') return askServer || !(await sameAsSynced(this.ctx, path)) ? syncBlob(this.ctx, path, undefined) : undefined;
+			if (rec && rec.kind !== 'note') return skipUnchanged && (await sameAsSynced(this.ctx, path)) ? undefined : syncBlob(this.ctx, path, undefined);
 			// A note too large for live editing syncs as a whole file.
 			const stat = rec ? null : await this.ports.fs.stat(path);
 			if (stat && stat.size > LIMITS.noteLiveMax) return syncBlob(this.ctx, path, undefined);
@@ -2772,7 +2795,7 @@ export class SyncEngine {
 		}
 		const rec = this.tree.get(path);
 		if (rec?.kind === 'note') return;
-		if (!askServer && (await sameAsSynced(this.ctx, path))) return;
+		if (skipUnchanged && (await sameAsSynced(this.ctx, path))) return;
 		await syncBlob(this.ctx, path, undefined);
 	}
 
@@ -2886,7 +2909,10 @@ export class SyncEngine {
 					scan.done++;
 					scan.bytesDone += e.size;
 					return limited(result);
-				}
+				},
+				// Changed on disk since recorded, or recorded within seconds (`unchanged`): the server's side of each
+				// comes through the log, which this pass read first; anything put off from it is in `again`.
+				true
 			);
 			if (!finished) return;
 			this.scanFinished = !braked;
@@ -2926,10 +2952,15 @@ export class SyncEngine {
 	/**
 	 * Looks at each file, several at once (`KeyedPool`: never two on one path). Between files, a read of the log a push
 	 * asked for runs first (`pullBetween`), with nothing else running. `after` hears each result and says whether to
-	 * stop (the server's request limit): no further file is started, and those running finish.
+	 * stop (the server's request limit): no further file is started, and those running finish. `skipUnchanged`: see
+	 * `syncPath`.
 	 * @returns false when it stopped early (`after` said so, or the engine stopped)
 	 */
-	private async lookAll<T extends { path: string; size: number }>(files: T[], after: (result: { code?: string }, file: T) => boolean): Promise<boolean> {
+	private async lookAll<T extends { path: string; size: number }>(
+		files: T[],
+		after: (result: { code?: string }, file: T) => boolean,
+		skipUnchanged = false
+	): Promise<boolean> {
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		let stop = false;
 		for (const file of files) {
@@ -2940,7 +2971,7 @@ export class SyncEngine {
 				await this.pullBetween();
 			}
 			void pool.run([file.path], Math.min(file.size, this.pool.chunk), async () => {
-				const result = await this.look(file.path);
+				const result = await this.look(file.path, skipUnchanged);
 				if (after(result, file)) stop = true;
 			});
 		}
@@ -2950,15 +2981,15 @@ export class SyncEngine {
 
 	/**
 	 * One path: a failure is reported, remembered until a later look at the path succeeds, and the caller goes on.
-	 * Returns the error code when it failed. `askServer`: see `syncPath`.
+	 * Returns the error code when it failed. `skipUnchanged`: see `syncPath`.
 	 */
-	private async look(path: string, askServer = false): Promise<{ code?: string }> {
+	private async look(path: string, skipUnchanged = false): Promise<{ code?: string }> {
 		this.progressOf.current = path;
 		this.looking.set(path, null);
 		let code: string | undefined;
 		let problem: string | null = null;
 		try {
-			await this.syncPath(path, askServer);
+			await this.syncPath(path, skipUnchanged);
 		} catch (err) {
 			if (err instanceof SyncError && err.code === 'forbidden') return {};
 			if (err instanceof ConflictCapError) this.conflictCapped(err);

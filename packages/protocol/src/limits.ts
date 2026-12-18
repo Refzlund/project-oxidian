@@ -23,7 +23,9 @@ export const LIMITS = {
 	noteFirstLogMs: 2_000,
 	/**
 	 * While a device's socket is down, it reads the server's log this often (log only, no disk scan), so a change made
-	 * elsewhere doesn't wait for the next full pass (a minute). About 360 requests an hour, only while disconnected.
+	 * elsewhere doesn't wait for the next full pass (a minute): 360 reads an hour while disconnected, none once the
+	 * device is removed or its Oxidian too old to connect. The socket is tried again only when a read gets through
+	 * after reads that didn't, and keeps its backoff, so a socket blocked where HTTP works costs no extra tickets.
 	 */
 	offlinePollMs: 10_000,
 	/**
@@ -34,9 +36,10 @@ export const LIMITS = {
 	transfersDesktop: 4,
 	transfersMobile: 2,
 	/**
-	 * Most chunk bytes in flight at once across the files syncing together, so large files never stack up in memory
-	 * (a chunk is up to `chunkMax`; the Worker holds each one whole, in an isolate of 128 MB). A file counts as its
-	 * size, at most one chunk (its chunks go one at a time); one larger than this runs alone.
+	 * Most file bytes held at once across the files syncing together, so large files never stack up in memory (a
+	 * chunk is up to `chunkMax`; the Worker holds each one whole, in an isolate of 128 MB). A file counts as its size,
+	 * at most one chunk where files stream from disk (its chunks go one at a time), its whole size where they're read
+	 * whole (a phone: `VaultFs.readsWhole`); one larger than this runs alone.
 	 */
 	transferBytes: 32 * 1024 * 1024,
 	/** FastCDC chunk sizes, in bytes. */

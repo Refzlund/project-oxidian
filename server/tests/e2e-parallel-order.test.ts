@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
-import { offline, online, randomBytes, World, type TestDevice } from './harness';
+import { MemoryFs } from '@oxidian/sync-client';
+import { offline, online, randomBytes, until, World, type TestDevice } from './harness';
 
 /**
  * A read of the log applies several files at once (`KeyedPool`); a move or delete waits for what came before it and
@@ -192,3 +193,101 @@ test("several placeholder notes' properties changed while the phone was away: ev
 
 	for (let i = 0; i < 8; i++) expect(phone.fs.text(`Lib/${i}.md`)).toBe(`---\nk: ${i * 10}\n---\n`);
 }, 60_000);
+
+/** Counts chunk transfers in flight at once (uploads and downloads apart), each made `slowMs` slower. */
+function inFlight(slowMs = 0) {
+	const now = { PUT: 0, GET: 0 };
+	const most = { PUT: 0, GET: 0 };
+	let puts = 0;
+	const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+		const method = (init?.method ?? 'GET') as 'PUT' | 'GET';
+		const chunk = String(input).includes('/chunks/') && (method === 'PUT' || method === 'GET');
+		if (chunk) {
+			most[method] = Math.max(most[method], ++now[method]);
+			if (method === 'PUT') puts++;
+		}
+		try {
+			if (chunk && slowMs) await Bun.sleep(slowMs);
+			return await fetch(input, init);
+		} finally {
+			if (chunk) now[method]--;
+		}
+	}) as typeof fetch;
+	return { fetch: fetcher, most, puts: () => puts };
+}
+
+test('a problem reported about another path, or about none while several files sync, fails none of them', async () => {
+	world = new World();
+	const laptop = await world.setup('Arthur');
+	laptop.fs.put('a.csv', 'a\n');
+	laptop.fs.put('b.csv', 'b\n');
+	await online(laptop);
+	const net = inFlight(150);
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net.fetch });
+	await online(phone);
+	await world.settle();
+
+	phone.fs.put('a.csv', 'a edited\n');
+	phone.fs.put('b.csv', 'b edited\n');
+	const pass = phone.engine.syncNow();
+	// Both are being sent (one at a time would never have both at once).
+	await until(() => net.most.PUT >= 2, 10_000);
+	phone.engine.events.emit('error', { message: 'something about another file', path: 'elsewhere.csv' });
+	phone.engine.events.emit('error', { message: 'something about no file in particular' });
+	await pass;
+	expect(phone.engine.progress.incomplete.sample.map((f) => f.path)).toEqual([]);
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('a.csv')).toBe('a edited\n');
+	expect(laptop.fs.text('b.csv')).toBe('b edited\n');
+}, 60_000);
+
+test('a new file whose disk fails right after its upload is sent again on its own, never dropped', async () => {
+	world = new World();
+	const laptop = await world.setup('Arthur');
+	await online(laptop);
+	const net = inFlight();
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net.fetch });
+	await online(phone);
+	await world.settle();
+
+	// The first look at x.csv's disk after a chunk went up fails (the file was locked for a moment).
+	const stat = phone.fs.stat.bind(phone.fs);
+	let failed = 0;
+	phone.fs.stat = async (path: string) => {
+		if (path === 'In/x.csv' && net.puts() > 0 && failed === 0) {
+			failed++;
+			throw new Error('EBUSY: resource busy or locked');
+		}
+		return stat(path);
+	};
+	phone.fs.put('In/x.csv', 'x\n');
+	phone.fs.put('In/y.csv', 'y\n');
+	phone.fs.put('In/z.csv', 'z\n');
+	await phone.engine.syncNow();
+	expect(failed).toBe(1);
+	await laptop.engine.syncNow();
+	for (const name of ['x', 'y', 'z']) expect(laptop.fs.text(`In/${name}.csv`)).toBe(`${name}\n`);
+}, 60_000);
+
+test('where files are read whole (a phone), large files go one at a time: never two held in memory at once', async () => {
+	world = new World();
+	const laptop = await world.setup('Arthur');
+	for (let i = 0; i < 4; i++) laptop.fs.put(`Big/${i}.bin`, randomBytes(1024 * 1024, 50 + i));
+	await online(laptop);
+	await laptop.engine.idle();
+	const net = inFlight(5);
+	// A phone's vault: reads hold the whole file. The budget fits one of these files, not two.
+	const fs = new MemoryFs();
+	Object.defineProperty(fs, 'readsWhole', { value: true });
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net.fetch, fs, transferBytes: 1.5 * 1024 * 1024 });
+	await online(phone);
+	await phone.engine.syncNow();
+	for (let i = 0; i < 4; i++) expect(phone.fs.files.get(`Big/${i}.bin`)?.bytes.length).toBe(1024 * 1024);
+	expect(net.most.GET).toBe(1);
+
+	// Each edited on the phone: sent one at a time too.
+	for (let i = 0; i < 4; i++) phone.fs.put(`Big/${i}.bin`, randomBytes(1024 * 1024, 90 + i));
+	await phone.engine.syncNow();
+	expect(net.puts()).toBeGreaterThan(4);
+	expect(net.most.PUT).toBe(1);
+}, 120_000);
