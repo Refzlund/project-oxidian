@@ -14,7 +14,7 @@
 	  (`note-keys.ts`): editing a note whose start the view reads from `Date of Birth` writes `Date of Birth`.
 */
 
-import { defaultRemindersFor, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalEvent, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
+import { defaultRemindersFor, entryLabel, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalEvent, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
 import type { CalendarChoice, CalendarLayout, CalendarPref, CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import type { CalendarViewKind, WeekSpan } from './view-state.svelte'
 import { noteNameOf, type Entry } from './entries'
@@ -23,22 +23,15 @@ import { noteNameOf, type Entry } from './entries'
 export const AUTO_BASE = 'Calendar/Calendar.base'
 
 /**
- * An icon the phone can draw: an emoji (a flag, a keycap). Any other icon is an Obsidian icon id (`cake`),
- * which only Obsidian can draw, so it's left out.
- */
-const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u
-
-/**
- * @description The title as drawn: the Style rules' emoji icons, each followed by a space (the desktop's
- * `EntryTitle` leaves a gap after each), their text, then the title; Obsidian icons are left out. The same
- * as the widgets' Kotlin `entryLabel`.
+ * @description The title as drawn, by the shared `entryLabel`: the Style rules' emoji icons, each followed by a
+ * space, then their text, then the title; Obsidian icon ids are left out. The widgets draw Kotlin's port of
+ * it, and both read one code-point table (packages/calendar/examples/emoji-ranges.json), so they can't drift.
  * @param title - the event's title
  * @param style - what the view's Style rules do to it; null for nothing
  * @example labelOf('Greta Vogel', { icons: ['🇩🇪', '🇩🇰', 'cake'], prefix: '', color: null }) // '🇩🇪 🇩🇰 Greta Vogel'
  */
 export function labelOf(title: string, style: EntryStyle | null): string {
-	const icons = (style?.icons ?? []).filter((icon) => EMOJI.test(icon)).map((icon) => `${icon} `).join('')
-	return `${icons}${style?.prefix ?? ''}${title}`
+	return entryLabel(style, title)
 }
 
 /** A Bases property id as a person reads it: `note.Side of Family` → `Side of Family`. */
