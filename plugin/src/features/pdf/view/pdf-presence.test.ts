@@ -1,0 +1,186 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { LiveText } from '@oxidian/sync-client'
+import type { Peer } from '../../../shared/live-view'
+import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { DrawingPresence } from '../../drawings/drawing-presence'
+import { elementsDraft, heldDraft, type DrawingDraftBody, type Preview } from '../../drawings/live-drafts'
+import type { DrawingElement } from '../../drawings/model'
+import { emptyCompanion, writeCompanionNote } from '../core/companion'
+import type { Annotation, PageGeometry } from '../core/types'
+import type { CompanionStore as Store } from '../store/companion-store.svelte'
+import { fakeVault } from '../testing/fake-vault'
+import { twoDevices } from '../testing/two-devices'
+import { arrange, inkOnCanvas, storedFrom, type Arrangement } from './canvas-elements'
+import { pdfSharedSpace } from './pdf-live'
+import { pointOut } from './shared-space'
+
+/*
+	A PDF open on two devices, end to end as the editor runs it (`DrawingPresence`, which `Drawing.svelte` drives,
+	with the PDF's `shared` space), each device laying the pages out its own way: the laptop in one column, the other
+	in spreads with every page turned a quarter and room to write. The other device sees the laptop's pointer, and
+	each kind of preview (a move, a resize, ink being drawn, text being typed), at the same place ON THE PAGE; and
+	when the laptop commits, the change reaches the other device's companion note in about one network trip, while
+	the preview is still shown, and the preview then gives way to the committed annotation where it showed.
+*/
+
+const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
+const pages = [letter, letter]
+const layouts: Arrangement[] = [arrange(pages, 0, { mode: 'column' }, []), arrange(pages, 90, { mode: 'spread', roomToWrite: 0.5 }, [])]
+
+const notePath = 'Paper.pdf.annotations.md'
+const source = { say: () => {}, fingerprint: async () => ({ sha256: 'abc', size: 100 }), pageCount: () => 2, texts: () => null }
+
+let runes: CompiledRunes
+let CompanionStore: typeof Store
+
+beforeAll(async () => {
+	runes = await compileRunes(import.meta.dir + '/../store', ['companion-store'])
+	;({ CompanionStore } = await runes.load<{ CompanionStore: typeof Store }>('companion-store'))
+})
+afterAll(() => runes.remove())
+
+/** The page and place on it of a world point, through a layout. */
+const onPage = (layout: Arrangement, p: { x: number; y: number }) => pointOut(layout, p)!
+const middle = (el: DrawingElement) => ({ x: el.x + el.w / 2, y: el.y + el.h / 2 })
+const near = (a: readonly number[], b: readonly number[], within = 1) => {
+	expect(a[0]).toBe(b[0])
+	expect(Math.hypot(a[1] - b[1], a[2] - b[2])).toBeLessThan(within)
+}
+
+/** Real time, frames every 16 ms on timers: bun has no display to time them by. */
+const later = (fn: () => void, ms: number) => {
+	const timer = setTimeout(fn, ms)
+	return () => clearTimeout(timer)
+}
+const clocks = { sending: { now: () => performance.now(), later }, playing: { now: () => performance.now(), frame: (fn: () => void) => later(fn, 16), later } }
+
+/** Two devices with the PDF's companion note (one box on page 1) bound live, each running the editor's presence. */
+async function devices() {
+	const box: Annotation = { id: 'box', type: 'rectangle', page: 1, map: 0, x: 100, y: 500, w: 60, h: 40 } as Annotation
+	const text = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', size: 100, pages: 2 }, annotations: [box] }, 'Paper.pdf')
+	const net = twoDevices(text, 40)
+	const sides = []
+	for (const [i, side] of [net.a, net.b].entries()) {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(notePath, text)
+		const store = CompanionStore.open(vault.app as never, pdf as never, source)
+		await store.ready
+		let binding: LiveText | null = null
+		store.attachLive({ changed: () => binding?.changed(), awareness: side.awareness, readOnly: false })
+		binding = new LiveText(side.note, { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t) })
+		const layout = layouts[i]
+		side.awareness.setLocalState({ user: { name: i ? 'Basia' : 'Laptop', color: i ? '#ff6633' : '#3366ff' } })
+		/** The editor's elements: the note's, in this device's world, as the bridge gives them. */
+		const elements = () => inkOnCanvas(store.companion.annotations, layout).elements
+		let inHand: DrawingDraftBody | null = null
+		const seen = { peers: [] as Peer[], previews: [] as Preview[] }
+		const presence = new DrawingPresence(
+			side.awareness,
+			{ selected: () => [], inHand: () => inHand, elements },
+			(peers, previews) => Object.assign(seen, { peers, previews }),
+			pdfSharedSpace(() => ({ arrangement: layout }) as never),
+			clocks
+		)
+		sides.push({ store, layout, elements, presence, seen, hold: (body: DrawingDraftBody | null) => (inHand = body) })
+	}
+	return { net, laptop: sides[0], other: sides[1] }
+}
+
+/** Waits until `ready` holds (a few seconds at most). */
+async function until(ready: () => boolean): Promise<void> {
+	const start = performance.now()
+	while (!ready()) {
+		if (performance.now() - start > 4000) throw new Error('never happened')
+		await Bun.sleep(2)
+	}
+}
+
+describe('a PDF on two devices laid out differently', () => {
+	test('the laptop’s pointer shows on the other device at the same place on the page, and follows it smoothly', async () => {
+		const { net, laptop, other } = await devices()
+		const page2 = laptop.layout.slots[1].page
+		const path = Array.from({ length: 40 }, (_, i) => ({ x: page2.x + 100 + i * 4, y: page2.y + 200 + i * 2 }))
+		const shown: number[][] = []
+		for (const p of path) {
+			laptop.presence.point(p)
+			await Bun.sleep(16)
+			const them = other.seen.peers.find((x) => x.name === 'Laptop')?.place as { x: number | null; y: number | null } | undefined
+			if (them?.x != null) shown.push(onPage(other.layout, { x: them.x, y: them.y! }))
+		}
+		await Bun.sleep(400)
+		const last = other.seen.peers.find((x) => x.name === 'Laptop')!.place as { x: number; y: number }
+		near(onPage(other.layout, last), onPage(laptop.layout, path.at(-1)!))
+		// Many distinct places on the way, not a jump every packet.
+		expect(new Set(shown.map((s) => s.join())).size).toBeGreaterThan(15)
+		laptop.presence.leave()
+		other.presence.leave()
+		await net.quiet()
+	})
+
+	for (const kind of ['move', 'resize', 'ink', 'text'] as const) {
+		test(`a ${kind} shows on the other device as it happens, and its commit lands where the preview was, without snapping back`, async () => {
+			const { net, laptop, other } = await devices()
+			const [start] = laptop.elements()
+			const step = (i: number): DrawingElement => {
+				if (kind === 'move') return { ...start, x: start.x + i * 6, y: start.y + i * 3 }
+				if (kind === 'resize') return { ...start, w: start.w + i * 4, h: start.h + i * 2 }
+				// (New ones on page 2: each page lands by its own place on the other device.)
+				const page2 = laptop.layout.slots[1].page
+				const fresh = { x: page2.x + 120, y: page2.y + 300, page: 2 }
+				if (kind === 'ink') return { ...start, ...fresh, id: 'ink', type: 'stroke', w: 4 * i + 1, h: 6, points: Array.from({ length: i + 1 }, (_, k) => [k * 4, (k % 3) * 2, 0.5]) } as unknown as DrawingElement
+				return { ...start, ...fresh, id: 'note', type: 'text', text: 'Hello world'.slice(0, i + 1) } as unknown as DrawingElement
+			}
+			const body = (i: number) => (kind === 'move' || kind === 'resize' ? elementsDraft(kind, [start], [step(i)]) : heldDraft(kind === 'ink' ? 'stroke' : 'text', [step(i)]))
+			for (let i = 1; i <= 10; i++) {
+				laptop.hold(body(i))
+				if (i === 1) laptop.presence.nudge()
+				await Bun.sleep(30)
+			}
+			await until(() => other.seen.previews.length > 0)
+			await Bun.sleep(300)
+			const preview = other.seen.previews[0]
+			expect(preview.kind).toBe('put')
+			const shownThere = (preview as Extract<Preview, { kind: 'put' }>).put[0]
+			// On the same place of the same page as the laptop has it, though the page is elsewhere (and turned) there.
+			near(onPage(other.layout, middle(shownThere)), onPage(laptop.layout, middle(step(10))))
+			if (kind === 'text') expect((shownThere as unknown as { text: string }).text).toBe('Hello world'.slice(0, 11))
+
+			// The drop: committed into the store (saved at once, bound live) and sent as dropped.
+			const final = step(10)
+			laptop.hold(null)
+			laptop.presence.drop(body(10)!)
+			const { elements, shown } = inkOnCanvas(laptop.store.companion.annotations, laptop.layout)
+			const next = [...elements.filter((e) => e.id !== final.id), final]
+			// (As the bridge stores the editor's elements: each in its page's user space, `storedFrom`.)
+			laptop.store.change((c) => ({ ...c, annotations: storedFrom(next, c.annotations, shown, laptop.layout, c.header.pageMap) }))
+			const there = () => other.elements().find((e) => e.id === final.id)
+			const landed = () => {
+				const el = there()
+				if (!el) return false
+				const [page, x, y] = onPage(other.layout, middle(el))
+				const [p, fx, fy] = onPage(laptop.layout, middle(final))
+				return page === p && Math.hypot(x - fx, y - fy) < 1 && el.w === final.w
+			}
+			let previewWhenArrived = null as boolean | null
+			const sent = performance.now()
+			await until(() => {
+				if (!landed()) return false
+				previewWhenArrived = other.seen.previews.length > 0
+				return true
+			})
+			// About one network trip (40 ms each way here), not the 1.5 s save and a file sync.
+			expect(performance.now() - sent).toBeLessThan(200)
+			// The preview was still shown when the commit arrived: nothing went back to where it started meanwhile.
+			expect(previewWhenArrived).toBe(true)
+			// It then gives way to the committed annotation, which is where the preview showed it.
+			await until(() => other.seen.previews.length === 0)
+			near(onPage(other.layout, middle(there()!)), onPage(other.layout, middle(shownThere)), 2)
+			laptop.presence.leave()
+			other.presence.leave()
+			await net.quiet()
+			await laptop.store.close(source)
+			await other.store.close(source)
+		})
+	}
+})

@@ -2,8 +2,7 @@ import type { TFile } from 'obsidian'
 import type { LivePresence } from '@oxidian/sync-client'
 import type OxidianPlugin from '../../../main'
 import { refreshLiveViews, type LiveLink } from '../../../shared/live-view'
-import type { Point } from '../../drawings/geometry'
-import type { DrawingElement } from '../../drawings/model'
+import type { SharedSpace } from '../../drawings/presence'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { CompanionStore } from '../store/companion-store.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
@@ -28,17 +27,8 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	  store, so its commits go live while the view is bound, and it joins the presence itself.
 */
 
-/** What `DrawingHost.shared` asks of a host whose world differs from device to device. */
-export interface PdfSharedSpace {
-	kind: string
-	pointOut(p: Point): number[] | null
-	pointIn(values: readonly number[]): Point | null
-	elementsOut(elements: readonly DrawingElement[]): unknown
-	elementsIn(sent: unknown): DrawingElement[] | null
-}
-
 /** @description The PDF's pages as the editor shares them, laid out as they are now (`opened`'s arrangement). */
-export function pdfSharedSpace(opened: () => OpenedPdf | null): PdfSharedSpace {
+export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 	const arrangement = () => opened()?.arrangement ?? null
 	return {
 		kind: pdfKind,

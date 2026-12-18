@@ -320,8 +320,8 @@ export class PdfEditor extends Component {
 				return pages && scrollRange(pages, this.#session.camera.zoom, fitPadding)
 			}
 		// The others in the PDF see this person's pointer and what's in hand in each page's space, not this device's
-		// layout (`pdf-live.ts`). (`shared` is set after: the editor's host type gains it with live drawings.)
-		Object.assign(host, { shared: pdfSharedSpace(opened) })
+		// layout (`pdf-live.ts`).
+		host.shared = pdfSharedSpace(opened)
 		this.#session = new DrawingSession(host, (drawing) => {
 			const now = opened()
 			if (now) this.#bridge.changed(now, drawing)
