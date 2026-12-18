@@ -270,7 +270,14 @@ export class LinkValue extends TextValue {
 }
 
 /** How a list or object types a raw item the first time it's read: by its key (a property name) and value. */
-export type Typer = (key: string | number, raw: unknown) => BValue;
+/**
+ * Types a raw value read at `key` (a property, an item, a field). `checkRaw`: what must hold before a raw value
+ * is used as it is, untyped (`values()`); it throws where the typer itself would refuse the value.
+ */
+export interface Typer {
+	(key: string | number, raw: unknown): BValue;
+	checkRaw?: (raw: unknown) => void;
+}
 
 /** A raw value as Obsidian types a value with no property behind it (its plain conversion). */
 export function plainValue(raw: unknown): BValue {
@@ -307,10 +314,13 @@ function isUrlText(text: string): boolean {
  *   reads a list in a list
  */
 export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterAlike: () => boolean): Typer {
+	const checkRaw = (raw: unknown) => {
+		if (holdsLinkText(raw) && !frontmatterAlike()) unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
+	};
 	const typer: Typer = (key, raw) => {
 		// Before any of it is read as anything (a tag, a list's items joined, copied or compared raw): every list,
 		// map and item in a property's value passes here whole, as the property's, before its parts.
-		if (holdsLinkText(raw) && !frontmatterAlike()) return unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
+		checkRaw(raw);
 		if (typeof key === 'string' && key.toLowerCase() === 'tags') {
 			if (Array.isArray(raw) && raw.every((t) => t === null || t === undefined || typeof t === 'string')) {
 				// Obsidian fails on an empty item while making the tags; whether it throws or skips is the device's.
@@ -332,6 +342,7 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterA
 		if (value instanceof ListValue || value instanceof ObjectValue) value.typer = typer;
 		return value;
 	};
+	typer.checkRaw = checkRaw;
 	return typer;
 }
 
@@ -341,16 +352,14 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterA
  */
 function holdsLinkText(raw: unknown): boolean {
 	const left = [raw];
-	let looked = 0;
 	let found = false;
 	while (left.length && !found) {
 		const part = left.pop();
-		looked++;
+		charge(1);
 		if (typeof part === 'string') found = part.startsWith('[[');
 		else if (Array.isArray(part)) for (const item of part) left.push(item);
 		else if (part && typeof part === 'object' && !(part instanceof BValue)) for (const item of Object.values(part)) left.push(item);
 	}
-	charge(looked);
 	return found;
 }
 
@@ -474,6 +483,15 @@ export class ObjectValue extends BValue {
 		const typed = this.typer(key, raw);
 		this.data[key] = typed;
 		return typed;
+	}
+	/**
+	 * The values as stored, raw ones untyped, as Obsidian's `values()` gives them (a property's date text stays
+	 * text), each raw one passing its typer's `checkRaw` first.
+	 */
+	rawValues(): unknown[] {
+		const values = Object.values(this.data);
+		for (const raw of values) if (!(raw instanceof BValue)) this.typer.checkRaw?.(raw);
+		return values;
 	}
 	/** The value at `key` as written, else at the first key equal to it in any letter case. */
 	getInsensitive(key: string): BValue {

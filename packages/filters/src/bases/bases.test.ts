@@ -583,14 +583,18 @@ describe('the filter that started this: For != link("Malte Arthur Refslund", "Ar
 			'note.For.flat().contains("Malte Arthur Refslund")',
 			'note.For.slice(0)[0] != "[[Malte Arthur Refslund]]"',
 			'note.For != note.Also',
-			'note.toString().length > 0'
+			'note.toString().length > 0',
+			// `values()` gives the values raw, as Obsidian's does: checked all the same.
+			'note.values().join(",") != "[[Malte Arthur Refslund]]"',
+			'file.properties.values()[0] != "[[Malte Arthur Refslund]]"'
 		];
 		for (const source of sources) expect({ source, got: value(source, { at }) }).toEqual({ source, got: 'unsure' });
 		// Inside a map in a list too, which a copy (`slice`) would otherwise type plainly.
 		const inMap = file('Calendar/Event.md', { properties: { For: [{ who: '[[Barbara]]' }] } }, { text: () => '---\nFor:\n  - who: [[Barbara]]\n---\n' });
 		expect(value('note.For.slice(0)[0].toString()', { at: inMap })).toBe('unsure');
-		// A property without `[[` in it is answered.
+		// A property without `[[` in it is answered, and every value of a note whose `[[` are in quotes.
 		expect(value('note.Title', { at })).toBe('String:Tea');
+		expect(value('note.values().length', { at: DINNER })).toBe('Number:18');
 		const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas: { joined: 'note.For.join(", ")' }, this: FAMILY_BASE };
 		expect(formulaValues(['joined'], at, ctx)).toEqual({ values: { joined: null }, unsure: ['joined'] });
 		// Quoted, but in a frontmatter the two find apart (`...` closes it for the server only): unsure as well.
