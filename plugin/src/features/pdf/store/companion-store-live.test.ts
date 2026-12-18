@@ -143,7 +143,7 @@ describe('a PDF companion note bound live', () => {
 			expect(readCompanionNote(onDisk).companion.annotations.map((x) => x.id).sort()).toEqual(['fromA', 's0'])
 			expect(side.store.noteText).toBe(onDisk)
 		}
-		expect(net.a.doc.getText('content').toString()).toBe(b.vault.text(notePath))
+		expect(net.a.doc.getText('content').toString()).toBe(b.vault.text(notePath)!)
 		await a.store.close(source)
 		await b.store.close(source)
 	})
@@ -271,7 +271,7 @@ describe('a PDF companion note bound live', () => {
 		expect(unbound).toBe(false)
 		expect(store.liveFile()).toBe(notePath)
 		// The live document has the trimmed main note, as written.
-		expect(net.a.doc.getText('content').toString()).toBe(vault.text(notePath))
+		expect(net.a.doc.getText('content').toString()).toBe(vault.text(notePath)!)
 		// The pane closes later: let go then, and the files are as they should be.
 		letGo()
 		await Bun.sleep(20)
