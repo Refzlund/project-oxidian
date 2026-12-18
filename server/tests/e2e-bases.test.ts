@@ -25,7 +25,7 @@ const paths = (items: SubscriptionItem[]) => items.map((i) => i.path);
 const itemAt = (items: SubscriptionItem[], path: string) => items.find((i) => i.path === path)!;
 const viewsOf = (item: SubscriptionItem) => item.props.views as Record<string, unknown>[];
 
-type Answer = { id: string; version: number; items: SubscriptionItem[]; since?: number; removed?: string[]; skipped?: string[] };
+type Answer = { id: string; version: number; items: SubscriptionItem[]; cursor?: string; since?: number; removed?: string[]; skipped?: string[] };
 
 /** A call as the phone makes it, with its raw status and body (the typed client has no `skipped`). */
 async function raw(rest: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
@@ -345,10 +345,37 @@ test('lenient: a leaf that fails for one note lets it through, and is named on e
 	expect((await answer('p', a.version)).skipped).toEqual([leaf]);
 	// Kept with the subscription: a restarted vault (its compiled subscriptions gone) still names it.
 	expect(sql().all<{ skipped: string }>("SELECT skipped FROM subscriptions WHERE device_id = ? AND sub_id = 'p'", phoneInfo.deviceId)[0].skipped).toBe(JSON.stringify([leaf]));
-	(core.subs as unknown as { compiled: Map<string, unknown> }).compiled.clear();
+	// As a restarted vault starts (and as `drain` resets them): nothing compiled, nothing loaded.
+	const subs = core.subs as unknown as { compiled: Map<string, unknown>; loaded: boolean };
+	subs.compiled.clear();
+	subs.loaded = false;
 	expect((await answer('p')).skipped).toEqual([leaf]);
 	// Registered again: it starts over, and finds it again where it still fails...
 	expect((await subscribe({ id: 'p', filter, lenient: true })).skipped).toEqual([leaf]);
 	// ...and names nothing where it doesn't.
 	expect((await subscribe({ id: 'p', filter: { and: ['file.inFolder("Calendar")', leaf] }, lenient: true })).skipped).toEqual([]);
+});
+
+test('a subscribe answers with the facts of the bases it just read', async () => {
+	unread('Calendar/Calendar.base');
+	const a = await subscribe({ id: 'bases-new', filter: 'file.ext == "base"', props: ['views'] });
+	expect(viewsOf(itemAt(a.items, 'Calendar/Calendar.base'))[0].name).toBe('Main Calendar');
+});
+
+test("a later page never reads bases (it would void its own cursor); the next first page does", async () => {
+	// Enough bases, each with a long view name, for the answer to take more than one page.
+	const big = Array.from({ length: 10 }, (_, i) => `${FAMILY}/Pages/P${i}.base`);
+	for (const path of big) laptop.fs.put(path, `views:\n  - type: table\n    name: "${'p'.repeat(100_000)}"\n`);
+	await world.settle();
+	unread('Calendar/Calendar.base');
+	const first = await heldAnswer('bases');
+	expect(first.cursor).toBeDefined();
+	// The vault has a base to read, and the phone asks for the next page.
+	const page = await raw(`subscriptions/bases?cursor=${first.cursor}`);
+	expect(page.status).toBe(200);
+	expect(page.body.version).toBe(first.version);
+	expect(sql().all<{ base_hash: string | null }>('SELECT base_hash FROM files WHERE file_id = ?', fileId('Calendar/Calendar.base'))[0].base_hash).toBeNull();
+	// Starting over reads it.
+	const again = await answer('bases');
+	expect(viewsOf(itemAt(again.items, 'Calendar/Calendar.base'))[0].name).toBe('Main Calendar');
 });
