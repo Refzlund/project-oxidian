@@ -1,0 +1,623 @@
+/*
+	──────────────────────────────
+	   Presence, smooth and live
+	──────────────────────────────
+	How a view bound live shares where this person is and what they have in hand, and plays the others' back
+	smoothly: the sending half (`presencePublisher`) and the receiving half (`PeerTimeline`, driven by
+	`PeerPlayback`). The fields themselves, and their checks, are in `live-view.ts` (`PLACE_FIELD`, `MOTION_FIELD`,
+	`DRAFT_FIELD`). Nothing here knows a view's kind: drawings use it now, PDFs and spreadsheets can later.
+
+	Smoothness comes from the SAMPLE rate and the playback; what's billed is the MESSAGE rate (the server counts
+	each socket message as 1/20 of a request: `server/tests/e2e-budget.test.ts`). So the pointer is sampled about
+	60 times a second and the samples go together about every `packetMs`, about 10 messages a second while it
+	moves (1.2× the 8 a second the drawing's pointer cost before, every 120 ms), nothing while it's still. The
+	others play them back `playoutMs` behind, interpolated, on every frame.
+
+	→ KEY: one awareness update per packet, carrying the place, the motion and the draft together: setting the
+	  fields one by one would be one message each whenever the sync engine's 50 ms throttle lets them through.
+	→ KEY: a draft is never written into the note. It's shown to the others until it's committed (the note then
+	  changes as it always has) or given up. A device that goes away mid-gesture leaves no ghost: a held draft is
+	  sent again at least every `heartbeatMs`, and receivers drop one not heard of for `draftTimeoutMs`.
+	→ GOTCHA: the note's change and the awareness travel separately (the edit batch and the awareness throttle,
+	  and the server stores the one before passing it on but passes the other at once), so a draft's end can
+	  arrive before or after the change it ended in. A dropped draft is kept (`lingering`) until the view says
+	  the change arrived (`settle`), or for `dropLingerMs`: otherwise what was dragged would flick back to where it
+	  started for a moment.
+*/
+
+import type { Awareness } from 'y-protocols/awareness'
+import { DRAFT_FIELD, maxSamples, MOTION_FIELD, peerOf, peersOf, PLACE_FIELD, type Draft, type Motion, type Peer } from './live-view'
+
+/** Least time between two pointer samples, in ms (about 60 a second). */
+export const sampleMs = 16
+/**
+ * Least time between two packets while the pointer moves or a draft changes, in ms. With `playoutMs` this sets
+ * how far behind the others see it (about 150-250 ms with the network) and what it costs: 10 messages a second,
+ * about 1,800 billed requests an hour of non-stop motion against 3,500 an hour for a person's live editing.
+ */
+export const packetMs = 100
+/** While a draft is held and nothing changes, it's sent again this often, so receivers know it's still in hand. */
+export const heartbeatMs = 500
+/** A receiver drops a held draft whose sender it hasn't heard from in this long (it went away mid-gesture). */
+export const draftTimeoutMs = 1500
+/** A receiver keeps a dropped draft at most this long while waiting for the change it ended in. */
+export const dropLingerMs = 2000
+/** A sender takes a dropped draft out of its state this long after dropping it (receivers have it by then). */
+export const dropClearMs = 300
+/**
+ * How far behind the sender a receiver plays motion back, in ms: a packet (`packetMs`) plus room for the network
+ * to be uneven, so there's nearly always a sample on either side of the moment shown.
+ */
+export const playoutMs = 150
+/** Samples sent before are repeated in the next packet, this many: a receiver takes each time once. */
+const overlap = 2
+/** Two samples further apart than this aren't joined by a line: the pointer jumps (it rested, or went off the view). */
+const snapGapMs = 500
+/** The clock gap is the least of this many latest ones (each packet's arrival less its sending time). */
+const offsetWindow = 20
+/** Motion and draft snapshots further behind the moment shown than this are let go. */
+const keepBehindMs = 1000
+/** Most snapshots of one draft kept for playback. */
+const maxSnapshots = 12
+/** A draft bigger than this (as JSON) goes without its body: a view keeps its drafts well under it. */
+export const maxDraftChars = 120_000
+
+/** The clock a publisher is timed by: the real one, or a test's. */
+export interface PresenceClock {
+	/** Now, in ms (any origin; the receivers measure the gap). */
+	now(): number
+	/** Calls `fn` in `ms`; returns a function that stops it. */
+	later(fn: () => void, ms: number): () => void
+}
+
+/** The real clock: `performance.now`, which never jumps when the system's time is set. */
+export const realPresenceClock: PresenceClock = {
+	now: () => performance.now(),
+	later(fn, ms) {
+		const timer = setTimeout(fn, ms)
+		return () => clearTimeout(timer)
+	}
+}
+
+/** Rounds to hundredths: plenty at any zoom, and short in JSON. */
+export const hundredths = (n: number) => Math.round(n * 100) / 100
+
+/* ──────────────────────────────  Sending  ────────────────────────────── */
+
+/** Shares this person's place, pointer motion and draft (`presencePublisher`). */
+export interface PresencePublisher {
+	/** The place changed in a way the others act on (a selection): it goes at once, with what's waiting. */
+	changed(): void
+	/**
+	 * The pointer is at `values` now (a drawing: world x and y, then the gesture's own numbers), or left the view
+	 * (null: goes at once, the place saying so).
+	 */
+	point(values: readonly number[] | null): void
+	/**
+	 * Something may have come into hand (a gesture started, a text opened): the draft source is read at once, and
+	 * a new draft goes at once. While a draft is held the source is read every packet anyway.
+	 */
+	nudge(): void
+	/** What was in hand was committed: `final` goes at once as `dropped`, and is taken out of the state soon after. */
+	drop(final: unknown): void
+	/** What was in hand was given up: the draft goes at once (cleared). */
+	cancel(): void
+	/** Takes this person's place, motion and draft away (the view closed, or let go of the note). */
+	leave(): void
+}
+
+/** What a publisher reads from its view. */
+export interface PresenceSource {
+	/** The draft kind sent (the view's `Place['kind']`). */
+	kind: string
+	/** The place now, as sent under `PLACE_FIELD`. */
+	place(): unknown
+	/** What's in hand now (a draft's body), or null when nothing is. */
+	draft(): unknown
+}
+
+/** A draft as this side has it: its number, content and state. */
+interface OpenDraft {
+	seq: number
+	t: number
+	body: unknown
+	json: string
+	state: Draft['state']
+	/** When it was dropped (it's cleared `dropClearMs` after). */
+	droppedAt: number
+}
+
+/**
+ * @description A publisher of this person's presence into `awareness`: the place under `PLACE_FIELD`, pointer
+ *   samples under `MOTION_FIELD` and what's in hand under `DRAFT_FIELD`, all in one update per send. The pointer
+ *   is sampled at most every `sampleMs` and sent at most every `packetMs` (the first after a pause at once); a
+ *   draft is read from `source` every packet while held and sent when it changed, or every `heartbeatMs` if not.
+ * @param clock - what it's timed by (tests pass their own)
+ */
+export function presencePublisher(awareness: Awareness, source: PresenceSource, clock: PresenceClock = realPresenceClock): PresencePublisher {
+	/** When the last packet went (sender clock), and what it said. */
+	let sentAt = -Infinity
+	let sentPlace = ''
+	let sentDraft = ''
+	/** When a packet's time last came, whether or not it had anything to send: the next comes `packetMs` after. */
+	let lookedAt = -Infinity
+	let stopTimer: (() => void) | null = null
+	let left = false
+
+	/** Samples not sent yet, the latest sent ones (repeated: `overlap`), and when the last was taken. */
+	let samples: number[][] = []
+	let latest: number[] | null = null
+	let tail: number[][] = []
+	let sampledAt = -Infinity
+	let motionSeq = 0
+	let moving = false
+
+	let open: OpenDraft | null = null
+	let draftSeq = 0
+
+	const draftKey = (d: OpenDraft | null) => (d ? `${d.seq}|${d.state}|${d.t}` : '')
+	const opened = (body: unknown, now: number, state: Draft['state'] = 'held'): OpenDraft => ({ seq: ++draftSeq, t: Math.round(now), body, json: JSON.stringify(body) ?? 'null', state, droppedAt: now })
+
+	/** Reads what's in hand: a draft opens, changes, or (gone without a drop or a cancel) ends. */
+	const readDraft = (now: number) => {
+		if (open?.state === 'dropped') {
+			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
+			const body = source.draft()
+			if (body !== null && body !== undefined) open = opened(body, now)
+			else if (now - open.droppedAt >= dropClearMs) open = null
+			return
+		}
+		const body = source.draft()
+		if (body === null || body === undefined) {
+			open = null
+			return
+		}
+		const json = JSON.stringify(body) ?? 'null'
+		if (!open) open = opened(body, now)
+		else if (json !== open.json) open = { ...open, t: Math.round(now), body, json }
+	}
+
+	/**
+	 * Sends what changed (or a heartbeat): one update with every field.
+	 * @param read - whether to read what's in hand first (not right after a drop or a cancel: the view may not have
+	 *   let go of it yet, and reading it would open it again as a new draft)
+	 */
+	const send = (read = true) => {
+		if (left) return
+		const state = awareness.getLocalState()
+		if (!state) return
+		const now = clock.now()
+		if (read) readDraft(now)
+		if (latest) {
+			samples.push(latest)
+			latest = null
+		}
+		const place = source.place()
+		const placeJson = JSON.stringify(place) ?? 'null'
+		const draftJson = draftKey(open)
+		const beat = !!open && now - sentAt >= heartbeatMs
+		if (!samples.length && placeJson === sentPlace && draftJson === sentDraft && !beat) return
+		const motion: Motion | null = samples.length ? { seq: motionSeq, at: Math.round(now), samples: [...tail, ...samples].slice(-maxSamples) } : null
+		const draft: Draft | null = open ? { kind: source.kind, seq: open.seq, t: open.t, at: Math.round(now), state: open.state, body: open.json.length > maxDraftChars ? null : open.body } : null
+		tail = [...tail, ...samples].slice(-overlap)
+		samples = []
+		sentAt = now
+		sentPlace = placeJson
+		sentDraft = draftJson
+		awareness.setLocalState({ ...state, [PLACE_FIELD]: place, [MOTION_FIELD]: motion, [DRAFT_FIELD]: draft })
+	}
+
+	/** Whether there's anything to look at again in a packet's time. */
+	const busy = () => samples.length > 0 || latest !== null || open !== null
+
+	const tick = () => {
+		stopTimer = null
+		lookedAt = clock.now()
+		send()
+		if (busy()) schedule()
+	}
+	const schedule = () => {
+		if (stopTimer || left) return
+		stopTimer = clock.later(tick, Math.max(0, Math.max(sentAt, lookedAt) + packetMs - clock.now()))
+	}
+	/** Sends now, outside the packet rhythm (something the others act on), and keeps the rhythm going after it. */
+	const sendNow = (read = true) => {
+		stopTimer?.()
+		stopTimer = null
+		send(read)
+		if (busy()) schedule()
+	}
+
+	return {
+		changed: () => sendNow(),
+		point(values) {
+			if (left) return
+			const now = clock.now()
+			if (!values) {
+				moving = false
+				sendNow()
+				return
+			}
+			if (!moving) {
+				moving = true
+				motionSeq++
+				tail = []
+			}
+			const sample = [Math.round(now), ...values.map(hundredths)]
+			// (Sooner than `sampleMs`: kept as the latest, which goes with the next packet.)
+			if (now - sampledAt < sampleMs) latest = sample
+			else {
+				if (latest) samples.push(latest)
+				latest = null
+				samples.push(sample)
+				sampledAt = now
+			}
+			if (samples.length > maxSamples) samples = samples.slice(-maxSamples)
+			// (The first after a pause goes at once; the rest with the packets.)
+			if (!stopTimer && Math.max(sentAt, lookedAt) + packetMs <= now) sendNow()
+			else schedule()
+		},
+		nudge() {
+			if (left) return
+			const before = open?.seq
+			readDraft(clock.now())
+			// (A new draft goes at once, as a gesture's start; one already open changes with the packets.)
+			if (open && open.seq !== before) sendNow()
+			else if (busy()) schedule()
+		},
+		drop(final) {
+			if (left) return
+			const now = clock.now()
+			const json = JSON.stringify(final) ?? 'null'
+			open = { ...(open ?? opened(final, now)), t: Math.round(now), body: final, json, state: 'dropped', droppedAt: now }
+			sendNow(false)
+		},
+		cancel() {
+			if (left || !open) return
+			open = null
+			sendNow(false)
+		},
+		leave() {
+			left = true
+			stopTimer?.()
+			stopTimer = null
+			samples = []
+			latest = null
+			open = null
+			// (The awareness may already be gone with the link: then there's nothing to take back.)
+			const state = awareness.getLocalState()
+			if (state) awareness.setLocalState({ ...state, [PLACE_FIELD]: null, [MOTION_FIELD]: null, [DRAFT_FIELD]: null })
+		}
+	}
+}
+
+/* ──────────────────────────────  Receiving  ────────────────────────────── */
+
+/** One pointer sample as kept: its run, when (sender clock), and its values. */
+interface Sample {
+	seq: number
+	t: number
+	v: number[]
+}
+
+/** A draft as played back now. */
+export interface DraftFrame {
+	/** Its number (`Draft.seq`): what `settle` takes. */
+	seq: number
+	/** The snapshot shown now, or null when playback hasn't reached its first yet (it's on its way). */
+	draft: Draft | null
+	/** The snapshot after it, to tween towards (null: none yet, or a dropped draft's last). */
+	next: Draft | null
+	/** How far from `draft` to `next` playback is, 0 to 1. */
+	f: number
+	/** The newest snapshot of it: what a dropped draft ended as, for telling whether its change arrived. */
+	newest: Draft
+	/** Dropped, and kept until the view sees its change arrive (`settle`) or `dropLingerMs` passes. */
+	lingering: boolean
+}
+
+/** One other person as played back now. */
+export interface PeerFrame {
+	peer: Peer
+	/** Their pointer's values, interpolated (null: no motion seen yet; the place's pointer then). */
+	point: number[] | null
+	/** What they have in hand, and what they dropped whose change hasn't been seen yet. */
+	drafts: DraftFrame[]
+}
+
+/** @description Values `f` of the way from `a` to `b`; past the shorter's end, the values of whichever has them. */
+export function lerpValues(a: readonly number[], b: readonly number[], f: number): number[] {
+	const out: number[] = []
+	const n = Math.max(a.length, b.length)
+	for (let i = 0; i < n; i++) {
+		if (i < a.length && i < b.length) out.push(a[i] + (b[i] - a[i]) * f)
+		else out.push(i < b.length ? b[i] : a[i])
+	}
+	return out
+}
+
+/**
+ * One other person's motion and drafts as received, played back `playoutMs` behind their clock as mapped onto
+ * this one. The map is the usual one-way-delay estimate: the least of the latest arrivals less their sending
+ * times, which is the network's quickest trip plus the two clocks' difference.
+ */
+export class PeerTimeline {
+	#gaps: number[] = []
+	#gap = 0
+	#lastAt = -Infinity
+	/** When anything from them last arrived (this side's clock). */
+	#heard = -Infinity
+	#samples: Sample[] = []
+	/** The snapshots of the draft in hand now, by time. */
+	#held: Draft[] = []
+	/** Dropped drafts waiting for their change, by number: their snapshots, and when the drop was seen. */
+	#lingering = new Map<number, { snapshots: Draft[]; since: number }>()
+	/** Drafts finished with (settled, timed out, given up): not taken in again while their sender re-sends them. */
+	#finished = new Set<number>()
+
+	/** @description What arrived from them at `now` (this side's clock). */
+	take(now: number, peer: Pick<Peer, 'motion' | 'draft'>): void {
+		this.#heard = now
+		const at = Math.max(peer.motion?.at ?? -Infinity, peer.draft?.at ?? -Infinity)
+		if (Number.isFinite(at)) {
+			// Their clock went back a long way: another session of theirs (a reload). Nothing of before applies.
+			if (at < this.#lastAt - 5000) this.#reset()
+			this.#lastAt = Math.max(this.#lastAt, at)
+			this.#gaps.push(now - at)
+			if (this.#gaps.length > offsetWindow) this.#gaps.shift()
+			this.#gap = Math.min(...this.#gaps)
+		}
+		if (peer.motion) this.#takeMotion(peer.motion)
+		this.#takeDraft(now, peer.draft ?? null)
+	}
+
+	#reset() {
+		this.#gaps = []
+		this.#lastAt = -Infinity
+		this.#samples = []
+		this.#held = []
+		this.#lingering.clear()
+		this.#finished.clear()
+	}
+
+	#takeMotion(motion: Motion) {
+		const last = this.#samples.at(-1)
+		for (const [t, ...v] of motion.samples) {
+			if (last && t <= last.t && motion.seq === last.seq) continue
+			if (this.#samples.some((s) => s.t === t)) continue
+			this.#samples.push({ seq: motion.seq, t, v })
+		}
+		this.#samples.sort((a, b) => a.t - b.t)
+	}
+
+	#takeDraft(now: number, draft: Draft | null) {
+		const current = this.#held.at(-1)
+		if (!draft) {
+			// Given up (or a heartbeat lost to a newer state without one): gone at once.
+			if (current) this.#finished.add(current.seq)
+			this.#held = []
+			return
+		}
+		if (this.#finished.has(draft.seq) || this.#lingering.has(draft.seq)) return
+		if (current && current.seq !== draft.seq) {
+			// A new draft with no word of how the last ended (its drop went out with a state overwritten before it was
+			// sent): kept as dropped, which costs at most `dropLingerMs` of a preview that's already in the note.
+			this.#lingering.set(current.seq, { snapshots: this.#held, since: now })
+			this.#held = []
+		}
+		if (draft.state === 'dropped') {
+			this.#lingering.set(draft.seq, { snapshots: [...this.#held.filter((d) => d.t < draft.t), draft], since: now })
+			this.#held = []
+			return
+		}
+		const last = this.#held.at(-1)
+		if (last && last.t === draft.t) this.#held[this.#held.length - 1] = draft
+		else if (!last || draft.t > last.t) this.#held.push(draft)
+		if (this.#held.length > maxSnapshots) this.#held = this.#held.slice(-maxSnapshots)
+	}
+
+	/** The moment of theirs shown at `now` (their clock). */
+	#shownAt(now: number): number {
+		return now - this.#gap - playoutMs
+	}
+
+	/** @description Their pointer's values at `now`, interpolated; null when no motion has come. */
+	pointAt(now: number): number[] | null {
+		const samples = this.#samples
+		if (!samples.length) return null
+		const at = this.#shownAt(now)
+		// (What's long played is let go, keeping the last before the moment shown.)
+		let behind = 0
+		while (behind < samples.length - 1 && samples[behind + 1].t < at - keepBehindMs) behind++
+		if (behind) samples.splice(0, behind)
+		const next = samples.findIndex((s) => s.t > at)
+		if (next === -1) return [...samples[samples.length - 1].v]
+		if (next === 0) return [...samples[0].v]
+		const a = samples[next - 1]
+		const b = samples[next]
+		// (A new run, or a long rest: it jumps when the moment comes, rather than sliding across the gap.)
+		if (a.seq !== b.seq || b.t - a.t > snapGapMs) return [...a.v]
+		return lerpValues(a.v, b.v, (at - a.t) / (b.t - a.t))
+	}
+
+	/** @description Their drafts as shown at `now`: the one in hand and any dropped ones still waiting. */
+	draftsAt(now: number): DraftFrame[] {
+		const at = this.#shownAt(now)
+		const frames: DraftFrame[] = []
+		for (const [seq, linger] of this.#lingering) {
+			if (now - linger.since > dropLingerMs) {
+				this.#lingering.delete(seq)
+				this.#finished.add(seq)
+				continue
+			}
+			frames.push({ ...frameOf(linger.snapshots, at), seq, lingering: true })
+		}
+		const held = this.#held
+		if (held.length) {
+			if (now - this.#heard > draftTimeoutMs) {
+				// Not heard of in a while: they went away mid-gesture. What they had in hand goes.
+				this.#finished.add(held[0].seq)
+				this.#held = []
+			} else {
+				let behind = 0
+				while (behind < held.length - 1 && held[behind + 1].t < at - keepBehindMs) behind++
+				if (behind) held.splice(0, behind)
+				frames.push({ ...frameOf(held, at), seq: held[0].seq, lingering: false })
+			}
+		}
+		return frames
+	}
+
+	/** @description The change a dropped draft ended in arrived: it's no longer shown. */
+	settle(seq: number): void {
+		this.#lingering.delete(seq)
+		this.#finished.add(seq)
+	}
+
+	/**
+	 * @description Whether playback at `now` will still change by itself: motion or snapshots ahead of the moment
+	 *   shown, or dropped drafts waiting. (A held draft that doesn't change only needs looking at when it times out:
+	 *   `quietUntil`.)
+	 */
+	busy(now: number): boolean {
+		const at = this.#shownAt(now)
+		if (this.#lingering.size) return true
+		if ((this.#samples.at(-1)?.t ?? -Infinity) > at) return true
+		return (this.#held.at(-1)?.t ?? -Infinity) > at
+	}
+
+	/** @description When a held draft, if nothing more arrives, times out (this side's clock); null with none held. */
+	quietUntil(): number | null {
+		return this.#held.length ? this.#heard + draftTimeoutMs : null
+	}
+}
+
+/** A draft's snapshots as shown at `at` (their clock). */
+function frameOf(snapshots: readonly Draft[], at: number): Omit<DraftFrame, 'seq' | 'lingering'> {
+	const newest = snapshots[snapshots.length - 1]
+	const next = snapshots.findIndex((d) => d.t > at)
+	if (next === 0) return { draft: null, next: null, f: 0, newest }
+	if (next === -1) return { draft: newest, next: null, f: 0, newest }
+	const a = snapshots[next - 1]
+	const b = snapshots[next]
+	return { draft: a, next: b, f: b.t > a.t ? Math.min(1, Math.max(0, (at - a.t) / (b.t - a.t))) : 1, newest }
+}
+
+/** What playback is timed by: the real clock and the display's frames, or a test's. */
+export interface PlaybackClock {
+	/** Now, in ms. */
+	now(): number
+	/** Calls `fn` on the next frame drawn; returns a function that stops it. */
+	frame(fn: () => void): () => void
+	/** Calls `fn` in `ms`; returns a function that stops it. */
+	later(fn: () => void, ms: number): () => void
+}
+
+/** The real clock and frames. */
+export const realPlaybackClock: PlaybackClock = {
+	now: () => performance.now(),
+	frame(fn) {
+		const id = requestAnimationFrame(fn)
+		return () => cancelAnimationFrame(id)
+	},
+	later(fn, ms) {
+		const timer = setTimeout(fn, ms)
+		return () => clearTimeout(timer)
+	}
+}
+
+/**
+ * Plays everyone else in a note back (`PeerTimeline` per person): `onFrame` gets them all as they are now, at
+ * once and then on every frame while anything moves, and again when anyone joins, changes or leaves. Frames stop
+ * when everything has settled, so a still room costs nothing.
+ */
+export class PeerPlayback {
+	#timelines = new Map<number, PeerTimeline>()
+	#stopFrame: (() => void) | null = null
+	#stopLater: (() => void) | null = null
+	#stopped = false
+	/** Everyone else, as of the latest update (read again only when the awareness changes, not every frame). */
+	#peers: Peer[] = []
+	readonly #onUpdate: (change: { added: number[]; updated: number[]; removed: number[] }) => void
+
+	constructor(
+		private readonly awareness: Awareness,
+		private readonly onFrame: (frames: PeerFrame[]) => void,
+		private readonly clock: PlaybackClock = realPlaybackClock
+	) {
+		this.#onUpdate = ({ added, updated, removed }) => {
+			const now = this.clock.now()
+			const own = this.awareness.clientID
+			const states = this.awareness.getStates()
+			let theirs = false
+			for (const id of [...added, ...updated]) {
+				if (id === own) continue
+				const state = states.get(id)
+				if (!state) continue
+				theirs = true
+				let timeline = this.#timelines.get(id)
+				if (!timeline) this.#timelines.set(id, (timeline = new PeerTimeline()))
+				timeline.take(now, peerOf(id, state))
+			}
+			for (const id of removed) {
+				if (id === own) continue
+				theirs = true
+				this.#timelines.delete(id)
+			}
+			if (!theirs) return
+			this.#peers = peersOf(this.awareness)
+			this.render()
+		}
+		awareness.on('update', this.#onUpdate)
+		for (const [id, state] of awareness.getStates()) {
+			if (id === awareness.clientID || !state) continue
+			const timeline = new PeerTimeline()
+			timeline.take(this.clock.now(), peerOf(id, state))
+			this.#timelines.set(id, timeline)
+		}
+		this.#peers = peersOf(awareness)
+		this.render()
+	}
+
+	/** @description The change a dropped draft of `peer`'s ended in arrived (`PeerTimeline.settle`). */
+	settle(peer: number, seq: number): void {
+		this.#timelines.get(peer)?.settle(seq)
+	}
+
+	/** @description Gives `onFrame` everyone as now, and keeps frames coming while anything moves. */
+	render(): void {
+		if (this.#stopped) return
+		const now = this.clock.now()
+		const frames: PeerFrame[] = []
+		for (const peer of this.#peers) {
+			const timeline = this.#timelines.get(peer.id)
+			frames.push({ peer, point: timeline?.pointAt(now) ?? null, drafts: timeline?.draftsAt(now) ?? [] })
+		}
+		this.onFrame(frames)
+		this.#next(now)
+	}
+
+	#next(now: number) {
+		this.#stopLater?.()
+		this.#stopLater = null
+		const timelines = [...this.#timelines.values()]
+		if (timelines.some((t) => t.busy(now))) {
+			this.#stopFrame ??= this.clock.frame(() => {
+				this.#stopFrame = null
+				this.render()
+			})
+			return
+		}
+		const quiet = timelines.map((t) => t.quietUntil()).filter((at): at is number => at !== null)
+		if (quiet.length) this.#stopLater = this.clock.later(() => this.render(), Math.max(0, Math.min(...quiet) - now) + 1)
+	}
+
+	/** @description Stops following the note. */
+	stop(): void {
+		this.#stopped = true
+		this.awareness.off('update', this.#onUpdate)
+		this.#stopFrame?.()
+		this.#stopLater?.()
+		this.#timelines.clear()
+	}
+}
