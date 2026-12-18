@@ -5,7 +5,7 @@ import { seedBases, seedPeople } from '../native/mock-seed'
 import { entriesOf, occurrencesIn } from './entries'
 import { deadlinesByFile } from './deadlines'
 import { namesLookup, notesByFile, pinNames, sendPinningUndo, toNoteCommand, type NoteNames } from './note-keys'
-import { canChange, findEntry, shownThenFolders, firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
+import { canChange, findEntry, shownThenFolders, firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf, viewWarning } from './views'
 
 const TODAY = '2026-12-18'
 const settings = readCalendarSettings({ 'Default Color': '123abc' })
@@ -291,5 +291,44 @@ describe('the picker: Calendar shown on this phone', () => {
 		const gone = shownChoices(view({ base: 'Old/Old.base', view: 'Gone' }))
 		expect(gone.at(-1)).toMatchObject({ label: 'Old › Gone', selected: true, detail: 'The phone can’t see this view now.' })
 		expect(shownChoices(undefined).map((c) => c.value)).toEqual(['auto', 'folders'])
+	})
+})
+
+describe('Bases’ toolbar operations on the phone', () => {
+	const at = (id: string, start: string, extra: Record<string, unknown> = {}): NoteItem => ({ fileId: id, path: `Calendar/${id}.md`, properties: { Start: start, ...extra } })
+	const plans = (view: Record<string, unknown>, items: NoteItem[], more: Partial<CalendarSource> = {}): CalendarSource => ({ base: 'Calendar/Plans.base', view: 'Plans', from: null, options: { type: 'oxidian-calendar', name: 'Plans', ...view }, items, ...more })
+
+	test('Sort: entries starting at the same moment follow it (Priority high first, none last); other times keep time order', () => {
+		const items = [at('a', '2026-12-15T09:00', { Priority: 1 }), at('b', '2026-12-15T09:00', { Priority: 3 }), at('c', '2026-12-15T09:00'), at('d', '2026-12-15T08:00', { Priority: 0 }), at('e', '2026-12-15', { Priority: 1 }), at('f', '2026-12-15', { Priority: 2 })]
+		const entries = viewEntriesOf([plans({ sort: [{ property: 'Priority', direction: 'DESC' }] }, items)], settings)
+		const day = occurrencesIn(entries, '2026-12-15', '2026-12-15', 'Europe/Copenhagen').map((p) => p.entry.name)
+		expect(day).toEqual(['f', 'e', 'd', 'b', 'a', 'c'])
+		// Without a Sort, the same moment is by title, as before.
+		const plain = viewEntriesOf([plans({}, items)], settings)
+		expect(occurrencesIn(plain, '2026-12-15', '2026-12-15', 'Europe/Copenhagen').map((p) => p.entry.name)).toEqual(['e', 'f', 'd', 'a', 'b', 'c'])
+	})
+
+	test('Limit: the first notes in the Sort’s order, as Obsidian limits its results; the desktop’s warning says so', () => {
+		const items = [at('a', '2026-12-15T09:00', { Priority: 1 }), at('b', '2026-12-16T09:00', { Priority: 3 }), at('c', '2026-12-17T09:00', { Priority: 2 })]
+		const shown = plans({ limit: 2, sort: [{ property: 'Priority', direction: 'DESC' }] }, items)
+		expect(viewEntriesOf([shown], settings).map((e) => e.name)).toEqual(['b', 'c'])
+		const calendar: CalendarView = { pref: 'auto', shown: { base: shown.base, view: shown.view, mode: 'month', weekNumbers: true, days: null, firstHour: 7, weekHeadings: false, sources: [shown] }, choices: [], warnings: [] }
+		expect(viewWarning(calendar, settings)).toBe('The limit of 2 results can leave events out.')
+		// The base's own filter on the start counts too, in the same words as the desktop.
+		const filtered = { ...calendar, shown: { ...calendar.shown!, sources: [{ ...shown, options: { ...shown.options, limit: undefined }, baseFilters: { and: ['Start >= today()'] } }] } }
+		expect(viewWarning(filtered, settings)).toBe('The filter "Start >= today()" hides repeating events that started before it.')
+		expect(viewWarning(undefined, settings)).toBeNull()
+	})
+
+	test('Properties: the chosen ones are rows, named as the base names them; the start, the name and the coloured-by value are left out', () => {
+		const items = [at('a', '2026-12-15', { Owner: '[[Ada Lovelace|Ada]]', Team: 'Blue', Room: 4 })]
+		const view = { order: ['file.name', 'note.Start', 'note.Owner', 'note.Team', 'Room', 'formula.cost'], colorBy: 'note.Team' }
+		const [entry] = viewEntriesOf([plans(view, items, { displayNames: { 'note.Room': 'Meeting room' } })], settings)
+		expect(entry.propertyRows).toEqual([
+			{ id: 'note.Owner', label: 'Owner', value: 'Ada' },
+			{ id: 'note.Room', label: 'Meeting room', value: '4' }
+		])
+		// Folder mode has no view, so no rows.
+		expect(entriesOf(items, settings)[0].propertyRows).toBeUndefined()
 	})
 })

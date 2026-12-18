@@ -10,7 +10,7 @@
 	  second copy by its key, so a multi-day bar is never drawn twice.
 */
 
-import { addDays, eventColor, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
+import { addDays, compareEntrySort, eventColor, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
 import type { CalendarEntry } from '../host'
 
 /** One occurrence as a view draws it: what it is, whose it is, and its colour. */
@@ -65,7 +65,8 @@ export function lastDayOf(occurrence: Occurrence): Day {
 
 /**
  * @description Orders occurrences the way a day lists them: all-day (and longer) first, then by
- * start time, then longer first, then by title, so the order never flickers between renders.
+ * start time, then longer first, then by their view's Sort (Bases' toolbar: it decides between entries
+ * starting at the same moment, `compareEntrySort`), then by title, so the order never flickers between renders.
  */
 export function compareShown(a: Shown, b: Shown): number {
 	const ao = a.occurrence
@@ -78,7 +79,7 @@ export function compareShown(a: Shown, b: Shown): number {
 	const al = lastDayOf(ao)
 	const bl = lastDayOf(bo)
 	if (al !== bl) return al > bl ? -1 : 1
-	return a.entry.event.title.localeCompare(b.entry.event.title) || a.key.localeCompare(b.key)
+	return compareEntrySort(a.entry.sort, b.entry.sort) || a.entry.event.title.localeCompare(b.entry.event.title) || a.key.localeCompare(b.key)
 }
 
 /**

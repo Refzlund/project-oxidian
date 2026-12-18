@@ -82,4 +82,15 @@ describe('byDay and order', () => {
 		expect(days.get('2026-12-11')?.map((s) => s.entry.event.title)).toEqual(['Trip'])
 		expect(days.has('2026-12-12')).toBe(false)
 	})
+
+	test('the view’s Sort (Bases’ toolbar) decides between entries starting at the same moment, before the title', () => {
+		const keys = [{ property: 'note.Priority', direction: 'DESC' as const }]
+		/** One occurrence with its place in a Sort by Priority, high first. */
+		const ranked = (name: string, start: string, priority: number | null) => {
+			const s = one(name, { Start: start })
+			return { ...s, entry: { ...s.entry, sort: { keys, values: [priority] } } }
+		}
+		const list = [ranked('A', '2026-12-10T09:00', 1), ranked('B', '2026-12-10T09:00', 5), ranked('C', '2026-12-10T09:00', null), ranked('D', '2026-12-10T08:00', 0), ranked('E', '2026-12-10', 1), ranked('F', '2026-12-10', 2)]
+		expect([...list].sort(compareShown).map((s) => s.entry.event.title)).toEqual(['F', 'E', 'D', 'B', 'A', 'C'])
+	})
 })

@@ -29,3 +29,5 @@ export * from './views/filter-warning';
 export * from './views/view-entries';
 export * from './views/view-subscription';
 export * from './views/entry-label';
+export * from './views/view-sort';
+export * from './views/view-properties';

@@ -156,12 +156,16 @@ export function seedBases(): NoteItem[] {
 			path: `${FAMILY}/Family.base`,
 			properties: {
 				filters: { and: [`file.inFolder("${FAMILY}")`] },
+				// The base's own name for a property, as Obsidian saves a renamed column.
+				properties: { 'note.Nationality': { displayName: 'Nationalities' } },
 				views: [
 					{ type: 'table', name: 'Overview' },
 					{
 						type: 'oxidian-calendar-month',
 						name: 'Birthdays',
 						'properties:start': ['Date of Birth'],
+						// Properties picked in the view's toolbar: the event page shows them (Side of Family has its colour row).
+						order: ['file.name', 'note.Date of Birth', 'note.Nationality', 'note.Side of Family', 'file.folder'],
 						repeatAll: 'Every year',
 						repeatUntil: 'note.Date of Passing',
 						colorBy: 'note.Side of Family',

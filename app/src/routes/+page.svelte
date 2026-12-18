@@ -3,7 +3,8 @@
 	below), Week (1/3/5/7 days of hours) or Schedule. The top bar switches views, searches and goes
 	to today; the quick-add bar floats at the bottom. `?day=` (a widget tap) opens that day. Under the
 	switches, the phone's own vault: Install the vault on this phone, or Open Obsidian (`VaultBar`), and a
-	line for each thing the calendar view shown can't show as Obsidian would (`CalendarView.warnings`).
+	line for each thing the calendar view shown can't show as Obsidian would (`CalendarView.warnings`), and the
+	desktop's line about the view's filters and Limit (`viewWarning`).
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -14,7 +15,7 @@
 	import { MONTH_LONG, MONTH_SHORT } from '#lib/calendar/format.ts'
 	import { weekStartOf } from '#lib/calendar/month-window.ts'
 	import { calendarView, type CalendarViewKind, type WeekSpan } from '#lib/calendar/view-state.svelte.ts'
-	import { firstLayout } from '#lib/calendar/views.ts'
+	import { firstLayout, viewWarning } from '#lib/calendar/views.ts'
 	import { moveEvent, SCOPE_CHOICES } from '#lib/calendar-ui/actions.ts'
 	import DayList from '#lib/calendar-ui/DayList.svelte'
 	import MonthView from '#lib/calendar-ui/MonthView.svelte'
@@ -72,6 +73,9 @@
 		const layout = firstLayout(shown.mode, shown.days)
 		untrack(() => calendarView.follow(layout))
 	})
+
+	/** What the view's filters and Limit can leave out, in the desktop's words; null when nothing. */
+	const filtersWarning = $derived(viewWarning(app.calendar, app.settings))
 
 	/** The week view's first day: a 7-day week starts on the week start, shorter spans where asked. */
 	const weekFrom = $derived.by((): Day => {
@@ -146,6 +150,9 @@
 
 	<VaultBar />
 
+	{#if filtersWarning}
+		<p class="view-warning"><Icon name="warning" size={16} /><span>{filtersWarning}</span></p>
+	{/if}
 	{#each app.calendar?.warnings ?? [] as warning, i (i)}
 		<p class="view-warning"><Icon name="warning" size={16} /><span>{warning.text}</span></p>
 	{/each}

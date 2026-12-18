@@ -3,7 +3,8 @@
          Bases calendar views
     ──────────────────────────────
     A port of packages/calendar/src/views/ (pattern, style-rules, reminder-rules, view-options,
-    includes, view-types, view-entries, view-subscription): how a calendar view of a `.base` file
+    includes, view-types, view-sort, view-entries, view-subscription; of view-properties only the ids
+    the subscription asks for, since only the app's screens show the rows): how a calendar view of a `.base` file
     reads its notes and options. The app gets each base as JSON from the server (its YAML's
     `filters` and `views`) and the notes a view lets through; this file turns them into the
     entries the widgets draw and the reminders ring, as the plugin and the app's screens do with
@@ -586,6 +587,174 @@ fun readOptions(get: (String) -> Any?, vaultNames: Map<Field, List<String>>, def
     )
 }
 
+// ── Sort and Limit (view-sort.ts) ──
+
+/** One key of a view's Sort: a Bases property id and its direction, `ASC` or `DESC`. */
+data class SortKey(val property: String, val direction: String)
+
+/**
+ * An entry's place in its view's Sort: the keys it was read with, and its value of each in their order. A
+ * value is a Double, a Boolean, a String, or null for none (sorted last).
+ */
+data class EntrySort(val keys: List<SortKey>, val values: List<Any?>)
+
+/** The order Obsidian uses when a view has no Sort (`file.name` ascending). */
+val NAME_SORT: List<SortKey> = listOf(SortKey("file.name", "ASC"))
+
+/** @description A property id as Obsidian stores it: no known prefix is a note property; a bare `file` is `file.file`. */
+fun propertyId(id: String): String = when {
+    id.startsWith("note.") || id.startsWith("formula.") || id.startsWith("file.") -> id
+    id == "file" -> "file.file"
+    else -> "note.$id"
+}
+
+/**
+ * @description A view's Sort from its saved `sort:` list, as Obsidian reads it: each item's `property` (an old
+ * file's `column` winning when it says anything) with a `direction` of exactly `ASC` or `DESC`.
+ */
+fun readSort(value: Any?): List<SortKey> {
+    if (value !is List<*>) return emptyList()
+    val keys = ArrayList<SortKey>()
+    for (item in value) {
+        val saved = item as? Map<*, *> ?: continue
+        val column = saved["column"]
+        // JavaScript's `column || property`: an empty, false or zero column says nothing.
+        val property = if (column != null && column != "" && column != false && column != 0L && column != 0.0) column else saved["property"]
+        val direction = saved["direction"]
+        if (property !is String || property.isEmpty() || (direction != "ASC" && direction != "DESC")) continue
+        keys.add(SortKey(propertyId(property), direction as String))
+    }
+    return keys
+}
+
+/** @description A view's Limit as Obsidian reads it: a number above 0, else null. */
+fun readLimit(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0 }
+
+/** @description A property's value as the Sort compares it; a list reads as its items joined, as Obsidian prints it. */
+private fun sortValue(value: Any?): Any? = when (value) {
+    is Boolean -> value
+    is Number -> value.toDouble().takeIf { it.isFinite() }
+    is String -> jsTrim(value).ifEmpty { null }
+    is List<*> -> value.filter { it != null && it !is Map<*, *> && it !is List<*> }.map { jsTrim(jsString(it)) }.filter { it.isNotEmpty() }
+        .takeIf { it.isNotEmpty() }?.joinToString(", ")
+    else -> null
+}
+
+/**
+ * @description A note's value of each Sort key: a note property from the note's own properties, a file property
+ * or formula through [throughBases].
+ */
+fun sortValuesOf(keys: List<SortKey>, properties: Map<String, Any?>, throughBases: (String) -> String?): List<Any?> = keys.map { key ->
+    if (!FILE_OR_FORMULA.matches(key.property)) sortValue(Props.get(properties, notePropertyOf(key.property) ?: key.property))
+    else throughBases(key.property)?.takeIf { it != "null" }?.let(::sortValue)
+}
+
+/** Text compared as Obsidian compares it: capitals and accents ignored (Intl.Collator's `sensitivity: base`). */
+private val SORT_COLLATOR: Collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
+
+private val RUN = Regex("[0-9]+|[^0-9]+")
+private val LEADING_ZEROS = Regex("^0+")
+
+/** @description Two runs of digits by their size, however long. */
+private fun compareDigits(a: String, b: String): Int {
+    val x = a.replace(LEADING_ZEROS, "")
+    val y = b.replace(LEADING_ZEROS, "")
+    if (x.length != y.length) return if (x.length < y.length) -1 else 1
+    return Integer.signum(x.compareTo(y))
+}
+
+/**
+ * @description Two texts in the order Obsidian sorts them: numbers in them by size, the rest ignoring capitals
+ * and accents, run by run (view-sort.ts `naturalCompare`); a text that runs out first comes first.
+ * @returns -1, 0 or 1
+ */
+fun naturalCompare(a: String, b: String): Int {
+    val x = RUN.findAll(a).map { it.value }.toList()
+    val y = RUN.findAll(b).map { it.value }.toList()
+    for (i in 0 until minOf(x.size, y.size)) {
+        val digits = x[i][0] in '0'..'9' && y[i][0] in '0'..'9'
+        val order = if (digits) compareDigits(x[i], y[i]) else Integer.signum(SORT_COLLATOR.compare(x[i], y[i]))
+        if (order != 0) return order
+    }
+    return Integer.signum(x.size - y.size)
+}
+
+/** @description Truth as Obsidian reads it for a true/false comparison. */
+private fun truthy(value: Any): Boolean = when (value) {
+    is Double -> value != 0.0
+    is Boolean -> value
+    else -> true
+}
+
+/** @description Two values neither of which is empty, ascending. */
+private fun compareValues(a: Any, b: Any): Int = when {
+    a is Double && b is Double -> a.compareTo(b).let(Integer::signum)
+    a is Boolean || b is Boolean -> (if (truthy(a)) 1 else 0) - (if (truthy(b)) 1 else 0)
+    else -> naturalCompare(jsString(a), jsString(b))
+}
+
+/**
+ * @description Two notes' values in a Sort's order, key after key: an empty value after any other in either
+ * direction, two empty values equal.
+ * @returns -1, 0 or 1
+ */
+fun compareSorted(keys: List<SortKey>, a: List<Any?>, b: List<Any?>): Int {
+    for (i in keys.indices) {
+        val x = a.getOrNull(i)
+        val y = b.getOrNull(i)
+        if (x == null && y == null) continue
+        if (x == null) return 1
+        if (y == null) return -1
+        val order = compareValues(x, y)
+        if (order != 0) return if (keys[i].direction == "DESC") -order else order
+    }
+    return 0
+}
+
+/** @description A Sort as one text, the same for the same keys in the same directions; empty for none. */
+private fun specOf(sort: EntrySort?): String = sort?.keys?.joinToString("\u0001") { "${it.property}\u0000${it.direction}" } ?: ""
+
+/**
+ * @description The tie-break between two entries starting at the same moment: their view's Sort. Entries of views
+ * with different Sorts (a brought-in calendar's) are grouped by their Sort instead, those without one first; 0 for
+ * two entries without a Sort.
+ * → GOTCHA: answering 0 across Sorts would let a caller's title order and two Sorts contradict each other, which
+ *   Java's TimSort can refuse with "Comparison method violates its general contract!" (a widget's day list).
+ */
+fun compareEntrySort(a: EntrySort?, b: EntrySort?): Int {
+    val x = specOf(a)
+    val y = specOf(b)
+    if (x != y) return if (x < y) -1 else 1
+    return if (a != null && b != null) compareSorted(a.keys, a.values, b.values) else 0
+}
+
+/**
+ * @description The results a Limit keeps, as Obsidian keeps them: sorted by the view's Sort (by `file.name` when
+ * it has none), then the first `limit`; results the Sort finds equal keep their order.
+ */
+fun <T> limitResults(items: List<T>, keys: List<SortKey>, limit: Double, valuesOf: (T, List<SortKey>) -> List<Any?>): List<T> {
+    val used = keys.ifEmpty { NAME_SORT }
+    return items.map { it to valuesOf(it, used) }
+        .sortedWith { a, b -> compareSorted(used, a.second, b.second) }
+        .take(limit.toInt())
+        .map { it.first }
+}
+
+/**
+ * @description The base's own names for its properties: each `properties.<id>.displayName` of the `.base` file
+ * (view-properties.ts `displayNamesOf`), by the property's id as Obsidian stores it.
+ * @param base - the `.base` file as parsed
+ */
+fun displayNamesOf(base: Any?): Map<String, String> {
+    val properties = (base as? Map<*, *>)?.get("properties") as? Map<*, *> ?: return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for ((id, config) in properties) {
+        val name = (config as? Map<*, *>)?.get("displayName") as? String ?: continue
+        if (id is String && jsTrim(name).isNotEmpty()) out[propertyId(id)] = name
+    }
+    return out
+}
+
 // ── View entries (view-entries.ts) ──
 
 /** One note a view's base lets through. */
@@ -620,6 +789,8 @@ data class ViewEntry<F>(
     val ruleReminders: List<Reminder>,
     /** Set when it repeats only because the view repeats every entry: the rule in words. Read-only then. */
     val pattern: String? = null,
+    /** Its place in the view's Sort ([compareEntrySort]); null when the view has no Sort. */
+    val sort: EntrySort? = null,
 )
 
 /** What a view's options say about reading its entries. */
@@ -629,6 +800,12 @@ data class ViewSetup(
     val colorBy: String?,
     val styles: List<StyleRule>,
     val reminderRules: List<ReminderRule>,
+    /** Its Sort; empty for none. */
+    val sort: List<SortKey> = emptyList(),
+    /** Its Limit, applied by [viewEntries] after its Sort; null for none. */
+    val limit: Double? = null,
+    /** The ids its Properties menu picked (`readChosenProperties`' ids), asked for by its subscription. */
+    val chosen: List<String> = emptyList(),
 )
 
 /**
@@ -639,8 +816,15 @@ data class ViewSetup(
 fun readViewSetup(view: Map<String, Any?>, vaultNames: Map<Field, List<String>>): ViewSetup {
     val get = { key: String -> view[key] }
     val options = readOptions(get, vaultNames, false)
-    return ViewSetup(options.names, options.pattern, options.colorBy, readRules(view[STYLE_KEY]), readReminderRules(view[REMINDER_RULES_KEY]))
+    return ViewSetup(
+        options.names, options.pattern, options.colorBy, readRules(view[STYLE_KEY]), readReminderRules(view[REMINDER_RULES_KEY]),
+        sort = readSort(view["sort"]), limit = readLimit(view["limit"]), chosen = chosenIds(view["order"]),
+    )
 }
+
+/** @description The ids a view's `order:` list picks, as Obsidian reads it (just `file.name` without one; view-properties.ts `readChosenProperties`). */
+fun chosenIds(order: Any?): List<String> =
+    if (order is List<*>) order.filterIsInstance<String>().filter { it.isNotEmpty() }.map(::propertyId) else listOf("file.name")
 
 /** @description A path's file name. */
 private fun nameOf(path: String): String = path.substring(path.lastIndexOf('/') + 1)
@@ -705,18 +889,22 @@ fun <F> eventColor(settings: CalendarSettings, entry: ViewEntry<F>): String =
 /**
  * @description The entries a view shows of its own notes, in the notes' order: each `.md` note with a
  * readable start, read with the view's lists, styled, given its rule reminders and colour value, and
- * repeated by the view's pattern.
+ * repeated by the view's pattern. With a Limit, only the notes it keeps are read ([limitResults]), in the
+ * Sort's order: Obsidian limits its results, notes that aren't events included.
  * @param vaultColorBy - the Calendars note's Colour by, used when the view has none
  */
 fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: String?): List<ViewEntry<F>> {
+    val throughBasesOf = { note: ViewNote<F> -> note.throughBases ?: { id: String -> fileValue(note.path, id) } }
+    val limit = setup.limit
+    val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), throughBasesOf(note)) } else notes
     val entries = ArrayList<ViewEntry<F>>()
-    for (note in notes) {
+    for (note in kept) {
         val name = nameOf(note.path)
         if (extensionOf(name) != "md") continue
         val properties = note.properties ?: continue
         val c = canonical(properties, setup.names)
         val event = readEvent(c.properties, note.title ?: withoutExtension(name)) ?: continue
-        val throughBases = note.throughBases ?: { id: String -> fileValue(note.path, id) }
+        val throughBases = throughBasesOf(note)
         val values = { id: String -> valuesOf(properties, id, throughBases) }
         val entry = ViewEntry(
             file = note.file,
@@ -727,6 +915,7 @@ fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy
             colorValue = viewColorValue(setup.colorBy, vaultColorBy, properties, throughBases),
             style = if (setup.styles.isNotEmpty()) styleFor(setup.styles, values) else null,
             ruleReminders = if (setup.reminderRules.isNotEmpty()) remindersFor(setup.reminderRules, values) else emptyList(),
+            sort = if (setup.sort.isNotEmpty()) EntrySort(setup.sort, sortValuesOf(setup.sort, properties, throughBases)) else null,
         )
         entries.add(withPattern(entry, setup.pattern, properties))
     }
@@ -760,6 +949,8 @@ data class ViewSubscription(
     val unsupported: List<String>,
     /** The view repeats every entry ("Repeat every entry"). */
     val repeatsAll: Boolean,
+    /** The view's Limit; null for none. With one, the app leaves out its date window: Obsidian limits ALL its results. */
+    val limit: Double?,
     /** The calendars it brings in, in its list's order. */
     val bringIn: List<Include>,
 )
@@ -804,6 +995,9 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
     if (colorBy != null && NOTE_PREFIX.containsMatchIn(colorBy)) add(colorBy.substring(5))
     else if (colorBy != null && colorBy.lowercase(Locale.ROOT) !in PATH_FILE_PROPERTIES) unsupported.add(colorBy)
     else if (colorBy == null && !vaultColorBy.isNullOrEmpty()) add(vaultColorBy)
+    for (key in setup.sort) addId(key.property)
+    // A chosen property the phone can't read just isn't shown on the event's page: nothing to warn about.
+    for (id in setup.chosen) notePropertyOf(id)?.let(add)
 
     return ViewSubscription(
         view = view["name"] as? String ?: "",
@@ -812,6 +1006,7 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
         props = props,
         unsupported = unsupported,
         repeatsAll = setup.pattern != null,
+        limit = setup.limit,
         bringIn = options.includes,
     )
 }

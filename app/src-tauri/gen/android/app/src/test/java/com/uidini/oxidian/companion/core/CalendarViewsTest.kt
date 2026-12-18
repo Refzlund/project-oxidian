@@ -126,7 +126,7 @@ class CalendarViewsTest {
         assertEquals(
             listOf(
                 "skipped" to "The phone can't apply «file.fullname == \"Ada.md\"»; it may show more.",
-                "unsupported" to "The phone can't read «formula.age», so rules and colours that use it act as if it were empty.",
+                "unsupported" to "The phone can't read «formula.age», so the rules, colours and sorting that use it act as if it were empty.",
             ),
             lines.map { it.kind to it.text },
         )

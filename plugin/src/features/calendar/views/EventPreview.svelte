@@ -1,5 +1,6 @@
 <!--
-	An event's preview, opened by clicking it: when, how it repeats, its reminders and its
+	An event's preview, opened by clicking it: when, how it repeats, its reminders, the properties its
+	view's Properties menu picked (one "name: value" row each, @oxidian/calendar views/view-properties.ts) and its
 	place. Its title (or Enter) opens the note; Delete sits by the close button, apart from Open note
 	and Edit. Changes go through the calendar host.
 -->
@@ -108,6 +109,12 @@
 	{#if reminders}
 		<div class="oxc-preview-line"><span class="oxc-preview-icon" {@attach icon('lucide-bell')}></span>{reminders}</div>
 	{/if}
+	{#each shown.entry.propertyRows ?? [] as row (row.id)}
+		<div class="oxc-preview-line">
+			<span class="oxc-preview-icon" {@attach icon('lucide-list')}></span>
+			<span class="oxc-preview-value"><span class="oxc-preview-name">{row.label}:</span> {row.value}</span>
+		</div>
+	{/each}
 	{#if place}
 		<div class="oxc-preview-line">
 			<span class="oxc-preview-icon" {@attach icon('lucide-map-pin')}></span>
@@ -208,8 +215,12 @@
 		color: var(--text-muted);
 		--icon-size: var(--icon-s);
 	}
-	.oxc-preview-place {
+	.oxc-preview-place,
+	.oxc-preview-value {
 		overflow-wrap: anywhere;
+	}
+	.oxc-preview-name {
+		color: var(--text-muted);
 	}
 	.oxc-preview-map {
 		align-self: flex-start;

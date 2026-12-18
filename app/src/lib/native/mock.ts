@@ -29,6 +29,7 @@ import {
 	applyPatch,
 	calendarViewsOf,
 	CALENDARS_NOTE,
+	displayNamesOf,
 	nameForEvent,
 	optionReader,
 	parseWhen,
@@ -265,7 +266,7 @@ function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
 	}
 
 	const options = readOptions(optionReader(view), settings, false)
-	const sources: CalendarSource[] = [{ base: base.path, view: wanted.view, from: null, options: view, items: notesOf(base.path) }]
+	const sources: CalendarSource[] = [{ base: base.path, view: wanted.view, from: null, options: view, items: notesOf(base.path), displayNames: displayNamesOf(base.properties), baseFilters: base.properties.filters ?? null }]
 	for (const include of options.includes) {
 		const path = resolveBase(include.base, state.bases.map((b) => b.path), base.path)
 		const other = path ? state.bases.find((b) => b.path === path) : undefined
@@ -276,7 +277,7 @@ function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
 		}
 		// Brought-in notes come without their text, as the phone asks for them.
 		const items = notesOf(other.path).map(({ text: _text, ...item }) => item)
-		sources.push({ base: other.path, view: String(otherView.name ?? ''), from: baseName(other.path), options: otherView, items })
+		sources.push({ base: other.path, view: String(otherView.name ?? ''), from: baseName(other.path), options: otherView, items, displayNames: displayNamesOf(other.properties), baseFilters: other.properties.filters ?? null })
 	}
 	if (switches.has('skipped')) warnings.push({ kind: 'skipped', text: `The phone can't apply «file.fullname == "Ada Nielsen.md"»; it may show more.` })
 	return {
