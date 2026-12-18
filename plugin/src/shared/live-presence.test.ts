@@ -160,6 +160,24 @@ describe('sending: pointer motion', () => {
 		expect(motions(sent).at(-1)!.seq).toBe(motions(sent)[0].seq + 1)
 	})
 
+	test('a new run without leaving: what was waiting goes first, and the new samples are a run of their own', () => {
+		const { sent, clock, publisher, source } = publishing()
+		source.pointer = [0, 0]
+		publisher.point([0, 1, 1])
+		clock.advance(30)
+		publisher.point([0, 5, 5])
+		publisher.point([1, 5, 5], { newRun: true })
+		const packets = motions(sent)
+		expect(packets.at(-1)!.samples.map((s) => s.slice(1))).toEqual([
+			[0, 1, 1],
+			[0, 5, 5]
+		])
+		clock.advance(packetMs)
+		const next = motions(sent).at(-1)!
+		expect(next.seq).toBe(packets[0].seq + 1)
+		expect(next.samples.map((s) => s.slice(1))).toEqual([[1, 5, 5]])
+	})
+
 	test('values are rounded to hundredths', () => {
 		const { sent, move } = publishing()
 		move([1.23456, -9.87654])

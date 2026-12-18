@@ -90,9 +90,10 @@ export interface PresencePublisher {
 	changed(): void
 	/**
 	 * The pointer is at `values` now (a drawing: world x and y, then the gesture's own numbers), or left the view
-	 * (null: goes at once, the place saying so).
+	 * (null: goes at once, the place saying so). `newRun`: this sample isn't joined to the last by the others' playback
+	 * (it jumps there): a PDF's pointer onto another page, whose coordinates don't run on from the last page's.
 	 */
-	point(values: readonly number[] | null): void
+	point(values: readonly number[] | null, options?: { newRun?: boolean }): void
 	/**
 	 * Something may have come into hand (a gesture started, a text opened): the draft source is read at once, and
 	 * a new draft goes at once. While a draft is held the source is read every packet anyway.
@@ -230,7 +231,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 
 	return {
 		changed: () => sendNow(),
-		point(values) {
+		point(values, options) {
 			if (left) return
 			const now = clock.now()
 			if (!values) {
@@ -238,7 +239,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 				sendNow()
 				return
 			}
-			if (!moving) {
+			if (!moving || options?.newRun) {
+				// (A new run: what's waiting goes with the last one, so no sample crosses from one run to the other.)
+				if (moving && (samples.length || latest)) send()
 				moving = true
 				motionSeq++
 				tail = []
