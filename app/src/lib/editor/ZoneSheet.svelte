@@ -2,7 +2,8 @@
 	@component
 	The Time zone choice for a timed event: "None (floating)" first, then every zone this phone knows,
 	narrowed by a search ("new york" finds America/New_York). A floating event happens at its times
-	wherever you are; a zoned one at that moment everywhere (a flight, a call).
+	wherever you are; a zoned one at that moment everywhere (a flight, a call). As on the desktop, picking
+	a zone keeps the form's clock times: they are read in the new zone.
 -->
 <script lang="ts">
 	import Field from '../components/Field.svelte'
@@ -44,7 +45,7 @@
 	</div>
 	<div role="list">
 		{#if !query.trim()}
-			<div role="listitem"><Row icon={current === null ? 'check' : undefined} label="None (floating)" detail="At these times wherever you are" onclick={() => onpick(null)} /></div>
+			<div role="listitem"><Row icon={current === null ? 'check' : undefined} label="None (floating)" detail="Local, wherever you are" onclick={() => onpick(null)} /></div>
 		{/if}
 		{#each zones as zone (zone)}
 			<div role="listitem">

@@ -10,7 +10,7 @@
 */
 
 import { addMinutes, daysBetween, readEvent, unusedExceptions, type Day, type EditScope, type Occurrence } from '@oxidian/calendar'
-import { deadlineProblem, formFromEntry, formProblem, newForm, otherChanges, planCreate, planUpdate, timesChanged, type EventForm, type SavePlan } from '../calendar/edit'
+import { deadlineProblem, formFromEntry, formProblem, newForm, zoneProblem, otherChanges, planCreate, planUpdate, timesChanged, type EventForm, type SavePlan } from '../calendar/edit'
 import { keepTheirs, useMine } from '../calendar/conflict'
 import type { Entry } from '../calendar/entries'
 import { undoOf } from '../calendar/undo'
@@ -51,6 +51,10 @@ export class EventEditor {
 	get deadlineError(): string | null {
 		return deadlineProblem(this.form, this.isNew ? null : this.before)
 	}
+	/** Why the Time zone can't be saved (a zone this phone doesn't know), or null; Save waits for it. */
+	get zoneError(): string | null {
+		return zoneProblem(this.form)
+	}
 	/** True when "Only this one" can't be offered (the rule itself changed). */
 	get ruleChanged(): boolean {
 		return this.form.repeat !== this.before.repeat || this.form.until !== this.before.until
@@ -77,7 +81,7 @@ export class EventEditor {
 		this.entry = entry
 		this.occ = occ
 		this.isNew = !entry
-		this.before = entry ? formFromEntry(entry, occ) : newForm(start.day, start.minutes, { today: app.today, minutes: app.nowMinutes }, start.allDay, start.length)
+		this.before = entry ? formFromEntry(entry, occ, app.zone) : newForm(start.day, start.minutes, { today: app.today, minutes: app.nowMinutes }, start.allDay, start.length)
 		this.form = structuredClone(this.before)
 	}
 
@@ -109,14 +113,14 @@ export class EventEditor {
 	 * @param scope - for a repeating event, the answer to the scope question (ask first: `needsScope`)
 	 */
 	async save(scope?: EditScope): Promise<SaveOutcome> {
-		const problem = this.problem ?? this.deadlineError
+		const problem = this.problem ?? this.deadlineError ?? this.zoneError
 		if (problem) {
 			notices.show(problem, { tone: 'error' })
 			return 'invalid'
 		}
 		if (!this.isNew && !this.dirty) return 'saved'
 		if (this.needsScope() && !scope) return 'ask-scope'
-		const plan: SavePlan = this.entry ? planUpdate(this.entry, this.occ, this.before, this.form, scope ?? 'all', app.zone) : planCreate(this.form, app.settings, app.zone)
+		const plan: SavePlan = this.entry ? planUpdate(this.entry, this.occ, this.before, this.form, scope ?? 'all') : planCreate(this.form, app.settings)
 		return this.#send(plan.commands, plan.mine, this.entry ? undoOf(plan.commands, this.entry.item.properties) : null)
 	}
 

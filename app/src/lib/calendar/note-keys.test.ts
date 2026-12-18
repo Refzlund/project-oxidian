@@ -34,7 +34,7 @@ describe('reading notes through the lists', () => {
 		expect(entry.event).toMatchObject({ start: '2026-12-11', startMinutes: 600, length: 60, location: 'Old street' })
 		expect(entry.item.properties).toEqual({ Start: '2026-12-11T10:00', End: '2026-12-11T11:00', Location: 'Old street', 'Location Coordinates': '1, 2 #00000000', tags: ['x'] })
 		expect(entry.keys).toEqual({ start: 'Start Date', end: 'End', location: 'Place' })
-		expect(formFromEntry(entry, null)).toMatchObject({ location: 'Old street', coordinates: '1, 2 #00000000', startMinutes: 600 })
+		expect(formFromEntry(entry, null, Z)).toMatchObject({ location: 'Old street', coordinates: '1, 2 #00000000', startMinutes: 600 })
 	})
 
 	test('a note in the standard names still reads (the standard name is the last fallback)', () => {
@@ -51,8 +51,8 @@ describe('reading notes through the lists', () => {
 describe('writing through the lists (the one chokepoint)', () => {
 	test('an edit goes to the keys the note uses, the expect guard included, and a field it lacks to the first listed name', () => {
 		const [entry] = entriesOf([dentist], settings)
-		const before = formFromEntry(entry, null)
-		const plan = planUpdate(entry, null, before, { ...before, startMinutes: 660, endMinutes: 720, location: 'New street', coordinates: null, repeat: 'every day' }, 'all', Z)
+		const before = formFromEntry(entry, null, Z)
+		const plan = planUpdate(entry, null, before, { ...before, startMinutes: 660, endMinutes: 720, location: 'New street', coordinates: null, repeat: 'every day' }, 'all')
 		expect(plan.commands).toHaveLength(1)
 		expect(inNote(plan.commands[0]).cmd).toEqual({
 			t: 'set-properties',
@@ -73,7 +73,7 @@ describe('writing through the lists (the one chokepoint)', () => {
 
 	test('a new event is written in the lists first names, the coordinates following the place', () => {
 		const form = { ...newForm('2026-12-24', 600, { today: '2026-12-11', minutes: 0 }), title: 'Party', location: 'Home', coordinates: '1, 2 #abcdef01', repeat: 'every year' }
-		const [cmd] = planCreate(form, settings, 'Europe/Copenhagen').commands
+		const [cmd] = planCreate(form, settings).commands
 		expect(inNote(cmd).cmd).toEqual({
 			t: 'add-note',
 			folder: 'Calendar/New',

@@ -10,7 +10,6 @@
 	import { page } from '$app/state'
 	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, formatReminder, NO_DEADLINE, parseChange, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
 	import { deadlineHintText, deadlineLabel } from '#lib/calendar/deadlines.ts'
-	import { toEventClock } from '#lib/calendar/edit.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { dayText, timeText } from '#lib/calendar/format.ts'
 	import { repeatChoices } from '#lib/calendar/repeat-choices.ts'
@@ -41,7 +40,8 @@
 	const id = params.get('id')
 	const original = params.get('o')
 	const entry = id ? (app.entries.find((e) => e.item.fileId === id) ?? null) : null
-	// Times always come from an occurrence (in this phone's clock), so zoned events aren't shifted twice.
+	// Times always come from an occurrence (in this phone's clock); the form shows them in the event's own
+	// clock (`formFromEntry`), as the desktop's editor does.
 	const occ = entry ? ((original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) ?? occurrenceOf(entry.event, entry.event.start, app.zone)) : null
 	const startDay = parseWhen(params.get('day'))?.day ?? app.today
 	const startTime = params.get('time')
@@ -69,12 +69,6 @@
 		...DEADLINE_PRESETS.map((p) => ({ ...p, selected: deadlineChoice(form.deadline) === p.value })),
 		{ value: CUSTOM_DEADLINE, label: 'Custom…', selected: deadlineChoice(form.deadline) === CUSTOM_DEADLINE }
 	])
-	/** When a zoned event starts in its own zone, for the line under the times (the form shows the phone's). */
-	const zonedStart = $derived.by(() => {
-		if (form.allDay || !form.zone || form.zone === app.zone) return null
-		const at = toEventClock({ zone: form.zone }, form.startDay, form.startMinutes, app.zone)
-		return `${dayText(at.day, thisYear)}, ${timeText(at.minutes, app.clock)}`
-	})
 
 	function close() {
 		if (history.length > 1) history.back()
@@ -175,8 +169,15 @@
 			</div>
 			{#if editor.problem}<p class="problem" role="alert">{editor.problem}</p>{/if}
 			{#if !form.allDay}
-				<Row icon="globe" label={form.zone ? form.zone.replace(/_/g, ' ') : 'No time zone'} placeholder={!form.zone} detail={form.zone ? null : 'At these times wherever you are'} onclick={() => (sheet = 'zone')} />
-				{#if zonedStart}<p class="hint">Times are shown in this phone’s time zone. In {form.zone?.replace(/_/g, ' ')} it starts {zonedStart}.</p>{/if}
+				<!-- The desktop's words: "Local, wherever you are" without a zone, and what a zone means under it. -->
+				<Row
+					icon="globe"
+					label={form.zone ? form.zone.replace(/_/g, ' ') : 'Local, wherever you are'}
+					placeholder={!form.zone}
+					detail={editor.zoneError ?? (form.zone ? 'With a time zone the event happens at that moment everywhere (a flight, a call).' : null)}
+					tone={editor.zoneError ? 'danger' : 'normal'}
+					onclick={() => (sheet = 'zone')}
+				/>
 			{/if}
 
 			<div class="divider"></div>
@@ -234,7 +235,7 @@
 	<div class="floating" role="toolbar" aria-label="Save or cancel">
 		<button type="button" onclick={cancel}>Cancel</button>
 		<span class="sep" aria-hidden="true"></span>
-		<button type="button" class="save" disabled={editor.saving || !!editor.problem || !!editor.deadlineError} onclick={() => void save()}>{editor.saving ? 'Saving…' : 'Save'}</button>
+		<button type="button" class="save" disabled={editor.saving || !!editor.problem || !!editor.deadlineError || !!editor.zoneError} onclick={() => void save()}>{editor.saving ? 'Saving…' : 'Save'}</button>
 	</div>
 {/if}
 
@@ -435,11 +436,6 @@
 		margin: 0 20px 8px;
 		color: var(--danger);
 		font-size: 14px;
-	}
-	.hint {
-		margin: 0 20px 8px;
-		color: var(--muted);
-		font-size: 13px;
 	}
 	.exceptions {
 		margin-left: 40px;

@@ -6,8 +6,11 @@
 	it sends. Every calendar rule (repeating scope, split-off, pauses) is the engine's: this module
 	only decides WHICH engine edit a form change is, and maps the result to commands.
 
-	→ KEY: times in the form are the occurrence's, in the phone's wall clock. Events with a
-	  `Time Zone` are converted back to their own zone before the engine sees them.
+	→ KEY: times in the form are in the EVENT's own wall clock (what `Start` holds), as on the desktop
+	  (plugin/.../editor/event-form.ts): an event with a `Time Zone` is edited in that zone's clock, and
+	  changing the zone keeps the clock times (so the moment moves). Occurrences arrive in the phone's
+	  clock and are converted when the form is filled (`formFromEntry`) and when a view drags one
+	  (`actions.ts` `moveEvent`); saving writes the form's times as they are.
 	→ KEY: lists that two phones may edit at once (pauses, changes) are sent item by item (add/drop);
 	  every other property is set whole, with `expect` so a SET of a property changed elsewhere is
 	  refused (the server checks only set properties, never removals).
@@ -21,6 +24,7 @@ import {
 	deadlineValue,
 	formatPause,
 	fromInstant,
+	isZone,
 	listOf,
 	moveOccurrence,
 	newEventProperties,
@@ -69,8 +73,8 @@ export interface EventForm {
 	/** `Deadline` as written: the lead-up before the start ('7', '2 weeks'); '' when it isn't a deadline. */
 	deadline: string
 	/**
-	 * `Time Zone` (IANA), or null for a floating event. Only a timed event keeps one. The form's times stay in
-	 * the PHONE's clock either way; saving writes them in this zone's (`toEventClock`).
+	 * `Time Zone` as written (IANA), or null for a floating event ("local, wherever you are"). Only a timed
+	 * event keeps one. The form's times are in this zone's clock.
 	 */
 	zone: string | null
 	/** A NEW event's note text (the note's body); an existing note's text is edited in Obsidian. */
@@ -119,14 +123,29 @@ export function newForm(day: Day, minutes: number | null, now: { today: Day; min
 }
 
 /**
- * @description The form for an existing event, showing one occurrence's times.
- * @param entry - the event
- * @param occ - the occurrence opened (its times fill the form); null = the event's own Start
+ * @description An occurrence's times in its event's own clock (the desktop's `ownTimes`).
+ * @param event - the event (its `Time Zone`)
+ * @param occ - the occurrence, in the phone's clock
+ * @param viewerZone - the phone's zone
  */
-export function formFromEntry(entry: Entry, occ: Occurrence | null): EventForm {
+function ownClock(event: Pick<CalEvent, 'zone'>, occ: Pick<Occurrence, 'start' | 'startMinutes' | 'end' | 'endMinutes' | 'allDay'>, viewerZone: string) {
+	if (occ.allDay || occ.startMinutes === null) return { ...occ, startMinutes: null, endMinutes: null }
+	const start = toEventClock(event, occ.start, occ.startMinutes, viewerZone)
+	const end = toEventClock(event, occ.end, occ.endMinutes ?? occ.startMinutes, viewerZone)
+	return { start: start.day, startMinutes: start.minutes, end: end.day, endMinutes: end.minutes, allDay: false }
+}
+
+/**
+ * @description The form for an existing event, showing one occurrence's times in the event's own clock.
+ * @param entry - the event
+ * @param occ - the occurrence opened, in the phone's clock (its times fill the form); null = the event's own Start
+ * @param viewerZone - the phone's zone, to turn the occurrence into the event's clock
+ */
+export function formFromEntry(entry: Entry, occ: Occurrence | null, viewerZone: string): EventForm {
 	const e = entry.event
 	const p = entry.item.properties
-	const start = occ ?? { start: e.start, startMinutes: e.startMinutes, end: e.allDay ? addDays(e.start, e.length - 1) : addMinutes(e.start, e.startMinutes ?? 0, e.length).day, endMinutes: e.allDay ? null : addMinutes(e.start, e.startMinutes ?? 0, e.length).minutes, allDay: e.allDay }
+	const start = occ ? ownClock(e, occ, viewerZone) : { start: e.start, startMinutes: e.startMinutes, end: e.allDay ? addDays(e.start, e.length - 1) : addMinutes(e.start, e.startMinutes ?? 0, e.length).day, endMinutes: e.allDay ? null : addMinutes(e.start, e.startMinutes ?? 0, e.length).minutes, allDay: e.allDay }
+	const zoneText = prop(p, PROP.zone)
 	const reminderKey = Object.keys(p).find((k) => k.toLowerCase() === PROP.reminders.toLowerCase())
 	const reminders = reminderKey === undefined ? 'default' : listOf(p[reminderKey]).filter((r) => r.toLowerCase() !== 'none')
 	const coordinates = prop(p, `${PROP.location} Coordinates`)
@@ -146,7 +165,8 @@ export function formFromEntry(entry: Entry, occ: Occurrence | null): EventForm {
 		pauses: listOf(prop(p, PROP.pauses)),
 		changes: listOf(prop(p, PROP.changes)),
 		deadline: deadlineFieldText(prop(p, PROP.deadline)),
-		zone: start.allDay ? null : e.zone,
+		// As written, so one this phone can't read shows (and must be fixed) rather than vanishing, as on the desktop.
+		zone: start.allDay || typeof zoneText !== 'string' ? null : zoneText.trim() || null,
 		notes: ''
 	}
 }
@@ -164,6 +184,12 @@ export function deadlineProblem(form: EventForm, before: EventForm | null): stri
 	return `"${text}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours".`
 }
 
+/** Why the Time zone field can't be saved, or null: a zone this phone doesn't know (the desktop's rule). */
+export function zoneProblem(form: EventForm): string | null {
+	const zone = zoneOfForm(form)
+	return zone && !isZone(zone) ? 'Not a time zone this device knows.' : null
+}
+
 /** Why a form can't be saved yet, or null. */
 export function formProblem(form: EventForm): string | null {
 	if (form.allDay) return form.endDay < form.startDay ? 'The event ends before it starts.' : null
@@ -171,7 +197,7 @@ export function formProblem(form: EventForm): string | null {
 	return length <= 0 ? 'The event ends before it starts.' : null
 }
 
-/** The form's times as the engine's `NewTimes` (in the phone's wall clock). */
+/** The form's times as the engine's `NewTimes` (in the event's own wall clock). */
 const formTimes = (form: EventForm): NewTimes =>
 	form.allDay ? { start: form.startDay, startMinutes: null, end: form.endDay, endMinutes: null } : { start: form.startDay, startMinutes: form.startMinutes, end: form.endDay, endMinutes: form.endMinutes }
 
@@ -291,18 +317,16 @@ export interface SavePlan {
 }
 
 /**
- * @description The commands for saving a NEW event.
+ * @description The commands for saving a NEW event (its times are written as the form holds them, in its
+ * `Time Zone`'s clock when it has one).
  * @param settings - the Calendars note (its New Events Folder)
- * @param viewerZone - the phone's zone: a form with a `Time Zone` has its times written in that zone's clock
  */
-export function planCreate(form: EventForm, settings: CalendarSettings, viewerZone: string): SavePlan {
-	const zone = { zone: zoneOfForm(form) }
-	const start = toEventClock(zone, form.startDay, form.startMinutes, viewerZone)
-	const end = toEventClock(zone, form.endDay, form.endMinutes, viewerZone)
+export function planCreate(form: EventForm, settings: CalendarSettings): SavePlan {
+	const zone = zoneOfForm(form)
 	const properties: Record<string, string | string[] | number> = newEventProperties({
-		start: form.allDay ? form.startDay : start.day,
-		startMinutes: form.allDay ? null : start.minutes,
-		end: form.allDay ? (form.endDay !== form.startDay ? { day: form.endDay, minutes: null } : null) : { day: end.day, minutes: end.minutes },
+		start: form.startDay,
+		startMinutes: form.allDay ? null : form.startMinutes,
+		end: form.allDay ? (form.endDay !== form.startDay ? { day: form.endDay, minutes: null } : null) : { day: form.endDay, minutes: form.endMinutes },
 		repeat: form.repeat,
 		reminders: form.reminders === 'default' ? null : form.reminders.length ? form.reminders : ['None'],
 		location: form.location.trim() || null
@@ -310,7 +334,7 @@ export function planCreate(form: EventForm, settings: CalendarSettings, viewerZo
 	if (form.location.trim() && form.coordinates) properties[`${PROP.location} Coordinates`] = form.coordinates
 	if (form.color) properties[PROP.color] = form.color
 	if (form.repeat && form.until) properties[PROP.until] = form.until
-	if (zone.zone) properties[PROP.zone] = zone.zone
+	if (zone) properties[PROP.zone] = zone
 	if (form.deadline.trim()) properties[PROP.deadline] = deadlineValue(form.deadline)
 	const command: Command = { t: 'add-note', folder: settings.newEventsFolder, title: form.title, properties }
 	// Ended with a line break, as the desktop editor writes a new note's notes.
@@ -325,21 +349,12 @@ export function planCreate(form: EventForm, settings: CalendarSettings, viewerZo
  * @param before - the form as it was opened
  * @param form - the form now
  * @param scope - for a repeating event: which repetitions change (ignored otherwise)
- * @param viewerZone - the phone's zone
  */
-export function planUpdate(entry: Entry, occ: Occurrence | null, before: EventForm, form: EventForm, scope: EditScope, viewerZone: string): SavePlan {
+export function planUpdate(entry: Entry, occ: Occurrence | null, before: EventForm, form: EventForm, scope: EditScope): SavePlan {
 	const event = entry.event
 	const properties = entry.item.properties
-	const times = formTimes(form)
-	// The engine works in the event's own clock: the zone the form sets, which may be a new one. The times
-	// on screen are the phone's, so a new zone keeps the moment shown and changes the wall clock written.
-	const zone = { zone: zoneOfForm(form) }
-	const zoneChanged = zone.zone !== zoneOfForm(before)
-	const to: NewTimes = times.startMinutes === null ? times : (() => {
-		const s = toEventClock(zone, times.start, times.startMinutes!, viewerZone)
-		const e = toEventClock(zone, times.end, times.endMinutes!, viewerZone)
-		return { start: s.day, startMinutes: s.minutes, end: e.day, endMinutes: e.minutes }
-	})()
+	// The form is in the event's own clock, as the engine works: a new zone keeps these clock times.
+	const to: NewTimes = formTimes(form)
 	const sets = scalarSets(entry, form, before)
 	const lists = listEdits(form, before)
 	const finish = (result: EditResult, unguarded: string[] = []): SavePlan => {
@@ -351,7 +366,7 @@ export function planUpdate(entry: Entry, occ: Occurrence | null, before: EventFo
 	// Not repeating (or every repetition): one patch on the note itself.
 	if (!event.rule || !occ || scope === 'all' || (scope === 'following' && occ.original === event.start)) {
 		let patch = patchOf(sets, lists)
-		if (timesChanged(form, before) || zoneChanged) {
+		if (timesChanged(form, before)) {
 			if (event.rule && occ) {
 				const moved = moveOccurrence(event, properties, entry.name, occ, to, 'all').patch
 				// A repeat rule typed in the form wins over the engine's shifted weekdays.

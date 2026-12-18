@@ -11,7 +11,7 @@
 import { addDays, deleteOccurrence, PROP, splitOff, type EditScope, type NewTimes, type Occurrence } from '@oxidian/calendar'
 import { editCommands } from '../calendar/commands'
 import { markDoneCommand } from '../calendar/done'
-import { formFromEntry, planUpdate, type EventForm } from '../calendar/edit'
+import { formFromEntry, planUpdate, toEventClock, type EventForm } from '../calendar/edit'
 import type { Entry, Placed } from '../calendar/entries'
 import { undoOf } from '../calendar/undo'
 import { commandErrorText, notices } from '../notices.svelte'
@@ -52,17 +52,19 @@ export async function sendAndReport(cmds: readonly Command[], done: string, undo
 }
 
 /**
- * @description Moves or retimes one occurrence (a week-view drag).
+ * @description Moves or retimes one occurrence (a week- or month-view drag).
  * @param to - the new times, in the phone's wall clock
  * @param scope - for repeating events; ignored for others
  */
 export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope): Promise<boolean> {
 	const { entry, occ } = placed
-	// A drag is the editor with only the times changed, so the same rules apply (zone
-	// conversion, splitting off what a change entry can't hold).
-	const before = formFromEntry(entry, occ)
-	const form: EventForm = { ...before, startDay: to.start, startMinutes: to.startMinutes ?? before.startMinutes, endDay: to.end, endMinutes: to.endMinutes ?? before.endMinutes }
-	const plan = planUpdate(entry, occ, before, form, entry.event.rule ? scope : 'all', app.zone)
+	// A drag is the editor with only the times changed, so the same rules apply (splitting off what a
+	// change entry can't hold). The form is in the event's own clock: the drop is converted into it.
+	const before = formFromEntry(entry, occ, app.zone)
+	const start = to.startMinutes === null ? null : toEventClock(entry.event, to.start, to.startMinutes, app.zone)
+	const end = to.endMinutes === null ? null : toEventClock(entry.event, to.end, to.endMinutes, app.zone)
+	const form: EventForm = { ...before, startDay: start?.day ?? to.start, startMinutes: start?.minutes ?? before.startMinutes, endDay: end?.day ?? to.end, endMinutes: end?.minutes ?? before.endMinutes }
+	const plan = planUpdate(entry, occ, before, form, entry.event.rule ? scope : 'all')
 	return sendAndReport(plan.commands, 'Moved', undoOf(plan.commands, entry.item.properties))
 }
 
