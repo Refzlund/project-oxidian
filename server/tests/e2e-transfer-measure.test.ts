@@ -91,3 +91,26 @@ test('a phone syncs at most 2 files at once', async () => {
 	expect(down.most).toBeLessThanOrEqual(2);
 	expect(down.most).toBe(2);
 }, 300_000);
+
+test('200 files made at once on a device that is already syncing (a paste, a sync tool): sent as a burst', async () => {
+	world = new World();
+	const net = network();
+	const laptop = await world.setup('Arthur', { fetch: net.fetch });
+	await online(laptop);
+	await laptop.engine.idle();
+	const before = new Map(net.counts);
+	const start = performance.now();
+	for (let i = 0; i < 100; i++) {
+		laptop.fs.put(`Paste/${i}.md`, `# Pasted ${i}\n`);
+		laptop.engine.fileChanged(`Paste/${i}.md`);
+		laptop.fs.put(`Paste/${i}.csv`, `id\n${i}\n`);
+		laptop.engine.fileChanged(`Paste/${i}.csv`);
+	}
+	await laptop.engine.idle();
+	const ms = Math.round(performance.now() - start);
+	const used = [...net.counts].map(([k, n]) => [k, n - (before.get(k) ?? 0)] as const).filter(([, n]) => n > 0);
+	const total = used.reduce((a, [, n]) => a + n, 0);
+	console.log(`\nburst  ${String(ms).padStart(7)} ms${String(total).padStart(7)} requests   ${used.map(([k, n]) => `${k}: ${n}`).join(', ')}`);
+	// The first file alone, the rest in batches of up to 200: not a commit per file.
+	expect(used.find(([k]) => k === 'POST commit')?.[1]).toBeLessThanOrEqual(3);
+}, 300_000);

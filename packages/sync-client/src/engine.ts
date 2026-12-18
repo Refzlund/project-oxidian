@@ -2,7 +2,7 @@ import { ERROR_MESSAGES, isErrorCode, LIMITS, olderVersion, randomId, SyncError,
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/paths';
 import { Api } from './api';
-import { diskState, syncBlob, uploadTogether } from './blob-sync';
+import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
 import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
@@ -45,6 +45,13 @@ const TRASH = '.trash/';
  * reaches it as a delete and a create, a moment apart, and the pair must read as one move (see `checkPlaceholders`).
  */
 const PLACEHOLDER_SETTLE_MS = 1_000;
+/**
+ * Vault events this close together are one burst (a paste of many files, a sync tool, a script): the first goes at
+ * once, the rest gather until the vault has been quiet this long, then go together (new files in batches, the rest
+ * several at once). A burst gathers at most `BURST_MAX_MS`, then goes, and gathering starts again.
+ */
+const BURST_MS = 50;
+const BURST_MAX_MS = 500;
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
 /**
@@ -586,6 +593,8 @@ export class SyncEngine {
 		this.cancelPoll();
 		this.placeholderCheck?.();
 		this.placeholderCheck = null;
+		this.burstEnd?.();
+		this.burstEnd = null;
 		// A start still loading finishes first (it then stays stopped), so its store isn't closed under it.
 		await this.ready?.catch(() => undefined);
 		this.conn.stop();
@@ -615,11 +624,12 @@ export class SyncEngine {
 	/** Waits until nothing is queued, pulled or waiting to be sent. */
 	async idle(): Promise<void> {
 		for (let i = 0; i < 50; i++) {
+			this.flushBurst();
 			await this.queue;
 			if (this.pulling) await this.pulling;
 			await this.notes.idle();
 			await this.queue;
-			if (!this.queued && !this.pulling && !this.notes.pending() && !this.again.size) return;
+			if (!this.queued && !this.burst.size && !this.pulling && !this.notes.pending() && !this.again.size) return;
 			this.drainAgain();
 		}
 	}
@@ -628,12 +638,76 @@ export class SyncEngine {
 
 	fileChanged(path: string): void {
 		this.trace('local', { op: 'changed', path });
-		this.enqueue(() => this.look(path).then(() => {}));
+		this.vaultEvent(path);
 	}
 
 	fileDeleted(path: string): void {
 		this.trace('local', { op: 'deleted', path });
-		this.enqueue(() => this.look(path).then(() => {}));
+		this.vaultEvent(path);
+	}
+
+	/** Paths of vault events gathered behind a burst's first (see `BURST_MS`), in the order they came. */
+	private readonly burst = new Set<string>();
+	/** Ends the burst's gathering (null: no burst under way, so the next event goes at once). */
+	private burstEnd: (() => void) | null = null;
+	/** When the gathering under way began (for `BURST_MAX_MS`). */
+	private burstSince = 0;
+
+	/**
+	 * A file changed or was deleted in the vault. Alone, it's looked at at once; in a burst, the first is, and the
+	 * rest gather (see `BURST_MS`). Anything else queued meanwhile (a rename, a pass, a read of the log) sends what
+	 * gathered first, so nothing overtakes an event the vault reported before it.
+	 */
+	private vaultEvent(path: string): void {
+		const now = this.clock().now();
+		if (!this.burstEnd) {
+			this.enqueue(() => this.look(path).then(() => {}));
+			this.burstSince = now;
+		} else {
+			this.burst.add(path);
+			this.burstEnd();
+			if (now - this.burstSince >= BURST_MAX_MS || this.burst.size >= LIMITS.commitBatch) {
+				this.flushBurst();
+				this.burstSince = now;
+			}
+		}
+		this.burstEnd = this.clock().after(BURST_MS, () => {
+			this.burstEnd = null;
+			this.flushBurst();
+		});
+	}
+
+	/** Queues what a burst gathered (nothing when it gathered nothing). */
+	private flushBurst(): void {
+		if (!this.burst.size) return;
+		const paths = [...this.burst];
+		this.burst.clear();
+		this.queueTask(() => this.lookBurst(paths));
+	}
+
+	/**
+	 * The files of a burst: new ones go up in batches (`sendNewFiles`), the rest are looked at several at once
+	 * (`lookAll`). Stopped by the server's request limit, the rest wait for the next pass, which finds them.
+	 */
+	private async lookBurst(paths: string[]): Promise<void> {
+		const files: { path: string; size: number; mtime: number }[] = [];
+		for (const path of paths) {
+			const stat = await this.ports.fs.stat(path);
+			files.push({ path, size: stat?.size ?? 0, mtime: stat?.mtime ?? 0 });
+		}
+		const { sent, limited } = await this.sendNewFiles(
+			files.filter((f) => f.mtime > 0),
+			() => {}
+		);
+		if (limited) {
+			this.events.emit('error', { message: limited.error.message, path: limited.path });
+			this.progressOf.failed.set(limited.path, limited.error.message);
+			return;
+		}
+		await this.lookAll(
+			files.filter((f) => !sent.has(f.path)),
+			(result) => result.code === 'rate-limited'
+		);
 	}
 
 	/** The server's release, from its welcome (null until then, and from servers before 0.1.17). */
@@ -2145,7 +2219,13 @@ export class SyncEngine {
 
 	// ── Inside ──
 
+	/** Queues `task`, after what a burst of vault events has gathered so far (see `vaultEvent`). */
 	private enqueue(task: () => Promise<void>): void {
+		this.flushBurst();
+		this.queueTask(task);
+	}
+
+	private queueTask(task: () => Promise<void>): void {
 		this.queued++;
 		this.queue = this.queue
 			.then(task)
@@ -2221,7 +2301,7 @@ export class SyncEngine {
 	}
 
 	private busy(): boolean {
-		return this.queued > 0 || !!this.pulling || this.notes.pending();
+		return this.queued > 0 || this.burst.size > 0 || !!this.pulling || this.notes.pending();
 	}
 
 	private async fullPass(): Promise<void> {
@@ -2231,7 +2311,7 @@ export class SyncEngine {
 		await this.catchUpDeviceModes();
 		await this.retryFailedRemote();
 		// Plugin files staged before a restart: the log has moved past them, so they're fetched again.
-		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path)).code) await this.ctx.staging!.settled(path);
+		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path, true)).code) await this.ctx.staging!.settled(path);
 		await this.placeStagedPlugins();
 		await this.resendFolderMoves();
 		await this.resendPlaceholderMoves();
@@ -2665,7 +2745,12 @@ export class SyncEngine {
 		await writeNote(this.ctx, fileId, undefined, { docWins: true, leaving: true });
 	}
 
-	private async syncPath(path: string): Promise<void> {
+	/**
+	 * Syncs one path from what the disk holds now. `askServer`: a file kept whole whose disk copy is as last synced
+	 * is still checked against the server (a fetch left over from before a restart); otherwise it's left alone, as
+	 * the server's changes come through its log (`sameAsSynced`), which saves a request per file just downloaded.
+	 */
+	private async syncPath(path: string, askServer = false): Promise<void> {
 		const cls = classify(this.ctx, path);
 		if (!syncs(cls)) return;
 		const stand = this.tree.get(path);
@@ -2679,7 +2764,7 @@ export class SyncEngine {
 			const rec = this.tree.get(path);
 			// An open note belongs to its editor; its saves aren't read back in while it's open. A delete still is.
 			if (rec && this.ctx.held.has(rec.fileId) && (await this.ports.fs.stat(path))) return;
-			if (rec && rec.kind !== 'note') return syncBlob(this.ctx, path, undefined);
+			if (rec && rec.kind !== 'note') return askServer || !(await sameAsSynced(this.ctx, path)) ? syncBlob(this.ctx, path, undefined) : undefined;
 			// A note too large for live editing syncs as a whole file.
 			const stat = rec ? null : await this.ports.fs.stat(path);
 			if (stat && stat.size > LIMITS.noteLiveMax) return syncBlob(this.ctx, path, undefined);
@@ -2687,6 +2772,7 @@ export class SyncEngine {
 		}
 		const rec = this.tree.get(path);
 		if (rec?.kind === 'note') return;
+		if (!askServer && (await sameAsSynced(this.ctx, path))) return;
 		await syncBlob(this.ctx, path, undefined);
 	}
 
@@ -2864,15 +2950,15 @@ export class SyncEngine {
 
 	/**
 	 * One path: a failure is reported, remembered until a later look at the path succeeds, and the caller goes on.
-	 * Returns the error code when it failed.
+	 * Returns the error code when it failed. `askServer`: see `syncPath`.
 	 */
-	private async look(path: string): Promise<{ code?: string }> {
+	private async look(path: string, askServer = false): Promise<{ code?: string }> {
 		this.progressOf.current = path;
 		this.looking.set(path, null);
 		let code: string | undefined;
 		let problem: string | null = null;
 		try {
-			await this.syncPath(path);
+			await this.syncPath(path, askServer);
 		} catch (err) {
 			if (err instanceof SyncError && err.code === 'forbidden') return {};
 			if (err instanceof ConflictCapError) this.conflictCapped(err);

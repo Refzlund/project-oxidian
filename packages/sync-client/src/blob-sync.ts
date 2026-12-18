@@ -25,6 +25,24 @@ export async function remoteOf(ctx: Ctx, rec: TreeRecord | undefined): Promise<F
 	}
 }
 
+/**
+ * @description Whether a file kept whole holds on disk exactly what was last synced, so a look from this side has
+ *   nothing to send (a file read again because it was just written, say). When it does, its time and size are
+ *   recorded again, so once old enough they're trusted without reading it.
+ * → NOTE: this says nothing about the server's side, which comes through its log, as a note's does. A caller that
+ *   must hear the server's version anyway (a fetch left over from before a restart) asks with `syncBlob`.
+ */
+export async function sameAsSynced(ctx: Ctx, path: string): Promise<boolean> {
+	const rec = ctx.tree.get(path);
+	if (rec?.kind !== 'blob' || rec.placeholder) return false;
+	const disk = await diskState(ctx, path, rec);
+	if (!disk.exists || disk.hash !== rec.hash) return false;
+	if (disk.size !== rec.size || disk.mtime !== rec.mtime || (rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS)) {
+		await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
+	}
+	return true;
+}
+
 export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null | undefined, depth = 0): Promise<void> {
 	const rec = ctx.tree.get(path);
 	const disk = await diskState(ctx, path, rec);
