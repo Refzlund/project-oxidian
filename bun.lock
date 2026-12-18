@@ -12,7 +12,7 @@
     },
     "app": {
       "name": "@oxidian/app",
-      "version": "0.1.19",
+      "version": "0.1.20",
       "dependencies": {
         "@oxidian/calendar": "workspace:*",
         "@oxidian/drawing": "workspace:*",
