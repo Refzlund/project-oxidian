@@ -44,7 +44,11 @@
 		font-variant-numeric: tabular-nums;
 		color: var(--stage);
 	}
+	/* In a narrow week block or chip it gives way to the name: clipped rather than pushing it out. */
 	.tag.on-color {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
 		padding: 0 5px;
 		border-radius: 7px;
 		background: var(--stage);

@@ -3,8 +3,13 @@
 	A modal bottom sheet over a dimmed screen. Closes on the scrim, on Escape and on the
 	phone's back gesture (it pushes a history entry while open).
 -->
+<script module lang="ts">
+	/** How many sheets are open now: one history entry stands for them all. */
+	let openSheets = 0
+</script>
+
 <script lang="ts">
-	import type { Snippet } from 'svelte'
+	import { untrack, type Snippet } from 'svelte'
 	import { pushState } from '$app/navigation'
 	import { navigating, page } from '$app/state'
 
@@ -23,8 +28,10 @@
 	// The phone's back gesture closes the sheet rather than leaving the screen.
 	$effect(() => {
 		if (!open) return
-		// A shallow history entry (SvelteKit's own pushState, so its router stays in step).
-		pushState('', { sheet: true })
+		// A shallow history entry (SvelteKit's own pushState, so its router stays in step). A sheet opened
+		// as another closes (a "Custom…" choice) takes over that one's entry instead of pushing its own.
+		if (!untrack(() => page.state.sheet)) pushState('', { sheet: true })
+		openSheets++
 		let closedByBack = false
 		const onPop = () => {
 			closedByBack = true
@@ -38,9 +45,16 @@
 		return () => {
 			window.removeEventListener('popstate', onPop)
 			window.removeEventListener('keydown', onKey)
+			openSheets--
+			if (closedByBack) return
+			// → GOTCHA: going back at once closed the NEXT sheet: `history.back()` lands after the next sheet's
+			//   push, and its popstate reads as that sheet's back gesture (every "Custom…" sheet shut as it
+			//   opened). So it waits a turn, and is skipped while another sheet holds the entry.
 			// → GOTCHA: not while a navigation is starting (a choice that opens another screen), or
 			//   going back would undo that navigation.
-			if (!closedByBack && page.state.sheet && !navigating.to) history.back()
+			setTimeout(() => {
+				if (openSheets === 0 && page.state.sheet && !navigating.to) history.back()
+			})
 		}
 	})
 </script>

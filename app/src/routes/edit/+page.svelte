@@ -176,7 +176,7 @@
 			{#if editor.problem}<p class="problem" role="alert">{editor.problem}</p>{/if}
 			{#if !form.allDay}
 				<Row icon="globe" label={form.zone ? form.zone.replace(/_/g, ' ') : 'No time zone'} placeholder={!form.zone} detail={form.zone ? null : 'At these times wherever you are'} onclick={() => (sheet = 'zone')} />
-				{#if zonedStart}<p class="hint">Times are shown in this phone’s time zone. In {form.zone} it starts {zonedStart}.</p>{/if}
+				{#if zonedStart}<p class="hint">Times are shown in this phone’s time zone. In {form.zone?.replace(/_/g, ' ')} it starts {zonedStart}.</p>{/if}
 			{/if}
 
 			<div class="divider"></div>

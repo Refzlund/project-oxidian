@@ -17,8 +17,12 @@
 				type="button"
 				class="action"
 				onclick={() => {
-					notices.dismiss(notice.id)
-					action.run()
+					// → GOTCHA: `notice` and `action` are `{@const}`s, read again from `notices.current` on every use;
+					//   after `dismiss` that's null, so `action.run` threw and Undo never ran. Take both first.
+					const { id } = notice
+					const { run } = action
+					notices.dismiss(id)
+					run()
 				}}>{action.label}</button
 			>
 		{/if}

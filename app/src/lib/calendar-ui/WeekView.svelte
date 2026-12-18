@@ -280,8 +280,8 @@
 								style:width="calc({100 / block.columns}% - 3px)"
 								style:--color={block.placed.entry.color}
 							>
-								{#if dl}<span class="tag"><DeadlineTag deadline={dl} onColor /></span>{/if}
 								<span class="title">{event.title || '(No title)'}</span>
+								{#if dl}<span class="tag"><DeadlineTag deadline={dl} onColor /></span>{/if}
 								{#if block.bottom - block.top >= 45}<span class="time">{timeText(block.top, app.clock)}</span>{/if}
 								<span class="handle" aria-hidden="true"></span>
 							</div>
@@ -379,7 +379,8 @@
 	}
 	.chip .name {
 		flex: 1;
-		min-width: 0;
+		/* A deadline's tag beside it shrinks first: the name keeps a few letters. */
+		min-width: 2em;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
@@ -458,7 +459,9 @@
 		opacity: 0.35;
 	}
 	.block .tag {
-		align-self: flex-start;
+		display: flex;
+		min-width: 0;
+		max-width: 100%;
 	}
 	.cut-top {
 		border-top-left-radius: 0;
