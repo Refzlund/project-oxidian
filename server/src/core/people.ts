@@ -49,9 +49,10 @@ interface InviteRow {
 const RECOVERY = 'rh:';
 
 /**
- * `devices.folders` for a new widget key. Never read from server 0.1.36, where the key reads whatever its person
- * may; written only so a server rolled back to before then shows the phone the Calendar folder, as it showed a
- * phone that joined with a join link, rather than nothing (a key without folders saw nothing there).
+ * `devices.folders` for a new widget key, and `invites.folders` for a widget code. Never read from server 0.1.36,
+ * where the key reads whatever its person may; written only so a server rolled back to before then shows the
+ * phone the Calendar folder, as it showed a phone that joined with a join link, rather than nothing (a key
+ * without folders saw nothing there).
  */
 const ROLLBACK_FOLDERS = JSON.stringify(['Calendar']);
 /** `OpenInvite.id`: the invite's row, prefixed so it can't be mistaken for a code. */
@@ -118,7 +119,7 @@ export class People {
 		}
 		const code = randomId(18);
 		this.sql.run(
-			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, vault_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, folders, vault_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 			code,
 			kind,
 			personId,
@@ -126,6 +127,8 @@ export class People {
 			reader.person,
 			this.now() + (kind === 'person' ? LIMITS.personInviteMs : LIMITS.inviteMs),
 			this.now(),
+			// Never read here; a widget code claimed after a rollback to before 0.1.36 then sees Calendar, not nothing.
+			kind === 'widget' ? ROLLBACK_FOLDERS : null,
 			vaultName?.trim() || null
 		);
 		return code;

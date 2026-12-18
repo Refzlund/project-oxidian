@@ -96,8 +96,8 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	// content has no chunks, which its current version (never given chunks) has too.
 	`UPDATE files SET content_version = version WHERE kind = 'blob' AND size = 0 AND content_version IS NOT version`,
 	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired. Neither column is read from server 0.1.36,
-	// where a widget key reads whatever its person may; a new key's row still gets ["Calendar"] (people.ts
-	// ROLLBACK_FOLDERS), for a server rolled back to before then.
+	// where a widget key reads whatever its person may; a new key's row and a widget code's row still get
+	// ["Calendar"] (people.ts ROLLBACK_FOLDERS), for a server rolled back to before then.
 	(sql) => {
 		addColumn(sql, 'invites', 'folders', 'TEXT');
 		addColumn(sql, 'devices', 'folders', 'TEXT');

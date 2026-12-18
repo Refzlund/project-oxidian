@@ -225,8 +225,9 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'invites') {
 		const req = await body<InviteRequest>(InviteRequest);
-		// `req.folders`, from Obsidian before 0.1.36, is accepted and ignored: a phone's key reads what its person may.
-		return json({ code: await call('invite', p, req.kind, req.admin, undefined, req.personId, req.vaultName) });
+		// `req.folders`, from Obsidian before 0.1.36, is ignored: a phone's key reads what its person may. Passed on all
+		// the same, so a Durable Object from before then, still answering mid-deploy, gets the folders it needs.
+		return json({ code: await call('invite', p, req.kind, req.admin, req.folders, req.personId, req.vaultName) });
 	}
 	if (method === 'GET' && rest === 'invites') return json({ invites: await call('openInvites', p) });
 	if (method === 'POST' && rest === 'invites/cancel') {

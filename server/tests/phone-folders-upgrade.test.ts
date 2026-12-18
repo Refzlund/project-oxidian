@@ -83,8 +83,11 @@ test('a phone key made now still stores the Calendar folder, for a server rolled
 	const made = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
 	const laptop: Principal = { vault: 'home', person: made.value.personId, device: made.value.deviceId };
 	const folders = (device: string) => sql.all<{ folders: string | null }>('SELECT folders FROM devices WHERE device_id = ?', device)[0].folders;
-	// Paired from Obsidian with a widget code, and joined from the app with a join link.
-	const widget = core.claim((callCore(core, 'invite', [laptop, 'widget']) as { ok: true; value: string }).value, undefined, 'Phone', 'BBBB', 'home');
+	// Paired from Obsidian with a widget code (stored with Calendar too, for a code claimed after a rollback), and
+	// joined from the app with a join link.
+	const widgetCode = (callCore(core, 'invite', [laptop, 'widget']) as { ok: true; value: string }).value;
+	expect(sql.all<{ folders: string | null }>('SELECT folders FROM invites WHERE code = ?', widgetCode)[0].folders).toBe('["Calendar"]');
+	const widget = core.claim(widgetCode, undefined, 'Phone', 'BBBB', 'home');
 	const joined = core.claim((callCore(core, 'invite', [laptop, 'device']) as { ok: true; value: string }).value, undefined, 'Tablet app', 'CCCC', 'home', undefined, true);
 	expect([folders(widget.deviceId), folders(joined.deviceId)]).toEqual(['["Calendar"]', '["Calendar"]']);
 	// A full device has none, as before.
