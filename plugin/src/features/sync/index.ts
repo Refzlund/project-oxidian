@@ -20,6 +20,7 @@ import { ViewBindings } from './view-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
+import { removePairedFile, writePairedFile } from './paired-file'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
 import { HistoryModal, NoteHistoryModal } from './history'
@@ -289,7 +290,9 @@ export class SyncController {
 				)
 			),
 			engine.on('notice', (notice) => new Notice(personNoticeText(notice), 0)),
-			engine.on('removed', ({ at, by, byRecovery }) =>
+			engine.on('removed', ({ at, by, byRecovery }) => {
+				// This folder no longer syncs: the phone app must stop reading its notes as the vault's (paired-file.ts).
+				void this.unmarkPaired()
 				new Notice(
 					`Sync: this device was removed from the vault${by ? ` by "${by}"` : ''}${at ? ` (${new Date(at).toLocaleString()})` : ''}. ${
 						byRecovery
@@ -298,7 +301,7 @@ export class SyncController {
 					}`,
 					0
 				)
-			),
+			}),
 			engine.on('conflict-cap', ({ path, kind }) =>
 				new Notice(
 					kind === 'vault'
@@ -338,6 +341,7 @@ export class SyncController {
 			throw e
 		}
 		await shared?.close()
+		void this.markPaired(state)
 		this.bindings.resume()
 		await this.bindings.refresh()
 		await this.views.refresh()
@@ -347,6 +351,26 @@ export class SyncController {
 
 	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
 	private pairedHere = false
+
+	/** Tells a phone app on this device which vault this folder syncs, as whom (paired-file.ts). Never throws. */
+	private async markPaired(state: DeviceState): Promise<void> {
+		try {
+			await writePairedFile(this.plugin.app.vault.adapter, state.device)
+		} catch (e) {
+			// REPORT: sync goes on; a phone app here just keeps reading this vault's notes from the server.
+			console.error("Oxidian: couldn't write this folder's pairing for the phone app", e)
+		}
+	}
+
+	/** Removes that marker (this device no longer syncs the folder). Never throws. */
+	private async unmarkPaired(): Promise<void> {
+		try {
+			await removePairedFile(this.plugin.app.vault.adapter)
+		} catch (e) {
+			// REPORT: a phone app here may go on reading this folder's notes until it sees they're behind the server's.
+			console.error("Oxidian: couldn't remove this folder's pairing marker for the phone app", e)
+		}
+	}
 
 	/**
 	 * The first start of a pairing the setup program made: the welcome and the recovery-link reminder the plugin's
@@ -640,6 +664,7 @@ export class SyncController {
 		const state = this.device
 		await this.stop()
 		saveDevice(this.plugin.app, null)
+		await this.unmarkPaired()
 		if (state?.store)
 			await this.databases.remove(state.store).catch((e: unknown) => {
 				// RECOVER: the name is this pairing's alone, so a leftover is never found again; it only takes space.

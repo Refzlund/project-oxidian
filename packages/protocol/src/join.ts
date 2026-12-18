@@ -63,6 +63,29 @@ export interface JoinTarget {
  */
 export const JOIN_FILE = '.oxidian/join.json';
 
+/**
+ * Kept by the plugin in every vault folder it syncs, relative to the folder (`.oxidian/` never syncs, so it is this
+ * device's own): which server, vault and person it syncs it as. UTF-8 JSON, one object:
+ *
+ *   { "server": "https://sync.example.com", "vault": "family", "person": "p-1234" }
+ *
+ * The phone app reads it before reading note texts from a vault folder on the same phone, and reads that folder only
+ * while it names the app's own server, vault and person (app VaultLink.kt).
+ * → KEY: written at every start of sync (when it differs) and removed when this device unpairs or is removed, so a
+ *   folder that no longer syncs stops vouching for itself.
+ */
+export const PAIRED_FILE = '.oxidian/paired.json';
+
+/** What `PAIRED_FILE` holds. */
+export interface PairedFile {
+	/** The server's origin. */
+	server: string;
+	/** The vault's id on it. */
+	vault: string;
+	/** The person this device syncs as. */
+	person: string;
+}
+
 /** One choice of what a device keeps: a path inside the vault (no leading or trailing `/`) and its mode. */
 export interface JoinFolderChoice {
 	path: string;
