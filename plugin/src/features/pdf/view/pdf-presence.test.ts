@@ -3,7 +3,7 @@ import { LiveText } from '@oxidian/sync-client'
 import type { Peer } from '../../../shared/live-view'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { DrawingPresence } from '../../drawings/drawing-presence'
-import { elementsDraft, heldDraft, type DrawingDraftBody, type Preview } from '../../drawings/live-drafts'
+import { elementsDraft, heldDraft, type HeldDraft, type Preview } from '../../drawings/live-drafts'
 import type { DrawingElement } from '../../drawings/model'
 import { emptyCompanion, writeCompanionNote } from '../core/companion'
 import type { Annotation, PageGeometry } from '../core/types'
@@ -12,6 +12,7 @@ import { fakeVault } from '../testing/fake-vault'
 import { twoDevices } from '../testing/two-devices'
 import { arrange, inkOnCanvas, storedFrom, type Arrangement } from './canvas-elements'
 import { pdfSharedSpace } from './pdf-live'
+import { areaDraft, textDraft, type PeerMark } from './peer-drafts'
 import { pointOut } from './shared-space'
 
 /*
@@ -73,16 +74,16 @@ async function devices() {
 		side.awareness.setLocalState({ user: { name: i ? 'Basia' : 'Laptop', color: i ? '#ff6633' : '#3366ff' } })
 		/** The editor's elements: the note's, in this device's world, as the bridge gives them. */
 		const elements = () => inkOnCanvas(store.companion.annotations, layout).elements
-		let inHand: DrawingDraftBody | null = null
-		const seen = { peers: [] as Peer[], previews: [] as Preview[] }
+		let inHand: HeldDraft | null = null
+		const seen = { peers: [] as Peer[], previews: [] as Preview[], marks: [] as PeerMark[] }
 		const presence = new DrawingPresence(
 			side.awareness,
 			{ selected: () => [], inHand: () => inHand, elements },
 			(peers, previews) => Object.assign(seen, { peers, previews }),
-			pdfSharedSpace(() => ({ arrangement: layout }) as never),
+			pdfSharedSpace(() => ({ arrangement: layout, store, layer: { setPeerMarks: (marks: PeerMark[]) => (seen.marks = marks) } }) as never),
 			clocks
 		)
-		sides.push({ store, layout, elements, presence, seen, hold: (body: DrawingDraftBody | null) => (inHand = body) })
+		sides.push({ store, layout, elements, presence, seen, hold: (body: HeldDraft | null) => (inHand = body) })
 	}
 	return { net, laptop: sides[0], other: sides[1] }
 }
@@ -162,15 +163,19 @@ describe('a PDF on two devices laid out differently', () => {
 				const [p, fx, fy] = onPage(laptop.layout, middle(final))
 				return page === p && Math.hypot(x - fx, y - fy) < 1 && el.w === final.w
 			}
+			// (Looked at the moment the other device's note takes the change, before any frame after it.)
 			let previewWhenArrived = null as boolean | null
+			let tookMs = Infinity
 			const sent = performance.now()
-			await until(() => {
-				if (!landed()) return false
+			const stop = other.store.subscribe(() => {
+				if (previewWhenArrived !== null || !landed()) return
 				previewWhenArrived = other.seen.previews.length > 0
-				return true
+				tookMs = performance.now() - sent
 			})
+			await until(() => previewWhenArrived !== null)
+			stop()
 			// About one network trip (40 ms each way here), not the 1.5 s save and a file sync.
-			expect(performance.now() - sent).toBeLessThan(200)
+			expect(tookMs).toBeLessThan(200)
 			// The preview was still shown when the commit arrived: nothing went back to where it started meanwhile.
 			expect(previewWhenArrived).toBe(true)
 			// It then gives way to the committed annotation, which is where the preview showed it.
@@ -183,4 +188,86 @@ describe('a PDF on two devices laid out differently', () => {
 			await other.store.close(source)
 		})
 	}
+})
+
+describe("the PDF's own tools on two devices laid out differently", () => {
+	/** A world box's page and middle on it, through a layout. */
+	const boxOnPage = (layout: Arrangement, box: { x: number; y: number; w: number; h: number }) => onPage(layout, { x: box.x + box.w / 2, y: box.y + box.h / 2 })
+
+	for (const kind of ['cover', 'redaction'] as const) {
+		test(`a ${kind === 'cover' ? 'cleared area' : 'redaction'} being dragged shows on the other device on its page, and gives way to the one made`, async () => {
+			const { net, laptop, other } = await devices()
+			// The laptop drags from a spot on page 2 (as \`areaTool\` holds it: the page's rectangle, the id it'll get).
+			const area = (i: number) => ({ page: 2, rect: [100, 300, 100 + i * 10, 300 + i * 5] as [number, number, number, number] })
+			for (let i = 1; i <= 10; i++) {
+				laptop.hold({ g: 'host', host: areaDraft(kind, 'area-1', area(i)) })
+				if (i === 1) laptop.presence.nudge()
+				await Bun.sleep(30)
+			}
+			await until(() => other.seen.marks.length > 0)
+			await Bun.sleep(300)
+			const [mark] = other.seen.marks
+			expect(mark).toMatchObject({ kind, name: 'Laptop', color: '#3366ff' })
+			// Its middle is the same place on page 2 as the laptop's rectangle, on a page laid out and turned otherwise.
+			const [page, ux, uy] = boxOnPage(other.layout, mark.boxes[0])
+			expect(page).toBe(2)
+			expect(Math.hypot(ux - 150, uy - 325)).toBeLessThan(1)
+
+			// Dropped, and made: the preview stays until the annotation with its id is in the other device's note.
+			laptop.hold(null)
+			laptop.presence.drop({ g: 'host', host: areaDraft(kind, 'area-1', area(10)) })
+			const made = kind === 'cover' ? { id: 'area-1', type: 'cover', page: 2, map: 0, rect: area(10).rect, paper: '#ffffff' } : { id: 'area-1', type: 'redaction', page: 2, map: 0, rects: [area(10).rect] }
+			await Bun.sleep(100)
+			expect(other.seen.marks).toHaveLength(1)
+			laptop.store.add(made as Annotation)
+			// (Looked at the moment the other device's note takes the change, before any frame after it.)
+			let markWhenArrived = null as boolean | null
+			const stop = other.store.subscribe((companion) => {
+				if (markWhenArrived === null && companion.annotations.some((a) => a.id === 'area-1')) markWhenArrived = other.seen.marks.length > 0
+			})
+			await until(() => markWhenArrived !== null)
+			stop()
+			expect(markWhenArrived).toBe(true)
+			await until(() => other.seen.marks.length === 0)
+			laptop.presence.leave()
+			other.presence.leave()
+			await net.quiet()
+			await laptop.store.close(source)
+			await other.store.close(source)
+		})
+	}
+
+	test('text being selected with a marking tool shows on the other device over the same lines, until its mark arrives', async () => {
+		const { net, laptop, other } = await devices()
+		const page1 = laptop.layout.slots[0].page
+		// Two lines selected on page 1 (world boxes, as the selection's client rects come back from the screen).
+		const lines = [
+			{ x: page1.x + 72, y: page1.y + 100, w: 300, h: 12 },
+			{ x: page1.x + 72, y: page1.y + 114, w: 180, h: 12 }
+		]
+		const body = textDraft('highlight', '#ffd400', lines, laptop.layout)!
+		laptop.hold({ g: 'host', host: body })
+		laptop.presence.nudge()
+		await until(() => other.seen.marks.length > 0)
+		const [mark] = other.seen.marks
+		expect(mark.kind).toBe('highlight')
+		expect(mark.boxes).toHaveLength(2)
+		for (const [i, box] of mark.boxes.entries()) {
+			const there = boxOnPage(other.layout, box)
+			const here = boxOnPage(laptop.layout, lines[i])
+			near(there, here)
+		}
+		// Marked: kept until a new mark shows on page 1 of the other device's note.
+		laptop.hold(null)
+		laptop.presence.drop({ g: 'host', host: body })
+		await Bun.sleep(150)
+		expect(other.seen.marks).toHaveLength(1)
+		laptop.store.add({ id: 'hl', type: 'highlight', page: 1, map: 0, color: '#ffd400', quads: body.t === 'text' ? body.parts[0].rects : [] } as unknown as Annotation)
+		await until(() => other.seen.marks.length === 0)
+		laptop.presence.leave()
+		other.presence.leave()
+		await net.quiet()
+		await laptop.store.close(source)
+		await other.store.close(source)
+	})
 })

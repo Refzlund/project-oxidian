@@ -8,6 +8,7 @@ import type { DrawingSession } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
 import type { Annotation, Companion, CoverAnnotation, HighlightAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
+import { textDraft, type PdfHostDraft } from './peer-drafts'
 import { areaAt, clearAreaToolId, coversTouched, movedArea, redactToolId, type AreaAnnotation } from './area-marks'
 import { AreaSelection } from './area-selection.svelte'
 import { selectionItemsFor, type PdfSelectionItem, type PdfViewContext } from './extensions'
@@ -135,6 +136,8 @@ export class Highlighter {
 	readonly #refused = () => this.host.refused()
 	/** Counts reads of the native selection, so a slow one that's been overtaken is dropped. */
 	#reads = 0
+	/** The text being selected with a text-marking tool, as the others are shown it (`#shareSelection`); null when none. */
+	#sharing: PdfHostDraft | null = null
 	/** The handles on the highlight clicked; made when the view listens. */
 	#handles: MarkHandles | null = null
 	/** One of them is held: the pop-up isn't placed meanwhile. */
@@ -424,7 +427,12 @@ export class Highlighter {
 		if (read !== this.#reads || this.host.opened() !== opened || !selection) return
 		const style = markStyleOf(this.host.session.activeTool)
 		if (style) {
-			this.#mark(selection, this.#memory.last, style)
+			const shared = this.#sharing
+			this.#sharing = null
+			const marked = this.#mark(selection, this.#memory.last, style)
+			// (The others saw it being selected: kept until the mark reaches them, or gone when it wasn't made.)
+			if (shared && marked) this.host.session.hostDraft?.drop(shared)
+			else if (shared) this.host.session.hostDraft?.cancel()
 			native.removeAllRanges()
 			return
 		}
@@ -437,9 +445,44 @@ export class Highlighter {
 
 	/** The selected text went (a click elsewhere): its pop-up closes. A pop-up on text marks stays. */
 	#selectionChanged(): void {
+		this.#shareSelection()
 		if (!this.popup.selection || this.popup.focus.length || this.#onBareWords) return
 		const native = this.host.el.ownerDocument.getSelection()
 		if (!native || native.isCollapsed) this.close()
+	}
+
+	/**
+	 * While text is being selected with a text-marking tool, the others (bound live) see it grow in this person's
+	 * colour, on its pages (`peer-drafts.ts`); a selection let go of unmarked is taken back from them.
+	 */
+	#shareSelection(): void {
+		const channel = this.host.session.hostDraft
+		const style = markStyleOf(this.host.session.activeTool)
+		const opened = this.host.opened()
+		const native = this.host.el.ownerDocument.getSelection()
+		const pages = this.host.el.querySelector('.oxidian-pdf-pages')
+		const range = native && !native.isCollapsed && native.rangeCount ? native.getRangeAt(0) : null
+		const body = channel && style && opened && range && pages?.contains(range.commonAncestorContainer) ? textDraft(style, this.#memory.last, this.#worldBoxes(range), opened.arrangement) : null
+		if (body) {
+			this.#sharing = body
+			channel!.hold(body)
+			return
+		}
+		if (!this.#sharing) return
+		this.#sharing = null
+		channel?.cancel()
+	}
+
+	/** A range's boxes on screen, in world units (the pages' text is laid out in the world, turned with its page). */
+	#worldBoxes(range: Range): DisplayBox[] {
+		const boxes: DisplayBox[] = []
+		for (const rect of range.getClientRects()) {
+			if (!rect.width || !rect.height) continue
+			const a = this.host.context.worldAt(rect.left, rect.top)
+			const b = this.host.context.worldAt(rect.right, rect.bottom)
+			if (a && b) boxes.push({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) })
+		}
+		return boxes
 	}
 
 	/* ── The pop-up ──────────────────────────────────────────────────────── */
@@ -606,11 +649,13 @@ export class Highlighter {
 
 	/* ── Changing the note ───────────────────────────────────────────────── */
 
-	/** Marks a selection in the companion note (`markSelection`). */
-	#mark(selection: PdfTextSelection, colour: string, style: TextMarkStyle): void {
+	/** Marks a selection in the companion note (`markSelection`); whether it was marked. */
+	#mark(selection: PdfTextSelection, colour: string, style: TextMarkStyle): boolean {
 		const store = this.host.opened()?.store
-		if (!store) return
-		if (!changeMarks(this.#store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) this.host.refused()
+		if (!store) return false
+		if (changeMarks(this.#store, this.host.session, (companion) => markSelection(companion, selection, colour, style, newId).companion, this.#refused)) return true
+		this.host.refused()
+		return false
 	}
 
 	/** Recolours text marks, as one undo step. */

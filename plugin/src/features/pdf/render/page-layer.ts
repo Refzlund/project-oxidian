@@ -148,6 +148,8 @@ export class PageLayer implements DrawingBackground {
 	#revealed: string | null = null
 	#flash: Flash | null = null
 	#marquee: HTMLDivElement | null = null
+	/** Other people's tools in hand (`setPeerMarks`). */
+	#peerMarks: HTMLDivElement[] = []
 	#camera: Camera = { x: 0, y: 0, zoom: 1 }
 	#size = { width: 0, height: 0 }
 	#shown = new Map<number, ShownPage>()
@@ -301,6 +303,24 @@ export class PageLayer implements DrawingBackground {
 		Object.assign(this.#marquee.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
 	}
 
+	/**
+	 * What other people's PDF tools have in hand (world units: an area being dragged, text being selected to mark),
+	 * outlined in their colour (`view/peer-drafts.ts`); none to take them away.
+	 */
+	setPeerMarks(marks: readonly { color: string; name: string; kind: string; boxes: readonly DisplayBox[] }[]): void {
+		for (const el of this.#peerMarks) el.remove()
+		this.#peerMarks = []
+		if (!this.#world) return
+		for (const mark of marks) {
+			for (const box of mark.boxes) {
+				const el = this.#world.createDiv({ cls: ['oxidian-pdf-peer-mark', `is-${mark.kind}`], attr: { 'aria-label': `${mark.name} (in hand)` } })
+				el.style.setProperty('--oxidian-peer-color', mark.color)
+				Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+				this.#peerMarks.push(el)
+			}
+		}
+	}
+
 	/** A page's matrix from user space to its display space (y down, turned as shown); null before its boxes are known. */
 	matrixOf(page: number): Matrix | null {
 		const geometry = this.#geometries[page - 1]
@@ -452,6 +472,7 @@ export class PageLayer implements DrawingBackground {
 		this.#root.toggleClass('is-selecting-text', this.#textSelection)
 		this.#world = this.#root.createDiv({ cls: 'oxidian-pdf-world' })
 		this.#marquee = null
+		this.#peerMarks = []
 		const svg = doc.createElementNS(svgNs, 'svg')
 		svg.setAttribute('class', 'oxidian-pdf-filters')
 		svg.setAttribute('aria-hidden', 'true')

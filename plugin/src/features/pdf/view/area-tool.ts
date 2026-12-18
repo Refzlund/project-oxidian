@@ -2,7 +2,9 @@ import { Notice } from 'obsidian'
 import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayPoint } from '../core/coords'
 import type { Annotation, Companion } from '../core/types'
+import { newId } from '@oxidian/drawing/model'
 import { areaOnPage, type PageArea } from './area-marks'
+import { areaDraft } from './peer-drafts'
 import type { PdfViewContext } from './extensions'
 import { boxBetween, minDrag } from './host-tools'
 import { changeMarks } from './mark-history'
@@ -12,9 +14,9 @@ import type { OpenedPdf } from './opened-pdf.svelte'
 	──────────────────────────────
 	   Dragging an area on a page
 	──────────────────────────────
-	What *Clear area* and *Redact* share: a tool that shows the rectangle being dragged (the view's marquee),
-	then hands over the area on the page the drag started on (`areaOnPage`); and adding what it makes to the
-	companion note, saying so when the note can't take it.
+	What *Clear area* and *Redact* share: a tool that shows the rectangle being dragged (the view's marquee, and
+	the others' while bound live: `peer-drafts.ts`), then hands over the area on the page the drag started on
+	(`areaOnPage`); and adding what it makes to the companion note, saying so when the note can't take it.
 
 	→ KEY: a press shorter than `minDrag` makes nothing, so the click can select the cleared area or mark under
 	  it instead (`highlighter.ts`).
@@ -26,38 +28,55 @@ import type { OpenedPdf } from './opened-pdf.svelte'
 export type AreaToolLook = Pick<HostTool, 'id' | 'icon' | 'label' | 'cursor' | 'key' | 'group'>
 
 /**
- * A tool that drags areas on the pages.
- * @param made - an area was dragged on a page of the PDF open now
+ * A tool that drags areas on the pages. While bound live, the area being dragged is shown to the others as it
+ * happens, on its page (`peer-drafts.ts`), and dropped with the id its annotation is made with.
+ * @param kind - what it makes, as the others are shown it
+ * @param made - an area was dragged on a page of the PDF open now; `id` is the one to make its annotation with
  */
-export function areaTool(ctx: PdfViewContext, look: AreaToolLook, made: (area: PageArea, pdf: OpenedPdf) => void): HostTool {
+export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' | 'redaction', made: (area: PageArea, pdf: OpenedPdf, id: string) => void): HostTool {
 	let from: DisplayPoint | null = null
+	/** The id the area dragged now will be made with (the others' preview goes once it's in their note). */
+	let id = ''
 	const marquee = (box: Parameters<OpenedPdf['layer']['setMarquee']>[0]) => ctx.pdf?.layer.setMarquee(box)
+	/** The area between the press and `p`, as the others are shown it; null off the pages. */
+	const inHand = (start: DisplayPoint, p: DisplayPoint) => {
+		const pdf = ctx.pdf
+		const area = pdf && !pdf.measuring ? areaOnPage(start, p, pdf.arrangement.slots, pdf.arrangement.matrices) : null
+		return area ? areaDraft(kind, id, area) : null
+	}
 	return {
 		...look,
 		down: (p) => {
 			from = p
+			id = newId()
 		},
 		move: (p) => {
-			if (from) marquee(boxBetween(from, p))
+			if (!from) return
+			marquee(boxBetween(from, p))
+			ctx.session.hostDraft?.hold(inHand(from, p))
 		},
 		up: (p) => {
 			const start = from
 			from = null
 			marquee(null)
 			const pdf = ctx.pdf
-			if (!start || !pdf) return
+			const given = () => ctx.session.hostDraft?.cancel()
+			if (!start || !pdf) return given()
 			const zoom = ctx.session.camera.zoom
-			if (Math.abs(p.x - start.x) * zoom < minDrag && Math.abs(p.y - start.y) * zoom < minDrag) return
+			if (Math.abs(p.x - start.x) * zoom < minDrag && Math.abs(p.y - start.y) * zoom < minDrag) return given()
 			if (pdf.measuring) {
 				new Notice('This PDF’s page sizes are still being read. Try again in a moment.')
-				return
+				return given()
 			}
 			const area = areaOnPage(start, p, pdf.arrangement.slots, pdf.arrangement.matrices)
-			if (area) made(area, pdf)
+			if (!area) return given()
+			made(area, pdf, id)
+			ctx.session.hostDraft?.drop(areaDraft(kind, id, area))
 		},
 		cancel: () => {
 			from = null
 			marquee(null)
+			ctx.session.hostDraft?.cancel()
 		}
 	}
 }

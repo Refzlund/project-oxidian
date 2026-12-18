@@ -6,6 +6,7 @@ import type { SharedSpace } from '../../drawings/presence'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import type { CompanionStore } from '../store/companion-store.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
+import { PdfDraftHandoff, showPeerDrafts } from './peer-drafts'
 import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-space'
 
 /*
@@ -30,6 +31,7 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 /** @description The PDF's pages as the editor shares them, laid out as they are now (`opened`'s arrangement). */
 export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 	const arrangement = () => opened()?.arrangement ?? null
+	const handoff = new PdfDraftHandoff()
 	return {
 		kind: pdfKind,
 		pointOut: (p) => {
@@ -47,6 +49,12 @@ export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 		elementsIn: (sent) => {
 			const now = arrangement()
 			return now ? elementsIn(now, sent) : null
+		},
+		// The others' PDF tools in hand (an area being dragged, text being selected to mark): on the pages.
+		drafts: (frames, settle) => {
+			const now = opened()
+			if (!now) return
+			showPeerDrafts(frames, settle, now.arrangement, now.store.companion.annotations, handoff, (marks) => now.layer.setPeerMarks(marks))
 		}
 	}
 }

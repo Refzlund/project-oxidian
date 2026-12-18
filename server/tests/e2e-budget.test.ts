@@ -128,7 +128,9 @@ test("one person working in a PDF for an hour, pointer moving the whole time, st
 	for (let i = 0; i < seconds * 10; i++) {
 		const t = i * 100;
 		const samples = Array.from({ length: 6 }, (_, k) => [t + k * 16, 1, 100 + i + k * 0.2, 200 + i]);
-		presence.awareness.setLocalState({ ...presence.awareness.getLocalState(), place: { kind: 'pdf', at: samples.at(-1)!.slice(1), selected: [] }, motion: { seq: 1, at: t, samples } });
+		// Half the time something is in hand too (an area being dragged with *Clear area*): it rides the same packet.
+		const draft = i % 20 < 10 ? { kind: 'pdf', seq: Math.floor(i / 20), t, at: t, state: 'held', body: { g: 'host', host: { t: 'area', kind: 'cover', id: `a${Math.floor(i / 20)}`, page: 1, rect: [100, 200, 100 + (i % 20) * 10, 260] } } } : null;
+		presence.awareness.setLocalState({ ...presence.awareness.getLocalState(), place: { kind: 'pdf', at: samples.at(-1)!.slice(1), selected: [] }, motion: { seq: 1, at: t, samples }, draft });
 		if (i % 100 === 99) note.text.insert(note.text.length - 4, `{"id":"a${i}","type":"stroke","page":1,"map":0,"x":1,"y":1,"w":1,"h":1,"points":[[0,0,0.5]]}\n`);
 		await Bun.sleep(100);
 	}
