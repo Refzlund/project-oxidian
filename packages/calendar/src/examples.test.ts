@@ -16,6 +16,10 @@ import { planReminders } from './plan';
 import { parseQuickAdd } from './quick-add';
 import { formatReminder, parseReminder } from './reminders';
 import { formatRule, parseRule } from './repeat';
+import { resolveBase } from './views/includes';
+import { eventColor, readViewSetup, viewEntries } from './views/view-entries';
+import { viewSubscription } from './views/view-subscription';
+import { calendarViewsOf, viewIn, viewMode } from './views/view-types';
 
 /** Reads frontmatter text the way the server does, so the examples test that reader too. */
 function properties(frontmatter: string): Record<string, unknown> {
@@ -109,9 +113,9 @@ describe('note names', () => {
 });
 
 test('the table is big enough to mean something', () => {
-	const total = examples.events.length + examples.reminders.length + examples.rules.length + examples.reminderTexts.length + examples.quickAdd.length + examples.names.length;
+	const total = examples.events.length + examples.reminders.length + examples.rules.length + examples.reminderTexts.length + examples.quickAdd.length + examples.names.length + examples.views.length;
 	// Pinned so a deleted example is noticed: raise it when adding examples, never lower it.
-	expect(total).toBeGreaterThanOrEqual(120);
+	expect(total).toBeGreaterThanOrEqual(125);
 });
 
 test('examples.props.json, the input of the Kotlin port, matches examples.json', async () => {
@@ -128,6 +132,54 @@ describe('deadlines', () => {
 			const state = deadlineState(event, instantOf(ex.now, ex.zone), ex.zone);
 			const seen = state && { due: state.occurrence.start, stage: state.stage, daysLeft: state.daysLeft, countdown: state.countdown, progress: Math.round(state.progress * 100) / 100 };
 			expect(seen).toEqual(ex.expect as typeof seen);
+		});
+	}
+});
+
+/** One `views` example, as far as the runner reads it (the JSON's optional parts as optional). */
+interface ViewExample {
+	name: string;
+	zone: string;
+	settings?: Record<string, unknown>;
+	base: Record<string, unknown>;
+	view: string;
+	mode: string;
+	calendars?: unknown[];
+	subscription?: Record<string, unknown>;
+	basePath?: string;
+	bases?: string[];
+	bringInPaths?: (string | null)[];
+	notes: { path: string; properties: Record<string, unknown> | null }[];
+	from: string;
+	to: string;
+	entries: unknown[];
+}
+
+describe('views', () => {
+	for (const ex of examples.views as unknown as ViewExample[]) {
+		test(ex.name, () => {
+			const settings = readCalendarSettings(ex.settings ?? null);
+			const view = viewIn(ex.base, ex.view);
+			if (!view) throw new Error(`the example's base has no view "${ex.view}"`);
+			expect(viewMode(view)).toBe(ex.mode as never);
+			if (ex.calendars) expect(calendarViewsOf(ex.base)).toEqual(ex.calendars as never);
+			const subscription = viewSubscription(ex.base, ex.view, settings);
+			if (ex.subscription) expect(subscription).toMatchObject(ex.subscription);
+			if (ex.bringInPaths) expect(subscription!.bringIn.map((include) => resolveBase(include.base, ex.bases ?? [], ex.basePath ?? null))).toEqual(ex.bringInPaths);
+			const notes = ex.notes.map((note) => ({ file: note.path, path: note.path, properties: note.properties }));
+			const entries = viewEntries(notes, readViewSetup(view, settings), settings.colorBy).map((entry) => ({
+				path: entry.file,
+				title: entry.event.title,
+				keys: entry.keys,
+				pattern: entry.pattern ?? null,
+				until: entry.event.until,
+				style: entry.style,
+				colorValue: entry.colorValue,
+				color: eventColor(settings, entry),
+				ruleReminders: entry.ruleReminders.map((r) => formatReminder(r)),
+				occurrences: expand(entry.event, ex.from, ex.to, ex.zone).map(show)
+			}));
+			expect(entries).toEqual(ex.entries as never);
 		});
 	}
 });

@@ -1,5 +1,5 @@
 {
-	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone. Deadlines: `progress` is rounded to two decimals; `expect` null means the entry isn't a present deadline at `now`.",
+	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone. Deadlines: `progress` is rounded to two decimals; `expect` null means the entry isn't a present deadline at `now`. Views (`views`): a Bases calendar view applied to notes given as JSON (path + properties, as the server sends them); `settings` is the Calendars note's properties (absent: the defaults), `base` the .base file parsed from YAML, `view` the view's name (empty: the first view). `mode` is the layout it opens on, `subscription` what to ask the server for, `bringInPaths` each brought-in calendar resolved among `bases` (from `basePath`), and `entries` the notes it shows, in order: `color` is the colour drawn, `ruleReminders` in their canonical words, `occurrences` between `from` and `to` as for events.",
 	"events": [
 		{
 			"name": "single timed event",
@@ -1461,6 +1461,911 @@
 		{
 			"text": "-1",
 			"minutes": null
+		}
+	],
+	"views": [
+		{
+			"name": "a birthday calendar: Start from Date of Birth, every entry repeats every year until Date of Passing, flags by Nationality (an old Month view type)",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"filters": {
+					"or": [
+						{
+							"or": [
+								"file.fullname == \"Ada Nielsen.md\"",
+								"file.fullname == \"Jan Kowalski.md\""
+							]
+						},
+						{
+							"and": [
+								"file.inFolder(\"Info/People/Individuals/Family\")",
+								"file.ext == \"md\""
+							]
+						}
+					]
+				},
+				"properties": {
+					"file.name": {
+						"displayName": "Name"
+					}
+				},
+				"views": [
+					{
+						"type": "table",
+						"name": "Overview",
+						"order": [
+							"file.name",
+							"Date of Birth",
+							"Date of Passing",
+							"Nationality"
+						]
+					},
+					{
+						"type": "cards",
+						"name": "Family",
+						"filters": {
+							"and": [
+								"file.inFolder(\"Info/People/Individuals/Family\")",
+								"!file.ext.endsWith(\"base\")"
+							]
+						}
+					},
+					{
+						"type": "oxidian-calendar-month",
+						"name": "Birthdays",
+						"filters": {
+							"and": [
+								"file.inFolder(\"Info/People/Individuals/Family\")",
+								"!file.ext.endsWith(\"base\")"
+							]
+						},
+						"properties:start": [
+							"Date of Birth"
+						],
+						"properties:end": [],
+						"repeatAll": "Every year",
+						"repeatUntil": "note.Date of Passing",
+						"entryStyles": [
+							{
+								"match": "all",
+								"conditions": [
+									{
+										"property": "note.Nationality",
+										"operator": "is",
+										"value": "Danish"
+									}
+								],
+								"icons": [
+									"🇩🇰"
+								],
+								"prefix": "",
+								"color": ""
+							},
+							{
+								"match": "all",
+								"conditions": [
+									{
+										"property": "note.Nationality",
+										"operator": "is",
+										"value": "Polish"
+									}
+								],
+								"icons": [
+									"🇵🇱"
+								],
+								"prefix": "",
+								"color": ""
+							},
+							{
+								"match": "all",
+								"conditions": [
+									{
+										"property": "note.Nationality",
+										"operator": "is",
+										"value": "Chinese"
+									}
+								],
+								"icons": [
+									"🇨🇳"
+								],
+								"prefix": "",
+								"color": ""
+							},
+							{
+								"match": "all",
+								"conditions": [
+									{
+										"property": "note.Nationality",
+										"operator": "is",
+										"value": "Thai"
+									}
+								],
+								"icons": [
+									"🇹🇭"
+								],
+								"prefix": "",
+								"color": ""
+							},
+							{
+								"match": "all",
+								"conditions": [
+									{
+										"property": "note.Nationality",
+										"operator": "is",
+										"value": "German"
+									}
+								],
+								"icons": [
+									"🇩🇪"
+								],
+								"prefix": "",
+								"color": ""
+							}
+						]
+					}
+				]
+			},
+			"view": "Birthdays",
+			"mode": "month",
+			"calendars": [
+				{
+					"name": "Birthdays",
+					"hasReminderRules": false
+				}
+			],
+			"subscription": {
+				"filter": {
+					"and": [
+						{
+							"or": [
+								{
+									"or": [
+										"file.fullname == \"Ada Nielsen.md\"",
+										"file.fullname == \"Jan Kowalski.md\""
+									]
+								},
+								{
+									"and": [
+										"file.inFolder(\"Info/People/Individuals/Family\")",
+										"file.ext == \"md\""
+									]
+								}
+							]
+						},
+						{
+							"and": [
+								"file.inFolder(\"Info/People/Individuals/Family\")",
+								"!file.ext.endsWith(\"base\")"
+							]
+						}
+					]
+				},
+				"props": [
+					"Date of Birth",
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Date of Passing",
+					"Nationality"
+				],
+				"unsupported": [],
+				"repeatsAll": true,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "Info/People/Individuals/Family/Ada Nielsen.md",
+					"properties": {
+						"Date of Birth": "1950-03-14",
+						"Nationality": "Danish",
+						"Side of Family": "Mother"
+					}
+				},
+				{
+					"path": "Info/People/Individuals/Family/Jan Kowalski.md",
+					"properties": {
+						"Date of Birth": "1940-07-01",
+						"Date of Passing": "2020-02-10",
+						"Nationality": [
+							"Polish",
+							"German"
+						]
+					}
+				},
+				{
+					"path": "Info/People/Individuals/Family/Mei Chen.md",
+					"properties": {
+						"Nationality": "Chinese"
+					}
+				},
+				{
+					"path": "Info/People/Individuals/Family/Tom Berg.md",
+					"properties": {
+						"Date of Birth": "1960-05-05",
+						"Repeat": "Every month",
+						"Nationality": "thai"
+					}
+				},
+				{
+					"path": "Info/People/Individuals/Family/Family.base",
+					"properties": {
+						"Date of Birth": "2000-01-01"
+					}
+				}
+			],
+			"from": "2026-03-01",
+			"to": "2026-07-31",
+			"entries": [
+				{
+					"path": "Info/People/Individuals/Family/Ada Nielsen.md",
+					"title": "Ada Nielsen",
+					"keys": {
+						"start": "Date of Birth"
+					},
+					"pattern": "Every year",
+					"until": null,
+					"style": {
+						"icons": [
+							"🇩🇰"
+						],
+						"prefix": "",
+						"color": null
+					},
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-03-14/2026-03-14"
+					]
+				},
+				{
+					"path": "Info/People/Individuals/Family/Jan Kowalski.md",
+					"title": "Jan Kowalski",
+					"keys": {
+						"start": "Date of Birth"
+					},
+					"pattern": "Every year",
+					"until": "2020-02-10",
+					"style": {
+						"icons": [
+							"🇵🇱",
+							"🇩🇪"
+						],
+						"prefix": "",
+						"color": null
+					},
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": []
+				},
+				{
+					"path": "Info/People/Individuals/Family/Tom Berg.md",
+					"title": "Tom Berg",
+					"keys": {
+						"start": "Date of Birth",
+						"repeat": "Repeat"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"🇹🇭"
+						],
+						"prefix": "",
+						"color": null
+					},
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-03-05/2026-03-05",
+						"2026-04-05/2026-04-05",
+						"2026-05-05/2026-05-05",
+						"2026-06-05/2026-06-05",
+						"2026-07-05/2026-07-05"
+					]
+				}
+			]
+		},
+		{
+			"name": "colour: the note's own Color, else a Style rule's colour, else the view's Colour by value, else the default; styles add up, file.folder read from the path",
+			"zone": "Europe/Copenhagen",
+			"settings": {
+				"Default Color": "123456",
+				"Color By": "Area"
+			},
+			"base": {
+				"filters": "file.inFolder(\"Calendar\")",
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Plans",
+						"mode": "week",
+						"colorBy": "note.Project",
+						"entryStyles": [
+							{
+								"conditions": [
+									{
+										"property": "note.Group",
+										"operator": "is",
+										"value": "Work"
+									}
+								],
+								"prefix": "💼 ",
+								"color": "#c8102e"
+							},
+							{
+								"match": "any",
+								"conditions": [
+									{
+										"property": "file.folder",
+										"operator": "is",
+										"value": "Calendar/Private"
+									},
+									{
+										"property": "note.Tags",
+										"operator": "contains",
+										"value": "secret"
+									}
+								],
+								"icons": [
+									"lock"
+								]
+							}
+						]
+					}
+				]
+			},
+			"view": "Plans",
+			"mode": "week",
+			"subscription": {
+				"filter": {
+					"and": [
+						"file.inFolder(\"Calendar\")"
+					]
+				},
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Group",
+					"Tags",
+					"Project"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "Calendar/Standup.md",
+					"properties": {
+						"Start": "2026-12-14T09:00",
+						"Group": "Work",
+						"Project": "Ab",
+						"Area": "Home"
+					}
+				},
+				{
+					"path": "Calendar/Dentist.md",
+					"properties": {
+						"Start": "2026-12-15T10:00",
+						"Color": "0b8043",
+						"Group": "Work"
+					}
+				},
+				{
+					"path": "Calendar/Private/Diary.md",
+					"properties": {
+						"Start": "2026-12-16",
+						"Project": [
+							"[[Ab]]",
+							"Other"
+						]
+					}
+				},
+				{
+					"path": "Calendar/Walk.md",
+					"properties": {
+						"Start": "2026-12-17",
+						"Tags": [
+							"Not Secret"
+						],
+						"Area": "Home"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"entries": [
+				{
+					"path": "Calendar/Standup.md",
+					"title": "Standup",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [],
+						"prefix": "💼 ",
+						"color": "#c8102e"
+					},
+					"colorValue": "Ab",
+					"color": "#c8102e",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-14T09:00/2026-12-14T10:00"
+					]
+				},
+				{
+					"path": "Calendar/Dentist.md",
+					"title": "Dentist",
+					"keys": {
+						"start": "Start",
+						"color": "Color"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [],
+						"prefix": "💼 ",
+						"color": "#c8102e"
+					},
+					"colorValue": null,
+					"color": "#0b8043",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T10:00/2026-12-15T11:00"
+					]
+				},
+				{
+					"path": "Calendar/Private/Diary.md",
+					"title": "Diary",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"lock"
+						],
+						"prefix": "",
+						"color": null
+					},
+					"colorValue": "Ab",
+					"color": "#00897b",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16/2026-12-16"
+					]
+				},
+				{
+					"path": "Calendar/Walk.md",
+					"title": "Walk",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"lock"
+						],
+						"prefix": "",
+						"color": null
+					},
+					"colorValue": null,
+					"color": "#123456",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-17/2026-12-17"
+					]
+				}
+			]
+		},
+		{
+			"name": "reminder rules: every matching rule adds its reminders, each once; unreadable ones and None are left out; a formula condition is unsupported",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Birthdays",
+						"properties:start": [
+							"Born"
+						],
+						"repeatAll": "Every year",
+						"entryReminders": [
+							{
+								"conditions": [],
+								"reminders": [
+									"1 day before at 09:00",
+									"None",
+									"whenever"
+								]
+							},
+							{
+								"conditions": [
+									{
+										"property": "Group",
+										"operator": "is",
+										"value": "Family"
+									}
+								],
+								"reminders": [
+									"1 week before at 18:00",
+									"1 day before at 9:00"
+								]
+							},
+							{
+								"conditions": [
+									{
+										"property": "formula.age",
+										"operator": "is not empty"
+									}
+								],
+								"reminders": [
+									"On the day at 08:00"
+								]
+							}
+						]
+					}
+				]
+			},
+			"view": "",
+			"mode": "month",
+			"calendars": [
+				{
+					"name": "Birthdays",
+					"hasReminderRules": true
+				}
+			],
+			"subscription": {
+				"filter": {
+					"and": []
+				},
+				"props": [
+					"Born",
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Group"
+				],
+				"unsupported": [
+					"formula.age"
+				],
+				"repeatsAll": true,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "People/Ada.md",
+					"properties": {
+						"Born": "1990-12-20",
+						"Group": "family"
+					}
+				},
+				{
+					"path": "People/Bo.md",
+					"properties": {
+						"Born": "1985-12-25",
+						"Group": "Work"
+					}
+				}
+			],
+			"from": "2026-12-01",
+			"to": "2026-12-31",
+			"entries": [
+				{
+					"path": "People/Ada.md",
+					"title": "Ada",
+					"keys": {
+						"start": "Born"
+					},
+					"pattern": "Every year",
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [
+						"1 day before at 09:00",
+						"1 week before at 18:00"
+					],
+					"occurrences": [
+						"2026-12-20/2026-12-20"
+					]
+				},
+				{
+					"path": "People/Bo.md",
+					"title": "Bo",
+					"keys": {
+						"start": "Born"
+					},
+					"pattern": "Every year",
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [
+						"1 day before at 09:00"
+					],
+					"occurrences": [
+						"2026-12-25/2026-12-25"
+					]
+				}
+			]
+		},
+		{
+			"name": "property names: the view's lists over the vault's, the standard name always last; the vault's Colour by where the view has none",
+			"zone": "Europe/Copenhagen",
+			"settings": {
+				"Property Names": [
+					"Start: Start Date, Start",
+					"Location: Place"
+				],
+				"Color By": "Area"
+			},
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Main",
+						"mode": "schedule",
+						"properties:end": [
+							"Finish"
+						],
+						"properties:title": "Name, Heading",
+						"properties:location": []
+					}
+				]
+			},
+			"view": "Main",
+			"mode": "schedule",
+			"subscription": {
+				"filter": {
+					"and": []
+				},
+				"props": [
+					"Start Date",
+					"Start",
+					"Finish",
+					"End",
+					"Name",
+					"Heading",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Place",
+					"Place Coordinates",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Area"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "Calendar/Trip.md",
+					"properties": {
+						"Start Date": "2026-12-24",
+						"Finish": "2026-12-26",
+						"Heading": "Trip to the coast",
+						"Area": "Ab"
+					}
+				},
+				{
+					"path": "Calendar/Call.md",
+					"properties": {
+						"Start": "2026-12-22T10:00",
+						"Name": "Call"
+					}
+				}
+			],
+			"from": "2026-12-21",
+			"to": "2026-12-27",
+			"entries": [
+				{
+					"path": "Calendar/Trip.md",
+					"title": "Trip to the coast",
+					"keys": {
+						"start": "Start Date",
+						"end": "Finish",
+						"title": "Heading"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": "Ab",
+					"color": "#00897b",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-24/2026-12-26"
+					]
+				},
+				{
+					"path": "Calendar/Call.md",
+					"title": "Call",
+					"keys": {
+						"start": "Start",
+						"title": "Name"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-22T10:00/2026-12-22T11:00"
+					]
+				}
+			]
+		},
+		{
+			"name": "an old Week view showing one day opens on the Day layout; its brought-in calendars resolve by path, by name, and not at all",
+			"zone": "Europe/Copenhagen",
+			"basePath": "Calendar/Calendar.base",
+			"bases": [
+				"Calendar/Calendar.base",
+				"Info/People/Individuals/Family/Family.base",
+				"Calendar/Holidays.base"
+			],
+			"base": {
+				"filters": {
+					"and": [
+						"file.inFolder(\"Calendar\")"
+					]
+				},
+				"views": [
+					{
+						"type": "oxidian-calendar-week",
+						"name": "Today",
+						"days": 1,
+						"bringIn": [
+							"Info/People/Individuals/Family/Family.base#Birthdays",
+							"[[Holidays]]",
+							"Gone.base#Old",
+							"[[Holidays]]"
+						]
+					}
+				]
+			},
+			"view": "Today",
+			"mode": "day",
+			"subscription": {
+				"filter": {
+					"and": [
+						{
+							"and": [
+								"file.inFolder(\"Calendar\")"
+							]
+						}
+					]
+				},
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": [
+					{
+						"base": "Info/People/Individuals/Family/Family.base",
+						"view": "Birthdays"
+					},
+					{
+						"base": "Holidays",
+						"view": ""
+					},
+					{
+						"base": "Gone.base",
+						"view": "Old"
+					}
+				]
+			},
+			"bringInPaths": [
+				"Info/People/Individuals/Family/Family.base",
+				"Calendar/Holidays.base",
+				null
+			],
+			"notes": [
+				{
+					"path": "Calendar/Gym.md",
+					"properties": {
+						"Start": "2026-12-18T07:00",
+						"Repeat": "Every week"
+					}
+				}
+			],
+			"from": "2026-12-18",
+			"to": "2026-12-25",
+			"entries": [
+				{
+					"path": "Calendar/Gym.md",
+					"title": "Gym",
+					"keys": {
+						"start": "Start",
+						"repeat": "Repeat"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-18T07:00/2026-12-18T08:00",
+						"2026-12-25T07:00/2026-12-25T08:00"
+					]
+				}
+			]
 		}
 	]
 }
