@@ -1169,6 +1169,8 @@ export class CompanionStore {
 				continue
 			}
 			const current = await this.app.vault.read(known.file)
+			// (What's known of it replaced while it was read: its change is merged first, and the next save empties it.)
+			if (this.#notes.get(key) !== known) continue
 			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, known.file.path, current)) continue
 			const emptied = writeCompanionNote(current, { ...emptyCompanion(), header: known.companion.header }, linkpath)
 			if (!holdsOwnText(emptied)) {
