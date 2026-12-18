@@ -16,6 +16,7 @@ import { planReminders } from './plan';
 import { parseQuickAdd } from './quick-add';
 import { formatReminder, parseReminder } from './reminders';
 import { formatRule, parseRule } from './repeat';
+import { entryLabel } from './views/entry-label';
 import { resolveBase } from './views/includes';
 import { eventColor, readViewSetup, viewEntries } from './views/view-entries';
 import { viewSubscription } from './views/view-subscription';
@@ -113,9 +114,9 @@ describe('note names', () => {
 });
 
 test('the table is big enough to mean something', () => {
-	const total = examples.events.length + examples.reminders.length + examples.rules.length + examples.reminderTexts.length + examples.quickAdd.length + examples.names.length + examples.views.length;
+	const total = examples.events.length + examples.reminders.length + examples.rules.length + examples.reminderTexts.length + examples.quickAdd.length + examples.names.length + examples.views.length + examples.labels.length;
 	// Pinned so a deleted example is noticed: raise it when adding examples, never lower it.
-	expect(total).toBeGreaterThanOrEqual(135);
+	expect(total).toBeGreaterThanOrEqual(140);
 });
 
 test('examples.props.json, the input of the Kotlin port, matches examples.json', async () => {
@@ -182,6 +183,10 @@ describe('views', () => {
 			expect(entries).toEqual(ex.entries as never);
 		});
 	}
+});
+
+describe('labels', () => {
+	for (const ex of examples.labels) test(ex.name, () => expect(entryLabel(ex.style, ex.title)).toBe(ex.label));
 });
 
 describe('deadline texts', () => {

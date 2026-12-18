@@ -1,6 +1,6 @@
 /*
     The shared example table, run against this port. Mirrors the `events`, `reminders`,
-    `rules`, `reminderTexts`, `deadlines`, `deadlineTexts` and `views` parts of packages/calendar/src/examples.test.ts.
+    `rules`, `reminderTexts`, `deadlines`, `deadlineTexts`, `views` and `labels` parts of packages/calendar/src/examples.test.ts.
     (quickAdd and names belong to the TypeScript engine alone.)
 */
 package com.uidini.oxidian.calendar
@@ -176,7 +176,8 @@ class TableTest {
         assertTrue(ExampleTable.count("reminderTexts") >= 17, "reminderTexts")
         assertTrue(ExampleTable.count("deadlines") >= 27, "deadlines")
         assertTrue(ExampleTable.count("deadlineTexts") >= 10, "deadlineTexts")
-        assertTrue(ExampleTable.count("views") >= 7, "views")
+        assertTrue(ExampleTable.count("views") >= 8, "views")
+        assertTrue(ExampleTable.count("labels") >= 4, "labels")
     }
 
     /** Proves the testNewYork run really ran in New York, so its pass means something. */
@@ -261,5 +262,32 @@ class ViewExamplesTest(private val example: Example) {
             )
         }
         assertEquals(plain(ex.getJSONArray("entries")), entries, "entries")
+    }
+}
+
+/** The `labels` part: an entry's title as the phone writes it with its Style (`entryLabel`), as entry-label.ts does. */
+@RunWith(Parameterized::class)
+class LabelExamplesTest(private val example: Example) {
+    companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "{0}")
+        fun data(): List<Array<Any>> = ExampleTable.section("labels", "name")
+    }
+
+    @Test
+    fun writesTheLabel() {
+        val ex = example.json
+        val style = ex.optJSONObject("style")?.let {
+            EntryStyle(it.getJSONArray("icons").strings(), it.getString("prefix"), if (it.isNull("color")) null else it.getString("color"))
+        }
+        assertEquals(ex.getString("label"), entryLabel(style, ex.getString("title")))
+    }
+}
+
+/** The port's emoji table is the shared one (emoji-ranges.json), so the widgets and the app's screens agree on every icon. */
+class EmojiTableTest {
+    @Test
+    fun theCopyIsTheSharedTable() {
+        assertEquals(ExampleTable.emojiRanges(), EMOJI_RANGES.toList())
     }
 }

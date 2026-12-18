@@ -1,5 +1,5 @@
 {
-	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone. Deadlines: `progress` is rounded to two decimals; `expect` null means the entry isn't a present deadline at `now`. Views (`views`): a Bases calendar view applied to notes given as JSON (path + properties, as the server sends them); `settings` is the Calendars note's properties (absent: the defaults), `base` the .base file parsed from YAML, `view` the view's name (empty: the first view). `mode` is the layout it opens on, `subscription` what to ask the server for, `bringInPaths` each brought-in calendar resolved among `bases` (from `basePath`), and `entries` the notes it shows, in order: `color` is the colour drawn, `ruleReminders` in their canonical words, `occurrences` between `from` and `to` as for events.",
+	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone. Deadlines: `progress` is rounded to two decimals; `expect` null means the entry isn't a present deadline at `now`. Views (`views`): a Bases calendar view applied to notes given as JSON (path + properties, as the server sends them); `settings` is the Calendars note's properties (absent: the defaults), `base` the .base file parsed from YAML, `view` the view's name (empty: the first view). `mode` is the layout it opens on, `subscription` what to ask the server for, `bringInPaths` each brought-in calendar resolved among `bases` (from `basePath`), and `entries` the notes it shows, in order: `color` is the colour drawn, `ruleReminders` in their canonical words, `occurrences` between `from` and `to` as for events. Labels (`labels`): an entry's title as the companion app writes it with its Style (`style`, null for none): emoji icons by examples/emoji-ranges.json, each followed by a space, then the prefix, then `title`.",
 	"events": [
 		{
 			"name": "single timed event",
@@ -2671,6 +2671,168 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "a hand-edited base with a list where a rule or a condition should be: the list rule does nothing, a list condition never holds (an all rule with one never applies, an any rule still can)",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Work",
+						"entryStyles": [
+							[],
+							{
+								"conditions": [
+									[
+										"note.Group",
+										"is",
+										"Work"
+									]
+								],
+								"icons": [
+									"💼"
+								]
+							},
+							{
+								"match": "any",
+								"conditions": [
+									[
+										"note.Group"
+									],
+									{
+										"property": "note.Group",
+										"operator": "is",
+										"value": "Work"
+									}
+								],
+								"prefix": "W "
+							}
+						],
+						"entryReminders": [
+							{
+								"conditions": [
+									[]
+								],
+								"reminders": [
+									"1 day before at 09:00"
+								]
+							}
+						]
+					}
+				]
+			},
+			"view": "Work",
+			"mode": "month",
+			"subscription": {
+				"filter": {
+					"and": []
+				},
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Group"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "Calendar/Work.md",
+					"properties": {
+						"Start": "2026-12-14",
+						"Group": "Work"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"entries": [
+				{
+					"path": "Calendar/Work.md",
+					"title": "Work",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [],
+						"prefix": "W ",
+						"color": null
+					},
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-14/2026-12-14"
+					]
+				}
+			]
+		}
+	],
+	"labels": [
+		{
+			"name": "two emoji icons, an Obsidian icon id between them and a prefix: the emojis each with a space, the id left out, then the prefix",
+			"style": {
+				"icons": [
+					"🇩🇰",
+					"cake",
+					"🇩🇪"
+				],
+				"prefix": "💼 ",
+				"color": null
+			},
+			"title": "Greta Vogel",
+			"label": "🇩🇰 🇩🇪 💼 Greta Vogel"
+		},
+		{
+			"name": "a keycap, a family joined into one emoji, and a symbol emoji count as emojis; a Lucide id does not",
+			"style": {
+				"icons": [
+					"1️⃣",
+					"👨‍👩‍👧",
+					"lucide-star",
+					"☀️"
+				],
+				"prefix": "",
+				"color": "#c8102e"
+			},
+			"title": "Picnic",
+			"label": "1️⃣ 👨‍👩‍👧 ☀️ Picnic"
+		},
+		{
+			"name": "only an icon id: the title alone",
+			"style": {
+				"icons": [
+					"cake"
+				],
+				"prefix": "",
+				"color": null
+			},
+			"title": "Ada",
+			"label": "Ada"
+		},
+		{
+			"name": "no style: the title alone",
+			"style": null,
+			"title": "Ada",
+			"label": "Ada"
 		}
 	]
 }

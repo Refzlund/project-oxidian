@@ -28,3 +28,4 @@ export * from './views/view-types';
 export * from './views/filter-warning';
 export * from './views/view-entries';
 export * from './views/view-subscription';
+export * from './views/entry-label';

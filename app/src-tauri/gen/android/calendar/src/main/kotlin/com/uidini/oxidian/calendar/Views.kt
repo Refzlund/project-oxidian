@@ -85,9 +85,12 @@ data class CatalogView(
 /** @description The base's `views:` list, or null when it has none (or isn't a base). */
 private fun viewsOf(parsed: Any?): List<*>? = (parsed as? Map<*, *>)?.get("views") as? List<*>
 
-/** @description A view object's options as plain values (its keys are always text in JSON). */
+/**
+ * @description A view object's options as plain values (its keys are always text in JSON); a list reads as a view
+ * with no options, as JavaScript's `typeof … === 'object'` takes it.
+ */
 @Suppress("UNCHECKED_CAST")
-private fun asView(value: Any?): Map<String, Any?>? = value as? Map<String, Any?>
+private fun asView(value: Any?): Map<String, Any?>? = if (value is List<*>) emptyMap() else value as? Map<String, Any?>
 
 /**
  * @description A base's calendar views, in the base's order; views without a name are left out.
@@ -208,7 +211,7 @@ private fun savedText(value: Any?): String = when (value) {
  */
 fun readRules(saved: Any?): List<StyleRule> {
     if (saved !is List<*>) return emptyList()
-    return saved.filterIsInstance<Map<*, *>>().map { raw ->
+    return saved.mapNotNull(::objectOf).map { raw ->
         val matching = readMatch(raw)
         StyleRule(
             match = matching.match,
@@ -220,9 +223,19 @@ fun readRules(saved: Any?): List<StyleRule> {
     }
 }
 
+/**
+ * @description A saved item read as JavaScript's `typeof x === 'object'` takes it: a map as it is, a list as an
+ * object with no properties (so a condition saved as a list compares nothing and never holds); null otherwise.
+ */
+private fun objectOf(item: Any?): Map<*, *>? = when (item) {
+    is Map<*, *> -> item
+    is List<*> -> emptyMap<Any?, Any?>()
+    else -> null
+}
+
 /** @description A saved rule's `match` and `conditions`, read leniently. */
 fun readMatch(raw: Map<*, *>): Matching {
-    val conditions = ((raw["conditions"] as? List<*>) ?: emptyList<Any?>()).filterIsInstance<Map<*, *>>().map { c ->
+    val conditions = ((raw["conditions"] as? List<*>) ?: emptyList<Any?>()).mapNotNull(::objectOf).map { c ->
         val operator = savedText(c["operator"])
         Condition(jsTrim(savedText(c["property"])), if (operator in OPERATORS) operator else "is", savedText(c["value"]))
     }
@@ -291,11 +304,13 @@ fun styleFor(rules: List<StyleRule>, read: (String) -> List<String>): EntryStyle
 
 /**
  * Code points that are emoji pictographs (Unicode's Extended_Pictographic, emoji-data 15), regional
- * indicators (flags) and the keycap mark, as `isEmoji` in the plugin's icon-search.ts tests them.
- * → NOTE: spelled out rather than `\p{Extended_Pictographic}`: the JVM spells that property differently
- *   (`IsExtended_Pictographic`, Java 21+) from Android's ICU regex, so one pattern can't serve both.
+ * indicators (flags) and the keycap mark, as inclusive `from, to` pairs: a copy of the shared table,
+ * packages/calendar/examples/emoji-ranges.json, which entry-label.ts reads (ExamplesTest checks the copy).
+ * → NOTE: a fixed table, never `\p{Extended_Pictographic}`: that property follows each runtime's Unicode
+ *   version (and the JVM and Android's ICU even spell it differently), and the widgets and the app's screens
+ *   must agree on every icon.
  */
-private val EMOJI_RANGES: IntArray = intArrayOf(
+internal val EMOJI_RANGES: IntArray = intArrayOf(
     0x00A9, 0x00A9, 0x00AE, 0x00AE, 0x203C, 0x203C, 0x2049, 0x2049, 0x20E3, 0x20E3, 0x2122, 0x2122, 0x2139, 0x2139,
     0x2194, 0x2199, 0x21A9, 0x21AA, 0x231A, 0x231B, 0x2328, 0x2328, 0x2388, 0x2388, 0x23CF, 0x23CF, 0x23E9, 0x23F3,
     0x23F8, 0x23FA, 0x24C2, 0x24C2, 0x25AA, 0x25AB, 0x25B6, 0x25B6, 0x25C0, 0x25C0, 0x25FB, 0x25FE, 0x2600, 0x2605,
@@ -322,9 +337,9 @@ fun isEmojiIcon(icon: String): Boolean = icon.codePoints().anyMatch { cp ->
 }
 
 /**
- * @description An entry's title as the phone draws it: its style's emoji icons, each followed by a space
- * (the plugin draws a gap after each), then its prefix, then the title. Obsidian icon ids are left out:
- * only Obsidian can draw them.
+ * @description An entry's title as the phone draws it (entry-label.ts): its style's emoji icons, each
+ * followed by a space (the plugin draws a gap after each), then its prefix, then the title. Obsidian icon ids
+ * are left out: only Obsidian can draw them.
  * @example entryLabel(EntryStyle(listOf("🇩🇰", "cake"), "", null), "Karen") == "🇩🇰 Karen"
  */
 fun entryLabel(style: EntryStyle?, title: String): String {
@@ -344,7 +359,7 @@ data class ReminderRule(val match: String, val conditions: List<Condition>, val 
  */
 fun readReminderRules(saved: Any?): List<ReminderRule> {
     if (saved !is List<*>) return emptyList()
-    return saved.filterIsInstance<Map<*, *>>().map { raw ->
+    return saved.mapNotNull(::objectOf).map { raw ->
         val reminders = ((raw["reminders"] as? List<*>) ?: emptyList<Any?>())
             .mapNotNull { (it as? String)?.let(::parseReminder) as? Reminder }
             .map(::formatReminder)

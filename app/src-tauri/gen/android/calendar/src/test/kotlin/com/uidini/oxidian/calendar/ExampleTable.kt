@@ -26,6 +26,13 @@ object ExampleTable {
     private val table: JSONObject by lazy { JSONObject(File(dir, "examples.json").readText()) }
     private val props: JSONObject by lazy { JSONObject(File(dir, "examples.props.json").readText()) }
     private val propertyNames: JSONObject by lazy { JSONObject(File(dir, "property-names.json").readText()) }
+    private val emojiRanges: JSONObject by lazy { JSONObject(File(dir, "emoji-ranges.json").readText()) }
+
+    /** emoji-ranges.json's table as `from, to` code-point pairs, in its order. */
+    fun emojiRanges(): List<Int> {
+        val ranges = emojiRanges.getJSONArray("ranges")
+        return (0 until ranges.length()).flatMap { i -> ranges.getJSONArray(i).strings().map { it.removePrefix("U+").toInt(16) } }
+    }
 
     /**
      * The examples of one section, each as a one-element array for JUnit's Parameterized runner.
