@@ -409,7 +409,7 @@ export class SyncEngine {
 	 * or the connection gave up for good (this device removed, or its Oxidian too old: the server refuses it anyway).
 	 */
 	private schedulePoll(): void {
-		if (this.stopPoll || !this.started || this.conn.stopped) return;
+		if (this.stopPoll || !this.started) return;
 		this.stopPoll = this.clock().after(LIMITS.offlinePollMs, () => {
 			this.stopPoll = null;
 			if (!this.started || this.conn.connected || this.conn.stopped) return;
@@ -430,6 +430,8 @@ export class SyncEngine {
 	 * under way reads it between two files rather than this waiting for the scan.
 	 */
 	private readLogQuietly(reason: 'poll' | 'nudge'): void {
+		// Closed for good (this device removed, its Oxidian too old): the server refuses it anyway.
+		if (this.conn.stopped) return;
 		this.pullWanted = true;
 		if (this.quietRead) return;
 		this.quietRead = true;

@@ -245,6 +245,11 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
 	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) {
+		// The record is now behind the server, and the log is read past this change: it must never pass as synced
+		// (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the
+		// recorded time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
+		const stale = ctx.tree.get(path);
+		if (stale) await ctx.tree.set({ ...stale, mtime: -1 });
 		ctx.again(path);
 		return;
 	}

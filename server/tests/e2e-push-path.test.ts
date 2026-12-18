@@ -214,6 +214,39 @@ describe('the poll while the socket is down', () => {
 		expect(net.count('POST ticket')).toBeLessThan(10);
 	}, 30_000);
 
+	test('the network back after reads failed: the socket is tried once, at once, not at the end of its backoff', async () => {
+		world = new World(undefined, false, { noteLogMs: LIMITS.noteLogMs });
+		const laptop = await world.setup('Arthur');
+		await online(laptop);
+		// The phone's network: every request fails while `down`. Its socket never opens (so only reads can tell it
+		// the network is back). Its waits run 10 times faster: a read each second, the backoff up to 3 s.
+		let down = false;
+		const tickets: number[] = [];
+		let firstRead = 0;
+		const net = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (down) throw new TypeError('fetch failed');
+			if (url.endsWith('/ticket')) tickets.push(Date.now());
+			const res = await fetch(input, init);
+			if (url.includes('/changes?') && res.ok) firstRead ||= Date.now();
+			return res;
+		}) as typeof fetch;
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { socket: deadSocket, clock: fastClock(10), fetch: net });
+		await online(phone);
+		await phone.engine.idle();
+
+		down = true;
+		// Long enough for several failed reads, and for the socket's backoff to reach its 30 s (3 s here).
+		await Bun.sleep(8_000);
+		down = false;
+		tickets.length = 0;
+		firstRead = 0;
+		await until(() => firstRead > 0, 5_000);
+		await Bun.sleep(150);
+		// The read that got through tried the socket: one ticket, within moments of it (the backoff alone waits up to 3 s).
+		expect(tickets.filter((t) => t >= firstRead && t <= firstRead + 150)).toHaveLength(1);
+	}, 30_000);
+
 	test('a device removed (its socket refused for good) stops reading the log', async () => {
 		const { phone, net } = await cutOff(refusedSocket);
 		await phone.engine.idle();

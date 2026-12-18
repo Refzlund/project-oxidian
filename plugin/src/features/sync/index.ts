@@ -238,7 +238,7 @@ export class SyncController {
 		const shared = takeFrom ? this.databases.open(takeFrom) : null
 		const engine = new SyncEngine({
 			...engineOptions(state, settings, app.vault.configDir),
-			fs: new ObsidianVaultFs(app),
+			fs: new ObsidianVaultFs(app, Platform.isDesktopApp),
 			store: this.store,
 			keys: keysFrom(state.keys),
 			fetch: (input, init) => fetch(input, init),

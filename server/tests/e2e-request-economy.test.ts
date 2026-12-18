@@ -136,3 +136,34 @@ test('…and when the put-off look never runs (the app closed first), the next s
 	await phone.engine.syncNow();
 	expect(phone.fs.text('x.bin')).toBe('version two');
 }, 60_000);
+
+test('…and when the disk is then put back to its recorded time and bytes (a backup restore), it still comes down', async () => {
+	const { laptop, phone } = await pair();
+	laptop.fs.put('x.bin', 'aaaa');
+	laptop.engine.fileChanged('x.bin');
+	await laptop.engine.idle();
+	await world.settle();
+	expect(phone.fs.text('x.bin')).toBe('aaaa');
+
+	const engine = phone.engine as unknown as { drainAgain(): void; again: Set<string> };
+	const drain = engine.drainAgain.bind(phone.engine);
+	let dropped = 0;
+	engine.drainAgain = () => {
+		dropped += engine.again.size;
+		engine.again.clear();
+	};
+	const recorded = phone.fs.files.get('x.bin')!.mtime;
+	const touches = touchOnce(phone, 'x.bin');
+	laptop.fs.put('x.bin', 'cccc');
+	laptop.engine.fileChanged('x.bin');
+	await laptop.engine.idle();
+	await phone.engine.idle();
+	// Premise: the download was put off, and its look dropped (as by a restart).
+	expect(touches()).toBe(1);
+	expect(dropped).toBeGreaterThan(0);
+	// A writer that keeps times (rsync -a, a backup restore) puts the recorded time back.
+	phone.fs.files.get('x.bin')!.mtime = recorded;
+	engine.drainAgain = drain;
+	await phone.engine.syncNow();
+	expect(phone.fs.text('x.bin')).toBe('cccc');
+}, 60_000);
