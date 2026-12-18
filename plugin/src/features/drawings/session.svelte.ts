@@ -357,7 +357,6 @@ export interface DrawingBackground {
 	unmount(): void
 }
 
-/** A tool a host adds to the editor (`DrawingHost.hostTools`). */
 /** How a host shares its own gesture in hand while the editor is bound live (`DrawingSession.hostDraft`). */
 export interface HostDraftChannel {
 	/** What's in hand now, in the host's space (null: nothing); goes with the next packet (a first one at once). */
@@ -368,6 +367,7 @@ export interface HostDraftChannel {
 	cancel(): void
 }
 
+/** A tool a host adds to the editor (`DrawingHost.hostTools`). */
 export interface HostTool {
 	/** Its id: never one of the editor's own tools (`tools.ts`). */
 	id: string

@@ -66,6 +66,10 @@ describe('page space', () => {
 		// A page the receiver doesn't show, and anything that isn't an element, are left out.
 		expect(elementsIn(spreads, [{ ...sent[0], page: 7 }, null, { page: 1 }])).toEqual([])
 		expect(elementsIn(spreads, 'nope')).toBe(null)
+		// Whatever arrives is checked before it's turned: a bad angle, points that aren't numbers, no id.
+		for (const bad of [{ angle: 'x' }, { angle: Infinity }, { points: [[0, 'a']] }, { points: 'many' }, { points: [[0]] }, { id: 7 }, { w: null }, { page: 1.5 }])
+			expect(elementsIn(spreads, [{ ...sent[0], ...bad }])).toEqual([])
+		expect(elementsIn(spreads, [{ ...sent[0], points: Array.from({ length: 6000 }, () => [0, 0]) }])).toEqual([])
 	})
 
 	test('an element goes with the page under its middle, as its drop will store it; beside the pages, with its own', () => {

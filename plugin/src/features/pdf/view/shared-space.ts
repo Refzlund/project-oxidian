@@ -98,11 +98,29 @@ export function elementsOut(arrangement: Arrangement, elements: readonly Drawing
 export function elementsIn(arrangement: Arrangement, sent: unknown): DrawingElement[] | null {
 	if (!Array.isArray(sent)) return null
 	const out: DrawingElement[] = []
-	for (const item of sent) {
-		if (!item || typeof item !== 'object') continue
-		const el = item as DrawingElement & { page?: unknown }
-		if (!shownPage(arrangement, el.page) || ![el.x, el.y, el.w, el.h].every(Number.isFinite)) continue
-		out.push(elementToCanvas(el, arrangement.slots[el.page - 1].page, arrangement.matrices[el.page - 1]))
+	for (const item of sent.slice(0, maxSentElements)) {
+		// (Checked as far as turning it needs, before it's turned: its page, box, angle and points. The editor checks
+		// every other field after, `isDraftElement`.)
+		if (!placeable(item) || !shownPage(arrangement, item.page)) continue
+		out.push(elementToCanvas(item, arrangement.slots[item.page - 1].page, arrangement.matrices[item.page - 1]))
 	}
 	return out
+}
+
+/** Most elements one draft's body is read for (the editor keeps far fewer). */
+const maxSentElements = 200
+/** Most points an element's line is read for. */
+const maxSentPoints = 5000
+
+/** Whether a value another device sent is an element turning needs nothing more of: id, page, box, angle, points. */
+function placeable(item: unknown): item is DrawingElement & { page: number } {
+	if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+	const el = item as Record<string, unknown>
+	const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+	if (typeof el.id !== 'string' || typeof el.type !== 'string') return false
+	if (!Number.isInteger(el.page) || (el.page as number) < 1) return false
+	if (![el.x, el.y, el.w, el.h].every(finite)) return false
+	if (el.angle !== undefined && !finite(el.angle)) return false
+	if (el.points === undefined) return true
+	return Array.isArray(el.points) && el.points.length <= maxSentPoints && el.points.every((p) => Array.isArray(p) && p.length >= 2 && p.every(finite))
 }
