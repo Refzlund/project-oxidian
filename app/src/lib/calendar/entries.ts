@@ -11,7 +11,7 @@
 	→ Ink notes (`Ink: true`) are never event lines: they're drawn inside their day (`inkDays`).
 */
 
-import { addDays, colorOf, colorValue, expand, prop, propertyNames, readEvent, type CalEvent, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
+import { addDays, colorOf, colorValue, expand, prop, propertyNames, readEvent, type CalEvent, type CalendarSettings, type Day, type EntryStyle, type Occurrence, type PropertyNames, type Reminder } from '@oxidian/calendar'
 import { parseInkDay, type InkDay } from '@oxidian/drawing'
 import type { NoteItem } from '../native/contract'
 import { readNote, type NoteKeys } from './note-keys'
@@ -22,16 +22,42 @@ export interface Entry {
 	item: NoteItem
 	/** The note's own key for each calendar field it has, as written in the note. */
 	keys: NoteKeys
+	/**
+	 * The property lists it was read with, and is written with: the vault's, or those of the calendar view
+	 * that shows it (a Birthdays view reading `Start` from `Date of Birth`).
+	 */
+	names: PropertyNames
 	/** The note's name (file name without `.md`). */
 	name: string
 	event: CalEvent
 	/**
-	 * The colour it's drawn in (`colorOf`): its own `Color`, else its value of the Calendars note's
-	 * `Color By`, else the note's `Default Color`.
+	 * The title as every screen shows it: the view's Style rules' emoji icons and text, then the title
+	 * (`views.ts` `labelOf`). Empty only when the event has no title and nothing styles it.
+	 */
+	label: string
+	/**
+	 * The colour it's drawn in (`eventColor`): its own `Color`, else its Style rules' colour, else its value
+	 * of the property it's coloured by, else the Calendars note's `Default Color`.
 	 */
 	color: string
-	/** The note's value of the Calendars note's `Color By` (`colorValue`); null when it has none or none is set. */
+	/** The note's value of the property it's coloured by (`colorValue`); null when it has none or none is set. */
 	colorByValue: string | null
+	/** The property it's coloured by, as a person names it (`Side of Family`); null when none is set. */
+	colorBy: string | null
+	/** What the view's Style rules do to it; null when nothing (always in folder mode). */
+	style: EntryStyle | null
+	/** The reminders the view's reminder rules give it, besides the note's own; empty for none. */
+	ruleReminders: Reminder[]
+	/**
+	 * The view's "Repeat every entry" in words when only the view repeats it (`Every year`): READ-ONLY then,
+	 * as on the desktop (no edit, drag, delete or Mark done: its repetitions aren't in its note). Else null.
+	 */
+	pattern: string | null
+	/**
+	 * The calendar view it comes from; null in folder mode. `from` is the base a brought-in calendar is
+	 * (`Family`, shown as "From Family"), null for the shown view's own notes.
+	 */
+	source: { base: string; view: string; from: string | null } | null
 }
 
 /** One occurrence of an entry. */
@@ -44,7 +70,8 @@ export interface Placed {
 export const noteNameOf = (path: string) => path.replace(/^.*\//, '').replace(/\.md$/i, '')
 
 /**
- * @description Reads every calendar note of the snapshot.
+ * @description Reads every calendar note of the snapshot: the entries in folder mode, when no calendar view
+ * is shown (a view's entries are read by `views.ts` `viewEntriesOf`).
  * @param items - the snapshot's calendar notes
  * @param settings - the Calendars note, read (its `Property Names` decide which properties are read, and its
  *   colour settings each entry's colour)
@@ -60,7 +87,21 @@ export function entriesOf(items: readonly NoteItem[], settings: CalendarSettings
 		if (!event) continue
 		// The property coloured by is looked up as the note writes it, like any property that isn't a calendar field.
 		const colorByValue = settings.colorBy ? colorValue(prop(raw.properties, settings.colorBy)) : null
-		out.push({ item, keys, name, event, color: colorOf(event.color, colorByValue, settings.defaultColor), colorByValue })
+		out.push({
+			item,
+			keys,
+			names,
+			name,
+			event,
+			label: event.title,
+			color: colorOf(event.color, colorByValue, settings.defaultColor),
+			colorByValue,
+			colorBy: settings.colorBy,
+			style: null,
+			ruleReminders: [],
+			pattern: null,
+			source: null
+		})
 	}
 	return out
 }

@@ -32,7 +32,7 @@
 	})
 	const location = $derived(placed.entry.item.linkedLocation?.address ?? event.location?.replace(/^\[\[|\]\]$/g, '') ?? null)
 	const detail = $derived([dated, occurrenceTimes(occ, app.clock, parts(app.today).y), location].filter(Boolean).join(' · '))
-	const title = $derived(event.title || '(No title)')
+	const title = $derived(placed.entry.label || '(No title)')
 	const deadline = $derived(deadlineOfPlaced(app.deadlines, placed))
 	const href = $derived(`/event?id=${encodeURIComponent(placed.entry.item.fileId)}&o=${occ.original}`)
 </script>
@@ -41,7 +41,7 @@
 	<span class="time">{lead}</span>
 	<span class="bar" style:background={placed.entry.color} aria-hidden="true"></span>
 	<span class="text">
-		<span class="title" class:untitled={!event.title}>{title}</span>
+		<span class="title" class:untitled={!placed.entry.label}>{title}</span>
 		<span class="detail">{detail}</span>
 	</span>
 	{#if deadline}<span class="deadline"><DeadlineTag {deadline} /></span>{/if}

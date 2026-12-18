@@ -1,13 +1,15 @@
 <!--
-	Settings · Calendar: this phone's own choices (the week's first day, the clock), then the defaults for
+	Settings · Calendar: this phone's own choices (the calendar it shows: a Bases calendar view or every event
+	note; the week's first day, the clock), then the defaults for
 	events whose notes don't say (reminders, colour, colour-by property), kept in the vault's Calendars note so
 	Obsidian and this phone use the same ones.
 -->
 <script lang="ts">
 	import { defaultRemindersFor, formatReminder } from '@oxidian/calendar'
 	import { localeClock } from '#lib/calendar/format.ts'
+	import { shownChoices } from '#lib/calendar/views.ts'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
-	import type { Prefs } from '#lib/native/contract.ts'
+	import type { CalendarPref, Prefs } from '#lib/native/contract.ts'
 	import { commandErrorText, notices } from '#lib/notices.svelte.ts'
 	import { savePrefs } from '#lib/settings/actions.ts'
 	import DefaultRemindersSheet from '#lib/settings/DefaultRemindersSheet.svelte'
@@ -19,7 +21,7 @@
 	import { app } from '#lib/state.svelte.ts'
 
 	/** Which choice sheet is open, if any. */
-	let choosing = $state<'week' | 'clock' | null>(null)
+	let choosing = $state<'shown' | 'week' | 'clock' | null>(null)
 	let editingReminders = $state(false)
 
 	const WEEK_STARTS = [
@@ -35,6 +37,25 @@
 	async function choose(prefs: Partial<Prefs>) {
 		choosing = null
 		await savePrefs(prefs)
+	}
+
+	/** "Calendar shown on this phone": Auto, every event note, or each calendar view the phone sees. */
+	const shown = $derived(shownChoices(app.calendar))
+
+	/**
+	 * @description Shows another calendar on this phone (the native side fetches it, replans reminders and
+	 * redraws the widgets).
+	 * → REPORT: when it fails, a notice says so; the page keeps showing what's stored.
+	 */
+	async function chooseShown(calendar: CalendarPref) {
+		choosing = null
+		try {
+			await app.setCalendarView(calendar)
+			notices.show('Saved')
+		} catch (error) {
+			console.error('[oxidian-companion] setCalendarView failed', error)
+			notices.show(`The calendar couldn’t be changed: ${error instanceof Error ? error.message : String(error)}`, { tone: 'error' })
+		}
 	}
 
 	const defaults = $derived(defaultsOf(app.settings))
@@ -68,6 +89,7 @@
 
 <SettingsPage title="Calendar">
 	<SettingsGroup title="On this phone">
+		<SettingRow icon="calendar" label="Calendar shown on this phone" detail={shown.find((c) => c.selected)?.label} tone="value" onclick={() => (choosing = 'shown')} />
 		<SettingRow icon="week" label="Week starts on" detail={app.prefs.weekStart === 7 ? 'Sunday' : 'Monday'} tone="value" onclick={() => (choosing = 'week')} />
 		<SettingRow icon="clock" label="Clock" detail={CLOCKS.find((c) => c.value === app.prefs.clock)?.label} tone="value" onclick={() => (choosing = 'clock')} />
 	</SettingsGroup>
@@ -99,6 +121,15 @@
 		void saveDefaults(reminders)
 	}}
 	onclose={() => (editingReminders = false)}
+/>
+
+<ChoiceSheet
+	open={choosing === 'shown'}
+	title="Calendar shown on this phone"
+	message="A calendar view of a base shows its own notes and the calendars it brings in, as in Obsidian."
+	choices={shown}
+	onpick={(calendar) => void chooseShown(calendar)}
+	onclose={() => (choosing = null)}
 />
 
 <ChoiceSheet

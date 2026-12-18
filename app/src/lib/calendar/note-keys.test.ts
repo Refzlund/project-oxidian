@@ -4,7 +4,7 @@ import type { Command, NoteItem } from '../native/contract'
 import { keepTheirs } from './conflict'
 import { formFromEntry, newForm, planCreate, planUpdate } from './edit'
 import { entriesOf } from './entries'
-import { keysByFile, toNoteCommand } from './note-keys'
+import { notesByFile, toNoteCommand } from './note-keys'
 
 const Z = 'Europe/Copenhagen'
 
@@ -24,9 +24,9 @@ const dentist: NoteItem = {
 const gym: NoteItem = { fileId: 'g1', path: 'Calendar/Gym.md', properties: { Start: '2026-12-01T07:00', End: '2026-12-01T08:00', Repeat: 'every week on Tuesday', 'Repeat Pauses': ['2026-12-08'] } }
 const calendarsNote: NoteItem = { fileId: 'cal', path: 'Calendar/Calendars.md', properties: { Calendars: ['Main, 4f6bed'] } }
 
-const keys = keysByFile([dentist, gym, calendarsNote], names)
+const notes = notesByFile(entriesOf([dentist, gym, calendarsNote], settings))
 /** The command renamed the way `AppState` sends it. */
-const inNote = (cmd: Command) => toNoteCommand(cmd, names, (fileId) => keys.get(fileId))
+const inNote = (cmd: Command) => toNoteCommand(cmd, names, (fileId) => notes.get(fileId))
 
 describe('reading notes through the lists', () => {
 	test('an entry reads its fields from the listed names, under the standard names, and keeps the note own keys', () => {
@@ -44,7 +44,7 @@ describe('reading notes through the lists', () => {
 	})
 
 	test('only calendar notes get keys: the Calendars note is not one', () => {
-		expect([...keys.keys()]).toEqual(['d1', 'g1'])
+		expect([...notes.keys()]).toEqual(['d1', 'g1'])
 	})
 })
 
@@ -106,7 +106,7 @@ describe('writing through the lists (the one chokepoint)', () => {
 describe('removing a field clears every name it is read from (as in Obsidian)', () => {
 	const tripNames = propertyNames({ end: ['End Date'] })
 	const trip = { 'Start Date': '2027-03-01', 'End Date': '2027-03-04', End: '2027-03-02' }
-	const keysOf = () => ({ start: 'Start Date', end: 'End Date' })
+	const keysOf = () => ({ keys: { start: 'Start Date', end: 'End Date' }, names: tripNames })
 
 	test('remove: End reaches End Date AND End, so the lower name never becomes the end', () => {
 		const { cmd } = toNoteCommand({ t: 'set-properties', fileId: 't', remove: ['End'] }, tripNames, keysOf)

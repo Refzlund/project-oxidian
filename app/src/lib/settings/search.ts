@@ -62,6 +62,7 @@ export const SEARCH_ENTRIES: readonly SearchEntry[] = [
 	{ label: 'Running in the background', page: 'reminders', group: 'What Android allows', words: 'battery sleep asleep unrestricted optimisation optimization' },
 	{ label: 'Snooze length', page: 'reminders', group: 'How they ring', words: 'minutes' },
 	{ label: 'Alarm-style reminders', page: 'reminders', group: 'How they ring', words: 'alarm sound ring' },
+	{ label: 'Calendar shown on this phone', page: 'calendar', group: 'On this phone', words: 'base bases view birthdays family calendar folders every event note' },
 	{ label: 'Week starts on', page: 'calendar', group: 'On this phone', words: 'monday sunday first day' },
 	{ label: 'Clock', page: 'calendar', group: 'On this phone', words: '24-hour 12-hour time format am pm' },
 	{ label: 'Default reminders', page: 'calendar', group: 'Defaults for events', words: 'notify notification before event' },

@@ -7,7 +7,7 @@
 	Week 0 is the week holding the 1st of the current month, so the current month shows first.
 */
 
-import { addDays, daysBetween, parts, weekday, type Day } from '@oxidian/calendar'
+import { addDays, daysBetween, isoWeek, parts, weekday, type Day } from '@oxidian/calendar'
 
 /** How many weeks either side of week 0 the list reaches (about 10 years each way). */
 export const WEEK_SPAN = 520
@@ -21,6 +21,16 @@ export function weekStartOf(day: Day, weekStart: 1 | 7): Day {
 /** Week 0's first day: the week holding the 1st of `today`'s month. */
 export function anchorOf(today: Day, weekStart: 1 | 7): Day {
 	return weekStartOf(`${today.slice(0, 8)}01`, weekStart)
+}
+
+/**
+ * @description The ISO week number shown beside a row, as the desktop's month draws it (plugin views/weeks.ts
+ * `weekNumberOf`): a row starting on Sunday shows the week its Monday-to-Friday days belong to.
+ * @param rowStart - the row's first day (a Monday or a Sunday)
+ */
+export function weekNumberOf(rowStart: Day): number {
+	// Three days in is always inside the ISO week holding most of the row, whatever day it starts on.
+	return isoWeek(addDays(rowStart, 3)).week
 }
 
 /** The first day of week `index` (negative = earlier). */

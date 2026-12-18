@@ -54,10 +54,11 @@
 	let body = $state<HTMLDivElement>()
 	let columns = $state<HTMLDivElement>()
 
-	// Start the scroll near now (or 07:00), once: later ticks of the clock must not move it.
+	// Start the scroll near now (or at the calendar view's first hour, 07:00 without one), once: later ticks of
+	// the clock must not move it.
 	$effect(() => {
 		if (!body) return
-		const at = untrack(() => (days.includes(app.today) ? app.nowMinutes - 90 : 7 * 60))
+		const at = untrack(() => (days.includes(app.today) ? app.nowMinutes - 90 : (app.calendar?.shown?.firstHour ?? 7) * 60))
 		body.scrollTop = Math.max(0, at) * PPM
 	})
 
@@ -116,7 +117,8 @@
 				ghost = { key: 'new', dayIndex, top: range.start, bottom: range.end, color: 'var(--primary)', title: 'New event' }
 			}, LONG_PRESS_MS)
 		}
-		if (block) {
+		// An entry only its calendar view repeats (a birthday) can't be moved or resized: a press only opens it.
+		if (block && !block.placed.entry.pattern) {
 			const nearBottom = (target!.getBoundingClientRect().bottom - e.clientY) < 16 && !block.continuesAfter
 			const started = gesture
 			started.timer = setTimeout(() => {
@@ -124,7 +126,7 @@
 				started.mode = nearBottom ? 'resize' : 'move'
 				navigator.vibrate?.(12)
 				columns?.setPointerCapture(started.pointerId)
-				ghost = { key: keyOf(block), dayIndex, top: block.top, bottom: block.bottom, color: block.placed.entry.color, title: block.placed.entry.event.title }
+				ghost = { key: keyOf(block), dayIndex, top: block.top, bottom: block.bottom, color: block.placed.entry.color, title: block.placed.entry.label }
 			}, LONG_PRESS_MS)
 		}
 	}
@@ -238,7 +240,7 @@
 						{@const dl = deadlineOfPlaced(app.deadlines, p)}
 						<button type="button" class="chip" style:background={p.entry.color} onclick={() => void goto(`/event?id=${encodeURIComponent(p.entry.item.fileId)}&o=${p.occ.original}`)}>
 							{#if chip.from !== null}<span class="from">{timeText(chip.from, app.clock)}</span>{/if}
-							<span class="name">{p.entry.event.title || '(No title)'}</span>
+							<span class="name">{p.entry.label || '(No title)'}</span>
 							{#if dl}<DeadlineTag deadline={dl} onColor />{/if}
 							{#if chip.until !== null}<span class="until">{timeText(chip.until, app.clock)}</span>{/if}
 						</button>
@@ -262,7 +264,6 @@
 				{#each days as day, dayIndex (day)}
 					<div class="column" class:today={day === app.today} role="row">
 						{#each blocks.get(day) ?? [] as block (keyOf(block))}
-							{@const event = block.placed.entry.event}
 							{@const dl = deadlineOfPlaced(app.deadlines, block.placed)}
 							<div
 								class="block"
@@ -272,7 +273,7 @@
 								data-block={keyOf(block)}
 								role="gridcell"
 								tabindex="0"
-								aria-label="{event.title || '(No title)'}, {timeText(block.top, app.clock)} to {timeText(block.bottom % 1440, app.clock)}"
+								aria-label="{block.placed.entry.label || '(No title)'}, {timeText(block.top, app.clock)} to {timeText(block.bottom % 1440, app.clock)}"
 								onkeydown={(e) => {
 									if (e.key === 'Enter') void goto(`/event?id=${encodeURIComponent(block.placed.entry.item.fileId)}&o=${block.placed.occ.original}`)
 								}}
@@ -282,7 +283,7 @@
 								style:width="calc({100 / block.columns}% - 3px)"
 								style:--color={block.placed.entry.color}
 							>
-								<span class="title">{event.title || '(No title)'}</span>
+								<span class="title">{block.placed.entry.label || '(No title)'}</span>
 								{#if dl}<span class="tag"><DeadlineTag deadline={dl} onColor /></span>{/if}
 								{#if block.bottom - block.top >= 45}<span class="time">{timeText(block.top, app.clock)}</span>{/if}
 								<span class="handle" aria-hidden="true"></span>

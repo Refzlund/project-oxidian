@@ -1,16 +1,19 @@
 <!--
-	One event: title, times, its deadline (countdown, or the overdue banner, with Mark done), repeat, reminders,
-	the value it's coloured by, location with Open in Maps, the note's text shown simply, and its actions (Edit,
-	Delete, Make this one its own note, Write on this day, Open in Obsidian).
+	One event: title (with its calendar view's icons), the calendar it's brought in from, times, its deadline
+	(countdown, or the overdue banner, with Mark done), repeat, reminders, the value it's coloured by, location
+	with Open in Maps, the note's text shown simply, and its actions (Edit, Delete, Make this one its own note,
+	Write on this day, Open in Obsidian). An entry only its view repeats (a birthday) is read-only: no Edit,
+	Delete, Mark done or splitting, and a line saying why.
 	`?id=` is the note's file id, `?o=` the occurrence's original day (for repeating events).
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
-	import { defaultRemindersFor, formatRule, formatReminder, parts, type EditScope } from '@oxidian/calendar'
+	import { formatRule, parts, type EditScope } from '@oxidian/calendar'
 	import { canMarkDone } from '#lib/calendar/done.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { occurrenceTimes, relativeDayText, dayText } from '#lib/calendar/format.ts'
+	import { readOnlyText, remindersLine } from '#lib/calendar/views.ts'
 	import { deleteEvent, markDone, splitOffEvent } from '#lib/calendar-ui/actions.ts'
 	import DeadlineBlock from '#lib/calendar-ui/DeadlineBlock.svelte'
 	import Button from '#lib/components/Button.svelte'
@@ -37,6 +40,8 @@
 		const state = entry ? app.deadlines.get(entry.item.fileId) : undefined
 		return state && (!occ || state.occurrence.original === occ.original) ? state : null
 	})
+	/** Why it can't be changed here; null when it can. */
+	const readOnly = $derived(entry ? readOnlyText(entry) : null)
 	const editHref = $derived(`/edit?id=${encodeURIComponent(id)}${occ ? `&o=${occ.original}` : ''}`)
 
 	const thisYear = $derived(parts(app.today).y)
@@ -46,14 +51,9 @@
 		return dayText(event.start, thisYear)
 	})
 	const repeatText = $derived(event?.rule ? `${formatRule(event.rule)}${event.until ? `, until ${dayText(event.until, thisYear)}` : ''}` : null)
-	const reminders = $derived.by(() => {
-		if (!entry || !event || event.ink) return null
-		if (event.reminders === 'default') {
-			const defaults = defaultRemindersFor(app.settings.defaultReminders, event.allDay)
-			return defaults.length ? `Default (${defaults.map(formatReminder).join(', ')})` : 'None (default)'
-		}
-		return event.reminders.length ? event.reminders.map(formatReminder).join(', ') : 'None'
-	})
+	// A view's entry from outside the Calendar Folders isn't among the folder notes the phone rings reminders for.
+	const inFolders = $derived(!!entry && (!entry.source || app.snapshot.events.some((note) => note.fileId === entry.item.fileId)))
+	const reminders = $derived(entry ? remindersLine(entry, inFolders, app.settings.defaultReminders) : null)
 
 	/** Where the event is: a linked location's address (it points at another note), else the property. */
 	const place = $derived.by(() => {
@@ -101,7 +101,7 @@
 
 <TopBar onback={() => history.length > 1 ? history.back() : void goto('/')}>
 	{#snippet actions()}
-		{#if entry && !event?.ink}
+		{#if entry && !event?.ink && !readOnly}
 			<IconButton icon="edit" label="Edit" onclick={() => void goto(editHref)} />
 			<IconButton icon="trash" label="Delete" onclick={() => (deleting = true)} />
 		{/if}
@@ -119,7 +119,8 @@
 		<header>
 			<span class="swatch" style:background={entry.color} aria-hidden="true"></span>
 			<div>
-				<h1 class:untitled={!event.title}>{event.title || '(No title)'}</h1>
+				<h1 class:untitled={!entry.label}>{entry.label || '(No title)'}</h1>
+				{#if entry.source?.from}<p class="from">From {entry.source.from}</p>{/if}
 				<p class="when">{when}</p>
 				{#if event.zone}<p class="zone">Time zone: {event.zone}</p>{/if}
 				{#if original && !occ}<p class="warn">This repetition no longer happens.</p>{/if}
@@ -127,14 +128,15 @@
 		</header>
 
 		{#if deadline}
-			{@const done = canMarkDone(entry, deadline) ? () => void markDone(entry) : null}
+			{@const done = canMarkDone(entry, deadline) && !readOnly ? () => void markDone(entry) : null}
 			<DeadlineBlock {deadline} color={entry.color} text={entry.item.text} ondone={done} onnewdate={() => void goto(editHref)} />
 		{/if}
 
 		<div class="rows">
 			{#if repeatText}<Row icon="repeat" label={repeatText} detail={occ?.changed ? 'This one was changed' : null} />{/if}
+			{#if readOnly}<Row icon="info" label={readOnly} />{/if}
 			{#if reminders}<Row icon="bell" label={reminders} />{/if}
-			{#if app.settings.colorBy && entry.colorByValue}<Row dot={entry.color} label={entry.colorByValue} detail={app.settings.colorBy} />{/if}
+			{#if entry.colorBy && entry.colorByValue}<Row dot={entry.color} label={entry.colorByValue} detail={entry.colorBy} />{/if}
 			{#if place}
 				<Row icon="pin" label={place.address} detail={place.note ? `From the note “${place.note}”` : 'missing' in place ? 'The linked note’s address isn’t available on this phone.' : null}>
 					{#snippet trailing()}
@@ -155,7 +157,7 @@
 		{/if}
 
 		<div class="actions">
-			{#if event.rule && occ}
+			{#if event.rule && occ && !readOnly}
 				<Button variant="outline" icon="split" onclick={() => void split()}>Make this one its own note</Button>
 			{/if}
 			<Button variant="outline" icon="pen" onclick={() => void goto(`/write?day=${occ?.start ?? event.start}`)}>Write on this day</Button>
@@ -202,6 +204,7 @@
 		margin: 6px 0 0;
 		font-size: 16px;
 	}
+	.from,
 	.zone,
 	.warn {
 		margin: 4px 0 0;

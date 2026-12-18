@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { addDays } from '@oxidian/calendar'
-import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, weekDay, weekStartOf } from './month-window'
+import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, weekDay, weekNumberOf, weekStartOf } from './month-window'
 
 describe('weeks of the month scroll', () => {
 	test('a week starts on Monday or Sunday as chosen', () => {
@@ -47,5 +47,21 @@ describe('weeks of the month scroll', () => {
 		expect(dominantMonth(anchor, 5, 3)).toEqual({ y: 2027, m: 1 })
 		// One week split 2 Nov / 5 Dec days would pick December.
 		expect(dominantMonth(anchor, -1, 1)).toEqual({ y: 2026, m: 11 })
+	})
+})
+
+describe('the week number beside a month row (ISO, as the desktop draws it)', () => {
+	test('a Monday row shows its ISO week, across a year end where the week belongs to the next year', () => {
+		expect(weekNumberOf('2026-12-14')).toBe(51)
+		// 2026-12-28 to 2027-01-03: the week holding 31 December 2026, which has a Thursday in 2026 → week 53.
+		expect(weekNumberOf('2026-12-28')).toBe(53)
+		// 2027-01-04 is week 1 of 2027.
+		expect(weekNumberOf('2027-01-04')).toBe(1)
+	})
+
+	test('a Sunday row shows the week its Monday-to-Friday days belong to, not the Sunday’s own', () => {
+		// Sunday 2026-12-13 belongs to ISO week 50; its row's weekdays (14–18 December) are week 51.
+		expect(weekNumberOf('2026-12-13')).toBe(51)
+		expect(weekNumberOf(weekStartOf('2026-12-16', 7))).toBe(weekNumberOf(weekStartOf('2026-12-16', 1)))
 	})
 })

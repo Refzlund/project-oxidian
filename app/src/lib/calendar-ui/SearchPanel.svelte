@@ -27,7 +27,7 @@
 		const out: Placed[] = []
 		for (const entry of app.entries) {
 			if (entry.event.ink) continue
-			const haystack = `${entry.event.title} ${entry.name} ${entry.event.location ?? ''} ${entry.item.linkedLocation?.address ?? ''}`.toLowerCase()
+			const haystack = `${entry.label} ${entry.name} ${entry.event.location ?? ''} ${entry.item.linkedLocation?.address ?? ''}`.toLowerCase()
 			if (!words.every((w) => haystack.includes(w))) continue
 			const occ = nextOccurrence(entry.event, app.today, app.zone)
 			if (occ) out.push({ entry, occ })

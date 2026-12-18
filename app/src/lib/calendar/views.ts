@@ -1,0 +1,183 @@
+/*
+	──────────────────────────────
+	   The calendar view shown
+	──────────────────────────────
+	The phone shows one Bases calendar view (Settings → Calendar → Calendar shown on this phone), or every
+	event note of the Calendar Folders when none is shown. Kotlin keeps the view's notes (`Snapshot.calendar`);
+	these read them into entries with the same shared code the desktop runs (@oxidian/calendar `viewEntries`),
+	and answer what the screens ask about them: the title as drawn, why one can't be changed, the layout
+	to open on, the Settings picker's choices.
+
+	→ KEY: entries are the shown view's own notes, then each brought-in calendar's, a note shown twice kept
+	  where it first appears (`withBroughtIn`). Calendar Folders do NOT limit them.
+	→ KEY: each entry keeps the lists it was read with (`Entry.names`), and is written with them
+	  (`note-keys.ts`): editing a note whose start the view reads from `Date of Birth` writes `Date of Birth`.
+*/
+
+import { defaultRemindersFor, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
+import type { CalendarChoice, CalendarLayout, CalendarPref, CalendarSource, CalendarView, NoteItem } from '../native/contract'
+import type { CalendarViewKind, WeekSpan } from './view-state.svelte'
+import { noteNameOf, type Entry } from './entries'
+
+/** The base whose first calendar view `auto` shows (Kotlin's `AUTO_BASE`). */
+export const AUTO_BASE = 'Calendar/Calendar.base'
+
+/**
+ * An icon the phone can draw: an emoji (a flag, a keycap). Any other icon is an Obsidian icon id (`cake`),
+ * which only Obsidian can draw, so it's left out.
+ */
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u
+
+/**
+ * @description The title as drawn: the Style rules' emoji icons, their text, then the title, as the desktop's
+ * `EntryTitle` shows them (its Obsidian icons left out).
+ * @param title - the event's title
+ * @param style - what the view's Style rules do to it; null for nothing
+ * @example labelOf('Greta Vogel', { icons: ['🇩🇪', '🇩🇰', 'cake'], prefix: '', color: null }) // '🇩🇪🇩🇰 Greta Vogel'
+ */
+export function labelOf(title: string, style: EntryStyle | null): string {
+	const icons = (style?.icons ?? []).filter((icon) => EMOJI.test(icon)).join('')
+	return `${icons ? `${icons} ` : ''}${style?.prefix ?? ''}${title}`
+}
+
+/** A Bases property id as a person reads it: `note.Side of Family` → `Side of Family`. */
+const propertyText = (id: string) => id.replace(/^note\./i, '')
+
+/** A base's name from its path (`Info/Family.base` → `Family`). */
+export const baseNameOf = (path: string) => path.replace(/^.*\//, '').replace(/\.base$/i, '')
+
+/**
+ * @description The entries of the calendar view shown: each source's notes read with its own view's
+ * options (`viewEntries`), the view's own first, then each brought-in calendar's, a note shown twice kept
+ * where it first appears.
+ * @param sources - `Snapshot.calendar.shown.sources` (the shown view's own first)
+ * @param settings - the Calendars note, read (the vault's lists under each view's, its Colour by and default colour)
+ * @returns entries (Ink notes included), in the sources' order
+ */
+export function viewEntriesOf(sources: readonly CalendarSource[], settings: CalendarSettings): Entry[] {
+	const perSource = sources.map((source): Entry[] => {
+		const setup = readViewSetup(source.options, settings)
+		const colorBy = setup.colorBy ?? settings.colorBy
+		const notes = source.items.map((item) => ({ file: item, path: item.path, properties: item.properties }))
+		return viewEntries<NoteItem>(notes, setup, settings.colorBy).map((read) => ({
+			item: { ...read.file, properties: read.properties },
+			keys: read.keys,
+			names: read.names,
+			name: noteNameOf(read.file.path),
+			event: read.event,
+			label: labelOf(read.event.title, read.style),
+			color: eventColor(settings, read),
+			colorByValue: read.colorValue,
+			colorBy: colorBy ? propertyText(colorBy) : null,
+			style: read.style,
+			ruleReminders: read.ruleReminders,
+			pattern: read.pattern ?? null,
+			source: { base: source.base, view: source.view, from: source.from }
+		}))
+	})
+	const [own = [], ...broughtIn] = perSource
+	return withBroughtIn(own, broughtIn, (entry) => entry.item.path)
+}
+
+/**
+ * @description The lists a NEW event is written with: the shown view's own (its Properties options over the
+ * vault's), else the vault's.
+ * @param calendar - `Snapshot.calendar`; absent or showing nothing in folder mode
+ * @param settings - the Calendars note, read
+ */
+export function newEventNames(calendar: CalendarView | undefined, settings: CalendarSettings): PropertyNames {
+	const own = calendar?.shown?.sources[0]
+	return own ? readViewSetup(own.options, settings).names : propertyNames(settings.propertyNames)
+}
+
+/**
+ * @description Why an entry can't be changed on the phone, in words; null when it can. An entry only its
+ * view repeats (a birthday) has its repetitions nowhere in its note, so dragging, editing or deleting one
+ * would rewrite the person's note instead.
+ * @example readOnlyText(birthday) // 'Repeats every year in Birthdays. Open the note to change Date of Birth.'
+ */
+export function readOnlyText(entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 'names'>): string | null {
+	if (!entry.pattern) return null
+	const rule = entry.pattern.charAt(0).toLowerCase() + entry.pattern.slice(1)
+	const where = entry.source ? ` in ${entry.source.view}` : ''
+	const start = entry.keys.start ?? entry.names.start[0]
+	return `Repeats ${rule}${where}. Open the note to change ${start}.`
+}
+
+/**
+ * @description The event page's reminders line, worded as the desktop's pop-up words it (plugin
+ * views/EventPreview.svelte): the note's own reminders (or the defaults), then its view's rule reminders
+ * "(from a rule)". Only a note in the Calendar Folders that repeats by itself rings its own: an entry only
+ * its view repeats (a birthday), or one brought in from outside the folders, rings only the rules'.
+ * @param entry - the entry
+ * @param inFolders - the note is among the Calendar Folders' notes (`Snapshot.events`)
+ * @param defaults - the Calendars note's default reminders
+ * @returns the line ("None" when nothing rings); null for an Ink note
+ * @example remindersLine(birthday, false, defaults) // '1 day before at 09:00 (from a rule)'
+ */
+export function remindersLine(entry: Pick<Entry, 'event' | 'pattern' | 'ruleReminders'>, inFolders: boolean, defaults: DefaultReminders): string | null {
+	const { event } = entry
+	if (event.ink) return null
+	let own: string | null = null
+	if (inFolders && !entry.pattern) {
+		const list = event.reminders === 'default' ? defaultRemindersFor(defaults, event.allDay) : event.reminders
+		if (event.reminders === 'default') own = list.length ? `Default (${list.map(formatReminder).join(', ')})` : 'None (default)'
+		else own = list.length ? list.map(formatReminder).join(', ') : 'None'
+	}
+	const ruled = entry.ruleReminders.length ? `${entry.ruleReminders.map(formatReminder).join(', ')} (from a rule)` : null
+	return [own, ruled].filter(Boolean).join(' · ') || 'None'
+}
+
+/**
+ * @description The calendar screen's layout for a view's "Opens on" (used while the phone hasn't remembered
+ * one): Day is the week layout showing one day; Week shows the view's days across, or the phone's choice
+ * when the view doesn't say.
+ * @param mode - the view's layout
+ * @param days - the view's days across; null when it doesn't say
+ * @returns the screen's layout, and its days across (null: keep the phone's)
+ */
+export function firstLayout(mode: CalendarLayout, days: 3 | 5 | 7 | null): { view: CalendarViewKind; span: WeekSpan | null } {
+	if (mode === 'day') return { view: 'week', span: 1 }
+	if (mode === 'week') return { view: 'week', span: days }
+	return { view: mode, span: null }
+}
+
+/** One answer of "Calendar shown on this phone". */
+export interface ShownChoice {
+	value: CalendarPref
+	label: string
+	detail: string
+	selected: boolean
+}
+
+/** True when two prefs name the same calendar. */
+export function samePref(a: CalendarPref, b: CalendarPref): boolean {
+	if (typeof a === 'string' || typeof b === 'string') return a === b
+	return a.base === b.base && a.view === b.view
+}
+
+/** A view as the picker names it: `Family › Birthdays`. */
+const viewText = (view: { base: string; view: string }) => `${baseNameOf(view.base)} › ${view.view}`
+
+/**
+ * @description The answers of Settings → Calendar → "Calendar shown on this phone": Auto (with what it shows
+ * now), Every event note, then every calendar view the phone sees. A chosen view the phone no longer sees is
+ * listed too, so the choice stays visible.
+ * @param calendar - `Snapshot.calendar`; absent from an empty snapshot
+ */
+export function shownChoices(calendar: CalendarView | undefined): ShownChoice[] {
+	const pref = calendar?.pref ?? 'auto'
+	const choices: readonly CalendarChoice[] = calendar?.choices ?? []
+	// What Auto shows: the truth when it's the pref, else what it would pick.
+	const autoView = pref === 'auto' ? (calendar?.shown ?? null) : (choices.find((c) => c.base === AUTO_BASE) ?? null)
+	const out: ShownChoice[] = [
+		{ value: 'auto', label: `Auto — ${autoView ? viewText(autoView) : 'Every event note'}`, detail: `The first calendar view of ${AUTO_BASE}, else every event note.`, selected: pref === 'auto' },
+		{ value: 'folders', label: 'Every event note', detail: 'The notes in the Calendar Folders, as before calendar views.', selected: pref === 'folders' }
+	]
+	for (const choice of choices) {
+		const value = { base: choice.base, view: choice.view }
+		out.push({ value, label: viewText(choice), detail: choice.base, selected: samePref(pref, value) })
+	}
+	if (typeof pref !== 'string' && !out.some((c) => c.selected)) out.push({ value: pref, label: viewText(pref), detail: 'The phone can’t see this view now.', selected: true })
+	return out
+}

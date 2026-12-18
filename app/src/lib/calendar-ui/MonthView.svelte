@@ -17,7 +17,7 @@
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { shiftedByDays } from '../calendar/moves'
 	import { MONTH_SHORT, WEEKDAY_LETTER } from '../calendar/format'
-	import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, WEEK_SPAN, weekDay } from '../calendar/month-window'
+	import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, WEEK_SPAN, weekDay, weekNumberOf } from '../calendar/month-window'
 	import { calendarView } from '../calendar/view-state.svelte'
 	import InkView from '../components/InkView.svelte'
 	import { app } from '../state.svelte'
@@ -47,6 +47,8 @@
 	const anchor = $derived(anchorOf(untrack(() => app.today), app.prefs.weekStart))
 	const range = $derived(visibleWeeks(scrollTop, viewport || 1, rowHeight, 2, MIN, MAX))
 	const rows = $derived(Array.from({ length: range.last - range.first + 1 }, (_, i) => range.first + i))
+	// The shown calendar view's "Show week numbers"; in folder mode the desktop's default, on.
+	const weekNumbers = $derived(app.calendar?.shown?.weekNumbers ?? true)
 	const headerDays = $derived(Array.from({ length: 7 }, (_, i) => addDays(anchor, i)))
 
 	// Expansion window, in chunks of weeks.
@@ -161,13 +163,14 @@
 		started.timer = setTimeout(() => {
 			if (press !== started || started.mode !== 'press') return
 			const placed = lineNearest(cell, started.y, days.get(day) ?? [])
-			if (!placed) return
+			// An entry only its calendar view repeats (a birthday) can't be moved: it stays a press.
+			if (!placed || placed.entry.pattern) return
 			started.mode = 'drag'
 			started.placed = placed
 			swallowClick = true
 			navigator.vibrate?.(12)
 			scroller?.setPointerCapture(started.pointerId)
-			ghost = { key: keyOf(placed), title: placed.entry.event.title || '(No title)', color: placed.entry.color, x: started.x, y: started.y, target: day }
+			ghost = { key: keyOf(placed), title: placed.entry.label || '(No title)', color: placed.entry.color, x: started.x, y: started.y, target: day }
 		}, LONG_PRESS_MS)
 	}
 
@@ -221,8 +224,9 @@
 	})
 </script>
 
-<div class="month">
+<div class="month" class:numbered={weekNumbers}>
 	<div class="weekdays" aria-hidden="true">
+		{#if weekNumbers}<span></span>{/if}
 		{#each headerDays as day (day)}
 			<span class:sunday={isWeekend(day)}>{WEEKDAY_LETTER[weekday(day) - 1]}</span>
 		{/each}
@@ -233,6 +237,7 @@
 			{#each rows as index (index)}
 				{@const start = weekDay(anchor, index)}
 				<div class="week" style:top="{(index - MIN) * rowHeight}px" style:height="{rowHeight}px">
+					{#if weekNumbers}<span class="week-number" aria-label="Week {weekNumberOf(start)}">{weekNumberOf(start)}</span>{/if}
 					{#each { length: 7 } as _, i (i)}
 						{@const day = addDays(start, i)}
 						{@const list = days.get(day) ?? []}
@@ -264,7 +269,7 @@
 								{#each list.slice(0, lineLimit) as item (keyOf(item))}
 									{@const dl = deadlineOfPlaced(app.deadlines, item)}
 									<span class="line" class:dragging={ghost?.key === keyOf(item)} data-key={keyOf(item)} style:background={item.entry.color}>
-										<span class="label">{dl ? '⚑ ' : ''}{item.entry.event.title || '(No title)'}{dl ? ` · ${dl.countdown}` : ''}</span>
+										<span class="label">{dl ? '⚑ ' : ''}{item.entry.label || '(No title)'}{dl ? ` · ${dl.countdown}` : ''}</span>
 									</span>
 								{/each}
 								{#if list.length > lineLimit}<span class="more">+{list.length - lineLimit}</span>{/if}
@@ -298,6 +303,19 @@
 	}
 	.sunday {
 		color: var(--sunday);
+	}
+	/* A narrow column of week numbers before Monday (or Sunday), faint like the desktop's. */
+	.numbered .weekdays,
+	.numbered .week {
+		grid-template-columns: 16px repeat(7, 1fr);
+	}
+	.week-number {
+		padding-top: 7px;
+		font-size: 10px;
+		font-weight: 600;
+		text-align: center;
+		color: var(--muted);
+		opacity: 0.8;
 	}
 	.scroller {
 		flex: 1;
