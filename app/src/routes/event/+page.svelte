@@ -9,11 +9,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
-	import { defaultRemindersFor, formatRule, formatReminder, parts, type EditScope } from '@oxidian/calendar'
+	import { formatRule, parts, type EditScope } from '@oxidian/calendar'
 	import { canMarkDone } from '#lib/calendar/done.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { occurrenceTimes, relativeDayText, dayText } from '#lib/calendar/format.ts'
-	import { readOnlyText } from '#lib/calendar/views.ts'
+	import { readOnlyText, remindersLine } from '#lib/calendar/views.ts'
 	import { deleteEvent, markDone, splitOffEvent } from '#lib/calendar-ui/actions.ts'
 	import DeadlineBlock from '#lib/calendar-ui/DeadlineBlock.svelte'
 	import Button from '#lib/components/Button.svelte'
@@ -42,7 +42,6 @@
 	})
 	/** Why it can't be changed here; null when it can. */
 	const readOnly = $derived(entry ? readOnlyText(entry) : null)
-	const ruleReminders = $derived(entry?.ruleReminders.length ? entry.ruleReminders.map(formatReminder).join(', ') : null)
 	const editHref = $derived(`/edit?id=${encodeURIComponent(id)}${occ ? `&o=${occ.original}` : ''}`)
 
 	const thisYear = $derived(parts(app.today).y)
@@ -52,14 +51,9 @@
 		return dayText(event.start, thisYear)
 	})
 	const repeatText = $derived(event?.rule ? `${formatRule(event.rule)}${event.until ? `, until ${dayText(event.until, thisYear)}` : ''}` : null)
-	const reminders = $derived.by(() => {
-		if (!entry || !event || event.ink) return null
-		if (event.reminders === 'default') {
-			const defaults = defaultRemindersFor(app.settings.defaultReminders, event.allDay)
-			return defaults.length ? `Default (${defaults.map(formatReminder).join(', ')})` : 'None (default)'
-		}
-		return event.reminders.length ? event.reminders.map(formatReminder).join(', ') : 'None'
-	})
+	// A view's entry from outside the Calendar Folders isn't among the folder notes the phone rings reminders for.
+	const inFolders = $derived(!!entry && (!entry.source || app.snapshot.events.some((note) => note.fileId === entry.item.fileId)))
+	const reminders = $derived(entry ? remindersLine(entry, inFolders, app.settings.defaultReminders) : null)
 
 	/** Where the event is: a linked location's address (it points at another note), else the property. */
 	const place = $derived.by(() => {
@@ -142,7 +136,6 @@
 			{#if repeatText}<Row icon="repeat" label={repeatText} detail={occ?.changed ? 'This one was changed' : null} />{/if}
 			{#if readOnly}<Row icon="info" label={readOnly} />{/if}
 			{#if reminders}<Row icon="bell" label={reminders} />{/if}
-			{#if ruleReminders && entry.source}<Row icon="bell" label={ruleReminders} detail="From the {entry.source.view} calendar’s reminder rules" />{/if}
 			{#if entry.colorBy && entry.colorByValue}<Row dot={entry.color} label={entry.colorByValue} detail={entry.colorBy} />{/if}
 			{#if place}
 				<Row icon="pin" label={place.address} detail={place.note ? `From the note “${place.note}”` : 'missing' in place ? 'The linked note’s address isn’t available on this phone.' : null}>

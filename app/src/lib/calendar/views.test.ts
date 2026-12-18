@@ -4,7 +4,7 @@ import type { CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import { seedBases, seedPeople } from '../native/mock-seed'
 import { entriesOf, occurrencesIn } from './entries'
 import { notesByFile, toNoteCommand } from './note-keys'
-import { firstLayout, labelOf, newEventNames, readOnlyText, shownChoices, viewEntriesOf } from './views'
+import { firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
 
 const TODAY = '2026-12-18'
 const settings = readCalendarSettings({ 'Default Color': '123abc' })
@@ -116,6 +116,26 @@ describe('writing a view’s entries back (per-note lists)', () => {
 		const cmd = toNoteCommand({ t: 'add-note', folder: 'People', title: 'Ann', properties: { Start: '1990-05-01' } }, newEventNames(birthdays, settings), () => undefined).cmd
 		expect(cmd).toEqual({ t: 'add-note', folder: 'People', title: 'Ann', properties: { 'Date of Birth': '1990-05-01' } })
 		expect(newEventNames(undefined, settings).start[0]).toBe('Start')
+	})
+})
+
+describe('the event page’s reminders line (as the desktop’s pop-up words it)', () => {
+	const defaults = readCalendarSettings({ 'Default Reminders': '10 minutes before', 'Default All-Day Reminders': 'On the day at 08:00' }).defaultReminders
+	const entries = viewEntriesOf(sources([dentist]), settings)
+
+	test('a birthday rings only its view’s rules, never the defaults', () => {
+		expect(remindersLine(byName(entries, 'Karen Holm'), false, defaults)).toBe('1 day before at 09:00 (from a rule)')
+		// Even when the person's note sits in the Calendar Folders: only the view repeats it.
+		expect(remindersLine(byName(entries, 'Karen Holm'), true, defaults)).toBe('1 day before at 09:00 (from a rule)')
+	})
+
+	test('a brought-in note outside the folders with no rules says None; inside them its own reminders show', () => {
+		const plainView: CalendarSource = { base: 'Trips/Trips.base', view: 'Trips', from: 'Trips', options: { type: 'oxidian-calendar', name: 'Trips' }, items: [{ fileId: 't1', path: 'Trips/Rome.md', properties: { Start: '2027-03-01T10:00' } }] }
+		const [rome] = viewEntriesOf([plainView], settings)
+		expect(remindersLine(rome, false, defaults)).toBe('None')
+		expect(remindersLine(rome, true, defaults)).toBe('Default (10 minutes before)')
+		const [dentistEntry] = entriesOf([dentist], settings)
+		expect(remindersLine(dentistEntry, true, defaults)).toBe('Default (10 minutes before)')
 	})
 })
 

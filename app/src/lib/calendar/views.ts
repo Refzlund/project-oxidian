@@ -14,7 +14,7 @@
 	  (`note-keys.ts`): editing a note whose start the view reads from `Date of Birth` writes `Date of Birth`.
 */
 
-import { eventColor, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalendarSettings, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
+import { defaultRemindersFor, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
 import type { CalendarChoice, CalendarLayout, CalendarPref, CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import type { CalendarViewKind, WeekSpan } from './view-state.svelte'
 import { noteNameOf, type Entry } from './entries'
@@ -102,6 +102,30 @@ export function readOnlyText(entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 
 	const where = entry.source ? ` in ${entry.source.view}` : ''
 	const start = entry.keys.start ?? entry.names.start[0]
 	return `Repeats ${rule}${where}. Open the note to change ${start}.`
+}
+
+/**
+ * @description The event page's reminders line, worded as the desktop's pop-up words it (plugin
+ * views/EventPreview.svelte): the note's own reminders (or the defaults), then its view's rule reminders
+ * "(from a rule)". Only a note in the Calendar Folders that repeats by itself rings its own: an entry only
+ * its view repeats (a birthday), or one brought in from outside the folders, rings only the rules'.
+ * @param entry - the entry
+ * @param inFolders - the note is among the Calendar Folders' notes (`Snapshot.events`)
+ * @param defaults - the Calendars note's default reminders
+ * @returns the line ("None" when nothing rings); null for an Ink note
+ * @example remindersLine(birthday, false, defaults) // '1 day before at 09:00 (from a rule)'
+ */
+export function remindersLine(entry: Pick<Entry, 'event' | 'pattern' | 'ruleReminders'>, inFolders: boolean, defaults: DefaultReminders): string | null {
+	const { event } = entry
+	if (event.ink) return null
+	let own: string | null = null
+	if (inFolders && !entry.pattern) {
+		const list = event.reminders === 'default' ? defaultRemindersFor(defaults, event.allDay) : event.reminders
+		if (event.reminders === 'default') own = list.length ? `Default (${list.map(formatReminder).join(', ')})` : 'None (default)'
+		else own = list.length ? list.map(formatReminder).join(', ') : 'None'
+	}
+	const ruled = entry.ruleReminders.length ? `${entry.ruleReminders.map(formatReminder).join(', ')} (from a rule)` : null
+	return [own, ruled].filter(Boolean).join(' · ') || 'None'
 }
 
 /**
