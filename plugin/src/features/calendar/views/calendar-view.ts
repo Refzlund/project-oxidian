@@ -17,6 +17,11 @@
 	  there the warning sees only this view's limit and filters.
 	→ A view can also be run unseen for ANOTHER calendar ("Bring in calendars", include.ts). It then
 	  draws nothing and hands its entries over (`feedOf`), read with its own options and pattern.
+	→ Bases' toolbar: Filter, Search and Limit are applied by Bases before `this.data` reaches the view (the
+	  Limit gets a line in the filter warning); Sort orders entries starting at the same moment (each entry's
+	  `sort`, occurrences.ts `compareShown`); Properties are rows on an event's pop-up (`propertyRows`);
+	  Group has no calendar meaning, so its button is hidden while a calendar is the base's view
+	  (group-button.ts).
 */
 
 import {
@@ -50,6 +55,7 @@ import { CalendarModel } from './model.svelte'
 import { layoutFor, ModeMemory } from './mode-memory'
 import { FLAG_FONT } from './flag-font'
 import { addToolbarButtons } from './toolbar-buttons'
+import { hideGroupButton } from './group-button'
 import { openScheduleSidebar } from './schedule-sidebar'
 
 /** How often the clock is read; the now-line moves within this of each minute. */
@@ -173,6 +179,8 @@ export class CalendarBasesView extends BasesView {
 		target.style.fontFamily = `"${FLAG_FONT}", var(--font-interface)`
 		this.#component = mount(CalendarRoot, { target, props: { model } })
 
+		// Group means nothing to a calendar: its button goes while this calendar is the base's view.
+		hideGroupButton(this, this.#el)
 		// The Style and Reminders buttons beside Filter, while this calendar is the base's view.
 		addToolbarButtons(this, this.#el, {
 			app: this.app,
@@ -201,10 +209,12 @@ export class CalendarBasesView extends BasesView {
 	/**
 	 * Copies the base's results into events, read with the view's property lists (the engine's
 	 * `viewEntries`, which the companion app runs on the same notes). Notes without a readable start
-	 * aren't events and are skipped.
+	 * aren't events and are skipped. The view's Sort and chosen Properties come with them; its Limit
+	 * doesn't, as Bases has applied it already.
 	 */
 	#readEntries(): void {
 		const options = this.#model.options
+		const config = this.config
 		const notes = (this.data?.data ?? []).map((result) => ({
 			file: result.file,
 			path: result.file.path,
@@ -212,7 +222,15 @@ export class CalendarBasesView extends BasesView {
 			properties: this.app.metadataCache.getFileCache(result.file)?.frontmatter as Record<string, unknown> | undefined,
 			throughBases: (id: string) => result.getValue(id as BasesPropertyId)?.toString() ?? null
 		}))
-		const setup = { names: options.names, pattern: options.pattern, colorBy: options.colorBy, styles: this.styleRules(), reminderRules: this.reminderRules() }
+		const setup = {
+			names: options.names,
+			pattern: options.pattern,
+			colorBy: options.colorBy,
+			styles: this.styleRules(),
+			reminderRules: this.reminderRules(),
+			sort: config?.getSort() ?? [],
+			chosenProperties: (config?.getOrder() ?? []).map((id) => ({ id, label: config?.getDisplayName(id) ?? id }))
+		}
 		const own: CalendarEntry[] = viewEntries(notes, setup, this.#model.settings.colorBy)
 		// The brought-in calendars' notes, after this view's own, in the list's order; a note shown twice is
 		// shown once, as the first to show it reads it.

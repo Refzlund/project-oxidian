@@ -13,7 +13,7 @@
 */
 
 import type { App, TFile } from 'obsidian'
-import type { CalendarSettings, CalEvent, Day, EditScope, EntryStyle, Field, NewTimes, Occurrence, PropertyNames, Reminder } from '@oxidian/calendar'
+import type { CalendarSettings, CalEvent, Day, EditScope, EntrySort, EntryStyle, Field, NewTimes, Occurrence, PropertyNames, PropertyRow, Reminder } from '@oxidian/calendar'
 
 /**
  * An event note the views show: the note, the event read from it, and what a write needs to go back to
@@ -54,6 +54,10 @@ export interface CalendarEntry {
 	ruleReminders?: Reminder[]
 	/** The calendar it was brought in from ("Birthdays"), when a view shows another calendar's entries (views/include.ts). */
 	from?: string
+	/** Its place in its view's Sort (Bases' toolbar), which orders it among entries starting at the same moment; absent without one. */
+	sort?: EntrySort
+	/** Its view's chosen Properties (Bases' toolbar) it has a value for, shown on its pop-up; absent for none. */
+	propertyRows?: PropertyRow[]
 }
 
 /** Where the editor should start when making a new event. */
