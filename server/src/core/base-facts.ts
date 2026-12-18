@@ -18,7 +18,11 @@ import { EMPTY_FACTS, type FileFacts } from '@oxidian/protocol';
 /** The top-level keys of a base kept as its facts' properties: what a view needs, nothing of Obsidian's own state. */
 export const BASE_KEYS = ['filters', 'views', 'formulas', 'properties'] as const;
 
-/** A base larger than this isn't read (its facts say `too-large`): far past any hand-made base, and the Worker's CPU. */
+/**
+ * A base larger than this isn't read, nor are facts kept that would be (both say `too-large`): far past any
+ * hand-made base, and the Worker's CPU. The facts get their own check because YAML aliases repeat what they name,
+ * so a small base can read into a hundredfold more JSON.
+ */
 export const BASE_READ_MAX = 256 * 1024;
 
 /** Whether a path is an Obsidian base, by its extension (any letter case). */
@@ -48,6 +52,42 @@ export function readBaseFacts(text: string): FileFacts | { error: string } {
 	for (const key of BASE_KEYS) if (Object.hasOwn(doc, key)) properties[key] = (doc as Record<string, unknown>)[key];
 	return { ...EMPTY_FACTS, properties };
 }
+
+/**
+ * @description A base's text read into facts as `files.base_facts` stores them: FileFacts JSON, or `{"error": …}`
+ *   when the text isn't a YAML mapping or its facts would be over BASE_READ_MAX as JSON. Serialising stops as soon
+ *   as it passes the limit, so an alias-heavy base costs no more than one at the limit.
+ * @param text - the base's whole text (the caller refuses one over BASE_READ_MAX before reading it)
+ */
+export function baseFactsText(text: string): string {
+	return jsonWithin(readBaseFacts(text), BASE_READ_MAX) ?? TOO_LARGE;
+}
+
+/**
+ * @description A value as JSON, or null when that's over `max` characters. Two checks: an estimate while
+ *   writing (each key's and text's length plus a little), which stops a huge value early so it costs about `max`
+ *   to refuse, and the exact length after, which the estimate misses when escapes lengthen the text.
+ * @param max - the most characters the JSON may have
+ */
+export function jsonWithin(value: unknown, max: number): string | null {
+	let estimate = 0;
+	try {
+		const json = JSON.stringify(value, (key, item: unknown) => {
+			estimate += key.length + (typeof item === 'string' ? item.length : 0) + 4;
+			if (estimate > max) throw new TooLarge();
+			return item;
+		});
+		return json.length > max ? null : json;
+	} catch (e) {
+		if (e instanceof TooLarge) return null;
+		throw e;
+	}
+}
+
+/** Thrown out of JSON.stringify to stop it once its estimate passes the limit (`jsonWithin`). */
+class TooLarge extends Error {}
+/** What `files.base_facts` stores for a base too large to read, or whose facts would be. */
+export const TOO_LARGE = JSON.stringify({ error: 'too-large' });
 
 /**
  * A base's facts as `files.base_facts` stores them, or null when they don't apply: the file isn't a base, its

@@ -48,6 +48,50 @@ const answer = async (id: string, since?: number): Promise<Answer> => (await raw
 /** The vault's database, for the states only an older server or a rollback leaves behind. */
 const sql = () => (core as unknown as { sql: { run(q: string, ...a: unknown[]): void; all<T>(q: string, ...a: unknown[]): T[] } }).sql;
 const fileId = (path: string) => sql().all<{ file_id: string }>('SELECT file_id FROM files WHERE path = ? AND deleted = 0', path)[0].file_id;
+/** What a vault holds only in memory, as a restarted one starts: no base read yet, none failed. */
+const restart = () => {
+	const vault = core as unknown as { basesRead: boolean; basesFailed: Set<string> };
+	vault.basesRead = false;
+	vault.basesFailed.clear();
+};
+/** The bases the 20-at-a-time test makes, in the order they're uploaded. */
+const MANY = Array.from({ length: 25 }, (_, i) => `${FAMILY}/Many/B${String(i).padStart(2, '0')}.base`);
+/** The chunk a stored base's current content is made of (each test base fits one). */
+const chunkOf = (path: string) =>
+	sql().all<{ hash: string }>('SELECT fc.hash FROM file_chunks fc JOIN files f ON f.file_id = fc.file_id AND fc.version = f.version WHERE f.file_id = ?', fileId(path))[0].hash;
+/** Storage refusing these chunks while `run` runs, as R2 failing for some keys. */
+async function failingChunks<T>(chunks: Set<string>, run: () => Promise<T>): Promise<T> {
+	const blobs = world.server.blobs;
+	const get = blobs.get.bind(blobs);
+	blobs.get = (key: string) => {
+		if (chunks.has(key.slice(key.lastIndexOf('/') + 1))) throw new Error('storage is down for this chunk');
+		return get(key);
+	};
+	try {
+		return await run();
+	} finally {
+		blobs.get = get;
+	}
+}
+/** An answer as the phone held it before the server read its bases: none read on the way. */
+async function heldAnswer(id: string): Promise<Answer> {
+	const vault = core as unknown as { basesRead: boolean };
+	const was = vault.basesRead;
+	vault.basesRead = true;
+	try {
+		return await answer(id);
+	} finally {
+		vault.basesRead = was;
+	}
+}
+/** Bases left with no facts, as a server from before this one stored them, then the vault restarted. */
+const unread = (...paths: string[]) => {
+	for (const path of paths) {
+		sql().run('UPDATE files SET base_facts = NULL, base_hash = NULL WHERE file_id = ?', fileId(path));
+		core.subs.touched(fileId(path));
+	}
+	restart();
+};
 
 beforeAll(async () => {
 	world = new World(undefined, false, { startAt: Date.UTC(2026, 11, 18, 12) });
@@ -130,11 +174,8 @@ test("a base's facts never reach sharing rules: a rule on a property named views
 
 test('a base stored before bases were read gets its facts at the next subscribe, once', async () => {
 	const calendar = fileId('Calendar/Calendar.base');
-	// As a server before this one left it, and as a restarted vault finds it.
-	sql().run('UPDATE files SET base_facts = NULL, base_hash = NULL WHERE file_id = ?', calendar);
-	(core as unknown as { basesRead: boolean }).basesRead = false;
-	core.subs.touched(calendar);
-	expect(itemAt((await answer('bases')).items, 'Calendar/Calendar.base').props).toEqual({});
+	unread('Calendar/Calendar.base');
+	expect(itemAt((await heldAnswer('bases')).items, 'Calendar/Calendar.base').props).toEqual({});
 	// Any subscribe reads it, before answering.
 	await subscribe({ id: 'other', filter: 'file.inFolder("Calendar")' });
 	const read = await answer('bases');
@@ -153,11 +194,123 @@ test('facts read from other content than the base has now are never served, and 
 	// An older server (after a rollback) stored new content without reading it.
 	sql().run("UPDATE files SET base_hash = 'older-content' WHERE file_id = ?", calendar);
 	core.subs.touched(calendar);
-	expect(itemAt((await answer('bases')).items, 'Calendar/Calendar.base').props).toEqual({});
+	expect(itemAt((await subscribe({ id: 'bases-raw', filter: 'file.ext == "base"', props: ['views'] })).items, 'Calendar/Calendar.base').props).toEqual({});
 	expect(core.files.basesToRead(100).map((b) => b.fileId)).toEqual([calendar]);
-	(core as unknown as { basesRead: boolean }).basesRead = false;
+	restart();
 	await subscribe({ id: 'other', filter: 'file.inFolder("Calendar")' });
 	expect(viewsOf(itemAt((await answer('bases')).items, 'Calendar/Calendar.base'))[0].name).toBe('Main Calendar');
+});
+
+test('an app that only asks for changes since gets bases the server reads after an update', async () => {
+	// Registered while the server couldn't read bases: the phone holds them with no views.
+	unread(`${FAMILY}/Family.base`, 'Calendar/Calendar.base');
+	const held = await heldAnswer('bases');
+	expect(itemAt(held.items, `${FAMILY}/Family.base`).props).toEqual({});
+	// The server is updated (a restarted vault), and the phone asks only for what changed since.
+	const changes = await answer('bases', held.version);
+	expect(changes.since).toBe(held.version);
+	expect(paths(changes.items).sort()).toEqual(['Calendar/Calendar.base', `${FAMILY}/Family.base`]);
+	expect(viewsOf(itemAt(changes.items, `${FAMILY}/Family.base`)).map((v) => v.name)).toEqual(['Overview', 'Family', 'Family birthdays']);
+	// Every base read: the next answer reads nothing and carries nothing new.
+	const quiet = await answer('bases', (await answer('bases')).version);
+	expect(quiet.items).toEqual([]);
+});
+
+test('more bases than one batch are read over the next answers, 20 at a time', async () => {
+	const many = MANY;
+	for (const path of many) laptop.fs.put(path, `views:\n  - type: table\n    name: ${path.slice(-8, -5)}\n`);
+	await world.settle();
+	unread(...many);
+	const start = (await heldAnswer('bases')).version;
+	const viewed = (a: Answer) => a.items.filter((i) => many.includes(i.path) && viewsOf(i)?.length === 1).length;
+	const first = await answer('bases', start);
+	expect(viewed(first)).toBe(20);
+	const second = await answer('bases', first.version);
+	expect(viewed(second)).toBe(5);
+	expect(core.basesToRead()).toEqual([]);
+	expect(viewed(await answer('bases'))).toBe(25);
+});
+
+test("a base that can't be read doesn't hold back the others, and is tried again after a restart", async () => {
+	const [bad, good] = [MANY[0], MANY[1]];
+	unread(bad, good);
+	await failingChunks(new Set([chunkOf(bad)]), async () => {
+		const a = await answer('bases', (await heldAnswer('bases')).version);
+		expect(paths(a.items)).toEqual([good]);
+		// Left out from now on, so nothing stalls behind it.
+		expect(core.basesToRead()).toEqual([]);
+	});
+	restart();
+	const again = await answer('bases', (await heldAnswer('bases')).version);
+	expect(paths(again.items)).toEqual([bad]);
+});
+
+test('a whole batch of bases that fail never stalls the ones after it', async () => {
+	unread(...MANY);
+	await failingChunks(new Set(MANY.slice(0, 20).map(chunkOf)), async () => {
+		const first = await answer('bases', (await heldAnswer('bases')).version);
+		expect(first.items).toEqual([]);
+		const second = await answer('bases', first.version);
+		expect(paths(second.items).sort()).toEqual(MANY.slice(20));
+	});
+	restart();
+	await answer('bases');
+	expect(core.basesToRead()).toEqual([]);
+});
+
+test('a base whose facts fail to store is left out, and the others are stored', async () => {
+	const family = fileId(`${FAMILY}/Family.base`);
+	unread(`${FAMILY}/Family.base`, 'Calendar/Calendar.base');
+	const files = core.files as unknown as { storeBaseFacts(id: string, hash: string, facts: string): boolean };
+	const store = files.storeBaseFacts.bind(files);
+	files.storeBaseFacts = (id, hash, facts) => {
+		if (id === family) throw new Error('a bug storing this base');
+		return store(id, hash, facts);
+	};
+	try {
+		const a = await answer('bases', (await heldAnswer('bases')).version);
+		expect(paths(a.items)).toEqual(['Calendar/Calendar.base']);
+		expect(core.basesToRead()).toEqual([]);
+	} finally {
+		files.storeBaseFacts = store;
+	}
+	restart();
+	expect(paths((await answer('bases', (await heldAnswer('bases')).version)).items)).toEqual([`${FAMILY}/Family.base`]);
+});
+
+test('facts the Worker read from older content never replace newer ones', async () => {
+	const family = fileId(`${FAMILY}/Family.base`);
+	const before = sql().all<{ base_facts: string; base_hash: string }>('SELECT base_facts, base_hash FROM files WHERE file_id = ?', family)[0];
+	core.setBaseFacts([{ fileId: family, hash: 'content-from-before-an-edit', facts: JSON.stringify({ error: 'stale' }) }]);
+	expect(sql().all<{ base_facts: string; base_hash: string }>('SELECT base_facts, base_hash FROM files WHERE file_id = ?', family)[0]).toEqual(before);
+});
+
+test('once every base is read, the vault stops looking until it restarts', async () => {
+	const calendar = 'Calendar/Calendar.base';
+	await answer('bases');
+	expect(core.basesToRead()).toEqual([]);
+	// Left unread by someone else meanwhile (an older server): not looked for again while this vault runs.
+	sql().run('UPDATE files SET base_facts = NULL, base_hash = NULL WHERE file_id = ?', fileId(calendar));
+	core.subs.touched(fileId(calendar));
+	const held = await answer('bases');
+	expect(itemAt(held.items, calendar).props).toEqual({});
+	expect(paths((await answer('bases', held.version)).items)).toEqual([]);
+	restart();
+	expect(paths((await answer('bases', held.version)).items)).toEqual([calendar]);
+});
+
+test('a base too large to read, or whose facts would be, keeps none', async () => {
+	// Over the limit as text, though its facts would be small.
+	laptop.fs.put(`${FAMILY}/Big.base`, `views: []\n# ${'x'.repeat(300_000)}\n`);
+	// Small as text, but its aliases repeat one long view into far more than the limit.
+	const long = 'v'.repeat(30_000);
+	laptop.fs.put(`${FAMILY}/Aliased.base`, `x: &v [{ name: "${long}" }]\nviews: [${Array(12).fill('*v').join(', ')}]\n`);
+	await world.settle();
+	const a = await answer('bases');
+	expect(itemAt(a.items, `${FAMILY}/Big.base`).props).toEqual({});
+	expect(itemAt(a.items, `${FAMILY}/Aliased.base`).props).toEqual({});
+	const stored = sql().all<{ path: string; base_facts: string }>("SELECT path, base_facts FROM files WHERE path LIKE '%Big.base' OR path LIKE '%Aliased.base' ORDER BY path");
+	expect(stored.map((r) => r.base_facts)).toEqual([JSON.stringify({ error: 'too-large' }), JSON.stringify({ error: 'too-large' })]);
 });
 
 test('file.fullname is the name with its extension; an unknown file field is refused when subscribing', async () => {
@@ -190,8 +343,12 @@ test('lenient: a leaf that fails for one note lets it through, and is named on e
 	expect(a.skipped).toEqual([leaf]);
 	expect((await answer('p')).skipped).toEqual([leaf]);
 	expect((await answer('p', a.version)).skipped).toEqual([leaf]);
-	// Kept with the subscription, for a vault that restarts.
+	// Kept with the subscription: a restarted vault (its compiled subscriptions gone) still names it.
 	expect(sql().all<{ skipped: string }>("SELECT skipped FROM subscriptions WHERE device_id = ? AND sub_id = 'p'", phoneInfo.deviceId)[0].skipped).toBe(JSON.stringify([leaf]));
-	// Registered again: it starts over, and finds it again.
+	(core.subs as unknown as { compiled: Map<string, unknown> }).compiled.clear();
+	expect((await answer('p')).skipped).toEqual([leaf]);
+	// Registered again: it starts over, and finds it again where it still fails...
 	expect((await subscribe({ id: 'p', filter, lenient: true })).skipped).toEqual([leaf]);
+	// ...and names nothing where it doesn't.
+	expect((await subscribe({ id: 'p', filter: { and: ['file.inFolder("Calendar")', leaf] }, lenient: true })).skipped).toEqual([]);
 });

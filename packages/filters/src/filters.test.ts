@@ -132,7 +132,7 @@ test("the companion app's calendar window: || and a date minus a duration, from 
 
 describe('file fields', () => {
 	test('a file field the server can\'t read is refused when parsed, in rules and subscriptions alike', () => {
-		for (const src of ['file.fullnam == "x"', 'file.ctime > 0', 'file.backlinks.contains("x")', 'file.Name == "x"', 'this.file.ctime > 0']) {
+		for (const src of ['file.fullnam == "x"', 'file.ctime > 0', 'file.backlinks.contains("x")', 'file.CTime > 0', 'this.file.ctime > 0']) {
 			for (const use of ['rule', 'subscription'] as const) {
 				const r = parseFilter(src, use);
 				expect(r.ok).toBe(false);
@@ -141,6 +141,11 @@ describe('file fields', () => {
 		}
 		for (const field of ['file', 'name', 'basename', 'fullname', 'path', 'folder', 'ext', 'size', 'mtime', 'tags', 'links', 'embeds', 'properties'])
 			expect(parseFilter(`file.${field}`, 'subscription').ok).toBe(true);
+	});
+	test("a file field's name reads in any letter case, as in Obsidian", () => {
+		expect(parseFilter('file.Name == "Plan.md"', 'rule').ok).toBe(true);
+		expect(matches(ok('file.Name == "Plan.md"'), file('Work/Plan.md'))).toBe(true);
+		expect(matches(ok('this.file.EXT == "md"'), file('a.png'), { this: file('Work/Plan.md') })).toBe(true);
 	});
 	test('file.name keeps its older reading unless asked to read as Obsidian does', () => {
 		const plan = file('Work/Plan.md');
@@ -258,5 +263,81 @@ describe('lenient filters', () => {
 	test('a skipped part never makes a filter depend on the date', () => {
 		expect(dependsOnTime(lenient({ and: ['formula.x', 'file.inFolder("A")'] }))).toBe(false);
 		expect(dependsOnTime(lenient({ and: ['formula.x', 'x < today()'] }))).toBe(true);
+	});
+});
+
+/**
+ * Each rule of Obsidian 1.15.1's own Bases code that the server follows when reading leniently (evaluate.ts,
+ * "Reading as Obsidian does"): the answer matches Obsidian's where the server is sure, else the leaf is skipped.
+ * Every row also states the strict answer, which stays as it always was.
+ */
+describe('read as Obsidian 1.15.1 does', () => {
+	const ctx = { now: Date.UTC(2026, 11, 9, 12), zoneOffset: 60 };
+	const props = (path: string, properties: Record<string, unknown> = {}, tags: string[] = []) => file(path, { properties, tags });
+	const lenient = (source: string) => {
+		const r = parseFilter({ and: [source] }, 'subscription', { lenient: true });
+		if (!r.ok) throw new Error(r.error.error);
+		return r.value;
+	};
+	type Row = [source: string, at: FilterFile, lenient: boolean | 'skipped', strict: boolean];
+	const rows: Row[] = [
+		// The review's five: each one dropped a note Obsidian shows.
+		['file.inFolder("/Calendar")', props('Calendar/a.md'), true, false],
+		['file.inFolder("/")', props('Notes/a.md'), true, false],
+		['!file.hasProperty("status")', props('a.md', { Status: 'x' }), true, false],
+		['!file.inFolder("archive")', props('Archive/a.md'), true, false],
+		['!note.Count.isEmpty()', props('a.md', { Count: 0 }), true, false],
+		// inFolder: slashes as Obsidian folds them, letter case counts.
+		['file.inFolder("Calendar//")', props('Calendar/a.md'), true, false],
+		['file.inFolder("")', props('a.md'), true, true],
+		['file.inFolder("calendar")', props('Calendar/a.md'), false, true],
+		// A list's contains: letter case counts; tags match any case and nested ones.
+		['!note.Owners.contains("arthur")', props('a.md', { Owners: ['Arthur'] }), true, false],
+		['note.Owners.containsAny(["Basia", "Arthur"])', props('a.md', { Owners: ['Arthur'] }), true, false],
+		['file.tags.contains("PROJECT")', props('a.md', {}, ['project/x']), true, false],
+		['note.tags.contains("Work")', props('a.md', { tags: ['work'] }), true, true],
+		// Text: contains ignores case, but never contains ""; startsWith and endsWith mind case.
+		['note.Title.contains("")', props('a.md', { Title: 'x' }), false, true],
+		['!file.ext.endsWith("MD")', props('a.md'), true, false],
+		// isEmpty by type.
+		['note.Missing.isEmpty()', props('a.md'), true, true],
+		['note.Title.isEmpty()', props('a.md', { Title: '' }), true, true],
+		// A note's date text is a date: equal to its text, to date(), and by day when either has no time.
+		['note.Born == "1960-03-02"', props('a.md', { Born: '1960-03-02' }), true, true],
+		['note.When == "2026-12-09"', props('a.md', { When: '2026-12-09T10:00' }), true, false],
+		['note.Day == today()', props('a.md', { Day: '2026-12-09' }), true, true],
+		['note.Start >= today() - "400d"', props('a.md', { Start: '2025-11-05' }), true, true],
+		// Arithmetic: a missing value makes null (never more than a date); + with text joins text.
+		['today() + note.Period > date("2000-01-01")', props('a.md'), false, false],
+		['note.A + "x" == "1x"', props('a.md', { A: 1 }), true, false],
+		['today() + "3 fortnights" > date("2000-01-01")', props('a.md'), 'skipped', false],
+		// == is loose between texts, numbers and yes/no; a missing value is never less or more.
+		['note.Flag == 1', props('a.md', { Flag: true }), true, false],
+		['note.Missing < 5', props('a.md'), false, false],
+		['note.Name > "M"', props('a.md', { Name: 'Zed' }), true, true],
+		// What the server can't answer as Obsidian would: skipped (true here, under no not).
+		['file.hasLink("Mum")', props('a.md'), 'skipped', false],
+		['note.Mum == "x"', props('a.md', { Mum: '[[Mum]]' }), 'skipped', false],
+		['note.Site == "x"', props('a.md', { Site: 'https://x.dk' }), 'skipped', false],
+		['note.At > today()', props('a.md', { At: '2026-12-09T10:00+01:00' }), 'skipped', true],
+		['note.Born > 5', props('a.md', { Born: '1960-03-02' }), 'skipped', false],
+		['now() - "1h" > note.At', props('a.md', { At: '2026-12-09T10:00' }), 'skipped', true],
+		['note.Title.length() > 0', props('a.md', { Title: 'x' }), 'skipped', true],
+		['note.Meta == "x"', props('a.md', { Meta: { a: 1 } }), 'skipped', false],
+		['file.links.contains("x")', props('a.md'), 'skipped', false],
+		['date("9 December 2026") < today()', props('a.md'), 'skipped', false]
+	];
+	for (const [source, at, wanted, strict] of rows) {
+		test(`${source} → ${wanted} (strict: ${strict})`, () => {
+			const got = matchesLenient(lenient(source), at, ctx);
+			if (wanted === 'skipped') expect(got).toEqual({ value: true, thrown: [source] });
+			else expect(got).toEqual({ value: wanted, thrown: [] });
+			expect(matches(ok(source), at, ctx)).toBe(strict);
+		});
+	}
+	test('a skipped leaf under not counts false, so the note stays', () => {
+		const ast = parseFilter({ not: ['file.hasLink("Mum")'] }, 'subscription', { lenient: true });
+		if (!ast.ok) throw new Error(ast.error.error);
+		expect(matchesLenient(ast.value, props('a.md'), ctx)).toEqual({ value: true, thrown: ['file.hasLink("Mum")'] });
 	});
 });

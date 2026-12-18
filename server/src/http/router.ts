@@ -55,7 +55,7 @@ import { setupPage, timingSafeEqual, type ServerSetup } from './claim';
 import { SERVER_VERSION } from '../version';
 import { attachment, deviceFamily, joinPage, readyVault } from './join';
 import { OXIDIAN_CODE_FILES } from '../core/vault';
-import { BASE_READ_MAX, isBasePath, readBaseFacts } from '../core/base-facts';
+import { BASE_READ_MAX, baseFactsText, isBasePath, TOO_LARGE } from '../core/base-facts';
 import type { BaseToRead, WorkerBaseFacts, WorkerFacts } from '../core/files';
 
 export interface VaultStub {
@@ -341,17 +341,18 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true, autoUpdate: req.on });
 	}
 	if (method === 'POST' && rest === 'subscriptions') {
-		const req = await body<{ sub: unknown }>(SubscribeRequest);
-		// Before the answer, so a subscription asking for bases gets the views of ones stored before bases were read.
-		await readStoredBases(platform, vaultId, call);
-		return json(await call('subscribe', p, req.sub));
+		const req = await body<{ sub: { id: string } }>(SubscribeRequest);
+		return json(await answerReadingBases(platform, vaultId, vault, 'subscribe', [p, req.sub], [p, req.sub.id, '', undefined]));
 	}
 	const sub = /^subscriptions\/([A-Za-z0-9_-]{1,64})$/.exec(rest);
 	if (sub && method === 'GET') {
 		// `since`: the version the app has; only what changed since comes back, when the server can tell.
 		const since = url.searchParams.get('since');
 		const sinceVersion = since !== null && /^\d{1,12}$/.test(since) ? Number(since) : undefined;
-		return json(await call('subscription', p, sub[1], url.searchParams.get('cursor') ?? '', sinceVersion));
+		const cursor = url.searchParams.get('cursor') ?? '';
+		const args = [p, sub[1], cursor, sinceVersion];
+		// A later page reads none: reading changes the answer, which would void its cursor.
+		return json(await answerReadingBases(platform, vaultId, vault, 'subscription', args, cursor ? null : args));
 	}
 	if (sub && method === 'DELETE') {
 		await call('unsubscribe', p, sub[1]);
@@ -467,30 +468,55 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
  * it's over BASE_READ_MAX (never read), a chunk is missing, or it isn't a YAML mapping.
  */
 async function storedBaseText(platform: Platform, vaultId: string, size: number, chunks: { hash: string; size: number }[]): Promise<string> {
-	if (size > BASE_READ_MAX) return JSON.stringify({ error: 'too-large' });
+	if (size > BASE_READ_MAX) return TOO_LARGE;
 	const bytes = await readChunks(platform, vaultId, chunks);
 	if (!bytes) return JSON.stringify({ error: 'missing' });
-	return JSON.stringify(readBaseFacts(new TextDecoder().decode(bytes)));
+	return baseFactsText(new TextDecoder().decode(bytes));
 }
 
 /**
- * @description Reads the facts of bases stored without them (from before the server read bases, or changed by an
- *   older server after a rollback), a batch per call, and hands them to the vault. Once none are left the vault
- *   answers without looking, so this costs one call per subscribe.
- *   → GOTCHA: only `POST subscriptions` calls this. A subscription made over a socket (`subscribe` message) goes
- *     straight to the vault; its bases get their facts once anyone subscribes over HTTP, as the companion app does.
- * @param call - the route's vault call (`basesToRead`, `setBaseFacts` take no principal)
+ * @description A subscription's answer (`subscribe`, or `subscription` for one already registered), first reading
+ *   the bases the vault says are due: stored before the server read bases, or changed by an older server after a
+ *   rollback. The vault names them on the answer itself (rpc.ts `callCore`, at most BASES_PER_READ), and once
+ *   none are left it stops looking, so an answer then costs nothing more. Reading tells the subscriptions holding
+ *   those bases, so the answer asked for again carries them, a changes-since answer included; a vault with more
+ *   bases than one batch gets the rest over the next answers.
+ *   → GOTCHA: a subscription made over a socket (`subscribe` message) goes straight to the vault and reads none;
+ *     its bases' facts reach it as changes once any answer over HTTP has read them, as the companion app's do.
+ * @param again - the `subscription` call that answers after reading; null to read nothing (a later page)
  */
-async function readStoredBases(platform: Platform, vaultId: string, call: (name: RpcMethod, ...args: unknown[]) => Promise<unknown>): Promise<void> {
+async function answerReadingBases(
+	platform: Platform,
+	vaultId: string,
+	vault: VaultStub,
+	method: 'subscribe' | 'subscription',
+	args: unknown[],
+	again: unknown[] | null
+): Promise<unknown> {
+	const first = await vault.call(method, args);
+	if (!first.ok) throw new SyncError(first.code, undefined, first.detail);
+	if (!first.bases?.length || !again) return first.value;
+	const read = await Promise.all(first.bases.map((b) => readBase(platform, vaultId, b)));
+	const stored = await vault.call('setBaseFacts', [read]);
+	if (!stored.ok) {
+		// REPORT: the answer stands as it was (its bases without views, as before bases were read); the vault
+		// stored nothing, so the next answer offers the same bases again.
+		console.error(`[oxidian-server] storing the facts of stored bases in vault ${vaultId} failed: ${stored.code}`);
+		return first.value;
+	}
+	const answer = await vault.call('subscription', again);
+	if (!answer.ok) throw new SyncError(answer.code, undefined, answer.detail);
+	return answer.value;
+}
+
+/** One due base read from R2; facts null when storage failed for it, so the vault moves on to the others. */
+async function readBase(platform: Platform, vaultId: string, base: BaseToRead): Promise<{ fileId: string; hash: string; facts: string | null }> {
 	try {
-		const due = (await call('basesToRead')) as BaseToRead[];
-		if (!due.length) return;
-		const read = await Promise.all(due.map(async (b) => ({ fileId: b.fileId, hash: b.hash, facts: await storedBaseText(platform, vaultId, b.size, b.chunks) })));
-		await call('setBaseFacts', read);
+		return { fileId: base.fileId, hash: base.hash, facts: await storedBaseText(platform, vaultId, base.size, base.chunks) };
 	} catch (e) {
-		// REPORT: storage or the vault failed mid-read. The subscription is still answered (its bases show without
-		// views, as before bases were read), and the next subscribe tries again: the vault marks nothing as read.
-		console.error(`[oxidian-server] reading stored bases of vault ${vaultId} failed`, e);
+		// REPORT: storage failed for this base; the vault leaves it out until it restarts, and reads the rest.
+		console.error(`[oxidian-server] reading base ${base.fileId} of vault ${vaultId} failed`, e);
+		return { fileId: base.fileId, hash: base.hash, facts: null };
 	}
 }
 

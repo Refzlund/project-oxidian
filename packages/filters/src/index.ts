@@ -106,10 +106,13 @@ function readsAsObsidian(expr: Expr): boolean {
 	return ok;
 }
 
-/** The `file.…` field a name reads (`file.name`, `this.file.name` → `name`), or null when it reads none. */
+/**
+ * The `file.…` field a name reads (`file.name`, `this.file.Name` → `name`), or null when it reads none. In lower
+ * case: Obsidian reads a file's fields in any letter case, and so does the evaluator.
+ */
 function fileFieldOf(path: readonly string[]): string | null {
-	if (path[0] === 'file') return path[1] ?? null;
-	if (path[0] === 'this' && path[1] === 'file') return path[2] ?? null;
+	if (path[0] === 'file') return path[1]?.toLowerCase() ?? null;
+	if (path[0] === 'this' && path[1] === 'file') return path[2]?.toLowerCase() ?? null;
 	return null;
 }
 
@@ -171,16 +174,16 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
 }
 
 /**
- * @description Matches a lenient filter (see parseFilter) so the answer is never narrower than what Obsidian
- *   shows: a skipped part, and a leaf that throws for this file, count as true where an even number of `not`s
- *   surround them and false where an odd number do. and/or only grow with their parts and `not` flips, so a part
- *   that might be wrong can only let more files through.
+ * @description Matches a lenient filter (see parseFilter) with `obsidian` on (EvalContext): every leaf is either
+ *   answered by Obsidian 1.15.1's own rules (evaluate.ts, "Reading as Obsidian does"), or throws for this file,
+ *   which includes every case the evaluator isn't sure of. A skipped part, and a leaf that throws, count as true
+ *   where an even number of `not`s surround them and false where an odd number do. and/or only grow with their
+ *   parts and `not` flips, so the answer holds every file Obsidian would show, and maybe more.
  *   → GOTCHA: "true under and/or, false under not" is the one-level case; `not` inside `not` is true again,
  *     else `{not: [{not: [x]}]}` would drop files Obsidian shows.
- *   → NOTE: the superset holds over the leaves the server evaluates as Obsidian does. It reads with
- *     `obsidian` on (EvalContext), but not every method matches Obsidian 1.15 in every detail (`isEmpty` of
- *     the number 0 is true here and false there; a list's `contains` ignores letter case here, unchecked
- *     there): under a `!` or `not` such a leaf can still drop a file Obsidian shows.
+ *   → NOTE: the rules were read from Obsidian 1.15.1's code; a later Obsidian may change them. And the claim
+ *     stands on the server reading a note's properties and tags as Obsidian does. Within a leaf, a `!` needs
+ *     no care: the whole leaf is answered exactly or counted as above.
  * @param ctx - as for `matches`; `obsidian` is set here
  * @returns whether the file matches, and the sources of the leaves that threw for it (each counted as above)
  */

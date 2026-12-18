@@ -184,12 +184,14 @@ export const SubscriptionSchema = v.object({
 	 */
 	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10))),
 	/**
-	 * Follow an Obsidian view's filter as closely as the server can, never narrower (server 0.1.35+): a part it
-	 * can't evaluate as Obsidian does (doesn't parse; uses `formula.…`, `this`, an unknown function, method or
-	 * file field, or a path into a value such as `note.Born.year`), and a part that fails for one file, counts as
-	 * true, or false inside an odd number of `not`s, so the answer is a superset of the view's. `file.name` reads
-	 * as Obsidian's (`Plan` for `Plan.md`). The answer lists what it skipped (`skipped`). Absent or false: strict,
-	 * as before, where such a filter is refused. Older servers drop the key and stay strict.
+	 * Follow an Obsidian view's filter (server 0.1.35+). Each leaf is answered by Obsidian 1.15.1's own rules
+	 * (`file.name` is `Plan` for `Plan.md`, letter case counts where Obsidian's does, a note's `2026-12-09` is a
+	 * date), or skipped: a leaf that doesn't parse, uses `formula.…`, `this`, an unknown function, method or file
+	 * field, or a path into a value (`note.Born.year`), and one the server can't answer as Obsidian would for some
+	 * file (a link, a time zone, `hasLink`), counts as true, or false inside an odd number of `not`s. So the answer
+	 * holds every note the view shows in Obsidian 1.15.1, and maybe more, as far as the server reads a note's
+	 * properties and tags as Obsidian does. The answer lists what it skipped (`skipped`). Absent or false:
+	 * strict, as before, where such a filter is refused. Older servers drop the key and stay strict.
 	 */
 	lenient: v.optional(v.boolean())
 });

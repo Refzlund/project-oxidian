@@ -1,4 +1,5 @@
 import { isErrorCode, SyncError, type ErrorCode, type Principal } from '@oxidian/protocol';
+import type { BaseToRead } from './files';
 import type { VaultCore } from './vault';
 
 /** The vault methods the Worker may call. Anything else is refused, so the RPC surface is this list. */
@@ -64,7 +65,6 @@ export const RPC_METHODS = [
 	'unpair',
 	'reportReminders',
 	'reminderStatus',
-	'basesToRead',
 	'setBaseFacts'
 ] as const;
 
@@ -86,13 +86,19 @@ const WIDGET = new Set<string>([
 	'reportReminders'
 ]);
 /**
- * The Worker's own upkeep, called with no principal and never on a device's behalf: reading the facts of bases
- * stored before the server read them (router `readStoredBases`). Reachable only through the Worker, as every
+ * The Worker's own upkeep, called with no principal and never on a device's behalf: storing the facts of bases
+ * stored before the server read them (router `answerReadingBases`). Reachable only through the Worker, as every
  * method here is; what a device's request may do is decided by the route that calls them.
  */
-const INTERNAL = new Set<string>(['basesToRead', 'setBaseFacts']);
-/** `detail`: what a refusal carries besides its code (`changed`: the current values). */
-export type RpcReply = { ok: true; value: unknown } | { ok: false; code: ErrorCode; detail?: unknown };
+const INTERNAL = new Set<string>(['setBaseFacts']);
+/** Answers that carry the bases due for reading (`bases`), so the Worker reads them without asking separately. */
+const CARRY_BASES = new Set<string>(['subscribe', 'subscription']);
+/**
+ * `detail`: what a refusal carries besides its code (`changed`: the current values). `bases`: on a subscription
+ * answer, bases whose facts the Worker should read and store (`setBaseFacts`); for the Worker alone, never sent
+ * on to a device (it names files the device may not see).
+ */
+export type RpcReply = { ok: true; value: unknown; bases?: BaseToRead[] } | { ok: false; code: ErrorCode; detail?: unknown };
 
 /** Errors don't keep their class across a Durable Object call, so replies carry the code instead. */
 export function callCore(core: VaultCore, method: string, args: unknown[]): RpcReply {
@@ -104,7 +110,11 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
 		if (typeof vault === 'string') core.rememberVault(vault);
 		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
-		return { ok: true, value: fn.apply(core, args) ?? null };
+		const value = fn.apply(core, args) ?? null;
+		// Asked on every answer, free once none are left (the vault stops looking): so an app that only ever asks
+		// for changes since still gets bases stored before the server read them.
+		const bases = CARRY_BASES.has(method) ? core.basesToRead() : [];
+		return bases.length ? { ok: true, value, bases } : { ok: true, value };
 	} catch (e) {
 		// Only `changed` sends its detail on: other details are for the server's own log, never the device.
 		if (e instanceof SyncError) return e.code === 'changed' ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };

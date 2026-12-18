@@ -380,26 +380,45 @@ export class VaultCore {
 
 	/** No base is left to read since this object started (`basesToRead`): new uploads bring their facts along. */
 	private basesRead = false;
+	/** Bases (`fileId:hash`) that failed to read since this object started: left out until it restarts. */
+	private readonly basesFailed = new Set<string>();
 
 	/**
-	 * @description Bases whose facts the Worker should read from storage (`setBaseFacts`), a batch at a time; empty
-	 *   once none are left, and then without asking the database again until the object restarts (an older server
-	 *   after a rollback may have changed one; the next start finds it). The Worker's own upkeep: no principal.
+	 * @description Bases whose facts the Worker should read from storage (`setBaseFacts`), a batch at a time: the
+	 *   Worker asks along with every subscription answer (rpc.ts `callCore`). Empty once none are left, and then
+	 *   without asking the database again until the object restarts (an older server after a rollback may have
+	 *   changed one; the next start finds it). Ones that failed to read are left out until then.
 	 */
 	basesToRead(): BaseToRead[] {
 		if (this.basesRead) return [];
-		const due = this.files.basesToRead(BASES_PER_READ);
+		const due = this.files.basesToRead(BASES_PER_READ, this.basesFailed);
 		if (!due.length) this.basesRead = true;
 		return due;
 	}
 
 	/**
 	 * @description Stores base facts the Worker read (`basesToRead`): each where the base still has the content
-	 *   they were read from. Subscriptions holding a base whose facts changed are told, as for any change to it.
-	 * @param read - per base: its id, the content hash read, and the stored text (base-facts.ts)
+	 *   they were read from. Subscriptions holding a base whose facts changed are told, as for any change to it,
+	 *   so a changes-since answer carries it. A base the Worker couldn't read (`facts` null), or that fails here,
+	 *   is left out of later batches; the others go on.
+	 * @param read - per base: its id, the content hash read, and the stored text (base-facts.ts), or null
 	 */
-	setBaseFacts(read: { fileId: string; hash: string; facts: string }[]): void {
-		for (const r of read) if (this.files.storeBaseFacts(r.fileId, r.hash, r.facts)) this.subs.touched(r.fileId);
+	setBaseFacts(read: { fileId: string; hash: string; facts: string | null }[]): void {
+		for (const r of read) {
+			const key = `${r.fileId}:${r.hash}`;
+			if (r.facts === null) {
+				this.basesFailed.add(key);
+				continue;
+			}
+			try {
+				if (this.files.storeBaseFacts(r.fileId, r.hash, r.facts)) this.subs.touched(r.fileId);
+			} catch (e) {
+				// REPORT: a bug with this one base; the rest of the batch is stored, and it isn't offered again
+				// until the object restarts, so it can't hold the others back.
+				console.error(`[oxidian-server] storing the facts of base ${r.fileId} failed`, e);
+				this.basesFailed.add(key);
+			}
+		}
 	}
 
 	/** The widget app's push token (or null): changes then wake it when it has no socket open. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { EMPTY_FACTS } from '@oxidian/protocol';
-import { isBasePath, readBaseFacts, storedBaseFacts } from '../src/core/base-facts';
+import { BASE_READ_MAX, baseFactsText, isBasePath, jsonWithin, readBaseFacts, storedBaseFacts } from '../src/core/base-facts';
 
 /**
  * A base's YAML read into facts (base-facts.ts), on the owner's own two bases (fixtures/, copied as they are in
@@ -78,5 +78,27 @@ describe('stored facts', () => {
 	test('a base is known by its extension, any case', () => {
 		expect(['a.base', 'A/B.BASE', 'x.Base'].map(isBasePath)).toEqual([true, true, true]);
 		expect(['a.md', 'base', 'a.base.md', '.base'].map(isBasePath)).toEqual([false, false, false, false]);
+	});
+});
+
+describe('facts too large to keep', () => {
+	test('a base whose aliases repeat into more than the limit keeps none', () => {
+		const long = 'v'.repeat(30_000);
+		const text = `x: &v [{ name: "${long}" }]\nviews: [${Array(12).fill('*v').join(', ')}]\n`;
+		expect(text.length).toBeLessThan(BASE_READ_MAX);
+		expect(baseFactsText(text)).toBe(JSON.stringify({ error: 'too-large' }));
+		expect(JSON.parse(baseFactsText('views: []\n'))).toEqual({ ...EMPTY_FACTS, properties: { views: [] } });
+	});
+	test('writing stops early once the estimate passes the limit', () => {
+		let read = 0;
+		const value: Record<string, string> = {};
+		for (let i = 0; i < 10_000; i++) Object.defineProperty(value, `k${i}`, { enumerable: true, get: () => (read++, 'x'.repeat(100)) });
+		expect(jsonWithin(value, 50_000)).toBeNull();
+		expect(read).toBeLessThan(1_000);
+	});
+	test('the exact length decides what the estimate misses: escapes', () => {
+		const quotes = '"'.repeat(60_000);
+		expect(jsonWithin({ q: quotes }, 100_000)).toBeNull();
+		expect(jsonWithin({ q: 'x'.repeat(60_000) }, 100_000)).not.toBeNull();
 	});
 });
