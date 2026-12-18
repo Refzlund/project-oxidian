@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
 import { FilterEvalError, type FilterFile } from '../evaluate';
-import { matchesLenient, parseFilter, skippedLeaves, WorkBudget, type FilterVault } from '../index';
+import { formulaValues, matchesLenient, parseFilter, skippedLeaves, WorkBudget, type FilterVault } from '../index';
 import { Entry, Evaluation, evaluateBases } from './evaluate';
 import { parseBases } from './parse';
 import { BasesError, BValue } from './values';
+import { metered } from './work';
 
 /*
 	The oracle: Bases expressions with the value Obsidian 1.15.1 gives, each worked out BY HAND from its app
@@ -222,6 +223,7 @@ const ROWS: [source: string, expected: string][] = [
 	['"a".repeat(10).replace("a", "x".repeat(200000)).length', 'unsure'],
 	['"a".repeat(1000).replace(/a/g, "x".repeat(2000)).length', 'unsure'],
 	['("a".repeat(600000).split("") + "a".repeat(600000).split("")).length', 'unsure'],
+	['("x".repeat(600000) + "x".repeat(600000)).length', 'unsure'],
 	['note.Title.length', 'Number:15'],
 	['"abc"[1]', 'String:b'],
 	['"abc".foo', 'throws'],
@@ -347,6 +349,16 @@ const ROWS: [source: string, expected: string][] = [
 	['/(a|aa)+b/.matches("aaaa")', 'unsure'],
 	// A repeat bound written long is still a repeat: this one and `a*` make two without a small bound.
 	['/a{0,1000000000000000000000}a*b/.matches("aaa")', 'unsure'],
+	// A back-reference or lookaround: their cost the shape can't bound.
+	['/(a)\\1/.matches("aa")', 'unsure'],
+	['/(?<n>a)\\k<n>/.matches("aa")', 'unsure'],
+	['/(?!a:)b/.matches("b")', 'unsure'],
+	['/(?<=a>)b/.matches("a>b")', 'unsure'],
+	['/(?<!a>)b/.matches("b")', 'unsure'],
+	// With `v`, a class may hold strings (here `a` or `aa`): not one character, so never run.
+	['/[\\q{a|aa}]+$/v.matches("aaa")', 'unsure'],
+	['/\\p{RGI_Emoji}+$/v.matches("x")', 'unsure'],
+	['/[a]+$/u.matches("aaa")', 'Boolean:true'],
 	['/a/.matches("b".repeat(1000))', 'Boolean:false'],
 	['/a/.matches("b".repeat(1001))', 'unsure'],
 	// A `y` expression without `g` starts where it last stopped, file after file in Obsidian.
@@ -638,19 +650,40 @@ describe("a note's links, answered only where both parsers read them alike", () 
 	});
 	test('a link to its own heading or block: Obsidian keeps it, the server drops it', () => {
 		expect(links('Jump to [[#Plan]].').empty).toBe('unsure');
-		expect(links('[[ ^block]]').empty).toBe('unsure');
+		expect(links('[[|x]]').empty).toBe('unsure');
+		expect(links('[[ ]]').empty).toBe('unsure');
 		expect(links('[top](#plan)').empty).toBe('unsure');
 		expect(value('file.embeds.isEmpty()', { at: at('![[#Plan]]') })).toBe('unsure');
 	});
 	test('an obsidian: address, which the server reads as a link to its file', () => {
 		expect(links('[r](obsidian://open?file=Barbara)', { links: ['Barbara'] }).barbara).toBe('unsure');
 	});
-	test('a note full of markdown destinations is looked through once, not again from each one', () => {
-		// Looked through again from each `](`, this text would take some 10 to the 10th steps.
-		expect(links(']('.repeat(100000)).empty).toBe('Boolean:true');
-		expect(links(']('.repeat(100000) + '%').empty).toBe('unsure');
-		expect(links('[a](b) [c](d%20e)').empty).toBe('unsure');
-		expect(links('[a](b) 50%').empty).toBe('Boolean:true');
+	test('a note full of links is looked through once, not again from each one', () => {
+		// Each looked through again from every `[[` or `](` would take some 10 to the 9th steps or more.
+		expect(links('[['.repeat(100000)).empty).toBe('Boolean:true');
+		expect(links('[[\n'.repeat(50000) + ']]').empty).toBe('Boolean:true');
+		expect(links('[[a]] '.repeat(50000), { links: ['a'] }).empty).toBe('Boolean:false');
+		expect(links('[w](https://example.org) '.repeat(50000)).empty).toBe('Boolean:true');
+	});
+	test('a target or address either reads differently, or drops and the other keeps', () => {
+		// The server takes `Re:` for an address and drops the link; Obsidian keeps it.
+		expect(links('Follow-up from [[Re: Budget]].').empty).toBe('unsure');
+		expect(links('![[ab:c.png]]').empty).toBe('unsure');
+		expect(links('[[TODO: plan|the plan]]').empty).toBe('unsure');
+		// A time in a name is no scheme: both keep it.
+		expect(links('[[Meeting 10:30]]', { links: ['Meeting 10:30'] }).empty).toBe('Boolean:false');
+		// Obsidian drops a backslash before a `|`, turns a no-break space into a space and normalizes letters.
+		expect(links('[[Barbara\\|B]]', { links: ['Barbara\\'] }).barbara).toBe('unsure');
+		expect(links('[[Bar\u00A0bara]]').empty).toBe('unsure');
+		expect(links('[[Cafe\u0301]]').empty).toBe('unsure');
+		expect(links('[[a [[b]]').empty).toBe('unsure');
+		expect(links('[[' + 'x'.repeat(4001) + ']]').empty).toBe('unsure');
+		// Any markdown link but one to an address with a scheme (both drop those), and a reference definition.
+		expect(links('[a](Info/People/Barbara.md)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
+		expect(links('[a](b(c)%zz)').empty).toBe('unsure');
+		expect(links('[a](mailto:x@example.org) and [b](<https://example.org/a b>)').empty).toBe('Boolean:true');
+		expect(links('See [a][ref].\n\n[ref]: Info/People/Barbara.md').empty).toBe('unsure');
+		expect(links('A note.[^1]\n\n[^1]: A footnote.').empty).toBe('Boolean:true');
 	});
 	test("a note's text is read once, however many questions ask about its links", () => {
 		let reads = 0;
@@ -672,9 +705,17 @@ describe("a note's links, answered only where both parsers read them alike", () 
 		expect(fm({ Meta: { who: '[[Barbara]]' } }, [])).toBe('unsure');
 		// Obsidian reads a markdown link; the server doesn't.
 		expect(fm({ Who: '[Barbara](Info/People/Barbara.md)' }, [])).toBe('unsure');
+		// The server drops a link to a "scheme" or to nothing; Obsidian keeps both.
+		expect(fm({ Related: '[[Re: Budget]]' }, [])).toBe('unsure');
+		expect(fm({ Related: '[[#Plan]]' }, [])).toBe('unsure');
+		// Below 32 lists, the server reads no link.
+		let deep: unknown = '[[Barbara]]';
+		for (let i = 0; i < 33; i++) deep = [deep];
+		expect(fm({ Deep: deep }, [])).toBe('unsure');
 	});
-	test('a file that is not a note has no links, with or without its text', () => {
+	test('a file that is not a note has no links, with or without its text; a canvas is unsure', () => {
 		expect(value('file.links.isEmpty()', { at: FAMILY_BASE })).toBe('Boolean:true');
+		expect(value('file.links.isEmpty()', { at: file('Calendar/Board.canvas', {}, { text: () => '{}' }) })).toBe('unsure');
 	});
 });
 
@@ -711,10 +752,17 @@ describe('the work a filter may do: past its budget a leaf is unsure', () => {
 		expect(run('[formula.big, formula.big].flat().length > 0')).toEqual({ value: true, thrown: ['[formula.big, formula.big].flat().length > 0'] });
 		expect(run('(formula.big + formula.big).length > 0')).toEqual({ value: true, thrown: ['(formula.big + formula.big).length > 0'] });
 	});
+	test('a regular expression costs its worst case, by the shape of its pattern', () => {
+		// About 47 000 units each, so two are past a file's budget.
+		answered('/a*b/.matches("a".repeat(1000)) == false');
+		unknown('/a*b/.matches("a".repeat(1000)) || /a*c/.matches("a".repeat(1000))');
+		// A bounded repeat lengthens each try: about 40 000 units each here, about 11 000 without its count.
+		unknown('/x{20}a*b/.matches("a".repeat(300)) || /x{20}a*c/.matches("a".repeat(300))');
+	});
 	test("reading a note's text for its links costs what loading the note does", () => {
 		const at = file('Calendar/Plan.md', {}, { text: () => '' });
-		expect(match('file.links.isEmpty()', { work: new WorkBudget(400) }, at)).toEqual({ value: true, thrown: ['file.links.isEmpty()'] });
-		expect(match('file.links.isEmpty()', { work: new WorkBudget(1000) }, at)).toEqual({ value: true, thrown: [] });
+		expect(match('file.links.isEmpty()', { work: new WorkBudget(4000) }, at)).toEqual({ value: true, thrown: ['file.links.isEmpty()'] });
+		expect(match('file.links.isEmpty()', { work: new WorkBudget(6000) }, at)).toEqual({ value: true, thrown: [] });
 	});
 	test("a size that is no number can't give work back or switch the budget off", () => {
 		unknown('"a".repeat(0 / 0).length == 0 && "a".repeat(10000).split("").reduce(acc + 1, 0) > 0');
@@ -747,5 +795,135 @@ describe("Obsidian's rewrite of a not of a lone not", () => {
 		const one = parseFilter({ not: [{ not: ['file.inFolder("Nowhere")'] }] }, 'subscription', { lenient: true });
 		if (!one.ok) throw new Error(one.error.error);
 		expect(matchesLenient(one.value, DINNER, ctx)).toEqual({ value: false, thrown: [] });
+	});
+	test('after Obsidian tidies the groups: an `and` or `or` of one part is that part, empty groups go', () => {
+		const skipped = (source: unknown) => {
+			const parsed = parseFilter(source, 'subscription', { lenient: true });
+			if (!parsed.ok) throw new Error(parsed.error.error);
+			return skippedLeaves(parsed.value);
+		};
+		const several = { not: ['file.inFolder("Calendar")', 'file.inFolder("Nowhere")'] };
+		const wrapped = { not: [{ and: [several] }] };
+		expect(skipped(wrapped)).toEqual([JSON.stringify(wrapped)]);
+		const besideEmpty = { not: [several, { or: [] }] };
+		expect(skipped(besideEmpty)).toEqual([JSON.stringify(besideEmpty)]);
+		// Not tidied into an `and`: a `not` of two parts, or of a `not` of one.
+		expect(skipped({ not: [several, 'file.inFolder("A")'] })).toEqual([]);
+		expect(skipped({ not: [{ and: [{ not: ['file.inFolder("A")'] }] }] })).toEqual([]);
+	});
+});
+
+describe('every step of work is charged, by what it costs', () => {
+	/** The work an expression is charged, with no budget to stop it; its value (or throw) doesn't matter here. */
+	const unitsOf = (source: string, o: Options = {}) => {
+		const expr = parseBases(source);
+		const ev = new Evaluation({ now: NOW, offsetAt: () => 60, vault: o.vault === undefined ? VAULT : o.vault, formulas: FORMULAS, thisFile: FAMILY_BASE });
+		const budget = new WorkBudget(1e12);
+		metered(budget, () => {
+			try {
+				evaluateBases(expr, new Entry(o.at ?? DINNER, ev), ev);
+			} catch (e) {
+				// RECOVER: an unsure or throwing expression was still charged for what it did.
+				if (!(e instanceof BasesError) && !(e instanceof FilterEvalError)) throw e;
+			}
+		});
+		return 1e12 - budget.left;
+	};
+	const N = 20_000;
+	/** A note with `n` properties, tags and unresolvable links (its text holding those links, plainly). */
+	const many = (n: number) => {
+		const names = Array.from({ length: n }, (_, i) => `k${i}`);
+		return file(
+			'Calendar/Many.md',
+			{ properties: Object.fromEntries(names.map((k, i) => [k, i])), tags: names, links: names },
+			{ text: () => names.map((k) => `[[${k}]]`).join(' ') }
+		);
+	};
+	const at = { at: many(N) };
+	// Each: the expression, one without the step it names, and the least that step must be charged.
+	const rows: [step: string, source: string, without: string, least: number, o?: Options][] = [
+		['containsAny, each text looked through', `"a".repeat(${N}).containsAny("b", "c", "d", "e", "f", "g", "h", "i")`, `"a".repeat(${N})`, (N * 8) / 256],
+		['containsAll, each text looked through', `"a".repeat(${N}).containsAll("a", "c", "d", "e", "f", "g", "h", "i")`, `"a".repeat(${N})`, (N * 8) / 256],
+		['split by text, the pieces made', `"a,".repeat(${N}).split(",")`, `"a,".repeat(${N})`, N + N / 16],
+		['map, each step', `"a".repeat(${N}).split("").map(1)`, `"a".repeat(${N}).split("")`, 3.5 * N],
+		['filter, each step', `"a".repeat(${N}).split("").filter(true)`, `"a".repeat(${N}).split("")`, 3.5 * N],
+		["an object's map, each step", 'file.properties.map(1)', 'file.properties', 3.5 * N, at],
+		["an object's keys", 'file.properties.keys()', 'file.properties', 1.8 * N, at],
+		['a call, each argument', `max(${'1, '.repeat(2000)}1)`, '1', 2 * 2000, {}],
+		['two lists compared', `"a".repeat(${N}).split("") == "a".repeat(${N}).split("")`, `"a".repeat(${N}).split("").length == "a".repeat(${N}).split("").length`, 0.9 * N],
+		["a file's tags looked through", 'file.tags.contains("zzz")', 'file.tags', 0.9 * N, at],
+		['title, each word', `"a ".repeat(${N}).title()`, `"a ".repeat(${N})`, N],
+		['reverse, each character', `"a".repeat(${N}).reverse()`, `"a".repeat(${N})`, N],
+		["a list's numbers", `"1".repeat(${N}).split("").map(number(value)).sum()`, `"1".repeat(${N}).split("").map(number(value))`, 0.9 * N],
+		["a list's dates", `"2026-01-01,".repeat(${N}).split(",").earliest()`, `"2026-01-01,".repeat(${N}).split(",")`, 0.9 * N],
+		['median, the sort', `"1".repeat(${N}).split("").map(number(value)).median()`, `"1".repeat(${N}).split("").map(number(value)).sum()`, 14 * N],
+		['unique, each item and each one alike', `"a".repeat(${N}).split("").unique()`, `"a".repeat(${N}).split("")`, 1.9 * N],
+		["hasLink, each of the file's links", 'file.hasLink("zzz")', 'file.links', 0.9 * N, at],
+		['each link followed', 'file.hasLink("Barbara")', 'file.hasLink("zzz")', 4 * N, at],
+		['hasTag, each tag', 'file.hasTag("zzz")', 'file.tags', 0.9 * N, at],
+		['replace by text, its text read for the text replaced', `"a".repeat(${256 * 1000}).replace("b", "c")`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
+		['escapeHTML, its text read', `escapeHTML("a".repeat(${256 * 1000}))`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
+		['a regular expression, its pattern read', `/${'a'.repeat(25600)}/.matches("b")`, '1', 25600 / 32 + 50],
+		['a text method, its text read', `"a".repeat(${256 * 1000}).startsWith("b")`, `"a".repeat(${256 * 1000})`, 1000],
+		['replace by text, each piece between', `"a,".repeat(${N}).replace(",", ";")`, `"a,".repeat(${N})`, N],
+		['join, each item', `"a".repeat(${N}).split("").join("")`, `"a".repeat(${N}).split("")`, N],
+		[
+			"a note's text read for its links: loading it, and each character",
+			'file.links',
+			'file.name',
+			5000 + (256 * 1000) / 512,
+			{ at: file('Calendar/Long.md', {}, { text: () => 'x'.repeat(256 * 1000) }) }
+		]
+	];
+	for (const [step, source, without, least, o] of rows) {
+		test(step, () => expect(unitsOf(source, o) - unitsOf(without, o)).toBeGreaterThanOrEqual(least));
+	}
+	test("a property's text read as a link, an address and a date before it's text", () => {
+		const big = file('Calendar/Big.md', { properties: { Big: 'x'.repeat(256 * 1000) } });
+		expect(unitsOf('note.Big', { at: big })).toBeGreaterThanOrEqual((256 * 1000) / 16 + 500);
+	});
+	test('a link looked up among several files of its name, each of them', () => {
+		const twins = Array.from({ length: 2000 }, (_, i) => file(`F${i}/Twin.md`));
+		const vault = vaultOf([DINNER, ...twins]);
+		expect(unitsOf('link("F7/Twin").asFile()', { vault }) - unitsOf('link("F7/Twin")', { vault })).toBeGreaterThanOrEqual(2000);
+	});
+});
+
+describe("a base's formulas as a subscription's properties: plain JSON, null where the server can't say", () => {
+	const formulas = {
+		...FORMULAS,
+		when: 'note.Start',
+		who: 'note.For',
+		owners: 'note.Owners',
+		meta: 'note.Meta',
+		long: 'duration("1d")',
+		links: 'file.links',
+		nan: '0 / 0'
+	};
+	const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas, this: FAMILY_BASE };
+	test('text, numbers, yes/no, lists, a date as its text, a link as its [[…]] text', () => {
+		const got = formulaValues(['age', 'label', 'shout', 'blank', 'when', 'who', 'owners', 'nothing'], DINNER, ctx);
+		expect(got).toEqual({
+			values: {
+				age: 66,
+				label: 'Dinner with Mum (66)',
+				shout: 'dinner with mum (66)',
+				blank: null,
+				when: '2026-12-09T18:30:00',
+				who: '[[Malte Arthur Refslund|Arthur]]',
+				owners: ['Arthur', 'Basia'],
+				// No formula of that name in the base: nothing to work out.
+				nothing: null
+			},
+			unsure: []
+		});
+	});
+	test("null, and named, where Obsidian fails or the server can't give it as Obsidian would", () => {
+		const got = formulaValues(['loopA', 'bad', 'unreadable', 'meta', 'long', 'links', 'nan', 'age'], DINNER, ctx);
+		expect(got.unsure).toEqual(['loopA', 'bad', 'unreadable', 'meta', 'long', 'links', 'nan']);
+		expect(Object.values(got.values)).toEqual([null, null, null, null, null, null, null, 66]);
+	});
+	test('without the base, every one is unsure', () => {
+		expect(formulaValues(['age'], DINNER, { ...ctx, formulas: undefined })).toEqual({ values: { age: null }, unsure: ['age'] });
 	});
 });

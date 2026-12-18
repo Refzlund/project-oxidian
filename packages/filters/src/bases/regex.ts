@@ -11,6 +11,8 @@ import { charge } from './work';
 	exponential in the text's length. So a pattern runs only when its SHAPE bounds that: from its text, the
 	ways each match attempt can go (`choices`: every `?`, `|` and `{m,n}` multiplies them), at most one repeat
 	without a small bound (`*`, `+`, `{n,}`, more than 20), and no repeated group, back-reference or lookaround.
+	A class (`[…]`) is one character, which holds only without the `v` flag: with it, a class may hold strings
+	(`[\q{a|aa}]`, `\p{RGI_Emoji}`), so a `v` pattern is never run.
 	Within that, an attempt from one place takes at most `choices × width` steps (`× the text` with the one
 	unbounded repeat), and every place in the text is tried: that bound is charged (work.ts) before it runs.
 
@@ -45,10 +47,12 @@ const BRACES = /\{(\d+)(,(\d*))?\}/y;
  *   be bounded: a repeated group (`(…)*`, `(…){2,}`), a back-reference (`\1`, `\k<…>`), a lookaround, more than
  *   one unbounded repeat, or more than MAX_CHOICES ways to go.
  * @param pattern - the pattern's source, as JavaScript accepted it
+ * @param flags - its flags: with `v`, null (see the section above)
  * @example patternShape('^\\d{4}-\\d{2}$') // { choices: 1, unbounded: false, width: 19 }
  * @example patternShape('(a|.)(a|.)(a|.)(a|.)(a|.)(a|.)(a|.)x') // null: 128 ways to go
  */
-export function patternShape(pattern: string): PatternShape | null {
+export function patternShape(pattern: string, flags = ''): PatternShape | null {
+	if (flags.includes('v')) return null;
 	if (/\\[1-9]|\\k</.test(pattern)) return null;
 	let choices = 1;
 	let unbounded = 0;

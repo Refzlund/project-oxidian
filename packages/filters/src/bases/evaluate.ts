@@ -207,7 +207,7 @@ export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValu
 			return plainValue(e.v);
 		case 'regex':
 			reading(e.pattern.length);
-			return new RegexValue(new RegExp(e.pattern, e.flags), patternShape(e.pattern));
+			return new RegexValue(new RegExp(e.pattern, e.flags), patternShape(e.pattern, e.flags));
 		case 'list':
 			return new ListValue(e.items.map(value));
 		case 'ident':

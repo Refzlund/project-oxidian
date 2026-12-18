@@ -566,6 +566,9 @@
 				"text": {
 					"type": "string"
 				},
+				"textHash": {
+					"type": "string"
+				},
 				"linkedLocation": {
 					"type": "object",
 					"properties": {

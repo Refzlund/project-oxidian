@@ -35,57 +35,92 @@ export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): 
 	});
 }
 
-/**
- * Text that differs between the two in a note's body: an `obsidian:` address (the server reads its `file` as a
- * link, Obsidian doesn't), a link to a heading or block of the note itself (`[[#…]]`, `[[^…]]`, `[[|…]]`, `[](#…)`:
- * Obsidian keeps it, the server drops it), and a markdown destination in `<…>` (read differently). A
- * percent-escaped destination, decoded differently too, is `percentDestination`.
- */
-const BODY_DIFFERS = /obsidian:|\[\[\s*(?:[#^|]|\]\])|\]\(\s*[#<]/i;
+/*
+	A note's links: rather than list every way the two parsers differ, its links are answered only when every
+	link in it is written in a small grammar both read alike (`bodyLinksAgree`, `frontmatterLinksAgree`). What
+	puts a link outside it, each from reading both parsers:
+	- a target the server drops and Obsidian keeps: empty (`[[#Heading]]`, `[[|x]]`), starting with a scheme
+	  (`[[Re: Budget]]`, the server takes `Re:` for an address), or longer than the server's parser's LIMIT;
+	- a target the two write differently: a no-break space or unnormalized letters (Obsidian changes both), a
+	  backslash (Obsidian drops one before a `|`), brackets inside, `obsidian:` (the server reads its `file`);
+	- a markdown link `[…](…)` other than to an address with a scheme (both drop those; for any other, they
+	  decode, nest and stop differently), and a reference definition `[label]: …`;
+	- in the frontmatter, anything but a value that is one whole `[[…]]`, outside any map: Obsidian reads such a
+	  value in a map and a markdown link value, and no link out of text around one; the server, the reverse.
+*/
+
+/** A target or address starting with a scheme (`https:`, `Re:`), as the server's parser tells one (state.ts). */
+const SCHEME = /^\s*<?[A-Za-z][A-Za-z0-9+.-]+:/;
+/** The same, read where a markdown link's address starts (`lastIndex`). */
+const ADDRESS_SCHEME = /\s*<?[A-Za-z][A-Za-z0-9+.-]+:/y;
+/** The server's parser drops a link target past its LIMIT (4096); some room kept below it. */
+const LONGEST_TARGET = 4000;
+/** A reference definition (`[label]: address`), not a footnote's (`[^1]: …`). */
+const DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:/m;
+
+/** Whether both read a link's target (its text before `|` or `#`) as the same, kept link (see above). */
+function plainTarget(target: string): boolean {
+	return (
+		target.trim() !== '' &&
+		target.length <= LONGEST_TARGET &&
+		!/[[\]\\<\u00A0]/.test(target) &&
+		!SCHEME.test(target) &&
+		target === target.normalize('NFC')
+	);
+}
 
 /**
- * Whether a markdown destination (from a `](` to the next `)`) holds a `%`. A scan from one `](` to the next
- * after its `)`, so every character is looked at once: an expression would look again from each `](`, which a
- * note full of them makes take time growing with the square of its length.
+ * Whether every link in a note's text is in the grammar both read alike (see above). One pass: each search
+ * goes on from where the last stopped, so a text full of `[[` or `](` costs no more than its length.
  */
-function percentDestination(text: string): boolean {
-	// The next `%` from where the scan is: looked for again only once the scan has passed it.
-	let percent = text.indexOf('%');
-	for (let at = text.indexOf(']('); at !== -1 && percent !== -1; ) {
-		if (percent < at) percent = text.indexOf('%', at);
-		const close = text.indexOf(')', at + 2);
-		if (percent !== -1 && (close === -1 || percent < close)) return true;
-		if (close === -1) return false;
-		at = text.indexOf('](', close + 1);
+function bodyLinksAgree(text: string): boolean {
+	if (/obsidian:/i.test(text) || DEFINITION.test(text)) return false;
+	let newline = text.indexOf('\n');
+	let close = text.indexOf(']]');
+	for (let at = text.indexOf('[['); at !== -1; ) {
+		if (newline !== -1 && newline < at) newline = text.indexOf('\n', at);
+		if (close !== -1 && close < at + 2) close = text.indexOf(']]', at + 2);
+		// Not closed on its line: a link for neither. On from the next line.
+		if (close === -1 || (newline !== -1 && newline < close)) {
+			if (newline === -1) break;
+			at = text.indexOf('[[', newline + 1);
+			continue;
+		}
+		const inner = text.slice(at + 2, close);
+		const cut = inner.search(/[|#]/);
+		if (!plainTarget(cut === -1 ? inner : inner.slice(0, cut))) return false;
+		at = text.indexOf('[[', close + 2);
 	}
-	return false;
+	for (let at = text.indexOf(']('); at !== -1; at = text.indexOf('](', at + 2)) {
+		ADDRESS_SCHEME.lastIndex = at + 2;
+		if (!ADDRESS_SCHEME.test(text)) return false;
+	}
+	return true;
 }
 
 /**
  * @description Whether the server's links and embeds of a note (`facts.links`, `facts.embeds`) are the ones
- *   Obsidian 1.15.1 reads (its frontmatter links, links and embeds), as far as the known differences go (see
- *   the section above): none of BODY_DIFFERS in its text, and frontmatter where both read the same links.
- *   Obsidian reads a frontmatter value that is wholly `[[…]]` (in a list or a map) or a markdown link; the
- *   server reads each `[[…]]` inside a text (in a list, not a map). They agree on a value with no `[[` or
- *   `](`, and on one that is a single `[[…]]` outside any map.
+ *   Obsidian 1.15.1 reads (its frontmatter links, links and embeds): every link in its text and its frontmatter
+ *   is in the grammar both read alike (see above).
  * @param text - the note's whole text, frontmatter included
  * @param properties - its frontmatter as the server read it
  */
 export function linksAsObsidian(text: string, properties: Record<string, unknown>): boolean {
 	reading(text.length);
-	if (BODY_DIFFERS.test(text) || percentDestination(text)) return false;
+	if (!bodyLinksAgree(text)) return false;
 	return Object.values(properties).every((value) => frontmatterLinksAgree(value, false, 0));
 }
 
 /**
- * Whether both read the same links from one frontmatter value (see linksAsObsidian).
+ * Whether both read the same links from one frontmatter value (see above).
  * @param inMap - whether it is inside a map, where the server reads no links
  * @param depth - the lists it is inside: the server reads no links below 32 of them
  */
 function frontmatterLinksAgree(value: unknown, inMap: boolean, depth: number): boolean {
 	if (typeof value === 'string') {
 		if (!value.includes('[[') && !value.includes('](')) return true;
-		return !inMap && depth <= 32 && /^\[\[[^[\]]*\]\]$/.test(value);
+		const whole = /^\[\[([^[\]]*)\]\]$/.exec(value);
+		return !inMap && depth <= 32 && !!whole && plainTarget(whole[1].split(/[|#]/)[0]);
 	}
 	if (Array.isArray(value)) return value.every((item) => frontmatterLinksAgree(item, inMap, depth + 1));
 	if (value && typeof value === 'object') return Object.values(value).every((item) => frontmatterLinksAgree(item, true, depth));

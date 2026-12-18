@@ -163,8 +163,9 @@ export type PathSettingRequest = v.InferOutput<typeof PathSettingRequest>;
 
 /**
  * A standing question: the files matching `filter` (Bases filter subset), with the properties named in `props`
- * (and a note's text, when small, with `text`), optionally sorted and limited. `zoneOffset`: minutes ahead of
- * UTC, for `today()`.
+ * (a lenient one with a `base` may name the base's formulas as `formula.X`: see the answer item's `props`), and
+ * a note's text when small with `text` (else its `textHash`), optionally sorted and limited. `zoneOffset`:
+ * minutes ahead of UTC, for `today()`.
  */
 export const SubscriptionSchema = v.object({
 	id,

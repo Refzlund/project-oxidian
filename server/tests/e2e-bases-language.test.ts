@@ -163,9 +163,36 @@ test("a hidden base that becomes visible works the subscription out again", asyn
 
 test("the base changing works the subscription out again with its new formulas", async () => {
 	await subscribe({ id: 'shout', filter: { and: ['file.inFolder("Calendar")', 'formula.shout == "lunch"'] }, lenient: true, base: 'Calendar/Views.base' });
-	arthur.fs.put('Calendar/Views.base', 'formulas:\n  shout: note.Title.lower() + "!"\n');
-	await world.settle();
+	// The work for one changed file is none here: working the subscription out again is work over the whole vault.
+	const subs = world.server.core(arthur.info.vault).subs;
+	const before = subs.touchWork;
+	subs.touchWork = 0;
+	try {
+		arthur.fs.put('Calendar/Views.base', 'formulas:\n  shout: note.Title.lower() + "!"\n');
+		await world.settle();
+	} finally {
+		subs.touchWork = before;
+	}
 	expect(paths((await call(arthur, 'subscriptions/shout')) as Answer)).toEqual([]);
 	const again = await subscribe({ id: 'shout', filter: { and: ['file.inFolder("Calendar")', 'formula.shout == "lunch!"'] }, lenient: true, base: 'Calendar/Views.base' });
 	expect(paths(again)).toEqual(['Calendar/Lunch.md']);
+});
+
+test("one person's subscriptions share their work on each edit, however many they have", async () => {
+	const subs = world.server.core(arthur.info.vault).subs;
+	const leaf = '"a".repeat(3000).split("").length > 0';
+	const filter = { and: ['file.inFolder("Calendar")', leaf] };
+	await subscribe({ id: 'share-1', filter, lenient: true }, basia);
+	await subscribe({ id: 'share-2', filter, lenient: true }, basia);
+	const before = subs.touchWork;
+	// About 3 600 units each: enough for one of the two on Lunch's edit, not both.
+	subs.touchWork = 5000;
+	try {
+		arthur.fs.put('Calendar/Lunch.md', note({ Title: 'Lunch', For: '"[[Someone Else]]"', Start: '2026-12-21T12:00', Room: 'B' }));
+		await world.settle();
+	} finally {
+		subs.touchWork = before;
+	}
+	const skipped = await Promise.all(['share-1', 'share-2'].map(async (id) => ((await call(basia, `subscriptions/${id}`)) as Answer).skipped ?? []));
+	expect(skipped.filter((s) => s.includes(leaf)).length).toBe(1);
 });

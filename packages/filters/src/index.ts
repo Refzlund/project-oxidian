@@ -3,12 +3,14 @@ import { evaluate, FILE_FIELDS, FilterEvalError, truthy, type EvalContext, type 
 import { parseBases, walkBases, type BasesExpr } from './bases/parse';
 import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
 import { BasesError } from './bases/values';
+import { plain, type Plain } from './bases/plain';
 import { metered, WorkBudget } from './bases/work';
 
 export type { Expr } from './expr';
 export type { BasesExpr } from './bases/parse';
 export type { FilterVault } from './bases/links';
 export { WorkBudget, type Meter } from './bases/work';
+export type { Plain } from './bases/plain';
 export { parseDate, linkMatches, FILE_FIELDS, type EvalContext, type FilterFile } from './evaluate';
 
 /**
@@ -71,10 +73,10 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 		// An empty group too: Obsidian leaves it out when it joins a base's filter with a view's, where the
 		// server would read an empty `or` as false and answer nothing.
 		if (lenient && (!isGroup || !Array.isArray(list) || list.length === 0)) return { skip: JSON.stringify(source) };
-		// Joining them, Obsidian also rewrites `not` of a lone `not` of several parts as `and` of those parts: not
-		// what `not` means (that's `or`). Whether it joined, the server can't tell, so it can't tell which is read.
-		const notOfNotOfSeveral = keys[0] === 'not' && Array.isArray(list) && list.length === 1 && isNotOfSeveral(list[0]);
-		if (lenient && notOfNotOfSeveral) return { skip: JSON.stringify(source) };
+		// Joining them, Obsidian also tidies the groups (obsidianShape) and so rewrites `not` of a lone `not` of
+		// several parts as `and` of them: not what `not` means (that's `or`). Whether it joined, the server can't
+		// tell, so it can't tell which is read.
+		if (lenient && keys[0] === 'not' && Array.isArray(list) && readAsAnd(list)) return { skip: JSON.stringify(source) };
 		if (!isGroup) throw new FilterSyntaxError('a group must be one of and, or, not');
 		if (!Array.isArray(list)) throw new FilterSyntaxError(`"${keys[0]}" must hold a list`);
 		const items = list.map((x) => build(x, use, lenient));
@@ -84,12 +86,42 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 	throw new FilterSyntaxError('a filter is an expression or an and/or/not group');
 }
 
-/** Whether a filter node is a `not` group of two parts or more (see `build`). */
-function isNotOfSeveral(node: unknown): boolean {
-	if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+/** A filter node as Obsidian 1.15.1 tidies it when it joins a base's filter with a view's (`obsidianShape`). */
+interface Shape {
+	kind: 'leaf' | 'and' | 'or' | 'not' | 'empty';
+	/** Its parts once tidied (a leaf: 1). */
+	size: number;
+	/** A `not` of one part: that part's shape, which a `not` around it becomes. */
+	only?: Shape;
+}
+const EMPTY_SHAPE: Shape = { kind: 'empty', size: 0 };
+const LEAF_SHAPE: Shape = { kind: 'leaf', size: 1 };
+
+/**
+ * What a filter node becomes in Obsidian's tidying (its filters' optimize()): empty groups go; an `and` or `or`
+ * of one part is that part, and takes in the parts of the same kind of group inside it; a `not` of one part
+ * that is a `not` becomes an `and` of that one's parts.
+ */
+function obsidianShape(node: unknown): Shape {
+	if (!node || typeof node !== 'object' || Array.isArray(node)) return LEAF_SHAPE;
 	const keys = Object.keys(node);
-	const list = (node as Record<string, unknown>).not;
-	return keys.length === 1 && Array.isArray(list) && list.length > 1;
+	const list = (node as Record<string, unknown>)[keys[0]];
+	if (keys.length !== 1 || !['and', 'or', 'not'].includes(keys[0]) || !Array.isArray(list)) return LEAF_SHAPE;
+	const parts = list.map(obsidianShape).filter((s) => s.kind !== 'empty');
+	if (!parts.length) return EMPTY_SHAPE;
+	if (keys[0] === 'not') {
+		if (parts.length === 1 && parts[0].kind === 'not') return parts[0].only ?? { kind: 'and', size: parts[0].size };
+		return { kind: 'not', size: parts.length, only: parts.length === 1 ? parts[0] : undefined };
+	}
+	if (parts.length === 1) return parts[0];
+	const kind = keys[0] as 'and' | 'or';
+	return { kind, size: parts.reduce((n, s) => n + (s.kind === kind ? s.size : 1), 0) };
+}
+
+/** Whether Obsidian's tidying reads a `not` group with these parts as an `and` of several (see `build`). */
+function readAsAnd(parts: unknown[]): boolean {
+	const shapes = parts.map(obsidianShape).filter((s) => s.kind !== 'empty');
+	return shapes.length === 1 && shapes[0].kind === 'not' && shapes[0].size > 1;
 }
 
 /**
@@ -239,6 +271,43 @@ export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContex
 		return (answers(ast, entry, evaluation, thrown) & TRUE) !== 0;
 	});
 	return { value, thrown };
+}
+
+/**
+ * @description The values of a base's formulas for one file, as Obsidian 1.15.1 works them out (as `formula.X`
+ *   reads them in a lenient filter), written as plain JSON (bases/plain.ts) for a subscription's answer.
+ * @param names - formula names, without `formula.` (any letter case, as a filter reads them)
+ * @param ctx - as for `matchesLenient`: `formulas` and `this` from the base, `vault`, `offsetAt`, `work`
+ * @returns each name's value: null where the base has no such formula, and null for those listed in `unsure`,
+ *   whose value the server can't give as Obsidian would (it isn't sure of it, it isn't plain JSON, or Obsidian
+ *   fails on it)
+ */
+export function formulaValues(names: readonly string[], file: FilterFile, ctx: EvalContext = {}): { values: Record<string, Plain>; unsure: string[] } {
+	const zoneOffset = ctx.zoneOffset ?? 0;
+	const evaluation = new Evaluation({
+		now: ctx.now ?? Date.now(),
+		offsetAt: ctx.offsetAt ?? (() => zoneOffset),
+		vault: ctx.vault ?? null,
+		formulas: ctx.formulas ?? null,
+		thisFile: ctx.this ?? null
+	});
+	const values: Record<string, Plain> = {};
+	const unsure: string[] = [];
+	metered(new WorkBudget(FILE_WORK, ctx.work ?? null), () => {
+		const entry = new Entry(file, evaluation);
+		for (const name of names) {
+			try {
+				const value = entry.formula(name);
+				values[name] = value === null ? null : plain(value);
+			} catch {
+				// RECOVER as a filter leaf does (`answers`): a value the server can't give is null, and named in
+				// `unsure`. Any error, as there: data the evaluator didn't foresee must not fail a whole answer.
+				values[name] = null;
+				unsure.push(name);
+			}
+		}
+	});
+	return { values, unsure };
 }
 
 /** One node's possible answers (see the section above); appends the sources of unknown leaves to `thrown`. */

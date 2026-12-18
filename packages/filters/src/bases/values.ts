@@ -785,10 +785,11 @@ export class FileValue extends BValue {
 const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /**
- * What reading a note's text costs (work.ts): the server may load the note from storage to read it, which
- * costs far more than a step of the evaluator (not measured: a guess on the safe side).
+ * What reading a note's text costs (work.ts): the server may load the note from storage to read it. A review
+ * measured loads from 0.075 ms (2 KB, written at once) to 7.3 ms (20 KB, 5 000 small edits); this is about the
+ * middle, so a batch's budget (the server's BATCH_WORK) reads about a thousand notes' texts at most.
  */
-const TEXT_READ = 500;
+const TEXT_READ = 5_000;
 
 /** Obsidian's `equals` across values: the same value, or the same class and equal. */
 export function strictEquals(a: BValue | null, b: BValue | null): boolean {
