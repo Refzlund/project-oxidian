@@ -3,8 +3,8 @@ import { colorFor, readCalendarSettings, viewIn } from '@oxidian/calendar'
 import type { CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import { seedBases, seedPeople } from '../native/mock-seed'
 import { entriesOf, occurrencesIn } from './entries'
-import { notesByFile, toNoteCommand } from './note-keys'
-import { firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
+import { notesByFile, pinNames, toNoteCommand } from './note-keys'
+import { canChange, findEntry, firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
 
 const TODAY = '2026-12-18'
 const settings = readCalendarSettings({ 'Default Color': '123abc' })
@@ -35,8 +35,8 @@ describe('the entries of a calendar view with brought-in birthdays', () => {
 
 	test('a title shows the Style rules’ flags; the Obsidian icon id (cake) is left out', () => {
 		expect(byName(entries, 'Karen Holm').label).toBe('🇩🇰 Karen Holm')
-		// Two nationalities, two flags, in the rules' order (Danish's rule comes first).
-		expect(byName(entries, 'Greta Vogel').label).toBe('🇩🇰🇩🇪 Greta Vogel')
+		// Two nationalities, two flags, in the rules' order (Danish's rule comes first), a space after each.
+		expect(byName(entries, 'Greta Vogel').label).toBe('🇩🇰 🇩🇪 Greta Vogel')
 		expect(byName(entries, 'Dentist').label).toBe('Dentist')
 		expect(byName(entries, 'Greta Vogel').style?.icons).toContain('cake')
 	})
@@ -84,6 +84,41 @@ describe('the entries of a calendar view with brought-in birthdays', () => {
 		// Folder mode has no read-only entries.
 		expect(entriesOf([dentist], settings).map(readOnlyText)).toEqual([null])
 	})
+
+	test('canChange: false only for an entry its view repeats, the one test the screens and actions ask', () => {
+		expect(entries.map((e) => [e.name, canChange(e)])).toEqual([
+			['Dentist', true],
+			['Karen Holm', false],
+			['Piotr Nowak', false],
+			['Greta Vogel', false],
+			['Somchai Rattana', false],
+			['Lea Holm', false]
+		])
+		expect(entriesOf([dentist], settings).every(canChange)).toBe(true)
+	})
+})
+
+describe('opening a note by its file id (event page, editor)', () => {
+	// The Calendar Folders hold the dentist and a gym note; the view shown holds only the dentist (its filter
+	// leaves the gym out) and the birthdays.
+	const gym: NoteItem = { fileId: 'g1', path: 'Calendar/Gym.md', properties: { Start: '2026-12-21T07:00', Reminders: ['10 minutes before'] } }
+	const folders = entriesOf([dentist, gym], settings)
+	const shown = viewEntriesOf(sources([dentist]), settings)
+
+	test('a folder note the view leaves out still opens (a reminder or widget names it), read with the vault’s lists', () => {
+		const opened = findEntry(shown, folders, 'g1')
+		expect(opened?.name).toBe('Gym')
+		expect(opened?.source).toBeNull()
+		expect(opened && canChange(opened)).toBe(true)
+		// Its edits are renamed with the vault's lists, as the store's names cover folder notes too.
+		expect(notesByFile([...shown, ...folders]).get('g1')?.keys).toEqual({ start: 'Start', reminders: 'Reminders' })
+	})
+
+	test('a note the view shows opens as shown; an unknown id opens nothing', () => {
+		expect(findEntry(shown, folders, 'd1')?.source?.view).toBe('Calendar')
+		expect(findEntry(shown, folders, people[0].fileId)?.pattern).toBe('Every year')
+		expect(findEntry(shown, folders, 'nope')).toBeNull()
+	})
 })
 
 describe('writing a view’s entries back (per-note lists)', () => {
@@ -123,25 +158,49 @@ describe('the event page’s reminders line (as the desktop’s pop-up words it)
 	const defaults = readCalendarSettings({ 'Default Reminders': '10 minutes before', 'Default All-Day Reminders': 'On the day at 08:00' }).defaultReminders
 	const entries = viewEntriesOf(sources([dentist]), settings)
 
-	test('a birthday rings only its view’s rules, never the defaults', () => {
-		expect(remindersLine(byName(entries, 'Karen Holm'), false, defaults)).toBe('1 day before at 09:00 (from a rule)')
-		// Even when the person's note sits in the Calendar Folders: only the view repeats it.
-		expect(remindersLine(byName(entries, 'Karen Holm'), true, defaults)).toBe('1 day before at 09:00 (from a rule)')
+	const folderSettings = { ...settings, defaultReminders: defaults }
+
+	test('a birthday from outside the folders shows only its view’s rules, never the defaults', () => {
+		expect(remindersLine(byName(entries, 'Karen Holm'), null, defaults)).toBe('1 day before at 09:00 (from a rule)')
 	})
 
-	test('a brought-in note outside the folders with no rules says None; inside them its own reminders show', () => {
+	test('a brought-in note outside the folders with no rules says None; a folder note shows its own or the defaults', () => {
 		const plainView: CalendarSource = { base: 'Trips/Trips.base', view: 'Trips', from: 'Trips', options: { type: 'oxidian-calendar', name: 'Trips' }, items: [{ fileId: 't1', path: 'Trips/Rome.md', properties: { Start: '2027-03-01T10:00' } }] }
 		const [rome] = viewEntriesOf([plainView], settings)
-		expect(remindersLine(rome, false, defaults)).toBe('None')
-		expect(remindersLine(rome, true, defaults)).toBe('Default (10 minutes before)')
-		const [dentistEntry] = entriesOf([dentist], settings)
-		expect(remindersLine(dentistEntry, true, defaults)).toBe('Default (10 minutes before)')
+		expect(remindersLine(rome, null, defaults)).toBe('None')
+		const [dentistEntry] = entriesOf([dentist], folderSettings)
+		expect(remindersLine(dentistEntry, dentistEntry.event, defaults)).toBe('Default (10 minutes before)')
+	})
+
+	test('a folder note in a view shows the reminders read with the VAULT’s lists, as the phone’s reminders read it', () => {
+		// The view reads reminders from `Alerts`; the vault (and so the phone's reminders) from `Reminders`.
+		const note: NoteItem = { fileId: 'c1', path: 'Calendar/Call.md', properties: { Start: '2027-01-05T09:00', Reminders: ['1 hour before'], Alerts: ['5 minutes before'] } }
+		const alerts: CalendarSource = { base: calendarBase.path, view: 'Calendar', from: null, options: { type: 'oxidian-calendar', name: 'Calendar', 'properties:reminders': ['Alerts'] }, items: [note] }
+		const [shown] = viewEntriesOf([alerts], folderSettings)
+		const [folder] = entriesOf([note], folderSettings)
+		expect(remindersLine(shown, folder.event, defaults)).toBe('1 hour before')
+	})
+})
+
+describe('an Undo keeps the note’s names from when it was planned', () => {
+	test('sent after the birthday left the view, it still writes Date of Birth', () => {
+		const entries = viewEntriesOf(sources([dentist]), settings)
+		const karen = byName(entries, 'Karen Holm')
+		const undo = { t: 'set-properties' as const, fileId: karen.item.fileId, set: { Start: '1962-12-21' } }
+		const pinned = pinNames([undo, { t: 'ink', day: '2026-12-21' }], notesByFile(entries))
+		expect([...pinned.keys()]).toEqual([karen.item.fileId])
+		// Later: the view (and so the names now) no longer has her.
+		const now = notesByFile(viewEntriesOf(sources([dentist], []), settings))
+		const later = (lookup: (id: string) => ReturnType<typeof now.get>) => toNoteCommand(undo, newEventNames(undefined, settings), lookup).cmd
+		expect(later((id) => pinned.get(id) ?? now.get(id))).toEqual({ t: 'set-properties', fileId: karen.item.fileId, set: { 'Date of Birth': '1962-12-21' } })
+		// Without the pinned names it would have been passed through in the standard names.
+		expect(later((id) => now.get(id))).toEqual(undo)
 	})
 })
 
 describe('the title as drawn', () => {
 	test('emoji icons (flags, keycaps) then the text then the title; anything else is an Obsidian icon and left out', () => {
-		expect(labelOf('Exam', { icons: ['1️⃣', 'book', '🎓'], prefix: 'Due: ', color: null })).toBe('1️⃣🎓 Due: Exam')
+		expect(labelOf('Exam', { icons: ['1️⃣', 'book', '🎓'], prefix: 'Due: ', color: null })).toBe('1️⃣ 🎓 Due: Exam')
 		expect(labelOf('Exam', { icons: ['book'], prefix: '', color: null })).toBe('Exam')
 		expect(labelOf('Exam', null)).toBe('Exam')
 	})

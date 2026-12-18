@@ -17,6 +17,7 @@
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { shiftedByDays } from '../calendar/moves'
 	import { MONTH_SHORT, WEEKDAY_LETTER } from '../calendar/format'
+	import { canChange } from '../calendar/views'
 	import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, WEEK_SPAN, weekDay, weekNumberOf } from '../calendar/month-window'
 	import { calendarView } from '../calendar/view-state.svelte'
 	import InkView from '../components/InkView.svelte'
@@ -164,7 +165,7 @@
 			if (press !== started || started.mode !== 'press') return
 			const placed = lineNearest(cell, started.y, days.get(day) ?? [])
 			// An entry only its calendar view repeats (a birthday) can't be moved: it stays a press.
-			if (!placed || placed.entry.pattern) return
+			if (!placed || !canChange(placed.entry)) return
 			started.mode = 'drag'
 			started.placed = placed
 			swallowClick = true

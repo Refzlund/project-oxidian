@@ -59,6 +59,22 @@ export function notesByFile(entries: Iterable<{ item: { fileId: string }; keys: 
 	return out
 }
 
+/**
+ * @description How the notes some commands touch are written NOW, kept for sending them later (an Undo): by
+ * then the note may have left the calendar view, and would otherwise be written in the standard names.
+ * @param cmds - the commands to be sent later
+ * @param noteNames - every shown note's names now (`notesByFile`)
+ * @returns the names of each note they touch that has any
+ */
+export function pinNames(cmds: readonly Command[], noteNames: ReadonlyMap<string, NoteNames>): Map<string, NoteNames> {
+	const out = new Map<string, NoteNames>()
+	for (const cmd of cmds) {
+		const note = 'fileId' in cmd ? noteNames.get(cmd.fileId) : undefined
+		if (note && 'fileId' in cmd) out.set(cmd.fileId, note)
+	}
+	return out
+}
+
 /** A command in the note's own names, and how to read its answer back in standard names. */
 export interface NoteCommand {
 	cmd: Command

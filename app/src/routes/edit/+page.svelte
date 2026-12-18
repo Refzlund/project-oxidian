@@ -13,7 +13,7 @@
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { dayText, timeText } from '#lib/calendar/format.ts'
 	import { repeatChoices } from '#lib/calendar/repeat-choices.ts'
-	import { readOnlyText } from '#lib/calendar/views.ts'
+	import { canChange, readOnlyText } from '#lib/calendar/views.ts'
 	import { SCOPE_CHOICES } from '#lib/calendar-ui/actions.ts'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
 	import Icon from '#lib/components/Icon.svelte'
@@ -40,7 +40,8 @@
 	const params = page.url.searchParams
 	const id = params.get('id')
 	const original = params.get('o')
-	const entry = id ? (app.entries.find((e) => e.item.fileId === id) ?? null) : null
+	// As shown, else as a Calendar Folders note (a reminder or widget may open one the calendar view leaves out).
+	const entry = id ? app.entryById(id) : null
 	// Times always come from an occurrence (in this phone's clock); the form shows them in the event's own
 	// clock (`formFromEntry`), as the desktop's editor does.
 	const occ = entry ? ((original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) ?? occurrenceOf(entry.event, entry.event.start, app.zone)) : null
@@ -51,7 +52,7 @@
 	const form = editor.form
 	const missing = !!id && !entry
 	// An entry only its calendar view repeats (a birthday) has nothing in its note to edit: refused, saying why.
-	const readOnly = entry ? readOnlyText(entry) : null
+	const readOnly = entry && !canChange(entry) ? (readOnlyText(entry) ?? '') : null
 
 	type SheetName = 'color' | 'reminder' | 'customReminder' | 'repeat' | 'customRepeat' | 'pause' | 'deadline' | 'customDeadline' | 'zone' | 'scope' | 'discard' | 'write' | null
 	let sheet = $state<SheetName>(null)

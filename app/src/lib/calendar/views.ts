@@ -14,7 +14,7 @@
 	  (`note-keys.ts`): editing a note whose start the view reads from `Date of Birth` writes `Date of Birth`.
 */
 
-import { defaultRemindersFor, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
+import { defaultRemindersFor, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalEvent, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
 import type { CalendarChoice, CalendarLayout, CalendarPref, CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import type { CalendarViewKind, WeekSpan } from './view-state.svelte'
 import { noteNameOf, type Entry } from './entries'
@@ -29,15 +29,16 @@ export const AUTO_BASE = 'Calendar/Calendar.base'
 const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u
 
 /**
- * @description The title as drawn: the Style rules' emoji icons, their text, then the title, as the desktop's
- * `EntryTitle` shows them (its Obsidian icons left out).
+ * @description The title as drawn: the Style rules' emoji icons, each followed by a space (the desktop's
+ * `EntryTitle` leaves a gap after each), their text, then the title; Obsidian icons are left out. The same
+ * as the widgets' Kotlin `entryLabel`.
  * @param title - the event's title
  * @param style - what the view's Style rules do to it; null for nothing
- * @example labelOf('Greta Vogel', { icons: ['🇩🇪', '🇩🇰', 'cake'], prefix: '', color: null }) // '🇩🇪🇩🇰 Greta Vogel'
+ * @example labelOf('Greta Vogel', { icons: ['🇩🇪', '🇩🇰', 'cake'], prefix: '', color: null }) // '🇩🇪 🇩🇰 Greta Vogel'
  */
 export function labelOf(title: string, style: EntryStyle | null): string {
-	const icons = (style?.icons ?? []).filter((icon) => EMOJI.test(icon)).join('')
-	return `${icons ? `${icons} ` : ''}${style?.prefix ?? ''}${title}`
+	const icons = (style?.icons ?? []).filter((icon) => EMOJI.test(icon)).map((icon) => `${icon} `).join('')
+	return `${icons}${style?.prefix ?? ''}${title}`
 }
 
 /** A Bases property id as a person reads it: `note.Side of Family` → `Side of Family`. */
@@ -105,23 +106,41 @@ export function readOnlyText(entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 
 }
 
 /**
- * @description The event page's reminders line, worded as the desktop's pop-up words it (plugin
- * views/EventPreview.svelte): the note's own reminders (or the defaults), then its view's rule reminders
- * "(from a rule)". Only a note in the Calendar Folders that repeats by itself rings its own: an entry only
- * its view repeats (a birthday), or one brought in from outside the folders, rings only the rules'.
- * @param entry - the entry
- * @param inFolders - the note is among the Calendar Folders' notes (`Snapshot.events`)
- * @param defaults - the Calendars note's default reminders
- * @returns the line ("None" when nothing rings); null for an Ink note
- * @example remindersLine(birthday, false, defaults) // '1 day before at 09:00 (from a rule)'
+ * @description True when the phone may change an entry (edit, drag, delete, split, Mark done): every entry but
+ * one only its view repeats (`readOnlyText` says why). The one test every screen and action asks.
  */
-export function remindersLine(entry: Pick<Entry, 'event' | 'pattern' | 'ruleReminders'>, inFolders: boolean, defaults: DefaultReminders): string | null {
-	const { event } = entry
-	if (event.ink) return null
+export const canChange = (entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 'names'>): boolean => readOnlyText(entry) === null
+
+/**
+ * @description The entry a note's file id opens (the event page, the editor): the one shown, else the note
+ * read as a Calendar Folders note. A reminder or a widget names a folder note, which a calendar view may not
+ * show: it still opens, read with the vault's lists.
+ * @param shown - the entries shown (`AppState.entries`)
+ * @param folders - the Calendar Folders' notes, read (`entriesOf(Snapshot.events)`; the same as `shown` in folder mode)
+ * @param fileId - the note's file id
+ * @returns the entry, or null when the phone has no such note
+ */
+export function findEntry(shown: readonly Entry[], folders: readonly Entry[], fileId: string): Entry | null {
+	return shown.find((e) => e.item.fileId === fileId) ?? folders.find((e) => e.item.fileId === fileId) ?? null
+}
+
+/**
+ * @description The event page's reminders line: what is CONFIGURED for the entry, worded as the desktop's
+ * pop-up words it (plugin views/EventPreview.svelte). First the note's own reminders (or the defaults) when
+ * it is a Calendar Folders note, read with the VAULT's lists as the phone's reminders read it; then its
+ * view's rule reminders "(from a rule)". A note brought in from outside the folders has no own reminders.
+ * @param entry - the entry shown
+ * @param folderEvent - the note read as a Calendar Folders note (vault lists); null when it isn't one
+ * @param defaults - the Calendars note's default reminders
+ * @returns the line ("None" when nothing is configured); null for an Ink note
+ * @example remindersLine(birthday, null, defaults) // '1 day before at 09:00 (from a rule)'
+ */
+export function remindersLine(entry: Pick<Entry, 'event' | 'ruleReminders'>, folderEvent: CalEvent | null, defaults: DefaultReminders): string | null {
+	if (entry.event.ink) return null
 	let own: string | null = null
-	if (inFolders && !entry.pattern) {
-		const list = event.reminders === 'default' ? defaultRemindersFor(defaults, event.allDay) : event.reminders
-		if (event.reminders === 'default') own = list.length ? `Default (${list.map(formatReminder).join(', ')})` : 'None (default)'
+	if (folderEvent && !folderEvent.ink) {
+		const list = folderEvent.reminders === 'default' ? defaultRemindersFor(defaults, folderEvent.allDay) : folderEvent.reminders
+		if (folderEvent.reminders === 'default') own = list.length ? `Default (${list.map(formatReminder).join(', ')})` : 'None (default)'
 		else own = list.length ? list.map(formatReminder).join(', ') : 'None'
 	}
 	const ruled = entry.ruleReminders.length ? `${entry.ruleReminders.map(formatReminder).join(', ')} (from a rule)` : null

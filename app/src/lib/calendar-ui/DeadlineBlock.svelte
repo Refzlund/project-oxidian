@@ -23,8 +23,8 @@
 		text: string | undefined
 		/** Marks it done; null when it can't be (a repeating entry). */
 		ondone: (() => void) | null
-		/** Opens the editor to give it a new date (the overdue banner's New date…). */
-		onnewdate: () => void
+		/** Opens the editor to give it a new date (the overdue banner's New date…); null when it can't be changed here. */
+		onnewdate: (() => void) | null
 	}
 
 	let { deadline, color, text, ondone, onnewdate }: Props = $props()
@@ -47,7 +47,7 @@
 		{#if tasks}<p class="line tasks"><Icon name="check" size={18} />{tasks.done} of {tasks.total} tasks</p>{/if}
 		<div class="buttons">
 			{#if ondone}<Button onclick={ondone}>Mark done</Button>{/if}
-			<Button variant="outline" onclick={onnewdate}>New date…</Button>
+			{#if onnewdate}<Button variant="outline" onclick={onnewdate}>New date…</Button>{/if}
 		</div>
 	</section>
 {:else}

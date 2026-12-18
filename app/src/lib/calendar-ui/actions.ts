@@ -13,7 +13,8 @@ import { editCommands } from '../calendar/commands'
 import { markDonePlan } from '../calendar/done'
 import type { Entry, Placed } from '../calendar/entries'
 import { planMove } from '../calendar/moves'
-import { readOnlyText } from '../calendar/views'
+import { pinNames, type NoteNames } from '../calendar/note-keys'
+import { canChange, readOnlyText } from '../calendar/views'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import type { Command } from '../native/contract'
@@ -26,18 +27,31 @@ export const SCOPE_CHOICES: { value: EditScope; label: string }[] = [
 ]
 
 /**
+ * @description The Undo a notice offers, made BEFORE the edit is sent: it keeps the note's names as they are
+ * now (`pinNames`), so it writes back to the same properties even if the edit takes the note out of the
+ * calendar view.
+ * @param undo - the command that puts the edit back
+ */
+export function undoAction(undo: Command): { label: string; run: () => void } {
+	const pinned = pinNames([undo], app.noteNames)
+	return { label: 'Undo', run: () => void sendAndReport([undo], 'Undone', null, pinned) }
+}
+
+/**
  * @description Sends commands and says how it went.
  * @param done - the notice on success
  * @param undo - a command that puts it back, offered as Undo on the notice; null for none
+ * @param pinned - notes' names kept from when the commands were planned (an Undo's own); null for the names now
  * @returns true when everything was applied (or queued)
  */
-export async function sendAndReport(cmds: readonly Command[], done: string, undo: Command | null = null): Promise<boolean> {
+export async function sendAndReport(cmds: readonly Command[], done: string, undo: Command | null = null, pinned: ReadonlyMap<string, NoteNames> | null = null): Promise<boolean> {
 	if (!cmds.length) return true
+	const offer = undo ? undoAction(undo) : null
 	try {
-		const refused = await app.sendAll(cmds)
+		const refused = await app.sendAll(cmds, pinned)
 		if (!refused) {
 			const text = app.status?.queued ? `${done}. It’s sent when you’re back online.` : done
-			notices.show(text, undo ? { action: { label: 'Undo', run: () => void sendAndReport([undo], 'Undone') } } : {})
+			notices.show(text, offer ? { action: offer } : {})
 			return true
 		}
 		const text = refused.result.error === 'changed' ? 'This event changed on another device since you opened it. Look again and retry.' : commandErrorText(refused.result.error)
@@ -57,9 +71,9 @@ export async function sendAndReport(cmds: readonly Command[], done: string, undo
  * @returns true when refused
  */
 function refusesReadOnly(entry: Entry): boolean {
-	const why = readOnlyText(entry)
-	if (why) notices.show(why, { tone: 'error' })
-	return why !== null
+	if (canChange(entry)) return false
+	notices.show(readOnlyText(entry) ?? 'This event can’t be changed here.', { tone: 'error' })
+	return true
 }
 
 /**

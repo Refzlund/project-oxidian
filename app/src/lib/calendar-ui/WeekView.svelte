@@ -19,6 +19,7 @@
 	import { deadlineOfPlaced } from '../calendar/deadlines'
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
 	import { draggedRange } from '../calendar/moves'
+	import { canChange } from '../calendar/views'
 	import { hourText, timeText, WEEKDAY_SHORT } from '../calendar/format'
 	import { allDayRow, layoutDay, type Block } from '../calendar/time-grid'
 	import InkView from '../components/InkView.svelte'
@@ -118,7 +119,7 @@
 			}, LONG_PRESS_MS)
 		}
 		// An entry only its calendar view repeats (a birthday) can't be moved or resized: a press only opens it.
-		if (block && !block.placed.entry.pattern) {
+		if (block && canChange(block.placed.entry)) {
 			const nearBottom = (target!.getBoundingClientRect().bottom - e.clientY) < 16 && !block.continuesAfter
 			const started = gesture
 			started.timer = setTimeout(() => {
