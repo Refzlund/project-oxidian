@@ -4,7 +4,8 @@ import { FilterEvalError, type FilterFile } from '../evaluate';
 import { formulaValues, matchesLenient, parseFilter, skippedLeaves, WorkBudget, type FilterVault } from '../index';
 import { Entry, Evaluation, evaluateBases } from './evaluate';
 import { parseBases } from './parse';
-import { BasesError, BValue } from './values';
+import { plain, PLAIN_MAX } from './plain';
+import { BasesError, BValue, ListValue, TextValue } from './values';
 import { metered } from './work';
 
 /*
@@ -18,6 +19,11 @@ import { metered } from './work';
 
 const facts = (over: Partial<FileFacts> = {}): FileFacts => ({ properties: {}, tags: [], links: [], embeds: [], hasCode: false, ...over });
 const file = (path: string, over: Partial<FileFacts> = {}, extra: Partial<FilterFile> = {}): FilterFile => ({ path, facts: facts(over), ...extra });
+/** A note with its text: its frontmatter, every value in quotes as Obsidian writes a link property. */
+const note = (path: string, over: Partial<FileFacts> = {}): FilterFile => {
+	const lines = Object.entries(over.properties ?? {}).map(([key, v]) => `${key}: ${JSON.stringify(v)}`);
+	return file(path, over, { text: () => `---\n${lines.join('\n')}\n---\n` });
+};
 
 const NOW = Date.UTC(2026, 11, 9, 12);
 /** Copenhagen in 2026: UTC+2 from 29 March 01:00 UTC to 25 October 01:00 UTC, else UTC+1. */
@@ -347,6 +353,8 @@ const ROWS: [source: string, expected: string][] = [
 	['/(?=a:)a:/.matches("a:")', 'unsure'],
 	// A repeated group whose inside can match one text two ways: exponential in the text's length.
 	['/(a|aa)+b/.matches("aaaa")', 'unsure'],
+	// An escaped bracket opens no class: the repeated group after it is still seen.
+	['/\\[(a|aa)+\\]/.matches("[aaaa]")', 'unsure'],
 	// A repeat bound written long is still a repeat: this one and `a*` make two without a small bound.
 	['/a{0,1000000000000000000000}a*b/.matches("aaa")', 'unsure'],
 	// A back-reference or lookaround: their cost the shape can't bound.
@@ -545,7 +553,7 @@ describe('the filter that started this: For != link("Malte Arthur Refslund", "Ar
 	const leaf = 'For != link("Malte Arthur Refslund", "Arthur")';
 	const ast = parseFilter({ and: [leaf] }, 'subscription', { lenient: true });
 	if (!ast.ok) throw new Error(ast.error.error);
-	const event = (For: unknown) => file('Calendar/Event.md', { properties: For === undefined ? {} : { For } });
+	const event = (For: unknown) => note('Calendar/Event.md', { properties: For === undefined ? {} : { For } });
 	const shown = (For: unknown, vault = VAULT) => matchesLenient(ast.value, event(For), { now: NOW, zoneOffset: 60, vault });
 
 	test('For as a link to Malte: the same file, so the event is left out', () => {
@@ -565,6 +573,20 @@ describe('the filter that started this: For != link("Malte Arthur Refslund", "Ar
 	test('Malte deleted: both links lead nowhere, and their texts are alike, so it is left out', () => {
 		expect(shown('[[Malte Arthur Refslund]]', vaultOf([BARBARA]))).toEqual({ value: false, thrown: [] });
 	});
+	test("For written without quotes: a list in a list to YAML, a link to the server's parser, so unsure", () => {
+		// The facts as the server's parser reads each text (packages/metadata keeps an unquoted `[[x]]` as text).
+		const written = (fm: string, For: unknown) => file('Calendar/Event.md', { properties: { For } }, { text: () => `---\n${fm}\n---\n` });
+		const run = (at: FilterFile) => matchesLenient(ast.value, at, { now: NOW, zoneOffset: 60, vault: VAULT });
+		expect(run(written('For: [[Malte Arthur Refslund]]', '[[Malte Arthur Refslund]]'))).toEqual({ value: true, thrown: [leaf] });
+		expect(run(written('For:\n  - [[Malte Arthur Refslund]]', ['[[Malte Arthur Refslund]]']))).toEqual({ value: true, thrown: [leaf] });
+		expect(run(written('For: [ [[Barbara]] ]', ['[[Barbara]]']))).toEqual({ value: true, thrown: [leaf] });
+		// In quotes, single or double, it is text to both, and answered.
+		expect(run(written("For: '[[Malte Arthur Refslund]]'", '[[Malte Arthur Refslund]]'))).toEqual({ value: false, thrown: [] });
+		expect(run(written('For: ["[[Barbara]]"]', ['[[Barbara]]']))).toEqual({ value: true, thrown: [] });
+		// Only a link is in doubt: another property beside an unquoted one is answered.
+		const beside = file('Calendar/Event.md', { properties: { For: 'Mum', Also: '[[Barbara]]' } }, { text: () => '---\nFor: Mum\nAlso: [[Barbara]]\n---\n' });
+		expect(run(beside)).toEqual({ value: true, thrown: [] });
+	});
 });
 
 describe('a link resolves only to files the reader may see', () => {
@@ -581,7 +603,7 @@ describe('a link resolves only to files the reader may see', () => {
 		expect(value('link("Twin").asFile().path', { vault: twins('A/Twin.md', 'B/Twin.md') })).toBe('unsure');
 		// From the linking note's own folder, that one wins over a shorter path elsewhere.
 		expect(value('link("[[Twin]]").asFile().path', { vault: twins('A/Twin.md', 'Calendar/Deep/Twin.md') })).toBe('String:A/Twin.md');
-		expect(value('note.Twin.asFile().path', { at: file('Calendar/Dinner.md', { properties: { Twin: '[[Twin]]' } }), vault: twins('A/Twin.md', 'Calendar/Deep/Twin.md') })).toBe('String:Calendar/Deep/Twin.md');
+		expect(value('note.Twin.asFile().path', { at: note('Calendar/Dinner.md', { properties: { Twin: '[[Twin]]' } }), vault: twins('A/Twin.md', 'Calendar/Deep/Twin.md') })).toBe('String:Calendar/Deep/Twin.md');
 	});
 	test('the nearest file it may see wins, not a hidden nearer one', () => {
 		expect(value('note.For.asFile().path', { vault: vaultOf(everything) })).toBe('String:Calendar/Malte Arthur Refslund.md');
@@ -668,6 +690,8 @@ describe("a note's links, answered only where both parsers read them alike", () 
 	test('a target or address either reads differently, or drops and the other keeps', () => {
 		// The server takes `Re:` for an address and drops the link; Obsidian keeps it.
 		expect(links('Follow-up from [[Re: Budget]].').empty).toBe('unsure');
+		// Spaces before it, too: the server's parser skips them before it looks for a scheme.
+		expect(links('Follow-up from [[ Re: Budget]].').empty).toBe('unsure');
 		expect(links('![[ab:c.png]]').empty).toBe('unsure');
 		expect(links('[[TODO: plan|the plan]]').empty).toBe('unsure');
 		// A time in a name is no scheme: both keep it.
@@ -685,11 +709,29 @@ describe("a note's links, answered only where both parsers read them alike", () 
 		expect(links('See [a][ref].\n\n[ref]: Info/People/Barbara.md').empty).toBe('unsure');
 		expect(links('A note.[^1]\n\n[^1]: A footnote.').empty).toBe('Boolean:true');
 	});
-	test("a note's text is read once, however many questions ask about its links", () => {
+	test("a note's text is read once, however many questions ask about its links and link properties", () => {
 		let reads = 0;
-		const note = file('Calendar/Plan.md', { links: ['Barbara'], embeds: ['cat.png'] }, { text: () => (reads++, 'See [[Barbara]] ![[cat.png]]') });
-		expect(value('file.hasLink("Barbara") && file.links.contains(link("Barbara")) && !file.embeds.isEmpty()', { at: note })).toBe('Boolean:true');
+		const text = '---\nWho: "[[Barbara]]"\n---\nSee [[Barbara]] ![[cat.png]]';
+		const plan = file('Calendar/Plan.md', { properties: { Who: '[[Barbara]]' }, links: ['Barbara'], embeds: ['cat.png'] }, { text: () => (reads++, text) });
+		const source = 'note.Who == link("Barbara") && file.hasLink("Barbara") && file.links.contains(link("Barbara")) && !file.embeds.isEmpty()';
+		expect(value(source, { at: plan })).toBe('Boolean:true');
 		expect(reads).toBe(1);
+	});
+	test('a `[[` in the frontmatter not just after a quote: YAML reads a list in a list there, so unsure', () => {
+		const who = { properties: { Who: '[[Barbara]]' }, links: ['Barbara'] };
+		expect(links('---\nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('Boolean:true');
+		expect(links('---\nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
+		expect(links('---\nWho:\n- [[Barbara]]\n---\n', who).barbara).toBe('unsure');
+		// After the closing line it is the body's: an ordinary link. An empty frontmatter closes at once.
+		expect(links('---\nWho: "[[Barbara]]"\n---\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
+		expect(links('---\n---\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
+		expect(links('---\r\nWho: "[[Barbara]]"\r\n---\r\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
+		// Four dashes or spaces after them close nothing for Obsidian, and never closed, all of it is read.
+		expect(links('---\nA: 1\n----\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
+		expect(links('---\nA: 1\n--- \nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
+		// No frontmatter: the server's parser opens one with spaces after the dashes, so that counts as one.
+		expect(links('See [[Barbara]].\n---\n', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
+		expect(links('--- \nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
 	});
 	test('a markdown destination the two decode differently', () => {
 		expect(links('[r](Info/People/Barbara%2Emd)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
@@ -864,6 +906,8 @@ describe('every step of work is charged, by what it costs', () => {
 		['replace by text, its text read for the text replaced', `"a".repeat(${256 * 1000}).replace("b", "c")`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
 		['escapeHTML, its text read', `escapeHTML("a".repeat(${256 * 1000}))`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
 		['a regular expression, its pattern read', `/${'a'.repeat(25600)}/.matches("b")`, '1', 25600 / 32 + 50],
+		// 64 ways at each of 1 001 places, each up to 19 steps: 1 001 × 64 × 19 / 64.
+		['a regular expression, each way it can go', '/a?a?a?a?a?a?b/.matches("a".repeat(1000))', '/ab/.matches("a".repeat(1000))', 18000],
 		['a text method, its text read', `"a".repeat(${256 * 1000}).startsWith("b")`, `"a".repeat(${256 * 1000})`, 1000],
 		['replace by text, each piece between', `"a,".repeat(${N}).replace(",", ";")`, `"a,".repeat(${N})`, N],
 		['join, each item', `"a".repeat(${N}).split("").join("")`, `"a".repeat(${N}).split("")`, N],
@@ -878,6 +922,11 @@ describe('every step of work is charged, by what it costs', () => {
 	for (const [step, source, without, least, o] of rows) {
 		test(step, () => expect(unitsOf(source, o) - unitsOf(without, o)).toBeGreaterThanOrEqual(least));
 	}
+	test("a link property: the note's text loaded, and its frontmatter read for quotes", () => {
+		const head = 'x'.repeat(256 * 1000);
+		const at = { at: file('Calendar/Big.md', { properties: { Who: '[[Barbara]]', Other: 'x' } }, { text: () => `---\nWho: "[[Barbara]]"\nOther: ${head}\n---\n` }) };
+		expect(unitsOf('note.Who', at) - unitsOf('note.Other', at)).toBeGreaterThanOrEqual(5000 + (256 * 1000) / 256);
+	});
 	test("a property's text read as a link, an address and a date before it's text", () => {
 		const big = file('Calendar/Big.md', { properties: { Big: 'x'.repeat(256 * 1000) } });
 		expect(unitsOf('note.Big', { at: big })).toBeGreaterThanOrEqual((256 * 1000) / 16 + 500);
@@ -925,5 +974,63 @@ describe("a base's formulas as a subscription's properties: plain JSON, null whe
 	});
 	test('without the base, every one is unsure', () => {
 		expect(formulaValues(['age'], DINNER, { ...ctx, formulas: undefined })).toEqual({ values: { age: null }, unsure: ['age'] });
+	});
+	test("one file's values make at most PLAIN_MAX characters of JSON, escapes counted; past it, null and unsure", () => {
+		const big = {
+			...ctx,
+			formulas: {
+				...formulas,
+				// 40 003 characters of JSON: each quote is written \", with two quotes around and a comma.
+				quotes: `'"'.repeat(20000)`,
+				text: '"a".repeat(30000)',
+				// Items of 13 characters each: about 1 960 fit after the quotes, of 3 001.
+				many: '"aaaaaaaaaa,".repeat(3000).split(",")',
+				fits: `"a".repeat(${PLAIN_MAX - 3})`,
+				over: `"a".repeat(${PLAIN_MAX - 2})`,
+				// A list's brackets count too: one text in it makes 5 characters more than the text.
+				listFits: `["a".repeat(${PLAIN_MAX - 5})]`,
+				listOver: `["a".repeat(${PLAIN_MAX - 4})]`
+			}
+		};
+		const got = formulaValues(['quotes', 'text', 'many', 'label'], DINNER, big);
+		// The text doesn't fit after the quotes; the list fails partway, and gives back what it took.
+		expect(got.unsure).toEqual(['text', 'many']);
+		expect(got.values).toEqual({ quotes: '"'.repeat(20000), text: null, many: null, label: 'Dinner with Mum (66)' });
+		expect(formulaValues(['fits'], DINNER, big).unsure).toEqual([]);
+		expect(formulaValues(['over'], DINNER, big)).toEqual({ values: { over: null }, unsure: ['over'] });
+		expect(formulaValues(['listFits'], DINNER, big).unsure).toEqual([]);
+		expect(formulaValues(['listOver'], DINNER, big)).toEqual({ values: { listOver: null }, unsure: ['listOver'] });
+	});
+	test('a number, yes/no and null take the room JSON writes them in at their longest, with a comma', () => {
+		// The text leaves exactly `left` characters for the value after it.
+		const sized = (left: number, value: string) => ({ ...ctx, formulas: { ...formulas, text: `"a".repeat(${PLAIN_MAX - 3 - left})`, value } });
+		for (const [value, size] of [['1', 25], ['true', 6], ['note.Missing', 5]] as const) {
+			expect(formulaValues(['text', 'value'], DINNER, sized(size, value)).unsure).toEqual([]);
+			expect(formulaValues(['text', 'value'], DINNER, sized(size - 1, value)).unsure).toEqual(['value']);
+		}
+	});
+	test("a file's formulas share its work budget, and a batch's", () => {
+		const slow = { ...ctx, formulas: { ...formulas, slow: '"a".repeat(10000).split("").reduce(acc + 1, 0)' } };
+		expect(formulaValues(['slow', 'age'], DINNER, slow)).toEqual({ values: { slow: null, age: null }, unsure: ['slow', 'age'] });
+		expect(formulaValues(['age'], DINNER, { ...ctx, work: new WorkBudget(0) })).toEqual({ values: { age: null }, unsure: ['age'] });
+		expect(formulaValues(['age'], DINNER, { ...ctx, work: new WorkBudget(1000) })).toEqual({ values: { age: 66 }, unsure: [] });
+	});
+	test('a formula named __proto__ is a name like any other', () => {
+		const odd = { ...ctx, formulas: { ...formulas, ...JSON.parse('{"__proto__": "1 + 1"}') } };
+		const got = formulaValues(['__proto__'], DINNER, odd);
+		expect(Object.keys(got.values)).toEqual(['__proto__']);
+		expect(Object.getOwnPropertyDescriptor(got.values, '__proto__')?.value).toBe(2);
+	});
+	test('each value written is charged; a list whose order the server lacks is unsure for that reason', () => {
+		const numbers = new ListValue(Array.from({ length: 20000 }, (_, i) => i));
+		const budget = new WorkBudget(1e12);
+		metered(budget, () => plain(numbers, { left: 1e9 }));
+		expect(1e12 - budget.left).toBeGreaterThanOrEqual(20000);
+		const long = new TextValue('a'.repeat(64000));
+		const read = new WorkBudget(1e12);
+		metered(read, () => plain(long, { left: 1e9 }));
+		expect(1e12 - read.left).toBeGreaterThanOrEqual(64000 / 16);
+		const tags = new ListValue(['a', 'b'], undefined, true);
+		expect(() => plain(tags, { left: 1e9 })).toThrow("the order or length of a file's links or tags");
 	});
 });

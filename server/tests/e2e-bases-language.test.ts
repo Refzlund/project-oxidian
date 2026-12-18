@@ -182,6 +182,9 @@ test("one person's subscriptions share their work on each edit, however many the
 	const subs = world.server.core(arthur.info.vault).subs;
 	const leaf = '"a".repeat(3000).split("").length > 0';
 	const filter = { and: ['file.inFolder("Calendar")', leaf] };
+	// Her earlier subscription reads Lunch's For, a link: that reads the note's text (5 000 units). Out of the way,
+	// so these two are all the work her subscriptions do on Lunch's edit.
+	await subscribe({ id: 'zed-born', filter: 'file.inFolder("Nowhere")', lenient: true }, basia);
 	await subscribe({ id: 'share-1', filter, lenient: true }, basia);
 	await subscribe({ id: 'share-2', filter, lenient: true }, basia);
 	const before = subs.touchWork;
@@ -195,4 +198,21 @@ test("one person's subscriptions share their work on each edit, however many the
 	}
 	const skipped = await Promise.all(['share-1', 'share-2'].map(async (id) => ((await call(basia, `subscriptions/${id}`)) as Answer).skipped ?? []));
 	expect(skipped.filter((s) => s.includes(leaf)).length).toBe(1);
+});
+
+test('a link property written without quotes, as the server reads it: YAML reads a list in a list, so skipped', async () => {
+	// The server's parser keeps an unquoted `[[x]]` as the text `[[x]]`, a link to it; Obsidian's YAML, a list.
+	arthur.fs.put('Plain/Unquoted.md', note({ For: '[[Zed Person]]' }));
+	arthur.fs.put('Plain/Quoted.md', note({ For: '"[[Zed Person]]"' }));
+	await world.settle();
+	const leaf = 'For == link("Zed Person")';
+	const a = await subscribe({ id: 'unquoted', filter: { and: ['file.inFolder("Plain")', leaf] }, lenient: true });
+	expect({ items: paths(a).sort(), skipped: a.skipped }).toEqual({ items: ['Plain/Quoted.md', 'Plain/Unquoted.md'], skipped: [leaf] });
+	const links = await subscribe({ id: 'unquoted-links', filter: { and: ['file.inFolder("Plain")', 'file.hasLink("Zed Person")'] }, lenient: true });
+	expect({ items: paths(links).sort(), skipped: links.skipped }).toEqual({ items: ['Plain/Quoted.md', 'Plain/Unquoted.md'], skipped: ['file.hasLink("Zed Person")'] });
+	// Quoted alone, both are answered.
+	arthur.fs.put('Plain/Unquoted.md', note({ For: '"[[Someone Else]]"' }));
+	await world.settle();
+	const after = await subscribe({ id: 'unquoted', filter: { and: ['file.inFolder("Plain")', leaf] }, lenient: true });
+	expect({ items: paths(after), skipped: after.skipped }).toEqual({ items: ['Plain/Quoted.md'], skipped: [] });
 });

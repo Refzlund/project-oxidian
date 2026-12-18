@@ -2,7 +2,7 @@ import type { FileFacts } from '@oxidian/protocol';
 import type { FilterFile } from '../evaluate';
 import { addDuration, DAY, parseDateText, parseDuration, printDate, printTime, toInstant, toWall, unsure, type DurationParts, type OffsetAt } from './dates';
 import { resolveLinkpath, withoutSubpath, type FilterVault } from './links';
-import { frontmatterTagsAsObsidian, linksAsObsidian } from './note-facts';
+import { frontmatterQuotesLinks, frontmatterTagsAsObsidian, linksAsObsidian } from './note-facts';
 import type { PatternShape } from './regex';
 import { building, charge, chars, MAX_SIZE, reading } from './work';
 
@@ -302,8 +302,10 @@ function isUrlText(text: string): boolean {
  * How Obsidian types a note's property values (and the items and fields inside them): a `tags` key's text or
  * texts are tags; other text is a link (`[[x]]`), a web address, a date, or text, in that order.
  * @param sourcePath - the note's path: its links resolve from there
+ * @param linksQuoted - whether the note's frontmatter quotes every `[[` (FileValue.linksQuoted): a text the
+ *   server's parser read from an unquoted `[[x]]` is a list in a list to Obsidian, so it is no link to type
  */
-export function frontmatterTyper(sourcePath: string, env: BasesEnv): Typer {
+export function frontmatterTyper(sourcePath: string, env: BasesEnv, linksQuoted: () => boolean): Typer {
 	const typer: Typer = (key, raw) => {
 		if (typeof key === 'string' && key.toLowerCase() === 'tags') {
 			if (Array.isArray(raw) && raw.every((t) => t === null || t === undefined || typeof t === 'string')) {
@@ -317,7 +319,7 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv): Typer {
 			// Read as a link, a web address and a date before it's text: each reading reads it whole.
 			reading(raw.length);
 			const link = LinkValue.parse(raw, sourcePath, env);
-			if (link) return link;
+			if (link) return linksQuoted() ? link : unsure('a link property YAML reads as a list (not in quotes)');
 			if (isUrlText(raw)) return new UrlValue(raw, null);
 			const date = parseDateText(raw, env.offsetAt);
 			if (date) return new DateValue(date.instant, date.time, env);
@@ -650,8 +652,8 @@ export class FileValue extends BValue {
 	private embeds?: ListValue;
 	private tags?: TagListValue;
 	private props?: ObjectValue;
-	/** The note's facts once its links were found read alike (`linkFacts`); null for a file that isn't a note. */
-	private linksRead?: FileFacts | null;
+	/** The note's text, once read (`noteText`). */
+	private textRead?: string;
 	constructor(
 		readonly file: FilterFile,
 		readonly env: BasesEnv
@@ -674,18 +676,37 @@ export class FileValue extends BValue {
 	}
 	/**
 	 * A note's facts for its links: only when they're the links Obsidian reads (note-facts.ts); null for a file
-	 * that isn't a note, which has none.
+	 * that isn't a note, which has none. Asked once each for its links and its embeds (`getLinks`, `getEmbeds`).
 	 * @throws FilterEvalError for a canvas, a note without its text, or one the two read differently
 	 */
 	private linkFacts(): FileFacts | null {
-		if (this.linksRead !== undefined) return this.linksRead;
 		if (this.ext() === 'canvas') unsure("a canvas's links");
-		if (!this.isNote()) return (this.linksRead = null);
+		if (!this.isNote()) return null;
 		const facts = this.facts();
-		const text = this.file.text ?? unsure("a note's links without its text");
+		if (!linksAsObsidian(this.noteText("a note's links"), facts.properties)) unsure('a note whose links Obsidian reads differently');
+		return facts;
+	}
+
+	/**
+	 * A note's text, charged as loading it (TEXT_READ) the first time.
+	 * @param what - what it's read for, named when the server doesn't have it
+	 * @throws FilterEvalError when the server doesn't have it (`FilterFile.text`)
+	 */
+	private noteText(what: string): string {
+		if (this.textRead !== undefined) return this.textRead;
+		const text = this.file.text ?? unsure(`${what} without the note's text`);
 		charge(TEXT_READ);
-		if (!linksAsObsidian(text(), facts.properties)) unsure('a note whose links Obsidian reads differently');
-		return (this.linksRead = facts);
+		return (this.textRead = text());
+	}
+
+	/**
+	 * Whether the note's frontmatter writes every `[[` in quotes, so that a property the server's parser read as
+	 * a link's text is one to Obsidian too (note-facts.ts, frontmatterQuotesLinks). Asked only when a property
+	 * is link text, since it reads the note.
+	 * @throws FilterEvalError when the server doesn't have the note's text
+	 */
+	linksQuoted(): boolean {
+		return frontmatterQuotesLinks(this.noteText('a link property'));
 	}
 
 	/** Its links, embeds included: `stripped` links in an `unordered` list (see the section's GOTCHA). */
@@ -720,7 +741,7 @@ export class FileValue extends BValue {
 	getProps(): ObjectValue {
 		if (this.props) return this.props;
 		const properties = this.isNote() ? this.facts().properties : {};
-		this.props = new ObjectValue({ ...properties }, frontmatterTyper(this.file.path, this.env));
+		this.props = new ObjectValue({ ...properties }, frontmatterTyper(this.file.path, this.env, () => this.linksQuoted()));
 		return this.props;
 	}
 

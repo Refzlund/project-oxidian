@@ -352,7 +352,9 @@ describe('read as Obsidian 1.15.1 does', () => {
 		// A bare `note` is the note's properties: an object, true when it has any.
 		['note', props('a.md', { x: 1 }), true, false],
 		// A link, a URL, a date-time with a zone, an object: typed as Obsidian types them, and answered.
-		['note.Mum == "x"', props('a.md', { Mum: '[[Mum]]' }), false, false],
+		['note.Mum == "x"', { ...props('a.md', { Mum: '[[Mum]]' }), text: () => '---\nMum: "[[Mum]]"\n---\n' }, false, false],
+		// Unquoted, YAML (and Obsidian) reads `[[Mum]]` as a list in a list; the server's parser as a link's text.
+		['note.Mum == "x"', { ...props('a.md', { Mum: '[[Mum]]' }), text: () => '---\nMum: [[Mum]]\n---\n' }, 'skipped', false],
 		['note.Site == "x"', props('a.md', { Site: 'https://x.dk' }), false, false],
 		// 09:00 UTC against local midnight (23:00 UTC the day before).
 		['note.At > today()', props('a.md', { At: '2026-12-09T10:00+01:00' }), true, true],

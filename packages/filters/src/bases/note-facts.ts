@@ -36,9 +36,11 @@ export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): 
 }
 
 /*
-	A note's links: rather than list every way the two parsers differ, its links are answered only when every
-	link in it is written in a small grammar both read alike (`bodyLinksAgree`, `frontmatterLinksAgree`). What
-	puts a link outside it, each from reading both parsers:
+	A note's links: answered only when every `[[…]]` and `](` in its text, wherever it stands, is written in a
+	small grammar both parsers read alike (`bodyLinksAgree`, `frontmatterLinksAgree`, `frontmatterQuotesLinks`).
+	That bounds HOW a link may be written, not WHERE: which links each parser skips (in code, a comment, maths,
+	an indented block) rests on the server's parser skipping the same places as Obsidian's, as it was written to.
+	What puts a link outside the grammar, each from reading both parsers:
 	- a target the server drops and Obsidian keeps: empty (`[[#Heading]]`, `[[|x]]`), starting with a scheme
 	  (`[[Re: Budget]]`, the server takes `Re:` for an address), or longer than the server's parser's LIMIT;
 	- a target the two write differently: a no-break space or unnormalized letters (Obsidian changes both), a
@@ -46,12 +48,17 @@ export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): 
 	- a markdown link `[…](…)` other than to an address with a scheme (both drop those; for any other, they
 	  decode, nest and stop differently), and a reference definition `[label]: …`;
 	- in the frontmatter, anything but a value that is one whole `[[…]]`, outside any map: Obsidian reads such a
-	  value in a map and a markdown link value, and no link out of text around one; the server, the reverse.
+	  value in a map and a markdown link value, and no link out of text around one; the server, the reverse;
+	- in the frontmatter, a `[[` not just after a quote: YAML reads `[[x]]` unquoted as a list in a list, the
+	  server's parser as the text `[[x]]` (also why such a property's value is unsure: values.ts, FileValue).
 */
 
-/** A target or address starting with a scheme (`https:`, `Re:`), as the server's parser tells one (state.ts). */
-const SCHEME = /^\s*<?[A-Za-z][A-Za-z0-9+.-]+:/;
-/** The same, read where a markdown link's address starts (`lastIndex`). */
+/**
+ * A link target starting with a scheme (`https:`, `Re:`), as the server's parser tells one in a note's text
+ * (state.ts, externalScheme): after any spaces. (It also skips a `<`, which no plain target holds.)
+ */
+const SCHEME = /^\s*[A-Za-z][A-Za-z0-9+.-]+:/;
+/** A markdown link's address starting with a scheme, read where it starts (`lastIndex`): after spaces and a `<`. */
 const ADDRESS_SCHEME = /\s*<?[A-Za-z][A-Za-z0-9+.-]+:/y;
 /** The server's parser drops a link target past its LIMIT (4096); some room kept below it. */
 const LONGEST_TARGET = 4000;
@@ -107,8 +114,36 @@ function bodyLinksAgree(text: string): boolean {
  */
 export function linksAsObsidian(text: string, properties: Record<string, unknown>): boolean {
 	reading(text.length);
-	if (!bodyLinksAgree(text)) return false;
+	if (!bodyLinksAgree(text) || !frontmatterQuotesLinks(text)) return false;
 	return Object.values(properties).every((value) => frontmatterLinksAgree(value, false, 0));
+}
+
+/** The server's parser's opening line of a frontmatter (packages/metadata, head.ts); Obsidian's has no spaces. */
+const FRONTMATTER_OPEN = /^---[ \t]*\r?\n/;
+/**
+ * Obsidian's closing line of a frontmatter (its getFrontMatterInfo): `---` alone. The server's closes on it too.
+ * Searched from `lastIndex`: the opening line's line break, so the line just after it may close.
+ */
+const FRONTMATTER_CLOSE = /\n---\r?(?:\n|$)/g;
+
+/**
+ * @description Whether every `[[` in a note's frontmatter comes just after a quote, so that YAML, and Obsidian
+ *   with it, reads each as text, as the server's parser does. Unquoted (`For: [[Arthur]]`, `- [[Arthur]]`,
+ *   `[ [[Arthur]] ]`), YAML reads a list in a list: Obsidian finds no link there and gives the property a list,
+ *   where the server's parser keeps the text, a link to it. The scan stops at Obsidian's closing line, which is
+ *   never before the server's; with none, it reads the whole text, so a doubt only ever refuses.
+ * @param text - the note's whole text
+ */
+export function frontmatterQuotesLinks(text: string): boolean {
+	const open = FRONTMATTER_OPEN.exec(text);
+	if (!open) return true;
+	FRONTMATTER_CLOSE.lastIndex = open[0].length - 1;
+	const end = FRONTMATTER_CLOSE.exec(text)?.index ?? text.length;
+	reading(end);
+	for (let at = text.indexOf('[['); at !== -1 && at < end; at = text.indexOf('[[', at + 2)) {
+		if (text[at - 1] !== '"' && text[at - 1] !== "'") return false;
+	}
+	return true;
 }
 
 /**

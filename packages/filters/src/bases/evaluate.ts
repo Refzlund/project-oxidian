@@ -69,7 +69,8 @@ export class Entry implements Scope {
 		readonly ctx: Evaluation
 	) {
 		this.implicit = new FileValue(file, ctx.env);
-		this.note = this.implicit.ext() === 'md' ? new ObjectValue({ ...file.facts.properties }, frontmatterTyper(file.path, ctx.env)) : new ObjectValue({});
+		const typer = frontmatterTyper(file.path, ctx.env, () => this.implicit.linksQuoted());
+		this.note = this.implicit.ext() === 'md' ? new ObjectValue({ ...file.facts.properties }, typer) : new ObjectValue({});
 	}
 
 	identifier(name: string): BValue {

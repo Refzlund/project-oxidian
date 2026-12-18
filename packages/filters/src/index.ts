@@ -3,7 +3,7 @@ import { evaluate, FILE_FIELDS, FilterEvalError, truthy, type EvalContext, type 
 import { parseBases, walkBases, type BasesExpr } from './bases/parse';
 import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
 import { BasesError } from './bases/values';
-import { plain, type Plain } from './bases/plain';
+import { plain, PLAIN_MAX, type Plain } from './bases/plain';
 import { metered, WorkBudget } from './bases/work';
 
 export type { Expr } from './expr';
@@ -279,8 +279,8 @@ export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContex
  * @param names - formula names, without `formula.` (any letter case, as a filter reads them)
  * @param ctx - as for `matchesLenient`: `formulas` and `this` from the base, `vault`, `offsetAt`, `work`
  * @returns each name's value: null where the base has no such formula, and null for those listed in `unsure`,
- *   whose value the server can't give as Obsidian would (it isn't sure of it, it isn't plain JSON, or Obsidian
- *   fails on it)
+ *   whose value the server can't give as Obsidian would (it isn't sure of it, it isn't plain JSON, Obsidian fails
+ *   on it, or the values together would pass PLAIN_MAX characters of JSON)
  */
 export function formulaValues(names: readonly string[], file: FilterFile, ctx: EvalContext = {}): { values: Record<string, Plain>; unsure: string[] } {
 	const zoneOffset = ctx.zoneOffset ?? 0;
@@ -291,19 +291,24 @@ export function formulaValues(names: readonly string[], file: FilterFile, ctx: E
 		formulas: ctx.formulas ?? null,
 		thisFile: ctx.this ?? null
 	});
-	const values: Record<string, Plain> = {};
+	// No prototype: a name is the reader's, and `__proto__` must be a name like any other.
+	const values: Record<string, Plain> = Object.create(null);
 	const unsure: string[] = [];
+	const room = { left: PLAIN_MAX };
 	metered(new WorkBudget(FILE_WORK, ctx.work ?? null), () => {
 		const entry = new Entry(file, evaluation);
 		for (const name of names) {
+			const left = room.left;
 			try {
 				const value = entry.formula(name);
-				values[name] = value === null ? null : plain(value);
+				values[name] = value === null ? null : plain(value, room);
 			} catch {
 				// RECOVER as a filter leaf does (`answers`): a value the server can't give is null, and named in
 				// `unsure`. Any error, as there: data the evaluator didn't foresee must not fail a whole answer.
+				// What it had written isn't sent, so the others may use that room.
 				values[name] = null;
 				unsure.push(name);
+				room.left = left;
 			}
 		}
 	});
