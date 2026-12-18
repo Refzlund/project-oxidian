@@ -9,8 +9,9 @@
 	the server as JSON); the app's Kotlin port mirrors it and is tested on examples.json's `views`.
 
 	→ KEY: what only Obsidian can answer (Bases' value of `file.*` or a formula) arrives as a callback
-	  on each note; without one, the six file properties a path says are read from the path
-	  (`fileValue`), and anything else has no value.
+	  on each note; without one (the phone), a formula the server worked out is read from the note's
+	  properties, where the server puts `formula.X` (`answeredValue`), the six file properties a path says
+	  from the path (`fileValue`), and anything else has no value.
 	→ Which notes reach here is the base's filter (Bases' job, or the server's); nothing here filters.
 */
 
@@ -38,7 +39,7 @@ export interface ViewNote<F> {
 	title?: string
 	/**
 	 * Bases' value of a file property or formula as text (`file.name`, `formula.age`), or null for none.
-	 * Absent: `fileValue` from the path.
+	 * Absent: `answeredValue` (a formula from the properties as the server answered them, the path's file properties).
 	 */
 	throughBases?: (id: string) => string | null
 }
@@ -159,6 +160,44 @@ export function fileValue(path: string, id: string): string | null {
 export const PATH_FILE_PROPERTIES: readonly string[] = ['file.name', 'file.fullname', 'file.basename', 'file.path', 'file.folder', 'file.ext']
 
 /**
+ * A base's formula as a Bases property id (`formula.age`): what the server works out when a subscription names it. In
+ * lower case only, as the server reads it (`formulaProps` in server/src/core/subscriptions.ts): it takes `Formula.x`
+ * for a note property, so the phone mustn't count on an answer for it.
+ */
+export const isFormulaId = (id: string): boolean => id.startsWith('formula.') && id.length > 'formula.'.length
+
+/**
+ * @description A formula's value, as the server answers it (plain JSON: text, a number, yes/no, a list of those, or
+ * null; a date as its text, a link as its `[[…]]` text), as text the way Bases prints it: a list as its items joined
+ * with `, `. Null for none (null, an empty list, anything else).
+ * @example formulaText(36) === '36'
+ * @example formulaText(['a', 2, true]) === 'a, 2, true'
+ */
+export function formulaText(value: unknown): string | null {
+	if (typeof value === 'string') return value
+	if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null
+	if (typeof value === 'boolean') return String(value)
+	if (Array.isArray(value)) {
+		const items = value.filter((item) => item !== null && item !== undefined && typeof item !== 'object').map((item) => formulaText(item) ?? '')
+		return items.length ? items.join(', ') : null
+	}
+	return null
+}
+
+/**
+ * @description Bases' value of a file property or formula as the phone has it, without Obsidian: a formula the view's
+ * subscription asked the server for (server 0.1.36+ answers `formula.X` in the note's properties, `formulaText`),
+ * else a file property the path says (`fileValue`). An older server answers no formula, which then has no value.
+ * @param properties - the note's properties as the server sent them
+ * @param path - the note's path
+ * @param id - the property, as Bases names it
+ */
+export function answeredValue(properties: Record<string, unknown>, path: string, id: string): string | null {
+	if (isFormulaId(id)) return Object.hasOwn(properties, id) ? formulaText(properties[id]) : null
+	return fileValue(path, id)
+}
+
+/**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
  * vault's (Settings → Calendar). A note property is read from the note itself, so a list gives its first
  * item; a file property or formula (`file.folder`) is read through Bases.
@@ -205,7 +244,7 @@ export function eventColor(settings: Pick<CalendarSettings, 'defaultColor'>, ent
  *   : []
  */
 export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: string | null): ViewEntry<F>[] {
-	const throughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => fileValue(note.path, id))
+	const throughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => answeredValue(note.properties ?? {}, note.path, id))
 	const sortKeys = setup.sort ?? []
 	const limit = setup.limit ?? null
 	const kept = limit ? limitResults([...notes], sortKeys, limit, (note, keys) => sortValuesOf(keys, note.properties ?? {}, throughBasesOf(note))) : notes

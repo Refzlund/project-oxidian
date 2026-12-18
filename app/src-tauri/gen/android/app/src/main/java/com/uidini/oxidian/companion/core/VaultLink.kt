@@ -20,24 +20,25 @@ import org.json.JSONObject
 	  other state (no marker yet, another vault, the folder or the permission gone) is "not linked": the app works
 	  as without a vault, from its next fetch (texts are asked for again then; one it can't make waits for the
 	  connection).
-	→ KEY: what changes while linked: the calendar and its views are asked WITHOUT texts (`text: false`); Ink notes
-	  come with theirs from their own small subscription (`inkSpec`), as do Note widgets' notes. Those texts still
-	  come because the server says a note changed only when something it SENDS changed (`signature` in
-	  server/src/core/subscriptions.ts: path, properties, text; never `mtime`): without them a drawing or to-do
-	  changed elsewhere, or by this phone's own edits, would never reach the widgets while Obsidian on the phone is
-	  closed (it syncs only while open). They are kept only where the vault's copy differs (`dedupedItems`): a note
-	  the vault holds exactly as sent is stored without its text, with that text's fingerprint (`IN_VAULT_KEY`).
-	→ KEY: a dropped text is read from the vault only while the vault's file still has that fingerprint (`inVault`).
-	  The phone's Oxidian changes files no server change tells of: an "On demand" note becomes a placeholder holding
-	  only its properties, "Not on this device" deletes it, a note edited in Obsidian here is newer. Any of those
-	  reads as `Changed`, and the subscription is fetched whole again (its texts come back, and are dropped again
-	  only where the vault holds them).
-	→ An event's own text (the event page) is read from the vault when asked for (`Core.noteText`, `vaultCopyServing`);
-	  when the vault lacks the note, holds only its properties (a placeholder looks the same as a note without a
-	  body), or is older than the server's version, the server's is fetched for that one note and not kept.
-	→ GOTCHA: the server's `mtime` moves only when what it SENDS changes, so for a note asked without its text that
-	  is its properties: an edit to an event's text made elsewhere shows on the event page once Obsidian on this
-	  phone has synced it. Telling that sooner needs the server to send a fingerprint of the text.
+	→ KEY: the server says a note changed only when something it SENDS changed (`signature` in
+	  server/src/core/subscriptions.ts). Server 0.1.36+ sends, on a subscription without texts that asks for it,
+	  each note's text fingerprint (`TEXT_HASH_KEY`: SHA-256 hex, `textHash` in VaultPaths.kt), and an edit to the
+	  text alone then changes the item. The vault's copy is the server's exactly when its fingerprint matches.
+	→ KEY: with such a server (`hashesAnswered`, learned from an answer and kept in the state), everything is
+	  asked WITHOUT texts while linked: the calendar, its views, the Ink notes (their own small subscription,
+	  `inkSpec`, so a drawing changed elsewhere still reaches the widgets) and Note widgets' notes. A note whose
+	  vault copy doesn't match its fingerprint (Obsidian here hasn't synced yet, keeps it "On demand", or deleted
+	  it) gets the server's text, for the Ink and Note widget notes kept on the item (`textsToFetch`,
+	  `withServerTexts`) until the vault's copy matches (`dedupedItems` drops it then); for an event, fetched when
+	  its page shows it and not kept (`vaultCopyServing`).
+	→ KEY: an older server sends no fingerprint. Then the calendar and its views are still asked without texts,
+	  but the Ink and Note widget notes WITH them (without them, a change to their text alone would never reach
+	  the widgets while Obsidian on the phone is closed: it syncs only while open). Their texts are kept only where
+	  the vault's copy differs (`dedupedItems`), with the dropped text's fingerprint (`IN_VAULT_KEY`), read from
+	  the vault while its file still has it (`inVault`): the phone's Oxidian changes files no server change tells
+	  of (a placeholder, a deletion, an edit in Obsidian here), and any of those reads as `Changed`, which fetches
+	  the subscription whole again. An event's text then stands by its body and time (`hasBody`,
+	  `vaultCopyIsCurrent`), and an edit to it made elsewhere shows once Obsidian on this phone has synced it.
 */
 
 /**
@@ -51,9 +52,13 @@ const val DEDUPED_KEY = "deduped"
 
 /**
  * The item key saying its text was the vault's copy exactly, so it isn't stored: read it from the vault while the
- * vault's file still has this fingerprint (`textHash`), its value.
+ * vault's file still has this fingerprint (`textHash`), its value. Only for a server without fingerprints: with one,
+ * the item's own `TEXT_HASH_KEY` says the same.
  */
 const val IN_VAULT_KEY = "inVault"
+
+/** The state key saying whether the server sends text fingerprints (`hashesAnswered`); absent: not known yet. */
+const val TEXT_HASHES_KEY = "textHashes"
 
 /** Whether the linked folder can be read for texts now (contract `VaultLink.state`). */
 enum class LinkState(
@@ -130,9 +135,10 @@ fun markerVerdict(text: String?, pairing: Pairing): LinkState {
 }
 
 /**
- * @description Items with each text the vault holds exactly dropped, marked with that text's fingerprint
- * (`IN_VAULT_KEY`); a text the vault lacks or holds differently (it hasn't caught up) is kept. An item without a text
- * keeps its mark.
+ * @description Items with each text the vault holds exactly dropped; a text the vault lacks or holds differently (it
+ * hasn't caught up) is kept. An item with the server's fingerprint (`TEXT_HASH_KEY`) is dropped only when its text is
+ * the server's version (an edit shown before the server confirms it isn't); one without is marked with the dropped
+ * text's fingerprint (`IN_VAULT_KEY`). An item without a text is kept as it is.
  * @param items - a subscription's items (not changed)
  * @param vault - the vault's text of each path read (a path missing: the vault doesn't have it)
  * @returns new items
@@ -143,10 +149,60 @@ fun dedupedItems(items: JSONArray, vault: Map<String, String>): JSONArray {
         val item = items.optJSONObject(i) ?: continue
         val text = item.str("text")
         val path = item.str("path")
-        if (text != null && path != null && vault[path] == text) out.put(item.copy().apply { remove("text") }.put(IN_VAULT_KEY, textHash(text)))
-        else out.put(item)
+        val server = item.str(TEXT_HASH_KEY)
+        when {
+            text == null || path == null || vault[path] != text -> out.put(item)
+            server != null -> out.put(if (textHash(text) == server) item.copy().apply { remove("text") } else item)
+            else -> out.put(item.copy().apply { remove("text") }.put(IN_VAULT_KEY, textHash(text)))
+        }
     }
     return out
+}
+
+/**
+ * @description What an answer says of the server's text fingerprints, for a subscription that asked for them: true
+ * when a note's item has one, false when its notes have none (a server before 0.1.36, which dropped the ask), null
+ * when it holds no note to tell by (an answer of changes may hold nothing).
+ * → NOTE: a note longer than a million characters comes without one even from a newer server; read as an older
+ *   server, the phone only asks with texts again, as before.
+ */
+fun hashesAnswered(items: JSONArray): Boolean? {
+    val notes = (0 until items.length()).mapNotNull { items.optJSONObject(it) }.filter { it.str("path")?.lowercase()?.endsWith(".md") == true }
+    if (notes.isEmpty()) return null
+    return notes.any { it.str(TEXT_HASH_KEY) != null }
+}
+
+/**
+ * @description The paths of the items (server fingerprints) whose text the vault doesn't hold as the server does, and
+ * that hold none of their own: the server's texts to fetch and keep (`withServerTexts`).
+ * @param items - an Ink or Note widget subscription's items
+ * @param vault - the fingerprint of the vault's copy of each path read (missing: the vault lacks it)
+ */
+fun textsToFetch(items: JSONArray, vault: Map<String, String>): List<String> =
+    (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+        .filter { it.str("text") == null && it.str(TEXT_HASH_KEY) != null && vault[it.str("path")] != it.str(TEXT_HASH_KEY) }
+        .mapNotNull { it.str("path") }.distinct()
+
+/**
+ * @description Items given the server's texts where they hold none and the vault doesn't hold the server's version
+ * (`textsToFetch`): kept until the vault catches up (`dedupedItems`).
+ * @param texts - the server's text of each path fetched
+ * @returns new items, and whether any changed
+ */
+fun withServerTexts(items: JSONArray, texts: Map<String, String>): Pair<JSONArray, Boolean> {
+    val out = JSONArray()
+    var changed = false
+    for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        val text = item.str("path")?.let(texts::get)
+        if (text != null && item.str("text") == null && item.has(TEXT_HASH_KEY)) {
+            out.put(item.copy().put("text", text))
+            changed = true
+        } else {
+            out.put(item)
+        }
+    }
+    return out to changed
 }
 
 /** @description The paths of the items that carry a text: what `dedupedItems` needs read from the vault. */
@@ -178,13 +234,15 @@ sealed interface InVault {
 }
 
 /**
- * @description Whether a stored item's dropped text is still the vault's: compared by fingerprint, so a file changed
- * without the server knowing (a placeholder, a deletion, an edit in Obsidian here) is never taken for it.
+ * @description Whether a stored item's text is the vault's: compared by fingerprint (the server's `TEXT_HASH_KEY`, or
+ * `IN_VAULT_KEY` from a server without one), so a file changed without the server knowing (a placeholder, a deletion,
+ * an edit in Obsidian here) is never taken for it. An item holding its own text isn't asked about.
  * @param item - the stored item
  * @param copy - the vault's file at the item's path; null when the vault lacks it or can't be read now
  */
 fun inVault(item: JSONObject, copy: VaultText?): InVault {
-    val hash = item.str(IN_VAULT_KEY) ?: return InVault.NotMarked
+    if (item.has("text")) return InVault.NotMarked
+    val hash = item.str(TEXT_HASH_KEY) ?: item.str(IN_VAULT_KEY) ?: return InVault.NotMarked
     return if (copy != null && copy.hash == hash) InVault.Same(copy.text) else InVault.Changed
 }
 
@@ -232,9 +290,10 @@ fun hasBody(text: String): Boolean {
 
 /**
  * @description The vault's copy of a stored note to show for it without asking the server, or null when the server's
- * must be fetched: the text dropped as the vault's while the vault still holds it (`inVault`); for a note fetched
- * without its text, a copy with a body (`hasBody`) no older than the server's version (`vaultCopyIsCurrent`).
- * @param item - the stored item (`mtime`, maybe `IN_VAULT_KEY`)
+ * must be fetched: with the server's fingerprint, exactly when the copy has it (`inVault`); a text dropped as the
+ * vault's while the vault still holds it; from a server without fingerprints, a copy with a body (`hasBody`) no
+ * older than the server's version (`vaultCopyIsCurrent`).
+ * @param item - the stored item without a text (`mtime`, maybe `TEXT_HASH_KEY` or `IN_VAULT_KEY`)
  * @param copy - the vault's file at its path; null when the vault lacks it
  */
 fun vaultCopyServing(item: JSONObject, copy: VaultText?): String? = when (val held = inVault(item, copy)) {

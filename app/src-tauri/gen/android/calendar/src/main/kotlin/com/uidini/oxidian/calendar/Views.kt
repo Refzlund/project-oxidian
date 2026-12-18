@@ -15,8 +15,9 @@
     → KEY: a view's object, a base and a note's properties are plain values as `propsFromJsonObject`
       gives them (String, Long, Double, Boolean, List, Map, null). JavaScript's `undefined` and
       `null` both read as null; every rule below treats them alike, as the TypeScript does.
-    → The phone has no Obsidian: a file property or formula a rule or Colour by names is read from
-      the note's path (`fileValue`) or not at all; Style icons draw only when they're emojis.
+    → The phone has no Obsidian: a formula a view reads is the server's answer in the note's properties
+      (`answeredValue`, server 0.1.36+), a file property is read from the note's path (`fileValue`) or not at
+      all; Style icons draw only when they're emojis.
 */
 package com.uidini.oxidian.calendar
 
@@ -767,7 +768,7 @@ data class ViewNote<F>(
     val properties: Map<String, Any?>?,
     /** The title when the note's properties give none; null: the file name without its extension. */
     val title: String? = null,
-    /** A file property's value as text, or null; null here: [fileValue] from the path. */
+    /** A file property's or formula's value as text, or null; null here: [answeredValue] (the server's answer, the path). */
     val throughBases: ((String) -> String?)? = null,
 )
 
@@ -860,6 +861,35 @@ fun fileValue(path: String, id: String): String? {
 val PATH_FILE_PROPERTIES: List<String> = listOf("file.name", "file.fullname", "file.basename", "file.path", "file.folder", "file.ext")
 
 /**
+ * @description Whether a property id is a base's formula (`formula.age`): what the server works out when a subscription
+ * names it. In lower case only, as the server reads it (`formulaProps` in server/src/core/subscriptions.ts): it takes
+ * `Formula.x` for a note property, so the phone mustn't count on an answer for it.
+ */
+fun isFormulaId(id: String): Boolean = id.startsWith("formula.") && id.length > "formula.".length
+
+/**
+ * @description A formula's value as the server answers it (text, a number, yes/no, a list of those, or null), as text
+ * the way Bases prints it: a list as its items joined with `, `. Null for none (null, an empty list, anything else).
+ */
+fun formulaText(value: Any?): String? = when (value) {
+    is String -> value
+    is Double -> value.takeIf { it.isFinite() }?.let(::jsNumber)
+    is Number, is Boolean -> jsString(value)
+    is List<*> -> value.filter { it != null && it !is Map<*, *> && it !is List<*> }.map { formulaText(it).orEmpty() }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    else -> null
+}
+
+/**
+ * @description Bases' value of a file property or formula as the phone has it, without Obsidian: a formula the view's
+ * subscription asked the server for (server 0.1.36+ answers `formula.X` in the note's properties, [formulaText]),
+ * else a file property the path says ([fileValue]). An older server answers no formula, which then has no value.
+ */
+fun answeredValue(properties: Map<String, Any?>, path: String, id: String): String? {
+    if (isFormulaId(id)) return if (properties.containsKey(id)) formulaText(properties[id]) else null
+    return fileValue(path, id)
+}
+
+/**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
  * vault's. A note property is read from the note; anything else through [throughBases].
  * @param colorBy - the view's Colour by; null for the vault's
@@ -894,7 +924,7 @@ fun <F> eventColor(settings: CalendarSettings, entry: ViewEntry<F>): String =
  * @param vaultColorBy - the Calendars note's Colour by, used when the view has none
  */
 fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: String?): List<ViewEntry<F>> {
-    val throughBasesOf = { note: ViewNote<F> -> note.throughBases ?: { id: String -> fileValue(note.path, id) } }
+    val throughBasesOf = { note: ViewNote<F> -> note.throughBases ?: { id: String -> answeredValue(note.properties ?: emptyMap(), note.path, id) } }
     val limit = setup.limit
     val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), throughBasesOf(note)) } else notes
     val entries = ArrayList<ViewEntry<F>>()
@@ -943,9 +973,9 @@ data class ViewSubscription(
     /** `{and: [base filters, view filters]}`, each left out when absent; empty lets every note through. */
     val filter: Map<String, List<Any?>>,
     val names: PropertyNames,
-    /** The note properties to ask for, each once (capitals ignored). */
+    /** The note properties to ask for, each once (capitals ignored); a formula as its id (`formula.age`). */
     val props: List<String>,
-    /** Properties the view's rules or Colour by use that a note's properties and path can't answer. */
+    /** Properties the view's rules, Sort or Colour by use that the server's answer and the path can't (`file.mtime`). */
     val unsupported: List<String>,
     /** The view repeats every entry ("Repeat every entry"). */
     val repeatsAll: Boolean,
@@ -953,6 +983,11 @@ data class ViewSubscription(
     val limit: Double?,
     /** The calendars it brings in, in its list's order. */
     val bringIn: List<Include>,
+    /**
+     * The base's formulas the view reads (its Sort, rules, Colour by and chosen Properties), as ids, each also in
+     * [props]: a server that knows the base (0.1.36+) answers them in each note's properties ([answeredValue]).
+     */
+    val formulas: List<String> = emptyList(),
 )
 
 /**
@@ -972,13 +1007,19 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
     val filter = mapOf("and" to listOf((base as? Map<*, *>)?.get("filters"), view["filters"]).filter { it != null })
 
     val props = ArrayList<String>()
+    val formulas = ArrayList<String>()
     val unsupported = ArrayList<String>()
     val add = { name: String ->
         if (name.isNotEmpty() && props.none { it.lowercase(Locale.ROOT) == name.lowercase(Locale.ROOT) }) props.add(name)
     }
+    val addFormula = { id: String ->
+        add(id)
+        if (id !in formulas) formulas.add(id)
+    }
     val addId = { id: String ->
         val note = notePropertyOf(id)
         if (note != null) add(note)
+        else if (isFormulaId(id)) addFormula(id)
         else if (id.lowercase(Locale.ROOT) !in PATH_FILE_PROPERTIES && id !in unsupported) unsupported.add(id)
     }
     for (field in Field.entries) {
@@ -993,11 +1034,15 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
     }
     val colorBy = setup.colorBy
     if (colorBy != null && NOTE_PREFIX.containsMatchIn(colorBy)) add(colorBy.substring(5))
+    else if (colorBy != null && isFormulaId(colorBy)) addFormula(colorBy)
     else if (colorBy != null && colorBy.lowercase(Locale.ROOT) !in PATH_FILE_PROPERTIES) unsupported.add(colorBy)
     else if (colorBy == null && !vaultColorBy.isNullOrEmpty()) add(vaultColorBy)
     for (key in setup.sort) addId(key.property)
     // A chosen property the phone can't read just isn't shown on the event's page: nothing to warn about.
-    for (id in setup.chosen) notePropertyOf(id)?.let(add)
+    for (id in setup.chosen) {
+        val note = notePropertyOf(id)
+        if (note != null) add(note) else if (isFormulaId(id)) addFormula(id)
+    }
 
     return ViewSubscription(
         view = view["name"] as? String ?: "",
@@ -1008,5 +1053,6 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
         repeatsAll = setup.pattern != null,
         limit = setup.limit,
         bringIn = options.includes,
+        formulas = formulas,
     )
 }

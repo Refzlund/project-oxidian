@@ -11,7 +11,8 @@
 	  which the title stands for. So a view whose Properties were never touched (Obsidian's default is just
 	  `file.name`) adds no rows.
 	→ A note property is read from the note itself, anything else through Bases; the phone has no Bases, so
-	  there a formula shows nothing and the path answers the file properties it says (`fileValue`).
+	  there a formula is the server's answer (`answeredValue`; nothing from a server before 0.1.36) and the
+	  path answers the file properties it says (`fileValue`).
 	→ Names are Bases' (its `getDisplayName`): the base's own name for the property when it has one
 	  (`properties: { note.Side: { displayName: Side of family } }`), else Obsidian 1.15.1's English name for a
 	  file property, else the id without its prefix.

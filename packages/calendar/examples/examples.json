@@ -1993,7 +1993,7 @@
 			]
 		},
 		{
-			"name": "reminder rules: every matching rule adds its reminders, each once; unreadable ones and None are left out; a formula condition is unsupported",
+			"name": "reminder rules: every matching rule adds its reminders, each once; unreadable ones and None are left out; a formula condition reads the server's answer (`formula.age` in a note's properties, null for none)",
 			"zone": "Europe/Copenhagen",
 			"base": {
 				"views": [
@@ -2071,27 +2071,31 @@
 					"Ink",
 					"Deadline",
 					"Done",
-					"Group"
-				],
-				"unsupported": [
+					"Group",
 					"formula.age"
 				],
+				"unsupported": [],
 				"repeatsAll": true,
-				"bringIn": []
+				"bringIn": [],
+				"formulas": [
+					"formula.age"
+				]
 			},
 			"notes": [
 				{
 					"path": "People/Ada.md",
 					"properties": {
 						"Born": "1990-12-20",
-						"Group": "family"
+						"Group": "family",
+						"formula.age": 36
 					}
 				},
 				{
 					"path": "People/Bo.md",
 					"properties": {
 						"Born": "1985-12-25",
-						"Group": "Work"
+						"Group": "Work",
+						"formula.age": null
 					}
 				}
 			],
@@ -2111,7 +2115,8 @@
 					"color": "#4f6bed",
 					"ruleReminders": [
 						"1 day before at 09:00",
-						"1 week before at 18:00"
+						"1 week before at 18:00",
+						"On the day at 08:00"
 					],
 					"occurrences": [
 						"2026-12-20/2026-12-20"
@@ -2786,7 +2791,7 @@
 			]
 		},
 		{
-			"name": "sort and limit: the Limit keeps the first 5 results in the Sort’s order (Priority high first, then file name with numbers by size), a note without a start taking a place and one without a Priority (last) left out; a formula in the Sort is unsupported on the phone, and the chosen Properties are asked for",
+			"name": "sort and limit: the Limit keeps the first 5 results in the Sort’s order (Priority high first, then file name with numbers by size), a note without a start taking a place and one without a Priority (last) left out; a formula in the Sort is asked for by its id (`formula.score`), and the chosen Properties are asked for",
 			"zone": "Europe/Copenhagen",
 			"base": {
 				"views": [
@@ -2882,13 +2887,15 @@
 					"Deadline",
 					"Done",
 					"Priority",
+					"formula.score",
 					"Owner"
 				],
-				"unsupported": [
-					"formula.score"
-				],
+				"unsupported": [],
 				"repeatsAll": false,
-				"limit": 5
+				"limit": 5,
+				"formulas": [
+					"formula.score"
+				]
 			},
 			"entries": [
 				{

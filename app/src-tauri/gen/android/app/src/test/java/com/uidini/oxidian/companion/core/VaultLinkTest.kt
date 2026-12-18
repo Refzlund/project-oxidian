@@ -213,6 +213,78 @@ class VaultLinkTest {
         assertTrue(hasBody("---\nnot closed"))
     }
 
+    // ── With the server's fingerprints (0.1.36+) ──
+
+    private fun hashed(id: String, path: String, of: String, text: String? = null, mtime: Long = 100) =
+        item(id, path, text, mtime).put(TEXT_HASH_KEY, textHash(of))
+
+    @Test
+    fun whetherTheServerSendsFingerprintsIsToldByItsNotes() {
+        assertEquals(true, hashesAnswered(JSONArray().put(item("a", "A.md")).put(hashed("b", "B.md", "b"))))
+        // A server before 0.1.36 drops the ask: its notes come without.
+        assertEquals(false, hashesAnswered(JSONArray().put(item("a", "A.md")).put(item("b", "Notes/B.MD"))))
+        // Nothing to tell by: no notes (an answer of changes may hold none), or only other files.
+        assertNull(hashesAnswered(JSONArray()))
+        assertNull(hashesAnswered(JSONArray().put(item("c", "Calendar/Calendar.base"))))
+    }
+
+    /** The fingerprint replaces the time and body guesses: the vault's copy is the server's exactly when it matches. */
+    @Test
+    fun aNoteWithTheServersFingerprintIsTheVaultsCopyExactlyWhenItMatches() {
+        val body = "---\nStart: 2026-12-18\n---\nBring the card\n"
+        val event = hashed("e", "Calendar/Dentist.md", body, mtime = 9_000)
+        assertEquals(InVault.Same(body), inVault(event, VaultText(body, 1)))
+        // Older on disk than the server's version: the old guess would have fetched the server's; the copy is the same.
+        assertEquals(body, vaultCopyServing(event, VaultText(body, 1)))
+        // Newer on disk, with a body, but not the server's version (an edit made elsewhere, not synced here yet).
+        assertNull(vaultCopyServing(event, VaultText("$body\nmore", 20_000)))
+        assertEquals(InVault.Changed, inVault(event, null))
+        // A note that is only properties: the old guess took it for a placeholder; the fingerprint knows.
+        val onlyProps = "---\nStart: 2026-12-18\n---\n"
+        assertEquals(onlyProps, vaultCopyServing(hashed("p", "Calendar/P.md", onlyProps), VaultText(onlyProps, 1)))
+        // An item holding its own text (the server's, kept until the vault catches up) isn't asked about.
+        assertEquals(InVault.NotMarked, inVault(hashed("k", "K.md", "two", text = "two"), VaultText("one", 1)))
+    }
+
+    @Test
+    fun theServersTextIsFetchedForEachNoteTheVaultDoesntHoldAsTheServerDoes() {
+        val items = JSONArray()
+            .put(hashed("same", "Lists/Groceries.md", "milk"))
+            .put(hashed("behind", "Lists/Todo.md", "call"))
+            .put(hashed("missing", "Lists/New.md", "new"))
+            .put(hashed("again", "Lists/New.md", "new"))
+            .put(hashed("kept", "Lists/Kept.md", "kept", text = "kept"))
+            .put(item("old", "Lists/Old.md"))
+        val vault = mapOf("Lists/Groceries.md" to textHash("milk"), "Lists/Todo.md" to textHash("call?"))
+        assertEquals(listOf("Lists/Todo.md", "Lists/New.md"), textsToFetch(items, vault))
+
+        val (filled, changed) = withServerTexts(items, mapOf("Lists/Todo.md" to "call", "Lists/New.md" to "new", "Lists/Groceries.md" to "milk"))
+        assertTrue(changed)
+        val byId = (0 until filled.length()).associate { filled.getJSONObject(it).getString("fileId") to filled.getJSONObject(it) }
+        assertEquals("call", byId.getValue("behind").getString("text"))
+        assertEquals("new", byId.getValue("again").getString("text"))
+        // The fingerprint stays, so the text goes once the vault has the same.
+        assertEquals(textHash("call"), byId.getValue("behind").getString(TEXT_HASH_KEY))
+        // Only where it holds none and has a fingerprint (a fetched text for any other is ignored).
+        assertFalse(byId.getValue("old").has("text"))
+        assertFalse("the items given aren't changed", items.getJSONObject(1).has("text"))
+        assertFalse(withServerTexts(filled, mapOf("Lists/Todo.md" to "call")).second)
+    }
+
+    @Test
+    fun aServersTextIsKeptUntilTheVaultHoldsTheServersVersion() {
+        val kept = JSONArray().put(hashed("a", "A.md", "two", text = "two"))
+        assertEquals("two", dedupedItems(kept, mapOf("A.md" to "one")).getJSONObject(0).getString("text"))
+        val caughtUp = dedupedItems(kept, mapOf("A.md" to "two")).getJSONObject(0)
+        assertFalse(caughtUp.has("text"))
+        // No mark of its own: the server's fingerprint says the same, and the record isn't fetched whole for it.
+        assertFalse(caughtUp.has(IN_VAULT_KEY))
+        assertFalse(markDeduped(JSONObject().put("items", JSONArray().put(caughtUp))).has(DEDUPED_KEY))
+        // An edit shown before the server has it isn't the server's version, even once the vault holds the same.
+        val edited = JSONArray().put(hashed("b", "B.md", "- [ ] milk", text = "- [x] milk"))
+        assertEquals("- [x] milk", dedupedItems(edited, mapOf("B.md" to "- [x] milk")).getJSONObject(0).getString("text"))
+    }
+
     @Test
     fun theLinkedFolderReadsBackFromItsStoredForm() {
         val linked = LinkedVault("content://t", "primary:Documents/Family", "Family", "Documents/Family", 42)

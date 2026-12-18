@@ -58,8 +58,9 @@ data class ViewSource(
     /**
      * @description Its subscription, with text only for the view shown.
      * @param text - false while the vault on this phone is linked: no view's notes come with texts
+     * @param textHash - each note's text fingerprint where no text is asked (linked)
      */
-    fun spec(zone: String, text: Boolean = true): JSONObject = viewSpec(base, view, subscription, from == null, zone, text)
+    fun spec(zone: String, text: Boolean = true, textHash: Boolean = false): JSONObject = viewSpec(base, view, subscription, from == null, zone, text, textHash)
 }
 
 /** The view shown and what it brings in. */
@@ -207,14 +208,23 @@ object CalendarViews {
         return if (main) oldServer() else ViewWarning("old-server", "Couldn't bring in $name: this server can't run it; update it.")
     }
 
+    /**
+     * @description Whether the server answered a formula the view asked for: a server that works out formulas (0.1.36+,
+     * with the subscription's `base`) puts `formula.X` in EVERY item's properties, null when it can't; an older one in
+     * none. No notes tell nothing, and nothing is said.
+     */
+    private fun formulaAnswered(id: String, notes: List<JSONObject>): Boolean =
+        notes.isEmpty() || notes.any { it.optJSONObject("props")?.has(id) == true }
+
     /** @description The line for a server before views. */
     private fun oldServer() = ViewWarning("old-server", "This server can't show calendar views yet; update it. The phone shows the Calendar Folders.")
 
     /**
      * @description The plan with the stored answers read: the view shown only once its own notes are stored by a
      * server that ran it (`problem`); a brought-in calendar that wasn't is left out with a line; each filter part
-     * the server skipped, each property only Obsidian can read and each property past the server's 50
-     * (`viewProps`) gets a line, each line once.
+     * the server skipped, each property only Obsidian can read, each formula the server didn't answer (one before
+     * 0.1.36) or couldn't work out for some notes (`formulaAnswered`, `skipped`), and each property past the
+     * server's 50 (`viewProps`) gets a line, each line once.
      * @param record - a subscription's stored record (`spec`, `items`, `skipped`, or `refused`), or null
      */
     fun resolve(plan: ViewPlan, record: (String) -> JSONObject?): ResolvedView {
@@ -234,10 +244,17 @@ object CalendarViews {
                 continue
             }
             val items = stored.optJSONArray("items")
-            sources.add(SourceItems(source, (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }))
-            for (part in stored.strings(SKIPPED_KEY)) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
-            for (id in source.subscription.unsupported) {
+            val notes = (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
+            sources.add(SourceItems(source, notes))
+            val skipped = stored.strings(SKIPPED_KEY)
+            val formulas = source.subscription.formulas
+            // A formula the server couldn't work out is named in `skipped` too: its own line below, not "may show more".
+            for (part in skipped) if (part !in formulas) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
+            for (id in source.subscription.unsupported + formulas.filter { !formulaAnswered(it, notes) }) {
                 warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so the rules, colours and sorting that use it act as if it were empty."))
+            }
+            for (id in formulas.filter { it in skipped && formulaAnswered(it, notes) }) {
+                warnings.add(ViewWarning("unsupported", "The server couldn't work out «$id» as Obsidian would for some notes, so the rules, colours and sorting that use it act as if it were empty for them."))
             }
             val cut = viewProps(source.subscription).cut
             if (cut.isNotEmpty()) {

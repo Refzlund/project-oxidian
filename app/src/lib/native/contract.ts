@@ -267,7 +267,8 @@ export interface CalendarView {
 export interface CalendarWarning {
 	/**
 	 * `skipped`: the server left out filters it can't run (the view may show more); `unsupported`: a rule, Sort or
-	 * Colour by reads a formula or file property only Obsidian has; `missing`: the chosen base or view (or a
+	 * Colour by reads a file property only Obsidian has, or a formula the server didn't work out (one before 0.1.36,
+	 * or for some notes); `missing`: the chosen base or view (or a
 	 * brought-in one) isn't among those the phone sees; `old-server`: the server can't run views (folders shown).
 	 */
 	kind: 'skipped' | 'unsupported' | 'missing' | 'old-server'

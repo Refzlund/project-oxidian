@@ -8,6 +8,7 @@ import com.uidini.oxidian.calendar.viewSubscription
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -251,5 +252,79 @@ class SubSpecsTest {
         assertEquals(5.0, sub.limit)
         assertTrue((plain(viewSpec("T.base", "Top", sub, main = true, zone = "UTC").getJSONArray("props")) as List<*>).contains("Priority"))
         assertEquals(listOf("file.ext == \"md\""), plain(viewSpec("T.base", "Top", sub, main = true, zone = "UTC").getJSONObject("filter").getJSONArray("and")))
+    }
+
+    /**
+     * Server 0.1.36+: a view names its base, so its formulas work and `this` is the base; an older server drops the key.
+     * The formulas the view reads are asked for as `formula.X`, ranked with what its rules and Colour by read.
+     */
+    @Test
+    fun aViewNamesItsBaseAndAsksForTheFormulasItReads() {
+        val view = mapOf(
+            "views" to listOf(
+                mapOf(
+                    "type" to "oxidian-calendar", "name" to "Plans", "properties:title" to (1..70).map { "Name $it" },
+                    "sort" to listOf(mapOf("property" to "formula.score", "direction" to "ASC")),
+                ),
+            ),
+        )
+        val sub = viewSubscription(view, "Plans", emptyMap(), null)!!
+        val spec = viewSpec("Calendar/Plans.base", "Plans", sub, main = true, zone = "UTC")
+        assertEquals("Calendar/Plans.base", spec.getString(BASE_KEY))
+        assertEquals(true, spec.getBoolean(LENIENT_KEY))
+        val asked = plain(spec.getJSONArray("props")) as List<*>
+        // In the server's 50, before the view's other names: the Sort reads it.
+        assertTrue(asked.contains("formula.score"))
+        assertTrue(asked.indexOf("formula.score") < asked.indexOf("Name 2"))
+        assertTrue(viewProps(sub).cut.contains("Name 70"))
+    }
+
+    /** Server 0.1.36+: where no text is asked, each note's text fingerprint can be; never both. */
+    @Test
+    fun fingerprintsAreAskedOnlyWhereTextsArent() {
+        val sub = viewSubscription(birthdays, "Plans", emptyMap(), null)!!
+        val hashed = viewSpec("C.base", "Plans", sub, main = true, zone = "UTC", text = false, textHash = true)
+        assertEquals(true, hashed.getBoolean(TEXT_HASH_KEY))
+        assertFalse(hashed.has("text"))
+        // The texts, when asked, win: the fingerprint is only for a note asked without.
+        val texts = viewSpec("C.base", "Plans", sub, main = true, zone = "UTC", text = true, textHash = true)
+        assertEquals(true, texts.getBoolean("text"))
+        assertFalse(texts.has(TEXT_HASH_KEY))
+        // A brought-in view never has texts, so it takes the fingerprint when asked; neither by default.
+        assertEquals(true, viewSpec("C.base", "Plans", sub, main = false, zone = "UTC", textHash = true).getBoolean(TEXT_HASH_KEY))
+        val plainSpec = viewSpec("C.base", "Plans", sub, main = false, zone = "UTC")
+        assertFalse(plainSpec.has("text") || plainSpec.has(TEXT_HASH_KEY))
+
+        val calendar = calendarSpec(listOf("Calendar"), DEFAULT_NAMES, "UTC", text = false, textHash = true)
+        assertEquals(true, calendar.getBoolean(TEXT_HASH_KEY))
+        assertFalse(calendar.has("text"))
+        for (spec in listOf(inkSpec(DEFAULT_NAMES, "UTC", hashes = true), noteSpec("f1", "Lists/Groceries.md", "UTC", hashes = true))) {
+            assertEquals(true, spec.getBoolean(TEXT_HASH_KEY))
+            assertFalse(spec.has("text"))
+        }
+        // A server without fingerprints: the Ink and Note widget notes with their texts, as before.
+        for (spec in listOf(inkSpec(DEFAULT_NAMES, "UTC"), noteSpec("f1", "Lists/Groceries.md", "UTC"))) {
+            assertEquals(true, spec.getBoolean("text"))
+            assertFalse(spec.has(TEXT_HASH_KEY))
+        }
+        // A different question either way, so the next fetch registers it again.
+        assertFalse(sameSpec(noteSpec("f1", "A.md", "UTC"), noteSpec("f1", "A.md", "UTC", hashes = true)))
+    }
+
+    /** Texts fetched from the server for the vault's missing or older copies: one subscription per batch of paths. */
+    @Test
+    fun theTextsSubscriptionAsksForItsPathsWithinTheServersFilterLength() {
+        val spec = noteTextsSpec(listOf("A.md", "Say \"hi\".md"), "UTC")
+        assertEquals(NOTE_TEXT_SUB, spec.getString("id"))
+        assertEquals("file.path == \"A.md\" || file.path == \"Say \\\"hi\\\".md\"", spec.getString("filter"))
+        assertEquals(true, spec.getBoolean("text"))
+
+        val paths = (1..300).map { "Lists/Some list number $it.md" } + listOf("Lists/Some list number 1.md", "x".repeat(4000))
+        val batches = textBatches(paths)
+        assertTrue(batches.size > 1)
+        // Every path once, in order; the one too long to fit alone is left out.
+        assertEquals((1..300).map { "Lists/Some list number $it.md" }, batches.flatten())
+        for (batch in batches) assertTrue(noteTextsSpec(batch, "UTC").getString("filter").length <= 4000)
+        assertEquals(emptyList<List<String>>(), textBatches(emptyList()))
     }
 }

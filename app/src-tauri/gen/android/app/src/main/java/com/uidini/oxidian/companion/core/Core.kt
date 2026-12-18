@@ -724,7 +724,7 @@ object Core {
         val copy = PhoneVault.text(appContext, path)
         vaultCopyServing(item, copy)?.let { return it }
         val fromServer = try {
-            serverText(path)
+            serverTexts(listOf(path))[path]
         } catch (e: ApiError) {
             // RECOVER: offline or refused: the vault's older copy, when it has one, is better than nothing.
             Log.w(TAG, "[oxidian-companion] couldn't fetch a note's text (${e.code}); showing the vault's copy if any", e)
@@ -733,24 +733,70 @@ object Core {
         return fromServer ?: copy?.text
     }
 
-    /** One one-note subscription at a time (`noteTextSpec` has one id). */
+    /** One texts subscription at a time (`noteTextsSpec` has one id). */
     private val noteTextLock = Mutex()
 
     /**
-     * @description One note's text from the server, not kept: a subscription registered for it, answered, and dropped.
+     * @description Some notes' texts from the server, by path: for each batch of paths (`textBatches`), a subscription
+     * registered, answered (every page) and dropped, so the server keeps none of it. A note the server sends no text
+     * for (too big, gone, hidden) is missing from the answer.
      * @throws ApiError when it can't be asked
      */
-    private suspend fun serverText(path: String): String? = noteTextLock.withLock {
-        val spec = noteTextSpec(path, ZoneId.systemDefault().id)
-        val answer = authed { api, token -> api.call("POST", "subscriptions", JSONObject().put("sub", spec), token) }
-        try {
-            answer.optJSONArray("items")?.optJSONObject(0)?.str("text")
-        } finally {
+    private suspend fun serverTexts(paths: List<String>): Map<String, String> = noteTextLock.withLock {
+        val out = HashMap<String, String>()
+        for (batch in textBatches(paths)) {
+            val spec = noteTextsSpec(batch, ZoneId.systemDefault().id)
+            var page = authed { api, token -> api.call("POST", "subscriptions", JSONObject().put("sub", spec), token) }
             try {
-                authed { api, token -> api.call("DELETE", "subscriptions/$NOTE_TEXT_SUB", null, token) }
-            } catch (e: ApiError) {
-                // RECOVER: it stays registered until the next one replaces and drops it; it keeps nothing here.
-                Log.w(TAG, "[oxidian-companion] couldn't drop the one-note subscription (${e.code})", e)
+                while (true) {
+                    val items = page.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until items.length()) {
+                        val item = items.optJSONObject(i) ?: continue
+                        val text = item.str("text") ?: continue
+                        item.str("path")?.let { out[it] = text }
+                    }
+                    val cursor = page.str("cursor") ?: break
+                    page = authed { api, token -> api.call("GET", "subscriptions/$NOTE_TEXT_SUB?cursor=${Api.query(cursor)}", null, token) }
+                }
+            } finally {
+                try {
+                    authed { api, token -> api.call("DELETE", "subscriptions/$NOTE_TEXT_SUB", null, token) }
+                } catch (e: ApiError) {
+                    // RECOVER: it stays registered until the next one replaces and drops it; it keeps nothing here.
+                    Log.w(TAG, "[oxidian-companion] couldn't drop the texts subscription (${e.code})", e)
+                }
+            }
+        }
+        out
+    }
+
+    /**
+     * @description With the server's fingerprints (VaultLink.kt): each Ink and Note widget note whose vault copy isn't the
+     * server's version, and that holds no text, gets the server's text, kept on its item until the vault catches up.
+     * Fetched for all of them at once. Never fails the sync: a note left without shows nothing until the next fetch.
+     */
+    private suspend fun fillServerTexts() {
+        val wanted = LinkedHashMap<String, List<String>>()
+        for (name in store.names(Store.SUB_PREFIX)) {
+            val id = name.removePrefix(Store.SUB_PREFIX)
+            if (id != INK_SUB && !id.startsWith(NOTE_SUB_PREFIX)) continue
+            val items = store.readJson(name)?.optJSONArray("items") ?: continue
+            val paths = textsToFetch(items, PhoneVault.vaultHashes(appContext, items))
+            if (paths.isNotEmpty()) wanted[name] = paths
+        }
+        if (wanted.isEmpty()) return
+        val texts = try {
+            serverTexts(wanted.values.flatten())
+        } catch (e: ApiError) {
+            // RECOVER: those notes show nothing until the next fetch asks again (a widget asks for one: PhoneVault).
+            Log.w(TAG, "[oxidian-companion] couldn't fetch the texts the vault on this phone doesn't hold (${e.code})", e)
+            return
+        }
+        for (name in wanted.keys) {
+            store.updateIf(name) { record ->
+                val (items, changed) = withServerTexts(record.optJSONArray("items") ?: JSONArray(), texts)
+                if (changed) record.put("items", items)
+                changed
             }
         }
     }
@@ -855,24 +901,27 @@ object Core {
         val zone = ZoneId.systemDefault().id
         // Signed in once, before the requests that share the session (each would otherwise sign in).
         credentials().let { (pairing, key) -> token(Api(pairing.server, pairing.vaultId), pairing, key) }
-        // The vault on this phone, looked at afresh: linked, the calendar and its views come without texts.
+        // The vault on this phone, looked at afresh: linked, the calendar and its views come without texts, with their
+        // fingerprints; with a server known to send those (VaultLink.kt), the Ink and Note widget notes too.
         val linked = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED
+        val hashes = linked && store.readJson(Store.STATE)?.optBoolean(TEXT_HASHES_KEY) == true
         fetchLinked = linked
+        fetchHashes = hashes
 
         // The calendar as the stored Calendars note describes it; asked again below if the fetched note differs.
         fun calendarSpecNow(): JSONObject {
             val settings = storedCalendarSettings()
-            return calendarSpec(calendarFolders(), propertyNames(settings.propertyNames), zone, settings.colorBy, text = !linked)
+            return calendarSpec(calendarFolders(), propertyNames(settings.propertyNames), zone, settings.colorBy, text = !linked, textHash = linked)
         }
         val calendarAsked = calendarSpecNow()
-        // The Ink notes with their texts, while linked (likewise asked again if the Calendars note's lists changed).
-        fun inkSpecNow(): JSONObject? = if (linked) inkSpec(propertyNames(storedCalendarSettings().propertyNames), zone) else null
+        // The Ink notes, while linked (likewise asked again if the Calendars note's lists changed).
+        fun inkSpecNow(): JSONObject? = if (linked) inkSpec(propertyNames(storedCalendarSettings().propertyNames), zone, hashes) else null
         val inkAsked = inkSpecNow()
         if (inkAsked == null) dropSubscriptions { it == INK_SUB }
         val keep = java.util.Collections.synchronizedSet(HashSet<String>())
         // The views as the stored bases and Calendars note describe them, asked with the rest; any the fetched
         // ones change are asked below.
-        fun viewSpecsNow(): List<JSONObject> = viewSpecs(zone, text = !linked)
+        fun viewSpecsNow(): List<JSONObject> = viewSpecs(zone, text = !linked, textHash = linked)
         val viewsAsked = viewSpecsNow()
         // Views no longer shown go FIRST: the server allows 50 subscriptions per device, and registering a newly
         // chosen view before dropping the old ones could cross that for a moment and be refused.
@@ -890,7 +939,7 @@ object Core {
         for ((fileId, path) in noteWidgetsStored().values.distinctBy { it.first }) {
             keep.add(noteSubId(fileId))
             requests += async {
-                val record = fetch(noteSpec(fileId, path, zone))
+                val record = fetch(noteSpec(fileId, path, zone, hashes))
                 if (record.optJSONArray("items")?.length() == 0) relocate(fileId, zone)
             }
         }
@@ -898,7 +947,7 @@ object Core {
         val today = java.time.LocalDate.now()
         for (path in dailyNoteWidgets().values.map { (folder, format) -> DailyNote.pathFor(folder, format, today) }.distinct()) {
             keep.add(noteSubId(dailyKey(path)))
-            requests += async { fetch(noteSpec(dailyKey(path), path, zone)) }
+            requests += async { fetch(noteSpec(dailyKey(path), path, zone, hashes)) }
         }
         requests.awaitAll()
         // Changed folders or lists in the Calendars note just fetched re-register the calendar now.
@@ -911,7 +960,9 @@ object Core {
         viewsNow.filter { now -> viewsAsked.none { sameSpec(it, now) } }.map { async { fetchView(it) } }.awaitAll()
         // Subscriptions for notes no widget shows any more.
         dropSubscriptions { id -> id.startsWith(NOTE_SUB_PREFIX) && id !in keep }
-        // Texts kept because the vault hadn't caught up, which it has since.
+        // The server's texts of the notes the vault doesn't hold as it does; then those kept because the vault hadn't
+        // caught up, which it has since, go.
+        if (hashes) fillServerTexts()
         if (linked) PhoneVault.dedupeStored(appContext)
         PhoneVault.fetched()
     }
@@ -937,6 +988,10 @@ object Core {
      */
     @Volatile
     private var fetchLinked = false
+
+    /** Whether the fetch running now asks the Ink and Note widget notes for fingerprints, not texts (`fetchAll`). */
+    @Volatile
+    private var fetchHashes = false
 
     /** @description Whether a subscription's texts are stored only where the vault's copy differs (VaultLink.kt). */
     private fun dedupes(id: String): Boolean = fetchLinked && (id == INK_SUB || id.startsWith(NOTE_SUB_PREFIX))
@@ -968,10 +1023,11 @@ object Core {
     /**
      * @description The subscriptions of the Bases calendar view shown and the views it brings in (none for the folders).
      * @param text - false while the vault on this phone is linked
+     * @param textHash - the notes' text fingerprints where no text is asked (linked)
      */
-    private fun viewSpecs(zone: String, text: Boolean): List<JSONObject> {
+    private fun viewSpecs(zone: String, text: Boolean, textHash: Boolean): List<JSONObject> {
         val plan = CalendarViews.plan(prefs().calendar, items(BASES_SUB), storedCalendarSettings())
-        return plan.shown?.sources.orEmpty().map { it.spec(zone, text) }
+        return plan.shown?.sources.orEmpty().map { it.spec(zone, text, textHash) }
     }
 
     /**
@@ -1056,6 +1112,7 @@ object Core {
                 // Merged into the record as it is NOW, under the store's lock: an edit tapped on a widget during
                 // this fetch (shown on the record, marked `overlay`) stays shown, and the next fetch is whole.
                 // The changed items are the server's: queued edits are shown on them once.
+                learnHashes(spec, first.optJSONArray("items"), whole = false)
                 val changed = withQueuedEdits(first.optJSONArray("items") ?: JSONArray())
                 val changes = JSONObject(first.toString()).put("items", if (dedupes(id)) PhoneVault.deduped(appContext, changed) else changed)
                 return store.update(Store.SUB_PREFIX + id) { record ->
@@ -1088,6 +1145,7 @@ object Core {
                 registered = true
                 continue
             }
+            learnHashes(spec, items, whole = true)
             val all = withQueuedEdits(items)
             val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), if (dedupes(id)) PhoneVault.deduped(appContext, all) else all, System.currentTimeMillis(), queueEmpty())
             withSkipped(record, first)
@@ -1095,6 +1153,25 @@ object Core {
             store.writeJson(Store.SUB_PREFIX + id, record)
             return record
         }
+    }
+
+    /**
+     * @description Remembers whether the server sends text fingerprints (`hashesAnswered`), from an answer to the
+     * calendar or a view subscription that asked for them; an answer that can't tell changes nothing. The next fetch
+     * asks the Ink and Note widget notes accordingly.
+     * → GOTCHA: a note over a million characters comes without one even from a newer server. So the Ink and Note
+     *   widget answers, whose ask follows this flag, never teach it (one such note would flip it back and forth), and
+     *   an answer of changes (it may hold only that note) only ever says yes. An older server never answers with
+     *   changes to a new ask: a registration's first answer is whole, which is where it says no.
+     * @param whole - the whole answer, not changes since the stored version
+     */
+    private fun learnHashes(spec: JSONObject, items: JSONArray?, whole: Boolean) {
+        val id = spec.getString("id")
+        if (!spec.optBoolean(TEXT_HASH_KEY) || (id != CALENDAR_SUB && !id.startsWith(VIEW_SUB_PREFIX))) return
+        val sends = hashesAnswered(items ?: return) ?: return
+        if (!sends && !whole) return
+        if (store.readJson(Store.STATE)?.opt(TEXT_HASHES_KEY) == sends) return
+        store.update(Store.STATE) { it.put(TEXT_HASHES_KEY, sends) }
     }
 
     /**
@@ -1130,7 +1207,7 @@ object Core {
     private fun relocate(fileId: String, zone: String) {
         val path = findNoteById(fileId) ?: return
         setStoredNotePath(fileId, path)
-        fetch(noteSpec(fileId, path, zone))
+        fetch(noteSpec(fileId, path, zone, fetchHashes))
     }
 
     // ── Sending edits ──
@@ -1248,19 +1325,28 @@ object Core {
         }
     }
 
-    /** @description The vault's text of a Note widget's note whose text is kept there (`IN_VAULT_KEY`); null otherwise. */
+    /**
+     * @description The vault's text of a Note widget's note read from there (`TEXT_HASH_KEY` or `IN_VAULT_KEY` without a
+     * text), while the vault holds the server's version; null otherwise.
+     */
     private fun vaultBackedText(fileId: String): String? {
         for (name in store.names(Store.SUB_PREFIX + NOTE_SUB_PREFIX)) {
             val subId = name.removePrefix(Store.SUB_PREFIX)
-            val item = items(subId).firstOrNull { it.str("fileId") == fileId && it.has(IN_VAULT_KEY) } ?: continue
+            val item = items(subId).firstOrNull { it.str("fileId") == fileId && readsFromVault(it) } ?: continue
             return PhoneVault.withText(appContext, subId, item).str("text")
         }
         return null
     }
 
-    /** @description An item without its text (it's the vault's) given `text`, so an edit can be shown on it. */
+    /** @description Whether an item's text is read from the vault (it has a fingerprint and no text of its own). */
+    private fun readsFromVault(item: JSONObject): Boolean = item.str("text") == null && (item.has(TEXT_HASH_KEY) || item.has(IN_VAULT_KEY))
+
+    /**
+     * @description An item whose text is read from the vault given `text`, so an edit can be shown on it. The server's
+     * fingerprint stays: the edited text no longer matches it, so nothing drops it before the server answers.
+     */
     private fun withVaultText(item: JSONObject, text: String?): JSONObject =
-        if (text == null || item.str("text") != null || !item.has(IN_VAULT_KEY)) item else item.copy().put("text", text).apply { remove(IN_VAULT_KEY) }
+        if (text == null || !readsFromVault(item)) item else item.copy().put("text", text).apply { remove(IN_VAULT_KEY) }
 
     /** @description A fresh command id: 16 random bytes, base64url (22 characters). */
     private fun newCommandId(): String {

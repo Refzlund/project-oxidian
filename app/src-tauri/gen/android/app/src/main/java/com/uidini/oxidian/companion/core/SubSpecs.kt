@@ -133,12 +133,24 @@ fun locationProps(names: PropertyNames): List<String>? {
  * @param colorBy - the Calendars note's `Color By` (`settings.colorBy`), asked for too
  * @param text - with the notes' texts; false while the vault on this phone is linked (its texts are read there,
  *   the Ink notes' come with `inkSpec`)
+ * @param textHash - without texts, each note's text fingerprint instead (`TEXT_HASH_KEY`, server 0.1.36+): tells
+ *   whether the vault's copy is the server's, and makes an edit to a note's text alone a change
  */
-fun calendarSpec(folders: List<String>, names: PropertyNames, zone: String, colorBy: String? = null, text: Boolean = true): JSONObject {
+fun calendarSpec(folders: List<String>, names: PropertyNames, zone: String, colorBy: String? = null, text: Boolean = true, textHash: Boolean = false): JSONObject {
     val spec = JSONObject().put("id", CALENDAR_SUB).put("filter", calendarFilter(folders, names)).put("props", JSONArray(eventProps(names, colorBy)))
-    if (text) spec.put("text", true)
+    withText(spec, text, textHash)
     locationProps(names)?.let { spec.put("locationProps", JSONArray(it)) }
     return withZone(spec, zone)
+}
+
+/**
+ * @description Asks for the notes' texts, or (without them) their fingerprints, or neither (changing `spec`).
+ * @param text - the texts
+ * @param textHash - without texts, `TEXT_HASH_KEY` (server 0.1.36+; older servers drop the key and send none)
+ */
+private fun withText(spec: JSONObject, text: Boolean, textHash: Boolean): JSONObject {
+    if (text) spec.put("text", true) else if (textHash) spec.put(TEXT_HASH_KEY, true)
+    return spec
 }
 
 /** The Ink notes subscription's id (only while the vault on this phone is linked). */
@@ -146,15 +158,17 @@ const val INK_SUB = "ink"
 
 /**
  * @description The Ink notes subscription, while the vault on this phone is linked: every Ink note (any listed Ink
- * name set) starting at most 400 days back, anywhere a calendar or view may show it, with its text and no
- * properties (the calendar and view subscriptions bring those). Its texts are kept only where the vault's copy
- * differs (VaultLink.kt): asked for at all so a drawing changed elsewhere, or by this phone's own `ink` command,
- * reaches the widgets while Obsidian on the phone is closed.
+ * name set) starting at most 400 days back, anywhere a calendar or view may show it, with no properties (the
+ * calendar and view subscriptions bring those). Asked at all so a drawing changed elsewhere, or by this phone's own
+ * `ink` command, reaches the widgets while Obsidian on the phone is closed (VaultLink.kt).
  * @param names - the vault's property lists
  * @param zone - the phone's IANA zone
+ * @param hashes - the server sends text fingerprints (0.1.36+): each note's `textHash` rather than its text (the
+ *   vault's copy is read, the server's text fetched only for a note it doesn't match); else the texts, kept only
+ *   where the vault's copy differs
  * @example inkSpec(DEFAULT_NAMES, "Europe/Copenhagen").getString("filter") == "(Ink) && (Start >= today() - \"400d\")"
  */
-fun inkSpec(names: PropertyNames, zone: String): JSONObject {
+fun inkSpec(names: PropertyNames, zone: String, hashes: Boolean = false): JSONObject {
     val build = { inks: List<String>, starts: List<String> ->
         "(${inks.joinToString(" || ", transform = ::filterProp)}) && (${starts.joinToString(" || ") { "${filterProp(it)} >= today() - \"400d\"" }})"
     }
@@ -162,7 +176,7 @@ fun inkSpec(names: PropertyNames, zone: String): JSONObject {
     val full = build(askable(names, Field.INK).ifEmpty { listOf(Field.INK.standard) }, askable(names, Field.START).ifEmpty { listOf(Field.START.standard) })
     // → GOTCHA: as `calendarFilter`: a filter over 4000 characters is refused, so very long lists keep their ends.
     val filter = if (full.length <= MAX_FILTER_LENGTH) full else build(ends(Field.INK), ends(Field.START))
-    return withZone(JSONObject().put("id", INK_SUB).put("filter", filter).put("text", true), zone)
+    return withZone(withText(JSONObject().put("id", INK_SUB).put("filter", filter), !hashes, hashes), zone)
 }
 
 /** @description The Calendars note subscription (properties only). */
@@ -206,9 +220,10 @@ fun withZone(spec: JSONObject, zone: String): JSONObject {
  * linked, kept only where the vault's copy differs: VaultLink.kt).
  * @param fileId - the note's id (names the subscription, so the same note on two widgets is fetched once)
  * @param path - where the note is now
+ * @param hashes - linked, and the server sends text fingerprints: its `textHash` instead of its text (`inkSpec`)
  */
-fun noteSpec(fileId: String, path: String, zone: String): JSONObject =
-    withZone(JSONObject().put("id", noteSubId(fileId)).put("filter", "file.path == ${filterString(path)}").put("text", true), zone)
+fun noteSpec(fileId: String, path: String, zone: String, hashes: Boolean = false): JSONObject =
+    withZone(withText(JSONObject().put("id", noteSubId(fileId)).put("filter", "file.path == ${filterString(path)}"), !hashes, hashes), zone)
 
 /**
  * @description A Note widget subscription's id: `n-` and a hash of the file id, because ids are at most 64
@@ -219,17 +234,42 @@ fun noteSubId(fileId: String): String = hashedId(NOTE_SUB_PREFIX, fileId)
 /** A Note widget subscription's id starts with this. */
 const val NOTE_SUB_PREFIX = "n-"
 
-/** The id of the subscription that fetches one note's text for a screen and is dropped at once (`noteTextSpec`). */
+/** The id of the subscription that fetches notes' texts and is dropped at once (`noteTextsSpec`). */
 const val NOTE_TEXT_SUB = "note-text"
 
 /**
- * @description One note's text, for the event page while the vault on this phone is linked and lacks the note (or
- * holds an older copy): registered, answered and dropped at once, so nothing is kept (`Core.noteText`). One id for
- * all, so a drop that fails leaves at most one behind.
- * @param path - where the note is
+ * @description Some notes' texts, while the vault on this phone is linked and doesn't hold them as the server does
+ * (the event page's note, the Ink and Note widget notes whose fingerprint the vault's copy doesn't match): registered,
+ * answered and dropped at once (`Core.serverTexts`). One id for all, so a drop that fails leaves at most one behind.
+ * @param paths - where the notes are: one batch of `textBatches`
  */
-fun noteTextSpec(path: String, zone: String): JSONObject =
-    withZone(JSONObject().put("id", NOTE_TEXT_SUB).put("filter", "file.path == ${filterString(path)}").put("text", true), zone)
+fun noteTextsSpec(paths: List<String>, zone: String): JSONObject =
+    withZone(JSONObject().put("id", NOTE_TEXT_SUB).put("filter", paths.joinToString(" || ") { "file.path == ${filterString(it)}" }).put("text", true), zone)
+
+/**
+ * @description Paths in batches whose `noteTextsSpec` filter fits the server's 4000 characters, in order; a path too
+ * long to fit alone is left out (its text is then not fetched).
+ */
+fun textBatches(paths: List<String>): List<List<String>> {
+    val out = ArrayList<List<String>>()
+    var batch = ArrayList<String>()
+    var length = 0
+    for (path in paths.distinct()) {
+        val leaf = "file.path == ${filterString(path)}".length
+        if (leaf > MAX_FILTER_LENGTH) continue
+        val added = if (batch.isEmpty()) leaf else length + 4 + leaf
+        if (added > MAX_FILTER_LENGTH) {
+            out.add(batch)
+            batch = ArrayList()
+            length = leaf
+        } else {
+            length = added
+        }
+        batch.add(path)
+    }
+    if (batch.isNotEmpty()) out.add(batch)
+    return out
+}
 
 /** @description A subscription id: `prefix` and the first 24 characters of `key`'s SHA-256, base64url. */
 private fun hashedId(prefix: String, key: String): String {
@@ -275,6 +315,11 @@ private fun comparable(value: Any?): Any? = when (value) {
 	  server is updated.
 	→ The bases subscription is lenient too: lenient reads a file's extension in lower case, as Obsidian
 	  does, so `X.BASE` is found as well. Its one leaf is answered exactly, so its `skipped` stays empty.
+	→ Server 0.1.36+: a view's spec names its `base`, so the base's formulas and `this` work in its filter, and
+	  each `formula.X` it lists in `props` (what the view's Sort, rules, Colour by and Properties read) comes
+	  back in every item's properties, null where the server can't work it out as Obsidian would (then named in
+	  `skipped`). An older server drops `base`, answers no `formula.X`, and the view warns as before
+	  (CalendarViews.resolve).
 */
 
 /** The bases subscription's id. */
@@ -285,6 +330,12 @@ const val VIEW_SUB_PREFIX = "v-"
 
 /** The spec key asking the server to skip filter parts it can't run (a superset of the notes). */
 const val LENIENT_KEY = "lenient"
+
+/** The spec key naming a lenient subscription's `.base` file (server 0.1.36+): its formulas, and `this`. */
+const val BASE_KEY = "base"
+
+/** The spec key asking for each note's text fingerprint, and the item key holding it (server 0.1.36+). */
+const val TEXT_HASH_KEY = "textHash"
 
 /** The answer key listing the filter parts the server skipped, as text. */
 const val SKIPPED_KEY = "skipped"
@@ -361,10 +412,13 @@ fun viewProps(sub: ViewSubscription): ViewProps {
  *   for a brought-in calendar
  * @param zone - the phone's IANA zone
  * @param text - false while the vault on this phone is linked: the main view's notes come without texts too
+ * @param textHash - each note's text fingerprint instead, where no text is asked (`calendarSpec`)
+ * → KEY: it names its `base` (server 0.1.36+): the base's formulas then work in the filter and come back as
+ *   `formula.X` properties (Views.kt `answeredValue`), and `this` is the base. Older servers drop the key.
  * → NOTE: a view naming more than the server's 50 properties asks for the ones that matter most (`viewProps`);
  *   the snapshot names the rest in a warning line.
  */
-fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String, text: Boolean = true): JSONObject {
+fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String, text: Boolean = true, textHash: Boolean = false): JSONObject {
     val parts = JSONArray()
     for (part in sub.filter["and"].orEmpty()) parts.put(jsonValue(part))
     parts.put("file.ext == \"md\"")
@@ -375,7 +429,8 @@ fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, z
         .put("filter", JSONObject().put("and", parts))
         .put("props", JSONArray(props))
         .put(LENIENT_KEY, true)
-    if (main && text) spec.put("text", true)
+        .put(BASE_KEY, base)
+    withText(spec, main && text, textHash)
     locationProps(sub.names)?.let { spec.put("locationProps", JSONArray(it)) }
     return withZone(spec, zone)
 }

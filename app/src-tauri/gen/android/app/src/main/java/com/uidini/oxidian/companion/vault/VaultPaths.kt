@@ -1,7 +1,6 @@
 package com.uidini.oxidian.companion.vault
 
 import java.security.MessageDigest
-import java.util.Base64
 
 /*
 	──────────────────────────────
@@ -26,11 +25,13 @@ import java.util.Base64
 const val MAX_NOTE_BYTES = 512 * 1024
 
 /**
- * @description A text's fingerprint: SHA-256 of its UTF-8, base64url without padding. What a stored item keeps of a
- * text it dropped as the vault's (VaultLink.kt), to tell later whether the vault still holds that text.
+ * @description A text's fingerprint: SHA-256 of its UTF-8, in lower-case hex, the same as the server's `textHash` on a
+ * subscription item (server/src/core/text-hash.ts) and a device's sync engine keeps. What tells whether the vault on
+ * this phone holds a note's text as the server has it (VaultLink.kt).
+ * @example textHash("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
  */
 fun textHash(text: String): String =
-    Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
+    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
 /** A note as the vault holds it. */
 data class VaultText(

@@ -114,10 +114,12 @@ class CalendarViewsTest {
         val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)
         val (own, birthdays) = plan.shown!!.sources
         val note = JSONObject().put("fileId", "a").put("path", "Calendar/A.md").put("props", JSONObject().put("Start", "2026-12-18"))
+        // A server before 0.1.36: the formula the reminder rule reads isn't in its notes' properties.
+        val ada = JSONObject().put("fileId", "b").put("path", "Info/People/Ada.md").put("props", JSONObject().put("Date of Birth", "1815-12-10"))
         val records = mapOf(
             // The same part skipped in both: one line.
             own.subId to record(note, skipped = listOf("file.fullname == \"Ada.md\"")),
-            birthdays.subId to record(skipped = listOf("file.fullname == \"Ada.md\"")),
+            birthdays.subId to record(ada, skipped = listOf("file.fullname == \"Ada.md\"")),
         )
         val resolved = CalendarViews.resolve(plan, records::get)
         assertEquals(2, resolved.sources.size)
@@ -138,6 +140,30 @@ class CalendarViewsTest {
         assertEquals(JSONObject.NULL, shown.get("days"))
         assertEquals("Family", shown.getJSONArray("sources").getJSONObject(1).getString("from"))
         assertEquals("Birthdays", shown.getJSONArray("sources").getJSONObject(1).getJSONObject("options").getString("name"))
+    }
+
+    /**
+     * Server 0.1.36+ works out the base's formulas the view reads (`formula.X` in every note's properties, null where it
+     * can't, then named in `skipped`): no line when answered, its own line when not for some notes.
+     */
+    @Test
+    fun aFormulaTheServerAnswersSaysNothingAndOneItCouldntWorkOutSaysSo() {
+        val plan = CalendarViews.plan(CalendarPref.View("Info/People/Family.base", "Birthdays"), bases, settings)
+        val birthdays = plan.shown!!.sources.single()
+        assertEquals(listOf("formula.age"), birthdays.subscription.formulas)
+        assertTrue(birthdays.spec("UTC").getJSONArray("props").toString().contains("formula.age"))
+        fun person(age: Any?) = JSONObject().put("fileId", "a").put("path", "Info/People/Ada.md")
+            .put("props", JSONObject().put("Date of Birth", "1815-12-10").put("formula.age", age ?: JSONObject.NULL))
+        fun lines(vararg items: JSONObject, skipped: List<String> = emptyList()) =
+            CalendarViews.resolve(plan, mapOf(birthdays.subId to record(*items, skipped = skipped))::get).warnings.map { it.kind to it.text }
+
+        assertEquals(emptyList<Pair<String, String>>(), lines(person(36)))
+        assertEquals(
+            listOf("unsupported" to "The server couldn't work out «formula.age» as Obsidian would for some notes, so the rules, colours and sorting that use it act as if it were empty for them."),
+            lines(person(36), person(null), skipped = listOf("formula.age")),
+        )
+        // No notes tell nothing either way.
+        assertEquals(emptyList<Pair<String, String>>(), lines())
     }
 
     @Test

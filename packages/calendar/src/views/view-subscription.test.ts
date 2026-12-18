@@ -34,11 +34,13 @@ describe('a view as a subscription', () => {
 		expect(sub!.props.slice(0, 2)).toEqual(['Date of Birth', 'Start'])
 		// A location name brings its coordinates.
 		expect(sub!.props).toEqual(expect.arrayContaining(['Place', 'Place Coordinates', 'Location', 'Location Coordinates']))
-		// After the lists: Stop at, the rules' note properties, the view's Colour by.
-		expect(sub!.props.slice(-4)).toEqual(['Date of Passing', 'Nationality', 'Group', 'Side of Family'])
+		// After the lists: Stop at, the rules' note properties and formulas, the view's Colour by.
+		expect(sub!.props.slice(-5)).toEqual(['Date of Passing', 'Nationality', 'Group', 'formula.age', 'Side of Family'])
 		// The vault's Colour by is the view's fallback only.
 		expect(sub!.props).not.toContain('Project')
-		expect(sub!.unsupported).toEqual(['formula.age'])
+		// A formula is asked for by its id: a server that knows the base works it out (0.1.36+).
+		expect(sub!.formulas).toEqual(['formula.age'])
+		expect(sub!.unsupported).toEqual([])
 		expect(sub!.repeatsAll).toBe(true)
 		expect(sub!.bringIn).toEqual([
 			{ base: 'Holidays.base', view: '' },
@@ -59,6 +61,22 @@ describe('a view as a subscription', () => {
 		expect(plain.repeatsAll).toBe(false)
 		expect(plain.bringIn).toEqual([])
 		expect(viewSubscription(base, 'Plain', settings)!.unsupported).toEqual(['file.mtime'])
+	})
+
+	test('the formulas its Sort, Colour by and chosen Properties read are asked for, each once', () => {
+		const view = {
+			type: 'oxidian-calendar',
+			name: 'Plans',
+			colorBy: 'formula.stage',
+			sort: [{ property: 'formula.score', direction: 'ASC' }, { property: 'formula.stage', direction: 'DESC' }],
+			order: ['file.name', 'formula.score', 'formula.days left', 'file.ctime']
+		}
+		const sub = viewSubscription({ views: [view] }, 'Plans', settings)!
+		expect(sub.formulas).toEqual(['formula.stage', 'formula.score', 'formula.days left'])
+		expect(sub.props.slice(-3)).toEqual(['formula.stage', 'formula.score', 'formula.days left'])
+		// A chosen file property the phone can't read just isn't shown; a file property in the Sort is warned of.
+		expect(sub.unsupported).toEqual([])
+		expect(viewSubscription({ views: [{ ...view, sort: [{ property: 'file.ctime', direction: 'ASC' }] }] }, 'Plans', settings)!.unsupported).toEqual(['file.ctime'])
 	})
 
 	test('no such view, or one that is not a calendar: nothing', () => {

@@ -12,8 +12,9 @@
 	  direction, numbers by size, a true/false by truth, anything else as text with numbers in it read as
 	  numbers and capitals and accents ignored (its `Intl.Collator` with `numeric` and `sensitivity: base`).
 	→ A note property is read from the note itself; a file property or formula through Bases. The phone has
-	  no Bases: the path answers the file properties it says (`fileValue`), and a formula has no value
-	  there, so on the phone a Sort by a formula sorts nothing (`viewSubscription` lists it as unsupported).
+	  no Bases: the path answers the file properties it says (`fileValue`), and a formula is the server's
+	  answer in the note's properties (`answeredValue`); from a server before 0.1.36 it has none, so a Sort by
+	  it sorts nothing there.
 	→ With no Sort, Obsidian orders by `file.name`, so a Limit keeps the first notes by name; the calendar
 	  then keeps its own order for entries at the same moment (by title).
 */

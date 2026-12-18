@@ -18,6 +18,7 @@ import com.uidini.oxidian.companion.core.LinkState
 import com.uidini.oxidian.companion.core.LinkedVault
 import com.uidini.oxidian.companion.core.NOTE_SUB_PREFIX
 import com.uidini.oxidian.companion.core.Store
+import com.uidini.oxidian.companion.core.TEXT_HASH_KEY
 import com.uidini.oxidian.companion.core.VIEW_SUB_PREFIX
 import com.uidini.oxidian.companion.core.copy
 import com.uidini.oxidian.companion.core.dedupedItems
@@ -44,10 +45,12 @@ import org.json.JSONObject
 	  file.
 	→ KEY: a folder that stops being readable while linked asks for a refresh: the subscriptions then bring
 	  texts again, as without a vault (`Core.fetchAll`).
-	→ Only Ink notes' and Note widgets' texts are deduplicated against the vault (`deduped`, `dedupeStored`); the
-	  calendar's and views' notes come without texts while linked, and the event page asks for one when shown.
-	→ KEY: a dropped text whose vault file no longer has its fingerprint (`InVault.Changed`) asks for its
-	  subscription to be fetched whole (`refetchWhole`), once per subscription between fetches.
+	→ Only Ink notes' and Note widgets' texts are kept at all, and only where the vault's copy differs (`deduped`,
+	  `dedupeStored`, `vaultHashes` for `Core.fillServerTexts`); the calendar's and views' notes come without
+	  texts while linked, and the event page asks for one when shown.
+	→ KEY: a note read from the vault whose file no longer has its fingerprint (`InVault.Changed`) asks for a
+	  refresh, once per subscription between fetches (`refetch`): with the server's fingerprints the refresh fetches
+	  the server's text for it; with a dropped text (an older server) the subscription is fetched whole again.
 */
 object PhoneVault {
     private const val TAG = "OxidianCompanion"
@@ -151,40 +154,53 @@ object PhoneVault {
 
     // ── Texts ──
 
-    /** Subscriptions already asked to be fetched whole since the last fetch (`refetchWhole`). */
+    /** Subscriptions already asked to be refreshed since the last fetch (`refetch`). */
     private val refetching = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /**
-     * @description A stored item's text: its own, or the vault's while the vault still holds it as dropped (`inVault`);
-     * null otherwise. A dropped text the vault no longer holds has its subscription fetched whole again.
+     * @description A stored item's text: its own, or the vault's while the vault holds the server's version of it
+     * (`inVault`); null otherwise, when a refresh is asked for (`refetch`).
      * @param subId - the subscription the item is stored in
      */
     private fun storedText(context: Context, subId: String, item: JSONObject): String? {
         item.str("text")?.let { return it }
-        // Only a text dropped as the vault's is looked for there.
-        if (!item.has(IN_VAULT_KEY)) return null
+        // Only a note whose text is the vault's (a fingerprint says which) is looked for there.
+        if (!item.has(TEXT_HASH_KEY) && !item.has(IN_VAULT_KEY)) return null
         val copy = item.str("path")?.let { text(context, it) }
         return when (val held = inVault(item, copy)) {
             is InVault.Same -> held.text
-            InVault.Changed -> null.also { refetchWhole(context, subId) }
+            InVault.Changed -> null.also { refetch(context, subId, whole = !item.has(TEXT_HASH_KEY)) }
             InVault.NotMarked -> null
         }
     }
 
     /**
-     * @description Marks a subscription due for a whole fetch (`full` 0, `SubscriptionChanges.base`) and asks for a
-     * refresh: its texts come back from the server, and are dropped again only where the vault holds them. Once per
-     * subscription until the next fetch (`fetched`), so a widget redrawn meanwhile doesn't ask again.
+     * @description Asks for a refresh that brings the server's text of a note the vault doesn't hold as it should: with
+     * the server's fingerprints the fetch gets it (`Core.fillServerTexts`); a dropped text (an older server) needs its
+     * subscription fetched whole (`full` 0, `SubscriptionChanges.base`). Once per subscription until the next fetch
+     * (`fetched`), so a widget redrawn meanwhile doesn't ask again.
      */
-    private fun refetchWhole(context: Context, subId: String) {
+    private fun refetch(context: Context, subId: String, whole: Boolean) {
         if (!refetching.add(subId)) return
         // RECOVER: shown without that text until the fetch; it says why in the log.
-        Log.w(TAG, "[oxidian-companion] a note in $subId changed in the vault on this phone without the server knowing; fetching it again")
-        Core.store.updateIf(Store.SUB_PREFIX + subId) { it.put("full", 0L); true }
+        Log.w(TAG, "[oxidian-companion] a note in $subId isn't in the vault on this phone as the server has it; fetching it")
+        if (whole) Core.store.updateIf(Store.SUB_PREFIX + subId) { it.put("full", 0L); true }
         Background.refreshSoon(context, expedited = false)
     }
 
-    /** @description A fetch finished: a text that goes missing again may ask for another (`refetchWhole`). */
+    /**
+     * @description The fingerprint of the vault's copy of each item with the server's fingerprint and no text of its
+     * own (`textsToFetch` compares them); a path the vault lacks is left out. Empty when the vault can't be read.
+     */
+    fun vaultHashes(context: Context, items: JSONArray): Map<String, String> {
+        if (reader(context) == null) return emptyMap()
+        return (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+            .filter { it.str("text") == null && it.has(TEXT_HASH_KEY) }
+            .mapNotNull { it.str("path") }.distinct()
+            .mapNotNull { path -> text(context, path)?.let { path to it.hash } }.toMap()
+    }
+
+    /** @description A fetch finished: a text that goes missing again may ask for another (`refetch`). */
     fun fetched() = refetching.clear()
 
     /**

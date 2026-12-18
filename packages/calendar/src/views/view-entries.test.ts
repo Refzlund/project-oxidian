@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readCalendarSettings } from '../calendars'
-import { fileValue, readViewSetup, viewColorValue, viewEntries, withBroughtIn, type ViewNote } from './view-entries'
+import { answeredValue, fileValue, formulaText, isFormulaId, readViewSetup, viewColorValue, viewEntries, withBroughtIn, type ViewNote } from './view-entries'
 
 /** A note as the phone has it: its path and its properties as JSON, the path as its handle. */
 const note = (path: string, properties: Record<string, unknown> | null): ViewNote<string> => ({ file: path, path, properties })
@@ -79,6 +79,69 @@ describe('the value an entry is coloured by', () => {
 		expect(viewColorValue('file.folder', null, props, (id) => (id === 'file.folder' ? 'Work' : null))).toBe('Work')
 		expect(viewColorValue('formula.x', 'Project', props, () => 'null')).toBeNull()
 		expect(viewColorValue('formula.x', 'Project', props, none)).toBeNull()
+	})
+})
+
+describe("a formula as the server answers it (0.1.36+, in the note's properties)", () => {
+	test('reads as Bases prints it: a list joined, nothing for null or an empty list', () => {
+		expect(formulaText('Grandparent')).toBe('Grandparent')
+		expect(formulaText(36)).toBe('36')
+		expect(formulaText(2.5)).toBe('2.5')
+		expect(formulaText(false)).toBe('false')
+		expect(formulaText('2026-12-09T18:30:00')).toBe('2026-12-09T18:30:00')
+		expect(formulaText(['[[Ada]]', 2, true, null])).toBe('[[Ada]], 2, true')
+		expect(formulaText(null)).toBeNull()
+		expect(formulaText([])).toBeNull()
+		expect(formulaText({ a: 1 })).toBeNull()
+		expect(formulaText(Number.NaN)).toBeNull()
+	})
+
+	test("is read from the note's properties; a file property from the path; a formula not answered has no value", () => {
+		const props = { Start: '2026-12-01', 'formula.age': 36, 'formula.unsure': null }
+		expect(answeredValue(props, 'People/Ada.md', 'formula.age')).toBe('36')
+		expect(answeredValue(props, 'People/Ada.md', 'formula.unsure')).toBeNull()
+		// An older server answers none.
+		expect(answeredValue(props, 'People/Ada.md', 'formula.missing')).toBeNull()
+		expect(answeredValue(props, 'People/Ada.md', 'file.folder')).toBe('People')
+		expect(answeredValue(props, 'People/Ada.md', 'Start')).toBeNull()
+	})
+
+	test('only a lower-case formula id is a formula, as the server reads it', () => {
+		expect(isFormulaId('formula.age')).toBe(true)
+		expect(isFormulaId('formula.')).toBe(false)
+		expect(isFormulaId('Formula.age')).toBe(false)
+	})
+
+	test("the view's Sort, rules, Colour by and chosen Properties read it", () => {
+		const view = {
+			type: 'oxidian-calendar',
+			name: 'Plans',
+			colorBy: 'formula.stage',
+			sort: [{ property: 'formula.score', direction: 'DESC' }],
+			order: ['formula.score'],
+			entryStyles: [{ conditions: [{ property: 'formula.stage', operator: 'is', value: 'late' }], icons: ['⏰'] }],
+			entryReminders: [{ conditions: [{ property: 'formula.score', operator: 'is not empty' }], reminders: ['1 day before at 09:00'] }]
+		}
+		const entries = viewEntries(
+			[
+				note('Calendar/A.md', { Start: '2026-12-15', 'formula.score': 2, 'formula.stage': 'late' }),
+				note('Calendar/B.md', { Start: '2026-12-15', 'formula.score': 10, 'formula.stage': null })
+			],
+			readViewSetup(view, settings),
+			settings.colorBy
+		)
+		const [a, b] = entries
+		expect(a!.sort?.values).toEqual(['2'])
+		expect(b!.sort?.values).toEqual(['10'])
+		expect(a!.colorValue).toBe('late')
+		expect(b!.colorValue).toBeNull()
+		expect(a!.style?.icons).toEqual(['⏰'])
+		expect(b!.style).toBeNull()
+		expect(a!.ruleReminders.length).toBe(1)
+		expect(a!.propertyRows?.map((row) => row.value)).toEqual(['2'])
+		// A caller with Bases (the plugin) answers it itself.
+		const own = viewEntries([{ ...note('Calendar/A.md', { Start: '2026-12-15', 'formula.stage': 'late' }), throughBases: () => 'early' }], readViewSetup(view, settings), null)
+		expect(own[0]!.colorValue).toBe('early')
 	})
 })
 

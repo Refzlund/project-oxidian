@@ -109,4 +109,12 @@ class VaultPathsTest {
         assertNull(primaryDocumentId("/storage/ABCD-1234/Family"))
         assertNull(primaryDocumentId("/storage/emulated/0/../x"))
     }
+
+    /** The values the server's `textHash` (server/src/core/text-hash.ts) gives for the same texts, worked out there. */
+    @Test
+    fun aTextsFingerprintIsTheServersSha256Hex() {
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", textHash(""))
+        assertEquals("5a370f2fa09cb3011c47a96d157258de55350ac57c65e9c839b029bf4532a138", textHash("- [ ] Grüße \uD83D\uDE42\n"))
+        assertEquals(textHash("a"), VaultText("a", 1).hash)
+    }
 }

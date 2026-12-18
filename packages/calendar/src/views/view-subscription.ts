@@ -8,9 +8,12 @@
 
 	→ The app adds the rest of its subscription itself: `file.ext == "md"`, its date window (left out
 	  when the view repeats every entry: birthdays start decades ago), its zone.
-	→ A property only Bases can answer (a formula, `file.mtime`) can't be asked for: it is listed in
-	  `unsupported`, so the app can say what it can't apply. The chosen Properties (shown on an event's
-	  page) are asked for too, but one of them the phone can't read just isn't shown: nothing to warn about.
+	→ A formula the view reads (its Sort, rules, Colour by or chosen Properties) is asked for as `formula.X`
+	  and listed in `formulas`: a server that knows the base (0.1.36+, the subscription's `base`) answers it
+	  in each note's properties, where `viewEntries` reads it (`answeredValue`); the app warns when the
+	  answer has none. A property only Obsidian can answer (`file.mtime`) is listed in `unsupported`, so the
+	  app can say what it can't apply. The chosen Properties (shown on an event's page) are asked for too,
+	  but one of them the phone can't read just isn't shown: nothing to warn about.
 	→ A view with a Limit is asked for without the date window: Obsidian limits ALL its results, so the
 	  phone needs all of them to keep the same ones (view-sort.ts `limitResults`).
 */
@@ -19,7 +22,7 @@ import { coordinatesOf, FIELDS } from '../property-names'
 import type { CalendarSettings } from '../calendars'
 import type { Include } from './includes'
 import { notePropertyOf } from './pattern'
-import { PATH_FILE_PROPERTIES, readViewSetup } from './view-entries'
+import { isFormulaId, PATH_FILE_PROPERTIES, readViewSetup } from './view-entries'
 import { optionReader, readOptions } from './view-options'
 import { CALENDAR_TYPES, viewIn } from './view-types'
 import type { PropertyNames } from '../property-names'
@@ -35,10 +38,13 @@ export interface ViewSubscription {
 	/**
 	 * The note properties to ask for, each once (capitals ignored): every name of every field's list (a
 	 * location name with its coordinates), then the "Stop at" property, the properties its Style and
-	 * reminder rules compare, the property coloured by, its Sort's properties, and its chosen Properties.
+	 * reminder rules compare, the property coloured by, its Sort's properties, and its chosen Properties; a
+	 * formula as its id (`formula.age`).
 	 */
 	props: string[]
-	/** Properties the view's rules, Colour by or Sort use that a note's properties and path can't answer (formulas, `file.mtime`). */
+	/** The base's formulas the view reads, as ids (`formula.age`), each also in `props`; see the section note. */
+	formulas: string[]
+	/** Properties the view's rules, Colour by or Sort use that the server's answer and the path can't (`file.mtime`). */
 	unsupported: string[]
 	/** Whether the view repeats every entry ("Repeat every entry"). */
 	repeatsAll: boolean
@@ -68,15 +74,21 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 	const filter = { and: [filters, view.filters].filter((part) => part !== undefined && part !== null) }
 
 	const props: string[] = []
+	const formulas: string[] = []
 	const unsupported: string[] = []
 	const add = (name: string) => {
 		if (name && !props.some((p) => p.toLowerCase() === name.toLowerCase())) props.push(name)
 	}
-	// A property id as a rule or Colour by names it: a note property is asked for; a file property the
-	// path says needs nothing; anything else can't be answered.
+	const addFormula = (id: string) => {
+		add(id)
+		if (!formulas.includes(id)) formulas.push(id)
+	}
+	// A property id as a rule, the Sort or Colour by names it: a note property and a formula are asked for; a
+	// file property the path says needs nothing; anything else can't be answered.
 	const addId = (id: string) => {
 		const note = notePropertyOf(id)
 		if (note) add(note)
+		else if (isFormulaId(id)) addFormula(id)
 		else if (!PATH_FILE_PROPERTIES.includes(id.toLowerCase()) && !unsupported.includes(id)) unsupported.push(id)
 	}
 	for (const field of FIELDS) {
@@ -90,14 +102,16 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 	if (until) add(until)
 	for (const rule of [...setup.styles, ...setup.reminderRules]) for (const condition of rule.conditions) if (condition.property) addId(condition.property)
 	// Colour by reads only a `note.` id from the note; anything else goes through Bases (viewColorValue),
-	// where the path answers the file properties it says and nothing answers the rest.
+	// where the server's answer gives a formula, the path the file properties it says, and nothing the rest.
 	if (setup.colorBy && /^note\./i.test(setup.colorBy)) add(setup.colorBy.slice(5))
+	else if (setup.colorBy && isFormulaId(setup.colorBy)) addFormula(setup.colorBy)
 	else if (setup.colorBy && !PATH_FILE_PROPERTIES.includes(setup.colorBy.toLowerCase())) unsupported.push(setup.colorBy)
 	else if (!setup.colorBy && settings.colorBy) add(settings.colorBy)
 	for (const key of setup.sort ?? []) addId(key.property)
 	for (const { id } of setup.chosenProperties ?? []) {
 		const note = notePropertyOf(id)
 		if (note) add(note)
+		else if (isFormulaId(id)) addFormula(id)
 	}
 
 	return {
@@ -105,6 +119,7 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 		filter,
 		names: setup.names,
 		props,
+		formulas,
 		unsupported,
 		repeatsAll: setup.pattern !== null,
 		limit: setup.limit ?? null,
