@@ -8,8 +8,8 @@ import java.time.LocalDate
 	   Naming each reminder
 	──────────────────────────────
 	A reminder is "this reminder of this repetition of this note": its key. The key decides its alarm's
-	request code (so planning again replaces an alarm instead of adding a second one) and whether it was
-	already shown (so a reminder rings once, also across restarts).
+	request code (so planning again replaces an alarm instead of adding a second one) and, with its ring
+	time, whether it already rang (`RangLog`: a reminder rings once, also across restarts).
 
 	→ KEY: keys use the file id, not the path: renaming a note mustn't make its reminders ring again.
 */

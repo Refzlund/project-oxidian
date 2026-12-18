@@ -36,8 +36,9 @@ data class ReminderPlan(
 
 	→ KEY: the next 14 days or the next 100 reminders, whichever comes first, planned again after every
 	  fetch, at midnight, after a restart, and after a time, zone or permission change.
-	→ KEY: a reminder rings once. Its key goes into `shown` when it rings, so planning again (or a reboot)
-	  never rings it a second time; one up to an hour late (the phone was off) still shows, marked missed.
+	→ KEY: a reminder rings once per ring time (`RangLog`), so planning again (or a reboot) never rings it a
+	  second time, while an event moved to a new time still ahead rings again; one up to an hour late (the
+	  phone was off) still shows, marked missed.
 	→ GOTCHA: alarms are wiped by a reboot and by an app update, so the stored set is the plan, not proof
 	  that an alarm exists; `replan` sets every alarm again rather than only the new ones.
 */
@@ -49,8 +50,6 @@ object ReminderPlanner {
     const val LATE_MS = 3_600_000L
     /** A reminder at most this late isn't "missed": its alarm may just not have been delivered yet. */
     private const val GRACE_MS = 2 * 60_000L
-    /** `shown` keys are forgotten after this long (their reminders are long past). */
-    private const val SHOWN_KEEP_MS = 3 * 86_400_000L
 
     private val lock = Any()
 
@@ -84,7 +83,7 @@ object ReminderPlanner {
             limit = LIMIT + 50,
         )
         val horizonEnd = now.plusMillis(HORIZON_DAYS * 86_400_000L)
-        val shown = alarms.optJSONObject("shown") ?: JSONObject()
+        val rang = RangLog(alarms)
         val keys = planned.map { reminderKey(it.item.fileId, it.occurrence.original, it.reminder) }
         val codes = assignCodes(keys)
 
@@ -92,7 +91,7 @@ object ReminderPlanner {
         val late = ArrayList<Ring>()
         planned.forEachIndexed { i, p ->
             val key = keys[i]
-            if (shown.has(key) || p.at.isAfter(horizonEnd)) return@forEachIndexed
+            if (rang.skipWhenPlanning(key, p.at.toEpochMilli(), now.toEpochMilli()) || p.at.isAfter(horizonEnd)) return@forEachIndexed
             val ring = Ring(
                 key = key,
                 code = codes.getValue(key),
@@ -122,23 +121,18 @@ object ReminderPlanner {
         // Late ones ring now, once.
         val nowMs = now.toEpochMilli()
         for (ring in late) {
-            shown.put(ring.key, nowMs)
-            Notifier.show(context, ring)
+            if (rang.firstRing(ring)) Notifier.show(context, ring)
         }
-        val keep = JSONObject()
-        for (key in shown.keys()) shown.long(key)?.takeIf { nowMs - it < SHOWN_KEEP_MS }?.let { keep.put(key, it) }
 
         val plannedUntil = if (future.size >= LIMIT) future.last().at else horizonEnd.toEpochMilli()
         val on = fetched && DeviceState.notifications(context)
-        store.writeJson(
-            Store.ALARMS,
-            JSONObject()
-                .put("scheduled", JSONArray(future.map { it.toJson() }))
-                .put("snoozes", JSONArray(snoozes.map { it.toJson() }))
-                .put("shown", keep)
-                .put("plannedUntil", if (fetched) plannedUntil else JSONObject.NULL)
-                .put("exact", exact),
-        )
+        val stored = JSONObject()
+            .put("scheduled", JSONArray(future.map { it.toJson() }))
+            .put("snoozes", JSONArray(snoozes.map { it.toJson() }))
+            .put("plannedUntil", if (fetched) plannedUntil else JSONObject.NULL)
+            .put("exact", exact)
+        rang.writeTo(stored, nowMs)
+        store.writeJson(Store.ALARMS, stored)
         Background.scheduleMidnight(context)
         return ReminderPlan(on, if (fetched) plannedUntil else null, future.size + snoozes.size)
     }
@@ -167,7 +161,7 @@ object ReminderPlanner {
     }
 
     /**
-     * @description Records that a ring is ringing now: a planned one joins `shown`, a snooze leaves `snoozes`.
+     * @description Records that a ring is ringing now: a planned one is recorded as rung, a snooze leaves `snoozes`.
      * @returns false when it already rang (a late copy shown by planning), so the caller stays quiet
      */
     fun ringing(ring: Ring): Boolean = synchronized(lock) {
@@ -176,8 +170,9 @@ object ReminderPlanner {
             if (ring.snoozed) {
                 alarms.put("snoozes", JSONArray(rings(alarms.optJSONArray("snoozes")).filter { it.code != ring.code }.map { it.toJson() }))
             } else {
-                val shown = alarms.optJSONObject("shown") ?: JSONObject().also { alarms.put("shown", it) }
-                if (shown.has(ring.key)) fresh = false else shown.put(ring.key, System.currentTimeMillis())
+                val rang = RangLog(alarms)
+                fresh = rang.firstRing(ring)
+                rang.writeTo(alarms, System.currentTimeMillis())
                 alarms.put("scheduled", JSONArray(rings(alarms.optJSONArray("scheduled")).filter { it.code != ring.code }.map { it.toJson() }))
             }
         }
