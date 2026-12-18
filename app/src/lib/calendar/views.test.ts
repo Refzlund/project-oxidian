@@ -3,8 +3,9 @@ import { colorFor, readCalendarSettings, viewIn } from '@oxidian/calendar'
 import type { CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import { seedBases, seedPeople } from '../native/mock-seed'
 import { entriesOf, occurrencesIn } from './entries'
-import { notesByFile, pinNames, toNoteCommand } from './note-keys'
-import { canChange, findEntry, firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
+import { deadlinesByFile } from './deadlines'
+import { namesLookup, notesByFile, pinNames, sendPinningUndo, toNoteCommand, type NoteNames } from './note-keys'
+import { canChange, findEntry, shownThenFolders, firstLayout, labelOf, newEventNames, readOnlyText, remindersLine, shownChoices, viewEntriesOf } from './views'
 
 const TODAY = '2026-12-18'
 const settings = readCalendarSettings({ 'Default Color': '123abc' })
@@ -95,6 +96,26 @@ describe('the entries of a calendar view with brought-in birthdays', () => {
 			['Lea Holm', false]
 		])
 		expect(entriesOf([dentist], settings).every(canChange)).toBe(true)
+	})
+})
+
+describe('deadlines cover a folder note the view leaves out', () => {
+	const NOW = Date.parse('2026-12-18T12:00:00Z')
+	// Due in 3 days, present as a deadline for 2 weeks before: it shows now.
+	const taxes: NoteItem = { fileId: 'x1', path: 'Calendar/Taxes.md', properties: { Start: '2026-12-21', Deadline: '2 weeks' } }
+	const folders = entriesOf([dentist, taxes], settings)
+	const shown = viewEntriesOf(sources([dentist]), settings)
+
+	test('opened through the folder fallback, it keeps its deadline (block, Mark done)', () => {
+		expect(deadlinesByFile(shown, NOW, 'Europe/Copenhagen').has('x1')).toBe(false)
+		expect(deadlinesByFile(shownThenFolders(shown, folders), NOW, 'Europe/Copenhagen').has('x1')).toBe(true)
+	})
+
+	test('a note both lists hold keeps its shown reading; folder mode lists each note once', () => {
+		// The view reads its own Deadline-free copy; the folder copy has one: the shown (first) one wins.
+		const shownTaxes = viewEntriesOf([{ ...sources([])[0], items: [{ ...taxes, properties: { Start: '2026-12-21' } }] }], settings)
+		expect(deadlinesByFile(shownThenFolders(shownTaxes, folders), NOW, 'Europe/Copenhagen').has('x1')).toBe(false)
+		expect(shownThenFolders(folders, folders)).toBe(folders)
 	})
 })
 
@@ -191,10 +212,38 @@ describe('an Undo keeps the note’s names from when it was planned', () => {
 		expect([...pinned.keys()]).toEqual([karen.item.fileId])
 		// Later: the view (and so the names now) no longer has her.
 		const now = notesByFile(viewEntriesOf(sources([dentist], []), settings))
-		const later = (lookup: (id: string) => ReturnType<typeof now.get>) => toNoteCommand(undo, newEventNames(undefined, settings), lookup).cmd
-		expect(later((id) => pinned.get(id) ?? now.get(id))).toEqual({ t: 'set-properties', fileId: karen.item.fileId, set: { 'Date of Birth': '1962-12-21' } })
+		const later = (pin: ReadonlyMap<string, NoteNames> | null) => toNoteCommand(undo, newEventNames(undefined, settings), namesLookup(pin, now)).cmd
+		expect(later(pinned)).toEqual({ t: 'set-properties', fileId: karen.item.fileId, set: { 'Date of Birth': '1962-12-21' } })
 		// Without the pinned names it would have been passed through in the standard names.
-		expect(later((id) => now.get(id))).toEqual(undo)
+		expect(later(null)).toEqual(undo)
+	})
+
+	test('the pinned names win over the names now, for the notes they hold only', () => {
+		const pinned = new Map<string, NoteNames>([['a', { keys: { start: 'Date of Birth' }, names: newEventNames(undefined, settings) }]])
+		const now = new Map<string, NoteNames>([
+			['a', { keys: { start: 'Start' }, names: newEventNames(undefined, settings) }],
+			['b', { keys: { start: 'Begin' }, names: newEventNames(undefined, settings) }]
+		])
+		const lookup = namesLookup(pinned, now)
+		expect(lookup('a')?.keys.start).toBe('Date of Birth')
+		expect(lookup('b')?.keys.start).toBe('Begin')
+		expect(lookup('c')).toBeUndefined()
+	})
+
+	test('the Undo’s names are pinned BEFORE the edit is sent, so an edit taking the note out of the view can’t lose them', async () => {
+		const entries = viewEntriesOf(sources([dentist]), settings)
+		const karen = byName(entries, 'Karen Holm')
+		const undo = { t: 'set-properties' as const, fileId: karen.item.fileId, set: { Start: '1962-12-21' } }
+		// The store's names: as shown before the send; the send reloads a view that no longer has her.
+		let names: ReadonlyMap<string, NoteNames> = notesByFile(entries)
+		const { result, undoNames } = await sendPinningUndo(undo, () => names, async () => {
+			names = notesByFile(viewEntriesOf(sources([dentist], []), settings))
+			return 'sent'
+		})
+		expect(result).toBe('sent')
+		expect(undoNames?.get(karen.item.fileId)?.keys.start).toBe('Date of Birth')
+		// No Undo, nothing pinned.
+		expect((await sendPinningUndo(null, () => names, async () => 1)).undoNames).toBeNull()
 	})
 })
 

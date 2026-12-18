@@ -13,7 +13,7 @@ import { editCommands } from '../calendar/commands'
 import { markDonePlan } from '../calendar/done'
 import type { Entry, Placed } from '../calendar/entries'
 import { planMove } from '../calendar/moves'
-import { pinNames, type NoteNames } from '../calendar/note-keys'
+import { sendPinningUndo, type NoteNames } from '../calendar/note-keys'
 import { canChange, readOnlyText } from '../calendar/views'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
@@ -27,13 +27,12 @@ export const SCOPE_CHOICES: { value: EditScope; label: string }[] = [
 ]
 
 /**
- * @description The Undo a notice offers, made BEFORE the edit is sent: it keeps the note's names as they are
- * now (`pinNames`), so it writes back to the same properties even if the edit takes the note out of the
- * calendar view.
+ * @description The Undo a notice offers.
  * @param undo - the command that puts the edit back
+ * @param pinned - the note's names from BEFORE the edit was sent (`sendPinningUndo`), so it writes back to the
+ *   same properties even if the edit took the note out of the calendar view
  */
-export function undoAction(undo: Command): { label: string; run: () => void } {
-	const pinned = pinNames([undo], app.noteNames)
+export function undoAction(undo: Command, pinned: ReadonlyMap<string, NoteNames>): { label: string; run: () => void } {
 	return { label: 'Undo', run: () => void sendAndReport([undo], 'Undone', null, pinned) }
 }
 
@@ -46,9 +45,9 @@ export function undoAction(undo: Command): { label: string; run: () => void } {
  */
 export async function sendAndReport(cmds: readonly Command[], done: string, undo: Command | null = null, pinned: ReadonlyMap<string, NoteNames> | null = null): Promise<boolean> {
 	if (!cmds.length) return true
-	const offer = undo ? undoAction(undo) : null
 	try {
-		const refused = await app.sendAll(cmds, pinned)
+		const { result: refused, undoNames } = await sendPinningUndo(undo, () => app.noteNames, () => app.sendAll(cmds, pinned))
+		const offer = undo && undoNames ? undoAction(undo, undoNames) : null
 		if (!refused) {
 			const text = app.status?.queued ? `${done}. It’s sent when you’re back online.` : done
 			notices.show(text, offer ? { action: offer } : {})

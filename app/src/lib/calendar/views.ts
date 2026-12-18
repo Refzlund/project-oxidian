@@ -105,6 +105,17 @@ export function readOnlyText(entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 
 export const canChange = (entry: Pick<Entry, 'pattern' | 'source' | 'keys' | 'names'>): boolean => readOnlyText(entry) === null
 
 /**
+ * @description Every entry the phone can open, in the order a file id is looked up in (`findEntry`): those
+ * shown, then the Calendar Folders' notes. Per-note data built from it (names, deadlines) keeps the FIRST
+ * entry of each note, so a shown note is as shown and a folder note the view leaves out is still covered.
+ * @param shown - the entries shown (`AppState.entries`)
+ * @param folders - the Calendar Folders' notes, read (the same array as `shown` in folder mode)
+ */
+export function shownThenFolders(shown: readonly Entry[], folders: readonly Entry[]): readonly Entry[] {
+	return shown === folders ? shown : [...shown, ...folders]
+}
+
+/**
  * @description The entry a note's file id opens (the event page, the editor): the one shown, else the note
  * read as a Calendar Folders note. A reminder or a widget names a folder note, which a calendar view may not
  * show: it still opens, read with the vault's lists.

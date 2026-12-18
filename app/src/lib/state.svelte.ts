@@ -19,8 +19,8 @@
 import { readCalendarSettings, type Day, type PropertyNames } from '@oxidian/calendar'
 import { entriesOf, inkDays, type Entry } from './calendar/entries'
 import { deadlinesByFile } from './calendar/deadlines'
-import { notesByFile, toNoteCommand, type NoteNames } from './calendar/note-keys'
-import { findEntry, newEventNames, viewEntriesOf } from './calendar/views'
+import { namesLookup, notesByFile, toNoteCommand, type NoteNames } from './calendar/note-keys'
+import { findEntry, newEventNames, shownThenFolders, viewEntriesOf } from './calendar/views'
 import { SnapshotRequests, snapshotChanged } from './snapshot-requests'
 import { localeClock, type ClockStyle } from './calendar/format'
 import { dayOfDate, viewerZone } from './calendar/now'
@@ -72,11 +72,11 @@ class AppState {
 	 * Every note's own property names and lists, by file id, for renaming edits: as shown, else as a folder
 	 * note (one a reminder opened from outside the view).
 	 */
-	noteNames = $derived(notesByFile([...this.entries, ...this.folderEntries]))
+	noteNames = $derived(notesByFile(shownThenFolders(this.entries, this.folderEntries)))
 	/** Each day's handwriting. */
 	ink = $derived(inkDays(this.entries))
 	/** The entries that are present deadlines now, by file id (re-read as the clock ticks). */
-	deadlines = $derived(deadlinesByFile(this.entries, this.now, this.zone))
+	deadlines = $derived(deadlinesByFile(shownThenFolders(this.entries, this.folderEntries), this.now, this.zone))
 	clock: ClockStyle = $derived(this.prefs.clock === 'auto' ? localeClock() : this.prefs.clock)
 	paired = $derived(!!this.status?.pairing)
 	/** The supporter look (gold horns): as switched, else on only in the paid Play build. */
@@ -263,7 +263,7 @@ const NAME_RETRIES = 5
  * @param pinned - names kept from when the command was planned (an Undo), winning over `noteNames`; null for none
  */
 async function sendWithFreeName(cmd: Command, names: PropertyNames, noteNames: ReadonlyMap<string, NoteNames>, pinned: ReadonlyMap<string, NoteNames> | null): Promise<CommandResult> {
-	const inNote = toNoteCommand(cmd, names, (fileId) => pinned?.get(fileId) ?? noteNames.get(fileId))
+	const inNote = toNoteCommand(cmd, names, namesLookup(pinned, noteNames))
 	const sent = inNote.cmd
 	let result = await sendCommand(sent)
 	if (sent.t === 'add-note' && 'name' in sent) {

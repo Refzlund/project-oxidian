@@ -18,14 +18,19 @@ import { dayText } from './format'
 
 /**
  * @description Each entry that's a present deadline at `now`, with its state.
- * @param entries - every entry read (Ink notes are skipped)
+ * @param entries - every entry read, a note listed twice read as its first (Ink notes are skipped)
  * @param now - the moment (ms)
  * @param zone - the phone's IANA zone; days are counted in it
  * @returns file id → the deadline's state
  */
 export function deadlinesByFile(entries: readonly Entry[], now: number, zone: string): Map<string, DeadlineState> {
 	const out = new Map<string, DeadlineState>()
+	// A note listed twice (shown, and as a folder note: `shownThenFolders`) keeps its first reading, even
+	// when that one has no deadline.
+	const seen = new Set<string>()
 	for (const entry of entries) {
+		if (seen.has(entry.item.fileId)) continue
+		seen.add(entry.item.fileId)
 		if (entry.event.deadline === null || entry.event.ink) continue
 		const state = deadlineState(entry.event, now, zone)
 		if (state) out.set(entry.item.fileId, state)

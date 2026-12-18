@@ -75,6 +75,30 @@ export function pinNames(cmds: readonly Command[], noteNames: ReadonlyMap<string
 	return out
 }
 
+/**
+ * @description How a command finds a note's names when it is sent: those pinned when it was planned (an
+ * Undo's), else the names now. What `AppState` renames every command with.
+ * @param pinned - names kept from when the command was planned (`pinNames`); null for none
+ * @param now - every note's names now (`notesByFile`)
+ */
+export function namesLookup(pinned: ReadonlyMap<string, NoteNames> | null, now: ReadonlyMap<string, NoteNames>): (fileId: string) => NoteNames | undefined {
+	return (fileId) => pinned?.get(fileId) ?? now.get(fileId)
+}
+
+/**
+ * @description Sends an edit that offers an Undo, pinning the Undo's names BEFORE the edit is sent: the edit
+ * can take the note out of the calendar view, and the names read after it would no longer have it.
+ * @param undo - the command that puts the edit back; null when it can't be undone
+ * @param namesNow - every note's names at the moment it's called (`AppState.noteNames`)
+ * @param send - sends the edit (and reloads the local copy)
+ * @returns the send's result, and the Undo's pinned names (null without an Undo)
+ */
+export async function sendPinningUndo<R>(undo: Command | null, namesNow: () => ReadonlyMap<string, NoteNames>, send: () => Promise<R>): Promise<{ result: R; undoNames: Map<string, NoteNames> | null }> {
+	const undoNames = undo ? pinNames([undo], namesNow()) : null
+	const result = await send()
+	return { result, undoNames }
+}
+
 /** A command in the note's own names, and how to read its answer back in standard names. */
 export interface NoteCommand {
 	cmd: Command

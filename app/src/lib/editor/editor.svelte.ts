@@ -15,6 +15,7 @@ import { keepTheirs, useMine } from '../calendar/conflict'
 import type { Entry } from '../calendar/entries'
 import { undoOf } from '../calendar/undo'
 import { undoAction } from '../calendar-ui/actions'
+import { sendPinningUndo } from '../calendar/note-keys'
 import type { Command } from '../native/contract'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
@@ -146,10 +147,10 @@ export class EventEditor {
 	 */
 	async #send(commands: Command[], mine: Record<string, unknown>, undo: Command | null = null): Promise<SaveOutcome> {
 		this.saving = true
-		// Made before sending: the Undo keeps the note's names as they are now (`undoAction`).
-		const offer = undo ? undoAction(undo) : null
 		try {
-			const refused = await app.sendAll(commands)
+			// The Undo's names are pinned before sending: the edit may take the note out of the calendar view.
+			const { result: refused, undoNames } = await sendPinningUndo(undo, () => app.noteNames, () => app.sendAll(commands))
+			const offer = undo && undoNames ? undoAction(undo, undoNames) : null
 			if (!refused) {
 				const text = app.status?.queued ? 'Saved on this phone. It’s sent when you’re back online.' : this.isNew ? 'Event added' : 'Saved'
 				notices.show(text, offer ? { action: offer } : {})
