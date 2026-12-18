@@ -12,7 +12,7 @@
 	→ Every change to a note goes through the calendar host; nothing here writes a file.
 */
 
-import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarSettings, type Day, type DeadlineState, type NewTimes } from '@oxidian/calendar'
+import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarMode, type CalendarSettings, type Day, type DeadlineState, type NewTimes, type ViewOptions } from '@oxidian/calendar'
 import { Keymap, type App, type Plugin, type TFile } from 'obsidian'
 import { SvelteMap } from 'svelte/reactivity'
 import { eventDraft, type EventDraft } from '../editor/draft.svelte'
@@ -22,7 +22,6 @@ import { deadlineOfShown, deadlinesByEntry } from './deadlines'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
 import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
-import type { CalendarMode, ViewOptions } from './options'
 
 /** The popover open over the view: an event's preview, or a day's full list ("+N more"). */
 export type Popover =
@@ -244,7 +243,7 @@ export class CalendarModel {
 	 * nothing when the drop changes nothing; the host asks about repeats and offers undo.
 	 */
 	async move(shown: Shown, times: NewTimes): Promise<void> {
-		// Its repetitions are the calendar's, not the note's (views/pattern.ts); the views offer no drag for it.
+		// Its repetitions are the calendar's, not the note's (@oxidian/calendar views/pattern.ts); the views offer no drag for it.
 		if (shown.entry.pattern || sameTimes(shown.occurrence, times)) return
 		await this.host.moveEvent(shown.entry, shown.occurrence, inEventClock(shown.entry.event, this.zone, times))
 	}

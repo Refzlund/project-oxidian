@@ -25,9 +25,9 @@
 	  exception (`withIncludes`): it brings in its calendars, and those, being fed, bring in none.
 */
 
+import { baseCandidates, type Include } from '@oxidian/calendar'
 import { Component, type App, type QueryController, type TFile } from 'obsidian'
 import type { CalendarEntry } from '../host'
-import type { Include } from './options'
 
 /** What a view run for another calendar hands over: its entries, read with its own options. */
 export type Feed = (entries: CalendarEntry[]) => void
@@ -206,10 +206,10 @@ export class IncludedCalendar extends Component {
 
 	/** The chosen base: a path, a name, or a link, read from the bringing base's folder. */
 	#baseFile(): TFile | null {
-		const text = this.include.base.replace(/^!?\[\[/, '').replace(/\]\]$/, '').split('|')[0].trim()
-		const byPath = this.app.vault.getFileByPath(text) ?? this.app.vault.getFileByPath(`${text}.base`)
+		const { link, paths } = baseCandidates(this.include.base)
+		const byPath = this.app.vault.getFileByPath(paths[0]) ?? this.app.vault.getFileByPath(paths[1])
 		if (byPath?.extension === 'base') return byPath
-		const linked = this.app.metadataCache.getFirstLinkpathDest(text, this.from?.path ?? '')
+		const linked = this.app.metadataCache.getFirstLinkpathDest(link, this.from?.path ?? '')
 		return linked?.extension === 'base' ? linked : null
 	}
 }

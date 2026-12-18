@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_SETTINGS, readCalendarSettings } from '@oxidian/calendar'
-import { byDay, compareShown, eventColor, lastDayOf, OccurrenceIndex, spansDays, textOn } from './occurrences'
+import { DEFAULT_SETTINGS, eventColor, readCalendarSettings } from '@oxidian/calendar'
+import { byDay, compareShown, lastDayOf, OccurrenceIndex, spansDays, textOn } from './occurrences'
 import { entry, one } from './test-events'
 
 const settings = readCalendarSettings({ 'Default Color': '4f6bed' })

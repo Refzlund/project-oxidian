@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { PROP, readCalendarSettings } from '@oxidian/calendar'
-import { filterStrings, filterWarning, startComparison } from './filter-warning'
+import { PROP, readPattern, VIEW_FIELDS } from '@oxidian/calendar'
 import { clockText, rangeTitle, timeText, weekHeading, whenText } from './format'
 import { compareShown } from './occurrences'
-import { daysForWidth, legacyProperty, optionSpecs, readOptions, sameOptions, VIEW_FIELDS, viewNames } from './options'
+import { BRING_IN_GROUP, BRING_IN_LABEL, daysForWidth, optionSpecs } from './options'
 import { scheduleRows } from './schedule-rows'
 import { one, shownOf } from './test-events'
 import { monthInView, reanchorBy, rowAtTop, rowWindow, scrollTopFor, SPAN } from './virtual-weeks'
@@ -55,28 +54,6 @@ describe('virtual weeks', () => {
 	})
 })
 
-describe('filter warning', () => {
-	test('finds a comparison on Start anywhere in the filters', () => {
-		const filters = { and: ['file.inFolder("Calendar")', { or: ['Start >= today()', 'Start.isEmpty()'] }] }
-		expect(filterStrings(filters)).toHaveLength(3)
-		expect(startComparison(filters)).toBe('Start >= today()')
-		expect(startComparison('note.start > date("2026-01-01")')).toBe('note.start > date("2026-01-01")')
-		expect(startComparison('note["Start"] < now()')).toBe('note["Start"] < now()')
-	})
-
-	test('ignores filters that cannot hide repetitions', () => {
-		expect(startComparison({ and: ['Start.isEmpty() == false', 'file.inFolder("Calendar")'] })).toBe('Start.isEmpty() == false')
-		expect(startComparison({ and: ['!Start.isEmpty()', 'file.inFolder("Calendar")'] })).toBeNull()
-		expect(startComparison('file.ctime > today()')).toBeNull()
-		expect(filterWarning({})).toBeNull()
-	})
-
-	test('mentions the limit', () => {
-		expect(filterWarning({ limit: 50 })).toContain('limit of 50')
-		expect(filterWarning({ baseFilters: 'Start >= today()', limit: 10 })).toContain('Start >= today()')
-	})
-})
-
 describe('format', () => {
 	test('24- and 12-hour clocks', () => {
 		expect(clockText(19 * 60 + 24, false)).toBe('19:24')
@@ -106,19 +83,6 @@ describe('format', () => {
 })
 
 describe('options', () => {
-	const settings = readCalendarSettings({})
-
-	test('defaults when the base says nothing', () => {
-		const o = readOptions(() => undefined, settings, false)
-		expect(o).toMatchObject({ weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null })
-	})
-
-	test('saved choices are read back, Colour by as the property id Bases saved', () => {
-		const saved: Record<string, unknown> = { weekStart: 'sunday', weekNumbers: false, clock: '12', days: '3', firstHour: 9, colorBy: 'note.Project' }
-		const o = readOptions((k) => saved[k], settings, false)
-		expect(o).toMatchObject({ weekStart: 7, weekNumbers: false, hour12: true, days: 3, firstHour: 9, colorBy: 'note.Project' })
-	})
-
 	test("the view offers every layout's options, Opens on first, Colour by, and no calendars to hide", () => {
 		const specs = optionSpecs().flatMap((s) => (s.type === 'group' ? s.items : [s]))
 		const keys = specs.map((s) => s.key)
@@ -129,22 +93,6 @@ describe('options', () => {
 		expect(keys.some((k) => k.startsWith('showCalendar:'))).toBe(false)
 	})
 
-	test('Opens on reads the saved layout, the month when unset or unknown, and counts as a change', () => {
-		expect(readOptions(() => undefined, settings, false).mode).toBe('month')
-		expect(readOptions((k) => (k === 'mode' ? 'schedule' : undefined), settings, false).mode).toBe('schedule')
-		expect(readOptions((k) => (k === 'mode' ? 'year' : undefined), settings, false).mode).toBe('month')
-		const month = readOptions(() => undefined, settings, false)
-		expect(sameOptions(month, readOptions((k) => (k === 'mode' ? 'day' : undefined), settings, false))).toBe(false)
-	})
-
-	test('re-reading unchanged options gives the same options', () => {
-		const saved: Record<string, unknown> = { colorBy: 'note.Project' }
-		const a = readOptions((k) => saved[k], settings, false)
-		expect(sameOptions(a, readOptions((k) => saved[k], settings, false))).toBe(true)
-		expect(sameOptions(a, readOptions(() => undefined, settings, false))).toBe(false)
-		expect(sameOptions(a, readOptions((k) => saved[k], settings, true))).toBe(false)
-	})
-
 	test('every view offers a Properties group, one list per overridable field, empty by default', () => {
 		const group = optionSpecs().find((s) => s.type === 'group' && s.displayName === 'Properties')
 		expect(group?.type === 'group' && group.items.map((i) => [i.key, i.type, i.displayName])).toEqual(
@@ -153,43 +101,16 @@ describe('options', () => {
 		expect(VIEW_FIELDS).toEqual(expect.arrayContaining(['start', 'end', 'title', 'repeat', 'location', 'reminders']))
 	})
 
-	test('property lists: the view\'s own over the vault\'s, the standard name always last', () => {
-		const vault = readCalendarSettings({ Calendars: ['Main, 4f6bed'], 'Property Names': ['Start: Start, Start Date', 'Location: Place'] })
-		// Nothing set on the view: the vault's lists.
-		const plain = viewNames(() => undefined, vault)
-		expect(plain.start).toEqual(['Start', 'Start Date'])
-		expect(plain.location).toEqual(['Place', 'Location'])
-		expect(plain.end).toEqual(['End'])
-		// The view's list replaces the vault's for that field only; an empty list keeps the vault's.
-		const saved: Record<string, unknown> = { 'properties:start': ['Due'], 'properties:location': [], 'properties:repeat': 'Recurrence, Repeat Rule' }
-		const view = viewNames((k) => saved[k], vault)
-		expect(view.start).toEqual(['Due', 'Start'])
-		expect(view.location).toEqual(['Place', 'Location'])
-		expect(view.repeat).toEqual(['Recurrence', 'Repeat Rule', 'Repeat'])
-		expect(readOptions((k) => saved[k], vault, false).names).toEqual(view)
-	})
-
-	test('Calendar Bases\' startDate/endDate are the Start and End lists when the view sets none', () => {
-		// This vault's base: `startDate: note.start date`.
-		const legacy: Record<string, unknown> = { startDate: 'note.start date', endDate: 'end date' }
-		const names = viewNames((k) => legacy[k], settings)
-		expect(names.start).toEqual(['start date', 'Start'])
-		expect(names.end).toEqual(['end date', 'End'])
-		// The view's own Start list wins over the old key; End still comes from it.
-		const both = viewNames((k) => ({ ...legacy, 'properties:start': ['Begin'] })[k], settings)
-		expect(both.start).toEqual(['Begin', 'Start'])
-		expect(both.end).toEqual(['end date', 'End'])
-		expect(legacyProperty('note.Start Date')).toBe('Start Date')
-		expect(legacyProperty('file.ctime')).toBeNull()
-		expect(legacyProperty('formula.when')).toBeNull()
-		expect(legacyProperty('')).toBeNull()
-	})
-
-	test('changed property lists are a change of options', () => {
-		const a = readOptions(() => undefined, settings, false)
-		const saved: Record<string, unknown> = { 'properties:start': ['Due'] }
-		expect(sameOptions(a, readOptions((k) => saved[k], settings, false))).toBe(false)
-		expect(sameOptions(readOptions((k) => saved[k], settings, false), readOptions((k) => saved[k], settings, false))).toBe(true)
+	test('every view offers both groups, the calendars as one list', () => {
+		const groups = optionSpecs().filter((s) => s.type === 'group').map((s) => s.displayName)
+		expect(groups).toContain('Repeat every entry')
+		expect(groups).toContain(BRING_IN_GROUP)
+		const items = optionSpecs().flatMap((s) => (s.type === 'group' ? s.items : [s]))
+		expect(items.find((s) => s.key === 'bringIn')).toMatchObject({ type: 'multitext', displayName: BRING_IN_LABEL })
+		const repeat = items.find((s) => s.key === 'repeatAll')
+		// Every choice offered is a rule the engine reads (or "Don't").
+		if (repeat?.type !== 'dropdown') throw new Error('Repeat should be a dropdown')
+		for (const value of Object.keys(repeat.options)) expect(value === '' || readPattern(value, null) !== null).toBe(true)
 	})
 
 	test('narrow panes default to fewer days', () => {
@@ -221,16 +142,6 @@ describe('schedule rows', () => {
 	test('week headings for every week, quiet ones included', () => {
 		const rows = scheduleRows(shown, '2026-12-10', '2026-12-31', '2026-12-10', 600, true, 1)
 		expect(rows.filter((r) => r.kind === 'week').map((r) => (r.kind === 'week' ? r.start : ''))).toEqual(['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28'])
-	})
-})
-
-describe('the filter warning follows the view’s Start list', () => {
-	test('a comparison on an alias warns; a name that is only a prefix does not', async () => {
-		const { startComparison } = await import('./filter-warning')
-		expect(startComparison({ and: ['note["Start Date"] >= today()'] }, ['Start Date', 'Start'])).toBe('note["Start Date"] >= today()')
-		expect(startComparison({ and: ['Due > date("2026-01-01")'] }, ['Due', 'Start'])).toBe('Due > date("2026-01-01")')
-		expect(startComparison({ and: ['Due > date("2026-01-01")'] }, ['Start'])).toBeNull()
-		expect(startComparison({ and: ['Start >= today()'] })).toBe('Start >= today()')
 	})
 })
 

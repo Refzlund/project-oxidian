@@ -1,6 +1,6 @@
 <!--
 	The Style panel, opened from the Style button in a calendar's Bases toolbar (style-button.ts): the
-	view's Style rules (style-rules.ts), each built like a filter ("Nationality is Danish", or none for
+	view's Style rules (@oxidian/calendar views/style-rules.ts), each built like a filter ("Nationality is Danish", or none for
 	every entry) with what it does to the entries it matches: icons and text before the title, and a
 	colour. Every change is saved into the view; the calendar redraws as it is saved.
 -->
@@ -11,7 +11,7 @@
 	import { FLAG_FONT } from './flag-font'
 	import { icon } from './icon'
 	import ConditionsEditor from './ConditionsEditor.svelte'
-	import { newRule, type StyleRule } from './style-rules'
+	import { newRule, type StyleRule } from '@oxidian/calendar'
 
 	interface Props {
 		app: App

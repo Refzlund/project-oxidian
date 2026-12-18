@@ -1,11 +1,11 @@
 <!--
 	A rule's conditions, built like a Bases filter: property, comparison, value; all or any of them, or none
-	for every entry. Shared by the Style panel and the reminder rules (style-rules.ts `Matching`). The
+	for every entry. Shared by the Style panel and the reminder rules (@oxidian/calendar views/style-rules.ts `Matching`). The
 	rule is edited in place; `onchange` saves it.
 -->
 <script lang="ts">
 	import { icon } from './icon'
-	import { newCondition, OPERATORS, type Condition, type Matching } from './style-rules'
+	import { newCondition, OPERATORS, type Condition, type Matching } from '@oxidian/calendar'
 
 	interface Props {
 		rule: Matching

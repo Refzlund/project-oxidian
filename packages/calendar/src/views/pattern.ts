@@ -11,12 +11,14 @@
 	  repetitions exist only in this view: dragging one would write `Repeat Pauses` or move the person's
 	  `Date of Birth`, so the views offer no drag, Edit or Delete for it, only Open note.
 	→ A note with its own `Repeat` keeps it: the pattern is for entries that don't repeat by themselves.
-	→ The phone reads notes, not views, so it doesn't see a view's pattern; Obsidian rings such entries
-	  only through the view's reminder rules (reminder-rules.ts).
+	→ Shared by the plugin and the companion app (and mirrored by the app's Kotlin port), so it knows
+	  entries only as far as `{ event, pattern? }`: the plugin's `CalendarEntry` and the shared
+	  `ViewEntry` (view-entries.ts) both fit.
 */
 
-import { parseRule, parseWhen, prop, type Day, type Rule } from '@oxidian/calendar'
-import type { CalendarEntry } from '../host'
+import { parseWhen, type Day } from '../dates'
+import { prop, type CalEvent } from '../event'
+import { parseRule, type Rule } from '../repeat'
 
 /** A view's pattern, as its options give it. */
 export interface Pattern {
@@ -57,7 +59,7 @@ export function notePropertyOf(id: string): string | null {
  * @param pattern - the view's pattern, or null
  * @param frontmatter - the note's properties as written, for the "Stop at" date
  */
-export function withPattern(entry: CalendarEntry, pattern: Pattern | null, frontmatter: Record<string, unknown>): CalendarEntry {
+export function withPattern<E extends { event: CalEvent; pattern?: string }>(entry: E, pattern: Pattern | null, frontmatter: Record<string, unknown>): E {
 	if (!pattern || entry.event.rule || entry.event.ink) return entry
 	const name = pattern.until ? notePropertyOf(pattern.until) : null
 	const stop: Day | null = name ? (parseWhen(prop(frontmatter, name))?.day ?? null) : null

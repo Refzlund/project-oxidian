@@ -2,7 +2,7 @@
 	The Reminders panel, opened from the Reminders button in a calendar's Bases toolbar
 	(toolbar-buttons.ts). It lists every reminder coming in the next two weeks, from every calendar, as
 	the reminder service has planned them; the cogwheel turns to this view's reminder rules
-	(reminder-rules.ts), each built like a Style: conditions, then the reminders the entries it
+	(@oxidian/calendar views/reminder-rules.ts), each built like a Style: conditions, then the reminders the entries it
 	matches get.
 -->
 <script lang="ts">
@@ -15,7 +15,7 @@
 	import ConditionsEditor from './ConditionsEditor.svelte'
 	import { clockText, shortDate } from './format'
 	import { icon } from './icon'
-	import { newReminderRule, type ReminderRule } from './reminder-rules'
+	import { newReminderRule, type ReminderRule } from '@oxidian/calendar'
 
 	interface Props {
 		app: App

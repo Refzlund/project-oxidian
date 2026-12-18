@@ -8,15 +8,8 @@
 	so their reminders ring (rule-reminders.ts).
 */
 
+import { calendarViewsOf, REMINDER_RULES_KEY, type CatalogView } from '@oxidian/calendar'
 import { parseYaml, TFile, type Plugin } from 'obsidian'
-import { readReminderRules } from './reminder-rules'
-
-/** One calendar view of a base, as the catalog keeps it. */
-export interface CatalogView {
-	name: string
-	/** Whether the view has reminder rules (`entryReminders`) that give any reminder. */
-	hasReminderRules: boolean
-}
 
 /**
  * @description A base's calendar views, in the base's order.
@@ -25,7 +18,7 @@ export interface CatalogView {
  * @param parse - a YAML reader (Obsidian's `parseYaml`)
  * @returns empty for a base with none, or one that can't be read
  */
-export function calendarViewsIn(text: string, calendarTypes: readonly string[], parse: (text: string) => unknown, reminderKey = 'entryReminders'): CatalogView[] {
+export function calendarViewsIn(text: string, calendarTypes: readonly string[], parse: (text: string) => unknown, reminderKey = REMINDER_RULES_KEY): CatalogView[] {
 	let parsed: unknown
 	try {
 		parsed = parse(text)
@@ -33,12 +26,7 @@ export function calendarViewsIn(text: string, calendarTypes: readonly string[], 
 		// RECOVER: a base Bases can't read shows its own error; it holds no calendar to offer.
 		return []
 	}
-	const views = (parsed as { views?: unknown } | null)?.views
-	if (!Array.isArray(views)) return []
-	return views
-		.filter((view): view is Record<string, unknown> => !!view && typeof view === 'object' && calendarTypes.includes((view as { type?: unknown }).type as string))
-		.filter((view) => typeof view.name === 'string' && view.name)
-		.map((view) => ({ name: view.name as string, hasReminderRules: readReminderRules(view[reminderKey]).some((rule) => rule.reminders.length > 0) }))
+	return calendarViewsOf(parsed, calendarTypes, reminderKey)
 }
 
 /** Every base's calendar views, by path, kept current while the plugin runs. */

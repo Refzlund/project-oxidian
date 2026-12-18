@@ -13,7 +13,7 @@
 	→ The clock ticks each minute; a followed view hands over new entries whenever Bases reads them.
 */
 
-import { colorOf, fromInstant } from '@oxidian/calendar'
+import { colorOf, eventColor, fromInstant, readIncludeText } from '@oxidian/calendar'
 import { getLanguage, ItemView, Keymap, TFile, type App, type WorkspaceLeaf } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../../main'
@@ -22,8 +22,6 @@ import { uses12Hour } from '../editor/clock'
 import { calendarHost } from '../host'
 import { reminderService } from '../reminders'
 import { baseCatalog } from './base-catalog'
-import { eventColor } from './occurrences'
-import { readIncludeText } from './options'
 import ScheduleSidebar from './ScheduleSidebar.svelte'
 import { EVERY_NOTE, ScheduleSidebarState } from './schedule-sidebar.svelte'
 import { canRunViews, runViewUnseen } from './view-runner'

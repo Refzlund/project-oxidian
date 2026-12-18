@@ -10,7 +10,7 @@
 	  second copy by its key, so a multi-day bar is never drawn twice.
 */
 
-import { addDays, colorOf as engineColorOf, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
+import { addDays, eventColor, expand, fromOrdinal, ordinal, type CalendarSettings, type Day, type Occurrence } from '@oxidian/calendar'
 import type { CalendarEntry } from '../host'
 
 /** One occurrence as a view draws it: what it is, whose it is, and its colour. */
@@ -19,7 +19,7 @@ export interface Shown {
 	key: string
 	entry: CalendarEntry
 	occurrence: Occurrence
-	/** The event's own `Color`, else its "Colour by" value's, else the default (`eventColor`). */
+	/** The event's own `Color`, else its "Colour by" value's, else the default (the engine's `eventColor`). */
 	color: string
 	/** True for the open editor's draft (see editor/draft.svelte.ts): drawn as a template, not clickable. */
 	draft?: boolean
@@ -27,19 +27,6 @@ export interface Shown {
 
 /** The days in one cached block. Four weeks: a month screen touches two or three blocks. */
 export const BLOCK_DAYS = 28
-
-/**
- * @description The colour an event is drawn in: its note's own `Color`, else its Style rules' colour, else the colour of its "Colour by"
- * value (`CalendarEntry.colorValue`), else the Calendars note's default colour.
- * @param settings - the Calendars note, for the default colour
- * @param entry - the event and its value to colour by
- */
-export function eventColor(settings: CalendarSettings, entry: Pick<CalendarEntry, 'event' | 'colorValue' | 'style'>): string {
-	// A Style rule's colour comes after the note's own Color and before the Colour by value.
-	const ruled = entry.style?.color
-	if (ruled && !entry.event.color?.trim()) return ruled
-	return engineColorOf(entry.event.color, entry.colorValue ?? null, settings.defaultColor)
-}
 
 /**
  * @description The text colour that reads on a filled bar of `color`: near-black on light colours,

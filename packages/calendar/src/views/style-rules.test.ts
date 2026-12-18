@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_SETTINGS } from '@oxidian/calendar'
-import { eventColor } from './occurrences'
-import { entry } from './test-events'
+import { DEFAULT_SETTINGS } from '../calendars'
+import { readEvent } from '../event'
+import { eventColor } from './view-entries'
 import { applies, holds, readRules, styleFor, valuesOf, type Condition, type StyleRule } from './style-rules'
 
 /** A person's values, as a view reads them. */
@@ -80,6 +80,13 @@ describe('saved rules', () => {
 		expect(readRules(undefined)).toEqual([])
 	})
 })
+
+/** A note's event, as far as its colour goes. */
+const entry = (name: string, properties: Record<string, unknown>) => {
+	const event = readEvent(properties, name)
+	if (!event) throw new Error(`fixture "${name}" has no readable Start`)
+	return { event }
+}
 
 describe('a style colour', () => {
 	const settings = { ...DEFAULT_SETTINGS, defaultColor: '#123456' }

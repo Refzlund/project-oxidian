@@ -28,7 +28,7 @@ export interface DueReminder {
 	/** When and where, as one line ("Today 10:00–11:00 · Café Ny"). */
 	body: string
 	/**
-	 * True when a calendar view's reminder rule gives it (views/reminder-rules.ts): the phone reads notes,
+	 * True when a calendar view's reminder rule gives it (@oxidian/calendar views/reminder-rules.ts): the phone reads notes,
 	 * not views, so it never rings one, and this device always does.
 	 */
 	fromRule?: boolean

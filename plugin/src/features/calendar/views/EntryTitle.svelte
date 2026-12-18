@@ -1,10 +1,10 @@
 <!--
-	An entry's title as the views show it: its Style rules' icons and text first (style-rules.ts), then
+	An entry's title as the views show it: its Style rules' icons and text first (@oxidian/calendar views/style-rules.ts), then
 	the title. Icons are emojis (a flag) or Obsidian icon ids, drawn as the drawing tool's icons are.
 -->
 <script lang="ts">
 	import { drawIcon } from '../../drawings/icon-picker'
-	import type { EntryStyle } from './style-rules'
+	import type { EntryStyle } from '@oxidian/calendar'
 
 	interface Props {
 		/** The title text as the view words it ("(No title)", "Handwriting", …). */

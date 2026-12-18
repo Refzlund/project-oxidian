@@ -3,11 +3,11 @@
 	Imported by the *.test.ts files beside it; nothing in the plugin imports it.
 */
 
-import { DEFAULT_NAMES, DEFAULT_SETTINGS, expand, type Day, type PropertyNames } from '@oxidian/calendar'
+import { DEFAULT_NAMES, DEFAULT_SETTINGS, eventColor, expand, type Day, type PropertyNames } from '@oxidian/calendar'
 import type { TFile } from 'obsidian'
 import { readEntry } from '../entry'
 import type { CalendarEntry } from '../host'
-import { eventColor, type Shown } from './occurrences'
+import type { Shown } from './occurrences'
 
 /**
  * @description An entry as the views keep it, from a note's properties.

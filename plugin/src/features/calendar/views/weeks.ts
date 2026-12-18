@@ -6,10 +6,7 @@
 	(`mondayOf`, `isoWeek`) assume Monday; these take the view's week start.
 */
 
-import { addDays, isoWeek, weekday, type Day } from '@oxidian/calendar'
-
-/** The first day of the week as an ISO weekday: Monday 1, Saturday 6, Sunday 7. */
-export type WeekStart = 1 | 6 | 7
+import { addDays, isoWeek, weekday, type Day, type WeekStart } from '@oxidian/calendar'
 
 /**
  * @description The first day of the week `day` falls in.

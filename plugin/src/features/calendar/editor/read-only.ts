@@ -1,5 +1,5 @@
 /*
-	The one guard every calendar edit passes for an entry its CALENDAR repeats (views/pattern.ts).
+	The one guard every calendar edit passes for an entry its CALENDAR repeats (@oxidian/calendar views/pattern.ts).
 	Its own file so it is tested without the editor's Svelte modules.
 */
 
@@ -8,7 +8,7 @@ import type { CalendarEntry } from '../host'
 
 /**
  * @description Refuses, with a word to the person, an edit to an entry its CALENDAR repeats
- * (views/pattern.ts): its repetitions aren't in its note, so moving or pausing one would write a
+ * (@oxidian/calendar views/pattern.ts): its repetitions aren't in its note, so moving or pausing one would write a
  * `Repeat Pauses` into, say, a person's note, or move their `Date of Birth`. The views already offer
  * no such edit; this is the one place every edit passes.
  * @returns true when the edit is refused

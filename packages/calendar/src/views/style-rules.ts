@@ -14,7 +14,7 @@
 	  `[[link]]` is compared by its target (`[[Denmark]]` is "Denmark").
 */
 
-import { listOf, prop } from '@oxidian/calendar'
+import { listOf, prop } from '../event'
 import { notePropertyOf } from './pattern'
 
 /** The comparisons a condition can make, as the Style panel words them. */

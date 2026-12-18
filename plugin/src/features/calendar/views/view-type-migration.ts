@@ -7,18 +7,14 @@
 	rewritten once: the view becomes a Calendar that opens on the layout it was (`mode:`), keeping its
 	name and every other option. Edited as text, line by line, so the rest of the file stays as written.
 
+	→ The old types, and the layout each opens on (`legacyMode`), are in @oxidian/calendar's
+	  views/view-types.ts, which the companion app reads bases with too.
 	→ Only `.base` files are rewritten. A ```base block inside a note with an old type shows Bases'
 	  unknown-view message until its `type:` line is changed by hand.
 */
 
+import { legacyMode } from '@oxidian/calendar'
 import type { Plugin, TAbstractFile, TFile } from 'obsidian'
-
-/** The old view types, and the layout each now opens on. */
-export const LEGACY_VIEW_TYPES = {
-	'oxidian-calendar-month': 'month',
-	'oxidian-calendar-week': 'week',
-	'oxidian-calendar-schedule': 'schedule'
-} as const
 
 /** A `type:` line holding an old type: its indent (with any list dash), and the type. */
 const TYPE_LINE = /^(\s*(?:-\s+)?)type:\s*["']?(oxidian-calendar-(?:month|week|schedule))["']?\s*$/
@@ -48,8 +44,8 @@ export function migrateViewTypes(text: string, newType: string): string | null {
 		// The view's other keys line up under `type`, after the list dash.
 		const keys = siblingKeys(lines, i, lead.length)
 		if (keys.has('mode')) return
-		const was = LEGACY_VIEW_TYPES[type as keyof typeof LEGACY_VIEW_TYPES]
-		const mode = was === 'week' && /^["']?1["']?$/.test(keys.get('days') ?? '') ? 'day' : was
+		// The regex only matches old types, so there is always a layout.
+		const mode = legacyMode(type, keys.get('days') ?? '')
 		out.push(`${' '.repeat(lead.length)}mode: ${mode}`)
 	})
 	return changed ? out.join(eol) : null

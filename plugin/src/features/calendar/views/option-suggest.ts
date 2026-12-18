@@ -12,11 +12,11 @@
 	  plugin's options never match that.
 */
 
-import { PROP } from '@oxidian/calendar'
+import { includeText, PROP, VIEW_FIELDS, type Include } from '@oxidian/calendar'
 import { AbstractInputSuggest, type App, type Plugin } from 'obsidian'
 import { baseCatalog } from './base-catalog'
 import { forMultiSelect } from '../../../shared/property-suggest'
-import { BRING_IN_GROUP, BRING_IN_LABEL, includeText, VIEW_FIELDS, type Include } from './options'
+import { BRING_IN_GROUP, BRING_IN_LABEL } from './options'
 
 /** The row labels of the calendar's Properties group, as Bases shows them. */
 const LABELS = new Set<string>(VIEW_FIELDS.map((field) => PROP[field]))

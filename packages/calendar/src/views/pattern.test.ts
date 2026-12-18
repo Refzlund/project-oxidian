@@ -1,11 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { expand, propertyNames, readCalendarSettings } from '@oxidian/calendar'
-import { BRING_IN_GROUP, BRING_IN_LABEL, includeText, optionSpecs, readIncludes, readIncludeText, readOptions } from './options'
+import { readCalendarSettings } from '../calendars'
+import { expand } from '../expand'
+import { propertyNames, readEventIn } from '../property-names'
+import { includeText, readIncludes, readIncludeText } from './includes'
 import { notePropertyOf, readPattern, withPattern } from './pattern'
-import { entry } from './test-events'
+import { readOptions } from './view-options'
 
 /** A person's note, read with Start from `Date of Birth`, as a birthday view reads it. */
-const person = (properties: Record<string, unknown>) => entry('Ada', properties, propertyNames({ start: ['Date of Birth'] }))
+const person = (properties: Record<string, unknown>) => {
+	const read = readEventIn(properties, 'Ada', propertyNames({ start: ['Date of Birth'] }))
+	if (!read) throw new Error('fixture has no readable Date of Birth')
+	return { file: 'People/Ada.md', event: read.event }
+}
 
 describe("a calendar's own pattern", () => {
 	const yearly = readPattern('Every year', 'note.Date of Passing')
@@ -83,17 +89,5 @@ describe('the view options for patterns and brought-in calendars', () => {
 		])
 		expect(readIncludes(['People/Family.base#Birthdays'], 'People/Family.base', 'Birthdays')).toHaveLength(1)
 		expect(readIncludes(undefined, '', 'Birthdays')).toEqual([])
-	})
-
-	test('every view offers both groups, the calendars as one list', () => {
-		const groups = optionSpecs().filter((s) => s.type === 'group').map((s) => s.displayName)
-		expect(groups).toContain('Repeat every entry')
-		expect(groups).toContain(BRING_IN_GROUP)
-		const items = optionSpecs().flatMap((s) => (s.type === 'group' ? s.items : [s]))
-		expect(items.find((s) => s.key === 'bringIn')).toMatchObject({ type: 'multitext', displayName: BRING_IN_LABEL })
-		const repeat = items.find((s) => s.key === 'repeatAll')
-		// Every choice offered is a rule the engine reads (or "Don't").
-		if (repeat?.type !== 'dropdown') throw new Error('Repeat should be a dropdown')
-		for (const value of Object.keys(repeat.options)) expect(value === '' || readPattern(value, null) !== null).toBe(true)
 	})
 })

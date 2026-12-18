@@ -7,9 +7,8 @@
 	week still shows as a week.
 */
 
-import { addDays, type Day } from '@oxidian/calendar'
+import { addDays, type Day, type WeekStart } from '@oxidian/calendar'
 import { byDay, type Shown } from './occurrences'
-import type { WeekStart } from './weeks'
 import { weekStartOf } from './weeks'
 
 /** One row of the schedule list. */

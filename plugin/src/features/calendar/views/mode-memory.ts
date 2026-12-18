@@ -12,7 +12,7 @@
 */
 
 import type { App } from 'obsidian'
-import { type CalendarMode, modeOf } from './options'
+import { type CalendarMode, modeOf } from '@oxidian/calendar'
 
 /** The local-storage key the choices are kept under. */
 const STORAGE_KEY = 'oxidian-calendar-modes'

@@ -8,12 +8,12 @@
 	`.base` file). Pure, so it is tested on its own.
 
 	→ These reminders ring IN ADDITION to any a note rings by itself (its own `Reminders`, or the
-	  defaults), and only while Obsidian runs: the phone reads notes, and these live in a view
-	  (rule-reminders.ts runs the views that have them).
+	  defaults). In Obsidian they ring while it runs (the plugin's rule-reminders.ts runs the views
+	  that have them).
 	→ Every matching rule adds its reminders; one reminder given by two rules rings once.
 */
 
-import { formatReminder, parseReminder, type Reminder } from '@oxidian/calendar'
+import { formatReminder, parseReminder, type Reminder } from '../reminders'
 import { applies, readMatch, type Matching } from './style-rules'
 
 /** One reminder rule, as saved in the view. */

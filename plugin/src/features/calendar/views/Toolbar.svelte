@@ -6,7 +6,7 @@
 	import { icon } from './icon'
 	import type { CalendarModel } from './model.svelte'
 	import { openModeMenu } from './mode-menu'
-	import { MODES } from './options'
+	import { MODES } from '@oxidian/calendar'
 
 	interface Props {
 		model: CalendarModel

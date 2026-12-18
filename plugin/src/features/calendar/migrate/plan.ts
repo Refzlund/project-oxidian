@@ -10,7 +10,7 @@
 	  not every note the old base showed (it had no filter: the whole vault).
 */
 
-import { LEGACY_VIEW_TYPES } from '../views/view-type-migration'
+import { LEGACY_VIEW_TYPES } from '@oxidian/calendar'
 
 /** The old Calendar Bases names and the fixed names they become. */
 export const RENAMES: readonly { from: string; to: string }[] = [

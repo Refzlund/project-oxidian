@@ -8,7 +8,7 @@
 
 import { Menu } from 'obsidian'
 import type { CalendarModel } from './model.svelte'
-import { MODES } from './options'
+import { MODES } from '@oxidian/calendar'
 
 /**
  * @description Opens the layout menu under the button pressed.

@@ -12,9 +12,8 @@
 	→ The host is set once by `features/calendar/index.ts` while the plugin loads.
 */
 
-import type { EntryStyle } from './views/style-rules'
 import type { App, TFile } from 'obsidian'
-import type { CalendarSettings, CalEvent, Day, EditScope, Field, NewTimes, Occurrence, PropertyNames, Reminder } from '@oxidian/calendar'
+import type { CalendarSettings, CalEvent, Day, EditScope, EntryStyle, Field, NewTimes, Occurrence, PropertyNames, Reminder } from '@oxidian/calendar'
 
 /**
  * An event note the views show: the note, the event read from it, and what a write needs to go back to
@@ -42,14 +41,14 @@ export interface CalendarEntry {
 	 */
 	colorValue?: string | null
 	/**
-	 * Set when the entry repeats only because its VIEW repeats every entry (views/pattern.ts): the rule in
+	 * Set when the entry repeats only because its VIEW repeats every entry (@oxidian/calendar views/pattern.ts): the rule in
 	 * words ("Every year"). Such an entry is read-only in the calendar: its repetitions aren't in its note.
 	 */
 	pattern?: string
-	/** What its view's Style rules do to it (views/style-rules.ts): icons and text before its title, a colour. */
+	/** What its view's Style rules do to it (@oxidian/calendar views/style-rules.ts): icons and text before its title, a colour. */
 	style?: EntryStyle | null
 	/**
-	 * The reminders its view's reminder rules give it (views/reminder-rules.ts), rung while Obsidian runs
+	 * The reminders its view's reminder rules give it (@oxidian/calendar views/reminder-rules.ts), rung while Obsidian runs
 	 * in addition to the note's own; absent or empty for none.
 	 */
 	ruleReminders?: Reminder[]

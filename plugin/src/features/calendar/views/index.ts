@@ -6,10 +6,11 @@
 	`features/calendar/index.ts` calls `registerCalendarViews` after it has set the calendar host.
 */
 
+import { CALENDAR_TYPES, VIEW_ID } from '@oxidian/calendar'
 import type { BasesAllOptions, Plugin } from 'obsidian'
 import { BaseCatalog, setBaseCatalog } from './base-catalog'
 import { loadFlagFont } from './flag-font'
-import { CalendarBasesView, CALENDAR_TYPES, VIEW_ID } from './calendar-view'
+import { CalendarBasesView } from './calendar-view'
 import { ModeMemory } from './mode-memory'
 import { optionSpecs } from './options'
 import { suggestPropertyNamesInViewOptions } from './option-suggest'

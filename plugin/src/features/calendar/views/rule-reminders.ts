@@ -2,7 +2,7 @@
 	──────────────────────────────
 	  Running views for reminders
 	──────────────────────────────
-	A calendar view's reminder rules (reminder-rules.ts) give reminders to entries that exist only in
+	A calendar view's reminder rules (@oxidian/calendar views/reminder-rules.ts) give reminders to entries that exist only in
 	that view: a birthday read from `Date of Birth` and repeated every year by the view. So the views
 	that have rules are run out of sight for as long as Obsidian runs, and the reminder service rings
 	what they hand over (reminders/index.ts).

@@ -19,10 +19,9 @@
 import { setIcon, type App, type Component } from 'obsidian'
 import { mount, unmount, type Component as Svelte, type ComponentProps } from 'svelte'
 import { FLAG_FONT } from './flag-font'
-import type { ReminderRule } from './reminder-rules'
 import RemindersPanel from './RemindersPanel.svelte'
 import StylePanel from './StylePanel.svelte'
-import type { StyleRule } from './style-rules'
+import type { ReminderRule, StyleRule } from '@oxidian/calendar'
 
 /** What the buttons need from their calendar view. */
 export interface ToolbarHost {

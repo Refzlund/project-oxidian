@@ -33,7 +33,7 @@
 	// A problem names a standard property (`End`); the note may call it something else (`End Date`).
 	const problemProps = $derived([...new Set(event.problems.map((p) => noteKey(p.prop, shown.entry.keys, shown.entry.names)))])
 
-	// An entry its calendar repeats (pattern.ts) can only be opened: its repetitions aren't in its note.
+	// An entry its calendar repeats (@oxidian/calendar views/pattern.ts) can only be opened: its repetitions aren't in its note.
 	const readOnly = $derived(!!shown.entry.pattern)
 	// The calendar it was brought in from, and whether its repeating comes from that calendar.
 	const source = $derived(shown.entry.from ? `From ${shown.entry.from}` : null)

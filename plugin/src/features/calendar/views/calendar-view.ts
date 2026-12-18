@@ -19,41 +19,38 @@
 	  draws nothing and hands its entries over (`feedOf`), read with its own options and pattern.
 */
 
-import { colorValue, fromInstant, prop, propertyNames } from '@oxidian/calendar'
-import { BasesView, moment, parseYaml, type BasesEntry, type BasesPropertyId, type Plugin, type QueryController, type TFile } from 'obsidian'
+import {
+	CALENDAR_TYPES,
+	filterWarning,
+	fromInstant,
+	includeText,
+	OPTION,
+	readOptions,
+	readReminderRules,
+	readRules,
+	REMINDER_RULES_KEY,
+	sameOptions,
+	STYLE_KEY,
+	VIEW_ID,
+	viewEntries,
+	withBroughtIn,
+	type CalendarMode,
+	type Include,
+	type ReminderRule,
+	type StyleRule
+} from '@oxidian/calendar'
+import { BasesView, moment, parseYaml, type BasesPropertyId, type Plugin, type QueryController, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { uses12Hour } from '../editor/clock'
 import { mount, unmount } from 'svelte'
-import { readEntry } from '../entry'
 import { calendarHost, type CalendarEntry } from '../host'
 import CalendarRoot from './CalendarRoot.svelte'
-import { filterWarning } from './filter-warning'
 import { feedOf, feedWantsIncludes, IncludedCalendar, type Feed } from './include'
 import { CalendarModel } from './model.svelte'
-import { includeText, OPTION, readOptions, sameOptions, type CalendarMode, type Include } from './options'
 import { layoutFor, ModeMemory } from './mode-memory'
-import { LEGACY_VIEW_TYPES } from './view-type-migration'
 import { FLAG_FONT } from './flag-font'
-import { withPattern } from './pattern'
 import { addToolbarButtons } from './toolbar-buttons'
 import { openScheduleSidebar } from './schedule-sidebar'
-import { readReminderRules, remindersFor, type ReminderRule } from './reminder-rules'
-import { readRules, styleFor, valuesOf, type StyleRule } from './style-rules'
-
-/** The view type in a `.base` file, namespaced so it can't clash with Obsidian's or other plugins'. */
-export const VIEW_ID = 'oxidian-calendar'
-
-/**
- * Every type a calendar view is saved as: Calendar, and the three it replaced, so a base not yet rewritten
- * by view-type-migration.ts is still listed as holding calendars (its views run once it is rewritten).
- */
-export const CALENDAR_TYPES: readonly string[] = [VIEW_ID, ...Object.keys(LEGACY_VIEW_TYPES)]
-
-/** The view option the Style rules are saved in (style-rules.ts). */
-const STYLE_KEY = 'entryStyles'
-
-/** The view option the reminder rules are saved in (reminder-rules.ts); the base catalog reads it too. */
-export const REMINDER_RULES_KEY = 'entryReminders'
 
 /** How often the clock is read; the now-line moves within this of each minute. */
 const CLOCK_MS = 15_000
@@ -202,37 +199,28 @@ export class CalendarBasesView extends BasesView {
 	}
 
 	/**
-	 * Copies the base's results into events, read with the view's property lists. Notes without a readable
-	 * start aren't events and are skipped.
+	 * Copies the base's results into events, read with the view's property lists (the engine's
+	 * `viewEntries`, which the companion app runs on the same notes). Notes without a readable start
+	 * aren't events and are skipped.
 	 */
 	#readEntries(): void {
-		const results = this.data?.data ?? []
-		const names = this.#model.options.names
-		const rules = this.styleRules()
-		const reminderRules = this.reminderRules()
-		const entries: CalendarEntry[] = []
-		for (const result of results) {
-			const file = result.file
-			if (file.extension !== 'md') continue
-			const properties = this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined
-			if (!properties) continue
-			const entry = readEntry(file, properties, names)
-			if (!entry) continue
-			const read = (id: string) => valuesOf(properties, id, (other) => result.getValue(other as BasesPropertyId)?.toString() ?? null)
-			const style = rules.length ? styleFor(rules, read) : null
-			const ruleReminders = reminderRules.length ? remindersFor(reminderRules, read) : []
-			entries.push(withPattern({ ...entry, colorValue: this.#colorValue(result, properties), style, ruleReminders }, this.#model.options.pattern, properties))
-		}
+		const options = this.#model.options
+		const notes = (this.data?.data ?? []).map((result) => ({
+			file: result.file,
+			path: result.file.path,
+			title: result.file.basename,
+			properties: this.app.metadataCache.getFileCache(result.file)?.frontmatter as Record<string, unknown> | undefined,
+			throughBases: (id: string) => result.getValue(id as BasesPropertyId)?.toString() ?? null
+		}))
+		const setup = { names: options.names, pattern: options.pattern, colorBy: options.colorBy, styles: this.styleRules(), reminderRules: this.reminderRules() }
+		const own: CalendarEntry[] = viewEntries(notes, setup, this.#model.settings.colorBy)
 		// The brought-in calendars' notes, after this view's own, in the list's order; a note shown twice is
 		// shown once, as the first to show it reads it.
-		const shown = new Set(entries.map((e) => e.file.path))
-		for (const { entries: brought } of this.#included.values()) {
-			for (const entry of brought) {
-				if (shown.has(entry.file.path)) continue
-				shown.add(entry.file.path)
-				entries.push(entry)
-			}
-		}
+		const entries = withBroughtIn(
+			own,
+			[...this.#included.values()].map((slot) => slot.entries),
+			(entry) => entry.file.path
+		)
 		// A fed view hands them over instead of drawing; it has brought-in entries only when asked (`#bringIn`).
 		if (this.#feed) {
 			this.#feed(entries)
@@ -316,22 +304,6 @@ export class CalendarBasesView extends BasesView {
 	 */
 	saveStyleRules(rules: StyleRule[]): void {
 		this.config?.set(STYLE_KEY, rules.length ? rules : null)
-	}
-
-	/**
-	 * The note's value of the property events are coloured by: this view's Colour by, else the vault's
-	 * (Settings → Calendar). A note property is read from the note itself, so a list gives its first item;
-	 * a file property or formula (`file.folder`) is read through Bases.
-	 */
-	#colorValue(result: BasesEntry, properties: Record<string, unknown>): string | null {
-		const byView = this.#model.options.colorBy
-		if (!byView) {
-			const byVault = this.#model.settings.colorBy
-			return byVault ? colorValue(prop(properties, byVault)) : null
-		}
-		if (/^note\./i.test(byView)) return colorValue(prop(properties, byView.slice(5)))
-		const text = result.getValue(byView as BasesPropertyId)?.toString()
-		return text && text !== 'null' ? colorValue(text) : null
 	}
 
 	/**

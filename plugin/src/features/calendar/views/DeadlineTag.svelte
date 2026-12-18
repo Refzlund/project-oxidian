@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import type { DeadlineState } from '@oxidian/calendar'
-	import type { EntryStyle } from './style-rules'
+	import type { EntryStyle } from '@oxidian/calendar'
 	import EntryTitle from './EntryTitle.svelte'
 
 	interface Props {
