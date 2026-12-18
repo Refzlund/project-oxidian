@@ -1,0 +1,94 @@
+import type { Point } from '../../drawings/geometry'
+import type { DrawingElement } from '../../drawings/model'
+import { elementToCanvas, elementToUser, toDisplay, toUser } from '../core/coords'
+import { nearestPage } from '../core/layout'
+import type { Arrangement } from './canvas-elements'
+import { pageOfNew } from './canvas-elements'
+
+/*
+	──────────────────────────────
+	   A PDF's pages, as shared live
+	──────────────────────────────
+	What the drawing editor sends to the others while it edits a PDF (its pointer, what's in hand: `DrawingHost.shared`)
+	goes in each PAGE's user space (PDF points, y up, `core/coords.ts`), never in world coordinates: each device lays
+	the pages out its own way (one column or spreads, its own turn of each page, room to write beside them), so a
+	world point means another place on another device. The receiver maps it back through its own arrangement.
+
+	→ KEY: a point is `[page, x, y]`, the page first (1-based): the editor starts a new run of motion when it
+	  changes, so a pointer crossing from one page to the next is never drawn sliding between two pages' spaces.
+	→ KEY: an element goes as it's stored (its page's user space) with `page` set: the same form `canvas-elements.ts`
+	  saves, so a preview lands exactly where the committed annotation will.
+	→ NOTE: a page the receiver doesn't show (an embed's other pages, a page the PDF there doesn't have) isn't
+	  drawn there: null for a point, the element left out.
+*/
+
+/** The kind a PDF's place and drafts are sent as (`Place['kind']`, `Draft['kind']`). */
+export const pdfKind = 'pdf'
+
+/** Hundredths of a point: finer than any screen shows, and short in JSON. */
+const round = (n: number) => Math.round(n * 100) / 100
+
+/** Whether `page` is one of the arrangement's pages that's shown. */
+function shownPage(arrangement: Arrangement, page: unknown): page is number {
+	return Number.isInteger(page) && (page as number) >= 1 && (page as number) <= arrangement.slots.length && !arrangement.slots[(page as number) - 1].hidden
+}
+
+/**
+ * @description A world point as sent: `[page, x, y]` in the user space of the page nearest it (beside a page, in
+ *   its margin, counts as on it); null where there are no pages.
+ */
+export function pointOut(arrangement: Arrangement, p: Point): number[] | null {
+	const i = nearestPage(arrangement.slots, p)
+	if (i < 0) return null
+	const slot = arrangement.slots[i].page
+	const user = toUser(arrangement.matrices[i], { x: p.x - slot.x, y: p.y - slot.y })
+	return [i + 1, round(user.x), round(user.y)]
+}
+
+/** @description A point another device sent (`pointOut`), in this device's world; null where it isn't shown here. */
+export function pointIn(arrangement: Arrangement, values: readonly number[]): Point | null {
+	const [page, x, y] = values
+	if (!shownPage(arrangement, page) || !Number.isFinite(x) || !Number.isFinite(y)) return null
+	const slot = arrangement.slots[page - 1].page
+	const shown = toDisplay(arrangement.matrices[page - 1], { x, y })
+	return { x: shown.x + slot.x, y: shown.y + slot.y }
+}
+
+/** Numbers in a stroke's points rounded (`round`): its long arrays are most of what a draft weighs. */
+function roundedPoints(points: unknown): unknown {
+	return Array.isArray(points) ? points.map((p) => (Array.isArray(p) ? p.map((n) => (typeof n === 'number' ? round(n) : n)) : p)) : points
+}
+
+/**
+ * @description Elements in hand (world) as sent: each in the user space of its page, with `page` set.
+ * @param pageOf - the page an element already belongs to (the stored one, or the one stamped on a new element);
+ *   otherwise it's the page nearest where it starts, as a new element's is
+ */
+export function elementsOut(arrangement: Arrangement, elements: readonly DrawingElement[], pageOf: (el: DrawingElement) => number | null): DrawingElement[] {
+	const out: DrawingElement[] = []
+	for (const el of elements) {
+		const page = pageOf(el) ?? pageOfNew(el, arrangement.slots)
+		if (!shownPage(arrangement, page)) continue
+		const user = elementToUser(el, arrangement.slots[page - 1].page, arrangement.matrices[page - 1])
+		const sent: Record<string, unknown> = { ...user, page, x: round(user.x), y: round(user.y), w: round(user.w), h: round(user.h) }
+		if ('points' in user) sent.points = roundedPoints(user.points)
+		out.push(sent as DrawingElement)
+	}
+	return out
+}
+
+/**
+ * @description Elements another device sent (`elementsOut`) in this device's world; null when it isn't a list.
+ *   One on a page not shown here, or without a box, is left out (the editor checks the rest: `isElement`).
+ */
+export function elementsIn(arrangement: Arrangement, sent: unknown): DrawingElement[] | null {
+	if (!Array.isArray(sent)) return null
+	const out: DrawingElement[] = []
+	for (const item of sent) {
+		if (!item || typeof item !== 'object') continue
+		const el = item as DrawingElement & { page?: unknown }
+		if (!shownPage(arrangement, el.page) || ![el.x, el.y, el.w, el.h].every(Number.isFinite)) continue
+		out.push(elementToCanvas(el, arrangement.slots[el.page - 1].page, arrangement.matrices[el.page - 1]))
+	}
+	return out
+}

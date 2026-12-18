@@ -1,0 +1,171 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { LiveText, type LiveTextView } from '@oxidian/sync-client'
+import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { readCompanionNote, writeCompanionNote, emptyCompanion } from '../core/companion'
+import type { Annotation } from '../core/types'
+import { fakeVault } from '../testing/fake-vault'
+import { twoDevices, type DeviceNote } from '../testing/two-devices'
+import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
+import type { LiveLink } from '../../../shared/live-view'
+
+/*
+	A PDF's companion note bound live on two devices: each device's store behind `LiveText`, as `PdfView` binds it
+	(`liveFile`/`liveText`/`liveIncoming`/`liveSent`), over a network that takes 40 ms each way. A finished annotation
+	reaches the other device's store in about one trip, not after the 1.5 s save and a file sync.
+*/
+
+const source: CompanionSource = { say: () => {}, fingerprint: async () => ({ sha256: 'abc', size: 100 }), pageCount: () => 2, texts: () => null }
+
+const stroke = (id: string, page: number, x = 100): Annotation => ({ id, type: 'stroke', page, map: 0, x, y: 520, w: 10, h: 10, points: [[0, 0, 0.5]] }) as Annotation
+
+const notePath = 'Paper.pdf.annotations.md'
+const delayMs = 40
+
+let runes: CompiledRunes
+let CompanionStore: typeof Store
+
+beforeAll(async () => {
+	runes = await compileRunes(import.meta.dir, ['companion-store'])
+	;({ CompanionStore } = await runes.load<{ CompanionStore: typeof Store }>('companion-store'))
+})
+afterAll(() => runes.remove())
+
+/** One device: its vault (with the note as both devices have it), its store, and the store bound through `LiveText`. */
+async function device(text: string, side: DeviceNote) {
+	const vault = fakeVault()
+	const pdf = vault.pdf('Paper.pdf')
+	vault.put(notePath, text)
+	const store = CompanionStore.open(vault.app as never, pdf as never, source)
+	await store.ready
+	let live: LiveText | null = null
+	const link: LiveLink = { changed: () => live?.changed(), awareness: side.awareness, readOnly: side.note.level === 'read' }
+	store.attachLive(link)
+	const view: LiveTextView = { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t) }
+	live = new LiveText(side.note, view)
+	return { vault, store, live, link }
+}
+
+/** Two devices with the same companion note, bound live. */
+async function pair(level: ['edit' | 'read', 'edit' | 'read'] = ['edit', 'edit']) {
+	const text = writeCompanionNote(null, { ...emptyCompanion(), header: { ...emptyCompanion().header, sha256: 'abc', size: 100, pages: 2 }, annotations: [stroke('s0', 1)] }, 'Paper.pdf')
+	const net = twoDevices(text, delayMs, level)
+	const a = await device(text, net.a)
+	const b = await device(text, net.b)
+	return { net, a, b }
+}
+
+const ids = (store: Store) => store.companion.annotations.map((a) => a.id)
+
+/** Waits (polling each ms) until `ready` holds; how long that took. */
+async function timeUntil(ready: () => boolean, limit = 3000): Promise<number> {
+	const start = performance.now()
+	while (!ready()) {
+		if (performance.now() - start > limit) throw new Error('never happened')
+		await Bun.sleep(1)
+	}
+	return performance.now() - start
+}
+
+describe('a PDF companion note bound live', () => {
+	test('only a companion in one note, whole here, is bound', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const store = CompanionStore.open(vault.app as never, pdf as never, source)
+		await store.ready
+		const told: (string | null)[] = []
+		store.onLiveFile(() => told.push(store.liveFile()))
+		// No note yet: nothing to bind; the first annotation makes it, and the panes are told.
+		expect(store.liveFile()).toBe(null)
+		store.add(stroke('s1', 1))
+		await store.flush()
+		expect(store.liveFile()).toBe(notePath)
+		expect(told).toEqual([notePath])
+		await store.close(source)
+	})
+
+	test('a finished annotation reaches the other device within about one network trip, and both files follow', async () => {
+		const { net, a, b } = await pair()
+		a.store.add(stroke('s1', 2))
+		const took = await timeUntil(() => ids(b.store).includes('s1'))
+		// One trip is 40 ms; the 1.5 s save and a file sync were what it took before.
+		expect(took).toBeLessThan(200)
+		await net.quiet()
+		await a.store.flush()
+		await b.store.flush()
+		const onA = a.vault.text(notePath)!
+		const onB = b.vault.text(notePath)!
+		expect(onB).toBe(onA)
+		expect(readCompanionNote(onB).companion.annotations.map((x) => x.id)).toEqual(['s0', 's1'])
+		expect(net.a.doc.getText('content').toString()).toBe(onA)
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
+	test('two people changing different annotations at the same moment both keep their change', async () => {
+		const { net, a, b } = await pair()
+		a.store.add(stroke('fromA', 1))
+		b.store.update('s0', { x: 300 } as Partial<Annotation>)
+		await net.quiet()
+		await a.store.flush()
+		await b.store.flush()
+		await net.quiet()
+		for (const side of [a, b]) {
+			expect(ids(side.store).sort()).toEqual(['fromA', 's0'])
+			expect(side.store.companion.annotations.find((x) => x.id === 's0')!.x).toBe(300)
+		}
+		expect(a.vault.text(notePath)).toBe(b.vault.text(notePath))
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
+	test('someone who may only read sees the others’ annotations live, and their own commit path does nothing', async () => {
+		const { net, a, b } = await pair(['edit', 'read'])
+		expect(b.store.reader).toBe(true)
+		expect(b.store.readOnly).toBe(true)
+		const docBefore = net.b.doc.getText('content').toString()
+		// Refused here, and nothing reaches the live document or the file.
+		expect(b.store.add(stroke('reader', 1))).toBe(false)
+		expect(b.store.update('s0', { x: 999 } as Partial<Annotation>)).toBe(false)
+		await expect(b.store.saveChange((c) => c)).rejects.toThrow('only read')
+		await net.quiet()
+		expect(net.a.doc.getText('content').toString()).toBe(docBefore)
+		expect(b.vault.writes.filter((p) => p === notePath)).toEqual([])
+		// What the writer commits still reaches the reader, and the reader's file follows the document.
+		a.store.add(stroke('s1', 1))
+		await timeUntil(() => ids(b.store).includes('s1'))
+		await net.quiet()
+		await b.store.flush()
+		expect(b.vault.text(notePath)).toBe(net.b.doc.getText('content').toString())
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
+	test('a late save of an older text coming back from disk is not taken for an edit', async () => {
+		const { net, a, b } = await pair()
+		const older = b.vault.text(notePath)!
+		a.store.add(stroke('s1', 1))
+		await timeUntil(() => ids(b.store).includes('s1'))
+		await net.quiet()
+		// (Another pane's save of the note, older than what arrived live since, lands on disk.)
+		b.vault.put(notePath, older)
+		await Bun.sleep(20)
+		await b.store.flush()
+		await net.quiet()
+		expect(ids(b.store)).toEqual(['s0', 's1'])
+		expect(ids(a.store)).toEqual(['s0', 's1'])
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
+	test('an edit made on disk by another app while bound is merged and sent to the others', async () => {
+		const { net, a, b } = await pair()
+		const current = b.vault.text(notePath)!
+		const companion = readCompanionNote(current).companion
+		b.vault.put(notePath, writeCompanionNote(current, { ...companion, annotations: [...companion.annotations, stroke('byHand', 2)] }, 'Paper.pdf'))
+		await timeUntil(() => ids(a.store).includes('byHand'))
+		await net.quiet()
+		expect(ids(b.store)).toEqual(['s0', 'byHand'])
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+})

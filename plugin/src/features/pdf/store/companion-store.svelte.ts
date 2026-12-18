@@ -17,6 +17,7 @@ import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
 import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, type PlaceAgainOutcome } from './refind'
+import type { LiveLink } from '../../../shared/live-view'
 
 /*
 	──────────────────────────────
@@ -70,6 +71,11 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, 
 	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
 	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
 	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
+	→ KEY: bound live (a pane showing the PDF is sync's `LiveHost` for the main note, `pdf-view.ts`), the live
+	  document is the truth and sync neither reads nor writes the file (it holds the note): a change is saved at
+	  once, not 1.5 s later, and the main note's text as written goes to everyone with it open (`liveText`);
+	  another device's text is taken as that note's change made elsewhere and written to the file here
+	  (`liveIncoming`). Only a companion in ONE note is bound (`liveFile`): one in parts stays synced as files.
 	→ KEY: comment threads (the shared comments system's section of the main note) are written through
 	  `writeComments`, never through `change`: unsaved annotations are saved first, on their own, and the thread's
 	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
@@ -201,6 +207,18 @@ export class CompanionStore {
 	#toldText = ''
 	/** The PDF's own page labels as a view last read them (`rememberPageLabels`); undefined until one has. */
 	#pageLabels: string[] | null | undefined = undefined
+	/** Sync's links to the main note, one per pane bound live (`attachLive`); empty while none is. */
+	#links = new Set<LiveLink>()
+	/**
+	 * The main note's latest texts the live document held: a file holding one of them is behind the document, never
+	 * an edit made elsewhere (a save of it coming back late, or the file before it followed the document).
+	 */
+	#liveTexts: string[] = []
+	/** Taking another device's text in (`liveIncoming`): what changes meanwhile isn't sent back to it. */
+	#takingLive = false
+	/** Hear `liveFile` change (`onLiveFile`), and what they were last told. */
+	#liveFileListeners = new Set<() => void>()
+	#toldLiveFile: string | null = null
 
 	private constructor(
 		private app: App,
@@ -257,7 +275,13 @@ export class CompanionStore {
 	}
 
 	get readOnly(): boolean {
-		return this.status !== 'ready'
+		return this.status !== 'ready' || this.reader
+	}
+
+	/** Bound live for someone who may only read the note: nothing is changed or written here (the server takes none). */
+	get reader(): boolean {
+		for (const link of this.#links) if (link.readOnly) return true
+		return false
 	}
 
 	/**
@@ -410,6 +434,7 @@ export class CompanionStore {
 	/** @throws when changes are refused now: the store closed, or read-only (the reason said). */
 	#refuseChanges(): void {
 		if (this.#closed) throw new Error('This PDF is no longer open')
+		if (this.reader) throw new Error('You can only read the annotations of this PDF')
 		if (this.readOnly) throw new Error(this.notesMissing ? 'Some of this PDF’s notes aren’t on this device yet' : 'The annotations can’t be changed now: they wait for the PDF they belong to')
 	}
 
@@ -458,10 +483,13 @@ export class CompanionStore {
 
 	/** Tells `onNoteText` listeners when the main note's text differs from what they were last told. */
 	#announceText(): void {
+		this.#announceLiveFile()
 		const text = this.noteText
 		if (text === this.#toldText) return
 		this.#toldText = text
 		for (const listener of [...this.#textListeners]) listener()
+		// Bound live: what the note now holds goes to everyone with it open (not back to the device it came from).
+		if (!this.#takingLive) for (const link of [...this.#links]) link.changed()
 	}
 
 	/**
@@ -545,6 +573,104 @@ export class CompanionStore {
 			.catch((error: unknown) => console.error(`[Oxidian] PDFs: the notes of ${this.pdf.path} couldn’t be asked for again after sync reconnected`, error))
 	}
 
+	/* ── Bound live ──────────────────────────────────────────────────────── */
+
+	/**
+	 * The note a pane may be bound live to: the main note, when the companion is in it alone, whole here, and the
+	 * store open; null otherwise (no note yet, in parts, or waiting for sync's on demand: synced as files then).
+	 */
+	liveFile(): string | null {
+		if (this.#closed || this.#missing.size || this.#isSplit()) return null
+		return this.#notes.get(mainPart)?.file.path ?? null
+	}
+
+	/** Calls `changed` whenever `liveFile` changed (a pane binds or lets go then). Returns the unsubscribe. */
+	onLiveFile(changed: () => void): () => void {
+		this.#liveFileListeners.add(changed)
+		return () => this.#liveFileListeners.delete(changed)
+	}
+
+	#announceLiveFile(): void {
+		const file = this.liveFile()
+		if (file === this.#toldLiveFile) return
+		this.#toldLiveFile = file
+		for (const listener of [...this.#liveFileListeners]) listener()
+	}
+
+	/**
+	 * A pane was bound live (`link`) or let go (null, with the link it had). Changes waiting are saved, and so sent, at
+	 * once; let go of by every pane, saves wait `saveDelay` again.
+	 */
+	attachLive(link: LiveLink | null, was?: LiveLink | null): void {
+		if (was) this.#links.delete(was)
+		if (link) this.#links.add(link)
+		else if (!this.#links.size) this.#liveTexts = []
+		if (this.#pending) this.#schedule()
+	}
+
+	/** The main note's text to be in the live document: as last written here or read (changes are written at once). */
+	liveText(): string {
+		return this.noteText
+	}
+
+	/**
+	 * Another device's text of the main note arrived live (or the document's at binding): taken as that note's change
+	 * made elsewhere (`#take`, merged with unsaved changes here), and the file follows it, since sync doesn't write a
+	 * note it holds.
+	 * @returns whether changes made here are still to be sent (saved, then sent: `#announceText`)
+	 */
+	liveIncoming(text: string): boolean {
+		this.#rememberLive(text)
+		const known = this.#notes.get(mainPart)
+		if (!known || this.#closed) return false
+		if (text !== known.text) {
+			this.#takingLive = true
+			try {
+				this.#take(mainPart, known.file, text)
+			} finally {
+				this.#takingLive = false
+			}
+			this.#queue = this.#queue.then(() => this.#follow(known.file)).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${known.file.path} couldn’t be written with what arrived live`, error))
+		}
+		return this.#pending
+	}
+
+	/** The live document holds `text` now, this store's changes in it. */
+	liveSent(text: string): void {
+		this.#rememberLive(text)
+	}
+
+	#rememberLive(text: string): void {
+		if (this.#liveTexts.includes(text)) return
+		this.#liveTexts.push(text)
+		if (this.#liveTexts.length > 20) this.#liveTexts.shift()
+	}
+
+	/** Whether a main note's text on disk is one the live document held before (the file behind it, not an edit). */
+	#behindLive(key: PartKey, text: string): boolean {
+		return key === mainPart && this.#links.size > 0 && this.#liveTexts.includes(text)
+	}
+
+	/**
+	 * Writes the main note's text as the live document gave it into the file, unless the file holds an edit made
+	 * elsewhere (another app): its own change event then merges it, and sends it on.
+	 */
+	async #follow(file: TFile): Promise<void> {
+		// (What's known of the note is replaced as each text is taken: looked up as it is when the write runs.)
+		const at = () => this.#notes.get(mainPart)
+		if (this.#closed || at()?.file !== file) return
+		const current = await this.app.vault.read(file)
+		const known = at()
+		if (!known || known.file !== file || current === known.text) return
+		if (current !== known.lastWritten && !this.#behindLive(mainPart, current)) return
+		await this.app.vault.process(file, (now) => {
+			const latest = at()
+			if (now !== current || !latest || latest.file !== file) return now
+			latest.lastWritten = latest.text
+			return latest.text
+		})
+	}
+
 	/* ── Reading ─────────────────────────────────────────────────────────── */
 
 	async #load(): Promise<void> {
@@ -582,6 +708,7 @@ export class CompanionStore {
 	 */
 	#notHere(key: PartKey, file: TFile): void {
 		this.#missing.add(key)
+		this.#announceLiveFile()
 		this.status = 'waiting'
 		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction,
 		// or a move of the PDF, that it holds.)
@@ -754,13 +881,14 @@ export class CompanionStore {
 			if (!wholeHere(key, file.path, text) || this.#mayBePlaceholder(key, text)) return this.#notHere(key, file as TFile)
 			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
-			if (text === (known?.text ?? '') || text === known?.lastWritten) {
+			if (text === (known?.text ?? '') || text === known?.lastWritten || this.#behindLive(key, text)) {
 				if (!known) this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion: readCompanionNote(text).companion })
 			} else {
 				// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
 				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 				this.#take(key, file as TFile, text)
 			}
+			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
 		})
@@ -817,10 +945,14 @@ export class CompanionStore {
 	#schedule(): void {
 		if (this.#closed) return
 		if (this.#timer !== null) clearTimeout(this.#timer)
-		this.#timer = setTimeout(() => {
-			this.#timer = null
-			void this.flush()
-		}, saveDelay)
+		// (Bound live, at once: the others see a change only once it's written, `liveText`.)
+		this.#timer = setTimeout(
+			() => {
+				this.#timer = null
+				void this.flush()
+			},
+			this.#links.size ? 0 : saveDelay
+		)
 	}
 
 	/**
@@ -898,7 +1030,7 @@ export class CompanionStore {
 			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
 			// its own text, and never taken for every annotation in it deleted.
 			if (!wholeHere(key, known.file.path, current) || this.#mayBePlaceholder(key, current)) throw notHere()
-			if (current !== known.text && current !== known.lastWritten) {
+			if (current !== known.text && current !== known.lastWritten && !this.#behindLive(key, current)) {
 				theirs = current
 				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)
 				known.lastWritten = current
