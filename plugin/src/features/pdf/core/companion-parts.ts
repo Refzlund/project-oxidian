@@ -164,7 +164,8 @@ const homeOf = (annotation: Annotation): PartKey => (annotation.type === 'commen
  * @param key - the note that changed
  * @param before - what it held before (an empty companion for a note new to the reader)
  * @param after - what it holds now
- * @param others - the other notes as held now, by key (without them, a drop is never taken for a move)
+ * @param others - the other notes as held now, by key, never `key` itself (without them, a drop is never taken for a
+ *   move)
  */
 export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion, others: ReadonlyMap<PartKey, Companion> = new Map()): Companion {
 	const had = new Map(allOf(before).map((a) => [a.id, a]))
@@ -173,7 +174,7 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
 	// The copy a part it belongs in holds, if this note let go of that part's pages altogether.
 	const movedTo = (annotation: Annotation): Annotation | undefined => {
 		const home = homeOf(annotation)
-		if (home === key || stillHolds.has(home)) return undefined
+		if (stillHolds.has(home)) return undefined
 		return allOf(others.get(home) ?? emptyCompanion()).find((a) => a.id === annotation.id)
 	}
 	const result: Annotation[] = []

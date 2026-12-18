@@ -182,6 +182,16 @@ describe('one note changed, the others as they are (withNoteChange)', () => {
 		expect(ids(result)).toEqual(['a', 'b', 'y'])
 	})
 
+	test('an annotation that couldn’t be placed, dropped from the trimmed main note, is deleted: it stays in the main note', () => {
+		// (A part may hold a copy from before it lost its page; the main note is still where it belongs.)
+		const unplaced = { ...stroke('u', 70), unplaced: 'page-deleted' } as Annotation
+		const main = companion([...early, ...late], { unplaced: [unplaced] })
+		const part = companion([...late, { ...unplaced, unplaced: undefined } as Annotation], { header: { version: 1, pageMap: 2, remaps: [], part: '51-100' } })
+		const whole = joinCompanion(new Map([[mainPart, main], ['51-100', part]]))
+		const result = withNoteChange(whole, mainPart, main, companion(early), new Map([['51-100', part]]))
+		expect(ids(result)).toEqual(['a', 'b', 'x', 'y'])
+	})
+
 	test('a comment dropped from the trimmed main note is deleted: comments stay in the main note', () => {
 		const comment = { ...stroke('c', 70), type: 'comment' } as Annotation
 		const main = companion([...early, comment, ...late])

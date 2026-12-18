@@ -432,37 +432,53 @@ describe('a companion in parts, and live binding', () => {
 		await a.store.close(big)
 	})
 
+	/**
+	 * Both devices hold the companion in parts (a save split it before); A deletes most strokes and saves twice (the
+	 * first still goes by the size before), so its companion is one note again and bound. `want` is what's left.
+	 */
+	async function joinedOnA() {
+		const whole = textbook()
+		const seedNet = twoDevices(whole, delayMs)
+		const seed = await device(seedNet.a, { [notePath]: whole })
+		seed.store.add(inked('new', 70))
+		await seed.store.flush()
+		await settled(seed)
+		const files = Object.fromEntries([notePath, ...partPaths].map((path) => [path, seed.vault.text(path)!]))
+		expect(onDisk(seed.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		await seed.store.close(big)
+		await seedNet.quiet()
+		const net = twoDevices(files[notePath], delayMs)
+		const a = await device(net.a, files)
+		const b = await device(net.b, files)
+		expect([a.store.liveFile(), b.store.liveFile(), a.state.bound, b.state.bound]).toEqual([null, null, false, false])
+		const kept = idsOf(a).filter((id) => id === 'new' || Number(id.slice(1)) % 4 === 0)
+		a.store.change((c) => ({ ...c, annotations: c.annotations.filter((x) => kept.includes(x.id)) }))
+		await a.store.flush()
+		expect(a.state.bound).toBe(false)
+		a.store.add(inked('after', 120))
+		await a.store.flush()
+		await settled(a)
+		expect(partPaths.map((path) => a.vault.text(path))).toEqual([null, null])
+		// Joined: one note, so bound again, and the server has the joined text.
+		expect(a.state.bound).toBe(true)
+		await net.quiet()
+		return { net, a, b, want: [...kept, 'after'].sort() }
+	}
+
+	/** After the join reached both: one note, bound, every annotation left in memory and in the main note. */
+	const joinedOnBoth = (want: string[], ...devices: Device[]) => {
+		for (const side of devices) {
+			expect(side.state.bound).toBe(true)
+			expect(idsOf(side)).toEqual(want)
+			expect(partPaths.map((path) => side.vault.text(path))).toEqual([null, null])
+			// (Bound, the file follows what came live: sync writes nothing into a note it holds.)
+			expect(readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
+		}
+	}
+
 	for (const order of ['main note first', 'parts first'] as const) {
-		test(`J1: a companion in parts is never bound, and a join through file sync (${order}) loses nothing`, async () => {
-			// Both devices hold the companion in parts (a save split it before).
-			const whole = textbook()
-			const seedNet = twoDevices(whole, delayMs)
-			const seed = await device(seedNet.a, { [notePath]: whole })
-			seed.store.add(inked('new', 70))
-			await seed.store.flush()
-			await settled(seed)
-			const files = Object.fromEntries([notePath, ...partPaths].map((path) => [path, seed.vault.text(path)!]))
-			expect(onDisk(seed.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
-			await seed.store.close(big)
-			await seedNet.quiet()
-			const net = twoDevices(files[notePath], delayMs)
-			const a = await device(net.a, files)
-			const b = await device(net.b, files)
-			expect([a.store.liveFile(), b.store.liveFile(), a.state.bound, b.state.bound]).toEqual([null, null, false, false])
-			// A deletes most strokes; two saves (the first still goes by the size before), and it is one note again.
-			const kept = idsOf(a).filter((id) => id === 'new' || Number(id.slice(1)) % 4 === 0)
-			a.store.change((c) => ({ ...c, annotations: c.annotations.filter((x) => kept.includes(x.id)) }))
-			await a.store.flush()
-			expect(a.state.bound).toBe(false)
-			a.store.add(inked('after', 120))
-			await a.store.flush()
-			await settled(a)
-			const want = [...kept, 'after'].sort()
-			expect(partPaths.map((path) => a.vault.text(path))).toEqual([null, null])
-			// Joined: one note, so bound again, and the server has the joined text.
-			expect(a.state.bound).toBe(true)
-			await net.quiet()
-			// The join reaches the other device by file sync, in either order.
+		test(`J1: a companion in parts is never bound, and a join reaching the other device by file sync (${order}), with nothing saved there meanwhile, loses nothing`, async () => {
+			const { net, a, b, want } = await joinedOnA()
 			if (order === 'main note first') {
 				carry(a, b, [notePath])
 				await settled(a, b)
@@ -476,13 +492,7 @@ describe('a companion in parts, and live binding', () => {
 			await settled(a, b)
 			await net.quiet()
 			await settled(a, b)
-			for (const side of [a, b]) {
-				expect(side.state.bound).toBe(true)
-				expect(idsOf(side)).toEqual(want)
-				expect(partPaths.map((path) => side.vault.text(path))).toEqual([null, null])
-				// (Bound, the file follows what came live: sync writes nothing into a note it holds.)
-				expect(readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
-			}
+			joinedOnBoth(want, a, b)
 			await a.store.close(big)
 			await b.store.close(big)
 		})
