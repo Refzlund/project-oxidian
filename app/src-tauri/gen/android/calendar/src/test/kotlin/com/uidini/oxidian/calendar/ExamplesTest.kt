@@ -1,10 +1,11 @@
 /*
     The shared example table, run against this port. Mirrors the `events`, `reminders`,
-    `rules`, `reminderTexts`, `deadlines` and `deadlineTexts` parts of packages/calendar/src/examples.test.ts.
+    `rules`, `reminderTexts`, `deadlines`, `deadlineTexts` and `views` parts of packages/calendar/src/examples.test.ts.
     (quickAdd and names belong to the TypeScript engine alone.)
 */
 package com.uidini.oxidian.calendar
 
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
@@ -175,6 +176,7 @@ class TableTest {
         assertTrue(ExampleTable.count("reminderTexts") >= 17, "reminderTexts")
         assertTrue(ExampleTable.count("deadlines") >= 27, "deadlines")
         assertTrue(ExampleTable.count("deadlineTexts") >= 10, "deadlineTexts")
+        assertTrue(ExampleTable.count("views") >= 5, "views")
     }
 
     /** Proves the testNewYork run really ran in New York, so its pass means something. */
@@ -183,5 +185,81 @@ class TableTest {
         val expected = System.getProperty("calendar.expectDefaultZone") ?: return
         assertEquals(expected, TimeZone.getDefault().id)
         assertEquals(ZoneId.of(expected), ZoneId.systemDefault())
+    }
+}
+
+/**
+ * The `views` part: a base's calendar view read as the phone reads it (Views.kt). Mirrors the `views` block of
+ * examples.test.ts: the layout it opens on, its calendars, its subscription (as `toMatchObject` compares it: only
+ * the parts the example gives), its brought-in bases resolved, and its entries.
+ */
+@RunWith(Parameterized::class)
+class ViewExamplesTest(private val example: Example) {
+    companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "{0}")
+        fun data(): List<Array<Any>> = ExampleTable.section("views", "name")
+    }
+
+    /** @description A JSON value as the plain values Views.kt reads (`propsFromJsonObject`'s shapes). */
+    private fun plain(value: Any?): Any? = propsFromJsonObject(JSONObject().put("v", value ?: JSONObject.NULL))["v"]
+
+    /** @description An include as the example writes it. */
+    private fun includeJson(include: Include): Map<String, Any?> = mapOf("base" to include.base, "view" to include.view)
+
+    @Test
+    fun readsTheView() {
+        val ex = example.json
+        val settingsJson = ex.optJSONObject("settings")
+        val settings = readCalendarSettings(settingsJson?.let(::propsFromJsonObject))
+        val base = plain(ex.getJSONObject("base"))
+        val view = assertNotNull(viewIn(base, ex.getString("view")), "the example's base has no view \"${ex.getString("view")}\"")
+        assertEquals(ex.getString("mode"), viewMode(view).key, "mode")
+
+        ex.optJSONArray("calendars")?.let { expected ->
+            assertEquals(plain(expected), calendarViewsOf(base).map { mapOf("name" to it.name, "hasReminderRules" to it.hasReminderRules) }, "calendars")
+        }
+
+        val subscription = viewSubscription(base, ex.getString("view"), settings.propertyNames, settings.colorBy)
+        ex.optJSONObject("subscription")?.let { expected ->
+            assertNotNull(subscription)
+            val seen = mapOf(
+                "filter" to subscription.filter,
+                "props" to subscription.props,
+                "unsupported" to subscription.unsupported,
+                "repeatsAll" to subscription.repeatsAll,
+                "bringIn" to subscription.bringIn.map(::includeJson),
+            )
+            for (key in expected.keys()) assertEquals(plain(expected.get(key)), seen[key], "subscription.$key")
+        }
+        ex.optJSONArray("bringInPaths")?.let { expected ->
+            val bases = ex.optJSONArray("bases")?.strings().orEmpty()
+            val from = if (ex.has("basePath")) ex.getString("basePath") else null
+            assertEquals(plain(expected), assertNotNull(subscription).bringIn.map { resolveBase(it.base, bases, from) }, "bringInPaths")
+        }
+
+        val notesJson = ex.getJSONArray("notes")
+        val notes = (0 until notesJson.length()).map { i ->
+            val note = notesJson.getJSONObject(i)
+            ViewNote(note.getString("path"), note.getString("path"), note.optJSONObject("properties")?.let(::propsFromJsonObject))
+        }
+        val from = LocalDate.parse(ex.getString("from"))
+        val to = LocalDate.parse(ex.getString("to"))
+        val zone = ZoneId.of(ex.getString("zone"))
+        val entries = viewEntries(notes, readViewSetup(view, settings.propertyNames), settings.colorBy).map { entry ->
+            mapOf(
+                "path" to entry.file,
+                "title" to entry.event.title,
+                "keys" to entry.keys.entries.associate { (field, key) -> field.key to key },
+                "pattern" to entry.pattern,
+                "until" to entry.event.until?.toString(),
+                "style" to entry.style?.let { mapOf("icons" to it.icons, "prefix" to it.prefix, "color" to it.color) },
+                "colorValue" to entry.colorValue,
+                "color" to eventColor(settings, entry),
+                "ruleReminders" to entry.ruleReminders.map(::formatReminder),
+                "occurrences" to expand(entry.event, from, to, zone).map(::show),
+            )
+        }
+        assertEquals(plain(ex.getJSONArray("entries")), entries, "entries")
     }
 }
