@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readCompanionNote, writeCompanionNote } from '../core/companion'
-import { layoutCompanion, mainPart, splitAbove } from '../core/companion-parts'
+import { joinBelow, layoutCompanion, mainPart, splitAbove } from '../core/companion-parts'
 import type { Annotation, Companion } from '../core/types'
 import { fakeApp } from '../tools/fake-app'
 import { companionFiles, companionStamp, readCompanionFiles, writeCompanionFiles } from './companion-files'
@@ -49,6 +49,20 @@ describe('a PDF’s notes', () => {
 		expect(record.trashedFiles).toEqual([{ path: 'Paper.pdf.annotations 151-200.md', system: false }])
 		expect(record.fileManagerTrash).toEqual([])
 		expect(readCompanionNote(textOf('Paper.pdf.annotations 101-150.md')!).companion.annotations.every((a) => a.page >= 101 && a.page <= 150)).toBe(true)
+	})
+
+	test('a tool’s change of a companion joined elsewhere, its parts not yet removed here, is measured once: written as one note', async () => {
+		// The main note holds everything (joined on another device, ~460 KB); the parts still hold copies of pages
+		// 51 and up (~340 KB more). Counted twice, that is over the line to stay in parts, and the main note was cut.
+		const whole = companion(Array.from({ length: 270 }, (_, i) => inked(`s${i}`, 1 + (i % 135))))
+		const stale = Object.fromEntries(Object.entries(inParts(whole)).filter(([path]) => path !== 'Paper.pdf.annotations.md'))
+		const { app, record, textOf } = fakeApp({ ...stale, 'Paper.pdf.annotations.md': writeCompanionNote(null, whole, 'Paper.pdf') }, { trashOption: 'local' })
+		const before = await readCompanionFiles(app.vault as never, 'Paper.pdf')
+		expect([...before.notes.values()].reduce((sum, note) => sum + note.text.length, 0)).toBeGreaterThanOrEqual(joinBelow)
+		const next = { ...before.companion!, annotations: before.companion!.annotations.filter((a) => a.id !== 's0') }
+		await writeCompanionFiles(app as never, 'Paper.pdf', next, before.notes, 'Paper.pdf')
+		expect(readCompanionNote(textOf('Paper.pdf.annotations.md')!).companion.annotations).toHaveLength(269)
+		expect(record.trashedFiles.map((f) => f.path).sort()).toEqual(['Paper.pdf.annotations 101-150.md', 'Paper.pdf.annotations 51-100.md'])
 	})
 
 	test('a new PDF’s companion is split when it is too big for one note, and starts from the text given', async () => {

@@ -1,4 +1,4 @@
-import { companionPathFor, emptyCompanion } from './companion'
+import { annotationLine, companionPathFor, emptyCompanion } from './companion'
 import { sameJson } from './merge'
 import type { Annotation, Companion } from './types'
 
@@ -258,9 +258,29 @@ export function noteWrites(held: ReadonlyMap<PartKey, Companion>, layout: Readon
 }
 
 /**
+ * The size of a companion's notes together (for `keepsSplit`), each annotation counted once. One held in two notes
+ * (a join or a split that has reached this device one note at a time) counts in the first only: counted twice, a
+ * joined main note beside parts not yet removed measured as twice its size and was split again.
+ * @param notes - each note's text as last written or read, and what it holds
+ */
+export function notesBytes(notes: Iterable<{ text: string; companion: Companion }>): number {
+	const seen = new Set<string>()
+	let bytes = 0
+	for (const { text, companion } of notes) {
+		bytes += text.length
+		for (const annotation of allOf(companion)) {
+			if (!seen.has(annotation.id)) seen.add(annotation.id)
+			// (Its line as the note holds it, and the line break after it.)
+			else bytes -= annotationLine(annotation).length + 1
+		}
+	}
+	return bytes
+}
+
+/**
  * Whether a companion is kept in parts.
  *
- * @param bytes - the size of its notes as last written (all of them together)
+ * @param bytes - the size of its notes as last written, all of them together (`notesBytes`)
  * @param split - whether it is in parts now
  */
 export const keepsSplit = (bytes: number, split: boolean): boolean => (split ? bytes >= joinBelow : bytes > splitAbove)

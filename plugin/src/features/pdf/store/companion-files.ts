@@ -1,7 +1,7 @@
 import type { App, TFile, Vault } from 'obsidian'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { emptyCompanion, findFencedBlocks, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
+import { joinCompanion, keepsSplit, layoutCompanion, notesBytes, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
 import type { Companion } from '../core/types'
 import { downloaded, downloadQueued, isPlaceholder, markUsed } from './on-demand'
 import { moveToTrash } from './vault-trash'
@@ -157,7 +157,7 @@ export async function writeCompanionFiles(
 	fromText: string | null = null
 ): Promise<void> {
 	const wasSplit = [...before.keys()].some((key) => key !== mainPart)
-	const bytes = before.size ? [...before.values()].reduce((sum, note) => sum + note.text.length, 0) : serializeCompanion(companion).length
+	const bytes = before.size ? notesBytes(before.values()) : serializeCompanion(companion).length
 	const layout = layoutCompanion(companion, keepsSplit(bytes, wasSplit))
 	const texts = new Map([...before].map(([key, note]) => [key, note.text]))
 	const held = new Map([...before].map(([key, note]) => [key, note.companion]))

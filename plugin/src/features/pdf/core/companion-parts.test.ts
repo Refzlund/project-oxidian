@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { pdfPathForCompanion } from './companion'
-import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
+import { annotationLine, pdfPathForCompanion } from './companion'
+import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, notesBytes, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
 import type { Annotation, Companion } from './types'
 
 const stroke = (id: string, page: number): Annotation => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
@@ -199,5 +199,17 @@ describe('one note changed, the others as they are (withNoteChange)', () => {
 		const whole = joinCompanion(new Map([[mainPart, main], ['51-100', part]]))
 		const result = withNoteChange(whole, mainPart, main, companion(early), new Map([['51-100', part]]))
 		expect(ids(result)).toEqual(['a', 'b', 'x', 'y'])
+	})
+})
+
+describe('the size of a companion’s notes (notesBytes)', () => {
+	test('is their texts together, an annotation held in two notes counted once', () => {
+		const shared = stroke('b', 70)
+		const notes = [
+			{ text: 'x'.repeat(1000), companion: companion([stroke('a', 3), shared]) },
+			{ text: 'y'.repeat(600), companion: companion([shared, stroke('c', 80)]) }
+		]
+		expect(notesBytes(notes)).toBe(1600 - annotationLine(shared).length - 1)
+		expect(notesBytes([notes[0], { ...notes[1], companion: companion([stroke('c', 80)]) }])).toBe(1600)
 	})
 })

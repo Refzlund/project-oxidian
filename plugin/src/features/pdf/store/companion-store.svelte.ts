@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { isEmptyCompanion, joinCompanion, keepsSplit, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -1042,7 +1042,7 @@ export class CompanionStore {
 		}
 		// (Which side of two renumberings goes with this PDF is decided by its SHA-256.)
 		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
-		const split = keepsSplit([...this.#notes.values()].reduce((sum, note) => sum + note.text.length, 0), this.#isSplit())
+		const split = keepsSplit(notesBytes(this.#notes.values()), this.#isSplit())
 		const layout = layoutCompanion(companion, split)
 		const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
 		for (const { key, companion: note } of noteWrites(held, layout)) {
