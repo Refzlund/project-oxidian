@@ -30,14 +30,16 @@ export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): 
 		if (typeof item !== 'string') return true;
 		const text = item.trim();
 		if (text === '') return true;
-		// One tag, at most one `#` before it, not all digits: the server keeps exactly what Obsidian does.
-		return !/[\s,]/.test(text) && !text.startsWith('##') && /[^0-9]/.test(text.replace(/^#/, ''));
+		// One tag, at most one `#` before it, not all digits: the server keeps exactly what Obsidian does. Not
+		// `[[x]]` either: the server keeps it as a tag, where YAML, unquoted, reads a list in a list.
+		const oneTag = !/[\s,]/.test(text) && !text.startsWith('##') && /[^0-9]/.test(text.replace(/^#/, ''));
+		return oneTag && !text.startsWith('[[');
 	});
 }
 
 /*
 	A note's links: answered only when every `[[…]]` and `](` in its text, wherever it stands, is written in a
-	small grammar both parsers read alike (`bodyLinksAgree`, `frontmatterLinksAgree`, `frontmatterQuotesLinks`).
+	small grammar both parsers read alike (`bodyLinksAgree`, `frontmatterLinksAgree`, `frontmatterQuoted`).
 	That bounds HOW a link may be written, not WHERE: which links each parser skips (in code, a comment, maths,
 	an indented block) rests on the server's parser skipping the same places as Obsidian's, as it was written to.
 	What puts a link outside the grammar, each from reading both parsers:
@@ -50,7 +52,9 @@ export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): 
 	- in the frontmatter, anything but a value that is one whole `[[…]]`, outside any map: Obsidian reads such a
 	  value in a map and a markdown link value, and no link out of text around one; the server, the reverse;
 	- in the frontmatter, a `[[` not just after a quote: YAML reads `[[x]]` unquoted as a list in a list, the
-	  server's parser as the text `[[x]]` (also why such a property's value is unsure: values.ts, FileValue).
+	  server's parser as the text `[[x]]` (also why such a property's value is unsure: values.ts, FileValue);
+	  and a frontmatter the two find in different places (`frontmatterRegion`);
+	- a line break that is a lone `\r`: both read one, where the scan below reads only `\n`.
 */
 
 /**
@@ -81,7 +85,7 @@ function plainTarget(target: string): boolean {
  * goes on from where the last stopped, so a text full of `[[` or `](` costs no more than its length.
  */
 function bodyLinksAgree(text: string): boolean {
-	if (/obsidian:/i.test(text) || DEFINITION.test(text)) return false;
+	if (/obsidian:/i.test(text) || DEFINITION.test(text) || /\r(?!\n)/.test(text)) return false;
 	let newline = text.indexOf('\n');
 	let close = text.indexOf(']]');
 	for (let at = text.indexOf('[['); at !== -1; ) {
@@ -114,36 +118,70 @@ function bodyLinksAgree(text: string): boolean {
  */
 export function linksAsObsidian(text: string, properties: Record<string, unknown>): boolean {
 	reading(text.length);
-	if (!bodyLinksAgree(text) || !frontmatterQuotesLinks(text)) return false;
+	if (!bodyLinksAgree(text) || !frontmatterQuoted(text)) return false;
 	return Object.values(properties).every((value) => frontmatterLinksAgree(value, false, 0));
 }
 
-/** The server's parser's opening line of a frontmatter (packages/metadata, head.ts); Obsidian's has no spaces. */
-const FRONTMATTER_OPEN = /^---[ \t]*\r?\n/;
 /**
- * Obsidian's closing line of a frontmatter (its getFrontMatterInfo): `---` alone. The server's closes on it too.
- * Searched from `lastIndex`: the opening line's line break, so the line just after it may close.
- */
-const FRONTMATTER_CLOSE = /\n---\r?(?:\n|$)/g;
-
-/**
- * @description Whether every `[[` in a note's frontmatter comes just after a quote, so that YAML, and Obsidian
- *   with it, reads each as text, as the server's parser does. Unquoted (`For: [[Arthur]]`, `- [[Arthur]]`,
- *   `[ [[Arthur]] ]`), YAML reads a list in a list: Obsidian finds no link there and gives the property a list,
- *   where the server's parser keeps the text, a link to it. The scan stops at Obsidian's closing line, which is
- *   never before the server's; with none, it reads the whole text, so a doubt only ever refuses.
+ * @description Whether a property the server's parser read as text starting `[[` is that text to Obsidian too:
+ *   both find the same frontmatter, and every `[[` in it comes just after a quote (`frontmatterQuoted`).
  * @param text - the note's whole text
  */
-export function frontmatterQuotesLinks(text: string): boolean {
-	const open = FRONTMATTER_OPEN.exec(text);
-	if (!open) return true;
-	FRONTMATTER_CLOSE.lastIndex = open[0].length - 1;
-	const end = FRONTMATTER_CLOSE.exec(text)?.index ?? text.length;
-	reading(end);
-	for (let at = text.indexOf('[['); at !== -1 && at < end; at = text.indexOf('[[', at + 2)) {
+export function frontmatterLinksAlike(text: string): boolean {
+	reading(text.length);
+	return frontmatterQuoted(text);
+}
+
+/**
+ * Whether both parsers find the same frontmatter (`frontmatterRegion`), or none, and every `[[` in it comes just
+ * after a quote, so that YAML, and Obsidian with it, reads each as text, as the server's parser does. Unquoted
+ * (`For: [[Arthur]]`, `- [[Arthur]]`, `[ [[Arthur]] ]`), YAML reads a list in a list: Obsidian finds no link
+ * there and gives the property a list, where the server's parser keeps the text, a link to it.
+ */
+function frontmatterQuoted(text: string): boolean {
+	const region = frontmatterRegion(text);
+	if (region === 'none') return true;
+	if (region === 'differ') return false;
+	for (let at = text.indexOf('[[', region.from); at !== -1 && at < region.to; at = text.indexOf('[[', at + 2)) {
 		if (text[at - 1] !== '"' && text[at - 1] !== "'") return false;
 	}
 	return true;
+}
+
+/** A line break, for both parsers: `\r\n`, a lone `\r` or `\n` (Obsidian turns the first two into `\n`). */
+const BREAK = /\r\n|\r|\n/g;
+/** After the opening `---`, read there (`lastIndex`): the rest of its line, and its line break. */
+const OPENING_REST = /([ \t]*)(?:\r\n|\r|\n)/y;
+/** The server's closing line (packages/metadata, FM_CLOSE), read where a line starts (`lastIndex`). */
+const SERVER_CLOSE = /(?:---|\.\.\.)[ \t]*(?:\r|\n|$)/y;
+
+/**
+ * Where a note's frontmatter lies, when both parsers find the same one: from just after its opening line to the
+ * start of its closing line. Both skip a leading BOM. The server's parser (packages/metadata, markdown.ts) opens
+ * on `---` with any spaces or tabs after it, and closes on `---` or `...` with any after it; Obsidian (its
+ * metadata cache's markdown reader) opens on `---` alone, and closes on any line starting `---`.
+ * @returns 'none' when neither finds one; 'differ' when only one does, they close on different lines, or it
+ *   never closes (the server's parser refuses that, Obsidian finds none)
+ */
+function frontmatterRegion(text: string): { from: number; to: number } | 'none' | 'differ' {
+	const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+	if (!text.startsWith('---', start)) return 'none';
+	OPENING_REST.lastIndex = start + 3;
+	const opening = OPENING_REST.exec(text);
+	if (!opening) return 'none';
+	if (opening[1] !== '') return 'differ';
+
+	const from = OPENING_REST.lastIndex;
+	for (let line = from; ; ) {
+		SERVER_CLOSE.lastIndex = line;
+		const server = SERVER_CLOSE.test(text);
+		const obsidian = text.startsWith('---', line);
+		if (server || obsidian) return server && obsidian ? { from, to: line } : 'differ';
+		BREAK.lastIndex = line;
+		const next = BREAK.exec(text);
+		if (!next) return 'differ';
+		line = next.index + next[0].length;
+	}
 }
 
 /**

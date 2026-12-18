@@ -200,6 +200,29 @@ test("one person's subscriptions share their work on each edit, however many the
 	expect(skipped.filter((s) => s.includes(leaf)).length).toBe(1);
 });
 
+test("a note's text is loaded once in a batch, however many of a person's subscriptions read its link property", async () => {
+	const subs = world.server.core(arthur.info.vault).subs;
+	// Her earlier subscriptions out of the way, so these two are all the work hers do on Lunch's edit.
+	for (const id of ['share-1', 'share-2']) await subscribe({ id, filter: 'file.inFolder("Nowhere")', lenient: true }, basia);
+	const leaf = 'For == link("Someone Else")';
+	const filter = { and: ['file.inFolder("Calendar")', leaf] };
+	await subscribe({ id: 'link-1', filter, lenient: true }, basia);
+	await subscribe({ id: 'link-2', filter, lenient: true }, basia);
+	const before = subs.touchWork;
+	// Reading Lunch's For loads its text (5 000 units, to check its quotes): room for that once, not twice.
+	subs.touchWork = 8000;
+	try {
+		arthur.fs.put('Calendar/Lunch.md', note({ Title: 'Lunch', For: '"[[Someone Else]]"', Start: '2026-12-21T12:00', Room: 'C' }));
+		await world.settle();
+	} finally {
+		subs.touchWork = before;
+	}
+	for (const id of ['link-1', 'link-2']) {
+		const a = (await call(basia, `subscriptions/${id}`)) as Answer;
+		expect({ id, items: paths(a), skipped: a.skipped }).toEqual({ id, items: ['Calendar/Lunch.md'], skipped: [] });
+	}
+});
+
 test('a link property written without quotes, as the server reads it: YAML reads a list in a list, so skipped', async () => {
 	// The server's parser keeps an unquoted `[[x]]` as the text `[[x]]`, a link to it; Obsidian's YAML, a list.
 	arthur.fs.put('Plain/Unquoted.md', note({ For: '[[Zed Person]]' }));

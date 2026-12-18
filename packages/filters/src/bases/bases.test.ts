@@ -717,6 +717,18 @@ describe("a note's links, answered only where both parsers read them alike", () 
 		expect(value(source, { at: plan })).toBe('Boolean:true');
 		expect(reads).toBe(1);
 	});
+	test("one FilterFile's text is loaded once however many evaluations read it, as in a server's batch", () => {
+		let reads = 0;
+		const text = '---\nWho: "[[Barbara]]"\n---\nSee [[Barbara]].';
+		const plan = file('Calendar/Plan.md', { properties: { Who: '[[Barbara]]' }, links: ['Barbara'] }, { text: () => (reads++, text) });
+		const ast = parseFilter({ and: ['note.Who == link("Barbara")', 'file.hasLink("Barbara")'] }, 'subscription', { lenient: true });
+		if (!ast.ok) throw new Error(ast.error.error);
+		const ctx = { now: NOW, zoneOffset: 60, vault: VAULT };
+		expect(matchesLenient(ast.value, plan, ctx)).toEqual({ value: true, thrown: [] });
+		// The second loads nothing, so it does far less work than one load costs.
+		expect(matchesLenient(ast.value, plan, { ...ctx, work: new WorkBudget(1000) })).toEqual({ value: true, thrown: [] });
+		expect(reads).toBe(1);
+	});
 	test('a `[[` in the frontmatter not just after a quote: YAML reads a list in a list there, so unsure', () => {
 		const who = { properties: { Who: '[[Barbara]]' }, links: ['Barbara'] };
 		expect(links('---\nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('Boolean:true');
@@ -726,12 +738,31 @@ describe("a note's links, answered only where both parsers read them alike", () 
 		expect(links('---\nWho: "[[Barbara]]"\n---\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
 		expect(links('---\n---\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
 		expect(links('---\r\nWho: "[[Barbara]]"\r\n---\r\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
-		// Four dashes or spaces after them close nothing for Obsidian, and never closed, all of it is read.
+		// Both skip a BOM, and take a lone `\r` for a line break (and a lone `\r` is refused in the body anyway).
+		expect(links('\uFEFF---\nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
+		expect(links('\uFEFF---\nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('Boolean:true');
+		expect(links('---\rWho: [[Barbara]]\r---\r', who).barbara).toBe('unsure');
+		expect(links('See\r[[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
+		const lone = file('Calendar/Plan.md', who, { text: () => '---\rWho: "[[Barbara]]"\r---\r' });
+		expect(value('note.Who == link("Barbara")', { at: lone })).toBe('Boolean:true');
+		const loneUnquoted = file('Calendar/Plan.md', who, { text: () => '---\rWho: [[Barbara]]\r---\r' });
+		expect(value('note.Who == link("Barbara")', { at: loneUnquoted })).toBe('unsure');
+		// Spaces after the closing dashes close it for both.
+		expect(links('---\nA: 1\n--- \nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
+		// Where they close it apart, or only one opens one, or it never closes: unsure.
 		expect(links('---\nA: 1\n----\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
-		expect(links('---\nA: 1\n--- \nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
-		// No frontmatter: the server's parser opens one with spaces after the dashes, so that counts as one.
+		expect(links('---\nA: 1\n...\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
+		expect(links('--- \nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('unsure');
+		expect(links('---\nWho: "[[Barbara]]"\n', who).barbara).toBe('unsure');
+		// No frontmatter: a `---` line further down is no opening.
 		expect(links('See [[Barbara]].\n---\n', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
-		expect(links('--- \nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
+	});
+	test('tags written as `[[…]]`: the server keeps a tag, YAML without quotes reads a list in a list', () => {
+		const tagged = (text: string, tags: unknown) => file('Calendar/Plan.md', { properties: { tags }, tags: ['[[x]]'] }, { text: () => text });
+		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags: [[x]]\n---\n', '[[x]]') })).toBe('unsure');
+		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags:\n  - [[x]]\n---\n', ['[[x]]']) })).toBe('unsure');
+		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags: "[[x]]"\n---\n', '[[x]]') })).toBe('Boolean:false');
+		expect(value('file.hasTag("x")', { at: tagged('---\ntags: [[x]]\n---\n', '[[x]]') })).toBe('unsure');
 	});
 	test('a markdown destination the two decode differently', () => {
 		expect(links('[r](Info/People/Barbara%2Emd)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
@@ -1004,7 +1035,7 @@ describe("a base's formulas as a subscription's properties: plain JSON, null whe
 	test('a number, yes/no and null take the room JSON writes them in at their longest, with a comma', () => {
 		// The text leaves exactly `left` characters for the value after it.
 		const sized = (left: number, value: string) => ({ ...ctx, formulas: { ...formulas, text: `"a".repeat(${PLAIN_MAX - 3 - left})`, value } });
-		for (const [value, size] of [['1', 25], ['true', 6], ['note.Missing', 5]] as const) {
+		for (const [value, size] of [['1', 26], ['true', 6], ['note.Missing', 5]] as const) {
 			expect(formulaValues(['text', 'value'], DINNER, sized(size, value)).unsure).toEqual([]);
 			expect(formulaValues(['text', 'value'], DINNER, sized(size - 1, value)).unsure).toEqual(['value']);
 		}

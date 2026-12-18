@@ -28,11 +28,11 @@ export interface Room {
  */
 export function plain(value: BValue, room: Room): Plain {
 	charge(1);
-	// Each part at its longest, with a comma: `false,`, and a number such as `-2.2250738585072014e-308,`.
+	// Each part at its longest, with a comma: `false,`, and a number such as `-0.0000012345678901234567,`.
 	if (value instanceof NullValue) return taking(room, 5, null);
 	if (value instanceof ErrorValue) return obsidianThrows(value.message);
 	if (value instanceof BooleanValue) return taking(room, 6, value.data);
-	if (value instanceof NumberValue) return Number.isFinite(value.data) ? taking(room, 25, value.data) : unsure('a number that is no number, in JSON');
+	if (value instanceof NumberValue) return Number.isFinite(value.data) ? taking(room, 26, value.data) : unsure('a number that is no number, in JSON');
 	// Before text: a link is a kind of text, and is written with its brackets.
 	if (value instanceof LinkValue) return text(room, value.text());
 	if (value instanceof TextValue) return text(room, value.raw());

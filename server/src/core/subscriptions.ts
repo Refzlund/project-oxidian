@@ -1,5 +1,5 @@
 import { dependsOnTime, formulaValues, matchesLenient, matchesOrError, parseFilter, skippedLeaves, WorkBudget, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
-import { SyncError, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
+import { SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
@@ -34,8 +34,8 @@ export const BATCH_WORK = 5_000_000;
  */
 export const TOUCH_WORK = 250_000;
 /**
- * The longest note text, in characters, given a `textHash`: hashing here takes about 15 ms a million characters
- * (text-hash.ts), once per note in a batch.
+ * The longest note text, in characters, given a `textHash`: hashing a million characters took from about 15 to
+ * 150 ms in measurements (text-hash.ts), by how busy the machine was; once per note in a batch.
  */
 export const TEXT_HASH_MAX = 1_000_000;
 
@@ -128,8 +128,8 @@ export class Subscriptions {
 	private readonly pending = new Map<string, SubscriptionChange>();
 	/**
 	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, the work each lenient
-	 * subscription may still do, and the notes' text hashes, for the batch of evaluations under way: emptied as
-	 * each batch starts (`freshBatch`), since files change between batches.
+	 * subscription may still do, the notes' text hashes, and the files read, for the batch of evaluations under way:
+	 * emptied as each batch starts (`freshBatch`), since files change between batches.
 	 */
 	private names: VaultNames | null = null;
 	private readonly vaults = new Map<string, ReaderVault>();
@@ -137,6 +137,8 @@ export class Subscriptions {
 	private readonly budgets = new Map<string, WorkBudget>();
 	/** Each note's `textHash` worked out in this batch, by file id; null past `textHashMax`. */
 	private readonly hashes = new Map<string, string | null>();
+	/** The files lenient filters read in this batch, by file id and the path its reader sees (`lenientFileOf`). */
+	private readonly files = new Map<string, FilterFile>();
 	/** Whether the evaluations under way go over the whole vault (`batchWork`) or one changed file (`touchWork`). */
 	private wide = false;
 	/** The work one person's lenient subscriptions may do together in a batch (BATCH_WORK, TOUCH_WORK); a test may lower them. */
@@ -487,11 +489,11 @@ export class Subscriptions {
 		const now = this.ports.now();
 		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
 		const ctx: EvalContext = { now, zoneOffset: offsetOf(sub.spec, now), ...(sub.lenient ? this.lenientContext(sub) : {}) };
-		// Read once at most, by whichever part needs it first (links, the text sent, its hash).
+		// Read once at most, by whichever part here needs it first (the text sent, its hash).
 		let read: string | undefined;
 		const text = () => (read ??= this.ports.text(row.file_id));
 		// Strict: as always. Lenient: without what isn't as Obsidian has it (filter-vault.ts, lenientFile).
-		const file: FilterFile = sub.lenient ? lenientFile(row, path, facts, text) : { path, facts, size: row.size, mtime: row.mtime };
+		const file: FilterFile = sub.lenient ? this.lenientFileOf(row, path, facts) : { path, facts, size: row.size, mtime: row.mtime };
 		if (!this.matchFor(sub, file, ctx)) return null;
 		const formulas = formulaProps(sub.spec);
 		const props: Record<string, unknown> = {};
@@ -527,6 +529,19 @@ export class Subscriptions {
 		this.formulas.clear();
 		this.budgets.clear();
 		this.hashes.clear();
+		this.files.clear();
+	}
+
+	/**
+	 * A file as lenient filters read it (filter-vault.ts, lenientFile), one object per file and path in a batch:
+	 * what its text says is kept with it (@oxidian/filters), so a note's text is loaded once however many
+	 * subscriptions read its links or a `[[…]]` property.
+	 */
+	private lenientFileOf(row: FileRow, path: string, facts: FileFacts): FilterFile {
+		const k = `${row.file_id}\u0000${path}`;
+		let file = this.files.get(k);
+		if (!file) this.files.set(k, (file = lenientFile(row, path, facts, () => this.ports.text(row.file_id))));
+		return file;
 	}
 
 	/**

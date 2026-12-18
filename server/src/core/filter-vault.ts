@@ -42,14 +42,13 @@ export function factsOf(row: FileRow): FileFacts | null {
 /**
  * A file as a lenient filter reads it. No modified time: a note's is when the server first had it, a blob's that
  * of the device that sent it, never Obsidian's on the reader's device. No size for a note: the server keeps
- * none. The filter is unsure of both. A note's text is read only when the filter asks about its links, once.
+ * none. The filter is unsure of both. A note's text is read only when the filter asks about its links or a
+ * property written as `[[…]]`; what it says is kept with this object, the text isn't (@oxidian/filters).
  * @param text - the note's text (read on demand)
  */
 export function lenientFile(row: FileRow, path: string, facts: FileFacts, text: () => string): FilterFile {
 	const file: FilterFile = { path, facts };
-	let read: string | undefined;
-	// Read once at most: a filter may ask about links and embeds both.
-	if (row.kind === 'note') file.text = () => (read ??= text());
+	if (row.kind === 'note') file.text = text;
 	else file.size = row.size;
 	return file;
 }
