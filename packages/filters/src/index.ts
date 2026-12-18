@@ -188,6 +188,9 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
  *   → NOTE: the rules were read from Obsidian 1.15.1's code, and a later Obsidian may change them. Where the
  *     server knows its reading of a note differs from Obsidian's (frontmatter tags, an extension's case), it
  *     answers as Obsidian or skips; a difference it doesn't know of can still drop a file Obsidian shows.
+ *   → GOTCHA: a note whose facts the server could not read at all (its frontmatter parser refuses some YAML
+ *     Obsidian reads, such as a nested map) is left out of every subscription, lenient ones too, and is not
+ *     listed in `skipped`.
  * @param ctx - as for `matches`; `obsidian` is set here
  * @returns whether the file matches, and the sources of the leaves that threw for it (each counted as above)
  */

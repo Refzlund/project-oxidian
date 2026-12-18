@@ -329,6 +329,12 @@ describe('read as Obsidian 1.15.1 does', () => {
 		['file.hasTag("a")', fmTags('a.md', { tags: ['a,b'] }, ['a', 'b']), 'skipped', true],
 		['file.hasTag("123")', fmTags('a.md', { tags: ['123'] }, []), 'skipped', false],
 		['file.hasTag("x")', fmTags('a.md', { tags: [7, 'x'] }, ['x']), 'skipped', true],
+		// Obsidian reads only the first `tags` key in any case; the server reads both.
+		['!file.hasTag("b")', fmTags('a.md', { tags: 'a', Tags: 'b' }, ['a', 'b']), 'skipped', false],
+		// Obsidian keeps `##a` as it is (no match for "a"); the server strips it to `a`.
+		['!file.hasTag("a")', fmTags('a.md', { tags: ['##a'] }, ['a']), 'skipped', false],
+		// Obsidian keeps `#123`; the server drops an all-digit tag even after its `#`.
+		['file.hasTag("123")', fmTags('a.md', { tags: ['#123'] }, []), 'skipped', false],
 		// A bare `note` is the note's properties in Obsidian, nothing here.
 		['note', props('a.md', { x: 1 }), 'skipped when parsed', false],
 		// What the server can't answer as Obsidian would: skipped (true here, under no not).

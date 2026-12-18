@@ -191,7 +191,8 @@ export const SubscriptionSchema = v.object({
 	 * group, and a leaf the server can't answer as Obsidian would for some file (a link, a time zone, `hasLink`,
 	 * tags Obsidian reads differently) counts as true, or false inside an odd number of `not`s. Built so the answer
 	 * holds every note the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading
-	 * of a note and Obsidian's that the server doesn't know of can still leave one out. The answer lists what it
+	 * of a note and Obsidian's that the server doesn't know of can still leave one out, and so is a note whose
+	 * properties the server could not read at all (some YAML Obsidian reads, such as a nested map). The answer lists what it
 	 * skipped (`skipped`). Absent or false: strict, as before, where such a filter is refused. Older servers drop
 	 * the key and stay strict.
 	 */
