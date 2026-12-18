@@ -115,7 +115,7 @@
 {#if !entry || !event}
 	<main class="missing">
 		<h1>This event isn’t available</h1>
-		<p>It may have been deleted, or moved outside the folders this phone can see. The folders are chosen in Obsidian under Settings → Project Oxidian → Sync → your phone.</p>
+		<p>It may have been deleted, or it is no longer shared with you.</p>
 		<Button variant="tonal" onclick={() => void goto('/')}>Back to the calendar</Button>
 	</main>
 {:else}
