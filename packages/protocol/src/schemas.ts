@@ -182,7 +182,16 @@ export const SubscriptionSchema = v.object({
 	 * when it's missing; absent or empty reads `Location` alone (0.1.22+; older servers drop the unknown key and
 	 * read `Location` alone).
 	 */
-	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10)))
+	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10))),
+	/**
+	 * Follow an Obsidian view's filter as closely as the server can, never narrower (server 0.1.35+): a part it
+	 * can't evaluate as Obsidian does (doesn't parse; uses `formula.…`, `this`, an unknown function, method or
+	 * file field, or a path into a value such as `note.Born.year`), and a part that fails for one file, counts as
+	 * true, or false inside an odd number of `not`s, so the answer is a superset of the view's. `file.name` reads
+	 * as Obsidian's (`Plan` for `Plan.md`). The answer lists what it skipped (`skipped`). Absent or false: strict,
+	 * as before, where such a filter is refused. Older servers drop the key and stay strict.
+	 */
+	lenient: v.optional(v.boolean())
 });
 export type SubscriptionSpec = v.InferOutput<typeof SubscriptionSchema>;
 export const SubscribeRequest = v.object({ sub: SubscriptionSchema });
@@ -298,8 +307,8 @@ export type ServerMessage =
 	| { t: 'notice'; notice: PersonNotice }
 	| { t: 'head'; head: number }
 	/** A subscription's first answer, after "subscribe". */
-	/** `cursor`: more items follow; fetch them with `GET subscriptions/<id>?cursor=<cursor>`. */
-	| { t: 'sub-answer'; id: string; version: number; items: SubscriptionItem[]; cursor?: string }
+	/** `cursor`: more items follow; fetch them with `GET subscriptions/<id>?cursor=<cursor>`. `skipped`: as in SubscriptionAnswer. */
+	| { t: 'sub-answer'; id: string; version: number; items: SubscriptionItem[]; cursor?: string; skipped?: string[] }
 	/** What changed in one of this device's subscriptions. */
 	| { t: 'sub'; id: string; version: number; added: SubscriptionItem[]; changed: SubscriptionItem[]; removed: string[] }
 	/**

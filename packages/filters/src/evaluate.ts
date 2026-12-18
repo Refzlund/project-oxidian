@@ -16,7 +16,35 @@ export interface EvalContext {
 	zoneOffset?: number;
 	/** The file a subscription or view is about (`this`). */
 	this?: FilterFile;
+	/**
+	 * Read as Obsidian 1.15's Bases does where Oxidian's older reading differs: `file.name` is a note's name
+	 * without `.md` (`Plan`, while `cat.png` keeps its extension), `file.folder` is `/` at the vault's root,
+	 * `startsWith`/`endsWith` on text mind letter case, and `contains("")` on text is false. Off (the default)
+	 * keeps the older reading (`Plan.md`, `''`, any case, true), which stored sharing rules and strict
+	 * subscriptions depend on.
+	 */
+	obsidian?: boolean;
 }
+
+/**
+ * The `file.…` fields filters can read, as Obsidian's Bases names them (Obsidian 1.15 also has `ctime` and
+ * `backlinks`, which the server can't read: it has no creation time, and no index of who links where).
+ */
+export const FILE_FIELDS: ReadonlySet<string> = new Set([
+	'file',
+	'name',
+	'basename',
+	'fullname',
+	'path',
+	'folder',
+	'ext',
+	'size',
+	'mtime',
+	'tags',
+	'links',
+	'embeds',
+	'properties'
+]);
 
 /** A date or date-time, as milliseconds of local wall-clock time (so a date with no time is local midnight). */
 interface DateValue {
@@ -77,16 +105,27 @@ function toValue(v: unknown): Value {
 	return String(v);
 }
 
-function fileField(file: FilterFile, field: string): Value {
+/**
+ * One `file.…` field of a file. `fullname` is the name with its extension whatever the reading; `name` drops a
+ * note's `.md` only with `obsidian` (see EvalContext).
+ * @throws FilterEvalError for a field outside FILE_FIELDS (parseFilter refuses those first, so this is a bug guard)
+ */
+function fileField(file: FilterFile, field: string, ctx: EvalContext): Value {
 	switch (field) {
+		case 'file':
+			return { file };
 		case 'name':
+			// Obsidian's TFile.getShortName(): the basename for a Markdown file, the whole name for any other.
+			return ctx.obsidian && extOf(file.path) === 'md' ? stripExt(baseName(file.path)) : baseName(file.path);
+		case 'fullname':
 			return baseName(file.path);
 		case 'basename':
 			return stripExt(baseName(file.path));
 		case 'path':
 			return file.path;
 		case 'folder':
-			return folderOf(file.path);
+			// Obsidian's root folder's path is "/".
+			return ctx.obsidian && !file.path.includes('/') ? '/' : folderOf(file.path);
 		case 'ext':
 			return extOf(file.path);
 		case 'size':
@@ -177,7 +216,7 @@ export function evaluate(e: Expr, file: FilterFile, ctx: EvalContext): Value {
 			if (head === 'file' || (head === 'this' && rest[0] === 'file')) {
 				const fields = head === 'file' ? rest : rest.slice(1);
 				if (!fields.length) return { file: subject };
-				return fileField(subject, fields[0]);
+				return fileField(subject, fields[0], ctx);
 			}
 			if (head === 'note' || head === 'this') return path.length ? property(subject.facts, path.join('.')) : null;
 			return property(subject.facts, path.join('.'));
@@ -249,6 +288,12 @@ function method(e: Extract<Expr, { k: 'method' }>, file: FilterFile, ctx: EvalCo
 		}
 	}
 	const target = evaluate(e.target, file, ctx);
+	// Obsidian 1.15: text startsWith/endsWith compare as written, and text never contains "".
+	if (ctx.obsidian && typeof target === 'string' && typeof args[0] === 'string') {
+		if (e.name === 'startsWith') return target.startsWith(args[0]);
+		if (e.name === 'endsWith') return target.endsWith(args[0]);
+		if (e.name === 'contains' && args[0] === '') return false;
+	}
 	switch (e.name) {
 		case 'contains':
 			return contains(target, args[0] ?? null);

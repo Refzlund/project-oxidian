@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ERROR_MESSAGES, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
+import { ERROR_MESSAGES, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
 import { protocolJsonSchema } from '../scripts/json-schema';
 
 const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
@@ -61,6 +61,17 @@ test('a subscription names at most 10 location properties, each 1 to 200 charact
 	expect(sub(['x'.repeat(200)])).not.toBeNull();
 	expect(sub(['x'.repeat(201)])).toBeNull();
 	expect(sub('Place')).toBeNull();
+});
+
+test('a subscription may be lenient; an old one without the key, and its answer without skipped, still parse', () => {
+	const view = { id: 'v-1', filter: { and: ['file.ext == "md"', 'formula.age > 3'] }, lenient: true };
+	expect(parse(SubscriptionSchema, view)).toMatchObject({ lenient: true });
+	expect(parse(SubscriptionSchema, { ...view, lenient: 'yes' })).toBeNull();
+	expect(parse(SubscriptionSchema, { id: 's', filter: 'true' })).not.toHaveProperty('lenient');
+	const answer = { id: 's', version: 1, items: [] };
+	expect(parse(SubscriptionAnswerSchema, answer)).toEqual(answer);
+	expect(parse(SubscriptionAnswerSchema, { ...answer, skipped: ['formula.age > 3'] })).toMatchObject({ skipped: ['formula.age > 3'] });
+	expect(parse(SubscriptionAnswerSchema, { ...answer, skipped: [3] })).toBeNull();
 });
 
 test("'changed' is a refusal of its own, answered 409", () => {

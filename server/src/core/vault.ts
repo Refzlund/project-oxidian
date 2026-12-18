@@ -64,7 +64,7 @@ export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
 import { Sharing } from './sharing';
 import type { Rule } from '@oxidian/access';
-import { embedsOf, type WorkerFacts } from './files';
+import { embedsOf, type BaseToRead, type WorkerBaseFacts, type WorkerFacts } from './files';
 import { migrate } from './schema';
 import { Meter } from './meter';
 import type { Sql } from './sql';
@@ -75,6 +75,11 @@ export const CHUNK_GRACE_MS = 86_400_000;
 const GC_EVERY_MS = 86_400_000;
 /** Deletions from storage that weren't confirmed are tried again this soon. */
 const GC_RETRY_MS = 60_000;
+/**
+ * Bases handed to the Worker per `basesToRead`: each is a storage read inside one request, which has a budget of
+ * them (a Worker's subrequests), so a vault with many old bases is read over a few subscribe requests.
+ */
+const BASES_PER_READ = 20;
 
 /**
  * The least time between two wakes of one device through the push relay: what a change made right after another
@@ -371,6 +376,30 @@ export class VaultCore {
 	unsubscribe(p: Principal, subId: string): void {
 		this.people.authorize(p);
 		this.subs.unregister(p.device, subId);
+	}
+
+	/** No base is left to read since this object started (`basesToRead`): new uploads bring their facts along. */
+	private basesRead = false;
+
+	/**
+	 * @description Bases whose facts the Worker should read from storage (`setBaseFacts`), a batch at a time; empty
+	 *   once none are left, and then without asking the database again until the object restarts (an older server
+	 *   after a rollback may have changed one; the next start finds it). The Worker's own upkeep: no principal.
+	 */
+	basesToRead(): BaseToRead[] {
+		if (this.basesRead) return [];
+		const due = this.files.basesToRead(BASES_PER_READ);
+		if (!due.length) this.basesRead = true;
+		return due;
+	}
+
+	/**
+	 * @description Stores base facts the Worker read (`basesToRead`): each where the base still has the content
+	 *   they were read from. Subscriptions holding a base whose facts changed are told, as for any change to it.
+	 * @param read - per base: its id, the content hash read, and the stored text (base-facts.ts)
+	 */
+	setBaseFacts(read: { fileId: string; hash: string; facts: string }[]): void {
+		for (const r of read) if (this.files.storeBaseFacts(r.fileId, r.hash, r.facts)) this.subs.touched(r.fileId);
 	}
 
 	/** The widget app's push token (or null): changes then wake it when it has no socket open. */
@@ -1152,8 +1181,8 @@ export class VaultCore {
 		return this.files.canReadChunk(this.people.authorize(p), hash);
 	}
 
-	/** `facts`: what the Worker read from whole-file notes, one entry per op (null for the rest). */
-	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker = 0): CommitResult[] {
+	/** `facts`: what the Worker read from whole-file notes and bases, one entry per op (null for the rest). */
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], marker = 0): CommitResult[] {
 		const reader = this.people.authorize(p);
 		const hold = marker > this.appliedMark(p.device) ? { device: p.device, mark: marker } : null;
 		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.

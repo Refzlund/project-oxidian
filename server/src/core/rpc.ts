@@ -63,7 +63,9 @@ export const RPC_METHODS = [
 	'device',
 	'unpair',
 	'reportReminders',
-	'reminderStatus'
+	'reminderStatus',
+	'basesToRead',
+	'setBaseFacts'
 ] as const;
 
 export type RpcMethod = (typeof RPC_METHODS)[number];
@@ -83,6 +85,12 @@ const WIDGET = new Set<string>([
 	'unpair',
 	'reportReminders'
 ]);
+/**
+ * The Worker's own upkeep, called with no principal and never on a device's behalf: reading the facts of bases
+ * stored before the server read them (router `readStoredBases`). Reachable only through the Worker, as every
+ * method here is; what a device's request may do is decided by the route that calls them.
+ */
+const INTERNAL = new Set<string>(['basesToRead', 'setBaseFacts']);
 /** `detail`: what a refusal carries besides its code (`changed`: the current values). */
 export type RpcReply = { ok: true; value: unknown } | { ok: false; code: ErrorCode; detail?: unknown };
 
@@ -92,7 +100,7 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 	try {
 		core.meter.request();
 		core.tick();
-		if (!OPEN.has(method) && !WIDGET.has(method)) core.requireFull(args[0] as Principal);
+		if (!OPEN.has(method) && !WIDGET.has(method) && !INTERNAL.has(method)) core.requireFull(args[0] as Principal);
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
 		if (typeof vault === 'string') core.rememberVault(vault);
 		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];

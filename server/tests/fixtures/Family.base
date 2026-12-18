@@ -1,0 +1,99 @@
+model:
+  version: 1
+  kind: Table
+  columns: []
+pluginVersion: 1.0.0
+filters:
+  or:
+    - or:
+        - file.fullname == "Malte Arthur Refslund.md"
+        - file.fullname == "Barbara Mikołaszek.md"
+    - and:
+        - file.inFolder("Info/People/Individuals/Family")
+        - file.ext == "md"
+properties:
+  file.name:
+    displayName: Name
+views:
+  - type: table
+    name: Overview
+    groupBy:
+      property: Side of Family
+      direction: ASC
+    order:
+      - file.name
+      - Date of Birth
+      - Date of Passing
+      - Picture
+      - Nationality
+    sort: []
+  - type: cards
+    name: Family
+    filters:
+      and:
+        - file.inFolder("Info/People/Individuals/Family")
+        - '!file.ext.endsWith("base")'
+    groupBy:
+      property: Side of Family
+      direction: ASC
+    order:
+      - file.name
+      - Date of Birth
+    image: note.Picture
+  - type: oxidian-calendar-month
+    name: Birthdays
+    filters:
+      and:
+        - file.inFolder("Info/People/Individuals/Family")
+        - '!file.ext.endsWith("base")'
+    properties:start:
+      - Date of Birth
+    properties:end: []
+    repeatAll: Every year
+    repeatUntil: note.Date of Passing
+    entryStyles:
+      - match: all
+        conditions:
+          - property: note.Nationality
+            operator: is
+            value: Danish
+        icons:
+          - 🇩🇰
+        prefix: ""
+        color: ""
+      - match: all
+        conditions:
+          - property: note.Nationality
+            operator: is
+            value: Polish
+        icons:
+          - 🇵🇱
+        prefix: ""
+        color: ""
+      - match: all
+        conditions:
+          - property: note.Nationality
+            operator: is
+            value: Chinese
+        icons:
+          - 🇨🇳
+        prefix: ""
+        color: ""
+      - match: all
+        conditions:
+          - property: note.Nationality
+            operator: is
+            value: Thai
+        icons:
+          - 🇹🇭
+        prefix: ""
+        color: ""
+      - match: all
+        conditions:
+          - property: note.Nationality
+            operator: is
+            value: German
+        icons:
+          - 🇩🇪
+        prefix: ""
+        color: ""

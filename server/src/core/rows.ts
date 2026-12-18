@@ -26,6 +26,9 @@ export interface FileRow {
 	/** A new file held until this device's live edits up to `wait_mark` have arrived. */
 	wait_device: string | null;
 	wait_mark: number | null;
+	/** A base's facts (base-facts.ts), JSON, read from the content whose hash is `base_hash`; null when never read. */
+	base_facts?: string | null;
+	base_hash?: string | null;
 }
 
 /** Everyone a file was handed over from, oldest first (a removed admin may have taken over someone else's files). */

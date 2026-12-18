@@ -36,7 +36,14 @@ export const SubscriptionAnswerSchema = v.object({
 	cursor: v.optional(v.string()),
 	/** Present for `?since=<version>`: `items` are only those added or changed since, and `removed` the ids that left. */
 	since: v.optional(v.number()),
-	removed: v.optional(v.array(v.string()))
+	removed: v.optional(v.array(v.string())),
+	/**
+	 * A lenient subscription's (`lenient: true`, server 0.1.35+) skipped parts, each once: the source of each leaf
+	 * it couldn't evaluate as Obsidian does (an expression as sent, or the JSON of a group that isn't one), then
+	 * each leaf that failed for some file since the subscription was registered. Always present, maybe empty, on
+	 * every answer to a lenient subscription; absent for a strict one, and from servers that don't know `lenient`.
+	 */
+	skipped: v.optional(v.array(v.string()))
 });
 
 /** What a widget command answers: `{ fileId }` (toggle-task, add-task, set-properties, delete-note). */
