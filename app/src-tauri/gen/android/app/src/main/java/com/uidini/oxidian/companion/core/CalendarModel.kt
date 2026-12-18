@@ -50,6 +50,12 @@ data class CalendarEntry(
 /**
  * An entry a view's reminder rules give reminders to (`ruleReminders` in Views.kt), for the reminder planner:
  * these ring IN ADDITION to the note's own reminders (or its defaults), and never fall back to the defaults.
+ *
+ * → KEY: only the view the phone SHOWS and the calendars it brings in. Obsidian rings the rules of EVERY
+ *   calendar view that has them (the plugin's rule-reminders.ts), so a rule in a view the phone doesn't show
+ *   rings on the desktop only. `CalendarChoice.hasReminderRules` (CalendarViews.kt) says which views have any.
+ * → GOTCHA: the desktop also rings these while Obsidian runs, whatever the phone does: its "only when my phone
+ *   isn't reminding me" doesn't cover rule reminders until decision D5 (a protocol change) lands.
  */
 data class RuleEntry(
     val entry: CalendarEntry,
@@ -81,7 +87,7 @@ class CalendarModel(
      * where it first appears (handwriting excluded). NOT limited to the Calendar Folders. `events` in folder mode.
      */
     val shown: List<CalendarEntry> = events,
-    /** The shown entries a view's reminder rules give reminders to; empty in folder mode. */
+    /** The shown entries (the view shown and what it brings in) a view's reminder rules give reminders to; empty in folder mode. */
     val ruleEntries: List<RuleEntry> = emptyList(),
 ) {
     /**

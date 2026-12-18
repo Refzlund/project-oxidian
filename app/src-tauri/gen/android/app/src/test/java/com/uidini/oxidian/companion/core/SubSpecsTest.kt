@@ -203,12 +203,41 @@ class SubSpecsTest {
         assertEquals(true, plans.getBoolean("text"))
     }
 
+    /**
+     * The server takes 50 properties: a view naming more asks for what most notes use first (each field's first and
+     * standard names), then what its "Stop at", rules and Colour by read, then its other names; the rest is cut,
+     * and named (the snapshot's warning line).
+     */
     @Test
-    fun aViewAsksForAtMostTheServersFiftyProperties() {
+    fun aViewOverTheServersFiftyPropertiesKeepsTheOnesThatMatterAndNamesTheRest() {
         val many = (1..70).map { "Name $it" }
-        val view = mapOf("views" to listOf(mapOf("type" to "oxidian-calendar", "name" to "V", "properties:title" to many)))
-        val spec = viewSpec("V.base", "V", viewSubscription(view, "V", emptyMap(), null)!!, main = true, zone = "UTC")
-        assertEquals(50, spec.getJSONArray("props").length())
+        val view = mapOf(
+            "views" to listOf(
+                mapOf(
+                    "type" to "oxidian-calendar", "name" to "V", "properties:title" to many, "properties:start" to listOf("Born"),
+                    "repeatAll" to "Every year", "repeatUntil" to "note.Died", "colorBy" to "note.Side",
+                    "entryStyles" to listOf(mapOf("conditions" to listOf(mapOf("property" to "note.Nationality", "operator" to "is", "value" to "Danish")), "icons" to listOf("x"))),
+                    "properties:location" to listOf("Place", "x".repeat(201)),
+                ),
+            ),
+        )
+        val sub = viewSubscription(view, "V", emptyMap(), null)!!
+        val ranked = viewProps(sub)
+        val spec = viewSpec("V.base", "V", sub, main = true, zone = "UTC")
+        assertEquals(ranked.asked, plain(spec.getJSONArray("props")))
+        assertEquals(50, ranked.asked.size)
+        // Firsts (a location with its coordinates), then the standard names.
+        assertEquals(listOf("Born", "End", "Name 1", "Repeat"), ranked.asked.take(4))
+        assertTrue(ranked.asked.containsAll(listOf("Place", "Place Coordinates", "Start", "Title", "Location", "Location Coordinates", "Done")))
+        // Then what the view's pattern, rules and Colour by read, before the other names.
+        val after = ranked.asked.indexOf("Died")
+        assertTrue(listOf("Start", "Title", "Location", "Location Coordinates", "Done").all { ranked.asked.indexOf(it) in 0 until after })
+        assertEquals(listOf("Died", "Nationality", "Side", "Name 2"), ranked.asked.subList(after, after + 4))
+        // Every property asked for or named as cut, once; the too-long name is cut.
+        assertEquals(sub.props.toSet(), (ranked.asked + ranked.cut).toSet())
+        assertEquals(sub.props.size, ranked.asked.size + ranked.cut.size)
+        assertTrue(ranked.cut.contains("x".repeat(201)))
+        assertTrue(ranked.cut.contains("Name 70"))
         assertTrue(viewSubId("V.base", "V") != viewSubId("V.base", "W"))
     }
 }

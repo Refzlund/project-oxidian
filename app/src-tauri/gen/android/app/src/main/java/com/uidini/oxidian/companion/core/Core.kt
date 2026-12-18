@@ -707,13 +707,15 @@ object Core {
         // ones change are asked below.
         fun viewSpecsNow(): List<JSONObject> = viewSpecs(zone)
         val viewsAsked = viewSpecsNow()
+        // Views no longer shown go FIRST: the server allows 50 subscriptions per device, and registering a newly
+        // chosen view before dropping the old ones could cross that for a moment and be refused.
+        dropSubscriptions { id -> id.startsWith(VIEW_SUB_PREFIX) && viewsAsked.none { it.getString("id") == id } }
         val requests = mutableListOf(
             async { refreshDevice() },
             async { fetch(calendarsSpec(zone)) },
             async { fetch(calendarAsked) },
             async { fetch(basesSpec(zone)) },
         )
-        // Kept below by the views as they are after this wave: one no longer shown is dropped this time.
         for (spec in viewsAsked) requests += async { fetchView(spec) }
         // One request per subscription: two widgets on one note (even under two stored paths, after a rename
         // this phone hasn't seen) share its subscription, and two requests for it would race on its record.
@@ -736,12 +738,20 @@ object Core {
         if (!sameSpec(calendarAsked, calendarNow)) fetch(calendarNow)
         // A view chosen, edited or brought in by the bases or Calendars note just fetched.
         val viewsNow = viewSpecsNow()
-        keep.addAll(viewsNow.map { it.getString("id") })
+        dropSubscriptions { id -> id.startsWith(VIEW_SUB_PREFIX) && viewsNow.none { it.getString("id") == id } }
         viewsNow.filter { now -> viewsAsked.none { sameSpec(it, now) } }.map { async { fetchView(it) } }.awaitAll()
-        // Subscriptions for notes no widget shows any more, and for views no longer shown.
+        // Subscriptions for notes no widget shows any more.
+        dropSubscriptions { id -> id.startsWith("n-") && id !in keep }
+    }
+
+    /**
+     * @description Removes the stored subscriptions `unwanted` picks, on the server and on the phone.
+     * @param unwanted - picks a subscription by id
+     */
+    private fun dropSubscriptions(unwanted: (String) -> Boolean) {
         for (name in store.names(Store.SUB_PREFIX)) {
             val id = name.removePrefix(Store.SUB_PREFIX)
-            if (!(id.startsWith("n-") || id.startsWith(VIEW_SUB_PREFIX)) || id in keep) continue
+            if (!unwanted(id)) continue
             try {
                 authed { api, token -> api.call("DELETE", "subscriptions/$id", null, token) }
             } catch (e: ApiError) {
@@ -755,6 +765,9 @@ object Core {
         }
     }
 
+    /** The server's answers that refuse a view subscription itself rather than the sync (`fetchView`). */
+    private val VIEW_REFUSALS = setOf("bad-request", "too-large")
+
     /** @description The subscriptions of the Bases calendar view shown and the views it brings in (none for the folders). */
     private fun viewSpecs(zone: String): List<JSONObject> {
         val plan = CalendarViews.plan(prefs().calendar, items(BASES_SUB), storedCalendarSettings())
@@ -762,15 +775,16 @@ object Core {
     }
 
     /**
-     * @description Fetches one view subscription. A server that refuses it (one before views, which can't run a
-     * filter it doesn't know) leaves a record saying so, without a spec, so the next fetch asks again; the
-     * snapshot then shows the Calendar Folders (or leaves that brought-in calendar out) with a line.
+     * @description Fetches one view subscription. One the server refuses (`bad-request`: a filter it can't take;
+     * `too-large`: the device already has its 50 subscriptions) leaves a record saying so, without a spec, so the
+     * next fetch asks again; the snapshot then shows the Calendar Folders (or leaves that brought-in calendar out)
+     * with a line naming why (CalendarViews.resolve). The rest of the sync goes on.
      */
     private fun fetchView(spec: JSONObject) {
         try {
             fetch(spec)
         } catch (e: ApiError) {
-            if (e.code != "bad-request") throw e
+            if (e.code !in VIEW_REFUSALS) throw e
             // RECOVER: the folders are shown instead, and the warning line says why.
             Log.w(TAG, "[oxidian-companion] the server refused view subscription ${spec.getString("id")}", e)
             store.writeJson(Store.SUB_PREFIX + spec.getString("id"), JSONObject().put(REFUSED_KEY, e.code).put("items", JSONArray()))

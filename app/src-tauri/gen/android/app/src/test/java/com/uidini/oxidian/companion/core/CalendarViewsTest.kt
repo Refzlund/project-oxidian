@@ -26,7 +26,8 @@ class CalendarViewsTest {
                 listOf(
                     JSONObject().put("type", "table").put("name", "Table"),
                     JSONObject().put("type", "oxidian-calendar").put("name", "Calendar").put("weekNumbers", false).put("firstHour", 9)
-                        .put("bringIn", JSONArray(listOf("Info/People/Family.base#Birthdays", "[[Gone]]", "Info/People/Family.base#Overview", "[[Family]]#Nope"))),
+                        // Birthdays twice (a path, then a link) and the view itself: each subscribed to once.
+                        .put("bringIn", JSONArray(listOf("Info/People/Family.base#Birthdays", "[[Gone]]", "Info/People/Family.base#Overview", "[[Family]]#Nope", "[[Family]]#Birthdays", "Calendar/Calendar.base#Calendar"))),
                     JSONObject().put("type", "oxidian-calendar-week").put("name", "Today").put("days", 1),
                 ),
             ),
@@ -114,7 +115,8 @@ class CalendarViewsTest {
         val (own, birthdays) = plan.shown!!.sources
         val note = JSONObject().put("fileId", "a").put("path", "Calendar/A.md").put("props", JSONObject().put("Start", "2026-12-18"))
         val records = mapOf(
-            own.subId to record(note),
+            // The same part skipped in both: one line.
+            own.subId to record(note, skipped = listOf("file.fullname == \"Ada.md\"")),
             birthdays.subId to record(skipped = listOf("file.fullname == \"Ada.md\"")),
         )
         val resolved = CalendarViews.resolve(plan, records::get)
@@ -146,10 +148,14 @@ class CalendarViewsTest {
         val unfetched = CalendarViews.resolve(plan) { null }
         assertNull(unfetched.shown)
         assertTrue(unfetched.sources.isEmpty())
-        // Refused (a server that can't run it): the folders, with a line.
+        // Refused: the folders, with a line naming why; "update the server" only for a server before views.
         val refused = CalendarViews.resolve(plan, mapOf(own.subId to JSONObject().put(REFUSED_KEY, "bad-request"))::get)
         assertNull(refused.shown)
-        assertTrue(refused.warnings.any { it.kind == "old-server" })
+        assertTrue(refused.warnings.none { it.kind == "old-server" })
+        assertTrue(refused.warnings.any { it.text == "The phone couldn't load Calendar/Calendar.base › Calendar (the server refused its filter), so it shows the Calendar Folders." })
+        val full = CalendarViews.resolve(plan, mapOf(own.subId to record(), birthdays.subId to JSONObject().put(REFUSED_KEY, "too-large"))::get)
+        assertEquals(listOf(own.subId), full.sources.map { it.source.subId })
+        assertTrue(full.warnings.any { it.text == "Couldn't bring in Family › Birthdays: this phone already has the server's 50 subscriptions." })
         // An answer without `skipped`: a server before views ran the filter strictly. The folders, with a line.
         val strict = CalendarViews.resolve(plan, mapOf(own.subId to JSONObject().put("spec", JSONObject()).put("items", JSONArray()))::get)
         assertNull(strict.shown)

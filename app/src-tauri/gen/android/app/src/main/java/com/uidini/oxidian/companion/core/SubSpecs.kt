@@ -265,6 +265,38 @@ fun viewWindow(names: PropertyNames): String {
     return matches.joinToString(" || ")
 }
 
+/** The properties a view subscription asks for, and those the server's limits leave out. */
+data class ViewProps(
+    /** At most 50, most needed first. */
+    val asked: List<String>,
+    /** Left out: past the 50, or a name longer than the server takes (200 characters); empty when none. */
+    val cut: List<String>,
+)
+
+/**
+ * @description The properties a view asks the server for, ranked as `eventProps` ranks the calendar's, so the
+ * server's 50 keep what most notes use: each field's first and standard names (a location with its
+ * coordinates), then what the view's "Stop at", rules and Colour by read, then the fields' other names in the
+ * view's order.
+ * @param sub - what the view asks for (`viewSubscription`); its `props` are the whole list
+ */
+fun viewProps(sub: ViewSubscription): ViewProps {
+    val ranked = ArrayList<String>()
+    val add = { name: String -> if (ranked.none { it.equals(name, ignoreCase = true) }) ranked.add(name) }
+    val addName = { field: Field, name: String ->
+        add(name)
+        if (field == Field.LOCATION) add(coordinatesOf(name))
+    }
+    for (field in Field.entries) sub.names[field].orEmpty().firstOrNull()?.let { addName(field, it) }
+    for (field in Field.entries) addName(field, field.standard)
+    val names = Field.entries.flatMap { field -> sub.names[field].orEmpty().flatMap { if (field == Field.LOCATION) listOf(it, coordinatesOf(it)) else listOf(it) } }
+        .map { it.lowercase() }.toSet()
+    for (prop in sub.props) if (prop.lowercase() !in names) add(prop)
+    for (prop in sub.props) add(prop)
+    val fits = ranked.filter { it.length <= MAX_PROP_LENGTH }
+    return ViewProps(fits.take(MAX_PROPS), ranked.filter { it.length > MAX_PROP_LENGTH } + fits.drop(MAX_PROPS))
+}
+
 /**
  * @description One calendar view as a subscription: its base's and its own filters, Markdown notes only, and
  * the date window (left out when the view repeats every entry: birthdays start decades ago), the properties
@@ -275,14 +307,15 @@ fun viewWindow(names: PropertyNames): String {
  * @param main - the view the phone shows (its notes come with their text: Ink notes are drawings in it); false
  *   for a brought-in calendar
  * @param zone - the phone's IANA zone
- * → NOTE: a view naming more than 50 properties loses the last ones (its rules' and Colour by's first).
+ * → NOTE: a view naming more than the server's 50 properties asks for the ones that matter most (`viewProps`);
+ *   the snapshot names the rest in a warning line.
  */
 fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String): JSONObject {
     val parts = JSONArray()
     for (part in sub.filter["and"].orEmpty()) parts.put(jsonValue(part))
     parts.put("file.ext == \"md\"")
     if (!sub.repeatsAll) parts.put(viewWindow(sub.names))
-    val props = sub.props.filter { it.length <= MAX_PROP_LENGTH }.take(MAX_PROPS)
+    val props = viewProps(sub).asked
     val spec = JSONObject()
         .put("id", viewSubId(base, view))
         .put("filter", JSONObject().put("and", parts))

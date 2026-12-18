@@ -173,34 +173,55 @@ object CalendarViews {
         return ViewPlan(pref, ShownView(basePath, sub.view, options, viewMode(view), sources), choices, warnings)
     }
 
-    /** @description Whether a stored view answer came from a server that runs views: not refused, and carrying `skipped`. */
-    private fun servedByViews(record: JSONObject): Boolean = !record.has(REFUSED_KEY) && record.has(SKIPPED_KEY)
+    /** @description Why a view subscription was refused, in words, from the server's error code. */
+    private fun refusal(code: String): String = when (code) {
+        "too-large" -> "this phone already has the server's 50 subscriptions"
+        "bad-request" -> "the server refused its filter"
+        else -> "the server answered \"$code\""
+    }
+
+    /**
+     * @description What a stored view answer says about the server: null when it ran the view, else the line to show.
+     * → KEY: a server that runs views answers every lenient subscription with `skipped` (empty when it skipped
+     *   nothing); one before views leaves it out and ran the filter strictly. Only that is "update the server";
+     *   any other refusal (`Core.fetchView`) names its reason.
+     * @param name - the view as the line names it
+     * @param main - the view shown (its line says the folders are shown instead), or one brought in
+     */
+    private fun problem(record: JSONObject, name: String, main: Boolean): ViewWarning? {
+        val refused = record.str(REFUSED_KEY)
+        if (refused != null) {
+            val why = refusal(refused)
+            return ViewWarning("missing", if (main) "The phone couldn't load $name ($why), so it shows the Calendar Folders." else "Couldn't bring in $name: $why.")
+        }
+        if (record.has(SKIPPED_KEY)) return null
+        return if (main) oldServer() else ViewWarning("old-server", "Couldn't bring in $name: this server can't run it; update it.")
+    }
 
     /** @description The line for a server before views. */
     private fun oldServer() = ViewWarning("old-server", "This server can't show calendar views yet; update it. The phone shows the Calendar Folders.")
 
     /**
-     * @description The plan with the stored answers read: the view shown only once its own notes are stored (and
-     * weren't refused); a brought-in calendar refused is left out with a line; each filter part the server
-     * skipped and each property only Obsidian can read gets a line.
-     * → KEY: a server that runs views answers every lenient subscription with `skipped` (empty when it skipped
-     *   nothing); one before views leaves it out and ran the filter strictly. Such an answer counts as refused.
+     * @description The plan with the stored answers read: the view shown only once its own notes are stored by a
+     * server that ran it (`problem`); a brought-in calendar that wasn't is left out with a line; each filter part
+     * the server skipped, each property only Obsidian can read and each property past the server's 50
+     * (`viewProps`) gets a line, each line once.
      * @param record - a subscription's stored record (`spec`, `items`, `skipped`, or `refused`), or null
      */
     fun resolve(plan: ViewPlan, record: (String) -> JSONObject?): ResolvedView {
         val shown = plan.shown ?: return ResolvedView(plan, null, emptyList(), plan.warnings)
         val warnings = ArrayList(plan.warnings)
-        val main = record(shown.sources.first().subId)
-        if (main == null) return ResolvedView(plan, null, emptyList(), warnings)
-        if (!servedByViews(main)) {
-            warnings.add(oldServer())
+        val main = record(shown.sources.first().subId) ?: return ResolvedView(plan, null, emptyList(), warnings)
+        problem(main, "${shown.base} › ${shown.view}", main = true)?.let {
+            warnings.add(it)
             return ResolvedView(plan, null, emptyList(), warnings)
         }
         val sources = ArrayList<SourceItems>()
         for (source in shown.sources) {
             val stored = record(source.subId) ?: continue
-            if (!servedByViews(stored)) {
-                warnings.add(ViewWarning("old-server", "Couldn't bring in ${source.from ?: source.base} › ${source.view}: this server can't run it; update it."))
+            val problem = if (source.from == null) null else problem(stored, "${source.from} › ${source.view}", main = false)
+            if (problem != null) {
+                warnings.add(problem)
                 continue
             }
             val items = stored.optJSONArray("items")
@@ -208,6 +229,11 @@ object CalendarViews {
             for (part in stored.strings(SKIPPED_KEY)) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
             for (id in source.subscription.unsupported) {
                 warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so rules and colours that use it act as if it were empty."))
+            }
+            val cut = viewProps(source.subscription).cut
+            if (cut.isNotEmpty()) {
+                val names = cut.joinToString(", ") { "«$it»" }
+                warnings.add(ViewWarning("unsupported", "The server sends at most 50 properties, so the phone leaves out $names of ${source.view}; what reads them acts as if they were empty."))
             }
         }
         return ResolvedView(plan, shown, sources, warnings.distinct())
