@@ -9,8 +9,9 @@
 	→ KEY: only an edit that is ONE `set-properties` can be undone. A split-off or "this and the following"
 	  also makes a new note, and its file id is the server's to choose (unknown while offline), so undoing
 	  it would leave that note behind.
-	→ KEY: the undo carries `expect` = what the edit wrote, so it's refused (`changed`) rather than
-	  overwriting a change made on another device in the meantime.
+	→ KEY: a value the undo SETS back carries `expect` = what the edit wrote, so it's refused (`changed`)
+	  rather than overwriting a change made on another device in the meantime. A property the edit ADDED is
+	  undone by a plain removal, which the server never checks: a change made elsewhere to it since is lost.
 */
 
 import type { Command } from '../native/contract'

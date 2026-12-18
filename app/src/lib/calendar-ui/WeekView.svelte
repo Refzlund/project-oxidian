@@ -18,6 +18,7 @@
 	import { addDays, addMinutes, daysBetween, weekday, type Day, type NewTimes } from '@oxidian/calendar'
 	import { deadlineOfPlaced } from '../calendar/deadlines'
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
+	import { draggedRange } from '../calendar/moves'
 	import { hourText, timeText, WEEKDAY_SHORT } from '../calendar/format'
 	import { allDayRow, layoutDay, type Block } from '../calendar/time-grid'
 	import InkView from '../components/InkView.svelte'
@@ -76,8 +77,8 @@
 		block: Block | null
 		/** 'press' until it moves or the long press fires ('create' on empty hours). */
 		mode: 'press' | 'move' | 'resize' | 'create' | 'scroll'
-		/** On empty hours: the minute pressed, on the 15-minute grid. */
-		anchor: number
+		/** On empty hours: the minute pressed (where a drag-to-create range starts). */
+		pressed: number
 		timer: ReturnType<typeof setTimeout> | undefined
 	}
 
@@ -102,8 +103,8 @@
 		const target = (e.target as HTMLElement).closest<HTMLElement>('[data-block]')
 		const dayIndex = columnAt(e.clientX)
 		const block = target ? (blocks.get(days[dayIndex])?.find((b) => keyOf(b) === target.dataset.block) ?? null) : null
-		const anchor = Math.min(1425, Math.floor(minutesAt(e.clientY) / 15) * 15)
-		gesture = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, dayIndex, block, mode: 'press', timer: undefined, anchor }
+		const pressed = Math.max(0, Math.min(1440, minutesAt(e.clientY)))
+		gesture = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, dayIndex, block, mode: 'press', timer: undefined, pressed }
 		if (!block) {
 			const started = gesture
 			started.timer = setTimeout(() => {
@@ -111,7 +112,8 @@
 				started.mode = 'create'
 				navigator.vibrate?.(12)
 				columns?.setPointerCapture(started.pointerId)
-				ghost = { key: 'new', dayIndex, top: anchor, bottom: Math.min(1440, anchor + 60), color: 'var(--primary)', title: 'New event' }
+				const range = draggedRange(pressed, pressed)
+				ghost = { key: 'new', dayIndex, top: range.start, bottom: range.end, color: 'var(--primary)', title: 'New event' }
 			}, LONG_PRESS_MS)
 		}
 		if (block) {
@@ -138,9 +140,9 @@
 			return
 		}
 		if (ghost && g.mode === 'create') {
-			// From the minute pressed to the one under the finger, either way, at least 15 minutes.
-			const at = Math.max(0, Math.min(1440, Math.round(minutesAt(e.clientY) / 15) * 15))
-			ghost = at >= g.anchor ? { ...ghost, top: g.anchor, bottom: Math.max(g.anchor + 15, at) } : { ...ghost, top: at, bottom: g.anchor + 15 }
+			// From the minute pressed to the one under the finger, either way; an hour until it has moved.
+			const range = draggedRange(g.pressed, Math.max(0, Math.min(1440, minutesAt(e.clientY))))
+			ghost = { ...ghost, top: range.start, bottom: range.end }
 			return
 		}
 		if (!ghost || !g.block || (g.mode !== 'move' && g.mode !== 'resize')) return

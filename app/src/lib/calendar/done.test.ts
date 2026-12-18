@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { DEFAULT_SETTINGS, propertyNames, readCalendarSettings } from '@oxidian/calendar'
-import { canMarkDone, markDoneCommand } from './done'
+import { canMarkDone, markDoneCommand, markDonePlan } from './done'
 import { entriesOf } from './entries'
 
 const entryOf = (properties: Record<string, unknown>, settings = DEFAULT_SETTINGS) => entriesOf([{ fileId: 'f1', path: 'Calendar/Report.md', properties }], settings)[0]
@@ -27,5 +27,17 @@ describe('marking a deadline done', () => {
 		expect(canMarkDone(entryOf({ Start: '2026-12-11', Deadline: 7 }), state)).toBe(true)
 		expect(canMarkDone(entryOf({ Start: '2026-12-11', Deadline: 7, Repeat: 'every week' }), state)).toBe(false)
 		expect(canMarkDone(entryOf({ Start: '2026-12-11', Deadline: 7 }), null)).toBe(false)
+	})
+})
+
+describe('Undo after Mark done', () => {
+	test('puts back the text the note held, guarded by what Mark done wrote', () => {
+		const { command, undo } = markDonePlan(entryOf({ Start: '2026-12-11', Deadline: 7, Done: 'Waiting' }), names)
+		expect(command.set).toEqual({ Done: 'Done' })
+		expect(undo).toEqual({ t: 'set-properties', fileId: 'f1', set: { Done: 'Waiting' }, expect: { Done: 'Done' } })
+	})
+
+	test('removes a Done the note did not have', () => {
+		expect(markDonePlan(entryOf({ Start: '2026-12-11', Deadline: 7 }), names).undo).toEqual({ t: 'set-properties', fileId: 'f1', remove: ['Done'] })
 	})
 })

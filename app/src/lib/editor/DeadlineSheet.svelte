@@ -5,7 +5,7 @@
 	under it says when the entry starts counting down.
 -->
 <script lang="ts">
-	import { parseDeadline, parts, type Day } from '@oxidian/calendar'
+	import { parseDeadline, type Day } from '@oxidian/calendar'
 	import { deadlineHintText } from '../calendar/deadlines'
 	import Button from '../components/Button.svelte'
 	import Field from '../components/Field.svelte'
@@ -18,11 +18,13 @@
 		/** The entry's start, for the hint: its day and minutes (null when all-day). */
 		start: Day
 		startMinutes: number | null
+		/** The year now, so dates in it leave the year out. */
+		thisYear: number
 		onsave: (text: string) => void
 		onclose: () => void
 	}
 
-	let { open, current, start, startMinutes, onsave, onclose }: Props = $props()
+	let { open, current, start, startMinutes, thisYear, onsave, onclose }: Props = $props()
 	let text = $state('')
 
 	// Each opening starts from the field's value (a week when it has none, as the desktop's Custom does).
@@ -31,7 +33,7 @@
 	})
 
 	const readable = $derived(!!text.trim() && parseDeadline(text.trim()) !== null)
-	const hint = $derived(readable ? deadlineHintText(text, start, startMinutes, parts(start).y) : null)
+	const hint = $derived(readable ? deadlineHintText(text, start, startMinutes, thisYear) : null)
 	const error = $derived(!text.trim() || readable ? null : `"${text.trim()}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours".`)
 </script>
 

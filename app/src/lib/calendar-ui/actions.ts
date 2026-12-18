@@ -10,10 +10,9 @@
 
 import { addDays, deleteOccurrence, PROP, splitOff, type EditScope, type NewTimes, type Occurrence } from '@oxidian/calendar'
 import { editCommands } from '../calendar/commands'
-import { markDoneCommand } from '../calendar/done'
-import { formFromEntry, planUpdate, toEventClock, type EventForm } from '../calendar/edit'
+import { markDonePlan } from '../calendar/done'
 import type { Entry, Placed } from '../calendar/entries'
-import { undoOf } from '../calendar/undo'
+import { planMove } from '../calendar/moves'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import type { Command } from '../native/contract'
@@ -57,15 +56,8 @@ export async function sendAndReport(cmds: readonly Command[], done: string, undo
  * @param scope - for repeating events; ignored for others
  */
 export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope): Promise<boolean> {
-	const { entry, occ } = placed
-	// A drag is the editor with only the times changed, so the same rules apply (splitting off what a
-	// change entry can't hold). The form is in the event's own clock: the drop is converted into it.
-	const before = formFromEntry(entry, occ, app.zone)
-	const start = to.startMinutes === null ? null : toEventClock(entry.event, to.start, to.startMinutes, app.zone)
-	const end = to.endMinutes === null ? null : toEventClock(entry.event, to.end, to.endMinutes, app.zone)
-	const form: EventForm = { ...before, startDay: start?.day ?? to.start, startMinutes: start?.minutes ?? before.startMinutes, endDay: end?.day ?? to.end, endMinutes: end?.minutes ?? before.endMinutes }
-	const plan = planUpdate(entry, occ, before, form, entry.event.rule ? scope : 'all')
-	return sendAndReport(plan.commands, 'Moved', undoOf(plan.commands, entry.item.properties))
+	const plan = planMove(placed, to, scope, app.zone)
+	return sendAndReport(plan.commands, 'Moved', plan.undo)
 }
 
 /**
@@ -73,8 +65,8 @@ export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope):
  * @param entry - a deadline that doesn't repeat (`canMarkDone`)
  */
 export async function markDone(entry: Entry): Promise<boolean> {
-	const command = markDoneCommand(entry, app.names)
-	return sendAndReport([command], `Marked ${entry.event.title.trim() || '(No title)'} done`, undoOf([command], entry.item.properties))
+	const { command, undo } = markDonePlan(entry, app.names)
+	return sendAndReport([command], `Marked ${entry.event.title.trim() || '(No title)'} done`, undo)
 }
 
 /**

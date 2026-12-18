@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
-	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, formatReminder, NO_DEADLINE, parseChange, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
+	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, formatReminder, NO_DEADLINE, parseChange, parseDeadline, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
 	import { deadlineHintText, deadlineLabel } from '#lib/calendar/deadlines.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { dayText, timeText } from '#lib/calendar/format.ts'
@@ -64,6 +64,8 @@
 	const scopeChoices = $derived(SCOPE_CHOICES.filter((c) => !(c.value === 'one' && editor.ruleChanged)))
 	const noteText = $derived(entry?.item.text ? plainPreview(entry.item.text, 220) : '')
 	const deadlineHint = $derived(deadlineHintText(form.deadline, form.startDay, form.allDay ? null : form.startMinutes, thisYear))
+	/** A `Deadline` the note holds that can't be read: kept as written unless changed (the desktop's words). */
+	const deadlineKept = $derived(form.deadline.trim() && !editor.deadlineError && parseDeadline(form.deadline.trim()) === null ? `"${form.deadline.trim()}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours"; it is kept as written.` : null)
 	const deadlineChoices = $derived([
 		{ value: NO_DEADLINE, label: 'Not a deadline', selected: deadlineChoice(form.deadline) === NO_DEADLINE },
 		...DEADLINE_PRESETS.map((p) => ({ ...p, selected: deadlineChoice(form.deadline) === p.value })),
@@ -217,7 +219,7 @@
 			{/if}
 
 			<div class="divider"></div>
-			<Row icon="flag" label={deadlineLabel(form.deadline)} placeholder={!form.deadline.trim()} detail={editor.deadlineError ?? deadlineHint} tone={editor.deadlineError ? 'danger' : 'normal'} onclick={() => (sheet = 'deadline')} />
+			<Row icon="flag" label={deadlineLabel(form.deadline)} placeholder={!form.deadline.trim()} detail={editor.deadlineError ?? deadlineKept ?? deadlineHint} tone={editor.deadlineError || deadlineKept ? 'danger' : 'normal'} onclick={() => (sheet = 'deadline')} />
 
 			<div class="divider"></div>
 			{#if entry}
@@ -310,6 +312,7 @@
 	current={form.deadline}
 	start={form.startDay}
 	startMinutes={form.allDay ? null : form.startMinutes}
+	{thisYear}
 	onsave={(text) => {
 		form.deadline = text
 		sheet = null

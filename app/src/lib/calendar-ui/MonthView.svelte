@@ -15,6 +15,7 @@
 	import { addDays, daysBetween, parts, weekday, type Day, type NewTimes } from '@oxidian/calendar'
 	import { deadlineOfPlaced, mostUrgent } from '../calendar/deadlines'
 	import { byDay, occurrencesIn, type Placed } from '../calendar/entries'
+	import { shiftedByDays } from '../calendar/moves'
 	import { MONTH_SHORT, WEEKDAY_LETTER } from '../calendar/format'
 	import { anchorOf, dominantMonth, indexOfDay, scrollTopOf, visibleWeeks, WEEK_SPAN, weekDay } from '../calendar/month-window'
 	import { calendarView } from '../calendar/view-state.svelte'
@@ -190,9 +191,7 @@
 		ghost = null
 		if (p.mode !== 'drag' || !p.placed || !target || target === p.day) return
 		// The whole occurrence moves by the days between the day grabbed and the day dropped on.
-		const shift = daysBetween(p.day, target)
-		const o = p.placed.occ
-		onmove(p.placed, { start: addDays(o.start, shift), startMinutes: o.startMinutes, end: addDays(o.end, shift), endMinutes: o.endMinutes })
+		onmove(p.placed, shiftedByDays(p.placed.occ, daysBetween(p.day, target)))
 	}
 
 	function cancel(e: PointerEvent) {

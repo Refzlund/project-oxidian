@@ -10,6 +10,7 @@
 import { doneValueFor, prop, PROP, type DeadlineState, type PropertyNames } from '@oxidian/calendar'
 import type { Command } from '../native/contract'
 import type { Entry } from './entries'
+import { undoOf } from './undo'
 
 type SetProperties = Extract<Command, { t: 'set-properties' }>
 
@@ -34,4 +35,15 @@ export function markDoneCommand(entry: Entry, names: PropertyNames): SetProperti
 	// A list's items go back as text: a command can only write lists of text.
 	const written = Array.isArray(value) ? value.map(String) : value
 	return { t: 'set-properties', fileId: entry.item.fileId, set: { [PROP.done]: written }, expect: { [PROP.done]: current ?? null } }
+}
+
+/**
+ * @description Marking an entry done as the phone sends it: the command, and the Undo that puts `Done` back as
+ * the note held it (removed when it had none).
+ * @param entry - the entry (its properties under the standard names)
+ * @param names - the vault's property lists
+ */
+export function markDonePlan(entry: Entry, names: PropertyNames): { command: SetProperties; undo: Command | null } {
+	const command = markDoneCommand(entry, names)
+	return { command, undo: undoOf([command], entry.item.properties) }
 }
