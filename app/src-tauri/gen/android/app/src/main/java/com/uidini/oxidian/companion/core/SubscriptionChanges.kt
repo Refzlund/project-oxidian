@@ -24,10 +24,13 @@ object SubscriptionChanges {
      * @param stored - the stored record (`spec`, `version`, `items`, `overlay`, `full`), or null when there is none
      * @param queueEmpty - no edit waits to be sent (one waiting is shown on the stored items)
      * @param now - the time now, in ms
+     * @param vaultReadable - the vault on this phone is linked and readable: a record whose texts are there
+     *   (`DEDUPED_KEY`, VaultLink.kt) is fetched whole otherwise, so its texts come back
      */
-    fun base(stored: JSONObject?, queueEmpty: Boolean, now: Long): Long? {
+    fun base(stored: JSONObject?, queueEmpty: Boolean, now: Long, vaultReadable: Boolean = false): Long? {
         // A record without `overlay` was written by app 0.1.1, which showed edits without saying so: whole.
         if (stored == null || !queueEmpty || stored.optBoolean("overlay", true)) return null
+        if (stored.optBoolean(DEDUPED_KEY) && !vaultReadable) return null
         if (now - stored.optLong("full", 0L) > WHOLE_EVERY_MS) return null
         if (stored.optJSONArray("items") == null) return null
         val version = stored.opt("version") as? Number ?: return null

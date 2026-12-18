@@ -46,6 +46,8 @@ object VaultInstaller {
     data class Written(
         /** The vault folder's name, which is its name in Obsidian. */
         val folder: String,
+        /** The vault folder's document id in the picked tree, for reading note texts from it later (VaultLink.kt). */
+        val folderId: String,
         /** Where it is, for people (`Documents/Family`). */
         val location: String,
         /** Its absolute path, or null when the picked folder isn't on the phone's own storage. */
@@ -203,6 +205,7 @@ object VaultInstaller {
         val folder = docs.displayName(folderId) ?: name
         return Written(
             folder = folder,
+            folderId = folderId,
             location = vaultLocation(tree.authority, rootId, folder),
             path = primaryStoragePath(tree.authority, rootId)?.let { "$it/$folder" },
         )

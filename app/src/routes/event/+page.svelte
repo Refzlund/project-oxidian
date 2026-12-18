@@ -21,6 +21,7 @@
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
 	import IconButton from '#lib/components/IconButton.svelte'
 	import NoteText from '#lib/components/NoteText.svelte'
+	import { noteTextOf } from '#lib/note/note-text.svelte.ts'
 	import { renderNote } from '#lib/note/render.ts'
 	import Row from '#lib/components/Row.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
@@ -34,6 +35,8 @@
 	// As shown, else as a Calendar Folders note: a reminder or widget may open one the calendar view leaves out.
 	const entry = $derived(app.entryById(id))
 	const event = $derived(entry?.event ?? null)
+	// The note's text: the snapshot's, else read when shown (a vault linked on this phone sends events without theirs).
+	const note = noteTextOf(() => entry?.item)
 	// Opened without a repetition (a notification for the event itself): show the next one.
 	const occ = $derived(entry ? (original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) : null)
 
@@ -133,7 +136,7 @@
 
 		{#if deadline}
 			{@const done = canMarkDone(entry, deadline) && !readOnly ? () => void markDone(entry) : null}
-			<DeadlineBlock {deadline} color={entry.color} text={entry.item.text} ondone={done} onnewdate={readOnly ? null : () => void goto(editHref)} />
+			<DeadlineBlock {deadline} color={entry.color} text={note.text} ondone={done} onnewdate={readOnly ? null : () => void goto(editHref)} />
 		{/if}
 
 		<div class="rows">
@@ -157,9 +160,9 @@
 		</div>
 
 		<!-- The text starts with the frontmatter, so test what would be SHOWN: an event note with only properties drew an empty box. -->
-		{#if entry.item.text && renderNote(entry.item.text).length}
+		{#if note.text && renderNote(note.text).length}
 			<section class="notes" aria-label="Notes">
-				<NoteText text={entry.item.text} />
+				<NoteText text={note.text} />
 			</section>
 		{/if}
 

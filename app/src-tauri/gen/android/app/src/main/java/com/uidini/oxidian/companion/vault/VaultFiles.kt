@@ -122,6 +122,29 @@ fun primaryStoragePath(authority: String?, treeDocumentId: String): String? {
 }
 
 /**
+ * @description Where a picked folder is, in words for people: its place on the phone's own storage
+ * (`Documents/Family`), else its name.
+ * @param authority - the picked tree's authority
+ * @param treeDocumentId - `DocumentsContract.getTreeDocumentId` of the picked tree (the folder itself)
+ * @param name - the folder's name, for anywhere else
+ */
+fun folderLocation(authority: String?, treeDocumentId: String, name: String): String {
+    val path = primaryStoragePath(authority, treeDocumentId) ?: return name
+    return path.removePrefix(PRIMARY_ROOT).trim('/').ifEmpty { name }
+}
+
+/**
+ * @description The phone's own storage's document id for an absolute path on it (`/storage/emulated/0/Documents/Family`
+ * → `primary:Documents/Family`), for starting the folder picker there; null for a path elsewhere.
+ */
+fun primaryDocumentId(path: String): String? {
+    if (!path.startsWith("$PRIMARY_ROOT/")) return null
+    val relative = path.removePrefix("$PRIMARY_ROOT/").trim('/')
+    if (relative.isEmpty() || relative.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+    return "primary:$relative"
+}
+
+/**
  * @description Where a vault folder is, in words for people: the picked folder's place on the phone's storage
  * and the vault's name (`Documents/Vaults/Family`), or only the vault's name elsewhere.
  * @param authority - the picked tree's authority

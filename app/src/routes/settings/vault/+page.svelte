@@ -1,6 +1,6 @@
 <!--
-	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), and
-	Unpair, which asks first.
+	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), the
+	vault on this phone the app reads note texts from (Use the vault on this phone, Stop), and Unpair, which asks first.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -8,9 +8,10 @@
 	import { dayOfDate } from '#lib/calendar/now.ts'
 	import Button from '#lib/components/Button.svelte'
 	import Sheet from '#lib/components/Sheet.svelte'
-	import { call } from '#lib/native/index.ts'
+	import { call, failureText } from '#lib/native/index.ts'
 	import { commandErrorText, notices } from '#lib/notices.svelte.ts'
 	import { lastWakeText } from '#lib/settings/push-timing.ts'
+	import { vaultLinkLine } from '#lib/settings/vault-link.ts'
 	import { askPermission } from '#lib/settings/actions.ts'
 	import SettingRow from '#lib/settings/ui/SettingRow.svelte'
 	import SettingsGroup from '#lib/settings/ui/SettingsGroup.svelte'
@@ -19,7 +20,9 @@
 	import { app } from '#lib/state.svelte.ts'
 
 	const status = $derived(app.status)
+	const link = $derived(status?.vault.link ?? null)
 	let confirmUnpair = $state(false)
+	let linking = $state(false)
 
 	/** "Today 12:31", or Never. */
 	const lastSync = $derived.by(() => {
@@ -44,6 +47,37 @@
 			// REPORT: the sync's error, in a notice.
 			(error) => notices.show(String(error), { tone: 'error' })
 		)
+	}
+
+	/**
+	 * @description Asks for the vault's folder on this phone, then reads note texts from it. Says why not when the
+	 * folder isn't this vault (or can't be read).
+	 */
+	async function useVault() {
+		linking = true
+		try {
+			const result = await call('linkVault', {})
+			if (result.state === 'linked') notices.show('Notes are read from the vault on this phone')
+		} catch (error) {
+			// REPORT: the native side's words (another vault, not synced yet, can't be read); nothing changed.
+			console.error('[oxidian-companion] linking the vault on this phone failed', error)
+			notices.show(failureText(error), { tone: 'error' })
+		} finally {
+			linking = false
+			await app.reload(false)
+		}
+	}
+
+	/** @description Stops reading note texts from the vault folder: the phone fetches and keeps them again. */
+	async function stopUsingVault() {
+		try {
+			app.status = await call('unlinkVault', {})
+			await app.reload(false)
+		} catch (error) {
+			// REPORT: said in a notice; the folder stays linked.
+			console.error('[oxidian-companion] unlinking the vault on this phone failed', error)
+			notices.show(failureText(error), { tone: 'error' })
+		}
 	}
 
 	/**
@@ -78,6 +112,19 @@
 					action="Fix"
 					onaction={() => void askPermission('unrestricted')}
 				/>
+			{/if}
+		</SettingsGroup>
+
+		<SettingsGroup
+			title="Obsidian on this phone"
+			footer={link ? null : 'When the vault is also in Obsidian on this phone, the app can read notes from its folder instead of keeping its own copies. Changes still go through the server.'}
+		>
+			{#if link}
+				{@const line = vaultLinkLine(link)}
+				<SettingRow icon="folder" label={link.folder} detail={line.text} tone={line.tone} onclick={link.state === 'lost' ? () => void useVault() : undefined} />
+				<SettingRow label="Stop reading notes from this folder" onclick={() => void stopUsingVault()} />
+			{:else}
+				<SettingRow icon="folder" label={linking ? 'Choosing the folder…' : 'Use the vault on this phone'} detail="Pick the vault’s folder once" onclick={linking ? undefined : () => void useVault()} />
 			{/if}
 		</SettingsGroup>
 

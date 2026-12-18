@@ -153,8 +153,10 @@ class CalendarModel(
          * @param items - the calendar subscription's items (`fileId`, `path`, `props`, `text`)
          * @param sources - the Bases calendar view shown: its own notes first, then each brought-in calendar's
          *   (`ResolvedView.sources`); empty in folder mode, where `shown` is `events`
+         * @param inkTexts - Ink notes' texts by file id, for items that come without one (the vault on this phone is
+         *   linked: `Core.inkTexts`)
          */
-        fun from(calendarsProps: JSONObject?, items: List<JSONObject>, sources: List<SourceItems> = emptyList()): CalendarModel {
+        fun from(calendarsProps: JSONObject?, items: List<JSONObject>, sources: List<SourceItems> = emptyList(), inkTexts: Map<String, String> = emptyMap()): CalendarModel {
             val settings = readCalendarSettings(calendarsProps?.let(::propsFromJsonObject))
             val names = propertyNames(settings.propertyNames)
             val events = ArrayList<CalendarEntry>()
@@ -167,7 +169,7 @@ class CalendarModel(
                 val props = item.optJSONObject("props")?.let(::propsFromJsonObject) ?: continue
                 val event = readEventIn(props, noteName(path), names) ?: continue
                 if (event.ink) {
-                    item.str("text")?.let { ink[event.start] = parseInkDay(it) }
+                    (item.str("text") ?: inkTexts[fileId])?.let { ink[event.start] = parseInkDay(it) }
                     continue
                 }
                 events.add(CalendarEntry(fileId, path, event, colorOf(event.color, settings.colorBy?.let { colorValue(Props.get(props, it)) }, settings.defaultColor)))
@@ -212,7 +214,7 @@ class CalendarModel(
         /** The calendar as last read, kept until any of its files changes (`StampedCache`). */
         private val cache = StampedCache(
             stamp = { calendarStamp(Core.store.names(Store.SUB_PREFIX + VIEW_SUB_PREFIX), Core.store::stamp) },
-            read = { from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB), Core.calendarView().sources) },
+            read = { from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB), Core.calendarView().sources, Core.inkTexts()) },
         )
 
         /**
@@ -224,13 +226,15 @@ class CalendarModel(
 
         /**
          * @description The stamp the calendar is cached by: every file it's read from (the Calendars note's, the
-         * calendar's and the bases' subscriptions, the prefs with the calendar shown, and every view
+         * calendar's, the bases' and the Ink notes' subscriptions, the prefs with the calendar shown, and every view
          * subscription), so a change to any reads it again.
+         * → NOTE: an Ink note read from the vault on this phone isn't in it: a drawing changes in the vault only
+         *   with a change the Ink subscription is told of too (VaultLink.kt).
          * @param viewFiles - the stored view subscriptions' file names (`sub-v-…`)
          * @param stampOf - a stored file's stamp (`Store.stamp`)
          */
         fun calendarStamp(viewFiles: List<String> = emptyList(), stampOf: (String) -> String): String =
-            (listOf(CALENDARS_SUB, CALENDAR_SUB, BASES_SUB).map { Store.SUB_PREFIX + it } + Store.PREFS + viewFiles.sorted())
+            (listOf(CALENDARS_SUB, CALENDAR_SUB, BASES_SUB, INK_SUB).map { Store.SUB_PREFIX + it } + Store.PREFS + viewFiles.sorted())
                 .joinToString("|") { "$it=" + stampOf(it) }
     }
 }

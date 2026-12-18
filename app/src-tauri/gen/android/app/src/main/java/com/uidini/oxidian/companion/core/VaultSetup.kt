@@ -14,7 +14,8 @@ import org.json.JSONObject
 	→ KEY: the kept code is a bearer secret: it is stored sealed with the Keystore key (`KeyVault.seal`), never
 	  crosses the bridge, and is dropped once it is inside the installed vault's `.oxidian/join.json`.
 	→ KEY: forgetting the pairing drops the code too, but keeps where the vault was installed: that vault is the
-	  phone's own, whatever the app is paired with.
+	  phone's own, whatever the app is paired with. The linked folder (`linked`, VaultLink.kt) goes: it was trusted
+	  for the pairing being forgotten.
 */
 
 /** What a join code is for, as `<server>/join/<vault>/<code>/info` answers (protocol `JoinInfo`); it never uses the code. */
@@ -142,6 +143,8 @@ data class VaultSetup(
     val pending: PendingVault? = null,
     /** Where the vault was installed; null before. */
     val installed: InstalledVault? = null,
+    /** The vault folder note texts are read from (VaultLink.kt); null when none is linked. */
+    val linked: LinkedVault? = null,
 ) {
     /** @description `ready`, `installed`, `expired` or `none` (see the class note). */
     fun state(now: Long): String = when {
@@ -155,7 +158,10 @@ data class VaultSetup(
     fun keeping(code: PendingVault): VaultSetup = copy(pending = code)
 
     /** @description After installing: the code is inside the vault now, so it's dropped here. */
-    fun installedAt(vault: InstalledVault): VaultSetup = VaultSetup(pending = null, installed = vault)
+    fun installedAt(vault: InstalledVault): VaultSetup = copy(pending = null, installed = vault)
+
+    /** @description With note texts read from this folder (or none, `null`). */
+    fun linking(folder: LinkedVault?): VaultSetup = copy(linked = folder)
 
     /** @description The code can't be used any more (the server said so): shown as expired from now on. */
     fun codeSpent(now: Long): VaultSetup = copy(pending = pending?.copy(expires = minOf(pending.expires, now)))
@@ -164,20 +170,22 @@ data class VaultSetup(
     fun withoutCode(): VaultSetup = copy(pending = null)
 
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
-    fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed)
+    fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null)
 
     /**
      * @description The contract's `VaultSetup`. The code itself is never in it.
      * @param now - ms since epoch, for the state
      * @param obsidian - whether Obsidian is installed on this phone
+     * @param link - whether the linked folder can be read now; null when none is linked
      */
-    fun toJson(now: Long, obsidian: Boolean): JSONObject = JSONObject()
+    fun toJson(now: Long, obsidian: Boolean, link: LinkState? = null): JSONObject = JSONObject()
         .put("state", state(now))
         .put("vaultName", pending?.vaultName ?: JSONObject.NULL)
         .put("by", pending?.by ?: JSONObject.NULL)
         .put("expires", pending?.expires ?: JSONObject.NULL)
         .put("installed", installed?.let { JSONObject().put("folder", it.folder).put("location", it.location).put("path", it.path ?: JSONObject.NULL) } ?: JSONObject.NULL)
         .put("obsidian", obsidian)
+        .put("link", linked?.let { JSONObject().put("state", (link ?: LinkState.WAITING).word).put("folder", it.folder).put("location", it.location) } ?: JSONObject.NULL)
 
     /** @description Everything, for the local file. */
     fun toStored(): JSONObject = JSONObject()
@@ -189,6 +197,7 @@ data class VaultSetup(
             JSONObject().put("folder", it.folder).put("location", it.location).put("path", it.path ?: JSONObject.NULL)
                 .put("server", it.server).put("vault", it.vault).put("at", it.at)
         } ?: JSONObject.NULL)
+        .put("linked", linked?.toStored() ?: JSONObject.NULL)
 
     companion object {
         /** @description Reads the local file; an incomplete part reads as absent. */
@@ -214,7 +223,7 @@ data class VaultSetup(
                     at = i.long("at") ?: 0L,
                 )
             }
-            return VaultSetup(pending, installed)
+            return VaultSetup(pending, installed, LinkedVault.fromStored(json.optJSONObject("linked")))
         }
     }
 }

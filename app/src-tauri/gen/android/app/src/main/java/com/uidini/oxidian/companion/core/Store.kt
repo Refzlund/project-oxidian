@@ -71,6 +71,21 @@ class Store(root: File) {
     }
 
     /**
+     * @description `update` for a file that may well need no change: written only when `change` says it changed
+     * something, so a large file read to be checked isn't written back as it was (which would also make every cache
+     * of it read it again).
+     * @param name - the file
+     * @param change - changes the current contents in place; true when it changed anything
+     * @returns whether it was written (false too when the file doesn't exist)
+     */
+    fun updateIf(name: String, change: (JSONObject) -> Boolean): Boolean = synchronized(lock) {
+        val json = readJson(name) ?: return@synchronized false
+        if (!change(json)) return@synchronized false
+        writeJson(name, json)
+        true
+    }
+
+    /**
      * @description A stamp that changes whenever a file is written or deleted, for caches of what was read
      * from it: this process's own writes are counted, and the file's time and size catch any other.
      */
@@ -113,7 +128,7 @@ class Store(root: File) {
         const val WIDGETS = "widgets"
         /** Scheduled and already-shown reminders. */
         const val ALARMS = "alarms"
-        /** The phone's own vault: a kept join code (sealed) and where the vault was installed (`VaultSetup`). */
+        /** The phone's own vault: a kept join code (sealed), where the vault was installed, and the folder note texts are read from (`VaultSetup`). */
         const val VAULT = "vault"
         /** Prefix of the files holding each subscription's spec and answer. */
         const val SUB_PREFIX = "sub-"

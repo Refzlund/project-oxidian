@@ -55,8 +55,11 @@ data class ViewSource(
     /** Its subscription's id. */
     val subId: String get() = viewSubId(base, view)
 
-    /** @description Its subscription, with text only for the view shown. */
-    fun spec(zone: String): JSONObject = viewSpec(base, view, subscription, from == null, zone)
+    /**
+     * @description Its subscription, with text only for the view shown.
+     * @param text - false while the vault on this phone is linked: no view's notes come with texts
+     */
+    fun spec(zone: String, text: Boolean = true): JSONObject = viewSpec(base, view, subscription, from == null, zone, text)
 }
 
 /** The view shown and what it brings in. */

@@ -101,6 +101,25 @@ export interface VaultSetup {
 	installed: { folder: string; location: string; path: string | null } | null
 	/** Obsidian is installed on this phone. */
 	obsidian: boolean
+	/** The vault folder on this phone note texts are read from (Settings → Vault and sync); null when none is linked. Absent from an older app. */
+	link?: VaultLink | null
+}
+
+/**
+ * The vault folder on this phone the app reads note texts from, instead of keeping copies (Kotlin VaultLink.kt). The
+ * server still picks the calendar's notes and sends their properties; texts are read from the folder while Oxidian
+ * there syncs this vault as this person.
+ */
+export interface VaultLink {
+	/**
+	 * `linked`: texts are read from the folder. Otherwise the app works as without it, texts from the server:
+	 * `waiting` (Oxidian there hasn't joined yet, or is too old to say which vault it syncs), `other` (it syncs another
+	 * vault, or this one as someone else), `lost` (the folder, or the permission to read it, is gone).
+	 */
+	state: 'linked' | 'waiting' | 'other' | 'lost'
+	/** The folder's name, and where it is in words (`Documents/Family`). */
+	folder: string
+	location: string
 }
 
 /** What a join code is for, as the server's join page tells without using it (protocol `JoinInfo`). */
@@ -136,7 +155,10 @@ export interface NoteItem {
 	fileId: string
 	path: string
 	properties: Record<string, unknown>
-	/** The note's text, when the subscription asked for it (Ink notes, Note widget notes). */
+	/**
+	 * The note's text, when the phone has it: Ink notes and Note widget notes always; other events only without a linked
+	 * vault (`VaultSetup.link`), and never a brought-in calendar's. Ask `noteText` for one that has none.
+	 */
 	text?: string
 	/** The address and coordinates a linked `Location` points to, when the person may read it. */
 	linkedLocation?: { address: string; coordinates: { lat: number; lng: number } | null } | null
@@ -399,6 +421,19 @@ export interface NativeMethods {
 	getObsidian: { args: Record<string, never>; result: null }
 	/** Forgets a kept vault code that ran out (hides the notice). */
 	forgetVaultCode: { args: Record<string, never>; result: Status }
+	/**
+	 * Asks for the vault's folder on this phone with Android's folder picker, then reads note texts from it. Rejects
+	 * `other-vault` (another vault, or this one synced as someone else), `not-synced` (Oxidian there hasn't joined, or
+	 * is too old to say), `vault-read` (it can't be read); `cancelled` when no folder was picked.
+	 */
+	linkVault: { args: Record<string, never>; result: { state: 'linked' | 'cancelled'; vault: VaultSetup } }
+	/** Stops reading note texts from the vault folder (texts come from the server again). */
+	unlinkVault: { args: Record<string, never>; result: Status }
+	/**
+	 * One note's text, for a screen showing a note that came without it: from the vault on this phone (or, when that
+	 * lacks it or is behind, the server's, not kept). Without a linked vault only what the phone has; null for none.
+	 */
+	noteText: { args: { fileId: string }; result: { text: string | null } }
 	snapshot: { args: Record<string, never>; result: Snapshot }
 	/** Fetches now; resolves with the new snapshot. */
 	refresh: { args: Record<string, never>; result: Snapshot }

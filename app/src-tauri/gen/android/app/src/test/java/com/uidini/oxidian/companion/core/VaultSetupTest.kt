@@ -46,6 +46,17 @@ class VaultSetupTest {
         assertEquals(VaultSetup(installed = installed), VaultSetup(pending, installed).afterForget())
     }
 
+    /** The folder note texts are read from (VaultLink.kt) was trusted for the pairing: forgetting it drops the link. */
+    @Test
+    fun theLinkedFolderSurvivesInstallingButNotForgettingThePairing() {
+        val linked = LinkedVault("content://com.android.externalstorage.documents/tree/primary%3ADocuments", "primary:Documents/Family", "Family", "Documents/Family", now)
+        val setup = VaultSetup(installed = installed).linking(linked)
+        assertEquals(linked, setup.keeping(pending).installedAt(installed).linked)
+        assertNull(setup.afterForget().linked)
+        assertEquals(installed, setup.afterForget().installed)
+        assertNull(setup.linking(null).linked)
+    }
+
     @Test
     fun codeSpentNeverMovesExpiryLater() {
         val spent = VaultSetup(pending.copy(expires = now - 10)).codeSpent(now)
@@ -70,6 +81,24 @@ class VaultSetupTest {
         assertTrue(contract.getBoolean("obsidian"))
         assertFalse(contract.toString().contains("ZGF0YQ"))
         assertFalse(contract.toString().contains("aXY="))
+        assertTrue("no folder linked", contract.isNull("link"))
+    }
+
+    @Test
+    fun theLinkedFolderReadsBackAndTheContractSaysWhetherItCanBeReadNow() {
+        val linked = LinkedVault("content://x/tree/primary%3ADocuments%2FFamily", "primary:Documents/Family", "Family", "Documents/Family", now)
+        val setup = VaultSetup(installed = installed, linked = linked)
+        assertEquals(setup, VaultSetup.fromStored(JSONObject(setup.toStored().toString())))
+        val link = setup.toJson(now, obsidian = true, link = LinkState.OTHER).getJSONObject("link")
+        assertEquals("other", link.getString("state"))
+        assertEquals("Family", link.getString("folder"))
+        assertEquals("Documents/Family", link.getString("location"))
+        // Not looked at yet: it can't vouch, so it reads as waiting.
+        assertEquals("waiting", setup.toJson(now, obsidian = true).getJSONObject("link").getString("state"))
+        // The tree (a permission's address) never crosses to the webview.
+        assertFalse(setup.toJson(now, true, LinkState.LINKED).toString().contains("content://"))
+        // An incomplete stored link reads as none.
+        assertNull(VaultSetup.fromStored(JSONObject().put("linked", JSONObject().put("tree", "content://x"))).linked)
     }
 
     @Test

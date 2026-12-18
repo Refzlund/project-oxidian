@@ -17,6 +17,7 @@
 	  join      a join link was redeemed: a code for the phone's vault is kept (Install the vault…)
 	  vault     the phone's vault is installed (Open Obsidian)
 	  obsidian  Obsidian is installed on the phone
+	  linked    the vault on the phone is linked: events come without their texts, read with `noteText`
 	  skipped   the server left out a filter of the shown calendar view (its warning line)
 	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
 	("person" in the code invites someone new, "expired" in it is refused).
@@ -44,7 +45,7 @@ import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote,
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
 import { isJoinLink } from '../join-link'
-import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetKind, WidgetOptions } from './contract'
+import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultLink, VaultSetup, WidgetKind, WidgetOptions } from './contract'
 import { mockId, seedBases, seedCalendars, seedEvents, seedNotes, seedPeople } from './mock-seed'
 import { DEADLINE_DEFAULTS } from '../settings/widget-options'
 
@@ -66,7 +67,7 @@ interface MockState {
 	prefs: Prefs
 	permissions: { notifications: boolean; exactAlarms: boolean; fullScreen: boolean; unrestricted: boolean }
 	updated: number
-	/** The phone's own vault: a kept code (without the code itself), where it was installed, and whether Obsidian is there. */
+	/** The phone's own vault: a kept code (without the code itself), where it was installed, whether Obsidian is there, and a linked folder. */
 	vault: MockVault
 }
 
@@ -75,6 +76,8 @@ interface MockVault {
 	pending: { vaultName: string; by: string; expires: number } | null
 	installed: { folder: string; location: string; path: string | null } | null
 	obsidian: boolean
+	/** The folder note texts are read from (Kotlin's `linked`, with its state); absent from an older stored mock. */
+	link?: VaultLink | null
 }
 
 const switches = new Set(typeof location === 'undefined' ? [] : (new URLSearchParams(location.search).get('mock') ?? '').split(',').filter(Boolean))
@@ -97,12 +100,13 @@ function seed(): MockState {
 	}
 }
 
-/** The vault as the switches ask: `join` a kept code, `vault` an installed vault, `obsidian` Obsidian installed. */
+/** The vault as the switches ask: `join` a kept code, `vault` an installed vault, `obsidian` Obsidian installed, `linked` its folder linked. */
 function seedVault(): MockVault {
 	return {
 		pending: switches.has('join') ? { vaultName: 'Family', by: 'Arthur', expires: Date.now() + 86_400_000 } : null,
 		installed: switches.has('vault') ? { folder: 'Family', location: 'Documents/Family', path: '/storage/emulated/0/Documents/Family' } : null,
-		obsidian: switches.has('obsidian')
+		obsidian: switches.has('obsidian'),
+		link: switches.has('linked') ? { state: 'linked', folder: 'Family', location: 'Documents/Family' } : null
 	}
 }
 
@@ -114,7 +118,7 @@ function load(): MockState {
 		const state = JSON.parse(raw) as MockState
 		if (switches.has('unpaired')) state.paired = false
 		// Stored before the mock knew of the phone's vault, or asked for by a switch.
-		if (!state.vault || switches.has('join') || switches.has('vault')) state.vault = seedVault()
+		if (!state.vault || switches.has('join') || switches.has('vault') || switches.has('linked')) state.vault = seedVault()
 		// Stored before the mock knew of calendar views.
 		state.bases ??= seedBases()
 		state.people ??= seedPeople(nowParts().today)
@@ -211,8 +215,19 @@ function vaultSetup(): VaultSetup {
 		by: pending?.by ?? null,
 		expires: pending?.expires ?? null,
 		installed: installed ? { ...installed } : null,
-		obsidian
+		obsidian,
+		link: state.vault.link ? { ...state.vault.link } : null
 	}
+}
+
+/** Whether event texts are read from the linked vault (Kotlin then sends events without them, Ink notes' aside). */
+const vaultLinked = () => state.vault.link?.state === 'linked'
+
+/** A note as Kotlin sends it while the vault is linked: without its text, unless it's an Ink note. */
+function asLinked(item: NoteItem): NoteItem {
+	if (!vaultLinked() || item.properties.Ink === true) return item
+	const { text: _text, ...rest } = item
+	return rest
 }
 
 function snapshot(): Snapshot {
@@ -225,7 +240,9 @@ function snapshot(): Snapshot {
 		// A Note widget's note always comes with its text (`setNoteWidget` subscribes it so).
 		if (note) notes[id] = { ...note, text: note.text ?? '' }
 	}
-	return structuredClone({ events: state.events, calendar: mockCalendar(calendars), calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
+	const calendar = mockCalendar(calendars)
+	const shown = calendar.shown && { ...calendar.shown, sources: calendar.shown.sources.map((s) => ({ ...s, items: s.items.map(asLinked) })) }
+	return structuredClone({ events: state.events.map(asLinked), calendar: { ...calendar, shown }, calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
 }
 
 /** The base `auto` shows the first calendar view of (Kotlin `AUTO_BASE`). */
@@ -497,6 +514,20 @@ const handlers: Handlers = {
 		save()
 		return status()
 	},
+	// The browser has no folder picker to stand in for: the installed vault's folder (or Documents/Family) is "picked".
+	linkVault: () => {
+		const folder = state.vault.installed?.folder ?? 'Family'
+		state.vault.link = { state: 'linked', folder, location: state.vault.installed?.location ?? `Documents/${folder}` }
+		save()
+		return { state: 'linked', vault: vaultSetup() }
+	},
+	unlinkVault: () => {
+		state.vault.link = null
+		save()
+		return status()
+	},
+	// The mock's notes are its "vault": what Kotlin would read from the folder.
+	noteText: ({ fileId }) => ({ text: allNotes().find((n) => n.fileId === fileId)?.text ?? null }),
 	snapshot,
 	refresh: () => {
 		save()

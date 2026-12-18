@@ -78,6 +78,7 @@ export const SEARCH_ENTRIES: readonly SearchEntry[] = [
 	{ label: ADD_A_WIDGET, page: 'widgets', group: ADD_A_WIDGET, words: 'home screen place new' },
 	{ label: 'Paired vault', page: 'vault', group: 'Paired vault', words: 'device phone server pairing obsidian' },
 	{ label: 'Last synced', page: 'vault', group: 'Paired vault', words: 'sync now refresh push google delayed updates' },
+	{ label: 'Use the vault on this phone', page: 'vault', group: 'Obsidian on this phone', words: 'obsidian mobile folder duplicates copies storage space link read notes' },
 	{ label: 'Unpair this phone', page: 'vault', words: 'disconnect remove forget sign out' },
 	{ label: 'Check for updates', page: 'about', group: 'Updates', words: 'version update install new release', directOnly: true },
 	{ label: 'Donate', page: 'about', group: 'Support the app', words: 'support pay money', directOnly: true },

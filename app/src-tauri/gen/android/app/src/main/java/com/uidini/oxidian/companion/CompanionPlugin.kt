@@ -36,6 +36,7 @@ import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.update.Updater
 import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
 import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.primaryDocumentId
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -175,8 +176,9 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun installVault(invoke: Invoke) {
+        // Persistable: the app keeps reading the vault's notes from it afterwards (Core.installVault, VaultLink.kt).
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
         )
         // The picker starts in Documents, where Obsidian's own vaults usually are.
         pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "primary:Documents"))
@@ -237,6 +239,44 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     /** @description Forgets a kept vault code that ran out; resolves with the new status. */
     @Command
     fun forgetVaultCode(invoke: Invoke) = run(invoke) { invoke.ok(Core.forgetVaultCode()) }
+
+    /**
+     * @description Asks for the vault's folder with Android's folder picker (starting at the installed vault, else in
+     * Documents), then reads note texts from it (`Core.linkVault`); resolves `{state: 'linked', vault}`, or
+     * `{state: 'cancelled', vault}` when no folder was picked.
+     */
+    @Command
+    fun linkVault(invoke: Invoke) {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val start = Core.vaultSetup().installed?.path?.let(::primaryDocumentId) ?: "primary:Documents"
+        pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, start))
+        activity.runOnUiThread {
+            try {
+                startActivityForResult(invoke, pick, "linkFolderPicked")
+            } catch (e: ActivityNotFoundException) {
+                invoke.reject("This phone has no folder picker.", "no-app")
+            }
+        }
+    }
+
+    /** @description The folder picker closed: links the picked folder, or resolves as cancelled. */
+    @ActivityCallback
+    private fun linkFolderPicked(invoke: Invoke, result: ActivityResult) = run(invoke) {
+        val tree = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || tree == null) {
+            invoke.ok(JSONObject().put("state", "cancelled").put("vault", Core.vaultJson()))
+            return@run
+        }
+        invoke.ok(JSONObject().put("state", "linked").put("vault", Core.linkVault(tree)))
+    }
+
+    /** @description Stops reading note texts from the vault folder; resolves with the new status. */
+    @Command
+    fun unlinkVault(invoke: Invoke) = run(invoke) { invoke.ok(Core.unlinkVault()) }
+
+    /** @description One note's text for a screen (`Core.noteText`): `{text}`, null when there's none to show. */
+    @Command
+    fun noteText(invoke: Invoke) = run(invoke) { invoke.ok(Core.noteText(invoke.text("fileId"))) }
 
     /** @description A live connection's address for the open app (contract `liveSocket`). */
     @Command

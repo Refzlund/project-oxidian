@@ -1,0 +1,5 @@
+---
+"@oxidian/app": patch
+---
+
+When your vault is also in Obsidian on the phone, the app can now read notes from it instead of keeping its own copies. Turn it on in Settings → Vault and sync → "Use the vault on this phone" and pick the vault's folder once; a vault the app installs itself is used this way as soon as Oxidian in it has joined. The app checks that the folder really is your vault, synced as you, and refuses another one. The calendar then downloads only the properties it needs; an event's note text is read from the vault when you open the event, and fetched from the server only when the vault doesn't have the note yet or is behind. Handwriting and Note widget notes still arrive from the server the moment they change (so a to-do ticked on the computer shows at once), but the app keeps their text only while the vault on the phone hasn't caught up. Edits still go through the server. "Stop reading notes from this folder" goes back to keeping copies, and so does the app by itself if the folder or its permission goes away. Without a vault on the phone nothing changes.

@@ -22,7 +22,9 @@ import java.util.Base64
 	  • the Calendars note itself (its settings, and the old `Calendars` list a vault set up before
 	    named calendars were dropped still reads its defaults from);
 	  • one per note shown on a Note widget, with its text;
-	  • the bases, and one per Bases calendar view shown (see "A Bases calendar view" below).
+	  • the bases, and one per Bases calendar view shown (see "A Bases calendar view" below);
+	  • while the vault on this phone is linked (VaultLink.kt): the calendar and its views WITHOUT texts, and
+	    the Ink notes with theirs (`inkSpec`).
 
 	→ KEY: the filters are the Bases filter subset of packages/filters: `&&`/`||`, never `and`/`or`.
 	→ KEY: the calendar's question follows the vault's `Property Names` (from the Calendars note): a note
@@ -129,11 +131,38 @@ fun locationProps(names: PropertyNames): List<String>? {
  * @param names - the vault's property lists (`propertyNames(settings.propertyNames)`)
  * @param zone - the phone's IANA zone, such as `Europe/Copenhagen`
  * @param colorBy - the Calendars note's `Color By` (`settings.colorBy`), asked for too
+ * @param text - with the notes' texts; false while the vault on this phone is linked (its texts are read there,
+ *   the Ink notes' come with `inkSpec`)
  */
-fun calendarSpec(folders: List<String>, names: PropertyNames, zone: String, colorBy: String? = null): JSONObject {
-    val spec = JSONObject().put("id", CALENDAR_SUB).put("filter", calendarFilter(folders, names)).put("props", JSONArray(eventProps(names, colorBy))).put("text", true)
+fun calendarSpec(folders: List<String>, names: PropertyNames, zone: String, colorBy: String? = null, text: Boolean = true): JSONObject {
+    val spec = JSONObject().put("id", CALENDAR_SUB).put("filter", calendarFilter(folders, names)).put("props", JSONArray(eventProps(names, colorBy)))
+    if (text) spec.put("text", true)
     locationProps(names)?.let { spec.put("locationProps", JSONArray(it)) }
     return withZone(spec, zone)
+}
+
+/** The Ink notes subscription's id (only while the vault on this phone is linked). */
+const val INK_SUB = "ink"
+
+/**
+ * @description The Ink notes subscription, while the vault on this phone is linked: every Ink note (any listed Ink
+ * name set) starting at most 400 days back, anywhere a calendar or view may show it, with its text and no
+ * properties (the calendar and view subscriptions bring those). Its texts are kept only where the vault's copy
+ * differs (VaultLink.kt): asked for at all so a drawing changed elsewhere, or by this phone's own `ink` command,
+ * reaches the widgets while Obsidian on the phone is closed.
+ * @param names - the vault's property lists
+ * @param zone - the phone's IANA zone
+ * @example inkSpec(DEFAULT_NAMES, "Europe/Copenhagen").getString("filter") == "(Ink) && (Start >= today() - \"400d\")"
+ */
+fun inkSpec(names: PropertyNames, zone: String): JSONObject {
+    val build = { inks: List<String>, starts: List<String> ->
+        "(${inks.joinToString(" || ", transform = ::filterProp)}) && (${starts.joinToString(" || ") { "${filterProp(it)} >= today() - \"400d\"" }})"
+    }
+    val ends = { f: Field -> askable(names, f).let { l -> listOfNotNull(l.firstOrNull(), f.standard).distinct() } }
+    val full = build(askable(names, Field.INK).ifEmpty { listOf(Field.INK.standard) }, askable(names, Field.START).ifEmpty { listOf(Field.START.standard) })
+    // → GOTCHA: as `calendarFilter`: a filter over 4000 characters is refused, so very long lists keep their ends.
+    val filter = if (full.length <= MAX_FILTER_LENGTH) full else build(ends(Field.INK), ends(Field.START))
+    return withZone(JSONObject().put("id", INK_SUB).put("filter", filter).put("text", true), zone)
 }
 
 /** @description The Calendars note subscription (properties only). */
@@ -173,7 +202,8 @@ fun withZone(spec: JSONObject, zone: String): JSONObject {
 }
 
 /**
- * @description A Note widget's subscription: one note by path, with its text.
+ * @description A Note widget's subscription: one note by path, with its text (while the vault on this phone is
+ * linked, kept only where the vault's copy differs: VaultLink.kt).
  * @param fileId - the note's id (names the subscription, so the same note on two widgets is fetched once)
  * @param path - where the note is now
  */
@@ -184,7 +214,22 @@ fun noteSpec(fileId: String, path: String, zone: String): JSONObject =
  * @description A Note widget subscription's id: `n-` and a hash of the file id, because ids are at most 64
  * characters and a file id may already be 64.
  */
-fun noteSubId(fileId: String): String = hashedId("n-", fileId)
+fun noteSubId(fileId: String): String = hashedId(NOTE_SUB_PREFIX, fileId)
+
+/** A Note widget subscription's id starts with this. */
+const val NOTE_SUB_PREFIX = "n-"
+
+/** The id of the subscription that fetches one note's text for a screen and is dropped at once (`noteTextSpec`). */
+const val NOTE_TEXT_SUB = "note-text"
+
+/**
+ * @description One note's text, for the event page while the vault on this phone is linked and lacks the note (or
+ * holds an older copy): registered, answered and dropped at once, so nothing is kept (`Core.noteText`). One id for
+ * all, so a drop that fails leaves at most one behind.
+ * @param path - where the note is
+ */
+fun noteTextSpec(path: String, zone: String): JSONObject =
+    withZone(JSONObject().put("id", NOTE_TEXT_SUB).put("filter", "file.path == ${filterString(path)}").put("text", true), zone)
 
 /** @description A subscription id: `prefix` and the first 24 characters of `key`'s SHA-256, base64url. */
 private fun hashedId(prefix: String, key: String): String {
@@ -315,10 +360,11 @@ fun viewProps(sub: ViewSubscription): ViewProps {
  * @param main - the view the phone shows (its notes come with their text: Ink notes are drawings in it); false
  *   for a brought-in calendar
  * @param zone - the phone's IANA zone
+ * @param text - false while the vault on this phone is linked: the main view's notes come without texts too
  * → NOTE: a view naming more than the server's 50 properties asks for the ones that matter most (`viewProps`);
  *   the snapshot names the rest in a warning line.
  */
-fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String): JSONObject {
+fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String, text: Boolean = true): JSONObject {
     val parts = JSONArray()
     for (part in sub.filter["and"].orEmpty()) parts.put(jsonValue(part))
     parts.put("file.ext == \"md\"")
@@ -329,7 +375,7 @@ fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, z
         .put("filter", JSONObject().put("and", parts))
         .put("props", JSONArray(props))
         .put(LENIENT_KEY, true)
-    if (main) spec.put("text", true)
+    if (main && text) spec.put("text", true)
     locationProps(sub.names)?.let { spec.put("locationProps", JSONArray(it)) }
     return withZone(spec, zone)
 }

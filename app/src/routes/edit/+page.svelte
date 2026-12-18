@@ -31,6 +31,7 @@
 	import PauseSheet from '#lib/editor/PauseSheet.svelte'
 	import ZoneSheet from '#lib/editor/ZoneSheet.svelte'
 	import { call } from '#lib/native/index.ts'
+	import { noteTextOf } from '#lib/note/note-text.svelte.ts'
 	import { plainPreview } from '#lib/note/render.ts'
 	import { app } from '#lib/state.svelte.ts'
 
@@ -66,7 +67,9 @@
 	const repeatList = $derived(repeatChoices(form.startDay))
 	const repeatLabel = $derived(form.repeat ? (repeatList.find((c) => c.value === form.repeat)?.label ?? form.repeat) : 'Don’t repeat')
 	const scopeChoices = $derived(SCOPE_CHOICES.filter((c) => !(c.value === 'one' && editor.ruleChanged)))
-	const noteText = $derived(entry?.item.text ? plainPreview(entry.item.text, 220) : '')
+	// The note's text: the snapshot's, else read when shown (a vault linked on this phone sends events without theirs).
+	const itemText = noteTextOf(() => entry?.item)
+	const noteText = $derived(itemText.text ? plainPreview(itemText.text, 220) : '')
 	const deadlineHint = $derived(deadlineHintText(form.deadline, form.startDay, form.allDay ? null : form.startMinutes, thisYear))
 	/** A `Deadline` the note holds that can't be read: kept as written unless changed (the desktop's words). */
 	const deadlineKept = $derived(form.deadline.trim() && !editor.deadlineError && parseDeadline(form.deadline.trim()) === null ? `"${form.deadline.trim()}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours"; it is kept as written.` : null)

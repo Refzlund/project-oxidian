@@ -34,11 +34,12 @@ class StampedCacheTest {
 
     @Test
     fun `the calendar's stamp covers every file it is read from`() {
-        val stamps = mutableMapOf("sub-calendars" to "x", "sub-calendar" to "y", "sub-bases" to "b", "prefs" to "p", "sub-v-one" to "v")
+        val stamps = mutableMapOf("sub-calendars" to "x", "sub-calendar" to "y", "sub-bases" to "b", "sub-ink" to "i", "prefs" to "p", "sub-v-one" to "v")
         var last = CalendarModel.calendarStamp(listOf("sub-v-one")) { stamps.getValue(it) }
         // Each file it reads, written, reads the calendar again: the Calendars note, the folders' notes, the bases,
-        // the prefs (the calendar shown) and a view's notes.
-        for (file in listOf("sub-calendars", "sub-calendar", "sub-bases", "prefs", "sub-v-one")) {
+        // the Ink notes (their texts, while the vault on the phone is linked), the prefs (the calendar shown) and a
+        // view's notes.
+        for (file in listOf("sub-calendars", "sub-calendar", "sub-bases", "sub-ink", "prefs", "sub-v-one")) {
             stamps[file] = stamps.getValue(file) + "2"
             val now = CalendarModel.calendarStamp(listOf("sub-v-one")) { stamps.getValue(it) }
             assertNotEquals(file, last, now)
