@@ -2,7 +2,7 @@
 	@component
 	The schedule (Google's schedule view): upcoming days with their events, today first with the
 	red now-line between what's over and what's next. Days without events are left out; a week
-	heading marks each new week. Scrolling down loads more days; "Show past" loads earlier ones.
+	heading marks each new week (unless the calendar view shown turns them off). Scrolling down loads more days; "Show past" loads earlier ones.
 	Overdue deadlines lead today, wherever their day was (as the desktop's agenda lists them first).
 -->
 <script lang="ts">
@@ -60,8 +60,12 @@
 		})
 	}
 
+	/** The week headings: the shown calendar view's choice, always in folder mode. */
+	const headings = $derived(app.calendar?.shown?.weekHeadings ?? true)
+
 	/** The week heading shown before `day`, when it starts a new week in the list. */
 	function weekHeading(index: number): string | null {
+		if (!headings) return null
 		const day = days[index][0]
 		const week = isoWeek(day)
 		if (index > 0) {

@@ -3,8 +3,9 @@
 	   Standard names ↔ the note's own
 	──────────────────────────────
 	The vault's `Property Names` lists say which property each calendar field is read from (`Start` may be
-	`Start Date` in one vault, `Due` in another; see packages/calendar/src/property-names.ts). The app reads
-	every note through those lists ONCE, at the door, and writes through them ONCE, at the door out:
+	`Start Date` in one vault, `Due` in another; see packages/calendar/src/property-names.ts), and a calendar
+	view may list its own over them (a Birthdays view: `Start` from `Date of Birth`). The app reads every note
+	through its lists ONCE, at the door, and writes through the SAME lists ONCE, at the door out:
 
 	  in   `readNote`: a snapshot note's properties under the standard names (`canonical`), so every reader
 	       (`readEvent`, `formFromEntry`, `expectFor`, the engine's edits) keeps reading `PROP.x`.
@@ -13,7 +14,8 @@
 
 	→ KEY: the server's `changed` refusal names the properties as the command did (the note's own keys);
 	  `toNoteCommand`'s `result` turns them back, so the editor's conflict code compares like with like.
-	→ GOTCHA: a NEW note (add-note: a new event, quick add, a split-off) takes the lists' FIRST names, even
+	→ GOTCHA: a NEW note (add-note: a new event, quick add, a split-off) takes the shown view's lists' (else
+	  the vault's) FIRST names, even
 	  a split-off of a note that used a later alias: the engine copies it in standard names, and the
 	  command carries no link back to the note it came from.
 	→ NOTE: only calendar notes are renamed. A `set-properties` on a note that isn't one (the Calendars
@@ -39,16 +41,21 @@ export function readNote(item: NoteItem, names: PropertyNames): { item: NoteItem
 	return { item: { ...item, properties: c.properties }, keys: c.keys }
 }
 
+/** How one calendar note is written: its own keys, and the lists it was read with (the vault's, or its view's). */
+export interface NoteNames {
+	keys: NoteKeys
+	names: PropertyNames
+}
+
 /**
- * @description The own keys of every calendar note of the snapshot (a note with a start under any listed
- * name), by file id: what `toNoteCommand` renames a `set-properties` with.
+ * @description How every entry shown is written, by file id: what `toNoteCommand` renames a `set-properties`
+ * with. A note shown twice (by the view and by a calendar it brings in) is written as the first to show it
+ * reads it, as the screens show it.
+ * @param entries - the entries shown, in order (`AppState.entries`)
  */
-export function keysByFile(items: readonly NoteItem[], names: PropertyNames): Map<string, NoteKeys> {
-	const out = new Map<string, NoteKeys>()
-	for (const item of items) {
-		const { keys } = canonical(item.properties, names)
-		if (keys.start !== undefined) out.set(item.fileId, keys)
-	}
+export function notesByFile(entries: Iterable<{ item: { fileId: string }; keys: NoteKeys; names: PropertyNames }>): Map<string, NoteNames> {
+	const out = new Map<string, NoteNames>()
+	for (const entry of entries) if (!out.has(entry.item.fileId)) out.set(entry.item.fileId, { keys: entry.keys, names: entry.names })
 	return out
 }
 
@@ -75,21 +82,23 @@ const isCalendarNote = (properties: Record<string, unknown>) => Object.keys(prop
 /**
  * @description A command built in standard names, renamed to the note's own (see the file header).
  * @param cmd - the command as the screens built it
- * @param names - the vault's lists
- * @param keysOf - a calendar note's own keys by file id (`keysByFile`); undefined for any other note
+ * @param newNames - the lists a NEW note is written with (the shown view's, else the vault's: `newEventNames`)
+ * @param noteOf - a calendar note's own keys and lists by file id (`notesByFile`); undefined for any other note
  * @example
- *   toNoteCommand({ t: 'set-properties', fileId: 'f', set: { Start: '2026-12-11' } }, names, () => ({ start: 'Start Date' })).cmd
+ *   toNoteCommand({ t: 'set-properties', fileId: 'f', set: { Start: '2026-12-11' } }, names, () => ({ keys: { start: 'Start Date' }, names })).cmd
  *   // { t: 'set-properties', fileId: 'f', set: { 'Start Date': '2026-12-11' } }
  */
-export function toNoteCommand(cmd: Command, names: PropertyNames, keysOf: (fileId: string) => NoteKeys | undefined): NoteCommand {
+export function toNoteCommand(cmd: Command, newNames: PropertyNames, noteOf: (fileId: string) => NoteNames | undefined): NoteCommand {
 	const unchanged: NoteCommand = { cmd, result: (r) => r }
 	if (cmd.t === 'add-note') {
 		if (!cmd.properties || !isCalendarNote(cmd.properties)) return unchanged
-		return { cmd: { ...cmd, properties: toNoteProperties(cmd.properties, names) }, result: (r) => r }
+		return { cmd: { ...cmd, properties: toNoteProperties(cmd.properties, newNames) }, result: (r) => r }
 	}
 	if (cmd.t !== 'set-properties') return unchanged
-	const keys = keysOf(cmd.fileId)
-	if (!keys) return unchanged
+	const note = noteOf(cmd.fileId)
+	if (!note) return unchanged
+	// The note is written with the lists it was READ with: a birthday's start goes back to `Date of Birth`.
+	const { keys, names } = note
 
 	// Every name the command uses, standard → the note's; the reverse reads a refusal back.
 	const toNote = (name: string) => noteKey(name, keys, names)

@@ -161,13 +161,14 @@
 		started.timer = setTimeout(() => {
 			if (press !== started || started.mode !== 'press') return
 			const placed = lineNearest(cell, started.y, days.get(day) ?? [])
-			if (!placed) return
+			// An entry only its calendar view repeats (a birthday) can't be moved: it stays a press.
+			if (!placed || placed.entry.pattern) return
 			started.mode = 'drag'
 			started.placed = placed
 			swallowClick = true
 			navigator.vibrate?.(12)
 			scroller?.setPointerCapture(started.pointerId)
-			ghost = { key: keyOf(placed), title: placed.entry.event.title || '(No title)', color: placed.entry.color, x: started.x, y: started.y, target: day }
+			ghost = { key: keyOf(placed), title: placed.entry.label || '(No title)', color: placed.entry.color, x: started.x, y: started.y, target: day }
 		}, LONG_PRESS_MS)
 	}
 
@@ -264,7 +265,7 @@
 								{#each list.slice(0, lineLimit) as item (keyOf(item))}
 									{@const dl = deadlineOfPlaced(app.deadlines, item)}
 									<span class="line" class:dragging={ghost?.key === keyOf(item)} data-key={keyOf(item)} style:background={item.entry.color}>
-										<span class="label">{dl ? '⚑ ' : ''}{item.entry.event.title || '(No title)'}{dl ? ` · ${dl.countdown}` : ''}</span>
+										<span class="label">{dl ? '⚑ ' : ''}{item.entry.label || '(No title)'}{dl ? ` · ${dl.countdown}` : ''}</span>
 									</span>
 								{/each}
 								{#if list.length > lineLimit}<span class="more">+{list.length - lineLimit}</span>{/if}

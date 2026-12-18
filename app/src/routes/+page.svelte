@@ -2,7 +2,8 @@
 	The calendar, the start screen: Month (one continuous scroll of weeks, the tapped day's events
 	below), Week (1/3/5/7 days of hours) or Schedule. The top bar switches views, searches and goes
 	to today; the quick-add bar floats at the bottom. `?day=` (a widget tap) opens that day. Under the
-	switches, the phone's own vault: Install the vault on this phone, or Open Obsidian (`VaultBar`).
+	switches, the phone's own vault: Install the vault on this phone, or Open Obsidian (`VaultBar`), and a
+	line for each thing the calendar view shown can't show as Obsidian would (`CalendarView.warnings`).
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -13,6 +14,7 @@
 	import { MONTH_LONG, MONTH_SHORT } from '#lib/calendar/format.ts'
 	import { weekStartOf } from '#lib/calendar/month-window.ts'
 	import { calendarView, type CalendarViewKind, type WeekSpan } from '#lib/calendar/view-state.svelte.ts'
+	import { firstLayout } from '#lib/calendar/views.ts'
 	import { moveEvent, SCOPE_CHOICES } from '#lib/calendar-ui/actions.ts'
 	import DayList from '#lib/calendar-ui/DayList.svelte'
 	import MonthView from '#lib/calendar-ui/MonthView.svelte'
@@ -21,6 +23,7 @@
 	import SearchPanel from '#lib/calendar-ui/SearchPanel.svelte'
 	import WeekView from '#lib/calendar-ui/WeekView.svelte'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
+	import Icon from '#lib/components/Icon.svelte'
 	import IconButton from '#lib/components/IconButton.svelte'
 	import Row from '#lib/components/Row.svelte'
 	import Segmented from '#lib/components/Segmented.svelte'
@@ -61,6 +64,14 @@
 	})
 
 	if (calendarView.selected === null) calendarView.selected = app.today
+
+	// The calendar view's "Opens on" (and days across), until this phone has chosen a layout of its own.
+	$effect(() => {
+		const shown = app.calendar?.shown
+		if (!shown) return
+		const layout = firstLayout(shown.mode, shown.days)
+		untrack(() => calendarView.follow(layout))
+	})
 
 	/** The week view's first day: a 7-day week starts on the week start, shorter spans where asked. */
 	const weekFrom = $derived.by((): Day => {
@@ -135,6 +146,10 @@
 
 	<VaultBar />
 
+	{#each app.calendar?.warnings ?? [] as warning, i (i)}
+		<p class="view-warning"><Icon name="warning" size={16} /><span>{warning.text}</span></p>
+	{/each}
+
 	<main class="content">
 		{#if calendarView.view === 'month'}
 			<div class="month-pane">
@@ -205,6 +220,19 @@
 	}
 	.week-nav :global(.segmented) {
 		flex: 1;
+	}
+	.view-warning {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+		margin: 0 16px 6px;
+		font-size: 13px;
+		line-height: 1.35;
+		color: var(--warning);
+	}
+	.view-warning :global(svg) {
+		flex: none;
+		margin-top: 1px;
 	}
 	.content {
 		flex: 1;

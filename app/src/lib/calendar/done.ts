@@ -24,7 +24,7 @@ export const canMarkDone = (entry: Entry, state: DeadlineState | null): boolean 
 /**
  * @description The command that marks an entry done.
  * @param entry - the entry (its properties under the standard names)
- * @param names - the vault's property lists: a vault reading done from another property (a `Status`)
+ * @param names - the entry's property lists (`Entry.names`): a vault or view reading done from another property (a `Status`)
  *   gets the word there, not a tick
  * @returns the `set-properties`, in the standard names, expecting the value it replaces
  */
@@ -41,7 +41,7 @@ export function markDoneCommand(entry: Entry, names: PropertyNames): SetProperti
  * @description Marking an entry done as the phone sends it: the command, and the Undo that puts `Done` back as
  * the note held it (removed when it had none).
  * @param entry - the entry (its properties under the standard names)
- * @param names - the vault's property lists
+ * @param names - the entry's property lists (`Entry.names`)
  */
 export function markDonePlan(entry: Entry, names: PropertyNames): { command: SetProperties; undo: Command | null } {
 	const command = markDoneCommand(entry, names)

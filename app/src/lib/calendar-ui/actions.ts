@@ -13,6 +13,7 @@ import { editCommands } from '../calendar/commands'
 import { markDonePlan } from '../calendar/done'
 import type { Entry, Placed } from '../calendar/entries'
 import { planMove } from '../calendar/moves'
+import { readOnlyText } from '../calendar/views'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import type { Command } from '../native/contract'
@@ -51,11 +52,23 @@ export async function sendAndReport(cmds: readonly Command[], done: string, undo
 }
 
 /**
+ * @description Refuses a change to an entry only its calendar view repeats (a birthday), saying why.
+ * The views offer no such change; this guards every path that could still reach one.
+ * @returns true when refused
+ */
+function refusesReadOnly(entry: Entry): boolean {
+	const why = readOnlyText(entry)
+	if (why) notices.show(why, { tone: 'error' })
+	return why !== null
+}
+
+/**
  * @description Moves or retimes one occurrence (a week- or month-view drag).
  * @param to - the new times, in the phone's wall clock
  * @param scope - for repeating events; ignored for others
  */
 export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope): Promise<boolean> {
+	if (refusesReadOnly(placed.entry)) return false
 	const plan = planMove(placed, to, scope, app.zone)
 	return sendAndReport(plan.commands, 'Moved', plan.undo)
 }
@@ -65,7 +78,8 @@ export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope):
  * @param entry - a deadline that doesn't repeat (`canMarkDone`)
  */
 export async function markDone(entry: Entry): Promise<boolean> {
-	const { command, undo } = markDonePlan(entry, app.names)
+	if (refusesReadOnly(entry)) return false
+	const { command, undo } = markDonePlan(entry, entry.names)
 	return sendAndReport([command], `Marked ${entry.event.title.trim() || '(No title)'} done`, undo)
 }
 
@@ -75,6 +89,7 @@ export async function markDone(entry: Entry): Promise<boolean> {
  *   `all` (or a one-off event): delete the note, recoverable from the vault's deleted files
  */
 export async function deleteEvent(entry: Entry, occ: Occurrence | null, scope: EditScope): Promise<boolean> {
+	if (refusesReadOnly(entry)) return false
 	const { item, event } = entry
 	// Without the repetition in hand, only the whole series can be deleted, never "this one".
 	if (event.rule && !occ && scope !== 'all') {
@@ -95,6 +110,7 @@ export async function deleteEvent(entry: Entry, occ: Occurrence | null, scope: E
 
 /** Makes one repetition its own note (the day is paused in the event). */
 export async function splitOffEvent(entry: Entry, occ: Occurrence): Promise<boolean> {
+	if (refusesReadOnly(entry)) return false
 	const result = splitOff(entry.event, entry.item.properties, entry.name, occ)
 	return sendAndReport(editCommands(entry.item.fileId, entry.item.path, result), 'Made into its own note')
 }

@@ -13,18 +13,19 @@
 	→ GOTCHA: `snapshot` and `status` are `$state.raw` and replaced whole, so a poll that finds
 	  nothing new (same `updated`) re-derives nothing.
 	→ KEY: screens build commands in the STANDARD property names; `send`/`sendAll` rename them to each
-	  note's own names (the vault's `Property Names`) at one place, `sendWithFreeName` → `toNoteCommand`.
+	  note's own names (the lists it was read with) at one place, `sendWithFreeName` → `toNoteCommand`.
 */
 
-import { propertyNames, readCalendarSettings, type Day, type PropertyNames } from '@oxidian/calendar'
+import { readCalendarSettings, type Day, type PropertyNames } from '@oxidian/calendar'
 import { entriesOf, inkDays } from './calendar/entries'
 import { deadlinesByFile } from './calendar/deadlines'
-import { keysByFile, toNoteCommand, type NoteKeys } from './calendar/note-keys'
+import { notesByFile, toNoteCommand, type NoteNames } from './calendar/note-keys'
+import { newEventNames, viewEntriesOf } from './calendar/views'
 import { localeClock, type ClockStyle } from './calendar/format'
 import { dayOfDate, viewerZone } from './calendar/now'
 import { call, listen, sendCommand } from './native'
 import { browserSocket, LiveUpdates } from './live-updates'
-import type { Command, CommandResult, Launch, Prefs, Snapshot, Status } from './native/contract'
+import type { CalendarPref, Command, CommandResult, Launch, Prefs, Snapshot, Status } from './native/contract'
 import { supporterLook } from './settings/about-taps'
 import { CALENDARS_NOTE } from '@oxidian/calendar'
 
@@ -52,12 +53,17 @@ class AppState {
 		return d.getHours() * 60 + d.getMinutes()
 	})
 	settings = $derived(readCalendarSettings(this.snapshot.calendars))
-	/** The vault's property lists: which property each calendar field is read from and written to. */
-	names = $derived(propertyNames(this.settings.propertyNames))
-	/** Every calendar note's own property names, by file id, for renaming edits. */
-	noteKeys = $derived(keysByFile(this.snapshot.events, this.names))
-	/** Every event note, read (Ink notes included). */
-	entries = $derived(entriesOf(this.snapshot.events, this.settings))
+	/** The calendar view shown, its warnings and the views to choose from; absent from an empty snapshot. */
+	calendar = $derived(this.snapshot.calendar)
+	/** The property lists a NEW event is written with: the shown view's, else the vault's. */
+	names = $derived(newEventNames(this.calendar, this.settings))
+	/**
+	 * Every event shown, read (Ink notes included): the calendar view's entries (its own, then those it
+	 * brings in), or, when none is shown, every event note in the Calendar Folders.
+	 */
+	entries = $derived(this.calendar?.shown ? viewEntriesOf(this.calendar.shown.sources, this.settings) : entriesOf(this.snapshot.events, this.settings))
+	/** Every shown note's own property names and lists, by file id, for renaming edits. */
+	noteNames = $derived(notesByFile(this.entries))
 	/** Each day's handwriting. */
 	ink = $derived(inkDays(this.entries))
 	/** The entries that are present deadlines now, by file id (re-read as the clock ticks). */
@@ -173,7 +179,7 @@ class AppState {
 	 * @throws when the bridge itself fails
 	 */
 	async send(cmd: Command): Promise<CommandResult> {
-		const result = await sendWithFreeName(cmd, this.names, this.noteKeys)
+		const result = await sendWithFreeName(cmd, this.names, this.noteNames)
 		// Reloaded either way: a refusal usually means this phone's copy is behind.
 		await this.reloadSnapshot()
 		return result
@@ -185,7 +191,7 @@ class AppState {
 	 */
 	async sendAll(cmds: readonly Command[]): Promise<{ index: number; result: Exclude<CommandResult, { ok: true }> } | null> {
 		for (let index = 0; index < cmds.length; index++) {
-			const result = await sendWithFreeName(cmds[index], this.names, this.noteKeys)
+			const result = await sendWithFreeName(cmds[index], this.names, this.noteNames)
 			if (!result.ok) {
 				await this.reloadSnapshot()
 				return { index, result }
@@ -198,6 +204,18 @@ class AppState {
 	/** Changes this phone's preferences. */
 	async setPrefs(prefs: Partial<Prefs>): Promise<void> {
 		this.prefs = await call('setPrefs', { prefs })
+	}
+
+	/**
+	 * @description Changes which calendar this phone shows; the native side saves it, fetches that view,
+	 * replans reminders and redraws the widgets, and answers with the new snapshot.
+	 * @throws when the bridge fails (the caller reports it)
+	 */
+	async setCalendarView(calendar: CalendarPref): Promise<void> {
+		const request = ++this.#snapshotRequest
+		const snapshot = await call('setCalendarView', { calendar })
+		if (request === this.#snapshotRequest) this.snapshot = snapshot
+		this.prefs = { ...this.prefs, calendar }
 	}
 
 	async #takeLaunch(): Promise<void> {
@@ -220,11 +238,11 @@ const NAME_RETRIES = 5
  * name is taken by another note is retried as `Name 2`, `Name 3`, … so it never lands on, or gives up
  * because of, an unrelated note. The phone can't list notes to pick first.
  * @param cmd - the command, in the standard names
- * @param names - the vault's lists
- * @param noteKeys - each calendar note's own names, by file id
+ * @param names - the lists a new note is written with (the shown view's, else the vault's)
+ * @param noteNames - each shown note's own keys and lists, by file id
  */
-async function sendWithFreeName(cmd: Command, names: PropertyNames, noteKeys: ReadonlyMap<string, NoteKeys>): Promise<CommandResult> {
-	const inNote = toNoteCommand(cmd, names, (fileId) => noteKeys.get(fileId))
+async function sendWithFreeName(cmd: Command, names: PropertyNames, noteNames: ReadonlyMap<string, NoteNames>): Promise<CommandResult> {
+	const inNote = toNoteCommand(cmd, names, (fileId) => noteNames.get(fileId))
 	const sent = inNote.cmd
 	let result = await sendCommand(sent)
 	if (sent.t === 'add-note' && 'name' in sent) {

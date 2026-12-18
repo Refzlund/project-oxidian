@@ -8,11 +8,12 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
-	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, formatReminder, NO_DEADLINE, parseChange, parseDeadline, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
+	import { clock, colorOf, CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, defaultRemindersFor, eventColor, formatReminder, NO_DEADLINE, parseChange, parseDeadline, parseClock, parseWhen, parts, REMINDER_CHOICES, type EditScope } from '@oxidian/calendar'
 	import { deadlineHintText, deadlineLabel } from '#lib/calendar/deadlines.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { dayText, timeText } from '#lib/calendar/format.ts'
 	import { repeatChoices } from '#lib/calendar/repeat-choices.ts'
+	import { readOnlyText } from '#lib/calendar/views.ts'
 	import { SCOPE_CHOICES } from '#lib/calendar-ui/actions.ts'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
 	import Icon from '#lib/components/Icon.svelte'
@@ -49,13 +50,15 @@
 	const editor = new EventEditor(entry, occ, { day: startDay, minutes: startTime === null ? null : Math.max(0, Math.min(1425, Number(startTime) || 0)), allDay: params.get('allday') === '1', length })
 	const form = editor.form
 	const missing = !!id && !entry
+	// An entry only its calendar view repeats (a birthday) has nothing in its note to edit: refused, saying why.
+	const readOnly = entry ? readOnlyText(entry) : null
 
 	type SheetName = 'color' | 'reminder' | 'customReminder' | 'repeat' | 'customRepeat' | 'pause' | 'deadline' | 'customDeadline' | 'zone' | 'scope' | 'discard' | 'write' | null
 	let sheet = $state<SheetName>(null)
 
 	const thisYear = $derived(parts(app.today).y)
-	/** The colour without the note's own `Color`: its value of `Color By`, else the vault's default. */
-	const inheritedColor = $derived(colorOf(null, entry?.colorByValue ?? null, app.settings.defaultColor))
+	/** The colour without the note's own `Color`: its Style rules', else its value of Colour by, else the vault's default. */
+	const inheritedColor = $derived(eventColor(app.settings, { event: { color: null }, colorValue: entry?.colorByValue ?? null, style: entry?.style ?? null }))
 	const dotColor = $derived(colorOf(form.color, null, inheritedColor))
 	const reminderChoices = $derived(form.allDay ? REMINDER_CHOICES.allDay : REMINDER_CHOICES.timed)
 	const defaultReminders = $derived(defaultRemindersFor(app.settings.defaultReminders, form.allDay).map(formatReminder).join(', ') || 'None')
@@ -144,6 +147,12 @@
 	<main class="missing">
 		<h1>This event isn’t available</h1>
 		<p>It may have been deleted, or moved outside the folders this phone can see.</p>
+		<Button variant="tonal" onclick={close}>Back</Button>
+	</main>
+{:else if readOnly}
+	<main class="missing">
+		<h1>This event can’t be changed here</h1>
+		<p>{readOnly}</p>
 		<Button variant="tonal" onclick={close}>Back</Button>
 	</main>
 {:else}
@@ -243,7 +252,7 @@
 
 <Sheet open={sheet === 'color'} title="Colour" onclose={() => (sheet = null)}>
 	<div class="swatches">
-		<button type="button" class="swatch inherited" style:background={inheritedColor} aria-pressed={!form.color} onclick={() => ((form.color = null), (sheet = null))}>{entry?.colorByValue && app.settings.colorBy ? `${app.settings.colorBy}’s` : 'Default'}</button>
+		<button type="button" class="swatch inherited" style:background={inheritedColor} aria-pressed={!form.color} onclick={() => ((form.color = null), (sheet = null))}>{entry?.colorByValue && entry.colorBy ? `${entry.colorBy}’s` : 'Default'}</button>
 		{#each COLORS as color (color)}
 			<button type="button" class="swatch" style:background="#{color}" aria-label="Colour #{color}" aria-pressed={form.color === color} onclick={() => ((form.color = color), (sheet = null))}></button>
 		{/each}
