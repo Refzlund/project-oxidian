@@ -36,7 +36,9 @@ async function twoDevices(files: Record<string, string> = {}): Promise<{ laptop:
 async function pushed(check: () => boolean): Promise<number> {
 	const start = Date.now();
 	await until(check, PUSHED_MS);
-	return Date.now() - start;
+	const ms = Date.now() - start;
+	console.log(`pushed in ${ms} ms`);
+	return ms;
 }
 
 describe('a file operation reaches the other device through the push alone', () => {
