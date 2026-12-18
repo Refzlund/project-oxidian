@@ -61,7 +61,30 @@ export interface LiveNote {
 	release(base?: string): void;
 }
 
+/**
+ * A file's presence alone (`NoteDocs.openPresence`): who else has it open and where they are, with no document,
+ * so a file that isn't a note (a PDF) can have one. Nothing is read from or written to the file.
+ */
+export interface LivePresence {
+	fileId: string;
+	readonly awareness: Awareness;
+	/** The server's word on this person's access to the file ('edit' until it answered). */
+	readonly level: 'read' | 'edit';
+	/** Whether the server answered (since the last reconnect): a server before 0.1.35 never does for a file that isn't a note. */
+	readonly answered: boolean;
+	/** Called each time the server answers (after every reconnect too), and when `level` changes. */
+	onAnswer(fn: () => void): void;
+	/** Called when the server closes it for this device (the file became hidden or was deleted). */
+	onClosed(fn: (reason: string) => void): void;
+	/** Done with it: this device's place is taken back from the others. */
+	close(): void;
+}
+
 interface Live {
+	/** Presence alone: no document is loaded, synced or written for it (`openPresence`). */
+	presenceOnly?: true;
+	/** Called on each answer to a presence's opening (`LivePresence.onAnswer`). */
+	answered?: (() => void)[];
 	awareness: Awareness;
 	/** The awareness's own document: never a segment, so a reset or new layout can't destroy the awareness. */
 	presence: Y.Doc;
@@ -710,67 +733,7 @@ export class NoteDocs {
 	async open(fileId: string): Promise<LiveNote> {
 		await this.texts(fileId);
 		let live = this.live.get(fileId);
-		if (!live) {
-			const presence = new Y.Doc();
-			const awareness = new Awareness(presence);
-			awareness.setLocalStateField('user', this.presence);
-			// The cursor moves with every keystroke: it goes out at most every `awarenessMs` (the latest position),
-			// so typing doesn't cost a message per key. Leaving goes at once.
-			let lastAware = -Infinity;
-			let awareTimer: (() => void) | null = null;
-			// A change goes out after the current task, with the others made in it, as one frame: a pane letting go
-			// clears its part and another pane of the note says it again, and the others must never see the gap.
-			let queued: Set<number> | null = null;
-			const sendAware = (ids: number[]) => {
-				lastAware = this.clock.now();
-				const payload = encodeAwarenessUpdate(awareness, ids);
-				if (this.live.get(fileId)?.opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload }));
-			};
-			awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
-				if (origin === REMOTE) {
-					// Someone new in the note (or back after a gap): they can't see us until we say where we are,
-					// since the server keeps no cursors. Answered at once; they already know us after that, so
-					// this never goes back and forth.
-					if (added.some((id) => id !== awareness.clientID) && awareness.getLocalState() !== null) sendAware([awareness.clientID]);
-					return;
-				}
-				const changed = [...added, ...updated, ...removed];
-				// (Leaving goes at once: the note's entry is gone right after, and nothing could send it then.)
-				if (removed.length) {
-					awareTimer?.();
-					awareTimer = null;
-					sendAware(changed);
-					return;
-				}
-				if (queued) {
-					for (const id of changed) queued.add(id);
-					return;
-				}
-				const wait = lastAware + this.awarenessMs - this.clock.now();
-				if (wait <= 0) {
-					awareTimer?.();
-					awareTimer = null;
-					queued = new Set(changed);
-					queueMicrotask(() => {
-						const ids = [...queued!];
-						queued = null;
-						sendAware(ids);
-					});
-					return;
-				}
-				awareTimer ??= this.clock.after(wait, () => {
-					awareTimer = null;
-					if (awareness.getLocalState() !== null) sendAware([awareness.clientID]);
-				});
-			});
-			let settle = () => {};
-			const ready = new Promise<void>((resolve) => (settle = resolve));
-			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, ready, settle };
-			this.live.set(fileId, live);
-			this.sendOpen(fileId);
-			const cancel = this.clock.after(3000, settle);
-			void ready.then(cancel);
-		}
+		if (!live) live = this.startLive(fileId);
 		live.refs++;
 		// The level (read-only or not) comes with "opened"; the editor shouldn't bind before it knows.
 		if (this.conn.connected) await live.ready;
@@ -831,6 +794,118 @@ export class NoteDocs {
 		} as LiveNote;
 	}
 
+	/**
+	 * A note's (or, `presenceOnly`, any file's) live entry: its awareness, sent at most every `awarenessMs`, and its
+	 * opening sent to the server.
+	 */
+	private startLive(fileId: string, presenceOnly = false): Live {
+		const presence = new Y.Doc();
+		const awareness = new Awareness(presence);
+		awareness.setLocalStateField('user', this.presence);
+		// The cursor moves with every keystroke: it goes out at most every `awarenessMs` (the latest position),
+		// so typing doesn't cost a message per key. Leaving goes at once.
+		let lastAware = -Infinity;
+		let awareTimer: (() => void) | null = null;
+		// A change goes out after the current task, with the others made in it, as one frame: a pane letting go
+		// clears its part and another pane of the note says it again, and the others must never see the gap.
+		let queued: Set<number> | null = null;
+		const sendAware = (ids: number[]) => {
+			lastAware = this.clock.now();
+			const payload = encodeAwarenessUpdate(awareness, ids);
+			if (this.live.get(fileId)?.opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload }));
+		};
+		awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+			if (origin === REMOTE) {
+				// Someone new in the note (or back after a gap): they can't see us until we say where we are,
+				// since the server keeps no cursors. Answered at once; they already know us after that, so
+				// this never goes back and forth.
+				if (added.some((id) => id !== awareness.clientID) && awareness.getLocalState() !== null) sendAware([awareness.clientID]);
+				return;
+			}
+			const changed = [...added, ...updated, ...removed];
+			// (Leaving goes at once: the note's entry is gone right after, and nothing could send it then.)
+			if (removed.length) {
+				awareTimer?.();
+				awareTimer = null;
+				sendAware(changed);
+				return;
+			}
+			if (queued) {
+				for (const id of changed) queued.add(id);
+				return;
+			}
+			const wait = lastAware + this.awarenessMs - this.clock.now();
+			if (wait <= 0) {
+				awareTimer?.();
+				awareTimer = null;
+				queued = new Set(changed);
+				queueMicrotask(() => {
+					const ids = [...queued!];
+					queued = null;
+					sendAware(ids);
+				});
+				return;
+			}
+			awareTimer ??= this.clock.after(wait, () => {
+				awareTimer = null;
+				if (awareness.getLocalState() !== null) sendAware([awareness.clientID]);
+			});
+		});
+		let settle = () => {};
+		const ready = new Promise<void>((resolve) => (settle = resolve));
+		const live: Live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, ready, settle, ...(presenceOnly ? { presenceOnly: true as const, answered: [] } : {}) };
+		this.live.set(fileId, live);
+		this.sendOpen(fileId);
+		const cancel = this.clock.after(3000, settle);
+		void ready.then(cancel);
+		return live;
+	}
+
+	/**
+	 * Opens a file's presence alone (see `LivePresence`): a PDF's pointers and what's in hand, with or without its
+	 * companion note. Never loads, syncs or writes the file, so sync's hold on a note an editor has open
+	 * (`ctx.held`) has nothing to do with it.
+	 */
+	openPresence(fileId: string): LivePresence {
+		let live = this.live.get(fileId);
+		if (live && !live.presenceOnly) throw new Error(`${fileId} is open as a note`);
+		if (!live) live = this.startLive(fileId, true);
+		live.refs++;
+		const entry = live;
+		let closed = false;
+		const offs: (() => void)[] = [];
+		const listen = <F>(list: F[], fn: F) => {
+			list.push(fn);
+			offs.push(() => {
+				const at = list.indexOf(fn);
+				if (at >= 0) list.splice(at, 1);
+			});
+		};
+		return {
+			fileId,
+			awareness: entry.awareness,
+			get level() {
+				return entry.level;
+			},
+			get answered() {
+				return entry.opened;
+			},
+			onAnswer: (fn) => listen(entry.answered!, fn),
+			onClosed: (fn) => listen(entry.closed, fn),
+			close: () => {
+				if (closed) return;
+				closed = true;
+				for (const off of offs) off();
+				if (--entry.refs > 0) return;
+				removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
+				entry.awareness.destroy();
+				entry.presence.destroy();
+				this.live.delete(fileId);
+				this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
+			}
+		};
+	}
+
 	/** After reconnecting, every open note says so again and exchanges what was missed. */
 	reopenAll(): void {
 		for (const [fileId, live] of this.live) {
@@ -864,6 +939,16 @@ export class NoteDocs {
 		if (msg.t === 'opened') {
 			const live = this.live.get(msg.file);
 			if (!live) return;
+			if (live.presenceOnly) {
+				// No document to exchange: the level, and this device's place said again (the others may not have it).
+				live.level = msg.level;
+				live.opened = true;
+				live.settle();
+				const local = live.awareness.getLocalState();
+				if (local) live.awareness.setLocalState(local);
+				for (const fn of [...live.answered!]) fn();
+				return;
+			}
 			const known = this.layouts.get(msg.file) ?? singleLayout(msg.file);
 			const keys = msg.keys ?? [msg.file];
 			if ((msg.layout ?? 0) !== known.layout || keys.join() !== known.keys.join()) {
@@ -1099,7 +1184,8 @@ export class NoteDocs {
 				.finally(() => (this.markingHttp = null));
 			return;
 		}
-		for (const live of this.live.values()) if (!live.opened) return;
+		// (A presence alone carries no edits, and a server before 0.1.35 never answers one: it holds up no mark.)
+		for (const live of this.live.values()) if (!live.opened && !live.presenceOnly) return;
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markSent = this.made;
 			this.markAt = this.clock.now();
@@ -1120,6 +1206,10 @@ export class NoteDocs {
 
 	/** "Open", with this device's state vector of every segment it has. */
 	private sendOpen(fileId: string): void {
+		if (this.live.get(fileId)?.presenceOnly) {
+			this.conn.send(JSON.stringify({ t: 'open', file: fileId, sv: toBase64(Y.encodeStateVector(new Y.Doc())), presence: true }));
+			return;
+		}
 		const layout = this.layouts.get(fileId) ?? singleLayout(fileId);
 		const svs: Record<string, string> = {};
 		for (const key of layout.keys) {

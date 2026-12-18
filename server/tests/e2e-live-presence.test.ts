@@ -1,0 +1,88 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { online, until, World, type TestDevice } from './harness';
+
+/**
+ * A file's presence alone (`openPresence`): a PDF's pointers and previews go to everyone with the PDF open, with
+ * or without its companion note. It's an awareness with no document, so any file the person may read has one, the
+ * file goes on syncing as a file (sync doesn't hold it, as it holds a note an editor has open), and someone who may
+ * only read it is in it too, told so.
+ */
+let world: World;
+let laptop: TestDevice;
+let basia: TestDevice;
+
+beforeAll(async () => {
+	world = new World();
+	laptop = await world.setup('Arthur');
+	await online(laptop);
+	basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+	await online(basia);
+	laptop.fs.put('Papers/Paper.pdf', new Uint8Array([37, 80, 68, 70, 1, 2, 3]));
+	laptop.fs.put('Private/Secret.pdf', new Uint8Array([37, 80, 68, 70, 9]));
+	await laptop.engine.api.setRules([
+		{ id: 'ro', filter: 'file.inFolder("Papers")', who: 'everyone', level: 'read' },
+		{ id: 'hidden', filter: 'file.inFolder("Private")', who: 'everyone', level: 'hidden' }
+	]);
+	await world.settle();
+});
+afterAll(() => world.stop());
+
+const sees = (d: { awareness: { getStates(): Map<number, Record<string, unknown>> } }, name: string, check: (s: Record<string, unknown>) => boolean) =>
+	[...d.awareness.getStates().values()].some((s) => (s.user as { name?: string } | undefined)?.name === name && check(s));
+
+describe("a PDF's presence", () => {
+	test('two devices with the PDF open see each other’s pointer, with no companion note, and the reader is told it reads', async () => {
+		expect(basia.fs.files.has('Papers/Paper.pdf')).toBe(true);
+		const a = (await laptop.engine.openPresence('Papers/Paper.pdf'))!;
+		const b = (await basia.engine.openPresence('Papers/Paper.pdf'))!;
+		await until(() => a.answered && b.answered);
+		expect(a.level).toBe('edit');
+		expect(b.level).toBe('read');
+		a.awareness.setLocalStateField('place', { kind: 'pdf', at: [1, 100, 200], selected: [] });
+		await until(() => sees(b, 'Arthur', (s) => (s.place as { at?: number[] } | undefined)?.at?.[1] === 100));
+		// Someone who may only read is there too: their pointer reaches the others.
+		b.awareness.setLocalStateField('place', { kind: 'pdf', at: [2, 5, 6], selected: [] });
+		await until(() => sees(a, 'Basia', (s) => (s.place as { at?: number[] } | undefined)?.at?.[0] === 2));
+		// Closing takes the place away from the others at once.
+		b.close();
+		await until(() => !sees(a, 'Basia', () => true));
+		a.close();
+	});
+
+	test('the PDF still syncs as a file while its presence is open', async () => {
+		const a = (await laptop.engine.openPresence('Papers/Paper.pdf'))!;
+		const b = (await basia.engine.openPresence('Papers/Paper.pdf'))!;
+		await until(() => a.answered && b.answered);
+		laptop.fs.put('Papers/Paper.pdf', new Uint8Array([37, 80, 68, 70, 4, 5, 6, 7]));
+		await world.settle();
+		expect(basia.fs.files.get('Papers/Paper.pdf')?.bytes).toEqual(new Uint8Array([37, 80, 68, 70, 4, 5, 6, 7]));
+		a.close();
+		b.close();
+	});
+
+	test('a file hidden from someone has no presence for them, and nothing of the others reaches them', async () => {
+		const a = (await laptop.engine.openPresence('Private/Secret.pdf'))!;
+		await until(() => a.answered);
+		a.awareness.setLocalStateField('place', { kind: 'pdf', at: [1, 1, 1], selected: [] });
+		// Basia has no such file: nothing to open.
+		expect(basia.fs.files.has('Private/Secret.pdf')).toBe(false);
+		expect(await basia.engine.openPresence('Private/Secret.pdf')).toBe(null);
+		a.close();
+	});
+
+	test("a note's own live document is untouched by a presence opened beside it", async () => {
+		laptop.fs.put('Papers/Notes.md', 'one\n');
+		await laptop.engine.api.setRules([]);
+		await world.settle();
+		const presence = (await laptop.engine.openPresence('Papers/Paper.pdf'))!;
+		const note = (await laptop.engine.openNote('Papers/Notes.md'))!;
+		const theirs = (await basia.engine.openNote('Papers/Notes.md'))!;
+		note.text.insert(note.text.length, 'two\n');
+		await until(() => theirs.text.toString() === 'one\ntwo\n');
+		note.close();
+		theirs.close();
+		presence.close();
+		await world.settle();
+		expect(basia.fs.text('Papers/Notes.md')).toBe('one\ntwo\n');
+	});
+});

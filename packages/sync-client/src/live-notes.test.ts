@@ -570,3 +570,72 @@ describe('closing an opening', () => {
 		expect(seen.getStates().get(first.awareness.clientID)?.sheetLive).toEqual({ barrier: 1, writes: true });
 	});
 });
+
+describe('a presence alone', () => {
+	/** Notes over a socket that keeps what goes out (control messages parsed); timers run by hand. */
+	function overSocket() {
+		const sent: { t: string; presence?: true; file?: string }[] = [];
+		let timers: (() => void)[] = [];
+		const clock = { now: () => 0, after: (_ms: number, fn: () => void) => (timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
+		const conn = {
+			connected: true,
+			send: (data: string | Uint8Array) => {
+				sent.push(typeof data === 'string' ? JSON.parse(data) : { t: decodeFrame(data)?.type === FRAME.awareness ? 'awareness' : 'update', file: decodeFrame(data)?.file });
+				return true;
+			}
+		};
+		let reads = 0;
+		const api = {
+			noteState: async () => {
+				reads++;
+				return { update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) };
+			},
+			noteUpdate: async () => {}
+		};
+		const notes = new NoteDocs(api as unknown as Api, new MemoryStore(), conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+		return { notes, sent, reads: () => reads, runTimers: () => timers.splice(0).forEach((fn) => fn()) };
+	}
+
+	test('opens with no document: nothing is read, and its awareness goes once the server answers', async () => {
+		const s = overSocket();
+		const presence = s.notes.openPresence('pdf1');
+		expect(s.sent).toEqual([{ t: 'open', file: 'pdf1', sv: expect.any(String), presence: true } as never]);
+		expect(presence.answered).toBe(false);
+		let answers = 0;
+		presence.onAnswer(() => answers++);
+		presence.awareness.setLocalStateField('place', { kind: 'pdf', at: [1, 2, 3], selected: [] });
+		await Bun.sleep(0);
+		// (Not answered yet: nothing of the awareness goes.)
+		expect(s.sent.filter((m) => m.t === 'awareness')).toEqual([]);
+		s.notes.handle({ t: 'opened', file: 'pdf1', update: '', sv: '', level: 'read', layout: 0, keys: ['pdf1'], presence: true });
+		await Bun.sleep(0);
+		expect(presence.answered).toBe(true);
+		expect(presence.level).toBe('read');
+		expect(answers).toBe(1);
+		// (Said again once answered, at most every `awarenessMs` as always.)
+		s.runTimers();
+		expect(s.sent.filter((m) => m.t === 'awareness')).toEqual([{ t: 'awareness', file: 'pdf1' }]);
+		expect(s.reads()).toBe(0);
+		// Reconnecting opens it again the same way.
+		s.notes.reopenAll();
+		expect(s.sent.at(-1)).toMatchObject({ t: 'open', file: 'pdf1', presence: true });
+		presence.close();
+		expect(s.sent.at(-1)).toEqual({ t: 'close', file: 'pdf1' });
+	});
+
+	test("one a server never answers (before 0.1.35) doesn't hold up the notes' edit mark", async () => {
+		const s = overSocket();
+		s.notes.openPresence('pdf1');
+		const opening = s.notes.open('n1');
+		await Bun.sleep(0);
+		s.notes.handle({ t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) });
+		const note = await opening;
+		note.text.insert(0, 'a');
+		for (let i = 0; i < 5; i++) {
+			await Bun.sleep(0);
+			s.runTimers();
+		}
+		expect(s.sent.some((m) => m.t === 'mark')).toBe(true);
+		note.close();
+	});
+});
