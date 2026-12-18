@@ -10,9 +10,11 @@
 */
 
 import { addMinutes, daysBetween, readEvent, unusedExceptions, type Day, type EditScope, type Occurrence } from '@oxidian/calendar'
-import { formFromEntry, formProblem, newForm, otherChanges, planCreate, planUpdate, timesChanged, type EventForm, type SavePlan } from '../calendar/edit'
+import { deadlineProblem, formFromEntry, formProblem, newForm, otherChanges, planCreate, planUpdate, timesChanged, type EventForm, type SavePlan } from '../calendar/edit'
 import { keepTheirs, useMine } from '../calendar/conflict'
 import type { Entry } from '../calendar/entries'
+import { undoOf } from '../calendar/undo'
+import { sendAndReport } from '../calendar-ui/actions'
 import type { Command } from '../native/contract'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
@@ -45,6 +47,10 @@ export class EventEditor {
 		return JSON.stringify(this.form) !== JSON.stringify(this.before)
 	}
 	problem = $derived(formProblem(this.form))
+	/** Why the Deadline field can't be saved as typed, or null (shown under the field; Save waits for it). */
+	get deadlineError(): string | null {
+		return deadlineProblem(this.form, this.isNew ? null : this.before)
+	}
 	/** True when "Only this one" can't be offered (the rule itself changed). */
 	get ruleChanged(): boolean {
 		return this.form.repeat !== this.before.repeat || this.form.until !== this.before.until
@@ -64,13 +70,14 @@ export class EventEditor {
 	/**
 	 * @param entry - the event being edited, or null for a new one
 	 * @param occ - the occurrence opened (repeating events)
-	 * @param start - for a new event: its day, start minutes (null = next hour) and all-day flag
+	 * @param start - for a new event: its day, start minutes (null = next hour), all-day flag, and how long it
+	 *   lasts in minutes (hours dragged over in the week view; an hour when left out)
 	 */
-	constructor(entry: Entry | null, occ: Occurrence | null, start: { day: Day; minutes: number | null; allDay: boolean }) {
+	constructor(entry: Entry | null, occ: Occurrence | null, start: { day: Day; minutes: number | null; allDay: boolean; length?: number }) {
 		this.entry = entry
 		this.occ = occ
 		this.isNew = !entry
-		this.before = entry ? formFromEntry(entry, occ) : newForm(start.day, start.minutes, { today: app.today, minutes: app.nowMinutes }, start.allDay)
+		this.before = entry ? formFromEntry(entry, occ) : newForm(start.day, start.minutes, { today: app.today, minutes: app.nowMinutes }, start.allDay, start.length)
 		this.form = structuredClone(this.before)
 	}
 
@@ -102,14 +109,15 @@ export class EventEditor {
 	 * @param scope - for a repeating event, the answer to the scope question (ask first: `needsScope`)
 	 */
 	async save(scope?: EditScope): Promise<SaveOutcome> {
-		if (this.problem) {
-			notices.show(this.problem, { tone: 'error' })
+		const problem = this.problem ?? this.deadlineError
+		if (problem) {
+			notices.show(problem, { tone: 'error' })
 			return 'invalid'
 		}
 		if (!this.isNew && !this.dirty) return 'saved'
 		if (this.needsScope() && !scope) return 'ask-scope'
-		const plan: SavePlan = this.entry ? planUpdate(this.entry, this.occ, this.before, this.form, scope ?? 'all', app.zone) : planCreate(this.form, app.settings)
-		return this.#send(plan.commands, plan.mine)
+		const plan: SavePlan = this.entry ? planUpdate(this.entry, this.occ, this.before, this.form, scope ?? 'all', app.zone) : planCreate(this.form, app.settings, app.zone)
+		return this.#send(plan.commands, plan.mine, this.entry ? undoOf(plan.commands, this.entry.item.properties) : null)
 	}
 
 	/** Resolves the conflict: write mine over theirs, or keep theirs and write the rest. */
@@ -128,12 +136,17 @@ export class EventEditor {
 		return this.#send(commands, conflict.mine)
 	}
 
-	async #send(commands: Command[], mine: Record<string, unknown>): Promise<SaveOutcome> {
+	/**
+	 * @param undo - puts the edit back, offered on the "Saved" notice; null when it can't be undone (a new
+	 *   event, a split-off, a save after a conflict, whose values were never the ones this editor opened with)
+	 */
+	async #send(commands: Command[], mine: Record<string, unknown>, undo: Command | null = null): Promise<SaveOutcome> {
 		this.saving = true
 		try {
 			const refused = await app.sendAll(commands)
 			if (!refused) {
-				notices.show(app.status?.queued ? 'Saved on this phone. It’s sent when you’re back online.' : this.isNew ? 'Event added' : 'Saved')
+				const text = app.status?.queued ? 'Saved on this phone. It’s sent when you’re back online.' : this.isNew ? 'Event added' : 'Saved'
+				notices.show(text, undo ? { action: { label: 'Undo', run: () => void sendAndReport([undo], 'Undone') } } : {})
 				return 'saved'
 			}
 			if (refused.result.error === 'changed' && 'current' in refused.result) {

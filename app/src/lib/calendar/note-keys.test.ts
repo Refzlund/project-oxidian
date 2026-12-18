@@ -73,7 +73,7 @@ describe('writing through the lists (the one chokepoint)', () => {
 
 	test('a new event is written in the lists first names, the coordinates following the place', () => {
 		const form = { ...newForm('2026-12-24', 600, { today: '2026-12-11', minutes: 0 }), title: 'Party', location: 'Home', coordinates: '1, 2 #abcdef01', repeat: 'every year' }
-		const [cmd] = planCreate(form, settings).commands
+		const [cmd] = planCreate(form, settings, 'Europe/Copenhagen').commands
 		expect(inNote(cmd).cmd).toEqual({
 			t: 'add-note',
 			folder: 'Calendar/New',

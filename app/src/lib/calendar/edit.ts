@@ -17,6 +17,8 @@ import {
 	addDays,
 	addMinutes,
 	daysBetween,
+	deadlineFieldText,
+	deadlineValue,
 	formatPause,
 	fromInstant,
 	listOf,
@@ -25,6 +27,7 @@ import {
 	prop,
 	PROP,
 	splitOff,
+	parseDeadline,
 	toInstant,
 	writeWhen,
 	type CalEvent,
@@ -63,7 +66,19 @@ export interface EventForm {
 	/** `Repeat Pauses` / `Repeat Changes` items, as written. */
 	pauses: string[]
 	changes: string[]
+	/** `Deadline` as written: the lead-up before the start ('7', '2 weeks'); '' when it isn't a deadline. */
+	deadline: string
+	/**
+	 * `Time Zone` (IANA), or null for a floating event. Only a timed event keeps one. The form's times stay in
+	 * the PHONE's clock either way; saving writes them in this zone's (`toEventClock`).
+	 */
+	zone: string | null
+	/** A NEW event's note text (the note's body); an existing note's text is edited in Obsidian. */
+	notes: string
 }
+
+/** The zone a form's times are written in: none for an all-day event. */
+const zoneOfForm = (form: EventForm): string | null => (form.allDay ? null : form.zone)
 
 /** The wall clock of `day`/`minutes` on the phone, in the event's own zone (unchanged without one). */
 export function toEventClock(event: Pick<CalEvent, 'zone'>, day: Day, minutes: number, viewerZone: string): { day: Day; minutes: number } {
@@ -76,10 +91,12 @@ export function toEventClock(event: Pick<CalEvent, 'zone'>, day: Day, minutes: n
  * @param day - its day
  * @param minutes - its start, or null for "the next whole hour" (today) / 09:00 (other days)
  * @param now - today and minutes past midnight now
+ * @param allDay - an all-day event (its times are kept for when it's switched to timed)
+ * @param length - how long a timed one lasts, in minutes (an hour unless hours were dragged over); at least 15
  */
-export function newForm(day: Day, minutes: number | null, now: { today: Day; minutes: number }, allDay = false): EventForm {
+export function newForm(day: Day, minutes: number | null, now: { today: Day; minutes: number }, allDay = false, length = 60): EventForm {
 	const start = minutes ?? (day === now.today ? Math.min(23 * 60, (Math.floor(now.minutes / 60) + 1) * 60) : 9 * 60)
-	const end = addMinutes(day, start, 60)
+	const end = addMinutes(day, start, Math.max(15, length))
 	return {
 		title: '',
 		allDay,
@@ -94,7 +111,10 @@ export function newForm(day: Day, minutes: number | null, now: { today: Day; min
 		repeat: null,
 		until: null,
 		pauses: [],
-		changes: []
+		changes: [],
+		deadline: '',
+		zone: null,
+		notes: ''
 	}
 }
 
@@ -124,8 +144,24 @@ export function formFromEntry(entry: Entry, occ: Occurrence | null): EventForm {
 		repeat: typeof prop(p, PROP.repeat) === 'string' ? (prop(p, PROP.repeat) as string) : null,
 		until: e.until,
 		pauses: listOf(prop(p, PROP.pauses)),
-		changes: listOf(prop(p, PROP.changes))
+		changes: listOf(prop(p, PROP.changes)),
+		deadline: deadlineFieldText(prop(p, PROP.deadline)),
+		zone: start.allDay ? null : e.zone,
+		notes: ''
 	}
+}
+
+/**
+ * @description Why the Deadline field can't be saved, or null. An unreadable `Deadline` the note already had
+ * blocks nothing: it's never written unless edited (as on the desktop).
+ * @param form - the form now
+ * @param before - the form as it opened (null for a new event)
+ */
+export function deadlineProblem(form: EventForm, before: EventForm | null): string | null {
+	const text = form.deadline.trim()
+	if (!text || parseDeadline(text) !== null) return null
+	if (before && text === before.deadline.trim()) return null
+	return `"${text}" isn't understood. Write a number of days, or text like "2 weeks" or "3 hours".`
 }
 
 /** Why a form can't be saved yet, or null. */
@@ -148,7 +184,11 @@ export function timesChanged(a: EventForm, b: EventForm): boolean {
 /** The fields (other than times) that changed: what a single repetition can't carry. */
 export function otherChanges(a: EventForm, b: EventForm): string[] {
 	const keys: (keyof EventForm)[] = ['title', 'location', 'coordinates', 'color', 'reminders', 'repeat', 'until']
-	return keys.filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+	const out = keys.filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+	// Compared as they're written: the zone only for a timed event, the deadline without surrounding spaces.
+	if (a.deadline.trim() !== b.deadline.trim()) out.push('deadline')
+	if (zoneOfForm(a) !== zoneOfForm(b)) out.push('zone')
+	return out
 }
 
 /**
@@ -156,8 +196,8 @@ export function otherChanges(a: EventForm, b: EventForm): string[] {
  * from `before`, so an unchanged property is never rewritten.
  * @param entry - the event being edited (its note's name decides whether `Title` is needed)
  */
-function scalarSets(entry: Entry | null, form: EventForm, before: EventForm | null): Record<string, string | string[] | null> {
-	const out: Record<string, string | string[] | null> = {}
+function scalarSets(entry: Entry | null, form: EventForm, before: EventForm | null): Record<string, string | string[] | number | null> {
+	const out: Record<string, string | string[] | number | null> = {}
 	const changed = (k: keyof EventForm) => !before || JSON.stringify(form[k]) !== JSON.stringify(before[k])
 	if (entry && changed('title')) out[PROP.title] = form.title === entry.name ? null : form.title
 	if (changed('location') || changed('coordinates')) {
@@ -168,11 +208,13 @@ function scalarSets(entry: Entry | null, form: EventForm, before: EventForm | nu
 	if (changed('reminders')) out[PROP.reminders] = form.reminders === 'default' ? null : form.reminders.length ? form.reminders : ['None']
 	if (changed('repeat')) out[PROP.repeat] = form.repeat
 	if (changed('until')) out[PROP.until] = form.repeat ? form.until : null
+	if (form.deadline.trim() !== (before?.deadline.trim() ?? '')) out[PROP.deadline] = form.deadline.trim() ? deadlineValue(form.deadline) : null
+	if (zoneOfForm(form) !== (before ? zoneOfForm(before) : null)) out[PROP.zone] = zoneOfForm(form)
 	return out
 }
 
 /** A patch from property values (null = remove) plus the list item edits. */
-function patchOf(sets: Record<string, string | string[] | null>, lists: { add: Record<string, string[]>; drop: Record<string, string[]> } = { add: {}, drop: {} }): PropertyPatch {
+function patchOf(sets: Record<string, string | string[] | number | null>, lists: { add: Record<string, string[]>; drop: Record<string, string[]> } = { add: {}, drop: {} }): PropertyPatch {
 	const patch: PropertyPatch = { set: {}, remove: [], add: lists.add, drop: lists.drop }
 	for (const [k, v] of Object.entries(sets)) {
 		if (v === null) patch.remove.push(k)
@@ -251,12 +293,16 @@ export interface SavePlan {
 /**
  * @description The commands for saving a NEW event.
  * @param settings - the Calendars note (its New Events Folder)
+ * @param viewerZone - the phone's zone: a form with a `Time Zone` has its times written in that zone's clock
  */
-export function planCreate(form: EventForm, settings: CalendarSettings): SavePlan {
-	const properties = newEventProperties({
-		start: form.startDay,
-		startMinutes: form.allDay ? null : form.startMinutes,
-		end: form.allDay ? (form.endDay !== form.startDay ? { day: form.endDay, minutes: null } : null) : { day: form.endDay, minutes: form.endMinutes },
+export function planCreate(form: EventForm, settings: CalendarSettings, viewerZone: string): SavePlan {
+	const zone = { zone: zoneOfForm(form) }
+	const start = toEventClock(zone, form.startDay, form.startMinutes, viewerZone)
+	const end = toEventClock(zone, form.endDay, form.endMinutes, viewerZone)
+	const properties: Record<string, string | string[] | number> = newEventProperties({
+		start: form.allDay ? form.startDay : start.day,
+		startMinutes: form.allDay ? null : start.minutes,
+		end: form.allDay ? (form.endDay !== form.startDay ? { day: form.endDay, minutes: null } : null) : { day: end.day, minutes: end.minutes },
 		repeat: form.repeat,
 		reminders: form.reminders === 'default' ? null : form.reminders.length ? form.reminders : ['None'],
 		location: form.location.trim() || null
@@ -264,7 +310,12 @@ export function planCreate(form: EventForm, settings: CalendarSettings): SavePla
 	if (form.location.trim() && form.coordinates) properties[`${PROP.location} Coordinates`] = form.coordinates
 	if (form.color) properties[PROP.color] = form.color
 	if (form.repeat && form.until) properties[PROP.until] = form.until
-	return { commands: [{ t: 'add-note', folder: settings.newEventsFolder, title: form.title, properties }], mine: properties }
+	if (zone.zone) properties[PROP.zone] = zone.zone
+	if (form.deadline.trim()) properties[PROP.deadline] = deadlineValue(form.deadline)
+	const command: Command = { t: 'add-note', folder: settings.newEventsFolder, title: form.title, properties }
+	// Ended with a line break, as the desktop editor writes a new note's notes.
+	if (form.notes.trim()) command.body = `${form.notes.trim()}\n`
+	return { commands: [command], mine: properties }
 }
 
 /**
@@ -280,10 +331,13 @@ export function planUpdate(entry: Entry, occ: Occurrence | null, before: EventFo
 	const event = entry.event
 	const properties = entry.item.properties
 	const times = formTimes(form)
-	// The engine works in the event's own clock.
+	// The engine works in the event's own clock: the zone the form sets, which may be a new one. The times
+	// on screen are the phone's, so a new zone keeps the moment shown and changes the wall clock written.
+	const zone = { zone: zoneOfForm(form) }
+	const zoneChanged = zone.zone !== zoneOfForm(before)
 	const to: NewTimes = times.startMinutes === null ? times : (() => {
-		const s = toEventClock(event, times.start, times.startMinutes!, viewerZone)
-		const e = toEventClock(event, times.end, times.endMinutes!, viewerZone)
+		const s = toEventClock(zone, times.start, times.startMinutes!, viewerZone)
+		const e = toEventClock(zone, times.end, times.endMinutes!, viewerZone)
 		return { start: s.day, startMinutes: s.minutes, end: e.day, endMinutes: e.minutes }
 	})()
 	const sets = scalarSets(entry, form, before)
@@ -297,7 +351,7 @@ export function planUpdate(entry: Entry, occ: Occurrence | null, before: EventFo
 	// Not repeating (or every repetition): one patch on the note itself.
 	if (!event.rule || !occ || scope === 'all' || (scope === 'following' && occ.original === event.start)) {
 		let patch = patchOf(sets, lists)
-		if (timesChanged(form, before)) {
+		if (timesChanged(form, before) || zoneChanged) {
 			if (event.rule && occ) {
 				const moved = moveOccurrence(event, properties, entry.name, occ, to, 'all').patch
 				// A repeat rule typed in the form wins over the engine's shifted weekdays.
@@ -349,10 +403,12 @@ function applyFormToCopy(result: EditResult, before: EventForm, form: EventForm,
 	// loop removes anything.
 	const splitOffCopy = !(PROP.repeat in copy)
 	const sets = scalarSets(null, form, before)
+	// A copy may carry a number (`Deadline: 7`), as the note it came from could.
+	const props: Record<string, string | string[] | number> = copy
 	for (const [k, v] of Object.entries(sets)) {
 		if ((k === PROP.repeat || k === PROP.until) && splitOffCopy) continue
-		if (v === null) delete copy[k]
-		else copy[k] = v
+		if (v === null) delete props[k]
+		else props[k] = v
 	}
 	// The times are always the form's, in the event's own clock.
 	copy[PROP.start] = writeWhen(to.start, to.startMinutes)

@@ -18,6 +18,7 @@
 
 import { propertyNames, readCalendarSettings, type Day, type PropertyNames } from '@oxidian/calendar'
 import { entriesOf, inkDays } from './calendar/entries'
+import { deadlinesByFile } from './calendar/deadlines'
 import { keysByFile, toNoteCommand, type NoteKeys } from './calendar/note-keys'
 import { localeClock, type ClockStyle } from './calendar/format'
 import { dayOfDate, viewerZone } from './calendar/now'
@@ -59,6 +60,8 @@ class AppState {
 	entries = $derived(entriesOf(this.snapshot.events, this.settings))
 	/** Each day's handwriting. */
 	ink = $derived(inkDays(this.entries))
+	/** The entries that are present deadlines now, by file id (re-read as the clock ticks). */
+	deadlines = $derived(deadlinesByFile(this.entries, this.now, this.zone))
 	clock: ClockStyle = $derived(this.prefs.clock === 'auto' ? localeClock() : this.prefs.clock)
 	paired = $derived(!!this.status?.pairing)
 	/** The supporter look (gold horns): as switched, else on only in the paid Play build. */

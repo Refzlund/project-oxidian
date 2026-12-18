@@ -2,15 +2,18 @@
 	──────────────────────────────
 	   Changing events from a view
 	──────────────────────────────
-	The edits a screen makes without the editor: moving or resizing an occurrence (week view),
-	deleting one, splitting one off. Each runs the engine, maps the result to commands
-	(`commands.ts`), sends them in order and reports the outcome.
+	The edits a screen makes without the editor: moving or resizing an occurrence (week and month
+	views), deleting one, splitting one off, marking a deadline done. Each runs the engine, maps the
+	result to commands (`commands.ts`), sends them in order and reports the outcome, with Undo where the
+	edit can be put back (`undo.ts`).
 */
 
 import { addDays, deleteOccurrence, PROP, splitOff, type EditScope, type NewTimes, type Occurrence } from '@oxidian/calendar'
 import { editCommands } from '../calendar/commands'
+import { markDoneCommand } from '../calendar/done'
 import { formFromEntry, planUpdate, type EventForm } from '../calendar/edit'
 import type { Entry, Placed } from '../calendar/entries'
+import { undoOf } from '../calendar/undo'
 import { commandErrorText, notices } from '../notices.svelte'
 import { app } from '../state.svelte'
 import type { Command } from '../native/contract'
@@ -25,14 +28,16 @@ export const SCOPE_CHOICES: { value: EditScope; label: string }[] = [
 /**
  * @description Sends commands and says how it went.
  * @param done - the notice on success
+ * @param undo - a command that puts it back, offered as Undo on the notice; null for none
  * @returns true when everything was applied (or queued)
  */
-export async function sendAndReport(cmds: readonly Command[], done: string): Promise<boolean> {
+export async function sendAndReport(cmds: readonly Command[], done: string, undo: Command | null = null): Promise<boolean> {
 	if (!cmds.length) return true
 	try {
 		const refused = await app.sendAll(cmds)
 		if (!refused) {
-			notices.show(app.status?.queued ? `${done}. It’s sent when you’re back online.` : done)
+			const text = app.status?.queued ? `${done}. It’s sent when you’re back online.` : done
+			notices.show(text, undo ? { action: { label: 'Undo', run: () => void sendAndReport([undo], 'Undone') } } : {})
 			return true
 		}
 		const text = refused.result.error === 'changed' ? 'This event changed on another device since you opened it. Look again and retry.' : commandErrorText(refused.result.error)
@@ -58,7 +63,16 @@ export async function moveEvent(placed: Placed, to: NewTimes, scope: EditScope):
 	const before = formFromEntry(entry, occ)
 	const form: EventForm = { ...before, startDay: to.start, startMinutes: to.startMinutes ?? before.startMinutes, endDay: to.end, endMinutes: to.endMinutes ?? before.endMinutes }
 	const plan = planUpdate(entry, occ, before, form, entry.event.rule ? scope : 'all', app.zone)
-	return sendAndReport(plan.commands, 'Moved')
+	return sendAndReport(plan.commands, 'Moved', undoOf(plan.commands, entry.item.properties))
+}
+
+/**
+ * @description Marks a deadline done (`done.ts`), with Undo.
+ * @param entry - a deadline that doesn't repeat (`canMarkDone`)
+ */
+export async function markDone(entry: Entry): Promise<boolean> {
+	const command = markDoneCommand(entry, app.names)
+	return sendAndReport([command], `Marked ${entry.event.title.trim() || '(No title)'} done`, undoOf([command], entry.item.properties))
 }
 
 /**
@@ -78,17 +92,9 @@ export async function deleteEvent(entry: Entry, occ: Occurrence | null, scope: E
 	}
 	if (scope === 'one') {
 		const result = deleteOccurrence(item.properties, occ)
-		const ok = await sendAndReport(editCommands(item.fileId, item.path, result), 'Deleted this one')
-		if (ok) {
-			// Undo puts the repetition back (and its change, if it had one).
-			notices.show('Deleted this one', {
-				action: {
-					label: 'Undo',
-					run: () => void sendAndReport([{ t: 'set-properties', fileId: item.fileId, drop: result.patch.add, add: result.patch.drop }], 'Restored')
-				}
-			})
-		}
-		return ok
+		// Undo puts the repetition back (and its change, if it had one).
+		const undo: Command = { t: 'set-properties', fileId: item.fileId, drop: result.patch.add, add: result.patch.drop }
+		return sendAndReport(editCommands(item.fileId, item.path, result), 'Deleted this one', undo)
 	}
 	return sendAndReport([{ t: 'set-properties', fileId: item.fileId, set: { [PROP.until]: addDays(occ.original, -1) } }], 'Stopped repeating from this day')
 }
