@@ -623,7 +623,7 @@ describe('a presence alone', () => {
 		expect(s.sent.at(-1)).toEqual({ t: 'close', file: 'pdf1' });
 	});
 
-	test("one a server never answers (before 0.1.35) doesn't hold up the notes' edit mark", async () => {
+	test("one an older server never answers doesn't hold up the notes' edit mark", async () => {
 		const s = overSocket();
 		s.notes.openPresence('pdf1');
 		const opening = s.notes.open('n1');

@@ -89,7 +89,7 @@ export function areaTool(ctx: PdfViewContext, look: AreaToolLook, kind: 'cover' 
  * @returns whether they were added
  */
 export function addToCompanion(view: { readonly pdf: OpenedPdf | null; session: Pick<DrawingSession, 'recordStep'> }, make: (companion: Companion) => Annotation[]): boolean {
-	const say = () => new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+	const say = () => new Notice(view.pdf?.store.reader ? 'You can only read the annotations of this PDF, so they can’t be changed here.' : 'These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
 	const accepted = changeMarks(
 		() => view.pdf?.store,
 		view.session,

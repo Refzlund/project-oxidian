@@ -210,6 +210,8 @@ export class CompanionStore {
 	#toldText = ''
 	/** The PDF's own page labels as a view last read them (`rememberPageLabels`); undefined until one has. */
 	#pageLabels: string[] | null | undefined = undefined
+	/** Panes that said this person may only read (`setReader`). */
+	#readers = new SvelteSet<object>()
 	/** Sync's links to the main note, one per pane bound live (`attachLive`); empty while none is. */
 	#links = new Set<LiveLink>()
 	/**
@@ -281,10 +283,23 @@ export class CompanionStore {
 		return this.status !== 'ready' || this.reader
 	}
 
-	/** Bound live for someone who may only read the note: nothing is changed or written here (the server takes none). */
+	/**
+	 * Someone who may only read the annotations: bound live with read access to the note, or told so by a pane
+	 * (`setReader`: the PDF's own presence says the person may only read it, while the note isn't bound). Nothing is
+	 * changed or written here then (the server takes none of it).
+	 */
 	get reader(): boolean {
 		for (const link of this.#links) if (link.readOnly) return true
-		return false
+		return this.#readers.size > 0
+	}
+
+	/**
+	 * A pane says whether this person may only read the annotations, as far as it knows (the PDF's own presence,
+	 * `pdf-live.ts`); `who` is the pane, which says false again when it lets go.
+	 */
+	setReader(who: object, reader: boolean): void {
+		if (reader) this.#readers.add(who)
+		else this.#readers.delete(who)
 	}
 
 	/**

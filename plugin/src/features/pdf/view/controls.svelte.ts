@@ -1,7 +1,7 @@
 import type { CompanionStore } from '../store/companion-store.svelte'
 
 /** What the read-only notice follows of the open PDF's annotations (`CompanionStore`). */
-export type ReadOnlySource = Pick<CompanionStore, 'status' | 'notesMissing' | 'retry'>
+export type ReadOnlySource = Pick<CompanionStore, 'status' | 'notesMissing' | 'retry'> & Partial<Pick<CompanionStore, 'reader'>>
 
 /** The read-only notice above the pages: what it says, and whether it offers *Try again*. */
 export interface ReadOnlyNotice {
@@ -97,6 +97,7 @@ export class PdfControls {
 
 	/** What a change refused while the annotations can't be changed says: why, as the notice above the pages does. */
 	get refusal(): string {
+		if (this.store?.reader) return 'You can only read the annotations of this PDF, so they can’t be changed here.'
 		if (this.notesMissing) return 'These annotations can’t be changed until all the notes holding them are on this device (sync keeps them on demand). Choose “Try again” above the pages once you’re online.'
 		return 'These annotations wait for the new version of this PDF, and can’t be changed until it’s here.'
 	}

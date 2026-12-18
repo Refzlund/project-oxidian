@@ -308,17 +308,22 @@ export class PageLayer implements DrawingBackground {
 	 * outlined in their colour (`view/peer-drafts.ts`); none to take them away.
 	 */
 	setPeerMarks(marks: readonly { color: string; name: string; kind: string; boxes: readonly DisplayBox[] }[]): void {
-		for (const el of this.#peerMarks) el.remove()
-		this.#peerMarks = []
-		if (!this.#world) return
-		for (const mark of marks) {
-			for (const box of mark.boxes) {
-				const el = this.#world.createDiv({ cls: ['oxidian-pdf-peer-mark', `is-${mark.kind}`], attr: { 'aria-label': `${mark.name} (in hand)` } })
-				el.style.setProperty('--oxidian-peer-color', mark.color)
-				Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
-				this.#peerMarks.push(el)
+		const world = this.#world
+		// (Called on every frame while someone drags: the boxes already there are moved, not made again.)
+		let used = 0
+		if (world) {
+			for (const mark of marks) {
+				for (const box of mark.boxes) {
+					const el = this.#peerMarks[used] ?? world.createDiv()
+					this.#peerMarks[used++] = el
+					el.className = `oxidian-pdf-peer-mark is-${mark.kind}`
+					el.setAttribute('aria-label', `${mark.name} (in hand)`)
+					el.style.setProperty('--oxidian-peer-color', mark.color)
+					Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+				}
 			}
 		}
+		for (const el of this.#peerMarks.splice(used)) el.remove()
 	}
 
 	/** A page's matrix from user space to its display space (y down, turned as shown); null before its boxes are known. */

@@ -51,23 +51,36 @@ function fakePresence(level: 'read' | 'edit' = 'edit') {
 	}
 }
 
-/** What `PdfLive` needs of the plugin, its editor's session and a store; and what it did to them. */
-function rig(presence: LivePresence | null) {
-	const done: string[] = []
-	const plugin = { sync: { engine: { openPresence: async () => presence }, refreshViews: () => done.push('refresh') } }
-	const session = { live: null as LiveLink | null }
+/** A companion store as `PdfLive` uses it, recording what it was told. */
+function fakeStore(done: string[]) {
 	const store = {
+		reader: false,
 		liveFile: () => 'Paper.pdf.annotations.md',
 		onLiveFile: () => () => {},
 		flush: async () => void done.push('flush'),
 		attachLive: (link: LiveLink | null, was?: LiveLink | null) => void done.push(link ? 'attach' : `detach:${was ? 'link' : 'none'}`),
+		setReader: (_who: object, reader: boolean) => void (store.reader = reader),
 		liveText: () => '',
 		liveIncoming: () => false,
 		liveSent: () => {}
 	}
-	const live = new PdfLive(plugin as never, session as never)
+	return store
+}
+
+/**
+ * What `PdfLive` needs of the plugin, its editor's session and a store; and what it did to them.
+ * @param presences - what each opening of the PDF's presence gives (null: sync doesn't know the PDF yet), in turn
+ */
+function rig(...presences: (LivePresence | null)[]) {
+	const done: string[] = []
+	const asked = { count: 0 }
+	const plugin = { sync: { engine: { openPresence: async () => presences[Math.min(asked.count++, presences.length - 1)] }, refreshViews: () => done.push('refresh') } }
+	const session = { live: null as LiveLink | null }
+	const store = fakeStore(done)
+	const retries: (() => void)[] = []
+	const live = new PdfLive(plugin as never, session as never, (fn) => void retries.push(fn))
 	live.shown({ path: 'Paper.pdf' } as never, { store } as never)
-	return { live, session, done }
+	return { live, session, done, store, asked, retries }
 }
 
 const companionLink = (readOnly: boolean): LiveLink => ({ changed: () => {}, awareness: new Awareness(new Y.Doc()), readOnly })
@@ -77,7 +90,7 @@ describe('the link the editor gets', () => {
 		const room = fakePresence()
 		const { live, session } = rig(room.presence)
 		await Bun.sleep(0)
-		// Not answered yet (a server before 0.1.35 never does): nothing, or the companion note's awareness.
+		// Not answered yet (an older server never does): nothing, or the companion note's awareness.
 		expect(session.live).toBe(null)
 		const note = companionLink(false)
 		live.liveAttach(note)
@@ -117,8 +130,59 @@ describe('the link the editor gets', () => {
 		expect(live.liveFile()).toBe(null)
 	})
 
+	test('the store refuses changes for someone the PDF says may only read, while its note isn’t bound', async () => {
+		const room = fakePresence('read')
+		const { live, store } = rig(room.presence)
+		await Bun.sleep(0)
+		expect(store.reader).toBe(false)
+		room.answer()
+		expect(store.reader).toBe(true)
+		// Bound, the note's own level is the store's (it may be edited where the PDF may only be read).
+		live.liveAttach(companionLink(false))
+		expect(store.reader).toBe(false)
+		live.liveAttach(null)
+		expect(store.reader).toBe(true)
+		await live.closed()
+		expect(store.reader).toBe(false)
+	})
+
+	test('a PDF shown again in the pane while still bound: the new store is bound with the link the pane has', async () => {
+		const { live, done } = rig(null)
+		live.liveAttach(companionLink(false))
+		done.length = 0
+		const next = fakeStore(done)
+		live.shown({ path: 'Paper.pdf' } as never, { store: next } as never)
+		expect(done[0]).toBe('attach')
+	})
+
+	test('a PDF sync doesn’t know yet is asked for its presence again while it’s shown, and opens once known', async () => {
+		const room = fakePresence()
+		const { session, asked, retries } = rig(null, null, room.presence)
+		await Bun.sleep(0)
+		expect(asked.count).toBe(1)
+		retries.shift()!()
+		await Bun.sleep(0)
+		retries.shift()!()
+		await Bun.sleep(0)
+		expect(asked.count).toBe(3)
+		room.answer()
+		expect(session.live!.awareness).toBe(room.presence.awareness)
+		expect(retries).toHaveLength(0)
+	})
+
+	test('no retry once the PDF is let go of', async () => {
+		const { live, asked, retries } = rig(null)
+		await Bun.sleep(0)
+		await live.closed()
+		retries.shift()!()
+		await Bun.sleep(0)
+		expect(asked.count).toBe(1)
+	})
+
 	test('without sync there is no presence, and nothing fails', async () => {
-		const { session } = rig(null)
+		const done: string[] = []
+		const session = { live: null as LiveLink | null }
+		new PdfLive({ sync: null } as never, session as never).shown({ path: 'Paper.pdf' } as never, { store: fakeStore(done) } as never)
 		await Bun.sleep(0)
 		expect(session.live).toBe(null)
 	})

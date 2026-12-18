@@ -275,7 +275,7 @@ export const ClientMessage = v.variant('t', [
 	/** `sv`: the first segment's state vector; `svs`: every segment's, by key, for a note in segments. */
 	/**
 	 * `presence`: only the file's awareness, no document (a PDF's pointers: any file the person may read). A server
-	 * before 0.1.35 ignores it and refuses the file unless it's a note.
+	 * released before this ignores it and refuses the file unless it's a note.
 	 */
 	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)), presence: v.optional(v.literal(true)) }),
 	v.object({ t: v.literal('close'), file: id }),

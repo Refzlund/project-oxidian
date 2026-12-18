@@ -70,7 +70,7 @@ export interface LivePresence {
 	readonly awareness: Awareness;
 	/** The server's word on this person's access to the file ('edit' until it answered). */
 	readonly level: 'read' | 'edit';
-	/** Whether the server answered (since the last reconnect): a server before 0.1.35 never does for a file that isn't a note. */
+	/** Whether the server answered (since the last reconnect): a server without presence alone (before the next server release) never does for a file that isn't a note. */
 	readonly answered: boolean;
 	/** Called each time the server answers (after every reconnect too), and when `level` changes. */
 	onAnswer(fn: () => void): void;
@@ -1184,7 +1184,7 @@ export class NoteDocs {
 				.finally(() => (this.markingHttp = null));
 			return;
 		}
-		// (A presence alone carries no edits, and a server before 0.1.35 never answers one: it holds up no mark.)
+		// (A presence alone carries no edits, and an older server never answers one: it holds up no mark.)
 		for (const live of this.live.values()) if (!live.opened && !live.presenceOnly) return;
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markSent = this.made;

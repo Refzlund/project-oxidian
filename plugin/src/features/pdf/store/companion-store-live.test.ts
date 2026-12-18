@@ -162,6 +162,27 @@ describe('a PDF companion note bound live', () => {
 		await b.store.close(source)
 	})
 
+	test('someone a pane says may only read (the PDF’s own presence, the note not bound) can change nothing', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(notePath, writeCompanionNote(null, { ...emptyCompanion(), annotations: [stroke('s0', 1)] }, 'Paper.pdf'))
+		const store = CompanionStore.open(vault.app as never, pdf as never, source)
+		await store.ready
+		const pane = {}
+		store.setReader(pane, true)
+		expect(store.reader).toBe(true)
+		// Every way in refuses: the editor's, the highlight pop-up's and the sidebar's (`change`, `add`), a comment's pin.
+		expect(store.add(stroke('s1', 1))).toBe(false)
+		expect(store.change((c) => ({ ...c, annotations: [] }))).toBe(false)
+		await expect(store.saveChange((c) => c)).rejects.toThrow('only read')
+		await expect(store.writeComments(() => [])).rejects.toThrow('only read')
+		await store.flush()
+		expect(vault.writes).toEqual([])
+		store.setReader(pane, false)
+		expect(store.add(stroke('s1', 1))).toBe(true)
+		await store.close(source)
+	})
+
 	test('a late save of an older text coming back from disk is not taken for an edit', async () => {
 		const { net, a, b } = await pair()
 		const older = b.vault.text(notePath)!

@@ -17,8 +17,8 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	- PRESENCE (pointers, selections, what's in hand): the PDF file's own presence (`SyncEngine.openPresence`), an
 	  awareness with no document, so it's there from the moment the PDF opens, whether or not it has a companion
 	  note, in one note or in parts. The editor sends and plays it back through `DrawingHost.shared`, in each page's
-	  space (`shared-space.ts`). A server before 0.1.35 never answers it: the companion note's awareness is used then,
-	  while the note is bound.
+	  space (`shared-space.ts`). A server from before the next release never answers it: the companion note's
+	  awareness is used then, while the note is bound.
 	- COMMITS: the PDF view is sync's `LiveHost` for its companion's main note (`CompanionStore.liveFile`), so a
 	  finished annotation reaches the others in about one network trip, not after the 1.5 s save and a file sync.
 
@@ -59,6 +59,10 @@ export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 	}
 }
 
+/** How often, and how many times, a PDF sync doesn't know yet is asked for its presence again (about 5 minutes). */
+const presenceRetryMs = 3000
+const presenceRetries = 100
+
 /** One editor's live side (`PdfEditor`): its presence, and for the view, its companion note's binding. */
 export class PdfLive {
 	/** The PDF's own presence, while a PDF is shown; null before, or without sync. */
@@ -75,23 +79,46 @@ export class PdfLive {
 	 */
 	#store: CompanionStore | null = null
 
+	/**
+	 * @param later - calls `fn` in `ms` (tests pass their own); returns nothing, as the retry it times checks
+	 *   whether the PDF is still shown when it runs
+	 */
 	constructor(
 		private plugin: OxidianPlugin,
-		private session: DrawingSession
+		private session: DrawingSession,
+		private readonly later: (fn: () => void, ms: number) => void = (fn, ms) => void window.setTimeout(fn, ms)
 	) {}
+
+	#later(fn: () => void, ms: number): void {
+		this.later(fn, ms)
+	}
 
 	/** A PDF is shown (its store is ready): its presence opens, and the view is bound once its note can be. */
 	shown(file: TFile, opened: OpenedPdf): void {
 		const shown = ++this.#shown
 		this.#store = opened.store
+		// (Still bound to the note from before: a PDF shown again in the pane, its store new, has the same note.)
+		if (this.#companion) opened.store.attachLive(this.#companion)
 		this.#unwatchFile?.()
 		this.#unwatchFile = opened.store.onLiveFile(() => refreshLiveViews(this.plugin))
 		refreshLiveViews(this.plugin)
+		this.#follow()
+		this.#openPresence(file, shown, 0)
+	}
+
+	/**
+	 * Opens the PDF's presence; a PDF sync doesn't know yet (new, or its upload still queued) is asked for again
+	 * every `presenceRetryMs`, while it's shown.
+	 */
+	#openPresence(file: TFile, shown: number, tries: number): void {
 		const engine = this.plugin.sync?.engine
-		if (!engine) return
+		if (!engine || shown !== this.#shown) return
 		engine.openPresence(file.path).then(
 			(presence) => {
-				if (!presence) return
+				if (!presence) {
+					if (tries < presenceRetries) this.#later(() => this.#openPresence(file, shown, tries + 1), presenceRetryMs)
+					return
+				}
 				if (shown !== this.#shown) return presence.close()
 				this.#presence = presence
 				presence.onAnswer(() => this.#follow())
@@ -120,6 +147,7 @@ export class PdfLive {
 		this.#presence = null
 		this.#follow()
 		const store = this.#store
+		store?.setReader(this, false)
 		if (store) {
 			await store.flush()
 			// (The save told the binding, which sends in a microtask: after it, while the note is still ours.)
@@ -166,6 +194,9 @@ export class PdfLive {
 		let link: LiveLink | null = null
 		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read' }
 		else if (companion) link = companion
+		// The store refuses changes too (the pop-up, the sidebar, the PDF's tools: not only the editor), while it
+		// isn't bound: bound, the note's own level is the store's (`CompanionStore.reader`).
+		this.#store?.setReader(this, !companion && presence?.level === 'read')
 		const now = this.session.live
 		// (A new link only when something in it changed: the editor starts its presence again on every new one.)
 		if (now === link || (now && link && now.awareness === link.awareness && now.readOnly === link.readOnly)) return
