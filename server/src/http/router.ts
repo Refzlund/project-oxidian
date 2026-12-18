@@ -55,6 +55,8 @@ import { setupPage, timingSafeEqual, type ServerSetup } from './claim';
 import { SERVER_VERSION } from '../version';
 import { attachment, deviceFamily, joinPage, readyVault } from './join';
 import { OXIDIAN_CODE_FILES } from '../core/vault';
+import { BASE_READ_MAX, isBasePath, readBaseFacts } from '../core/base-facts';
+import type { BaseToRead, WorkerBaseFacts, WorkerFacts } from '../core/files';
 
 export interface VaultStub {
 	call(method: RpcMethod, args: unknown[]): Promise<RpcReply>;
@@ -340,6 +342,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'subscriptions') {
 		const req = await body<{ sub: unknown }>(SubscribeRequest);
+		// Before the answer, so a subscription asking for bases gets the views of ones stored before bases were read.
+		await readStoredBases(platform, vaultId, call);
 		return json(await call('subscribe', p, req.sub));
 	}
 	const sub = /^subscriptions\/([A-Za-z0-9_-]{1,64})$/.exec(rest);
@@ -439,8 +443,10 @@ async function putChunk(
 /**
  * A note too large for live editing is uploaded as a whole file. The Worker reads its facts from R2 itself, one
  * chunk at a time, so access never depends on what the device claims. Unreadable: private (failing closed).
+ * A base (`*.base`) is read too, for subscriptions only (base-facts.ts).
  */
-async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp): Promise<{ private: boolean; facts: string } | null> {
+async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp): Promise<WorkerFacts | WorkerBaseFacts | null> {
+	if (op.op === 'put' && isBasePath(op.path)) return { base: await storedBaseText(platform, vaultId, op.size, op.chunks) };
 	if (op.op !== 'put' || classifyPath(op.path, { configDir: '.obsidian' }) !== 'note') return null;
 	const reader = createFactsReader(op.path);
 	const decoder = new TextDecoder();
@@ -454,6 +460,38 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
 	const { facts } = reader.end(true);
 	if (!facts.ok) return { private: true, facts: JSON.stringify({ error: facts.error.error }) };
 	return { private: isPrivate(facts.value.properties), facts: JSON.stringify(facts.value) };
+}
+
+/**
+ * A base's facts as `files.base_facts` stores them (base-facts.ts), read from its chunks in R2: `{"error": …}` when
+ * it's over BASE_READ_MAX (never read), a chunk is missing, or it isn't a YAML mapping.
+ */
+async function storedBaseText(platform: Platform, vaultId: string, size: number, chunks: { hash: string; size: number }[]): Promise<string> {
+	if (size > BASE_READ_MAX) return JSON.stringify({ error: 'too-large' });
+	const bytes = await readChunks(platform, vaultId, chunks);
+	if (!bytes) return JSON.stringify({ error: 'missing' });
+	return JSON.stringify(readBaseFacts(new TextDecoder().decode(bytes)));
+}
+
+/**
+ * @description Reads the facts of bases stored without them (from before the server read bases, or changed by an
+ *   older server after a rollback), a batch per call, and hands them to the vault. Once none are left the vault
+ *   answers without looking, so this costs one call per subscribe.
+ *   → GOTCHA: only `POST subscriptions` calls this. A subscription made over a socket (`subscribe` message) goes
+ *     straight to the vault; its bases get their facts once anyone subscribes over HTTP, as the companion app does.
+ * @param call - the route's vault call (`basesToRead`, `setBaseFacts` take no principal)
+ */
+async function readStoredBases(platform: Platform, vaultId: string, call: (name: RpcMethod, ...args: unknown[]) => Promise<unknown>): Promise<void> {
+	try {
+		const due = (await call('basesToRead')) as BaseToRead[];
+		if (!due.length) return;
+		const read = await Promise.all(due.map(async (b) => ({ fileId: b.fileId, hash: b.hash, facts: await storedBaseText(platform, vaultId, b.size, b.chunks) })));
+		await call('setBaseFacts', read);
+	} catch (e) {
+		// REPORT: storage or the vault failed mid-read. The subscription is still answered (its bases show without
+		// views, as before bases were read), and the next subscribe tries again: the vault marks nothing as read.
+		console.error(`[oxidian-server] reading stored bases of vault ${vaultId} failed`, e);
+	}
 }
 
 // ── Join page ── (see join.ts; nothing here uses a code up)

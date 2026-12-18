@@ -14,11 +14,20 @@ import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
 import type { Level } from '@oxidian/protocol';
 import type { Sql } from './sql';
 import type { Sharing } from './sharing';
+import { isBasePath } from './base-facts';
 
 /** What the Worker read from a whole-file note's text: only the Worker sets this, never the device. */
 export interface WorkerFacts {
 	private: boolean;
 	facts: string;
+}
+
+/**
+ * What the Worker read from a base's YAML (`base`: the stored text of base-facts.ts, facts or `{"error": …}`).
+ * Only the Worker sets this. Kept in `files.base_facts`, never `facts`: sharing rules don't see it.
+ */
+export interface WorkerBaseFacts {
+	base: string;
 }
 
 interface LogRow {
@@ -204,6 +213,36 @@ export class Files {
 		);
 	}
 
+	// ── Base facts read after upload ──
+
+	/**
+	 * Live bases whose facts weren't read from the content they have now (uploaded before the server read bases,
+	 * or changed by an older server after a rollback), with what the Worker needs to read them: their current
+	 * chunks. At most `max`.
+	 */
+	basesToRead(max: number): BaseToRead[] {
+		// LIKE folds ASCII case, which is all `.base` has; the extension check in TS keeps it exact.
+		return this.sql
+			.all<FileRow>(
+				"SELECT * FROM files WHERE deleted = 0 AND kind = 'blob' AND path LIKE '%.base' AND (base_hash IS NULL OR base_hash != hash) LIMIT ?",
+				max
+			)
+			.filter((row) => isBasePath(row.path))
+			.map((row) => ({ fileId: row.file_id, hash: row.hash, size: row.size, chunks: chunksOf(this.sql, row.file_id, row.content_version ?? row.version) }));
+	}
+
+	/**
+	 * Stores a base's facts the Worker read, when the base still has the content they were read from (`hash`) and
+	 * they differ from what's stored. Returns whether anything was written (so its subscriptions are told).
+	 */
+	storeBaseFacts(fileId: string, hash: string, facts: string): boolean {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted || row.kind !== 'blob' || row.hash !== hash) return false;
+		if (row.base_hash === hash && row.base_facts === facts) return false;
+		this.sql.run('UPDATE files SET base_facts = ?, base_hash = ? WHERE file_id = ?', facts, hash, fileId);
+		return true;
+	}
+
 	file(reader: Reader, fileId: string): FileMeta {
 		const row = getFile(this.sql, fileId);
 		const level = row ? this.sharing.level(reader, row) : 'hidden';
@@ -212,7 +251,7 @@ export class Files {
 	}
 
 	/** `hold`: new files wait for this device's live edits up to `mark` before others may get them. */
-	commit(reader: Reader, ops: CommitOp[], notes: NoteSink, facts: (WorkerFacts | null)[] = [], hold: Hold | null = null): CommitResult[] {
+	commit(reader: Reader, ops: CommitOp[], notes: NoteSink, facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], hold: Hold | null = null): CommitResult[] {
 		this.hold = hold;
 		return ops.map((op, i) => {
 			try {
@@ -284,7 +323,7 @@ export class Files {
 		if (this.hold && scope === 'vault') this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', this.hold.device, this.hold.mark, fileId);
 	}
 
-	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | null): CommitResult {
+	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
 		switch (op.op) {
 			case 'put':
 				return this.put(reader, op, facts);
@@ -404,7 +443,10 @@ export class Files {
 		return row;
 	}
 
-	private put(reader: Reader, op: Extract<CommitOp, { op: 'put' }>, facts: WorkerFacts | null): CommitResult {
+	private put(reader: Reader, op: Extract<CommitOp, { op: 'put' }>, read: WorkerFacts | WorkerBaseFacts | null): CommitResult {
+		// A base's facts are stored on their own and touch no sharing; everything below about `facts` is a note's.
+		const facts = read && 'facts' in read ? read : null;
+		const baseFacts = read && 'base' in read ? read.base : null;
 		const cls = this.classify(reader, op.path);
 		// A note too large for live editing syncs as a whole file, with its facts read by the Worker.
 		if (cls === 'note' && !facts) throw new SyncError('bad-request');
@@ -420,7 +462,7 @@ export class Files {
 			fileId = randomId(12);
 			version = 1;
 			this.sql.run(
-				'INSERT INTO files (file_id, path, scope, owner, kind, version, hash, size, mtime, path_key, content_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
+				'INSERT INTO files (file_id, path, scope, owner, kind, version, hash, size, mtime, path_key, content_version, base_facts, base_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
 				fileId,
 				op.path,
 				scope,
@@ -430,7 +472,9 @@ export class Files {
 				op.hash,
 				op.size,
 				op.mtime,
-				key
+				key,
+				baseFacts,
+				baseFacts === null ? null : op.hash
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 			this.recordVersion(fileId, version, op, reader.person);
@@ -444,13 +488,16 @@ export class Files {
 			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
 			fileId = row.file_id;
 			version = row.version + 1;
+			// Base facts always replaced with the content's, so they never outlive what they were read from.
 			this.sql.run(
-				'UPDATE files SET version = ?, content_version = ?, hash = ?, size = ?, mtime = ? WHERE file_id = ?',
+				'UPDATE files SET version = ?, content_version = ?, hash = ?, size = ?, mtime = ?, base_facts = ?, base_hash = ? WHERE file_id = ?',
 				version,
 				version,
 				op.hash,
 				op.size,
 				op.mtime,
+				baseFacts,
+				baseFacts === null ? null : op.hash,
 				fileId
 			);
 			this.recordVersion(fileId, version, op, reader.person);
@@ -559,6 +606,15 @@ export function embedsOf(facts: string): string[] {
 export interface Hold {
 	device: string;
 	mark: number;
+}
+
+/** A base whose facts the Worker should read (`Files.basesToRead`): its id, current content hash, size and chunks. */
+export interface BaseToRead {
+	fileId: string;
+	/** The content hash its facts will be stored against: a base changed meanwhile keeps its newer ones. */
+	hash: string;
+	size: number;
+	chunks: { hash: string; size: number }[];
 }
 
 export interface BlobVersion {

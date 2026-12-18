@@ -231,6 +231,15 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	// program retrying a claim whose answer it lost) gets the same ids instead of `invite-used`.
 	(sql) => {
 		addColumn(sql, 'invites', 'used_by', 'TEXT');
+	},
+	// 23 (server 0.1.35, the phone's calendar views): a base's YAML read into facts (`base_facts`, see
+	// base-facts.ts) and the content hash they were read from (`base_hash`: one unlike `hash` is stale, read again).
+	// Apart from `facts`, which sharing rules read. `subscriptions.skipped`: a lenient subscription's leaves that
+	// failed at evaluation since it was registered (JSON list), so every answer can name them.
+	(sql) => {
+		addColumn(sql, 'files', 'base_facts', 'TEXT');
+		addColumn(sql, 'files', 'base_hash', 'TEXT');
+		addColumn(sql, 'subscriptions', 'skipped', 'TEXT');
 	}
 ];
 

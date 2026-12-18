@@ -1,8 +1,9 @@
-import { dependsOnTime, matchesOrError, parseFilter, type FilterAst } from '@oxidian/filters';
+import { dependsOnTime, matchesLenient, matchesOrError, parseFilter, skippedLeaves, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
 import { EMPTY_FACTS, SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
+import { storedBaseFacts } from './base-facts';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
 
@@ -30,12 +31,18 @@ interface SubRow {
 	floor: number;
 	/** The version whose changes were last recorded; apart from `version` after an older server bumped it. */
 	stamped: number;
+	/** A lenient subscription's skipped leaves so far (JSON list), those that failed at evaluation included. */
+	skipped: string | null;
 }
 
 interface Compiled {
 	row: SubRow;
 	spec: SubscriptionSpec;
 	ast: FilterAst;
+	/** `spec.lenient`: matched with `matchesLenient`, and its answers carry `skipped`. */
+	lenient: boolean;
+	/** A lenient subscription's skipped leaves: those the parse skipped, then those that failed for some file. */
+	skipped: string[];
 }
 
 export interface SubscriptionAnswer {
@@ -50,6 +57,8 @@ export interface SubscriptionAnswer {
 	 */
 	since?: number;
 	removed?: string[];
+	/** A lenient subscription's skipped leaves (always present for one, maybe empty; never for a strict one). */
+	skipped?: string[];
 }
 
 /** What changed in a subscription's answer, for a device listening on its socket. */
@@ -98,7 +107,7 @@ export class Subscriptions {
 
 	/** Registers (or replaces) one of a device's subscriptions and returns its first answer. */
 	register(reader: Reader, device: string, spec: SubscriptionSpec): SubscriptionAnswer {
-		const parsed = parseFilter(spec.filter, 'subscription');
+		const parsed = parseFilter(spec.filter, 'subscription', { lenient: spec.lenient === true });
 		if (!parsed.ok) throw new SyncError('bad-request', undefined, parsed.error);
 		const existing = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM subscriptions WHERE device_id = ? AND sub_id != ?', device, spec.id)[0].n;
 		if (existing >= SUBS_PER_DEVICE) throw new SyncError('too-large');
@@ -109,9 +118,10 @@ export class Subscriptions {
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
 			this.sql.run('DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ?', device, spec.id);
 			this.sql.run(
-				`INSERT INTO subscriptions (device_id, sub_id, person_id, spec, recheck_at, version, floor, stamped) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO subscriptions (device_id, sub_id, person_id, spec, recheck_at, version, floor, stamped, skipped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
 				 ON CONFLICT (device_id, sub_id) DO UPDATE SET person_id = excluded.person_id, spec = excluded.spec,
-				 recheck_at = excluded.recheck_at, version = excluded.version, floor = excluded.floor, stamped = excluded.stamped`,
+				 recheck_at = excluded.recheck_at, version = excluded.version, floor = excluded.floor, stamped = excluded.stamped,
+				 skipped = NULL`,
 				device,
 				spec.id,
 				reader.person,
@@ -181,6 +191,7 @@ export class Subscriptions {
 		}
 		const answer: SubscriptionAnswer = { id: subId, version: sub.row.version, items };
 		if (at < all.length) answer.cursor = `${sub.row.version}.${at}`;
+		if (sub.lenient) answer.skipped = [...sub.skipped];
 		return answer;
 	}
 
@@ -196,6 +207,7 @@ export class Subscriptions {
 		// An older server bumped it without recording what changed (a rollback, then this one again).
 		if (row.stamped !== row.version) return null;
 		const answer: SubscriptionAnswer = { id: row.sub_id, version: row.version, since, items: [], removed: [] };
+		if (sub.lenient) answer.skipped = [...sub.skipped];
 		if (since === row.version) return answer;
 		let bytes = 0;
 		for (const r of this.sql.all<{ item: string }>('SELECT item FROM sub_items WHERE device_id = ? AND sub_id = ? AND ver > ?', row.device_id, row.sub_id, since)) {
@@ -409,8 +421,7 @@ export class Subscriptions {
 		if (!facts) return null;
 		const now = this.ports.now();
 		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
-		const m = matchesOrError(sub.ast, { path, facts, size: row.size, mtime: row.mtime }, { now, zoneOffset: offsetOf(sub.spec, now) });
-		if (!m.ok || !m.value) return null;
+		if (!this.matchFor(sub, { path, facts, size: row.size, mtime: row.mtime }, { now, zoneOffset: offsetOf(sub.spec, now) })) return null;
 		const props: Record<string, unknown> = {};
 		for (const p of sub.spec.props ?? []) {
 			const found = Object.keys(facts.properties).find((k) => k.toLowerCase() === p.toLowerCase());
@@ -426,6 +437,24 @@ export class Subscriptions {
 		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps) ?? { place: null, via: [] };
 		if (linked.place) item.linkedLocation = linked.place;
 		return { item, via: linked.via };
+	}
+
+	/**
+	 * Whether a file matches a subscription: strictly (an error is no match), or leniently, where a leaf that
+	 * fails for it counts towards a superset and joins the subscription's `skipped` (written only when one is new).
+	 */
+	private matchFor(sub: Compiled, file: FilterFile, ctx: EvalContext): boolean {
+		if (!sub.lenient) {
+			const m = matchesOrError(sub.ast, file, ctx);
+			return m.ok && m.value;
+		}
+		const m = matchesLenient(sub.ast, file, ctx);
+		const fresh = m.thrown.filter((source) => !sub.skipped.includes(source));
+		if (fresh.length) {
+			sub.skipped = [...sub.skipped, ...new Set(fresh)];
+			this.sql.run('UPDATE subscriptions SET skipped = ? WHERE device_id = ? AND sub_id = ?', JSON.stringify(sub.skipped), sub.row.device_id, sub.row.sub_id);
+		}
+		return m.value;
 	}
 
 	/** Records which notes an item's linked location passed through (written only when they change). */
@@ -483,10 +512,12 @@ export class Subscriptions {
 		const row = this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, subId)[0];
 		if (!row) return null;
 		const spec = JSON.parse(row.spec) as SubscriptionSpec;
-		const parsed = parseFilter(spec.filter, 'subscription');
+		const lenient = spec.lenient === true;
+		const parsed = parseFilter(spec.filter, 'subscription', { lenient });
 		// A stored filter that no longer parses matches nothing.
 		const ast: FilterAst = parsed.ok ? parsed.value : { expr: { k: 'lit', v: false }, source: 'false' } as never;
-		const c = { row, spec, ast };
+		const skipped = lenient ? [...new Set([...skippedLeaves(ast), ...storedList(row.skipped)])] : [];
+		const c = { row, spec, ast, lenient, skipped };
 		this.compiled.set(k, c);
 		return c;
 	}
@@ -498,8 +529,24 @@ const key = (device: string, subId: string) => `${device}\u0000${subId}`;
 const signature = (item: SubscriptionItem) =>
 	JSON.stringify(item.linkedLocation ? [item.path, item.props, item.text ?? null, item.linkedLocation] : [item.path, item.props, item.text ?? null]);
 
+/** The stored `subscriptions.skipped` list; none when unset or unreadable (it's written only by `matchFor`). */
+function storedList(text: string | null): string[] {
+	if (!text) return [];
+	try {
+		const list = JSON.parse(text) as unknown;
+		return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+	} catch {
+		// RECOVER: only `matchFor` writes it, with JSON.stringify; unreadable reads as nothing failed yet.
+		return [];
+	}
+}
+
+/**
+ * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing),
+ * a base's read from its YAML when they're current (base-facts.ts), else none, as for any other file.
+ */
 function factsOf(row: FileRow): FileFacts | null {
-	if (!row.facts) return row.kind === 'note' ? null : EMPTY_FACTS;
+	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
 	try {
 		const f = JSON.parse(row.facts) as FileFacts | { error: string };
 		return 'error' in f ? null : f;

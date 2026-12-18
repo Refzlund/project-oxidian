@@ -1,0 +1,20 @@
+model:
+  version: 1
+  kind: Table
+  columns: []
+pluginVersion: 1.0.0
+filters:
+  and:
+    - file.inFolder("Calendar")
+views:
+  - type: oxidian-calendar
+    mode: month
+    name: Main Calendar
+    order:
+      - file.name
+    startDate: note.start date
+    weekNumbers: true
+    properties:start:
+      - Start
+    bringIn:
+      - Info/People/Individuals/Family/Family.base#Birthdays

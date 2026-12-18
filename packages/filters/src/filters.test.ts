@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
-import { dependsOnTime, matchChange, matches, matchesOrError, parseFilter, type FilterFile } from './index';
+import { dependsOnTime, matchChange, matches, matchesLenient, matchesOrError, parseFilter, skippedLeaves, type FilterAst, type FilterFile } from './index';
 
 const facts = (over: Partial<FileFacts> = {}): FileFacts => ({ properties: {}, tags: [], links: [], embeds: [], hasCode: false, ...over });
 const file = (path: string, over: Partial<FileFacts> = {}): FilterFile => ({ path, facts: facts(over) });
@@ -28,7 +28,10 @@ describe('expressions', () => {
 		['file.inFolder("Wor")', false],
 		['file.ext == "md"', true],
 		['file.name == "Plan.md"', true],
+		['file.fullname == "Plan.md"', true],
+		['file.fullname == "Plan"', false],
 		['file.basename == "Plan"', true],
+		['file.file', true],
 		['file.folder == "Work/Projects"', true],
 		['status == "active"', true],
 		['note.status != "done"', true],
@@ -125,4 +128,135 @@ test("the companion app's calendar window: || and a date minus a duration, from 
 	expect(event('Calendar/a.md', { start: '2026-12-01' })).toBe(true);
 	expect(event('Calendar/a.md', {})).toBe(false);
 	expect(event('Lists/a.md', { Start: '2026-12-01' })).toBe(false);
+});
+
+describe('file fields', () => {
+	test('a file field the server can\'t read is refused when parsed, in rules and subscriptions alike', () => {
+		for (const src of ['file.fullnam == "x"', 'file.ctime > 0', 'file.backlinks.contains("x")', 'file.Name == "x"', 'this.file.ctime > 0']) {
+			for (const use of ['rule', 'subscription'] as const) {
+				const r = parseFilter(src, use);
+				expect(r.ok).toBe(false);
+				if (!r.ok && !src.startsWith('this') && use === 'subscription') expect(r.error.error).toContain('unknown file field');
+			}
+		}
+		for (const field of ['file', 'name', 'basename', 'fullname', 'path', 'folder', 'ext', 'size', 'mtime', 'tags', 'links', 'embeds', 'properties'])
+			expect(parseFilter(`file.${field}`, 'subscription').ok).toBe(true);
+	});
+	test('file.name keeps its older reading unless asked to read as Obsidian does', () => {
+		const plan = file('Work/Plan.md');
+		const cat = file('cat.png');
+		expect(matches(ok('file.name == "Plan.md"'), plan)).toBe(true);
+		expect(matches(ok('file.name == "Plan"'), plan, { obsidian: true })).toBe(true);
+		expect(matches(ok('file.name == "cat.png"'), cat, { obsidian: true })).toBe(true);
+		expect(matches(ok('file.fullname == "Plan.md"'), plan, { obsidian: true })).toBe(true);
+		expect(matches(ok('file.folder == ""'), cat)).toBe(true);
+		expect(matches(ok('file.folder == "/"'), cat, { obsidian: true })).toBe(true);
+		expect(matches(ok('file.ext.endsWith("MD")'), plan)).toBe(true);
+		expect(matches(ok('file.ext.endsWith("MD")'), plan, { obsidian: true })).toBe(false);
+		expect(matches(ok('file.name.contains("")'), plan)).toBe(true);
+		expect(matches(ok('file.name.contains("")'), plan, { obsidian: true })).toBe(false);
+	});
+});
+
+/**
+ * The owner's Family.base (Info/People/Individuals/Family), its `filters:` and its Birthdays view's, as their YAML
+ * reads. Its filter names `file.fullname`, which the server once threw on, dropping every family note.
+ */
+const FAMILY_FILTERS = {
+	or: [
+		{ or: ['file.fullname == "Malte Arthur Refslund.md"', 'file.fullname == "Barbara Mikołaszek.md"'] },
+		{ and: ['file.inFolder("Info/People/Individuals/Family")', 'file.ext == "md"'] }
+	]
+};
+const BIRTHDAYS_FILTERS = { and: ['file.inFolder("Info/People/Individuals/Family")', '!file.ext.endsWith("base")'] };
+
+describe("Family.base's own filter", () => {
+	const family = 'Info/People/Individuals/Family';
+	test('the base filter: the two people by full name, and every note in the family folder', () => {
+		const base = ok(FAMILY_FILTERS);
+		expect(matches(base, file('Info/People/Individuals/Malte Arthur Refslund.md'))).toBe(true);
+		expect(matches(base, file('Elsewhere/Barbara Mikołaszek.md'))).toBe(true);
+		expect(matches(base, file(`${family}/Mum.md`))).toBe(true);
+		expect(matches(base, file(`${family}/Family.base`))).toBe(false);
+		expect(matches(base, file('Info/People/Individuals/Someone.md'))).toBe(false);
+	});
+	test('a Birthdays subscription: the base filter, the view filter and notes only', () => {
+		const view = ok({ and: [FAMILY_FILTERS, BIRTHDAYS_FILTERS, 'file.ext == "md"'] });
+		expect(matches(view, file(`${family}/Mum.md`))).toBe(true);
+		expect(matches(view, file(`${family}/Sub/Cousin.md`))).toBe(true);
+		expect(matches(view, file(`${family}/Family.base`))).toBe(false);
+		// Named in the base filter, but outside the view's folder.
+		expect(matches(view, file('Info/People/Individuals/Malte Arthur Refslund.md'))).toBe(false);
+		// The same, leniently: nothing is skipped, so it answers exactly the same.
+		const lenient = parseFilter({ and: [FAMILY_FILTERS, BIRTHDAYS_FILTERS, 'file.ext == "md"'] }, 'subscription', { lenient: true });
+		if (!lenient.ok) throw new Error(lenient.error.error);
+		expect(skippedLeaves(lenient.value)).toEqual([]);
+		for (const path of [`${family}/Mum.md`, `${family}/Family.base`, 'Info/People/Individuals/Malte Arthur Refslund.md'])
+			expect(matchesLenient(lenient.value, file(path)).value).toBe(matches(view, file(path)));
+	});
+});
+
+describe('lenient filters', () => {
+	const lenient = (source: unknown): FilterAst => {
+		const r = parseFilter(source, 'subscription', { lenient: true });
+		if (!r.ok) throw new Error(r.error.error);
+		return r.value;
+	};
+	const inA = file('A/x.md');
+	const inB = file('B/y.md');
+	const SKIPPED = ['formula.age > 3', 'this.file.name == "x"', 'x *** y', 'file.ctime > 0', 'note.Born.year < 1950', 'tags.length > 0', 'nope(1)', 'x.explode()'];
+
+	test('every part the server can\'t evaluate as Obsidian does is skipped, never refused', () => {
+		const ast = lenient({ and: ['file.inFolder("A")', ...SKIPPED, { all: [] }, { or: 'x' }, null] });
+		expect(skippedLeaves(ast)).toEqual([...SKIPPED, '{"all":[]}', '{"or":"x"}', 'null']);
+		// Strictly, each of them refuses the whole filter (the `this` and property-path ones aside: strict reads them).
+		for (const src of SKIPPED.filter((s) => !s.startsWith('this') && !s.startsWith('note.Born') && !s.startsWith('tags.')))
+			expect(parseFilter(src, 'subscription').ok).toBe(false);
+	});
+	test('a skipped part counts as true under and / or', () => {
+		const and = lenient({ and: ['file.inFolder("A")', 'formula.x'] });
+		expect(matchesLenient(and, inA).value).toBe(true);
+		expect(matchesLenient(and, inB).value).toBe(false);
+		const or = lenient({ or: ['file.inFolder("A")', 'formula.x'] });
+		expect(matchesLenient(or, inB).value).toBe(true);
+	});
+	test('and as false under not, true again under two nots: never fewer files than Obsidian shows', () => {
+		const not = lenient({ not: ['formula.x', 'file.inFolder("B")'] });
+		expect(matchesLenient(not, inA).value).toBe(true);
+		expect(matchesLenient(not, inB).value).toBe(false);
+		const twice = lenient({ not: [{ not: ['formula.x'] }] });
+		expect(matchesLenient(twice, inA).value).toBe(true);
+		// Under one not, the skipped part is false: the or is decided by the tag alone.
+		const mixed = lenient({ and: ['file.inFolder("A")', { not: [{ or: ['formula.x', 'file.hasTag("t")'] }] }] });
+		expect(matchesLenient(mixed, inA).value).toBe(true);
+		expect(matchesLenient(mixed, file('A/t.md', { tags: ['t'] })).value).toBe(false);
+	});
+	test('a leaf that throws for one file counts the same way, and is reported', () => {
+		const leaf = 'today() + note.Period > date("2000-01-01")';
+		const good = file('A/good.md', { properties: { Period: '1d' } });
+		const bad = file('A/bad.md', { properties: { Period: '3 fortnights' } });
+		expect(matchesOrError(ok(leaf), bad).ok).toBe(false);
+		expect(matchesLenient(lenient({ and: [leaf] }), good)).toEqual({ value: true, thrown: [] });
+		expect(matchesLenient(lenient({ and: [leaf] }), bad)).toEqual({ value: true, thrown: [leaf] });
+		// Under not it counts false, so the not lets the file through too.
+		expect(matchesLenient(lenient({ not: [leaf] }), bad)).toEqual({ value: true, thrown: [leaf] });
+		expect(matchesLenient(lenient({ not: [leaf] }), good)).toEqual({ value: false, thrown: [] });
+		expect(skippedLeaves(lenient({ and: [leaf] }))).toEqual([]);
+	});
+	test('lenient reads file.name as Obsidian does; strict filters keep the older reading', () => {
+		expect(matchesLenient(lenient('file.name == "x"'), inA).value).toBe(true);
+		expect(matches(ok('file.name == "x"'), inA)).toBe(false);
+		expect(matchesLenient(lenient('file.name == "x.md"'), inA).value).toBe(false);
+	});
+	test('strict filters are untouched: lenient is a subscription option, and a skipped part has no strict answer', () => {
+		expect(parseFilter('formula.x > 1', 'subscription').ok).toBe(false);
+		expect(parseFilter('formula.x > 1', 'rule', { lenient: true }).ok).toBe(false);
+		const ast = lenient({ and: ['file.inFolder("A")', 'formula.x'] });
+		expect(matches(ast, inA)).toBe(false);
+		expect(matchesOrError(ast, inA).ok).toBe(false);
+	});
+	test('a skipped part never makes a filter depend on the date', () => {
+		expect(dependsOnTime(lenient({ and: ['formula.x', 'file.inFolder("A")'] }))).toBe(false);
+		expect(dependsOnTime(lenient({ and: ['formula.x', 'x < today()'] }))).toBe(true);
+	});
 });
