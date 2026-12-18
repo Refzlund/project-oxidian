@@ -46,4 +46,20 @@ class PrefsTest {
         assertFalse(Prefs.fromStored(JSONObject().put("alarmCalendars", JSONArray())).alarms)
         assertFalse(Prefs.fromStored(JSONObject(old.toString()).put("alarms", false)).alarms)
     }
+
+    /** Which calendar the phone shows: `auto` until chosen, kept as the contract writes it, a bad value ignored. */
+    @Test
+    fun theCalendarShownIsAutoUntilChosenAndSurvivesARoundTrip() {
+        assertEquals(CalendarPref.Auto, Prefs.fromStored(null).calendar)
+        assertEquals("auto", Prefs().toJson().get("calendar"))
+        val view = Prefs().merged(JSONObject().put("calendar", JSONObject().put("base", "People/Family.base").put("view", "Birthdays")))
+        assertEquals(CalendarPref.View("People/Family.base", "Birthdays"), view.calendar)
+        assertEquals(view.calendar, Prefs.fromStored(JSONObject(view.toJson().toString())).calendar)
+        val folders = view.merged(JSONObject().put("calendar", "folders"))
+        assertEquals(CalendarPref.Folders, Prefs.fromStored(folders.toJson()).calendar)
+        // Anything else keeps the choice: a base without a path, a word the contract doesn't have.
+        assertEquals(view.calendar, view.merged(JSONObject().put("calendar", JSONObject().put("view", "X"))).calendar)
+        assertEquals(view.calendar, view.merged(JSONObject().put("calendar", "everything")).calendar)
+        assertEquals(view.calendar, view.merged(JSONObject().put("alarms", true)).calendar)
+    }
 }

@@ -4,6 +4,8 @@ import com.uidini.oxidian.calendar.DEFAULT_NAMES
 import com.uidini.oxidian.calendar.Field
 import com.uidini.oxidian.calendar.propertyNames
 import com.uidini.oxidian.calendar.readCalendarSettings
+import com.uidini.oxidian.calendar.viewSubscription
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -130,5 +132,83 @@ class SubSpecsTest {
         assertTrue(sameSpec(a, b))
         assertTrue(!sameSpec(a, JSONObject(b.toString()).put("zone", "UTC")))
         assertTrue(!sameSpec(null, b))
+    }
+    /**
+     * A view's filter comes back from disk with its keys in another order: still the same question.
+     * → NOTE: the JVM's org.json keeps keys in hash order, so here the key-order half passes even for a text
+     *   comparison; Android's keeps them as inserted, where it matters. The rest of the case grades on both.
+     */
+    @Test
+    fun sameSpecComparesNestedObjectsWhateverTheirKeyOrder() {
+        val a = JSONObject().put("id", "v").put("filter", JSONObject().put("and", JSONArray(listOf(JSONObject().put("or", JSONArray(listOf("a", "b"))).put("not", JSONArray(listOf("c"))), "d"))))
+        val b = JSONObject().put("filter", JSONObject().put("and", JSONArray(listOf(JSONObject().put("not", JSONArray(listOf("c"))).put("or", JSONArray(listOf("a", "b"))), "d")))).put("id", "v")
+        assertTrue(sameSpec(a, b))
+        assertTrue(sameSpec(a, JSONObject(b.toString())))
+        // List order counts: an `or` of b, a is written differently (and could be cut differently).
+        val swapped = JSONObject(b.toString())
+        swapped.getJSONObject("filter").getJSONArray("and").getJSONObject(0).put("or", JSONArray(listOf("b", "a")))
+        assertTrue(!sameSpec(a, swapped))
+        // A nested value that changed is a new question.
+        val changed = JSONObject(b.toString())
+        changed.getJSONObject("filter").getJSONArray("and").put(1, "e")
+        assertTrue(!sameSpec(a, changed))
+        // 5 stored and 5L built are the same number.
+        assertTrue(sameSpec(JSONObject().put("zoneOffset", 5), JSONObject().put("zoneOffset", 5L)))
+    }
+
+    /** The bases: every `.base` the phone sees, with its filters and views as JSON. */
+    @Test
+    fun theBasesSubscriptionAsksForEveryBasesFiltersAndViews() {
+        val spec = basesSpec("Europe/Copenhagen")
+        assertEquals("bases", spec.getString("id"))
+        assertEquals("file.ext == \"base\"", spec.getString("filter"))
+        assertEquals(listOf("filters", "views"), plain(spec.getJSONArray("props")))
+        assertTrue(!spec.has("text"))
+    }
+
+    private val birthdays = mapOf(
+        "filters" to mapOf("and" to listOf("file.inFolder(\"Family\")")),
+        "views" to listOf(
+            mapOf(
+                "type" to "oxidian-calendar", "name" to "Birthdays", "properties:start" to listOf("Date of Birth"),
+                "repeatAll" to "Every year", "repeatUntil" to "note.Date of Passing",
+                "entryStyles" to listOf(mapOf("conditions" to listOf(mapOf("property" to "note.Nationality", "operator" to "is", "value" to "Danish")), "icons" to listOf("🇩🇰"))),
+            ),
+            mapOf("type" to "oxidian-calendar", "name" to "Plans", "filters" to "Kind == \"plan\""),
+        ),
+    )
+
+    /**
+     * A view as a subscription: the base's and view's filters, Markdown notes, lenient; the date window only for a
+     * view that doesn't repeat every entry; text only for the view shown.
+     */
+    @Test
+    fun aViewSubscriptionAndsItsFiltersAndLeavesOutTheWindowWhenEveryEntryRepeats() {
+        val sub = viewSubscription(birthdays, "Birthdays", emptyMap(), null)!!
+        val spec = viewSpec("People/Family.base", "Birthdays", sub, main = false, zone = "Europe/Copenhagen")
+        assertEquals(viewSubId("People/Family.base", "Birthdays"), spec.getString("id"))
+        assertTrue(spec.getString("id").startsWith("v-") && spec.getString("id").length <= 64)
+        val and = spec.getJSONObject("filter").getJSONArray("and")
+        assertEquals(2, and.length())
+        assertEquals("file.inFolder(\"Family\")", and.getJSONObject(0).getJSONArray("and").getString(0))
+        assertEquals("file.ext == \"md\"", and.getString(1))
+        assertEquals(true, spec.getBoolean("lenient"))
+        assertTrue("a brought-in view's notes come without text", !spec.has("text"))
+        val props = plain(spec.getJSONArray("props")) as List<*>
+        assertTrue(props.containsAll(listOf("Date of Birth", "Start", "Date of Passing", "Nationality")))
+
+        val plans = viewSpec("Calendar/Calendar.base", "Plans", viewSubscription(birthdays, "Plans", emptyMap(), null)!!, main = true, zone = "Europe/Copenhagen")
+        val planParts = plain(plans.getJSONObject("filter").getJSONArray("and"))
+        assertEquals(listOf(mapOf("and" to listOf("file.inFolder(\"Family\")")), "Kind == \"plan\"", "file.ext == \"md\"", "Start >= today() - \"400d\" || Repeat"), planParts)
+        assertEquals(true, plans.getBoolean("text"))
+    }
+
+    @Test
+    fun aViewAsksForAtMostTheServersFiftyProperties() {
+        val many = (1..70).map { "Name $it" }
+        val view = mapOf("views" to listOf(mapOf("type" to "oxidian-calendar", "name" to "V", "properties:title" to many)))
+        val spec = viewSpec("V.base", "V", viewSubscription(view, "V", emptyMap(), null)!!, main = true, zone = "UTC")
+        assertEquals(50, spec.getJSONArray("props").length())
+        assertTrue(viewSubId("V.base", "V") != viewSubId("V.base", "W"))
     }
 }

@@ -2,10 +2,13 @@ package com.uidini.oxidian.companion.core
 
 import com.uidini.oxidian.calendar.DEFAULT_COLOR
 import com.uidini.oxidian.calendar.colorFor
+import com.uidini.oxidian.calendar.formatReminder
+import com.uidini.oxidian.calendar.viewSubscription
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
@@ -83,5 +86,79 @@ class CalendarModelTest {
         val listed = model.deadlines(now, zone)
         assertEquals(listOf("overdue", "aliased", "soon"), listed.map { it.item.fileId })
         assertEquals(listOf("2d late", "Tomorrow", "4d"), listed.map { it.state.countdown })
+    }
+    /**
+     * A Bases calendar view: the widgets draw its own entries, then the brought-in birthdays (outside the Calendar
+     * Folders, flagged, repeating yearly until a Date of Passing), a note shown twice kept where it first appears;
+     * `events` stays the folders' notes, for the reminders.
+     */
+    @Test
+    fun aViewShowsItsOwnEntriesThenTheBroughtInBirthdaysAndLeavesEventsAlone() {
+        val calendarView = mapOf(
+            "type" to "oxidian-calendar", "name" to "Calendar",
+            "entryStyles" to listOf(mapOf("conditions" to emptyList<Any>(), "prefix" to "• ")),
+        )
+        val birthdaysView = mapOf(
+            "type" to "oxidian-calendar-month", "name" to "Birthdays", "properties:start" to listOf("Date of Birth"),
+            "repeatAll" to "Every year", "repeatUntil" to "note.Date of Passing",
+            "entryStyles" to listOf(
+                mapOf("conditions" to listOf(mapOf("property" to "note.Nationality", "operator" to "is", "value" to "Polish")), "icons" to listOf("🇵🇱", "cake"), "color" to "#c8102e"),
+            ),
+            "entryReminders" to listOf(mapOf("conditions" to emptyList<Any>(), "reminders" to listOf("1 day before at 09:00"))),
+        )
+        fun source(base: String, view: Map<String, Any?>, from: String?) =
+            ViewSource(base, view["name"] as String, from, view, viewSubscription(mapOf("views" to listOf(view)), view["name"] as String, emptyMap(), null)!!)
+        fun person(id: String, props: JSONObject) = JSONObject().put("fileId", id).put("path", "Info/People/$id.md").put("props", props)
+
+        val folderItems = listOf(item("gym", JSONObject().put("Start", "2026-12-14T07:00").put("Repeat", "Every week")))
+        val own = SourceItems(
+            source(AUTO_BASE, calendarView, null),
+            listOf(
+                item("gym", JSONObject().put("Start", "2026-12-14T07:00").put("Repeat", "Every week")),
+                person("Ada", JSONObject().put("Start", "2026-12-20")),
+                // Handwriting and the Calendars note are never event lines, in a view as in the folders.
+                item("ink", JSONObject().put("Start", "2026-12-20").put("Ink", true)),
+                JSONObject().put("fileId", "cals").put("path", CALENDARS_PATH).put("props", JSONObject().put("Start", "2026-12-20")),
+            ),
+        )
+        val brought = SourceItems(
+            source("Info/People/Family.base", birthdaysView, "Family"),
+            listOf(
+                person("Ada", JSONObject().put("Date of Birth", "1950-12-21")),
+                person("Jan", JSONObject().put("Date of Birth", "1940-12-22").put("Date of Passing", "2020-02-10").put("Nationality", "Polish")),
+                person("Bo", JSONObject().put("Date of Birth", "1990-12-23").put("Nationality", "Polish")),
+                person("Mei", JSONObject().put("Nationality", "Chinese")),
+            ),
+        )
+        val model = CalendarModel.from(null, folderItems, listOf(own, brought))
+
+        // The reminders' events: exactly what folder mode reads.
+        assertEquals(CalendarModel.from(null, folderItems).events, model.events)
+        // Own first, then brought-in; Ada once, as the view's own (not a birthday); Mei has no birthday.
+        assertEquals(listOf("gym", "Ada", "Jan", "Bo"), model.shown.map { it.fileId })
+        assertEquals(listOf("• gym", "• Ada", "🇵🇱 Jan", "🇵🇱 Bo"), model.shown.map { it.label })
+        assertEquals(listOf(null, null, "Family", "Family"), model.shown.map { it.from })
+        assertEquals(listOf(null, null, "Every year", "Every year"), model.shown.map { it.pattern })
+        assertEquals("#c8102e", model.shown[3].color)
+
+        // Jan's birthdays stopped at his passing; Bo's repeats every year.
+        val zone = ZoneId.of("Europe/Copenhagen")
+        val days = model.byDay(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 23), zone)
+        assertEquals(listOf("Bo"), days[LocalDate.of(2026, 12, 23)].orEmpty().map { it.entry.fileId })
+        assertNull(days[LocalDate.of(2026, 12, 22)])
+        // Ada's own entry (Dec 20) is drawn, not her birthday on the 21st (a Monday: the gym only).
+        assertEquals(listOf("gym"), days[LocalDate.of(2026, 12, 21)].orEmpty().map { it.entry.fileId })
+
+        // The rule's reminders, for the reminder planner: only for the birthdays it matches (every one here).
+        assertEquals(listOf("Jan", "Bo"), model.ruleEntries.map { it.entry.fileId })
+        assertEquals(listOf("1 day before at 09:00"), model.ruleEntries[0].reminders.map(::formatReminder))
+    }
+
+    @Test
+    fun withoutAViewTheWidgetsDrawTheFolders() {
+        val model = CalendarModel.from(null, listOf(item("gym", JSONObject().put("Start", "2026-12-14T07:00"))))
+        assertEquals(model.events, model.shown)
+        assertEquals("gym", model.shown.single().label)
+        assertTrue(model.ruleEntries.isEmpty())
     }
 }

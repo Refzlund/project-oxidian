@@ -333,7 +333,7 @@ fun chipLooks(deadlines: List<MonthDeadline>, selected: String?, lanes: Boolean)
     val chosen = selected.takeIf { !lanes && deadlines.any { d -> d.item.fileId == it } }
     return deadlines.map {
         val isChosen = chosen != null && it.item.fileId == chosen
-        ChipLook(it.item.event.title, it.item.color, chipLate(it), selected = isChosen, dimmed = chosen != null && !isChosen)
+        ChipLook(it.item.label, it.item.color, chipLate(it), selected = isChosen, dimmed = chosen != null && !isChosen)
     }
 }
 

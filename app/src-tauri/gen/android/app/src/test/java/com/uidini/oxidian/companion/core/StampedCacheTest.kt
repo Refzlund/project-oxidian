@@ -33,13 +33,19 @@ class StampedCacheTest {
     }
 
     @Test
-    fun `the calendar's stamp covers both of its files`() {
-        val stamps = mutableMapOf("sub-calendars" to "x", "sub-calendar" to "y")
-        val before = CalendarModel.calendarStamp { stamps.getValue(it) }
-        stamps["sub-calendars"] = "x2"
-        val afterCalendarsNote = CalendarModel.calendarStamp { stamps.getValue(it) }
-        assertNotEquals(before, afterCalendarsNote)
-        stamps["sub-calendar"] = "y2"
-        assertNotEquals(afterCalendarsNote, CalendarModel.calendarStamp { stamps.getValue(it) })
+    fun `the calendar's stamp covers every file it is read from`() {
+        val stamps = mutableMapOf("sub-calendars" to "x", "sub-calendar" to "y", "sub-bases" to "b", "prefs" to "p", "sub-v-one" to "v")
+        var last = CalendarModel.calendarStamp(listOf("sub-v-one")) { stamps.getValue(it) }
+        // Each file it reads, written, reads the calendar again: the Calendars note, the folders' notes, the bases,
+        // the prefs (the calendar shown) and a view's notes.
+        for (file in listOf("sub-calendars", "sub-calendar", "sub-bases", "prefs", "sub-v-one")) {
+            stamps[file] = stamps.getValue(file) + "2"
+            val now = CalendarModel.calendarStamp(listOf("sub-v-one")) { stamps.getValue(it) }
+            assertNotEquals(file, last, now)
+            last = now
+        }
+        // A view subscription added or dropped changes it too.
+        stamps["sub-v-two"] = "w"
+        assertNotEquals(last, CalendarModel.calendarStamp(listOf("sub-v-one", "sub-v-two")) { stamps.getValue(it) })
     }
 }

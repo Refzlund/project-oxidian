@@ -268,7 +268,7 @@ private fun AllDayBar(context: Context, s: Shown, day: LocalDate, clock24: Boole
             verticalAlignment = Alignment.CenterVertically,
         ) {
             times.from?.let { Text(clockText(it, clock24) + " ", style = time, maxLines = 1) }
-            Text(text = s.entry.event.title, modifier = GlanceModifier.defaultWeight(), style = title, maxLines = 1)
+            Text(text = s.entry.label, modifier = GlanceModifier.defaultWeight(), style = title, maxLines = 1)
             times.until?.let { Text(" " + clockText(it, clock24), style = time, maxLines = 1) }
         }
     }
@@ -331,7 +331,7 @@ private fun EventBlock(context: Context, s: Shown, day: LocalDate, clock24: Bool
     ) {
         Box(modifier = GlanceModifier.width(3.dp).height(36.dp).background(color).cornerRadius(2.dp)) {}
         Column(modifier = GlanceModifier.defaultWeight().background(color.copy(alpha = 0.28f)).cornerRadius(6.dp).padding(horizontal = 6.dp, vertical = 3.dp)) {
-            Text(s.entry.event.title, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 13.sp, fontWeight = FontWeight.Medium), maxLines = 1)
+            Text(s.entry.label, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 13.sp, fontWeight = FontWeight.Medium), maxLines = 1)
             Text(times + (s.entry.event.location?.let { " · $it" } ?: ""), style = TextStyle(color = WidgetColors.of(WidgetColors.muted), fontSize = 11.sp), maxLines = 1)
         }
     }

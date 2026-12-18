@@ -1,0 +1,244 @@
+package com.uidini.oxidian.companion.core
+
+import com.uidini.oxidian.calendar.CalendarMode
+import com.uidini.oxidian.calendar.CalendarSettings
+import com.uidini.oxidian.calendar.ViewOptions
+import com.uidini.oxidian.calendar.ViewSubscription
+import com.uidini.oxidian.calendar.calendarViewsOf
+import com.uidini.oxidian.calendar.includeText
+import com.uidini.oxidian.calendar.propsFromJsonObject
+import com.uidini.oxidian.calendar.readOptions
+import com.uidini.oxidian.calendar.resolveBase
+import com.uidini.oxidian.calendar.viewIn
+import com.uidini.oxidian.calendar.viewMode
+import com.uidini.oxidian.calendar.viewSubscription
+import org.json.JSONArray
+import org.json.JSONObject
+
+/*
+	──────────────────────────────
+	  The calendar view shown
+	──────────────────────────────
+	Which Bases calendar view the phone shows (Prefs.calendar), what it subscribes to for it, and what it
+	says it can't do. Pure: Core hands in the stored bases, the Calendars note and the stored answers.
+
+	→ KEY: `plan` decides from what is stored before the view's own notes are fetched (Core fetches what it
+	  names); `resolve` then reads those answers. One plan for fetching, the snapshot and the widgets, so they
+	  never disagree on which view is shown.
+	→ A view the phone can't show (no such base or view, an old server, a refused or not yet fetched
+	  subscription) falls back to the Calendar Folders, as the app was before views.
+	→ The warning texts are the phone's words, shown as they are above the calendar (contract.ts
+	  `CalendarWarning`); the mock (mock.ts) repeats them.
+*/
+
+/** The base `auto` shows the first calendar view of. */
+const val AUTO_BASE = "Calendar/Calendar.base"
+
+/** One calendar view the phone subscribes to: the one shown, or one it brings in. */
+data class ViewSource(
+    /** The `.base` file's path. */
+    val base: String,
+    /** The view's name. */
+    val view: String,
+    /** Null for the shown view; for a brought-in calendar, its base's name (`Family`), as the plugin names it. */
+    val from: String?,
+    /** The view's object as its base holds it (options, rules, property lists). */
+    val options: Map<String, Any?>,
+    /** What it asks the server for (Views.kt). */
+    val subscription: ViewSubscription,
+) {
+    /** Its subscription's id. */
+    val subId: String get() = viewSubId(base, view)
+
+    /** @description Its subscription, with text only for the view shown. */
+    fun spec(zone: String): JSONObject = viewSpec(base, view, subscription, from == null, zone)
+}
+
+/** The view shown and what it brings in. */
+data class ShownView(
+    val base: String,
+    val view: String,
+    /** Its options read (the layout, week numbers, days, first hour, week headings). */
+    val options: ViewOptions,
+    /** The layout it opens on (`viewMode`: an old Week view with one day opens on Day). */
+    val mode: CalendarMode,
+    /** Its own first, then each brought-in calendar in its list's order (those the phone can see). */
+    val sources: List<ViewSource>,
+)
+
+/** One calendar view among the bases, as the Settings picker lists it (contract.ts `CalendarChoice`). */
+data class CalendarChoice(val base: String, val view: String, val mode: CalendarMode, val hasReminderRules: Boolean)
+
+/** One line about what the phone can't show as Obsidian would (contract.ts `CalendarWarning`). */
+data class ViewWarning(
+    /** `skipped`, `unsupported`, `missing` or `old-server`. */
+    val kind: String,
+    val text: String,
+)
+
+/** What `plan` worked out from the stored bases and the pref. */
+data class ViewPlan(
+    val pref: CalendarPref,
+    /** The view to show; null for the Calendar Folders. */
+    val shown: ShownView?,
+    val choices: List<CalendarChoice>,
+    /** What can be said before fetching: a missing base or view, an old server. */
+    val warnings: List<ViewWarning>,
+)
+
+/** A view's source with the notes its subscription answered. */
+data class SourceItems(val source: ViewSource, val items: List<JSONObject>)
+
+/** The plan with the stored answers read: what is shown, from which notes, and every warning. */
+data class ResolvedView(
+    val plan: ViewPlan,
+    /** The view shown; null for the Calendar Folders (also while its notes haven't been fetched, or were refused). */
+    val shown: ShownView?,
+    /** Each source shown with its notes, in `shown.sources` order; empty for the folders. */
+    val sources: List<SourceItems>,
+    val warnings: List<ViewWarning>,
+)
+
+object CalendarViews {
+    private const val SHARED = "(is its folder shared with this phone?)"
+
+    /** @description The bases as stored: each base's path and its JSON as plain values. */
+    fun basesOf(items: List<JSONObject>): List<Pair<String, Map<String, Any?>>> = items.mapNotNull { item ->
+        val path = item.str("path") ?: return@mapNotNull null
+        path to (item.optJSONObject("props")?.let(::propsFromJsonObject) ?: emptyMap())
+    }
+
+    /**
+     * @description Whether the bases came from a server before views: it sends no base's `filters` or `views`
+     * (they're properties of a note to it, and a base isn't one).
+     */
+    fun fromOldServer(bases: List<Pair<String, Map<String, Any?>>>): Boolean =
+        bases.isNotEmpty() && bases.all { (_, props) -> BASE_PROPS.none(props::containsKey) }
+
+    /** @description A `.base` file's name, as a brought-in calendar is named (`Family`). */
+    fun baseName(path: String): String = path.substringAfterLast('/').removeSuffix(".base")
+
+    /**
+     * @description Which view to show and what to subscribe to, from what is stored.
+     * @param pref - the phone's choice
+     * @param baseItems - the bases subscription's items
+     * @param settings - the Calendars note, read
+     */
+    fun plan(pref: CalendarPref, baseItems: List<JSONObject>, settings: CalendarSettings): ViewPlan {
+        val bases = basesOf(baseItems)
+        val choices = bases.sortedBy { it.first }.flatMap { (path, parsed) ->
+            calendarViewsOf(parsed).map { CalendarChoice(path, it.name, viewMode(viewIn(parsed, it.name) ?: emptyMap()), it.hasReminderRules) }
+        }
+        val folders = { warnings: List<ViewWarning> -> ViewPlan(pref, null, choices, warnings) }
+        val basePath = when (pref) {
+            CalendarPref.Folders -> return folders(emptyList())
+            CalendarPref.Auto -> AUTO_BASE
+            is CalendarPref.View -> pref.base
+        }
+        val parsed = bases.firstOrNull { it.first == basePath }?.second
+        if (parsed != null && fromOldServer(bases)) return folders(listOf(oldServer()))
+        // `auto`: the base's first CALENDAR view (its first view may be a table).
+        val viewName = if (pref is CalendarPref.View) pref.view else parsed?.let { calendarViewsOf(it).firstOrNull()?.name }.orEmpty()
+        val sub = parsed?.takeIf { pref is CalendarPref.View || viewName.isNotEmpty() }?.let { viewSubscription(it, viewName, settings.propertyNames, settings.colorBy) }
+        if (parsed == null || sub == null) {
+            // `auto` without a calendar in Calendar.base is the folders, as before views: nothing to say.
+            return folders(if (pref == CalendarPref.Auto) emptyList() else listOf(ViewWarning("missing", "The phone can't see $basePath › $viewName $SHARED, so it shows the Calendar Folders.")))
+        }
+        val view = viewIn(parsed, sub.view) ?: return folders(emptyList())
+        val warnings = ArrayList<ViewWarning>()
+        val sources = arrayListOf(ViewSource(basePath, sub.view, null, view, sub))
+        for (include in sub.bringIn) {
+            val text = includeText(include)
+            val otherPath = resolveBase(include.base, bases.map { it.first }, basePath)
+            val other = otherPath?.let { p -> bases.first { it.first == p }.second }
+            if (otherPath == null || other == null) {
+                warnings.add(ViewWarning("missing", "Couldn't bring in $text: the phone can't see it $SHARED."))
+                continue
+            }
+            val otherView = viewIn(other, include.view)
+            val otherName = otherView?.get("name") as? String ?: include.view
+            if (otherView == null) {
+                warnings.add(ViewWarning("missing", "Couldn't bring in ${baseName(otherPath)}: it has no view called ${otherName.ifEmpty { "anything" }}."))
+                continue
+            }
+            val otherSub = viewSubscription(other, include.view, settings.propertyNames, settings.colorBy)
+            if (otherSub == null) {
+                warnings.add(ViewWarning("missing", "Couldn't bring in ${baseName(otherPath)} › $otherName: only a Calendar view can be brought in."))
+                continue
+            }
+            val source = ViewSource(otherPath, otherSub.view, baseName(otherPath), otherView, otherSub)
+            if (sources.none { it.subId == source.subId }) sources.add(source)
+        }
+        val options = readOptions({ view[it] }, settings.propertyNames, false)
+        return ViewPlan(pref, ShownView(basePath, sub.view, options, viewMode(view), sources), choices, warnings)
+    }
+
+    /** @description Whether a stored view answer came from a server that runs views: not refused, and carrying `skipped`. */
+    private fun servedByViews(record: JSONObject): Boolean = !record.has(REFUSED_KEY) && record.has(SKIPPED_KEY)
+
+    /** @description The line for a server before views. */
+    private fun oldServer() = ViewWarning("old-server", "This server can't show calendar views yet; update it. The phone shows the Calendar Folders.")
+
+    /**
+     * @description The plan with the stored answers read: the view shown only once its own notes are stored (and
+     * weren't refused); a brought-in calendar refused is left out with a line; each filter part the server
+     * skipped and each property only Obsidian can read gets a line.
+     * → KEY: a server that runs views answers every lenient subscription with `skipped` (empty when it skipped
+     *   nothing); one before views leaves it out and ran the filter strictly. Such an answer counts as refused.
+     * @param record - a subscription's stored record (`spec`, `items`, `skipped`, or `refused`), or null
+     */
+    fun resolve(plan: ViewPlan, record: (String) -> JSONObject?): ResolvedView {
+        val shown = plan.shown ?: return ResolvedView(plan, null, emptyList(), plan.warnings)
+        val warnings = ArrayList(plan.warnings)
+        val main = record(shown.sources.first().subId)
+        if (main == null) return ResolvedView(plan, null, emptyList(), warnings)
+        if (!servedByViews(main)) {
+            warnings.add(oldServer())
+            return ResolvedView(plan, null, emptyList(), warnings)
+        }
+        val sources = ArrayList<SourceItems>()
+        for (source in shown.sources) {
+            val stored = record(source.subId) ?: continue
+            if (!servedByViews(stored)) {
+                warnings.add(ViewWarning("old-server", "Couldn't bring in ${source.from ?: source.base} › ${source.view}: this server can't run it; update it."))
+                continue
+            }
+            val items = stored.optJSONArray("items")
+            sources.add(SourceItems(source, (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }))
+            for (part in stored.strings(SKIPPED_KEY)) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
+            for (id in source.subscription.unsupported) {
+                warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so rules and colours that use it act as if it were empty."))
+            }
+        }
+        return ResolvedView(plan, shown, sources, warnings.distinct())
+    }
+
+    /**
+     * @description The contract's `CalendarView` (`Snapshot.calendar`).
+     * @param item - a stored note item as the contract's `NoteItem` (`Core.noteItemJson`)
+     */
+    fun toJson(view: ResolvedView, item: (JSONObject) -> JSONObject): JSONObject {
+        val shown = view.shown?.let { s ->
+            val sources = JSONArray()
+            for ((source, items) in view.sources) {
+                val notes = JSONArray()
+                items.forEach { notes.put(item(it)) }
+                sources.put(
+                    JSONObject().put("base", source.base).put("view", source.view).put("from", source.from ?: JSONObject.NULL)
+                        .put("options", jsonValue(source.options)).put("items", notes),
+                )
+            }
+            JSONObject().put("base", s.base).put("view", s.view).put("mode", s.mode.key)
+                .put("weekNumbers", s.options.weekNumbers).put("days", s.options.days ?: JSONObject.NULL)
+                .put("firstHour", s.options.firstHour).put("weekHeadings", s.options.weekHeadings).put("sources", sources)
+        }
+        val choices = JSONArray()
+        view.plan.choices.forEach { choices.put(JSONObject().put("base", it.base).put("view", it.view).put("mode", it.mode.key).put("hasReminderRules", it.hasReminderRules)) }
+        val warnings = JSONArray()
+        view.warnings.forEach { warnings.put(JSONObject().put("kind", it.kind).put("text", it.text)) }
+        return JSONObject().put("pref", view.plan.pref.toJson()).put("shown", shown ?: JSONObject.NULL).put("choices", choices).put("warnings", warnings)
+    }
+}
+
+/** The stored record key marking a view subscription the server refused (with its error code); see `Core.fetchView`. */
+const val REFUSED_KEY = "refused"

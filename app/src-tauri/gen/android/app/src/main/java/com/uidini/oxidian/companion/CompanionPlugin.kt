@@ -344,6 +344,14 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(Core.setPrefs(patch).toJson())
     }
 
+    /** @description Shows another calendar (`Prefs.calendar`) and fetches it; resolves with the snapshot. */
+    @Command
+    fun setCalendarView(invoke: Invoke) = run(invoke) {
+        val pref = com.uidini.oxidian.companion.core.CalendarPref.of(invoke.getArgs().opt("calendar"))
+            ?: throw CompanionException("bad-request", "`setCalendarView` needs `calendar`: \"auto\", \"folders\" or {base, view}.")
+        invoke.ok(Core.setCalendarView(pref))
+    }
+
     /** @description Where the app was opened from, once. */
     @Command
     fun takeLaunch(invoke: Invoke) {

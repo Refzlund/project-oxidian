@@ -320,5 +320,5 @@ private fun EventRow(context: Context, s: Shown, day: LocalDate, clock24: Boolea
     val o = s.occurrence
     val color = calendarColor(s.entry.color)
     val time = eventTimeText(o, day, clock24)
-    MarkRow(s.entry.event.title, color, time, shadow, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)), deadline)
+    MarkRow(s.entry.label, color, time, shadow, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)), deadline)
 }

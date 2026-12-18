@@ -299,7 +299,7 @@ private fun DeadlineChips(context: Context, deadlines: List<MonthDeadline>, sele
             ) {
                 Image(
                     provider = ImageProvider(renderChip(looks[i], metrics)),
-                    contentDescription = "${deadline.item.event.title}, ${deadline.state.countdown}",
+                    contentDescription = "${deadline.item.label}, ${deadline.state.countdown}",
                     modifier = GlanceModifier.width(widths[i].dp).height(chipHeight.dp),
                     contentScale = ContentScale.FillBounds,
                 )

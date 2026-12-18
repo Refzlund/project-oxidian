@@ -210,7 +210,7 @@ private fun drawEvent(canvas: Canvas, shown: Shown, line: RectF, m: GridMetrics,
     val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = m.eventText; this.color = WidgetColors.text.toArgb(); alpha = dim }
     val o = shown.occurrence
     val spans = o.allDay || o.end.isAfter(o.start)
-    val title = shown.entry.event.title
+    val title = shown.entry.label
     if (spans) {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; alpha = (200 * dim) / 255 }
         canvas.drawRoundRect(line, m.bar, m.bar, fill)

@@ -190,7 +190,8 @@ export interface CalendarSource {
  *   limit them. `Snapshot.events` is unchanged (the folders' notes) and is what the screens show when
  *   `shown` is null.
  * → An entry's title as drawn (`label`): its style's EMOJI icons (`/\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u`;
- *   an Obsidian icon id is left out: only Obsidian can draw it), then `style.prefix`, then the title.
+ *   an Obsidian icon id is left out: only Obsidian can draw it), each followed by a space, then `style.prefix`,
+ *   then the title: `🇩🇰 🇩🇪 Greta Vogel` (Kotlin `entryLabel`, which the widgets draw).
  * → Its colour: `eventColor(settings, entry)` (own Color › style colour › Colour by value › default).
  */
 export interface CalendarView {

@@ -142,7 +142,7 @@ fun deadlineShown(listed: ListedDeadline<CalendarEntry>, options: DeadlineOption
         original = if (entry.event.rule != null) occurrence.original.toString() else null,
         originalDay = occurrence.original,
         due = occurrence.start,
-        title = entry.event.title,
+        title = entry.label,
         countdown = state.countdown,
         daysLeft = state.daysLeft,
         overdue = state.stage == DeadlineStage.OVERDUE,

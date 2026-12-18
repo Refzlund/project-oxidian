@@ -5,6 +5,7 @@ import com.uidini.oxidian.calendar.Field
 import com.uidini.oxidian.calendar.PROP
 import com.uidini.oxidian.calendar.PropertyNames
 import com.uidini.oxidian.calendar.SETTINGS_PROP
+import com.uidini.oxidian.calendar.ViewSubscription
 import com.uidini.oxidian.calendar.coordinatesOf
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,12 +16,13 @@ import java.util.Base64
 	──────────────────────────────
 	   What the app subscribes to
 	──────────────────────────────
-	Three kinds of standing question, each answered by the server with every matching note:
+	Standing questions, each answered by the server with every matching note:
 	  • the calendar: notes in the Calendars note's `Calendar Folders`, from 400 days back, plus every
 	    repeating event, with all their properties and their text (Ink notes are drawings in their text);
 	  • the Calendars note itself (its settings, and the old `Calendars` list a vault set up before
 	    named calendars were dropped still reads its defaults from);
-	  • one per note shown on a Note widget, with its text.
+	  • one per note shown on a Note widget, with its text;
+	  • the bases, and one per Bases calendar view shown (see "A Bases calendar view" below).
 
 	→ KEY: the filters are the Bases filter subset of packages/filters: `&&`/`||`, never `and`/`or`.
 	→ KEY: the calendar's question follows the vault's `Property Names` (from the Calendars note): a note
@@ -182,17 +184,111 @@ fun noteSpec(fileId: String, path: String, zone: String): JSONObject =
  * @description A Note widget subscription's id: `n-` and a hash of the file id, because ids are at most 64
  * characters and a file id may already be 64.
  */
-fun noteSubId(fileId: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(fileId.toByteArray(Charsets.UTF_8))
-    return "n-" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest).take(24)
+fun noteSubId(fileId: String): String = hashedId("n-", fileId)
+
+/** @description A subscription id: `prefix` and the first 24 characters of `key`'s SHA-256, base64url. */
+private fun hashedId(prefix: String, key: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+    return prefix + Base64.getUrlEncoder().withoutPadding().encodeToString(digest).take(24)
 }
 
 /**
  * @description Whether two specs ask the same question (so the stored answer still stands); `id` included.
- * Compared field by field, because JSON text order isn't stable.
+ * Compared by value, nested objects too, because JSON key order isn't stable (a view's filter is an object
+ * read back from disk). Numbers compare as written (`5` and `5L` alike); list order counts.
  */
 fun sameSpec(a: JSONObject?, b: JSONObject): Boolean {
     a ?: return false
-    val keys = a.keys().asSequence().toSet() + b.keys().asSequence().toSet()
-    return keys.all { a.opt(it)?.toString() == b.opt(it)?.toString() }
+    return comparable(a) == comparable(b)
+}
+
+/** @description A JSON value with objects as maps (key order ignored by `==`) and numbers as their text. */
+private fun comparable(value: Any?): Any? = when (value) {
+    null, JSONObject.NULL -> null
+    is JSONObject -> value.keys().asSequence().associateWith { comparable(value.opt(it)) }
+    is JSONArray -> List(value.length()) { comparable(value.opt(it)) }
+    is Number -> value.toString()
+    else -> value
+}
+
+/*
+	──────────────────────────────
+	   A Bases calendar view
+	──────────────────────────────
+	The phone shows a calendar view of a `.base` file (Prefs.calendar): it asks for every base it can see
+	(`bases`: each base's YAML as JSON), then one subscription per view it shows, the chosen one and each
+	view it brings in (`v-` and a hash). Views.kt (the calendar module) says what a view asks for.
+
+	→ KEY: the server field names of the views protocol live here only: `lenient` on a spec (a filter part
+	  the server can't run is skipped rather than refusing the whole subscription) and `skipped` on its
+	  answer (those parts, as text; on EVERY answer to a lenient subscription, empty when nothing was
+	  skipped). A server before views ignores `lenient`, answers without `skipped` and sends the bases with
+	  no properties; the phone then shows the Calendar Folders (CalendarViews.resolve).
+	→ Always lenient: a strict subscription is refused (400) for a file field the server doesn't know.
+	→ The server backfills an old base's properties only when a subscription is POSTed, as `Core.fetch`
+	  registers one; keep registering by POST.
+*/
+
+/** The bases subscription's id. */
+const val BASES_SUB = "bases"
+
+/** A view subscription's id starts with this. */
+const val VIEW_SUB_PREFIX = "v-"
+
+/** The spec key asking the server to skip filter parts it can't run (a superset of the notes). */
+const val LENIENT_KEY = "lenient"
+
+/** The answer key listing the filter parts the server skipped, as text. */
+const val SKIPPED_KEY = "skipped"
+
+/** The base properties the bases subscription asks for. */
+val BASE_PROPS = listOf("filters", "views")
+
+/** @description The bases subscription: every `.base` file the phone can see, with its filters and views. */
+fun basesSpec(zone: String): JSONObject =
+    withZone(JSONObject().put("id", BASES_SUB).put("filter", "file.ext == \"base\"").put("props", JSONArray(BASE_PROPS)), zone)
+
+/**
+ * @description A view subscription's id: `v-` and a hash of `base#view` (ids are at most 64 characters).
+ * @param base - the `.base` file's path
+ * @param view - the view's name
+ */
+fun viewSubId(base: String, view: String): String = hashedId(VIEW_SUB_PREFIX, "$base#$view")
+
+/**
+ * @description A view's date window, as the calendar's: a start (under any of the view's start names) at
+ * most 400 days back, or a repeat (under any of its repeat names).
+ * @param names - the view's property lists
+ */
+fun viewWindow(names: PropertyNames): String {
+    val matches = askable(names, Field.START).map { "${filterProp(it)} >= today() - \"400d\"" } + askable(names, Field.REPEAT).map(::filterProp)
+    return matches.joinToString(" || ")
+}
+
+/**
+ * @description One calendar view as a subscription: its base's and its own filters, Markdown notes only, and
+ * the date window (left out when the view repeats every entry: birthdays start decades ago), the properties
+ * its entries are read with (the server's first 50), lenient, in the phone's zone.
+ * @param base - the `.base` file's path
+ * @param view - the view's name
+ * @param sub - what the view asks for (`viewSubscription`)
+ * @param main - the view the phone shows (its notes come with their text: Ink notes are drawings in it); false
+ *   for a brought-in calendar
+ * @param zone - the phone's IANA zone
+ * → NOTE: a view naming more than 50 properties loses the last ones (its rules' and Colour by's first).
+ */
+fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, zone: String): JSONObject {
+    val parts = JSONArray()
+    for (part in sub.filter["and"].orEmpty()) parts.put(jsonValue(part))
+    parts.put("file.ext == \"md\"")
+    if (!sub.repeatsAll) parts.put(viewWindow(sub.names))
+    val props = sub.props.filter { it.length <= MAX_PROP_LENGTH }.take(MAX_PROPS)
+    val spec = JSONObject()
+        .put("id", viewSubId(base, view))
+        .put("filter", JSONObject().put("and", parts))
+        .put("props", JSONArray(props))
+        .put(LENIENT_KEY, true)
+    if (main) spec.put("text", true)
+    locationProps(sub.names)?.let { spec.put("locationProps", JSONArray(it)) }
+    return withZone(spec, zone)
 }

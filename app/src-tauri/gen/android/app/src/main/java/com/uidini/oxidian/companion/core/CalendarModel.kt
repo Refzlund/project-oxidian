@@ -13,6 +13,13 @@ import com.uidini.oxidian.calendar.propertyNames
 import com.uidini.oxidian.calendar.propsFromJsonObject
 import com.uidini.oxidian.calendar.readCalendarSettings
 import com.uidini.oxidian.calendar.readEventIn
+import com.uidini.oxidian.calendar.Reminder
+import com.uidini.oxidian.calendar.ViewNote
+import com.uidini.oxidian.calendar.entryLabel
+import com.uidini.oxidian.calendar.eventColor
+import com.uidini.oxidian.calendar.readViewSetup
+import com.uidini.oxidian.calendar.viewEntries
+import com.uidini.oxidian.calendar.withBroughtIn
 import com.uidini.oxidian.companion.ink.InkDay
 import com.uidini.oxidian.companion.ink.parseInkDay
 import org.json.JSONObject
@@ -28,9 +35,26 @@ data class CalendarEntry(
     /**
      * The colour to draw it in (`colorOf`): its own `Color`, else its value of the Calendars note's
      * `Color By`, else the note's `Default Color`. Usually `#rrggbb`; a `Color` written as a CSS name
-     * stays as written.
+     * stays as written. A view's entry: its own `Color`, else its Style rules' colour, else its view's
+     * Colour by value's, else the default (`eventColor`).
      */
     val color: String,
+    /** Its title as drawn: a view's Style emoji icons and prefix before the title (`entryLabel`); the title elsewhere. */
+    val label: String = event.title,
+    /** Set when it repeats only because its view repeats every entry: the rule in words. Read-only then. */
+    val pattern: String? = null,
+    /** The base a brought-in calendar's entry comes from (`Family`); null for the view's own, and for the folders. */
+    val from: String? = null,
+)
+
+/**
+ * An entry a view's reminder rules give reminders to (`ruleReminders` in Views.kt), for the reminder planner:
+ * these ring IN ADDITION to the note's own reminders (or its defaults), and never fall back to the defaults.
+ */
+data class RuleEntry(
+    val entry: CalendarEntry,
+    /** The rules' reminders, each once, in the rules' order; never empty. */
+    val reminders: List<Reminder>,
 )
 
 /** One occurrence on the screen, with the entry it came from. */
@@ -38,7 +62,9 @@ data class Shown(val entry: CalendarEntry, val occurrence: Occurrence)
 
 /**
  * The calendar as the reminders and the widgets see it: the stored subscription items read with the
- * calendar engine, limited to the calendar's folders.
+ * calendar engine. `events` are the calendar's folders' notes (what reminders ring for); `shown` is what the
+ * widgets draw: the Bases calendar view the phone shows (Prefs.calendar, CalendarViews.kt), or `events` when
+ * it shows the folders.
  *
  * → KEY: built from the local copy only, so the widgets and the reminders work offline and always agree.
  * → KEY: notes are read through the vault's `Property Names` (from the Calendars note), as the app's
@@ -46,13 +72,20 @@ data class Shown(val entry: CalendarEntry, val occurrence: Occurrence)
  */
 class CalendarModel(
     val settings: CalendarSettings,
-    /** Every event (handwriting excluded). */
+    /** Every event in the calendar's folders (handwriting excluded). */
     val events: List<CalendarEntry>,
     /** Each day's handwriting, by day. */
     val ink: Map<LocalDate, InkDay>,
+    /**
+     * What the widgets draw: the view's own entries, then each brought-in calendar's, a note shown twice kept
+     * where it first appears (handwriting excluded). NOT limited to the Calendar Folders. `events` in folder mode.
+     */
+    val shown: List<CalendarEntry> = events,
+    /** The shown entries a view's reminder rules give reminders to; empty in folder mode. */
+    val ruleEntries: List<RuleEntry> = emptyList(),
 ) {
     /**
-     * @description The occurrences touching each day of a range, by day, timed ones in start order after
+     * @description The occurrences of the shown entries touching each day of a range, by day, timed ones in start order after
      * the all-day ones. An occurrence over several days is listed on each.
      * @param from - first day
      * @param to - last day (inclusive)
@@ -60,7 +93,7 @@ class CalendarModel(
      */
     fun byDay(from: LocalDate, to: LocalDate, zone: ZoneId): Map<LocalDate, List<Shown>> {
         val out = HashMap<LocalDate, MutableList<Shown>>()
-        for (entry in events) {
+        for (entry in shown) {
             for (occurrence in expand(entry.event, from, to, zone)) {
                 var day = maxOf(occurrence.start, from)
                 val last = minOf(lastDayOf(occurrence), to)
@@ -75,13 +108,14 @@ class CalendarModel(
     }
 
     /**
-     * @description The deadlines present at `now` (entries with a `Deadline`, see Deadline.kt), overdue first,
+     * @description The deadlines among the shown entries present at `now` (entries with a `Deadline`, see
+     * Deadline.kt), overdue first,
      * then by when they're due.
      * @param now - the moment
      * @param zone - the phone's zone; days left are counted in it
      */
     fun deadlines(now: Instant, zone: ZoneId): List<ListedDeadline<CalendarEntry>> =
-        presentDeadlines(events.map { it to it.event }, now, zone)
+        presentDeadlines(shown.map { it to it.event }, now, zone)
 
     companion object {
         /**
@@ -104,8 +138,10 @@ class CalendarModel(
          * @description Reads the calendar from stored items.
          * @param calendarsProps - the Calendars note's properties, or null when it doesn't exist
          * @param items - the calendar subscription's items (`fileId`, `path`, `props`, `text`)
+         * @param sources - the Bases calendar view shown: its own notes first, then each brought-in calendar's
+         *   (`ResolvedView.sources`); empty in folder mode, where `shown` is `events`
          */
-        fun from(calendarsProps: JSONObject?, items: List<JSONObject>): CalendarModel {
+        fun from(calendarsProps: JSONObject?, items: List<JSONObject>, sources: List<SourceItems> = emptyList()): CalendarModel {
             val settings = readCalendarSettings(calendarsProps?.let(::propsFromJsonObject))
             val names = propertyNames(settings.propertyNames)
             val events = ArrayList<CalendarEntry>()
@@ -123,13 +159,46 @@ class CalendarModel(
                 }
                 events.add(CalendarEntry(fileId, path, event, colorOf(event.color, settings.colorBy?.let { colorValue(Props.get(props, it)) }, settings.defaultColor)))
             }
-            return CalendarModel(settings, events, ink)
+            if (sources.isEmpty()) return CalendarModel(settings, events, ink)
+            val read = sources.map { viewEntriesOf(settings, it) }
+            val shown = withBroughtIn(read.first(), read.drop(1)) { it.entry.path }
+            val ruleEntries = shown.filter { it.reminders.isNotEmpty() }
+            return CalendarModel(settings, events, ink, shown.map { it.entry }, ruleEntries)
         }
 
-        /** The calendar as last read, kept until either of its files changes (`StampedCache`). */
+        /**
+         * @description One view's notes as entries (Views.kt `viewEntries`): read with the view's lists, labelled and
+         * coloured by its rules, repeated by its pattern; with the reminders its rules give each. Handwriting and the
+         * Calendars note are left out, as `events` leaves them out.
+         * @param source - the view and its stored notes
+         */
+        private fun viewEntriesOf(settings: CalendarSettings, source: SourceItems): List<RuleEntry> {
+            val notes = source.items.mapNotNull { item ->
+                val path = item.str("path") ?: return@mapNotNull null
+                item.str("fileId") ?: return@mapNotNull null
+                ViewNote(item, path, item.optJSONObject("props")?.let(::propsFromJsonObject))
+            }
+            val setup = readViewSetup(source.source.options, settings.propertyNames)
+            return viewEntries(notes, setup, settings.colorBy)
+                .filter { !it.event.ink && it.file.str("path") != CALENDARS_PATH }
+                .map { e ->
+                    val entry = CalendarEntry(
+                        fileId = e.file.getString("fileId"),
+                        path = e.file.getString("path"),
+                        event = e.event,
+                        color = eventColor(settings, e),
+                        label = entryLabel(e.style, e.event.title),
+                        pattern = e.pattern,
+                        from = source.source.from,
+                    )
+                    RuleEntry(entry, e.ruleReminders)
+                }
+        }
+
+        /** The calendar as last read, kept until any of its files changes (`StampedCache`). */
         private val cache = StampedCache(
-            stamp = { calendarStamp(Core.store::stamp) },
-            read = { from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB)) },
+            stamp = { calendarStamp(Core.store.names(Store.SUB_PREFIX + VIEW_SUB_PREFIX), Core.store::stamp) },
+            read = { from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB), Core.calendarView().sources) },
         )
 
         /**
@@ -140,11 +209,14 @@ class CalendarModel(
         fun load(): CalendarModel = cache.get()
 
         /**
-         * @description The stamp the calendar is cached by: both files it's read from (the Calendars note's and
-         * the calendar's subscriptions), so a change to either reads it again.
+         * @description The stamp the calendar is cached by: every file it's read from (the Calendars note's, the
+         * calendar's and the bases' subscriptions, the prefs with the calendar shown, and every view
+         * subscription), so a change to any reads it again.
+         * @param viewFiles - the stored view subscriptions' file names (`sub-v-…`)
          * @param stampOf - a stored file's stamp (`Store.stamp`)
          */
-        fun calendarStamp(stampOf: (String) -> String): String =
-            stampOf(Store.SUB_PREFIX + CALENDARS_SUB) + "|" + stampOf(Store.SUB_PREFIX + CALENDAR_SUB)
+        fun calendarStamp(viewFiles: List<String> = emptyList(), stampOf: (String) -> String): String =
+            (listOf(CALENDARS_SUB, CALENDAR_SUB, BASES_SUB).map { Store.SUB_PREFIX + it } + Store.PREFS + viewFiles.sorted())
+                .joinToString("|") { "$it=" + stampOf(it) }
     }
 }

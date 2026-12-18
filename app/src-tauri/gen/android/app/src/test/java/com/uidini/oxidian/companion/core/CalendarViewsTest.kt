@@ -1,0 +1,162 @@
+package com.uidini.oxidian.companion.core
+
+import com.uidini.oxidian.calendar.CalendarMode
+import com.uidini.oxidian.calendar.readCalendarSettings
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Which Bases calendar view the phone shows (Prefs.calendar), what it subscribes to, and what it says it can't
+ * do (CalendarViews.kt). The bases are as the server sends them: each `.base` file's YAML as JSON.
+ */
+class CalendarViewsTest {
+    private val settings = readCalendarSettings(null)
+
+    private fun base(path: String, props: JSONObject) = JSONObject().put("fileId", path).put("path", path).put("props", props)
+
+    private val calendarBase = base(
+        AUTO_BASE,
+        JSONObject().put("filters", JSONObject().put("and", JSONArray(listOf("file.inFolder(\"Calendar\")")))).put(
+            "views",
+            JSONArray(
+                listOf(
+                    JSONObject().put("type", "table").put("name", "Table"),
+                    JSONObject().put("type", "oxidian-calendar").put("name", "Calendar").put("weekNumbers", false).put("firstHour", 9)
+                        .put("bringIn", JSONArray(listOf("Info/People/Family.base#Birthdays", "[[Gone]]", "Info/People/Family.base#Overview", "[[Family]]#Nope"))),
+                    JSONObject().put("type", "oxidian-calendar-week").put("name", "Today").put("days", 1),
+                ),
+            ),
+        ),
+    )
+
+    private val familyBase = base(
+        "Info/People/Family.base",
+        JSONObject().put(
+            "views",
+            JSONArray(
+                listOf(
+                    JSONObject().put("type", "table").put("name", "Overview"),
+                    JSONObject().put("type", "oxidian-calendar-month").put("name", "Birthdays").put("properties:start", JSONArray(listOf("Date of Birth")))
+                        .put("repeatAll", "Every year").put("repeatUntil", "note.Date of Passing")
+                        .put("entryReminders", JSONArray(listOf(JSONObject().put("conditions", JSONArray(listOf(JSONObject().put("property", "formula.age").put("operator", "is not empty")))).put("reminders", JSONArray(listOf("On the day at 08:00")))))),
+                ),
+            ),
+        ),
+    )
+
+    private val bases = listOf(calendarBase, familyBase)
+
+    @Test
+    fun autoShowsTheFirstCalendarViewOfCalendarBaseAndBringsInWhatItCan() {
+        val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)
+        val shown = plan.shown!!
+        assertEquals("Calendar", shown.view)
+        assertEquals(false, shown.options.weekNumbers)
+        assertEquals(9, shown.options.firstHour)
+        assertEquals(listOf(null, "Family"), shown.sources.map { it.from })
+        assertEquals(listOf("Calendar", "Birthdays"), shown.sources.map { it.view })
+        assertEquals(
+            listOf(
+                "Couldn't bring in Gone: the phone can't see it (is its folder shared with this phone?).",
+                "Couldn't bring in Family › Overview: only a Calendar view can be brought in.",
+                "Couldn't bring in Family: it has no view called Nope.",
+            ),
+            plan.warnings.map { it.text },
+        )
+        // Every calendar view, by base path; an old Week view with one day opens on Day.
+        assertEquals(
+            listOf("Calendar/Calendar.base#Calendar" to CalendarMode.MONTH, "Calendar/Calendar.base#Today" to CalendarMode.DAY, "Info/People/Family.base#Birthdays" to CalendarMode.MONTH),
+            plan.choices.map { "${it.base}#${it.view}" to it.mode },
+        )
+        assertEquals(listOf(false, false, true), plan.choices.map { it.hasReminderRules })
+    }
+
+    @Test
+    fun foldersAMissingViewAndAnOldServerShowTheCalendarFolders() {
+        assertNull(CalendarViews.plan(CalendarPref.Folders, bases, settings).shown)
+        // `auto` without a Calendar.base: the folders, nothing to say.
+        val none = CalendarViews.plan(CalendarPref.Auto, listOf(familyBase), settings)
+        assertNull(none.shown)
+        assertTrue(none.warnings.isEmpty())
+        // A chosen view that's gone (or can't be seen) says so.
+        val gone = CalendarViews.plan(CalendarPref.View("Info/People/Family.base", "Gone"), bases, settings)
+        assertNull(gone.shown)
+        assertEquals(listOf("missing"), gone.warnings.map { it.kind })
+        val table = CalendarViews.plan(CalendarPref.View("Info/People/Family.base", "Overview"), bases, settings)
+        assertNull("a table is no calendar", table.shown)
+        // A server before views sends the bases without their properties.
+        val old = listOf(base(AUTO_BASE, JSONObject()), base("Info/People/Family.base", JSONObject()))
+        val oldPlan = CalendarViews.plan(CalendarPref.Auto, old, settings)
+        assertNull(oldPlan.shown)
+        assertEquals(listOf("old-server"), oldPlan.warnings.map { it.kind })
+    }
+
+    @Test
+    fun aChosenViewIsShownWithItsOwnOptions() {
+        val plan = CalendarViews.plan(CalendarPref.View("Info/People/Family.base", "Birthdays"), bases, settings)
+        val shown = plan.shown!!
+        assertEquals("Birthdays", shown.view)
+        assertEquals(listOf(null as String?), shown.sources.map { it.from })
+        assertTrue(shown.sources[0].subscription.repeatsAll)
+    }
+
+    /** A stored answer from a server that runs views: it always carries `skipped`, maybe empty. */
+    private fun record(vararg items: JSONObject, skipped: List<String> = emptyList()) =
+        JSONObject().put("spec", JSONObject()).put("items", JSONArray(items.toList())).put(SKIPPED_KEY, JSONArray(skipped))
+
+    @Test
+    fun resolvingReadsTheStoredAnswersAndTheirWarnings() {
+        val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)
+        val (own, birthdays) = plan.shown!!.sources
+        val note = JSONObject().put("fileId", "a").put("path", "Calendar/A.md").put("props", JSONObject().put("Start", "2026-12-18"))
+        val records = mapOf(
+            own.subId to record(note),
+            birthdays.subId to record(skipped = listOf("file.fullname == \"Ada.md\"")),
+        )
+        val resolved = CalendarViews.resolve(plan, records::get)
+        assertEquals(2, resolved.sources.size)
+        assertEquals(listOf("a"), resolved.sources[0].items.map { it.getString("fileId") })
+        val lines = resolved.warnings.filter { it.kind != "missing" }
+        assertEquals(
+            listOf(
+                "skipped" to "The phone can't apply «file.fullname == \"Ada.md\"»; it may show more.",
+                "unsupported" to "The phone can't read «formula.age», so rules and colours that use it act as if it were empty.",
+            ),
+            lines.map { it.kind to it.text },
+        )
+        // The snapshot's shape (contract.ts `CalendarView`).
+        val json = CalendarViews.toJson(resolved) { it }
+        assertEquals("auto", json.get("pref"))
+        val shown = json.getJSONObject("shown")
+        assertEquals("month", shown.getString("mode"))
+        assertEquals(JSONObject.NULL, shown.get("days"))
+        assertEquals("Family", shown.getJSONArray("sources").getJSONObject(1).getString("from"))
+        assertEquals("Birthdays", shown.getJSONArray("sources").getJSONObject(1).getJSONObject("options").getString("name"))
+    }
+
+    @Test
+    fun theViewIsShownOnlyOnceItsNotesAreStoredAndNotRefused() {
+        val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)
+        val (own, birthdays) = plan.shown!!.sources
+        // Not fetched yet (just chosen, offline): the folders, no line.
+        val unfetched = CalendarViews.resolve(plan) { null }
+        assertNull(unfetched.shown)
+        assertTrue(unfetched.sources.isEmpty())
+        // Refused (a server that can't run it): the folders, with a line.
+        val refused = CalendarViews.resolve(plan, mapOf(own.subId to JSONObject().put(REFUSED_KEY, "bad-request"))::get)
+        assertNull(refused.shown)
+        assertTrue(refused.warnings.any { it.kind == "old-server" })
+        // An answer without `skipped`: a server before views ran the filter strictly. The folders, with a line.
+        val strict = CalendarViews.resolve(plan, mapOf(own.subId to JSONObject().put("spec", JSONObject()).put("items", JSONArray()))::get)
+        assertNull(strict.shown)
+        assertEquals(listOf("old-server"), strict.warnings.filter { it.kind != "missing" }.map { it.kind })
+        // A brought-in calendar refused is left out, with a line; the view's own notes still show.
+        val partly = CalendarViews.resolve(plan, mapOf(own.subId to record(), birthdays.subId to JSONObject().put(REFUSED_KEY, "bad-request"))::get)
+        assertEquals(listOf(own.subId), partly.sources.map { it.source.subId })
+        assertTrue(partly.warnings.any { it.text.startsWith("Couldn't bring in Family › Birthdays") })
+    }
+}

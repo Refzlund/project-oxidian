@@ -139,6 +139,18 @@ object Core {
         next
     }
 
+    /**
+     * @description Shows another calendar (Prefs.calendar): saves the choice, then fetches (which subscribes to the
+     * chosen view and drops the old one), plans reminders and redraws the widgets. Offline, the fetch fails quietly
+     * (its error is the status's) and the snapshot says what the stored copy can show.
+     * @returns the snapshot afterwards
+     */
+    suspend fun setCalendarView(pref: CalendarPref): JSONObject {
+        withContext(Dispatchers.IO) { store.update(Store.PREFS) { it.put("calendar", pref.toJson()) } }
+        refreshNow()
+        return snapshot()
+    }
+
     /** @description A subscription's stored record (`spec`, `version`, `items`), or null before its first answer. */
     fun subscription(id: String): JSONObject? = store.readJson(Store.SUB_PREFIX + id)
 
@@ -214,6 +226,13 @@ object Core {
         return out
     }
 
+    /**
+     * @description The Bases calendar view the phone shows (Prefs.calendar), from the local copy: the plan from the
+     * stored bases and Calendars note, with the stored answers of its view subscriptions (CalendarViews.kt).
+     */
+    fun calendarView(): ResolvedView =
+        CalendarViews.resolve(CalendarViews.plan(prefs().calendar, items(BASES_SUB), storedCalendarSettings()), ::subscription)
+
     /** @description The contract's `Snapshot`, from the local copy. */
     fun snapshot(): JSONObject {
         val events = JSONArray()
@@ -224,6 +243,7 @@ object Core {
         val updated = store.readJson(Store.STATE)?.long("lastSync")
         return JSONObject()
             .put("events", events)
+            .put("calendar", CalendarViews.toJson(calendarView(), ::noteItemJson))
             .put("calendars", calendars?.optJSONObject("props") ?: JSONObject.NULL)
             .put("calendarsFileId", calendars?.str("fileId") ?: JSONObject.NULL)
             .put("notes", notes)
@@ -666,7 +686,8 @@ object Core {
     }
 
     /**
-     * @description Fetches the device record, the Calendars note, the calendar and every Note widget's note. Runs
+     * @description Fetches the device record, the Calendars note, the calendar, the bases and the Bases calendar view
+     * shown (with every view it brings in), and every Note widget's note. Runs
      * inside `sync`. The requests go out side by side, not one after another: each is a round trip to the server,
      * and a push waits for all of them before the widgets are drawn.
      */
@@ -682,11 +703,18 @@ object Core {
         }
         val calendarAsked = calendarSpecNow()
         val keep = java.util.Collections.synchronizedSet(HashSet<String>())
+        // The views as the stored bases and Calendars note describe them, asked with the rest; any the fetched
+        // ones change are asked below.
+        fun viewSpecsNow(): List<JSONObject> = viewSpecs(zone)
+        val viewsAsked = viewSpecsNow()
         val requests = mutableListOf(
             async { refreshDevice() },
             async { fetch(calendarsSpec(zone)) },
             async { fetch(calendarAsked) },
+            async { fetch(basesSpec(zone)) },
         )
+        // Kept below by the views as they are after this wave: one no longer shown is dropped this time.
+        for (spec in viewsAsked) requests += async { fetchView(spec) }
         // One request per subscription: two widgets on one note (even under two stored paths, after a rename
         // this phone hasn't seen) share its subscription, and two requests for it would race on its record.
         for ((fileId, path) in noteWidgetsStored().values.distinctBy { it.first }) {
@@ -706,10 +734,14 @@ object Core {
         // Changed folders or lists in the Calendars note just fetched re-register the calendar now.
         val calendarNow = calendarSpecNow()
         if (!sameSpec(calendarAsked, calendarNow)) fetch(calendarNow)
-        // Subscriptions for notes no widget shows any more.
+        // A view chosen, edited or brought in by the bases or Calendars note just fetched.
+        val viewsNow = viewSpecsNow()
+        keep.addAll(viewsNow.map { it.getString("id") })
+        viewsNow.filter { now -> viewsAsked.none { sameSpec(it, now) } }.map { async { fetchView(it) } }.awaitAll()
+        // Subscriptions for notes no widget shows any more, and for views no longer shown.
         for (name in store.names(Store.SUB_PREFIX)) {
             val id = name.removePrefix(Store.SUB_PREFIX)
-            if (!id.startsWith("n-") || id in keep) continue
+            if (!(id.startsWith("n-") || id.startsWith(VIEW_SUB_PREFIX)) || id in keep) continue
             try {
                 authed { api, token -> api.call("DELETE", "subscriptions/$id", null, token) }
             } catch (e: ApiError) {
@@ -720,6 +752,28 @@ object Core {
                 }
             }
             store.delete(name)
+        }
+    }
+
+    /** @description The subscriptions of the Bases calendar view shown and the views it brings in (none for the folders). */
+    private fun viewSpecs(zone: String): List<JSONObject> {
+        val plan = CalendarViews.plan(prefs().calendar, items(BASES_SUB), storedCalendarSettings())
+        return plan.shown?.sources.orEmpty().map { it.spec(zone) }
+    }
+
+    /**
+     * @description Fetches one view subscription. A server that refuses it (one before views, which can't run a
+     * filter it doesn't know) leaves a record saying so, without a spec, so the next fetch asks again; the
+     * snapshot then shows the Calendar Folders (or leaves that brought-in calendar out) with a line.
+     */
+    private fun fetchView(spec: JSONObject) {
+        try {
+            fetch(spec)
+        } catch (e: ApiError) {
+            if (e.code != "bad-request") throw e
+            // RECOVER: the folders are shown instead, and the warning line says why.
+            Log.w(TAG, "[oxidian-companion] the server refused view subscription ${spec.getString("id")}", e)
+            store.writeJson(Store.SUB_PREFIX + spec.getString("id"), JSONObject().put(REFUSED_KEY, e.code).put("items", JSONArray()))
         }
     }
 
@@ -789,6 +843,7 @@ object Core {
                 val changes = JSONObject(first.toString()).put("items", withQueuedEdits(first.optJSONArray("items") ?: JSONArray()))
                 return store.update(Store.SUB_PREFIX + id) { record ->
                     SubscriptionChanges.applyChanges(record, spec, changes, System.currentTimeMillis(), queueEmpty())
+                    withSkipped(record, first)
                 }
             }
             val items = JSONArray()
@@ -816,9 +871,19 @@ object Core {
                 continue
             }
             val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), withQueuedEdits(items), System.currentTimeMillis(), queueEmpty())
+            withSkipped(record, first)
             store.writeJson(Store.SUB_PREFIX + id, record)
             return record
         }
+    }
+
+    /**
+     * @description Keeps the filter parts a lenient subscription's answer says the server skipped (`skipped`), for the
+     * warning line; an answer without the field (an older server, or a changes answer that doesn't repeat it) keeps
+     * what the record had.
+     */
+    private fun withSkipped(record: JSONObject, answer: JSONObject) {
+        answer.optJSONArray(SKIPPED_KEY)?.let { record.put(SKIPPED_KEY, it) }
     }
 
     /** @description Whether no edit waits to be sent. */

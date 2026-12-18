@@ -76,6 +76,8 @@ data class Prefs(
      * times; null until switched, which means this build's default (`LauncherIcon.wantsGold`).
      */
     val supporter: Boolean? = null,
+    /** Which calendar the phone shows (contract.ts `CalendarPref`). */
+    val calendar: CalendarPref = CalendarPref.Auto,
 ) {
     /** @description The contract's `Prefs` object; `supporter` only once it has been switched. */
     fun toJson(): JSONObject = JSONObject()
@@ -83,6 +85,7 @@ data class Prefs(
         .put("snoozeMinutes", snoozeMinutes)
         .put("clock", clock)
         .put("weekStart", weekStart)
+        .put("calendar", calendar.toJson())
         .apply { if (supporter != null) put("supporter", supporter) }
 
     /**
@@ -96,6 +99,7 @@ data class Prefs(
         clock = patch.str("clock")?.takeIf { it in setOf("auto", "24h", "12h") } ?: clock,
         weekStart = patch.long("weekStart")?.toInt()?.takeIf { it == 1 || it == 7 } ?: weekStart,
         supporter = patch.opt("supporter") as? Boolean ?: supporter,
+        calendar = CalendarPref.of(patch.opt("calendar")) ?: calendar,
     )
 
     companion object {
@@ -111,6 +115,50 @@ data class Prefs(
             val stored = Prefs().merged(json)
             val oldAlarms = json.optJSONArray("alarmCalendars")
             return if (!json.has("alarms") && oldAlarms != null && oldAlarms.length() > 0) stored.copy(alarms = true) else stored
+        }
+    }
+}
+
+/**
+ * Which calendar the phone shows (contract.ts `CalendarPref`): `auto` the first calendar view of
+ * `Calendar/Calendar.base` (else the folders), `folders` the Calendars note's `Calendar Folders`, or one view of
+ * one base. Stored in the prefs as the contract writes it: `"auto"`, `"folders"` or `{base, view}`.
+ */
+sealed interface CalendarPref {
+    /** @description The contract's value: a string, or `{base, view}`. */
+    fun toJson(): Any
+
+    /** The first calendar view of `Calendar/Calendar.base`, else the folders. */
+    data object Auto : CalendarPref {
+        override fun toJson(): Any = "auto"
+    }
+
+    /** The notes in the Calendars note's `Calendar Folders`, as before views. */
+    data object Folders : CalendarPref {
+        override fun toJson(): Any = "folders"
+    }
+
+    /** One view of one base. */
+    data class View(
+        /** The `.base` file's path. */
+        val base: String,
+        /** The view's name in it. */
+        val view: String,
+    ) : CalendarPref {
+        override fun toJson(): Any = JSONObject().put("base", base).put("view", view)
+    }
+
+    companion object {
+        /** @description Reads the contract's value; null for anything else (a caller then keeps what it had). */
+        fun of(value: Any?): CalendarPref? = when (value) {
+            "auto" -> Auto
+            "folders" -> Folders
+            is JSONObject -> {
+                val base = value.str("base")?.takeIf { it.isNotBlank() }
+                val view = value.str("view")
+                if (base != null && view != null) View(base, view) else null
+            }
+            else -> null
         }
     }
 }
