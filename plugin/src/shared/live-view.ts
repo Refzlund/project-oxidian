@@ -146,7 +146,7 @@ export type Place =
  */
 export const DRAFT_FIELD = AWARENESS_FIELDS.draft
 
-/** The awareness field pointer motion is kept in (`Motion`); the server takes it from readers too. */
+/** The awareness field pointer motion is kept in (`Motion`). Readers send it too: alone it moves nothing. */
 export const MOTION_FIELD = AWARENESS_FIELDS.motion
 
 /**

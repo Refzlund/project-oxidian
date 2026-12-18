@@ -3,11 +3,11 @@
 	   Awareness fields
 	──────────────────────────────
 	The cursor and presence states a device shares in a live note travel as y-protocols awareness updates, which
-	the server passes on without storing. Most fields are anyone's to send (a name, a place, a text cursor). Two are
-	what someone has IN HAND: a preview of a change they're making (`draft`) and their pointer's motion (`motion`,
-	which carries a drag's offset). A person who may only read the note makes no changes, so the server takes those
-	two out of whatever a read-only connection sends (`withoutFields`): a reader can never put a preview, a ghost
-	shape or an embed's address, on anyone's screen.
+	the server passes on without storing. Most fields are anyone's to send (a name, a place, a text cursor, the
+	pointer's motion). One is what someone has IN HAND: a preview of a change they're making (`draft`). A person who
+	may only read the note makes no changes, so the server takes it out of whatever a read-only connection sends
+	(`withoutFields`): a reader can never put a preview, a ghost shape or an embed's address, on anyone's screen.
+	Their pointer still glides: `motion` alone moves nothing (a drag's offset in it is read only beside a draft).
 
 	→ NOTE: the update format is y-protocols' own (`encodeAwarenessUpdate`): a count, then per client its id, its
 	  clock and its state as JSON, numbers as lib0's variable-length unsigned integers. Read and written here
@@ -18,7 +18,7 @@
 export const AWARENESS_FIELDS = { place: 'place', draft: 'draft', motion: 'motion' } as const;
 
 /** What a read-only connection may not send: the server takes these out before passing its awareness on. */
-export const IN_HAND_FIELDS: readonly string[] = [AWARENESS_FIELDS.draft, AWARENESS_FIELDS.motion];
+export const IN_HAND_FIELDS: readonly string[] = [AWARENESS_FIELDS.draft];
 
 /** Reads lib0's variable-length unsigned integers and strings from `bytes`. */
 class Reader {

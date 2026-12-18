@@ -183,7 +183,7 @@ describe("an opening's answer", () => {
 });
 
 describe('the awareness of someone who may only read', () => {
-	test('reaches the others without what they would have in hand (a draft, pointer motion); a writer’s keeps it', async () => {
+	test('reaches the others without what they would have in hand (a draft), its pointer motion kept; a writer’s keeps both', async () => {
 		await arthur.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Shared")', who: 'everyone', level: 'read' }]);
 		arthur.fs.put('Shared/Board.md', 'board\n');
 		await world.settle();
@@ -192,13 +192,13 @@ describe('the awareness of someone who may only read', () => {
 			const place = { kind: 'drawing', x: 1, y: 2, selected: [] };
 			const draft = { kind: 'drawing', seq: 1, t: 0, at: 0, state: 'held', body: { g: 'create', put: [{ id: 'x', type: 'embed', src: 'https://example.invalid/', x: 0, y: 0, w: 9, h: 9 }], gone: [] } };
 			const motion = { seq: 1, at: 0, samples: [[0, 1, 2]] };
-			// Basia may only read: her place reaches Arthur, her draft and motion don't.
+			// Basia may only read: her place and pointer reach Arthur, her draft doesn't.
 			b!.awareness.setLocalState({ ...b!.awareness.getLocalState(), place, draft, motion, tag: 'reader' });
 			const theirs = () => [...a!.awareness.getStates().values()].find((s) => s.tag === 'reader');
 			await until(() => !!theirs(), 3000);
 			expect(theirs()!.place).toEqual(place);
 			expect('draft' in theirs()!).toBe(false);
-			expect('motion' in theirs()!).toBe(false);
+			expect(theirs()!.motion).toEqual(motion);
 			// Arthur may write: his reach Basia whole.
 			a!.awareness.setLocalState({ ...a!.awareness.getLocalState(), place, draft, motion, tag: 'writer' });
 			const his = () => [...b!.awareness.getStates().values()].find((s) => s.tag === 'writer');

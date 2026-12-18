@@ -208,12 +208,17 @@ export function isDraftElement(value: unknown): value is DrawingElement {
 const loadsByAddress = new Set(['embed', 'image', 'pdf', 'quote'])
 
 /**
- * @description An element of another device's preview, as drawn here: one that would load something by its address
- *   (an embed's page, a picture, a PDF part) is a dashed box where it would be, its address left out. A preview
- *   is shown before anything is committed, by anyone in the note; nothing loads until the change itself arrives.
+ * @description An element of another device's preview, as drawn here: one that would load something by an address
+ *   this note doesn't already show (an embed's page, a picture, a PDF part, new or pointed elsewhere) is a dashed box
+ *   where it would be, its address left out. A preview is shown before anything is committed; nothing new loads until
+ *   the change itself arrives. One the note has, at the same address (a picture resized, an embed moved), is drawn as
+ *   itself: its address is the note's own, and a box would make a playing video start again.
+ * @param inNote - the note's element with that id, if it has one
  */
-export function placeholderFor(el: DrawingElement): DrawingElement {
+export function placeholderFor(el: DrawingElement, inNote: DrawingElement | undefined): DrawingElement {
 	if (!loadsByAddress.has(el.type)) return el
+	const sameAddress = (key: 'src' | 'link') => (inNote as Record<string, unknown> | undefined)?.[key] === (el as Record<string, unknown>)[key]
+	if (inNote && inNote.type === el.type && sameAddress('src') && sameAddress('link')) return el
 	const box: BoxElement = { id: el.id, type: 'rectangle', x: el.x, y: el.y, w: el.w, h: el.h, strokeStyle: 'dashed', fill: 'none' }
 	if (el.angle) box.angle = el.angle
 	if (el.groups) box.groups = el.groups
@@ -290,9 +295,10 @@ export function previewOf(frame: DraftFrame, point: readonly number[] | null, se
 		return { kind: 'move', ids, anchor: a.anchor[0], x: a.anchor[1] + dx, y: a.anchor[2] + dy }
 	}
 	const after = b && 'put' in b ? new Map(b.put.map((el) => [el.id, el])) : null
+	const inNote = new Map(elements.map((el) => [el.id, el]))
 	const put = a.put.map((el) => {
 		const to = after?.get(el.id)
-		return placeholderFor(to ? tweenElement(el, to, frame.f) : el)
+		return placeholderFor(to ? tweenElement(el, to, frame.f) : el, inNote.get(el.id))
 	})
 	return { kind: 'put', put, gone: a.gone }
 }

@@ -28,11 +28,11 @@ function received(update: Uint8Array) {
 }
 
 describe("a read-only connection's awareness, as the server passes it on", () => {
-	test('its draft and motion are taken out; its name, place and cursor kept', () => {
+	test('its draft is taken out; its name, place, cursor and pointer motion kept (a reader’s pointer still glides)', () => {
 		const state = { user: { name: 'Basia', color: '#ff0000' }, place: { kind: 'drawing', x: 1, y: 2, selected: [] }, cursor: { anchor: 3 }, draft: { kind: 'drawing', body: { g: 'stroke' } }, motion: { seq: 1, at: 2, samples: [[1, 2, 3]] } };
 		const { id, update } = sent(state, 300);
 		const filtered = withoutFields(update, IN_HAND_FIELDS)!;
-		expect(received(filtered).get(id)).toEqual({ user: state.user, place: state.place, cursor: state.cursor });
+		expect(received(filtered).get(id)).toEqual({ user: state.user, place: state.place, cursor: state.cursor, motion: state.motion });
 	});
 
 	test('nothing to take out: the same bytes; a client leaving (a null state) passes as it is', () => {

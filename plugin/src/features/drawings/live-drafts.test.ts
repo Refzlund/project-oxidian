@@ -258,6 +258,25 @@ describe('another device’s draft, however it’s made, never breaks this one',
 		expect(shown[0]).toMatchObject({ id: 'e', x: 0, y: 0, w: 100, h: 50 })
 	})
 
+	test('a picture or embed the note already has, at the same address, is drawn as itself while it’s resized or moved (nothing reloads)', () => {
+		const picture = { ...rect('p'), type: 'image', src: 'Pictures/cat.png' } as DrawingElement
+		const embed = { ...rect('e', { x: 300 }), type: 'embed', src: 'https://example.invalid/video' } as DrawingElement
+		const doc = [picture, embed]
+		const p = previewOf(frame(draft(elementsDraft('resize', doc, [{ ...picture, w: 300 }, { ...embed, x: 400 }])!)), null, [], doc)!
+		const shown = withPreviews(doc, [p], new Set())!.elements
+		expect(shown[0]).toMatchObject({ type: 'image', src: 'Pictures/cat.png', w: 300 })
+		expect(shown[1]).toMatchObject({ type: 'embed', src: 'https://example.invalid/video', x: 400 })
+	})
+
+	test('one whose address differs from the note’s, or of another type under the same id, is a placeholder', () => {
+		const picture = { ...rect('p'), type: 'image', src: 'Pictures/cat.png' } as DrawingElement
+		const swapped = { ...picture, src: 'https://example.invalid/pixel.png' } as DrawingElement
+		const retyped = { ...rect('r'), type: 'embed', src: 'https://example.invalid/' } as DrawingElement
+		const doc = [picture, rect('r')]
+		const p = previewOf(frame(draft({ g: 'resize', put: [swapped, retyped], gone: [] })), null, [], doc)!
+		expect(withPreviews(doc, [p], new Set())!.elements.map((el) => el.type)).toEqual(['rectangle', 'rectangle'])
+	})
+
 	test('fuzz: thousands of bodies, broken every way, through every step a frame takes, never throw', () => {
 		let seed = 7
 		const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
