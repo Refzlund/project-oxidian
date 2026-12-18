@@ -279,7 +279,8 @@ describe('read as Obsidian 1.15.1 does', () => {
 		if (!r.ok) throw new Error(r.error.error);
 		return r.value;
 	};
-	type Row = [source: string, at: FilterFile, lenient: boolean | 'skipped', strict: boolean];
+	type Row = [source: string, at: FilterFile, lenient: boolean | 'skipped' | 'skipped when parsed', strict: boolean];
+	const fmTags = (path: string, properties: Record<string, unknown>, tags: string[]) => props(path, properties, tags);
 	const rows: Row[] = [
 		// The review's five: each one dropped a note Obsidian shows.
 		['file.inFolder("/Calendar")', props('Calendar/a.md'), true, false],
@@ -315,6 +316,21 @@ describe('read as Obsidian 1.15.1 does', () => {
 		['note.Flag == 1', props('a.md', { Flag: true }), true, false],
 		['note.Missing < 5', props('a.md'), false, false],
 		['note.Name > "M"', props('a.md', { Name: 'Zed' }), true, true],
+		// An extension is in lower case in Obsidian: `Meeting.MD` is a note.
+		['file.ext == "md"', props('Notes/Meeting.MD'), true, false],
+		['file.name == "Meeting"', props('Notes/Meeting.MD'), true, false],
+		['file.ext == "base"', props('Calendar/Old.BASE'), true, false],
+		// Frontmatter tags: where the server read them unlike Obsidian (a `tag` key, a comma or space, an
+		// all-digit tag), every tag question is skipped; where they agree, it's answered.
+		['file.hasTag("a")', fmTags('a.md', { tags: ['a', '#b'] }, ['a', 'b']), true, true],
+		['file.hasTag("a")', fmTags('a.md', { tag: 'a' }, ['a']), 'skipped', true],
+		['!file.hasTag("b")', fmTags('a.md', { tags: 'a, b' }, ['a', 'b']), 'skipped', false],
+		['file.tags.contains("x")', fmTags('a.md', { tags: ['x y'] }, ['x', 'y']), 'skipped', true],
+		['file.hasTag("a")', fmTags('a.md', { tags: ['a,b'] }, ['a', 'b']), 'skipped', true],
+		['file.hasTag("123")', fmTags('a.md', { tags: ['123'] }, []), 'skipped', false],
+		['file.hasTag("x")', fmTags('a.md', { tags: [7, 'x'] }, ['x']), 'skipped', true],
+		// A bare `note` is the note's properties in Obsidian, nothing here.
+		['note', props('a.md', { x: 1 }), 'skipped when parsed', false],
 		// What the server can't answer as Obsidian would: skipped (true here, under no not).
 		['file.hasLink("Mum")', props('a.md'), 'skipped', false],
 		['note.Mum == "x"', props('a.md', { Mum: '[[Mum]]' }), 'skipped', false],
@@ -329,12 +345,23 @@ describe('read as Obsidian 1.15.1 does', () => {
 	];
 	for (const [source, at, wanted, strict] of rows) {
 		test(`${source} → ${wanted} (strict: ${strict})`, () => {
-			const got = matchesLenient(lenient(source), at, ctx);
+			const ast = lenient(source);
+			const got = matchesLenient(ast, at, ctx);
 			if (wanted === 'skipped') expect(got).toEqual({ value: true, thrown: [source] });
+			else if (wanted === 'skipped when parsed') expect({ got, skipped: skippedLeaves(ast) }).toEqual({ got: { value: true, thrown: [] }, skipped: [source] });
 			else expect(got).toEqual({ value: wanted, thrown: [] });
 			expect(matches(ok(source), at, ctx)).toBe(strict);
 		});
 	}
+	test('an empty group is skipped, not read as nothing matching', () => {
+		const ast = parseFilter({ and: ['file.inFolder("A")', { or: [] }] }, 'subscription', { lenient: true });
+		if (!ast.ok) throw new Error(ast.error.error);
+		expect(skippedLeaves(ast.value)).toEqual(['{"or":[]}']);
+		expect(matchesLenient(ast.value, props('A/x.md'), ctx)).toEqual({ value: true, thrown: [] });
+		expect(matchesLenient(ast.value, props('B/x.md'), ctx).value).toBe(false);
+		// Strictly, as always: an empty or matches nothing.
+		expect(matches(ok({ and: ['file.inFolder("A")', { or: [] }] }), props('A/x.md'), ctx)).toBe(false);
+	});
 	test('a skipped leaf under not counts false, so the note stays', () => {
 		const ast = parseFilter({ not: ['file.hasLink("Mum")'] }, 'subscription', { lenient: true });
 		if (!ast.ok) throw new Error(ast.error.error);

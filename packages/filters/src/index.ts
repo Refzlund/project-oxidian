@@ -29,9 +29,9 @@ const METHODS = new Set([
  *
  *   `lenient` (subscriptions that follow an Obsidian view): a part the server can't evaluate as Obsidian would
  *   becomes a `skip` node instead of refusing the filter: an expression that doesn't parse, uses `formula.…`,
- *   `this`, an unknown function, method or file field, or reads a property path (`note.Born.year`, `tags.length`:
- *   fields of a value in Obsidian, a dotted property name here), and an and/or/not group that isn't one. Match a
- *   lenient filter with `matchesLenient`; `skippedLeaves` lists what was skipped.
+ *   `this`, a bare `note`, an unknown function, method or file field, or reads a property path (`note.Born.year`,
+ *   `tags.length`: fields of a value in Obsidian, a dotted property name here), and an and/or/not group that isn't
+ *   one or is empty. Match a lenient filter with `matchesLenient`; `skippedLeaves` lists what was skipped.
  * @param source - an expression string, or an and/or/not object
  * @param use - 'rule' (sharing) or 'subscription'
  * @param options - `lenient`: skip instead of refusing, as above; ignored for rules, which stay strict
@@ -55,7 +55,9 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 		const keys = Object.keys(source);
 		const list = (source as Record<string, unknown>)[keys[0]];
 		const isGroup = keys.length === 1 && ['and', 'or', 'not'].includes(keys[0]);
-		if (lenient && (!isGroup || !Array.isArray(list))) return { skip: JSON.stringify(source) };
+		// An empty group too: Obsidian leaves it out when it joins a base's filter with a view's, where the
+		// server would read an empty `or` as false and answer nothing.
+		if (lenient && (!isGroup || !Array.isArray(list) || list.length === 0)) return { skip: JSON.stringify(source) };
 		if (!isGroup) throw new FilterSyntaxError('a group must be one of and, or, not');
 		if (!Array.isArray(list)) throw new FilterSyntaxError(`"${keys[0]}" must hold a list`);
 		const items = list.map((x) => build(x, use, lenient));
@@ -90,8 +92,8 @@ function lenientLeaf(source: string, use: Use): FilterAst {
 
 /**
  * Whether the server reads every name in an expression as Obsidian does: no `this` (subscriptions have no file
- * they're about), and no path past a property or file field (`note.Born.year`, `tags.length`, `file.name.length`,
- * which Obsidian reads as fields of the value and the server as one dotted property name, or ignores).
+ * they're about), no bare `note`, and no path past a property or file field (`note.Born.year`, `tags.length`,
+ * `file.name.length`, which Obsidian reads as fields of the value and the server as one dotted property name).
  */
 function readsAsObsidian(expr: Expr): boolean {
 	let ok = true;
@@ -99,6 +101,8 @@ function readsAsObsidian(expr: Expr): boolean {
 		if (e.k !== 'name') return;
 		const [head, ...rest] = e.path;
 		if (head === 'this') ok = false;
+		// A bare `note` is the note's properties in Obsidian, and nothing here.
+		else if (head === 'note' && rest.length === 0) ok = false;
 		else if (head === 'file' && rest.length > 1) ok = false;
 		else if (head === 'note' && rest.length > 1) ok = false;
 		else if (head !== 'file' && head !== 'note' && rest.length > 0) ok = false;
@@ -181,9 +185,9 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
  *   parts and `not` flips, so the answer holds every file Obsidian would show, and maybe more.
  *   → GOTCHA: "true under and/or, false under not" is the one-level case; `not` inside `not` is true again,
  *     else `{not: [{not: [x]}]}` would drop files Obsidian shows.
- *   → NOTE: the rules were read from Obsidian 1.15.1's code; a later Obsidian may change them. And the claim
- *     stands on the server reading a note's properties and tags as Obsidian does. Within a leaf, a `!` needs
- *     no care: the whole leaf is answered exactly or counted as above.
+ *   → NOTE: the rules were read from Obsidian 1.15.1's code, and a later Obsidian may change them. Where the
+ *     server knows its reading of a note differs from Obsidian's (frontmatter tags, an extension's case), it
+ *     answers as Obsidian or skips; a difference it doesn't know of can still drop a file Obsidian shows.
  * @param ctx - as for `matches`; `obsidian` is set here
  * @returns whether the file matches, and the sources of the leaves that threw for it (each counted as above)
  */

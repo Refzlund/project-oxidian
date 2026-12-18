@@ -127,7 +127,7 @@ function fileField(file: FilterFile, field: string, ctx: EvalContext): Value {
 			return { file };
 		case 'name':
 			// Obsidian's TFile.getShortName(): the basename for a Markdown file, the whole name for any other.
-			return ctx.obsidian && extOf(file.path) === 'md' ? stripExt(baseName(file.path)) : baseName(file.path);
+			return ctx.obsidian && extOf(file.path).toLowerCase() === 'md' ? stripExt(baseName(file.path)) : baseName(file.path);
 		case 'fullname':
 			return baseName(file.path);
 		case 'basename':
@@ -138,7 +138,8 @@ function fileField(file: FilterFile, field: string, ctx: EvalContext): Value {
 			// Obsidian's root folder's path is "/".
 			return ctx.obsidian && !file.path.includes('/') ? '/' : folderOf(file.path);
 		case 'ext':
-			return extOf(file.path);
+			// Obsidian's extension is in lower case: `Meeting.MD` is a note, `md`.
+			return ctx.obsidian ? extOf(file.path).toLowerCase() : extOf(file.path);
 		case 'size':
 			return file.size ?? null;
 		case 'mtime':
@@ -146,7 +147,9 @@ function fileField(file: FilterFile, field: string, ctx: EvalContext): Value {
 			if (ctx.obsidian) return unsure('file.mtime');
 			return file.mtime === undefined ? null : { date: file.mtime };
 		case 'tags':
-			return ctx.obsidian ? { tags: file.facts.tags } : file.facts.tags;
+			if (!ctx.obsidian) return file.facts.tags;
+			if (!frontmatterTagsAsObsidian(file.facts.properties)) return unsure("a note whose tags Obsidian reads differently");
+			return { tags: file.facts.tags };
 		case 'links':
 		case 'embeds':
 		case 'properties':
@@ -388,6 +391,29 @@ function typedAsObsidian(v: unknown): Value {
 	return obsidianDateOf(v) ?? v;
 }
 
+/**
+ * Whether the server read a note's frontmatter tags into its facts as Obsidian 1.15.1 does (its
+ * parseFrontMatterTags). Obsidian reads one `tags` key (any case), keeps texts only, trims them, drops those with
+ * a space and never splits on commas; the server also reads `tag`, splits on spaces and commas, reads numbers,
+ * strips every leading `#` and drops all-digit tags. They agree when every text holds one tag either way.
+ */
+function frontmatterTagsAsObsidian(properties: Record<string, unknown>): boolean {
+	const keys = Object.keys(properties).filter((k) => /^tags?$/i.test(k));
+	if (keys.length === 0) return true;
+	if (keys.length > 1 || keys[0].toLowerCase() !== 'tags') return false;
+	const value = properties[keys[0]];
+	const items = Array.isArray(value) ? value : [value];
+	return items.every((item) => {
+		// Neither reads anything else from a list (null, yes/no, an object); a number only the server reads.
+		if (typeof item === 'number') return false;
+		if (typeof item !== 'string') return true;
+		const text = item.trim();
+		if (text === '') return true;
+		// One tag, at most one `#` before it, not all digits: the server keeps exactly what Obsidian does.
+		return !/[\s,]/.test(text) && !text.startsWith('##') && /[^0-9]/.test(text.replace(/^#/, ''));
+	});
+}
+
 /** A `tags` property (any letter case), which Obsidian reads as tags when it's a text or a list of texts. */
 function propertyTags(v: unknown): Value {
 	if (typeof v === 'string') return { tags: [v] };
@@ -407,6 +433,7 @@ function fileMethodAsObsidian(name: string, subject: FilterFile, args: Value[]):
 	switch (name) {
 		case 'hasTag':
 			if (!args.every((t) => typeof t === 'string')) return unsure('hasTag of something not a text');
+			if (!frontmatterTagsAsObsidian(subject.facts.properties)) return unsure("a note whose tags Obsidian reads differently");
 			return (args as string[]).some((t) => subject.facts.tags.some((have) => tagMatches(have, t)));
 		case 'inFolder': {
 			if (args.length !== 1 || typeof first !== 'string') return unsure('inFolder of other than one text');
