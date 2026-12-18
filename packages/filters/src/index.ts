@@ -1,14 +1,26 @@
 import { FilterSyntaxError, parseExpr, walk, type Expr } from './expr';
 import { evaluate, FILE_FIELDS, FilterEvalError, truthy, type EvalContext, type FilterFile } from './evaluate';
+import { parseBases, walkBases, type BasesExpr } from './bases/parse';
+import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
+import { BasesError } from './bases/values';
 
 export type { Expr } from './expr';
+export type { BasesExpr } from './bases/parse';
+export type { FilterVault } from './bases/links';
 export { parseDate, linkMatches, FILE_FIELDS, type EvalContext, type FilterFile } from './evaluate';
 
 /**
- * A Bases filter: `and`, `or` and `not` over expressions, as in a `.base` file's `filters:`. `skip` stands for a
- * part a lenient parse couldn't use (see `parseFilter`); a strict parse never makes one.
+ * A Bases filter: `and`, `or` and `not` over expressions, as in a `.base` file's `filters:`. A strict leaf is an
+ * `expr` (Oxidian's grammar); a lenient one is `bases` (Obsidian's whole grammar), or `skip` for a part a lenient
+ * parse couldn't use (see `parseFilter`). A strict parse makes neither of those.
  */
-export type FilterAst = { and: FilterAst[] } | { or: FilterAst[] } | { not: FilterAst[] } | { expr: Expr; source: string } | { skip: string };
+export type FilterAst =
+	| { and: FilterAst[] }
+	| { or: FilterAst[] }
+	| { not: FilterAst[] }
+	| { expr: Expr; source: string }
+	| { bases: BasesExpr; source: string }
+	| { skip: string };
 
 export type FilterError = { error: string };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
@@ -27,11 +39,10 @@ const METHODS = new Set([
  *   to other files and no dates relative to now, so a file's access can't change unless the file or the rule does.
  *   A `file.…` field outside FILE_FIELDS is refused here, never left to fail while matching.
  *
- *   `lenient` (subscriptions that follow an Obsidian view): a part the server can't evaluate as Obsidian would
- *   becomes a `skip` node instead of refusing the filter: an expression that doesn't parse, uses `formula.…`,
- *   `this`, a bare `note`, an unknown function, method or file field, or reads a property path (`note.Born.year`,
- *   `tags.length`: fields of a value in Obsidian, a dotted property name here), and an and/or/not group that isn't
- *   one or is empty. Match a lenient filter with `matchesLenient`; `skippedLeaves` lists what was skipped.
+ *   `lenient` (subscriptions that follow an Obsidian view): each leaf is parsed in Obsidian 1.15.1's whole Bases
+ *   grammar (bases/parse.ts) and evaluated as Obsidian does (`matchesLenient`). A leaf this grammar doesn't read,
+ *   and an and/or/not group that isn't one or is empty, becomes a `skip` node instead of refusing the filter;
+ *   `skippedLeaves` lists them.
  * @param source - an expression string, or an and/or/not object
  * @param use - 'rule' (sharing) or 'subscription'
  * @param options - `lenient`: skip instead of refusing, as above; ignored for rules, which stay strict
@@ -50,7 +61,7 @@ export function parseFilter(source: unknown, use: Use, options: { lenient?: bool
  * @throws FilterSyntaxError (strict) for anything that isn't a usable expression or and/or/not group
  */
 function build(source: unknown, use: Use, lenient: boolean): FilterAst {
-	if (typeof source === 'string') return lenient ? lenientLeaf(source, use) : strictLeaf(source, use);
+	if (typeof source === 'string') return lenient ? lenientLeaf(source) : strictLeaf(source, use);
 	if (source && typeof source === 'object' && !Array.isArray(source)) {
 		const keys = Object.keys(source);
 		const list = (source as Record<string, unknown>)[keys[0]];
@@ -77,37 +88,16 @@ function strictLeaf(source: string, use: Use): FilterAst {
 	return { expr, source };
 }
 
-/** An expression leaf of a lenient filter: parsed and checked as strictly, else skipped (see parseFilter). */
-function lenientLeaf(source: string, use: Use): FilterAst {
+/** An expression leaf of a lenient filter: parsed in Obsidian's grammar, else skipped (see parseFilter). */
+function lenientLeaf(source: string): FilterAst {
 	try {
-		const leaf = strictLeaf(source, use);
-		return 'expr' in leaf && readsAsObsidian(leaf.expr) ? leaf : { skip: source };
+		return { bases: parseBases(source), source };
 	} catch (e) {
-		// Only the parser's and checker's own refusals mean "skip this leaf"; anything else (a stack overflow on
-		// absurd nesting) refuses the whole filter in parseFilter.
+		// Only the parser's own refusals mean "skip this leaf"; anything else (a stack overflow on absurd
+		// nesting) refuses the whole filter in parseFilter.
 		if (e instanceof FilterSyntaxError) return { skip: source };
 		throw e;
 	}
-}
-
-/**
- * Whether the server reads every name in an expression as Obsidian does: no `this` (subscriptions have no file
- * they're about), no bare `note`, and no path past a property or file field (`note.Born.year`, `tags.length`,
- * `file.name.length`, which Obsidian reads as fields of the value and the server as one dotted property name).
- */
-function readsAsObsidian(expr: Expr): boolean {
-	let ok = true;
-	walk(expr, (e) => {
-		if (e.k !== 'name') return;
-		const [head, ...rest] = e.path;
-		if (head === 'this') ok = false;
-		// A bare `note` is the note's properties in Obsidian, and nothing here.
-		else if (head === 'note' && rest.length === 0) ok = false;
-		else if (head === 'file' && rest.length > 1) ok = false;
-		else if (head === 'note' && rest.length > 1) ok = false;
-		else if (head !== 'file' && head !== 'note' && rest.length > 0) ok = false;
-	});
-	return ok;
 }
 
 /**
@@ -121,7 +111,7 @@ function fileFieldOf(path: readonly string[]): string | null {
 }
 
 /**
- * Refuses what a filter for `use` may not use.
+ * Refuses what a strict filter for `use` may not use.
  * @throws FilterSyntaxError naming the first thing refused
  */
 function check(expr: Expr, use: Use): void {
@@ -167,54 +157,108 @@ export function matchesOrError(ast: FilterAst, file: FilterFile, ctx: EvalContex
 
 /**
  * Strict matching.
- * @throws an evaluation error, or a FilterEvalError for a skipped part (a lenient filter has no strict answer)
+ * @throws an evaluation error, or a FilterEvalError for a lenient part (a lenient filter has no strict answer)
  */
 function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
 	if ('and' in ast) return ast.and.every((x) => run(x, file, ctx));
 	if ('or' in ast) return ast.or.some((x) => run(x, file, ctx));
 	if ('not' in ast) return !ast.not.some((x) => run(x, file, ctx));
 	if ('skip' in ast) throw new FilterEvalError(`skipped: ${ast.skip}`);
+	if ('bases' in ast) throw new FilterEvalError(`a lenient leaf has no strict answer: ${ast.source}`);
 	return truthy(evaluate(ast.expr, file, ctx));
 }
 
+/*
+	──────────────────────────────
+	    Matching as Obsidian does
+	──────────────────────────────
+	Each node's answer is the SET of answers Obsidian could give for the file: true, false, or "throws" (an error
+	while working out the filter, after which Obsidian leaves the file out of the view). A leaf the server answers
+	is one of them; a skipped leaf, or one the server is unsure of, is all three. and/or/not stop early as
+	Obsidian's do, so a later part's answers count only where the earlier parts let Obsidian reach it.
+
+	→ KEY: the file is in the answer when "true" is among the root's answers: never fewer files than Obsidian
+	  shows, and exactly its files where nothing was unsure.
+*/
+
+/** Answers a node may have: true, false, or "throws". */
+const TRUE = 1;
+const FALSE = 2;
+const THROWS = 4;
+const ANY = TRUE | FALSE | THROWS;
+
 /**
- * @description Matches a lenient filter (see parseFilter) with `obsidian` on (EvalContext): every leaf is either
- *   answered by Obsidian 1.15.1's own rules (evaluate.ts, "Reading as Obsidian does"), or throws for this file,
- *   which includes every case the evaluator isn't sure of. A skipped part, and a leaf that throws, count as true
- *   where an even number of `not`s surround them and false where an odd number do. and/or only grow with their
- *   parts and `not` flips, so the answer holds every file Obsidian would show, and maybe more.
- *   → GOTCHA: "true under and/or, false under not" is the one-level case; `not` inside `not` is true again,
- *     else `{not: [{not: [x]}]}` would drop files Obsidian shows.
+ * @description Matches a lenient filter (see parseFilter) as Obsidian 1.15.1 does (bases/, and the section
+ *   above): every leaf is either answered by Obsidian's own rules, or unknown for this file (it uses something
+ *   the server can't be sure it reads as Obsidian does), and an unknown or skipped part is counted every way it
+ *   could go. The answer holds every file Obsidian would show, and only those where nothing was unknown.
  *   → NOTE: the rules were read from Obsidian 1.15.1's code, and a later Obsidian may change them. Where the
- *     server knows its reading of a note differs from Obsidian's (frontmatter tags, an extension's case), it
- *     answers as Obsidian or skips; a difference it doesn't know of can still drop a file Obsidian shows.
+ *     server knows its reading of a note differs from Obsidian's (frontmatter tags, a link's `#heading`), it
+ *     answers what can't differ or is unsure; a difference it doesn't know of can still drop a file Obsidian shows.
  *   → GOTCHA: a note whose facts the server could not read at all (its frontmatter parser refuses some YAML
  *     Obsidian reads, such as a nested map) is left out of every subscription, lenient ones too, and is not
  *     listed in `skipped`.
- * @param ctx - as for `matches`; `obsidian` is set here
- * @returns whether the file matches, and the sources of the leaves that threw for it (each counted as above)
+ * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base) and `offsetAt`
+ * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call)
  */
 export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContext = {}): { value: boolean; thrown: string[] } {
+	const zoneOffset = ctx.zoneOffset ?? 0;
+	const evaluation = new Evaluation({
+		now: ctx.now ?? Date.now(),
+		offsetAt: ctx.offsetAt ?? (() => zoneOffset),
+		vault: ctx.vault ?? null,
+		formulas: ctx.formulas ?? null,
+		thisFile: ctx.this ?? null
+	});
+	const entry = new Entry(file, evaluation);
 	const thrown: string[] = [];
-	const value = runLenient(ast, file, { ...ctx, obsidian: true }, false, thrown);
+	const value = (answers(ast, entry, evaluation, thrown) & TRUE) !== 0;
 	return { value, thrown };
 }
 
-/** One node of `matchesLenient`. `negated`: an odd number of `not`s surround it. Appends throwing leaves to `thrown`. */
-function runLenient(ast: FilterAst, file: FilterFile, ctx: EvalContext, negated: boolean, thrown: string[]): boolean {
-	if ('and' in ast) return ast.and.every((x) => runLenient(x, file, ctx, negated, thrown));
-	if ('or' in ast) return ast.or.some((x) => runLenient(x, file, ctx, negated, thrown));
-	if ('not' in ast) return !ast.not.some((x) => runLenient(x, file, ctx, !negated, thrown));
-	if ('skip' in ast) return !negated;
-	try {
-		return truthy(evaluate(ast.expr, file, ctx));
-	} catch {
-		// RECOVER: a leaf that can't be worked out for this file is "unknown", counted the side that keeps the
-		// answer a superset; the caller reports its source (`thrown`), as strict matching's caller does a no-match.
-		// Any error, as `matchesOrError` takes any: data the evaluator didn't foresee must not fail a whole answer.
-		thrown.push(ast.source);
-		return !negated;
+/** One node's possible answers (see the section above); appends the sources of unknown leaves to `thrown`. */
+function answers(ast: FilterAst, entry: Entry, evaluation: Evaluation, thrown: string[]): number {
+	const each = (items: FilterAst[]) => items.map((x) => () => answers(x, entry, evaluation, thrown));
+	if ('and' in ast) return conjunction(each(ast.and));
+	if ('or' in ast) return disjunction(each(ast.or));
+	if ('not' in ast) {
+		const inner = disjunction(each(ast.not));
+		return (inner & THROWS) | (inner & TRUE ? FALSE : 0) | (inner & FALSE ? TRUE : 0);
 	}
+	if ('skip' in ast) return ANY;
+	if ('expr' in ast) throw new FilterEvalError('a strict leaf in a lenient filter');
+	try {
+		return evaluateBases(ast.bases, entry, evaluation).isTruthy() ? TRUE : FALSE;
+	} catch (e) {
+		if (e instanceof BasesError) return THROWS;
+		// RECOVER: a leaf that can't be worked out for this file is "unknown", counted every way; the caller
+		// reports its source (`thrown`), as strict matching's caller does a no-match. Any error, as
+		// `matchesOrError` takes any: data the evaluator didn't foresee must not fail a whole answer.
+		if (!thrown.includes(ast.source)) thrown.push(ast.source);
+		return ANY;
+	}
+}
+
+/** `and`: parts in order, stopping at the first false or throw; a part is reached only if those before can be true. */
+function conjunction(parts: (() => number)[]): number {
+	let out = 0;
+	for (const part of parts) {
+		const a = part();
+		out |= a & (FALSE | THROWS);
+		if (!(a & TRUE)) return out;
+	}
+	return out | TRUE;
+}
+
+/** `or`: parts in order, stopping at the first true or throw; a part is reached only if those before can be false. */
+function disjunction(parts: (() => number)[]): number {
+	let out = 0;
+	for (const part of parts) {
+		const a = part();
+		out |= a & (TRUE | THROWS);
+		if (!(a & FALSE)) return out;
+	}
+	return out | FALSE;
 }
 
 /** How a change moves a file in or out of a filter's results. */
@@ -232,13 +276,23 @@ export function matchChange(
 	return 'none';
 }
 
-/** Whether results can change with the date alone (`today()`, `now()`), so they need re-checking at midnight. */
+/**
+ * Whether results can change with the date alone, so they need re-checking at midnight: `today()` or `now()`
+ * (any letter case in a lenient leaf), or, in a lenient leaf, any formula (which may read the date).
+ */
 export function dependsOnTime(ast: FilterAst): boolean {
 	if ('and' in ast) return ast.and.some(dependsOnTime);
 	if ('or' in ast) return ast.or.some(dependsOnTime);
 	if ('not' in ast) return ast.not.some(dependsOnTime);
 	if ('skip' in ast) return false;
 	let found = false;
+	if ('bases' in ast) {
+		walkBases(ast.bases, (e) => {
+			if (e.k === 'call' && !e.subject && ['today', 'now'].includes(e.name.toLowerCase())) found = true;
+			if ((e.k === 'ident' || e.k === 'member') && e.name.toLowerCase() === 'formula') found = true;
+		});
+		return found;
+	}
 	walk(ast.expr, (e) => {
 		if (e.k === 'call' && (e.fn === 'today' || e.fn === 'now')) found = true;
 	});

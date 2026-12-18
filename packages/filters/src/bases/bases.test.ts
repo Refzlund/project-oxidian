@@ -1,0 +1,595 @@
+import { describe, expect, test } from 'bun:test';
+import type { FileFacts } from '@oxidian/protocol';
+import { FilterEvalError, type FilterFile } from '../evaluate';
+import { matchesLenient, parseFilter, type FilterVault } from '../index';
+import { Entry, Evaluation, evaluateBases } from './evaluate';
+import { parseBases } from './parse';
+import { BasesError, BValue } from './values';
+
+/*
+	The oracle: Bases expressions with the value Obsidian 1.15.1 gives, each worked out BY HAND from its app
+	bundle's code (Bases registry, value classes, evaluator, getFirstLinkpathDest) and help pages, never by
+	running Obsidian. A value is written `Type:text` (its type name and Obsidian's toString), or `throws` where
+	Obsidian itself throws (its view then leaves the file out), or `unsure` where the server can't be sure.
+
+	Now is 2026-12-09 12:00 UTC, 13:00 in the reader's zone (UTC+1 in December).
+*/
+
+const facts = (over: Partial<FileFacts> = {}): FileFacts => ({ properties: {}, tags: [], links: [], embeds: [], hasCode: false, ...over });
+const file = (path: string, over: Partial<FileFacts> = {}, extra: Partial<FilterFile> = {}): FilterFile => ({ path, facts: facts(over), ...extra });
+
+const NOW = Date.UTC(2026, 11, 9, 12);
+/** Copenhagen in 2026: UTC+2 from 29 March 01:00 UTC to 25 October 01:00 UTC, else UTC+1. */
+const copenhagen = (at: number) => (at >= Date.UTC(2026, 2, 29, 1) && at < Date.UTC(2026, 9, 25, 1) ? 120 : 60);
+
+const DINNER = file(
+	'Calendar/Dinner.md',
+	{
+		properties: {
+			Title: 'Dinner with Mum',
+			Count: 3,
+			Price: 12.5,
+			Done: false,
+			Start: '2026-12-09T18:30',
+			Day: '2026-12-24',
+			Born: '1960-03-02',
+			For: '[[Malte Arthur Refslund|Arthur]]',
+			Site: 'https://example.org/x',
+			Owners: ['Arthur', 'Basia'],
+			Nums: [3, 1, 2],
+			Dates: ['2026-01-05', '2025-12-31'],
+			Meta: { a: 1, B: 'x' },
+			tags: ['family', 'food/dinner'],
+			Empty: '',
+			Nested: [[1, 2], [3]],
+			Mixed: [1, 'a', 2],
+			Secret: '[[Secret Plan]]'
+		},
+		tags: ['family', 'food/dinner'],
+		links: ['Malte Arthur Refslund', 'Secret Plan', 'Notes/Recipe'],
+		embeds: ['cat.png']
+	},
+	{ size: 120, mtime: Date.UTC(2026, 11, 1, 9, 15) }
+);
+
+const MALTE = file('Info/People/Malte Arthur Refslund.md', { properties: { Born: '1990-05-17' } });
+const BARBARA = file('Info/People/Barbara.md');
+const FAMILY_BASE = file('Info/People/Family.base', { properties: { formulas: {} } });
+
+/**
+ * A vault for tests: every file listed, `hidden` ones answered as the server answers them for a reader who may
+ * not see them, which is as if they weren't there.
+ */
+function vaultOf(files: FilterFile[], hidden: string[] = []): FilterVault {
+	const seen = files.filter((f) => !hidden.includes(f.path));
+	return {
+		named: (name) => seen.filter((f) => f.path.slice(f.path.lastIndexOf('/') + 1).toLowerCase() === name).map((f) => f.path),
+		file: (path) => seen.find((f) => f.path === path) ?? null
+	};
+}
+
+const VAULT = vaultOf([DINNER, MALTE, BARBARA, FAMILY_BASE]);
+
+const FORMULAS = {
+	age: 'today().year - note.Born.year',
+	label: 'note.Title + " (" + formula.age + ")"',
+	shout: 'formula.LABEL.lower()',
+	loopA: 'formula.loopB',
+	loopB: 'formula.loopA',
+	bad: 'number("x")',
+	usesBad: 'if(true, formula.bad, 1)',
+	blank: '  ',
+	unreadable: 'x *** y'
+};
+
+interface Options {
+	at?: FilterFile;
+	vault?: FilterVault | null;
+	formulas?: Record<string, unknown> | null;
+	thisFile?: FilterFile | null;
+	now?: number;
+	offsetAt?: (instant: number) => number;
+}
+
+/** A value as the table writes it: `Type:text`. */
+function show(v: BValue): string {
+	return `${(v.constructor as typeof BValue).typeName}:${v.text()}`;
+}
+
+/** The table's answer for an expression: its value shown, `throws` or `unsure`. */
+function value(source: string, o: Options = {}): string {
+	const ev = new Evaluation({
+		now: o.now ?? NOW,
+		offsetAt: o.offsetAt ?? (() => 60),
+		vault: o.vault === undefined ? VAULT : o.vault,
+		formulas: o.formulas === undefined ? FORMULAS : o.formulas,
+		thisFile: o.thisFile === undefined ? FAMILY_BASE : o.thisFile
+	});
+	try {
+		return show(evaluateBases(parseBases(source), new Entry(o.at ?? DINNER, ev), ev));
+	} catch (e) {
+		if (e instanceof BasesError) return 'throws';
+		if (e instanceof FilterEvalError) return 'unsure';
+		throw e;
+	}
+}
+
+/** Wall-clock text of an instant in UTC+1, as Obsidian writes a date-time. */
+const local = (instant: number) => new Date(instant + 3_600_000).toISOString().slice(0, 19);
+
+const ROWS: [source: string, expected: string][] = [
+	// ── Globals ──
+	['today()', 'Date:2026-12-09'],
+	['now()', 'Date:2026-12-09T13:00:00'],
+	['date("2026-12-24")', 'Date:2026-12-24'],
+	['date("2026-12-24 18:30")', 'Date:2026-12-24T18:30:00'],
+	['date("202612241830")', 'Date:2026-12-24T18:30:00'],
+	['date("20261224")', 'Date:2026-12-24'],
+	['date("Christmas")', 'Null:null'],
+	['date(5)', 'throws'],
+	['date(note.Missing)', 'Null:null'],
+	['if(note.Count > 2, "many", "few")', 'String:many'],
+	['if(false, 1)', 'Null:null'],
+	['if(1)', 'throws'],
+	// Not `if` as written: Obsidian's registered `if`, which wants a yes/no.
+	['IF(1, 2, 3)', 'throws'],
+	['IF(true, 2, 3)', 'Number:2'],
+	['min(3, 1, 2)', 'Number:1'],
+	['max(3, 1, 2)', 'Number:3'],
+	['min(1, note.Missing)', 'Null:null'],
+	['min("1")', 'throws'],
+	['list(note.Count)', 'List:3'],
+	['list(note.Owners)', 'List:Arthur, Basia'],
+	['list(note.Missing)', 'Null:null'],
+	['link("Malte Arthur Refslund", "Arthur")', 'Link:[[Malte Arthur Refslund|Arthur]]'],
+	// A `[[…]]` text keeps its own display text and drops the one passed.
+	['link("[[A|B]]", "C")', 'Link:[[A|B]]'],
+	['link("https://x.dk", "X")', 'URL:https://x.dk'],
+	['link(file)', 'Link:[[Calendar/Dinner.md]]'],
+	['number("12abc")', 'Number:12'],
+	['number("abc")', 'throws'],
+	['number(true)', 'Number:1'],
+	['number(date("2026-12-09"))', `Number:${Date.UTC(2026, 11, 8, 23)}`],
+	['number([1])', 'throws'],
+	['duration("2h").hours', 'Number:2'],
+	['duration("PT1H30M").minutes', 'Number:90'],
+	// `Day` isn't a unit (letter case counts), and the ISO form needs its `T`.
+	['duration("1 Day")', 'Null:null'],
+	['duration("P1D")', 'Null:null'],
+	// A month from 9 December is 31 days.
+	['duration("1M").days', 'Number:31'],
+	['duration("1M").months', 'unsure'],
+	['file("Barbara").path', 'String:Info/People/Barbara.md'],
+	['file("Nobody")', 'Null:null'],
+	['escapeHTML("<a & \\"b\\">")', 'String:&lt;a &amp; &quot;b&quot;&gt;'],
+	['random()', 'unsure'],
+	['image("x.png")', 'unsure'],
+	['icon("plus")', 'unsure'],
+	['html("<b>")', 'unsure'],
+	['nope(1)', 'unsure'],
+
+	// ── Any value ──
+	['note.Count.toString()', 'String:3'],
+	['note.Owners.toString()', 'String:Arthur, Basia'],
+	['note.Day.toString()', 'String:2026-12-24'],
+	['note.Start.toString()', 'String:2026-12-09T18:30:00'],
+	['note.For.toString()', 'String:[[Malte Arthur Refslund|Arthur]]'],
+	['file.toString()', 'String:Calendar/Dinner.md'],
+	['note.Meta.toString()', 'String:{"a":"1","B":"x"}'],
+	['null.toString()', 'String:null'],
+	['note.Empty.isTruthy()', 'Boolean:false'],
+	['note.Owners.isTruthy()', 'Boolean:true'],
+	['note.For.isType("link")', 'Boolean:true'],
+	['note.For.isType("String")', 'Boolean:true'],
+	['note.For.isType("any")', 'Boolean:true'],
+	['note.Count.isType("string")', 'Boolean:false'],
+	['note.Missing.isType("null")', 'Boolean:true'],
+	['note.tags.isType("list")', 'Boolean:true'],
+	['note.Site.isType("url")', 'Boolean:true'],
+
+	// ── Text ──
+	['note.Title.startsWith("Dinner")', 'Boolean:true'],
+	['note.Title.startsWith("dinner")', 'Boolean:false'],
+	['note.Title.endsWith("Mum")', 'Boolean:true'],
+	['" a ".trim()', 'String:a'],
+	['"hello wORLD".title()', 'String:Hello World'],
+	['"".isEmpty()', 'Boolean:true'],
+	['"a-b-c".replace("-", "+")', 'String:a+b+c'],
+	['"a-b-c".replace(/-/, "+")', 'String:a+b-c'],
+	['"a-b".replace(/(\\w)-(\\w)/, "$2-$1")', 'String:b-a'],
+	['"abc".reverse()', 'String:cba'],
+	['"ABC".lower()', 'String:abc'],
+	['"a, b,c".split(",")', 'List:a,  b, c'],
+	['"a, b,c".split(/,\\s?/)', 'List:a, b, c'],
+	['"a,b,c".split(",", 2)', 'List:a, b'],
+	['note.Title.contains("WITH")', 'Boolean:true'],
+	['note.Title.contains("")', 'Boolean:false'],
+	['note.Title.containsAny("x", "mum")', 'Boolean:true'],
+	['note.Title.containsAll("dinner", "zzz")', 'Boolean:false'],
+	['"abcdef".slice(1, 3)', 'String:bc'],
+	['"abcdef".slice(-2)', 'String:ef'],
+	['"ab".repeat(3)', 'String:ababab'],
+	['"ab".repeat(-1)', 'throws'],
+	['note.Title.length', 'Number:15'],
+	['"abc"[1]', 'String:b'],
+	['"abc".foo', 'throws'],
+	// No `upper()` in Obsidian, but a plugin may add one.
+	['note.Title.upper()', 'unsure'],
+	['note.Title.contains(5)', 'throws'],
+	['note.Title.contains(note.Missing)', 'Null:null'],
+
+	// ── Numbers and arithmetic ──
+	['note.Price.round()', 'Number:13'],
+	['(1.25).round(1)', 'Number:1.3'],
+	['note.Price.ceil()', 'Number:13'],
+	['note.Price.floor()', 'Number:12'],
+	['(-3).abs()', 'Number:3'],
+	['note.Price.toFixed(2)', 'String:12.50'],
+	['(1).toFixed(101)', 'throws'],
+	['note.Count.isEmpty()', 'Boolean:false'],
+	// No isEmpty() on yes/no or a duration in Obsidian, but a plugin may add one.
+	['note.Done.isEmpty()', 'unsure'],
+	['7 % 3 * 2 + 10 / 4', 'Number:4.5'],
+	['1 + 2 * 3', 'Number:7'],
+	// `&&` binds tighter than `||`, as in Obsidian's grammar.
+	['true || false && false', 'Boolean:true'],
+	['!true == false', 'Boolean:true'],
+	['-note.Count', 'Number:-3'],
+	['-note.Missing', 'Null:null'],
+	['-"x"', 'throws'],
+	['note.Count + note.Missing', 'Null:null'],
+	['note.Missing + "x"', 'String:x'],
+	['note.Count + "1"', 'String:31'],
+	['note.Owners + "!"', 'String:Arthur, Basia!'],
+	['note.Count * "2"', 'throws'],
+	['!note.Missing', 'Null:null'],
+	['!(note.Missing > 1)', 'Null:null'],
+	['note.Missing > 1', 'Null:null'],
+	['note.Count > "10"', 'Boolean:false'],
+	['"10" > 9', 'Boolean:true'],
+	['note.Count == "3"', 'Boolean:true'],
+	['note.Empty == 0', 'Boolean:true'],
+	['note.Done == "false"', 'Boolean:false'],
+	['note.Missing == null', 'Boolean:true'],
+	['note.Missing == ""', 'Boolean:false'],
+	['true && "x"', 'Boolean:true'],
+	['note.Missing || 0', 'Boolean:false'],
+
+	// ── Lists ──
+	['note.Owners.isEmpty()', 'Boolean:false'],
+	['[].isEmpty()', 'Boolean:true'],
+	// A new date from the list's dates has a time.
+	['note.Dates.earliest()', 'Date:2025-12-31T00:00:00'],
+	['note.Dates.latest()', 'Date:2026-01-05T00:00:00'],
+	['note.Nums.median()', 'Number:2'],
+	['note.Nums.mean()', 'Number:2'],
+	['note.Nums.max()', 'Number:3'],
+	['note.Nums.min()', 'Number:1'],
+	['note.Nums.sum()', 'Number:6'],
+	['note.Nums.stddev()', `Number:${Math.sqrt(2 / 3)}`],
+	// The mean of [1, "a", 2] divides by all three items.
+	['note.Mixed.mean()', 'Number:1'],
+	['note.Owners.sum()', 'Null:null'],
+	['note.Owners.join(" & ")', 'String:Arthur & Basia'],
+	['note.Nums.reverse()', 'List:2, 1, 3'],
+	['note.Nested.flat()', 'List:1, 2, 3'],
+	// Grouped by text, number-like groups first in order, then the rest as met.
+	['["b", "a", "b", 10, 2].unique()', 'List:2, 10, b, a'],
+	['note.Owners.contains("Arthur")', 'Boolean:true'],
+	['note.Owners.contains("arthur")', 'Boolean:false'],
+	['note.Owners.containsAny("x", "Basia")', 'Boolean:true'],
+	['note.Owners.containsAll(["Arthur", "Basia"])', 'Boolean:true'],
+	['note.Owners.containsAll("Arthur", "x")', 'Boolean:false'],
+	['note.Nums.slice(1)', 'List:1, 2'],
+	['note.Nums.sort()', 'List:1, 2, 3'],
+	// Text sorts by the device's language.
+	['note.Owners.sort()', 'unsure'],
+	['note.Nums.map(value * 2)', 'List:6, 2, 4'],
+	['note.Nums.map(index)', 'List:0, 1, 2'],
+	['note.Nums.filter(value > 1)', 'List:3, 2'],
+	['note.Nums.reduce(acc + value, 0)', 'Number:6'],
+	['note.Nums.reduce(acc + value)', 'throws'],
+	// Not `map` as written: Obsidian's registered one, which returns the list.
+	['note.Nums.MAP(value)', 'List:3, 1, 2'],
+	['note.Nums[0]', 'Number:3'],
+	['note.Nums[-1]', 'Number:2'],
+	['note.Nums[5]', 'Null:null'],
+	['note.Nums["0"]', 'throws'],
+	['note.Owners.length', 'Number:2'],
+	['[1, 2] + [3]', 'List:1, 2, 3'],
+	// A note's date text in a list is a date, so a copy's item is that date's text.
+	['note.Dates.slice(0, 1)[0].isType("date")', 'Boolean:false'],
+	['note.Dates[0].isType("date")', 'Boolean:true'],
+
+	// ── Objects ──
+	['note.Meta.isEmpty()', 'Boolean:false'],
+	['note.Meta.keys()', 'List:a, B'],
+	['note.Meta.values()', 'List:1, x'],
+	['note.Meta.map(value)', 'List:1, x'],
+	['note.Meta.filter(key == "a")', 'Object:{"a":"1"}'],
+	['note.Meta.b', 'String:x'],
+	['note.Meta["B"]', 'String:x'],
+	['note.Meta.zz', 'Null:null'],
+	['note["Title"]', 'String:Dinner with Mum'],
+	['Note.title', 'String:Dinner with Mum'],
+	['title', 'String:Dinner with Mum'],
+
+	// ── Regular expressions ──
+	['/din+er/i.matches(note.Title)', 'Boolean:true'],
+	['/^x/.matches("abc")', 'Boolean:false'],
+	['/a/i.toString()', 'String:/a/i'],
+	// A `g` expression carries state from file to file in Obsidian.
+	['/a/g.matches("a")', 'unsure'],
+	// Backtracking that could stall the server: not run.
+	['/(a+)+$/.matches("aaa")', 'unsure'],
+	['/a*b*c/.matches("abc")', 'unsure'],
+
+	// ── Dates and durations ──
+	['note.Start.format("YYYY-MM-DD HH:mm")', 'String:2026-12-09 18:30'],
+	['note.Start.format("[Day] D, h:mm")', 'String:Day 9, 6:30'],
+	['note.Start.format("dddd")', 'unsure'],
+	['note.Start.date()', 'Date:2026-12-09'],
+	['note.Start.time()', 'String:18:30:00'],
+	['note.Start.relative() > today()', 'Boolean:true'],
+	['note.Start.relative().toString()', 'unsure'],
+	['note.Start.year', 'Number:2026'],
+	['note.Start.month', 'Number:12'],
+	['note.Start.day', 'Number:9'],
+	['note.Start.hour', 'Number:18'],
+	['note.Start.minute', 'Number:30'],
+	['note.Start.timestamp', `Number:${Date.UTC(2026, 11, 9, 17, 30)}`],
+	['note.Start.isEmpty()', 'Boolean:false'],
+	['(note.Day - today()).days', 'Number:15'],
+	['today() + "1M"', 'Date:2027-01-09'],
+	// JavaScript's month overflow: 31 February is 3 March.
+	['date("2026-01-31") + "1M"', 'Date:2026-03-03'],
+	['date("2024-02-29") + "1y"', 'Date:2025-03-01'],
+	['today() + "2h"', 'Date:2026-12-09T02:00:00'],
+	['today() - "1w"', 'Date:2026-12-02'],
+	['today() + "x"', 'String:2026-12-09x'],
+	['today() - "x"', 'throws'],
+	['today() * 2', 'throws'],
+	['note.Start == "2026-12-09"', 'Boolean:true'],
+	['note.Start == date("2026-12-09T18:30")', 'Boolean:true'],
+	['note.Start != date("2026-12-09T18:31")', 'Boolean:true'],
+	['note.Day > "2026-12-01"', 'Boolean:true'],
+	// Text on the left isn't read as a date: text against an instant is NaN.
+	['"2026-12-01" < note.Day', 'Boolean:false'],
+	['duration("1d") == "24h"', 'Boolean:true'],
+	['duration("2h") * 2 == "4h"', 'Boolean:true'],
+	['duration("1d") + duration("12h") > "1d"', 'Boolean:true'],
+	['duration("1d").toString()', 'unsure'],
+	['duration("1d").isEmpty()', 'unsure'],
+	['note.Born.isType("date")', 'Boolean:true'],
+
+	// ── Files ──
+	['file.name', 'String:Dinner'],
+	['file.basename', 'String:Dinner'],
+	['file.fullname', 'String:Dinner.md'],
+	['file.path', 'String:Calendar/Dinner.md'],
+	['file.folder', 'String:Calendar'],
+	['file.ext', 'String:md'],
+	['file.size', 'Number:120'],
+	['file.mtime', `Date:${local(Date.UTC(2026, 11, 1, 9, 15))}`],
+	['file.ctime', 'unsure'],
+	['file.backlinks', 'unsure'],
+	['file.properties.Count', 'Number:3'],
+	['file.FILE.NAME', 'String:Dinner'],
+	['file.foo', 'throws'],
+	['file.tags.contains("food")', 'Boolean:true'],
+	['file.tags.length', 'unsure'],
+	['file.hasTag("Food")', 'Boolean:true'],
+	['file.hasTag("foo")', 'Boolean:false'],
+	['file.hasTag("x", "#family")', 'Boolean:true'],
+	['file.inFolder("Calendar")', 'Boolean:true'],
+	['file.inFolder("calendar")', 'Boolean:false'],
+	['file.hasProperty("Count")', 'Boolean:true'],
+	['file.hasProperty("count")', 'Boolean:false'],
+	['file.asLink()', 'Link:[[Calendar/Dinner.md]]'],
+	['file.asLink("Here")', 'Link:[[Calendar/Dinner.md|Here]]'],
+	['file.hasLink("Malte Arthur Refslund")', 'Boolean:true'],
+	['file.hasLink(link("Malte Arthur Refslund"))', 'Boolean:true'],
+	['file.hasLink(file("Barbara"))', 'Boolean:false'],
+	// Unresolved: the server's link text lost any `#heading`, so it can't tell `Notes/Recipe` from `Notes/Recipe#x`.
+	['file.hasLink("Notes/Recipe")', 'unsure'],
+	['file.hasLink("Nowhere")', 'Boolean:false'],
+	['file.links.contains(link("Malte Arthur Refslund"))', 'Boolean:true'],
+	['file.links.length', 'unsure'],
+	['file.links[0]', 'unsure'],
+	['file.links.toString()', 'unsure'],
+	['file.links.map(value)', 'unsure'],
+	['file.links.isEmpty()', 'Boolean:false'],
+
+	// ── Links ──
+	['note.For.asFile().path', 'String:Info/People/Malte Arthur Refslund.md'],
+	['note.For.asFile().properties.Born.year', 'Number:1990'],
+	['note.For.linksTo(file("Malte Arthur Refslund"))', 'Boolean:true'],
+	['note.For == "[[Malte Arthur Refslund]]"', 'Boolean:true'],
+	['note.For == file("Malte Arthur Refslund")', 'Boolean:true'],
+	// Text against a link compares with the link's text, from the text's side.
+	['note.For == "Malte Arthur Refslund"', 'Boolean:true'],
+	['note.For == "Malte"', 'Boolean:false'],
+	['note.For.startsWith("Malte")', 'Boolean:true'],
+	['link("Malte Arthur Refslund#Birthday") == note.For', 'Boolean:true'],
+	['link("Barbara") == note.For', 'Boolean:false'],
+	// Neither resolves: the texts as written decide, display text never counts.
+	['link("Ghost", "A") == link("Ghost", "B")', 'Boolean:true'],
+	['link("Ghost") == link("ghost")', 'Boolean:false'],
+	['note.For.asFile() == file', 'Boolean:false'],
+	['note.Secret.asFile()', 'Null:null'],
+
+	// ── Tags ──
+	['note.tags.contains("food")', 'Boolean:true'],
+	['note.tags.contains("foo")', 'Boolean:false'],
+	['note.tags[0].matches("FAMILY")', 'Boolean:true'],
+	['note.tags.toString()', 'String:#family, #food/dinner'],
+
+	// ── `this` (the base) ──
+	['this.file.name', 'String:Family.base'],
+	['this.file.ext', 'String:base'],
+	['file.inFolder(this.file.folder)', 'Boolean:false'],
+	['this.Count', 'Null:null'],
+	['this.isType("ThisFile")', 'Boolean:true'],
+	['this.isType("file")', 'Boolean:true'],
+	['this == file', 'Boolean:false'],
+	['this.formula.age', 'Null:null'],
+
+	// ── Formulas ──
+	['formula.age', 'Number:66'],
+	['formula.label', 'String:Dinner with Mum (66)'],
+	['formula.Age', 'Number:66'],
+	['formula.shout', 'String:dinner with mum (66)'],
+	['formula["age"]', 'Number:66'],
+	['formula.loopA', 'throws'],
+	['formula.bad', 'throws'],
+	['formula.usesBad', 'throws'],
+	['formula.blank', 'Null:null'],
+	['formula.unreadable', 'unsure'],
+	['formula.missing', 'throws']
+];
+
+describe('Bases expressions as Obsidian 1.15.1 evaluates them', () => {
+	for (const [source, expected] of ROWS) test(`${source} → ${expected}`, () => expect(value(source)).toBe(expected));
+});
+
+describe('what the server needs to know, and is unsure without', () => {
+	test('formulas and this without the base', () => {
+		expect(value('formula.age', { formulas: null })).toBe('unsure');
+		expect(value('this.file.name', { thisFile: null })).toBe('unsure');
+	});
+	test("a base with a formula that isn't text, which Obsidian refuses whole", () => {
+		expect(value('formula.age', { formulas: { ...FORMULAS, odd: 5 } })).toBe('unsure');
+	});
+	test('links without the vault', () => {
+		expect(value('note.For == link("Malte Arthur Refslund")', { vault: null })).toBe('unsure');
+		expect(value('file("Barbara")', { vault: null })).toBe('unsure');
+		// Text questions about a link need no vault.
+		expect(value('note.For.startsWith("Malte")', { vault: null })).toBe('Boolean:true');
+	});
+	test("a note whose properties the server couldn't read, reached by a link", () => {
+		const unread = file('Info/People/Malte Arthur Refslund.md', {}, { unread: true });
+		expect(value('note.For.asFile().properties', { vault: vaultOf([DINNER, unread]) })).toBe('unsure');
+		expect(value('note.For.asFile().name', { vault: vaultOf([DINNER, unread]) })).toBe('String:Malte Arthur Refslund');
+	});
+	test('a date-time with a zone the browser may read differently, or a date out of range', () => {
+		expect(value('date("2026-12-09T10:00+0100")')).toBe('unsure');
+		expect(value('date("2026-02-30")')).toBe('unsure');
+		expect(value('date("2026-12-09T10:00:00.12345")')).toBe('unsure');
+		expect(value('date("2026-12-09T10:00:00.5Z").timestamp')).toBe(`Number:${Date.UTC(2026, 11, 9, 10, 0, 0, 500)}`);
+	});
+});
+
+describe('daylight saving, in the reader\'s zone', () => {
+	// Saturday 28 March 2026, 13:00 in Copenhagen; the clocks go forward that night.
+	const spring = { now: Date.UTC(2026, 2, 28, 12), offsetAt: copenhagen };
+	test('a day across the change keeps the time of day, and is 23 hours long', () => {
+		expect(value('now() + "1d"', spring)).toBe('Date:2026-03-29T13:00:00');
+		expect(value('duration("1d").hours', spring)).toBe('Number:23');
+		expect(value('duration("1d").days', spring)).toBe('Number:1');
+		// 23 hours long as a difference, but a duration's fields count it from now through the local clock
+		// (JavaScript's setMilliseconds), so across tonight's change those 23 hours come to 22.
+		expect(value('(date("2026-03-30") - date("2026-03-29")).hours', spring)).toBe('Number:22');
+		expect(value('date("2026-03-30") - date("2026-03-29") == duration("23h")', spring)).toBe('Boolean:true');
+	});
+	test('a time in the skipped hour moves on by that hour, as JavaScript moves it', () => {
+		expect(value('date("2026-03-29T02:30").hour', spring)).toBe('Number:3');
+		expect(value('date("2026-03-29T02:30").toString()', spring)).toBe('String:2026-03-29T03:30:00');
+	});
+	test('a summer date-time with a zone is read through the summer offset', () => {
+		expect(value('date("2026-07-01T10:00Z").hour', spring)).toBe('Number:12');
+	});
+});
+
+describe('the filter that started this: For != link("Malte Arthur Refslund", "Arthur")', () => {
+	const leaf = 'For != link("Malte Arthur Refslund", "Arthur")';
+	const ast = parseFilter({ and: [leaf] }, 'subscription', { lenient: true });
+	if (!ast.ok) throw new Error(ast.error.error);
+	const event = (For: unknown) => file('Calendar/Event.md', { properties: For === undefined ? {} : { For } });
+	const shown = (For: unknown, vault = VAULT) => matchesLenient(ast.value, event(For), { now: NOW, zoneOffset: 60, vault });
+
+	test('For as a link to Malte: the same file, so the event is left out', () => {
+		expect(shown('[[Malte Arthur Refslund|Arthur]]')).toEqual({ value: false, thrown: [] });
+		expect(shown('[[Info/People/Malte Arthur Refslund]]')).toEqual({ value: false, thrown: [] });
+	});
+	test('For as a one-item list of that link: Obsidian compares the item, so it is left out too', () => {
+		expect(shown(['[[Malte Arthur Refslund]]'])).toEqual({ value: false, thrown: [] });
+	});
+	test('For as a two-item list: never equal to one link, so the event is shown', () => {
+		expect(shown(['[[Malte Arthur Refslund]]', '[[Barbara]]'])).toEqual({ value: true, thrown: [] });
+	});
+	test('For naming someone else, or no For at all: shown', () => {
+		expect(shown('[[Barbara]]')).toEqual({ value: true, thrown: [] });
+		expect(shown(undefined)).toEqual({ value: true, thrown: [] });
+	});
+	test('Malte deleted: both links lead nowhere, and their texts are alike, so it is left out', () => {
+		expect(shown('[[Malte Arthur Refslund]]', vaultOf([BARBARA]))).toEqual({ value: false, thrown: [] });
+	});
+});
+
+describe('a link resolves only to files the reader may see', () => {
+	// A closer file of the same name that the reader may not see: Obsidian's nearest-first rule would pick it.
+	const HIDDEN_TWIN = file('Calendar/Malte Arthur Refslund.md', { properties: { Born: '1900-01-01' } });
+	const SECRET = file('Private/Secret Plan.md', { properties: { Budget: 1000 } });
+	const everything = [DINNER, MALTE, BARBARA, FAMILY_BASE, HIDDEN_TWIN, SECRET];
+	const asReader = vaultOf(everything, [HIDDEN_TWIN.path, SECRET.path]);
+	const withoutThem = vaultOf([DINNER, MALTE, BARBARA, FAMILY_BASE]);
+
+	test('outside the linking note\'s folder the shortest path wins; a tie is unsure, as only the device knows its order', () => {
+		const twins = (...paths: string[]) => vaultOf([DINNER, ...paths.map((p) => file(p))]);
+		expect(value('link("Twin").asFile().path', { vault: twins('Long/Twin.md', 'A/Twin.md') })).toBe('String:A/Twin.md');
+		expect(value('link("Twin").asFile().path', { vault: twins('A/Twin.md', 'B/Twin.md') })).toBe('unsure');
+		// From the linking note's own folder, that one wins over a shorter path elsewhere.
+		expect(value('link("[[Twin]]").asFile().path', { vault: twins('A/Twin.md', 'Calendar/Deep/Twin.md') })).toBe('String:A/Twin.md');
+		expect(value('note.Twin.asFile().path', { at: file('Calendar/Dinner.md', { properties: { Twin: '[[Twin]]' } }), vault: twins('A/Twin.md', 'Calendar/Deep/Twin.md') })).toBe('String:Calendar/Deep/Twin.md');
+	});
+	test('the nearest file it may see wins, not a hidden nearer one', () => {
+		expect(value('note.For.asFile().path', { vault: vaultOf(everything) })).toBe('String:Calendar/Malte Arthur Refslund.md');
+		expect(value('note.For.asFile().path', { vault: asReader })).toBe('String:Info/People/Malte Arthur Refslund.md');
+	});
+	test('every probe answers exactly as if the hidden files did not exist', () => {
+		const probes = [
+			'file("Secret Plan")',
+			'file("Private/Secret Plan")',
+			'link("Secret Plan").asFile()',
+			'note.Secret.asFile()',
+			'note.Secret == link("Secret Plan")',
+			'note.Secret == file("Secret Plan")',
+			'link("Secret Plan").linksTo(file)',
+			'file.hasLink("Secret Plan")',
+			'file.hasLink("Private/Secret Plan")',
+			'file.links.contains(link("Secret Plan"))',
+			'note.For.asFile().properties.Born.year',
+			'file("Malte Arthur Refslund").path',
+			'link("Calendar/Malte Arthur Refslund").asFile()'
+		];
+		for (const probe of probes) expect({ probe, got: value(probe, { vault: asReader }) }).toEqual({ probe, got: value(probe, { vault: withoutThem }) });
+	});
+});
+
+describe('how a lenient filter counts a leaf Obsidian throws on', () => {
+	const at = DINNER;
+	const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas: FORMULAS, this: FAMILY_BASE };
+	const match = (source: unknown) => {
+		const ast = parseFilter(source, 'subscription', { lenient: true });
+		if (!ast.ok) throw new Error(ast.error.error);
+		return matchesLenient(ast.value, at, ctx);
+	};
+	test('a formula loop leaves the file out, under not too, and is not reported as skipped', () => {
+		expect(match({ and: ['formula.loopA'] })).toEqual({ value: false, thrown: [] });
+		expect(match({ not: ['formula.loopA'] })).toEqual({ value: false, thrown: [] });
+	});
+	test('or and and stop early, as Obsidian does, so a later throw may never be reached', () => {
+		expect(match({ or: ['file.inFolder("Calendar")', 'formula.loopA'] })).toEqual({ value: true, thrown: [] });
+		expect(match({ or: ['formula.loopA', 'file.inFolder("Calendar")'] })).toEqual({ value: false, thrown: [] });
+		expect(match({ and: ['file.inFolder("Nowhere")', 'formula.loopA'] })).toEqual({ value: false, thrown: [] });
+		expect(match('file.inFolder("Calendar") || formula.loopA')).toEqual({ value: true, thrown: [] });
+	});
+	test('an unsure leaf before a throwing one keeps the file, since Obsidian might stop before the throw', () => {
+		expect(match({ or: ['note.Title.upper()', 'formula.loopA'] })).toEqual({ value: true, thrown: ['note.Title.upper()'] });
+		expect(match({ and: ['note.Title.upper()', 'formula.loopA'] })).toEqual({ value: false, thrown: ['note.Title.upper()'] });
+	});
+	test('formulas and this, from the base the view belongs to', () => {
+		expect(match('formula.age > 60')).toEqual({ value: true, thrown: [] });
+		expect(match('this.file.name == "Family.base"')).toEqual({ value: true, thrown: [] });
+	});
+});

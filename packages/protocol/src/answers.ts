@@ -39,8 +39,9 @@ export const SubscriptionAnswerSchema = v.object({
 	removed: v.optional(v.array(v.string())),
 	/**
 	 * A lenient subscription's (`lenient: true`, server 0.1.35+) skipped parts, each once: the source of each leaf
-	 * it couldn't evaluate as Obsidian does (an expression as sent, or the JSON of a group that isn't one), then
-	 * each leaf that failed for some file since the subscription was registered. Always present, maybe empty, on
+	 * it couldn't parse as Obsidian does (an expression as sent, or the JSON of a group that isn't one), then each
+	 * leaf it couldn't answer as Obsidian would for some file since the subscription was registered (one that
+	 * reads `formula.…` without a `base`, say). Always present, maybe empty, on
 	 * every answer to a lenient subscription; absent for a strict one, and from servers that don't know `lenient`.
 	 */
 	skipped: v.optional(v.array(v.string()))

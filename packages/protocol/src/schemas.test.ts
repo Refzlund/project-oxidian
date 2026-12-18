@@ -74,6 +74,13 @@ test('a subscription may be lenient; an old one without the key, and its answer 
 	expect(parse(SubscriptionAnswerSchema, { ...answer, skipped: [3] })).toBeNull();
 });
 
+test('a lenient subscription may name its base by path; an old one without the key still parses', () => {
+	const view = { id: 'v-1', filter: 'formula.age > 3', lenient: true, base: 'Info/People/Family.base' };
+	expect(parse(SubscriptionSchema, view)).toMatchObject({ base: 'Info/People/Family.base' });
+	expect(parse(SubscriptionSchema, { id: 's', filter: 'true', lenient: true })).not.toHaveProperty('base');
+	for (const bad of ['', '/Family.base', 'a/../Family.base', 3, 'x'.repeat(1025)]) expect(parse(SubscriptionSchema, { ...view, base: bad })).toBeNull();
+});
+
 test("'changed' is a refusal of its own, answered 409", () => {
 	expect(ERROR_MESSAGES.changed).toBeTruthy();
 	expect(statusFor('changed')).toBe(409);

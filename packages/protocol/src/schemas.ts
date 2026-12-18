@@ -184,19 +184,27 @@ export const SubscriptionSchema = v.object({
 	 */
 	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10))),
 	/**
-	 * Follow an Obsidian view's filter (server 0.1.35+). Each leaf is answered by the rules of Obsidian 1.15.1's
-	 * own code (`file.name` is `Plan` for `Plan.md`, `file.ext` is lower case, letter case counts where Obsidian's
-	 * does, a note's `2026-12-09` is a date), or skipped: a leaf that doesn't parse, uses `formula.…`, `this`, a
-	 * bare `note`, an unknown function, method or file field, or a path into a value (`note.Born.year`), an empty
-	 * group, and a leaf the server can't answer as Obsidian would for some file (a link, a time zone, `hasLink`,
-	 * tags Obsidian reads differently) counts as true, or false inside an odd number of `not`s. Built so the answer
-	 * holds every note the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading
-	 * of a note and Obsidian's that the server doesn't know of can still leave one out, and so is a note whose
-	 * properties the server could not read at all (some YAML Obsidian reads, such as a nested map). The answer lists what it
-	 * skipped (`skipped`). Absent or false: strict, as before, where such a filter is refused. Older servers drop
-	 * the key and stay strict.
+	 * Follow an Obsidian view's filter (server 0.1.35+). Each leaf is evaluated in Obsidian 1.15.1's whole Bases
+	 * language, by the rules of its own code (server 0.1.36+: every function and method, `* / %`, `x[i]`, regular
+	 * expressions, links compared by the files they lead to, formulas and `this` with `base`). A leaf the server
+	 * can't answer as Obsidian would for some file (one it can't parse, `image()`, `file.ctime`, `file.backlinks`,
+	 * an unknown function a plugin may add, tags Obsidian reads differently…) and an empty group count as true, or
+	 * as false where that keeps more notes; a leaf Obsidian itself fails on (a formula that refers to itself)
+	 * leaves the note out, as Obsidian does. Built so the answer holds every note the view shows in Obsidian
+	 * 1.15.1, and maybe more; a difference between the server's reading of a note and Obsidian's that the server
+	 * doesn't know of can still leave one out, and so is a note whose properties the server could not read at all
+	 * (some YAML Obsidian reads, such as a nested map). The answer lists what it couldn't answer (`skipped`).
+	 * Absent or false: strict, as before, where such a filter is refused. Older servers drop the key and stay strict.
 	 */
-	lenient: v.optional(v.boolean())
+	lenient: v.optional(v.boolean()),
+	/**
+	 * Lenient only (server 0.1.36+): the path of the `.base` file the view belongs to, as this device sees it. Its
+	 * `formulas:` then work in the filter (`formula.…`), and `this` is that base, as when the base is opened in
+	 * Obsidian. A base the person may not see, or that doesn't exist, is as if none were named: leaves reading
+	 * `formula.…` or `this` are then listed in `skipped`. Ignored by a strict subscription; older servers drop the
+	 * key and skip those leaves as before.
+	 */
+	base: v.optional(path)
 });
 export type SubscriptionSpec = v.InferOutput<typeof SubscriptionSchema>;
 export const SubscribeRequest = v.object({ sub: SubscriptionSchema });
