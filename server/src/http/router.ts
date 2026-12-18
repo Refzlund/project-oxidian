@@ -226,7 +226,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'invites') {
 		const req = await body<InviteRequest>(InviteRequest);
 		// `req.folders`, from Obsidian before 0.1.36, is accepted and ignored: a phone's key reads what its person may.
-		return json({ code: await call('invite', p, req.kind, req.admin, req.personId, req.vaultName) });
+		return json({ code: await call('invite', p, req.kind, req.admin, undefined, req.personId, req.vaultName) });
 	}
 	if (method === 'GET' && rest === 'invites') return json({ invites: await call('openInvites', p) });
 	if (method === 'POST' && rest === 'invites/cancel') {

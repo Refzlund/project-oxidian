@@ -1068,7 +1068,12 @@ export class VaultCore {
 		return this.sharing.previewNewcomer();
 	}
 
-	invite(p: Principal, kind: InviteKind, admin?: boolean, personId?: string, vaultName?: string): string {
+	/**
+	 * @description Makes a one-time invite code (`People.invite`).
+	 * @param _folders - ignored: a widget key's folders before server 0.1.36. Its place is kept so a Worker from before
+	 *   then, still answering mid-deploy, lines its arguments up with this one.
+	 */
+	invite(p: Principal, kind: InviteKind, admin?: boolean, _folders?: unknown, personId?: string, vaultName?: string): string {
 		return this.people.invite(this.people.authorize(p), kind, admin, personId, vaultName);
 	}
 

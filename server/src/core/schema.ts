@@ -95,8 +95,9 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	// 8 (server 0.1.13): migration 7 gave a file emptied before it its old content's version. An empty file's
 	// content has no chunks, which its current version (never given chunks) has too.
 	`UPDATE files SET content_version = version WHERE kind = 'blob' AND size = 0 AND content_version IS NOT version`,
-	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired. Neither column is read or written from
-	// server 0.1.36, where a widget key reads whatever its person may; old rows keep what they held, harmlessly.
+	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired. Neither column is read from server 0.1.36,
+	// where a widget key reads whatever its person may; a new key's row still gets ["Calendar"] (people.ts
+	// ROLLBACK_FOLDERS), for a server rolled back to before then.
 	(sql) => {
 		addColumn(sql, 'invites', 'folders', 'TEXT');
 		addColumn(sql, 'devices', 'folders', 'TEXT');
@@ -241,7 +242,19 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 		addColumn(sql, 'files', 'base_facts', 'TEXT');
 		addColumn(sql, 'files', 'base_hash', 'TEXT');
 		addColumn(sql, 'subscriptions', 'skipped', 'TEXT');
-	}
+	},
+	// 24 (server 0.1.36, a phone sees what its person may): a widget key's subscriptions were worked out within its
+	// folders, and their answers are stored (`sub_items`), which nothing works out again now the folders are gone (a
+	// base outside them would stay missing until it changed). They are dropped: the phone app registers a
+	// subscription afresh when the server answers `not-found` (its `Core.fetch`), getting all its person may see.
+	// Each phone is woken once (`wake_due`), so that happens now, not at its next own fetch.
+	`
+	DELETE FROM sub_items WHERE device_id IN (SELECT device_id FROM devices WHERE kind = 'widget');
+	DELETE FROM sub_deps WHERE device_id IN (SELECT device_id FROM devices WHERE kind = 'widget');
+	DELETE FROM sub_removed WHERE device_id IN (SELECT device_id FROM devices WHERE kind = 'widget');
+	DELETE FROM subscriptions WHERE device_id IN (SELECT device_id FROM devices WHERE kind = 'widget');
+	UPDATE devices SET wake_due = 0 WHERE kind = 'widget' AND revoked = 0 AND push_token IS NOT NULL
+	`
 ];
 
 function addColumn(sql: Sql, table: string, column: string, type: string): void {

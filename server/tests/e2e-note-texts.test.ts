@@ -19,7 +19,7 @@ let world: World;
 let arthur: TestDevice;
 let phone: TestDevice;
 let basia: TestDevice;
-/** A widget key of Arthur's (its folder: Lists), which may never read whole notes. */
+/** A widget key of Arthur's (paired the old way, naming Lists), which may never read whole notes. */
 let widget: Api;
 const core = () => world.server.core(world.vault);
 const idOf = (d: TestDevice, path: string) => (d.store.data.get(`tree:${path}`) as { fileId: string }).fileId;
@@ -47,7 +47,7 @@ async function noteTexts(ids: unknown, token?: string | null): Promise<Response>
 const answerFor = async (ids: string[]) => (await (await noteTexts(ids)).json()) as NoteTextsAnswer;
 
 const line = (i: number) => `${String(i).padStart(6, '0')} ${'lorem ipsum dolor sit amet '.repeat(3)}\n`;
-/** A note a widget command writes a lone surrogate into (inside the widget key's folder). */
+/** A note a widget command writes a lone surrogate into. */
 const SURROGATE = 'Lists/Surrogate.md';
 const lines = (from: number, n: number) => Array.from({ length: n }, (_, i) => line(from + i)).join('');
 

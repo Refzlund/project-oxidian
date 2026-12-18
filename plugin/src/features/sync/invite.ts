@@ -1,4 +1,4 @@
-import { joinUrl, LIMITS, olderVersion, parseJoinUrl } from '@oxidian/protocol'
+import { joinUrl, LIMITS, olderVersion, parseJoinUrl, SyncError } from '@oxidian/protocol'
 
 /** Where an invite code is used: the server's address (no trailing slash), the vault's id on it, and the code. */
 export interface Invite {
@@ -16,17 +16,23 @@ export const JOIN_PAGE_SINCE = '0.1.28'
  */
 export const hasJoinPage = (version: string | null): boolean => version !== null && !olderVersion(version, JOIN_PAGE_SINCE)
 
-/** The first server release whose phone keys read whatever their person may, so pairing a phone names no folders. */
-export const PHONE_SEES_ALL_SINCE = '0.1.36'
-
 /**
- * @description The folders to pair a phone with: none, except on a server older than `PHONE_SEES_ALL_SINCE`, which
- *   refuses a phone without them. That server then shows it the Calendar folder, as it does a phone that joined
- *   with a join link.
- * @param version - the server's release, as for `hasJoinPage`; null (it couldn't be asked) sends none
+ * @description Makes the code a phone pairs with. Its key reads whatever its person may, so no folders are named. A
+ *   server from before phones saw the whole vault refuses a phone without folders (`bad-request`): asked again with
+ *   `Calendar`, it shows the phone that folder, as it does a phone that joined with a join link.
+ * @param invite - asks the server for a 'widget' code, naming these folders or none
+ * @returns the code
+ * @throws whatever `invite` throws, except that one refusal (and its own, if the second ask is refused too)
  */
-export const phoneInviteFolders = (version: string | null): string[] | undefined =>
-	version !== null && olderVersion(version, PHONE_SEES_ALL_SINCE) ? ['Calendar'] : undefined
+export async function phoneInvite(invite: (folders?: string[]) => Promise<string>): Promise<string> {
+	try {
+		return await invite()
+	} catch (e) {
+		// RECOVER: only the refusal an older server gives a phone without folders; anything else is the caller's.
+		if (!(e instanceof SyncError && e.code === 'bad-request')) throw e
+		return invite(['Calendar'])
+	}
+}
 
 /**
  * @description The link to hand someone for an invite code: the join page on the vault's own server when the server

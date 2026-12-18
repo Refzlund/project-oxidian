@@ -54,7 +54,8 @@
 		try {
 			const found = await call('findNotes', after === null ? { q } : { q, after })
 			if (search !== searches) return
-			results = after === null ? found.notes : [...results, ...found.notes]
+			// A note renamed between two pages can come again: listed once (the list is keyed by file id).
+			results = after === null ? found.notes : [...results, ...found.notes.filter((n) => !results.some((r) => r.fileId === n.fileId))]
 			shown = { q, next: found.next, capped: found.capped }
 			error = null
 		} catch (e) {

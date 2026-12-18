@@ -101,7 +101,7 @@ class Store(root: File) {
 
         /** The encrypted device key (see `KeyVault`). */
         const val KEY = "key"
-        /** The pairing: server, vault, device id, names, folders. */
+        /** The pairing: server, vault, device id, names. */
         const val PAIRING = "pairing"
         /** Sync state: last fetch, last error, the push token and what pushes have done. */
         const val STATE = "state"

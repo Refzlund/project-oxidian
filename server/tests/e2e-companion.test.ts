@@ -356,7 +356,8 @@ test('find-notes lists every note the person may see, anywhere, page by page pas
 	expect((await raw(phone, phoneInfo, 'notes/find?q=&kinds=folder')).body).toEqual({ error: 'bad-request' });
 	expect((await raw(phone, phoneInfo, 'notes/find?q=&after=not-ours')).body).toEqual({ error: 'bad-request' });
 	expect((await raw(phone, phoneInfo, `notes/find?q=&after=${encodeURIComponent('[1,2]')}`)).body).toEqual({ error: 'bad-request' });
-});
+	// 250 notes synced and paged over HTTP: more than the default 5 s on a busy machine.
+}, 60_000);
 
 test("folders sent by an older Obsidian change nothing: there is no call to change a key's folders any more", async () => {
 	expect((await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Places'] })).status).toBe(404);

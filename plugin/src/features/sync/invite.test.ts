@@ -1,19 +1,6 @@
 import { expect, test } from 'bun:test'
-import { joinUrl, LIMITS } from '@oxidian/protocol'
-import {
-	expiresIn,
-	hasJoinPage,
-	inviteLink,
-	JOIN_PAGE_SINCE,
-	linkLifetime,
-	parseInvite,
-	parsePhonePairLink,
-	parseSetupLink,
-	PHONE_SEES_ALL_SINCE,
-	phoneInviteFolders,
-	phonePairLink,
-	shareLink
-} from './invite'
+import { joinUrl, LIMITS, SyncError } from '@oxidian/protocol'
+import { expiresIn, hasJoinPage, inviteLink, JOIN_PAGE_SINCE, linkLifetime, parseInvite, parsePhonePairLink, parseSetupLink, phoneInvite, phonePairLink, shareLink } from './invite'
 
 test('setup links from a fresh server', () => {
 	expect(parseSetupLink('obsidian://oxidian-setup?server=https%3A%2F%2Foxidian-sync.me.workers.dev&code=abcdefgh123')).toEqual({
@@ -36,12 +23,22 @@ test('other links are refused', () => {
 	expect(parseInvite('obsidian://oxidian-invite?server=https://x&vault=../x&code=c')).toBeNull()
 })
 
-test('a phone is paired with no folders, except on a server too old to pair one without them', () => {
-	expect(phoneInviteFolders(PHONE_SEES_ALL_SINCE)).toBeUndefined()
-	expect(phoneInviteFolders('0.2.0')).toBeUndefined()
-	expect(phoneInviteFolders('0.1.35')).toEqual(['Calendar'])
-	// Unknown: none, as the server most likely to answer at all is a current one.
-	expect(phoneInviteFolders(null)).toBeUndefined()
+test('a phone is paired with no folders, except on a server too old to pair one without them', async () => {
+	const asked: (string[] | undefined)[] = []
+	// A current server: one ask, no folders.
+	const current = (folders?: string[]) => (asked.push(folders), Promise.resolve('code1'))
+	expect(await phoneInvite(current)).toBe('code1')
+	expect(asked).toEqual([undefined])
+	// An older server refuses a phone without folders; asked again with Calendar, it pairs.
+	asked.length = 0
+	const older = (folders?: string[]) => (asked.push(folders), folders ? Promise.resolve('code2') : Promise.reject(new SyncError('bad-request')))
+	expect(await phoneInvite(older)).toBe('code2')
+	expect(asked).toEqual([undefined, ['Calendar']])
+	// Any other refusal is not retried.
+	asked.length = 0
+	const offline = (folders?: string[]) => (asked.push(folders), Promise.reject(new SyncError('network')))
+	expect(await phoneInvite(offline).catch((e: SyncError) => e.code)).toBe('network')
+	expect(asked).toEqual([undefined])
 })
 
 test('phone pairing links round trip, with the vault name for opening notes', () => {

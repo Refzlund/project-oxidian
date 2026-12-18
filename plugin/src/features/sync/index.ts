@@ -17,7 +17,7 @@ import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
-import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInviteFolders, phonePairLink, shareLink } from './invite'
+import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInvite, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
@@ -598,8 +598,8 @@ export class SyncController {
 	async pairPhone(): Promise<string> {
 		const state = this.device
 		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
-		const version = (await this.serverVersion())?.version ?? null
-		const code = await this.engine.api.invite('widget', false, phoneInviteFolders(version))
+		const api = this.engine.api
+		const code = await phoneInvite((folders) => api.invite('widget', false, folders))
 		return phonePairLink(state.device.server, state.device.vault, code, this.plugin.app.vault.getName())
 	}
 

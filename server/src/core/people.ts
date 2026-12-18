@@ -47,6 +47,13 @@ interface InviteRow {
 }
 
 const RECOVERY = 'rh:';
+
+/**
+ * `devices.folders` for a new widget key. Never read from server 0.1.36, where the key reads whatever its person
+ * may; written only so a server rolled back to before then shows the phone the Calendar folder, as it showed a
+ * phone that joined with a join link, rather than nothing (a key without folders saw nothing there).
+ */
+const ROLLBACK_FOLDERS = JSON.stringify(['Calendar']);
 /** `OpenInvite.id`: the invite's row, prefixed so it can't be mistaken for a code. */
 const INVITE_ID = 'i';
 
@@ -344,14 +351,14 @@ export class People {
 				);
 			const name = this.person(personId!)!.name;
 			if (invite.kind === 'widget') {
-				this.sql.run("UPDATE devices SET kind = 'widget' WHERE device_id = ?", deviceId);
+				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", ROLLBACK_FOLDERS, deviceId);
 				return { personId: personId!, deviceId, personName: name };
 			}
 			if (phone) {
 				// The companion app joined with a join link: a limited key, and a code for the phone's own vault.
 				// That code counts as made by whoever made this link (so the vault's joining tells the person again,
 				// if it was someone else), and lasts as long as any device invite from now.
-				this.sql.run("UPDATE devices SET kind = 'widget' WHERE device_id = ?", deviceId);
+				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", ROLLBACK_FOLDERS, deviceId);
 				const vaultCode = randomId(18);
 				this.sql.run(
 					"INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, vault_name) VALUES (?, 'device', ?, 0, ?, ?, ?, ?)",
