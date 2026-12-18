@@ -105,3 +105,4 @@ export * from './frames';
 export * from './auth';
 export * from './relay';
 export * from './join';
+export * from './awareness';

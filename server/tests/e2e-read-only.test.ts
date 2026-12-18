@@ -181,3 +181,35 @@ describe("an opening's answer", () => {
 		}
 	});
 });
+
+describe('the awareness of someone who may only read', () => {
+	test('reaches the others without what they would have in hand (a draft, pointer motion); a writer’s keeps it', async () => {
+		await arthur.engine.api.setRules([{ id: 'ro', filter: 'file.inFolder("Shared")', who: 'everyone', level: 'read' }]);
+		arthur.fs.put('Shared/Board.md', 'board\n');
+		await world.settle();
+		const [a, b] = await Promise.all([arthur.engine.openNote('Shared/Board.md'), basia.engine.openNote('Shared/Board.md')]);
+		try {
+			const place = { kind: 'drawing', x: 1, y: 2, selected: [] };
+			const draft = { kind: 'drawing', seq: 1, t: 0, at: 0, state: 'held', body: { g: 'create', put: [{ id: 'x', type: 'embed', src: 'https://example.invalid/', x: 0, y: 0, w: 9, h: 9 }], gone: [] } };
+			const motion = { seq: 1, at: 0, samples: [[0, 1, 2]] };
+			// Basia may only read: her place reaches Arthur, her draft and motion don't.
+			b!.awareness.setLocalState({ ...b!.awareness.getLocalState(), place, draft, motion, tag: 'reader' });
+			const theirs = () => [...a!.awareness.getStates().values()].find((s) => s.tag === 'reader');
+			await until(() => !!theirs(), 3000);
+			expect(theirs()!.place).toEqual(place);
+			expect('draft' in theirs()!).toBe(false);
+			expect('motion' in theirs()!).toBe(false);
+			// Arthur may write: his reach Basia whole.
+			a!.awareness.setLocalState({ ...a!.awareness.getLocalState(), place, draft, motion, tag: 'writer' });
+			const his = () => [...b!.awareness.getStates().values()].find((s) => s.tag === 'writer');
+			await until(() => !!his(), 3000);
+			expect(his()!.draft).toEqual(draft);
+			expect(his()!.motion).toEqual(motion);
+		} finally {
+			a!.release();
+			b!.release();
+			await arthur.engine.api.setRules([]);
+			await world.settle();
+		}
+	});
+});

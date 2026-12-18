@@ -1,0 +1,93 @@
+/*
+	──────────────────────────────
+	   Awareness fields
+	──────────────────────────────
+	The cursor and presence states a device shares in a live note travel as y-protocols awareness updates, which
+	the server passes on without storing. Most fields are anyone's to send (a name, a place, a text cursor). Two are
+	what someone has IN HAND: a preview of a change they're making (`draft`) and their pointer's motion (`motion`,
+	which carries a drag's offset). A person who may only read the note makes no changes, so the server takes those
+	two out of whatever a read-only connection sends (`withoutFields`): a reader can never put a preview, a ghost
+	shape or an embed's address, on anyone's screen.
+
+	→ NOTE: the update format is y-protocols' own (`encodeAwarenessUpdate`): a count, then per client its id, its
+	  clock and its state as JSON, numbers as lib0's variable-length unsigned integers. Read and written here
+	  without lib0, which the server doesn't depend on.
+*/
+
+/** The awareness fields a client shares: where it is, what it has in hand, how its pointer moves. */
+export const AWARENESS_FIELDS = { place: 'place', draft: 'draft', motion: 'motion' } as const;
+
+/** What a read-only connection may not send: the server takes these out before passing its awareness on. */
+export const IN_HAND_FIELDS: readonly string[] = [AWARENESS_FIELDS.draft, AWARENESS_FIELDS.motion];
+
+/** Reads lib0's variable-length unsigned integers and strings from `bytes`. */
+class Reader {
+	at = 0;
+	constructor(private readonly bytes: Uint8Array) {}
+
+	uint(): number {
+		let n = 0;
+		let scale = 1;
+		for (;;) {
+			if (this.at >= this.bytes.length) throw new RangeError('awareness update ends early');
+			const b = this.bytes[this.at++];
+			n += (b & 0x7f) * scale;
+			if (b < 0x80) return n;
+			scale *= 128;
+			if (scale > 2 ** 53) throw new RangeError('awareness number too long');
+		}
+	}
+
+	text(): string {
+		const length = this.uint();
+		if (this.at + length > this.bytes.length) throw new RangeError('awareness update ends early');
+		const out = new TextDecoder('utf-8', { fatal: true }).decode(this.bytes.subarray(this.at, this.at + length));
+		this.at += length;
+		return out;
+	}
+}
+
+/** Writes lib0's variable-length unsigned integers and strings. */
+function uint(out: number[], n: number): void {
+	while (n > 0x7f) {
+		out.push(0x80 | (n % 128));
+		n = Math.floor(n / 128);
+	}
+	out.push(n);
+}
+
+/**
+ * @description An awareness update with `fields` taken out of every state in it (ids, clocks and the other fields
+ *   kept as they were; a removed client's `null` stays null). The same bytes when no state held any of them.
+ * @returns null when `payload` isn't an awareness update (the caller drops it)
+ * @example withoutFields(update, IN_HAND_FIELDS) // a reader's update, its place kept, its draft and motion gone
+ */
+export function withoutFields(payload: Uint8Array, fields: readonly string[]): Uint8Array | null {
+	try {
+		const reader = new Reader(payload);
+		const out: number[] = [];
+		const count = reader.uint();
+		uint(out, count);
+		let changed = false;
+		for (let i = 0; i < count; i++) {
+			uint(out, reader.uint());
+			uint(out, reader.uint());
+			let json = reader.text();
+			const state: unknown = JSON.parse(json);
+			if (state && typeof state === 'object' && !Array.isArray(state) && fields.some((f) => f in state)) {
+				const kept = Object.fromEntries(Object.entries(state).filter(([key]) => !fields.includes(key)));
+				json = JSON.stringify(kept);
+				changed = true;
+			}
+			const bytes = new TextEncoder().encode(json);
+			uint(out, bytes.length);
+			for (const b of bytes) out.push(b);
+		}
+		if (reader.at !== payload.length) return null;
+		return changed ? new Uint8Array(out) : payload;
+	} catch (e) {
+		// RECOVER: not an awareness update (bad bytes, bad JSON): answered as null, which the caller drops.
+		if (e instanceof RangeError || e instanceof SyntaxError || e instanceof TypeError) return null;
+		throw e;
+	}
+}
