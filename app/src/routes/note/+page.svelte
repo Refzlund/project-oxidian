@@ -65,7 +65,7 @@
 {#if !note || note.text === undefined}
 	<main class="missing">
 		<h1>This note isn’t available</h1>
-		<p>It may have become private, been deleted, or left the folders this phone can see. Choose another note for the widget, or change the folders in Obsidian under Settings → Project Oxidian → Sync → your phone.</p>
+		<p>It may have become private or been deleted. Choose another note for the widget.</p>
 		<Button variant="tonal" onclick={() => void goto('/')}>Back to the calendar</Button>
 	</main>
 {:else}

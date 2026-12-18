@@ -52,8 +52,5 @@ fun JSONObject.strings(key: String): List<String> {
     return List(arr.length()) { arr.opt(it) as? String }.filterNotNull()
 }
 
-/** @description A JSON array of strings. */
-fun jsonStrings(values: Iterable<String>): JSONArray = JSONArray().also { arr -> values.forEach { arr.put(it) } }
-
 /** @description A deep copy of a JSON object (org.json has no clone). */
 fun JSONObject.copy(): JSONObject = JSONObject(toString())

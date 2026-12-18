@@ -311,7 +311,7 @@ object Core {
      * under `sync`.
      * @param claim - the claim's body (`code`, `deviceName`, …) without the key, which is added here
      * @param refusal - words for the screen when the server refuses
-     * @returns the server's answer (`personId`, `deviceId`, `folders`, `personName`, and `vaultCode` for a join link)
+     * @returns the server's answer (`personId`, `deviceId`, `personName`, and `vaultCode` for a join link)
      * @throws CompanionException when the server refuses or can't be reached; the old pairing is then untouched
      */
     private suspend fun claimAndPair(server: String, vaultId: String, vaultName: String?, claim: JSONObject, refusal: (ApiError) -> String): JSONObject = sync.withLock {
@@ -330,7 +330,6 @@ object Core {
             personId = joined.str("personId").orEmpty(),
             personName = joined.str("personName").orEmpty(),
             deviceName = claim.str("deviceName").orEmpty(),
-            folders = joined.strings("folders"),
         )
         if (pairing() != null) forget(revoke = true)
         keys.save(key)
@@ -807,18 +806,20 @@ object Core {
     private fun storedCalendarSettings(): CalendarSettings =
         readCalendarSettings(calendarsItem()?.optJSONObject("props")?.let(::propsFromJsonObject))
 
-    /** @description Re-reads this device's record (its folders change when they're edited in Obsidian). */
+    /**
+     * @description Re-reads this device's record: its name and its person's, which can change in Obsidian. The
+     * `folders` an older server still sends are ignored; the picker and widgets show whatever the server answers.
+     */
     private fun refreshDevice() {
         val device = try {
             authed { api, token -> api.call("GET", "device", null, token) }
         } catch (e: ApiError) {
-            // An older server without the route: the folders from pairing stand.
+            // An older server without the route: the names from pairing stand.
             if (e.code == "not-found" || e.code == "bad-request") return
             throw e
         }
         val current = pairing() ?: return
         val next = current.copy(
-            folders = if (device.has("folders") && !device.isNull("folders")) device.strings("folders") else current.folders,
             deviceName = device.str("name") ?: current.deviceName,
             personName = device.str("personName") ?: current.personName,
         )
@@ -919,12 +920,12 @@ object Core {
     /**
      * @description A Note widget's note that dropped out of its subscription may have been renamed: look
      * it up by id among the notes the key sees, and ask again at its new path. A note that's gone (deleted,
-     * private, outside the folders) stays empty, and its widget says so.
+     * made private) stays empty, and its widget says so.
      */
     private fun relocate(fileId: String, zone: String) {
-        val found = findNotesNow("").firstOrNull { it.first == fileId } ?: return
-        setStoredNotePath(fileId, found.second)
-        fetch(noteSpec(fileId, found.second, zone))
+        val path = findNoteById(fileId) ?: return
+        setStoredNotePath(fileId, path)
+        fetch(noteSpec(fileId, path, zone))
     }
 
     // ── Sending edits ──
@@ -1049,30 +1050,55 @@ object Core {
     // ── Notes for Note widgets ──
 
     /**
-     * @description Note names within the key's folders whose path contains `q` (any case).
-     * @returns `{fileId, path}` objects, at most 200
+     * @description One page of the notes this phone's person may see whose path contains `q` (any case): names
+     * only, nothing downloaded.
+     * @param after - the previous page's `next`; null for the first page
+     * @returns the contract's `FoundNotes`: `{notes: [{fileId, path}], next, capped}`
      * @throws CompanionException when the server can't be asked (offline, not paired)
      */
-    suspend fun findNotes(q: String): JSONArray = withContext(Dispatchers.IO) {
+    suspend fun findNotes(q: String, after: String?): JSONObject = withContext(Dispatchers.IO) {
         val found = try {
-            findNotesNow(q)
+            findNotesNow(q, after)
         } catch (e: ApiError) {
             throw CompanionException(e.code, if (e.code == "offline") "Couldn’t reach the server to search notes." else "Searching notes failed (${e.code}).", e)
         }
-        JSONArray().also { arr -> found.forEach { (id, path) -> arr.put(JSONObject().put("fileId", id).put("path", path)) } }
+        val notes = JSONArray().also { arr -> found.notes.forEach { (id, path) -> arr.put(JSONObject().put("fileId", id).put("path", path)) } }
+        JSONObject().put("notes", notes).put("next", found.next ?: JSONObject.NULL).put("capped", found.capped)
     }
 
-    /** @description `findNotes` without the bridge's shape; remembers each path for `setNoteWidget`. */
-    private fun findNotesNow(q: String): List<Pair<String, String>> {
-        val answer = authed { api, token -> api.call("GET", "notes/find?q=${Api.query(q)}", null, token) }
+    /** One page of `notes/find`, as `findNotesNow` reads it. */
+    private data class FoundPage(
+        /** (file id, path) of each note, in the server's order. */
+        val notes: List<Pair<String, String>>,
+        /** The `after` for the next page; null on the last one. */
+        val next: String?,
+        /** Other notes match that no page will list (a server before 0.1.36 lists only its first page). */
+        val capped: Boolean,
+    )
+
+    /**
+     * @description `findNotes` without the bridge's shape; remembers each path for `setNoteWidget`.
+     * @param after - a page's `next`
+     * @param id - only that note (a server before 0.1.36 ignores it and lists its first page)
+     */
+    private fun findNotesNow(q: String, after: String? = null, id: String? = null): FoundPage {
+        val query = StringBuilder("notes/find?q=").append(Api.query(q))
+        if (after != null) query.append("&after=").append(Api.query(after))
+        if (id != null) query.append("&id=").append(Api.query(id))
+        val answer = authed { api, token -> api.call("GET", query.toString(), null, token) }
         val arr = answer.optJSONArray("notes") ?: JSONArray()
         val out = (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             (o.str("fileId") ?: return@mapNotNull null) to (o.str("path") ?: return@mapNotNull null)
         }
-        synchronized(knownPaths) { out.forEach { (id, path) -> knownPaths[id] = path } }
-        return out
+        synchronized(knownPaths) { out.forEach { (fileId, path) -> knownPaths[fileId] = path } }
+        val next = answer.str("next")
+        return FoundPage(out, next, next == null && answer.optBoolean("more"))
     }
+
+    /** @description Where a note the person may see is now, by its id; null when it's gone or hidden from them. */
+    private fun findNoteById(fileId: String): String? =
+        findNotesNow("", id = fileId).notes.firstOrNull { it.first == fileId }?.second
 
     /** @description Every Note widget's note as stored: widget id → (file id, path). */
     private fun noteWidgetsStored(): Map<Int, Pair<String, String>> {
@@ -1103,10 +1129,10 @@ object Core {
         var path = synchronized(knownPaths) { knownPaths[fileId] } ?: noteItem(fileId)?.str("path")
         if (path == null) {
             path = try {
-                sync.withLock { findNotesNow("").firstOrNull { it.first == fileId }?.second }
+                sync.withLock { findNoteById(fileId) }
             } catch (e: ApiError) {
                 null
-            } ?: throw CompanionException("not-found", "That note can’t be found in the folders this app can see.")
+            } ?: throw CompanionException("not-found", "That note can’t be found. It may have been deleted or made private.")
         }
         store.update(Store.WIDGETS) { json ->
             val notes = json.optJSONObject("notes") ?: JSONObject().also { json.put("notes", it) }

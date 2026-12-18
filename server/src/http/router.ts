@@ -36,7 +36,6 @@ import {
 	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
-	WidgetFoldersRequest,
 	SetupRequest,
 	sessionChallenge,
 	statusFor,
@@ -226,7 +225,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'invites') {
 		const req = await body<InviteRequest>(InviteRequest);
-		return json({ code: await call('invite', p, req.kind, req.admin, req.folders, req.personId, req.vaultName) });
+		// `req.folders`, from Obsidian before 0.1.36, is accepted and ignored: a phone's key reads what its person may.
+		return json({ code: await call('invite', p, req.kind, req.admin, req.personId, req.vaultName) });
 	}
 	if (method === 'GET' && rest === 'invites') return json({ invites: await call('openInvites', p) });
 	if (method === 'POST' && rest === 'invites/cancel') {
@@ -372,12 +372,12 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	// ── The companion app ──
 	if (method === 'GET' && rest === 'notes/find') {
 		const q = url.searchParams.get('q') ?? '';
-		if (q.length > 200) return fail('bad-request');
-		return json(await call('findNotes', p, q));
-	}
-	if (method === 'POST' && rest === 'devices/folders') {
-		const req = await body<{ deviceId: string; folders: string[] }>(WidgetFoldersRequest);
-		return json(await call('setWidgetFolders', p, req.deviceId, req.folders));
+		const after = url.searchParams.get('after') ?? undefined;
+		const kinds = url.searchParams.get('kinds')?.split(',');
+		const id = url.searchParams.get('id') ?? undefined;
+		// A `next` holds one path in lower case and a file id (paths stay well under this).
+		if (q.length > 200 || (after !== undefined && after.length > 4096) || (id !== undefined && id.length > 64)) return fail('bad-request');
+		return json(await call('findNotes', p, q, { after, kinds, id }));
 	}
 	if (method === 'GET' && rest === 'device') return json(await call('device', p));
 	if (method === 'POST' && rest === 'device/unpair') {

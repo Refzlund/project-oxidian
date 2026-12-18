@@ -39,7 +39,7 @@ export const ClaimRequest = v.object({
 	publicKey: b64,
 	/**
 	 * The companion app joining with a 'person' or 'device' join code: it becomes a phone app with a limited key
-	 * (the Calendar folder; more can be chosen later in Obsidian) and gets `vaultCode` for the phone's vault.
+	 * (before server 0.1.36, one that saw only the Calendar folder) and gets `vaultCode` for the phone's vault.
 	 */
 	phone: v.optional(v.boolean())
 });
@@ -51,7 +51,10 @@ export const InviteRequest = v.object({
 	 */
 	kind: v.picklist(['person', 'device', 'widget']),
 	admin: v.optional(v.boolean()),
-	/** A widget's folders: the only notes its key sees and changes (required for 'widget'). */
+	/**
+	 * Ignored from server 0.1.36, where a widget key reads what its person may; still accepted, as Obsidian before
+	 * then sends it. Servers before 0.1.36 need it for 'widget': the only folders that key sees (`Calendar` added).
+	 */
 	folders: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20))),
 	/** 'device' and 'widget': whose device it adds. Absent means the caller; someone else needs an admin. */
 	personId: v.optional(id),
@@ -273,12 +276,6 @@ export const WidgetCommandSchema = v.variant('t', [
 ]);
 export type WidgetCommand = v.InferOutput<typeof WidgetCommandSchema>;
 export const WidgetRequest = v.object({ cmd: WidgetCommandSchema });
-
-/** A full device changes which folders one of its person's widget keys sees (an admin: anyone's). */
-export const WidgetFoldersRequest = v.object({
-	deviceId: id,
-	folders: v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20))
-});
 
 /** The phone app's reminders: on or off, and the moment (ms) up to which they're planned (null: none planned). */
 export const ReminderStatusRequest = v.object({ on: v.boolean(), plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))) });

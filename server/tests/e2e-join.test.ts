@@ -251,14 +251,16 @@ describe('the Windows setup program', () => {
 });
 
 describe('the companion app joining with a join link', () => {
-	test('gets a limited key that sees the Calendar folder, and a code for the vault on the same phone', async () => {
+	test('gets a limited key (no folders: it reads what its person may), and a code for the vault on the same phone', async () => {
 		const code = await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId, vaultName: 'Family' });
 		const app = await claim(code, "Basia's phone (app)", { phone: true });
 		expect(app.personId).toBe(basia.info.personId);
-		expect(app.folders).toEqual(['Calendar']);
+		expect(app).not.toHaveProperty('folders');
 		expect(app.vaultCode).toBeTruthy();
 		const { devices } = await arthur.engine.api.people();
-		expect(devices.find((d) => d.deviceId === app.deviceId)).toMatchObject({ kind: 'widget', folders: ['Calendar'] });
+		const listed = devices.find((d) => d.deviceId === app.deviceId)!;
+		expect(listed.kind).toBe('widget');
+		expect(listed).not.toHaveProperty('folders');
 		// The vault code joins a full device of the same person; it is listed, and works once.
 		expect((await arthur.engine.api.openInvites()).map((i) => i.code)).toContain(app.vaultCode!);
 		const info = (await (await page(app.vaultCode!, 'info')).json()) as JoinInfo;
@@ -281,7 +283,7 @@ describe('the companion app joining with a join link', () => {
 	test("a widget or recovery code can't be used this way, and the refusal doesn't spend it", async () => {
 		const widget = await arthur.engine.api.invite('widget', false, ['Lists']);
 		expect(await failCode(claim(widget, 'phone', { phone: true }))).toBe('bad-request');
-		expect((await claim(widget, 'Real widget')).folders).toEqual(['Calendar', 'Lists']);
+		expect((await claim(widget, 'Real widget')).personId).toBe(arthur.info.personId);
 		const recovery = (await basia.engine.api.createRecovery()).code;
 		expect(await failCode(claim(recovery, 'phone', { phone: true }))).toBe('bad-request');
 		expect((await claim(recovery, "Basia's spare")).personId).toBe(basia.info.personId);

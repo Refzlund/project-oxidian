@@ -20,8 +20,18 @@ export interface Pairing {
 	/** The person's name and this device's name, as the server knows them. */
 	personName: string
 	deviceName: string
-	/** Folders the app's key may see (the server's answer, not a wish). */
-	folders: string[]
+}
+
+/** One page of `findNotes`: notes by path, in path order, and how to go on. */
+export interface FoundNotes {
+	notes: { fileId: string; path: string }[]
+	/** Pass it back as `after` for the next page; null on the last page. */
+	next: string | null
+	/**
+	 * Other notes match that no page will list: a server before 0.1.36 lists only its first 200 (and, there,
+	 * only notes in the folders the phone was paired with). Searching narrows them down.
+	 */
+	capped: boolean
 }
 
 /** Whether reminders can ring, for the settings screen and Obsidian's "is the phone reminding" check. */
@@ -392,8 +402,11 @@ export interface NativeMethods {
 	liveSocket: { args: Record<string, never>; result: { url: string } }
 	/** Sends (or queues) one edit, then updates the local copy. */
 	command: { args: { cmd: Command }; result: CommandResult }
-	/** Note names within the app's folders, for the Note widget picker. */
-	findNotes: { args: { q: string }; result: { fileId: string; path: string }[] }
+	/**
+	 * One page of the notes this phone's person may see whose path holds `q` (any capitals), for the Note widget
+	 * picker; `after` is the previous page's `next`. Only names: no note is downloaded.
+	 */
+	findNotes: { args: { q: string; after?: string }; result: FoundNotes }
 	/** Subscribes a note for a Note widget (and keeps it while any widget shows it). */
 	setNoteWidget: { args: { widgetId: number; fileId: string }; result: Snapshot }
 	/** A placed widget's options (its Settings on the home screen); fails `no-widget` once it's removed. */

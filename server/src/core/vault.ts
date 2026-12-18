@@ -21,6 +21,7 @@ import {
 	type OpenInvite,
 	type CommitResult,
 	type FileMeta,
+	type FindNotesAnswer,
 	type Level,
 	type LogEntry,
 	type NoteHead,
@@ -49,7 +50,7 @@ import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
-import { inFolders, People, type Joined } from './people';
+import { People, type Joined } from './people';
 import { nestedFolders, topFolders } from './join-folders';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
@@ -92,8 +93,37 @@ export const WAKE_GAP_MS = 7_500;
 /** How long a widget command's id is remembered, so a retry of it returns its first result. */
 export const COMMAND_KEEP_MS = 7 * 86_400_000;
 
-/** Most notes one find-notes answer lists. */
-export const FIND_MAX = 200;
+/** Most files one page of a find-notes answer lists; its `next` leads to the rest. */
+export const FIND_PAGE = 200;
+
+/** What `findNotes` narrows its search by, besides the text. */
+export interface FindOptions {
+	/** A page's `next`, to go on after it; absent starts at the beginning. */
+	after?: string;
+	/** Which files: `note` (Markdown notes, what a Note widget can show; the default) and/or `blob` (the rest). */
+	kinds?: readonly string[];
+	/** Only this file: the phone finding a widget's note again after it was renamed, without paging the vault. */
+	id?: string;
+}
+
+/**
+ * @description Reads a find-notes `next` back: the listed file it goes on after, by its sort key (SQLite's
+ *   `lower(path)`) and id.
+ * @param after - the `next` as the caller sent it back
+ * @throws bad-request for anything `findNotes` didn't make
+ */
+function findCursor(after: string): { key: string; fileId: string } {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(after);
+	} catch {
+		// RECOVER: text that isn't JSON was never a `next` of ours; the caller's request is refused, as any
+		// malformed one is, rather than failing as the server's own error.
+		throw new SyncError('bad-request');
+	}
+	if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') throw new SyncError('bad-request');
+	return { key: parsed[0], fileId: parsed[1] };
+}
 
 /** One live connection, however the platform holds it (a hibernating WebSocket, or Bun's). */
 export interface Conn {
@@ -166,13 +196,11 @@ export class VaultCore {
 		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
 		this.files.sharing = this.sharing;
 		this.subs = new Subscriptions(sql, {
-			level: (person, row, device) => {
+			// Every device alike, a phone's widget key included: what its person may (the key's limit is on the
+			// calls it may make, see rpc.ts, never on which of its person's files a subscription reads).
+			level: (person, row) => {
 				const reader = this.people.readerFor(person);
-				if (!reader) return 'hidden';
-				// A widget key sees only its folders.
-				const folders = this.people.folders(device);
-				if (folders && !inFolders(row.path, folders)) return 'hidden';
-				return this.sharing.level(reader, row);
+				return reader ? this.sharing.level(reader, row) : 'hidden';
 			},
 			text: (fileId) => this.segments.text(fileId),
 			now,
@@ -180,8 +208,7 @@ export class VaultCore {
 				const reader = this.people.readerFor(person);
 				return reader ? this.files.shownPath(reader, row) : row.path;
 			},
-			// The person's rights, not the key's folders: a linked place may be outside them (only its address and
-			// coordinates leave it).
+			// Only a place the person may read; only its address and coordinates leave it.
 			linked: (person, row, properties, locationProps) => {
 				const names = locationNames(locationProps);
 				if (!linkTarget(locationIn(properties, names)?.value)) return { place: null, via: [] };
@@ -680,7 +707,7 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
-		return this.people.builds(this.sharing.readers(row), row.path, min, companion);
+		return this.people.builds(this.sharing.readers(row), min, companion);
 	}
 
 	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it everything else. */
@@ -699,9 +726,9 @@ export class VaultCore {
 	 * @param p - the caller (a widget key or a full device)
 	 * @param cmd - the command, as `WidgetCommandSchema` checked it
 	 * @returns per command: `{ fileId }`; add-note `{ fileId, path }`; ink `{ fileId, path, deleted }`
-	 * @throws forbidden (a note the person may only read, or outside the key's folders for a new note),
+	 * @throws forbidden (a note the person may only read; a new note where they may not make one, as a commit),
 	 *   not-found, conflict (a to-do that changed), changed (a property that changed; `detail` holds the current
-	 *   values), too-large (an Ink day over 256 KB), bad-request
+	 *   values), path-taken (add-note: a note they see is there), too-large (an Ink day over 256 KB), bad-request
 	 */
 	widgetCommand(p: Principal, cmd: WidgetCommand): unknown {
 		const reader = this.people.authorize(p);
@@ -716,10 +743,9 @@ export class VaultCore {
 
 	/** Applies one widget command (no id bookkeeping; see `widgetCommand`) and returns its result. */
 	private runWidgetCommand(p: Principal, reader: Reader, cmd: WidgetCommand): unknown {
-		const folders = this.people.folders(p.device);
-		if (cmd.t === 'add-note') return this.addNote(p, reader, folders, cmd);
-		if (cmd.t === 'ink') return this.ink(p, reader, folders, cmd);
-		this.editableByWidget(reader, folders, cmd.fileId);
+		if (cmd.t === 'add-note') return this.addNote(p, reader, cmd);
+		if (cmd.t === 'ink') return this.ink(p, reader, cmd);
+		if (this.readable(reader, cmd.fileId) !== 'edit') throw new SyncError('forbidden');
 		if (cmd.t === 'delete-note') {
 			const row = getFile(this.sql, cmd.fileId)!;
 			const [result] = this.commit(p, [{ op: 'delete', fileId: row.file_id, base: row.version }]);
@@ -737,14 +763,6 @@ export class VaultCore {
 			if (edit) applyChange(texts, edit.at, edit.at + edit.remove, edit.insert, 'widget');
 		});
 		return { fileId: cmd.fileId };
-	}
-
-	/** A note the widget's person may edit, inside the key's folders (outside them, it doesn't exist for the key). */
-	private editableByWidget(reader: Reader, folders: string[] | null, fileId: string): FileRow {
-		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
-		const row = getFile(this.sql, fileId)!;
-		if (folders && !inFolders(row.path, folders)) throw new SyncError('not-found');
-		return row;
 	}
 
 	/**
@@ -823,11 +841,12 @@ export class VaultCore {
 	}
 
 	/**
-	 * `add-note`: a new note in a folder the key sees. Named as given, or from the title the calendar's way
-	 * (`nameForEvent`: a taken name gets the day, an empty title `Event <day>`), with `Title` written when the
-	 * name can't be the title.
+	 * `add-note`: a new note wherever its person may make one, as a commit from any of their devices may (it goes
+	 * through `commit`: not over a file they see, not in a folder only an admin may write to). Named as given, or
+	 * from the title the calendar's way (`nameForEvent`: a taken name gets the day, an empty title `Event <day>`),
+	 * with `Title` written when the name can't be the title.
 	 */
-	private addNote(p: Principal, reader: Reader, folders: string[] | null, cmd: Extract<WidgetCommand, { t: 'add-note' }>): { fileId: string; path: string } {
+	private addNote(p: Principal, reader: Reader, cmd: Extract<WidgetCommand, { t: 'add-note' }>): { fileId: string; path: string } {
 		const properties: Record<string, string | number | boolean | string[]> = { ...(cmd.properties ?? {}) };
 		let name = cmd.name;
 		if (name === undefined) {
@@ -838,7 +857,6 @@ export class VaultCore {
 		}
 		const path = widgetNotePath(cmd.folder, name);
 		if (!path) throw new SyncError('bad-request');
-		if (folders && !inFolders(path, folders)) throw new SyncError('forbidden');
 		const doc = new Y.Doc();
 		textOf(doc).insert(0, noteText(properties, cmd.body ?? ''));
 		const [result] = this.commit(p, [{ op: 'note', path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime: this.now() }]);
@@ -853,7 +871,7 @@ export class VaultCore {
 	 * more; a day past 256 KB is refused. Strokes are merged one by one into the note as it is now, so two phones
 	 * writing on the same day both keep theirs.
 	 */
-	private ink(p: Principal, reader: Reader, folders: string[] | null, cmd: Extract<WidgetCommand, { t: 'ink' }>): { fileId: string | null; path: string; deleted: boolean } {
+	private ink(p: Principal, reader: Reader, cmd: Extract<WidgetCommand, { t: 'ink' }>): { fileId: string | null; path: string; deleted: boolean } {
 		const strokes = (cmd.add ?? []) as unknown[];
 		if (!strokes.every((s) => isElement(s) && s.type === 'stroke')) throw new SyncError('bad-request');
 		// The Ink Folder is typed into a note, so it gets the same checks as any path a device sends: no empty,
@@ -862,7 +880,6 @@ export class VaultCore {
 		const path = widgetInkPath(this.inkFolder(reader), cmd.day);
 		if (!path) throw new SyncError('bad-request');
 		if (!mayWritePath(reader, path, this.configDir)) throw new SyncError('forbidden');
-		if (folders && !inFolders(path, folders)) throw new SyncError('forbidden');
 		const row = this.sql
 			.all<FileRow>("SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND kind = 'note'", pathKey(path, 'vault', reader.person))
 			.find((r) => this.sharing.level(reader, r) !== 'hidden');
@@ -942,47 +959,65 @@ export class VaultCore {
 	}
 
 	/**
-	 * @description Lists and searches the notes a device may see by name, for the Note widget's picker: a widget key
-	 * only within its folders.
-	 * @param q - text the path must hold (any capitals); empty lists every note
-	 * @returns up to `FIND_MAX` notes, by path, and whether there were more
+	 * @description Lists and searches, by path, the files a device's person may see, for the Note widget's picker: a
+	 *   phone's widget key finds what its person's full devices find. One page at a time, in path order (any
+	 *   capitals); only ids and paths, never a file's content.
+	 * @param q - text the path, as the person sees it, must hold (any capitals); empty lists every file
+	 * @param options - see `FindOptions`; none lists notes from the beginning
+	 * @returns up to `FIND_PAGE` files; `more` when others follow, with `next` to ask for them
+	 * @throws bad-request for an `after` that isn't a `next` this made, or an unknown kind
+	 * @example findNotes(p, 'shop') → { notes: [{ fileId, path: 'Lists/shopping.md', basename: 'shopping' }], more: false }
 	 */
-	findNotes(p: Principal, q: string): { notes: { fileId: string; path: string; basename: string }[]; more: boolean } {
+	findNotes(p: Principal, q: string, options: FindOptions = {}): FindNotesAnswer {
 		const reader = this.people.authorize(p);
-		const folders = this.people.folders(p.device);
+		const asked = options.kinds ?? ['note'];
+		if (!asked.length || asked.some((k) => k !== 'note' && k !== 'blob')) throw new SyncError('bad-request');
+		// Each once: `kinds=note,note,…` from a URL must not bind a query parameter per repeat.
+		const kinds = [...new Set(asked)];
+		const from = options.after === undefined ? null : findCursor(options.after);
 		const wanted = q.trim().toLowerCase();
-		const notes: { fileId: string; path: string; basename: string }[] = [];
-		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' ORDER BY lower(path)");
+
+		// Ordered by the same key the cursor holds, the file id breaking ties, so a page never repeats or skips a
+		// file that stays put. The key is SQLite's own `lower`, never JavaScript's, so both sides compare alike.
+		const where = [`deleted = 0`, `kind IN (${kinds.map(() => '?').join(', ')})`];
+		const params: string[] = [...kinds];
+		if (from) {
+			where.push('(lower(path) > ? OR (lower(path) = ? AND file_id > ?))');
+			params.push(from.key, from.key, from.fileId);
+		}
+		if (options.id !== undefined) {
+			where.push('file_id = ?');
+			params.push(options.id);
+		}
+		const rows = this.sql.all<FileRow & { sort_key: string }>(
+			`SELECT lower(path) AS sort_key, * FROM files WHERE ${where.join(' AND ')} ORDER BY lower(path), file_id`,
+			...params
+		);
+
+		const notes: FindNotesAnswer['notes'] = [];
+		// → KEY: the cursor names the last file LISTED, never the last one read: a hidden file's path and id must
+		// not reach the caller, not even inside `next`.
+		let next = '';
 		for (const row of rows) {
-			if (folders && !inFolders(row.path, folders)) continue;
 			if (this.sharing.level(reader, row) === 'hidden') continue;
 			const path = this.files.shownPath(reader, row);
 			if (wanted && !path.toLowerCase().includes(wanted)) continue;
-			if (notes.length === FIND_MAX) return { notes, more: true };
+			if (notes.length === FIND_PAGE) return { notes, more: true, next };
 			notes.push({ fileId: row.file_id, path, basename: path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '') });
+			next = JSON.stringify([row.sort_key, row.file_id]);
 		}
 		return { notes, more: false };
 	}
 
-	/**
-	 * @description Changes which folders a widget key sees (from a full device of its person, or an admin); its
-	 * subscriptions are worked out again at once, and the phone is told what changed.
-	 * @returns the folders as stored (`Calendar` always among them)
-	 */
-	setWidgetFolders(p: Principal, deviceId: string, folders: string[]): { folders: string[] } {
-		const stored = this.people.setFolders(this.people.authorize(p), deviceId, folders);
-		this.subs.recheckDevice(deviceId);
-		this.deliverSubs();
-		return { folders: stored };
-	}
-
-	/** The calling device as the server knows it: a widget key reads its folders here, and its person's name. */
+	/** The calling device as the server knows it, with its person's name. */
 	device(p: Principal): { deviceId: string; personId: string; personName: string; name: string; kind: 'full' | 'widget'; folders: string[] | null } {
 		this.people.authorize(p);
 		const d = this.people.device(p.device)!;
-		const folders = this.people.folders(p.device);
+		const kind = this.people.limited(p.device) ? 'widget' : 'full';
 		const personName = this.people.person(d.person_id)?.name ?? '';
-		return { deviceId: d.device_id, personId: d.person_id, personName, name: d.name, kind: folders ? 'widget' : 'full', folders };
+		// `folders`: phone apps before folders were dropped read it, and take an empty list as "nothing hidden";
+		// leaving it out would keep the folders they stored when they paired (DeviceAnswerSchema).
+		return { deviceId: d.device_id, personId: d.person_id, personName, name: d.name, kind, folders: kind === 'widget' ? [] : null };
 	}
 
 	/** The calling device removes itself (the phone app's "Unpair"; a widget key can't use `revokeDevice`). */
@@ -1033,8 +1068,8 @@ export class VaultCore {
 		return this.sharing.previewNewcomer();
 	}
 
-	invite(p: Principal, kind: InviteKind, admin?: boolean, folders?: string[], personId?: string, vaultName?: string): string {
-		return this.people.invite(this.people.authorize(p), kind, admin, folders, personId, vaultName);
+	invite(p: Principal, kind: InviteKind, admin?: boolean, personId?: string, vaultName?: string): string {
+		return this.people.invite(this.people.authorize(p), kind, admin, personId, vaultName);
 	}
 
 	openInvites(p: Principal): OpenInvite[] {
@@ -1317,9 +1352,9 @@ export class VaultCore {
 	}
 
 	/**
-	 * The connections of full devices: everything but phones, whose widget keys see only their folders. Every
-	 * broadcast goes to these; a phone's socket is sent only its own subscriptions' changes (`deliverSubs`), and is
-	 * closed with the rest when its device is removed (`kick`).
+	 * The connections of full devices: everything but phones, whose widget keys only listen to their own
+	 * subscriptions. Every broadcast goes to these; a phone's socket is sent only its own subscriptions' changes
+	 * (`deliverSubs`), and is closed with the rest when its device is removed (`kick`).
 	 */
 	private fullConns(): Conn[] {
 		return [...this.options.conns()].filter((c) => !this.people.limited(c.principal.device));

@@ -31,7 +31,6 @@ interface DeviceRow {
 	last_seen: number | null;
 	build: string | null;
 	kind: string;
-	folders: string | null;
 }
 
 /** An invite as a claim reads it. */
@@ -41,7 +40,6 @@ interface InviteRow {
 	admin: number;
 	expires: number;
 	used: number;
-	folders: string | null;
 	created_by: string;
 	vault_name: string | null;
 	/** The device the invite made (server 0.1.33+; null before, and for the phone app's claims). */
@@ -55,8 +53,6 @@ const INVITE_ID = 'i';
 export interface Joined {
 	personId: string;
 	deviceId: string;
-	/** A widget key's folders (absent for a full device). */
-	folders?: string[];
 	/** The person's display name, so a paired phone can show who it is paired as (set by `claim`). */
 	personName?: string;
 	/** The companion app joined with a join link: a single-use 'device' code for an Obsidian vault on the same phone. */
@@ -71,9 +67,6 @@ interface NoticeRow {
 	at: number;
 	by_person: string | null;
 }
-
-/** The folder of the Calendars note: every widget key sees it, so the phone always reads the calendar's settings. */
-export const CALENDAR_FOLDER = 'Calendar';
 
 /** People, devices and invites. Signatures and tokens are checked in the Worker; this keeps the records. */
 export class People {
@@ -101,17 +94,14 @@ export class People {
 	 * @param reader - the caller
 	 * @param kind - see `InviteKind`
 	 * @param admin - 'person' only: the newcomer becomes an admin (honoured only when the caller is one)
-	 * @param folders - 'widget': the folders the phone app's limited key sees
 	 * @param forPerson - 'device' and 'widget': whose device it adds; another person's needs an admin
 	 * @param vaultName - the inviting device's vault folder name, shown by the join page
 	 * @returns the code
 	 * @throws forbidden for a person invite, or someone else's device, from a non-admin; not-found for a
-	 *   missing or removed person; bad-request for widget folders that can't be used
+	 *   missing or removed person
 	 */
-	invite(reader: Reader, kind: InviteKind, admin = false, folders?: string[], forPerson?: string, vaultName?: string): string {
+	invite(reader: Reader, kind: InviteKind, admin = false, forPerson?: string, vaultName?: string): string {
 		if (kind === 'person' && !reader.admin) throw new SyncError('forbidden');
-		const scope = kind === 'widget' ? widgetFolders(folders) : null;
-		if (kind === 'widget' && !scope) throw new SyncError('bad-request');
 		let personId: string | null = null;
 		if (kind !== 'person') {
 			personId = forPerson ?? reader.person;
@@ -121,7 +111,7 @@ export class People {
 		}
 		const code = randomId(18);
 		this.sql.run(
-			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, folders, vault_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, vault_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
 			code,
 			kind,
 			personId,
@@ -129,7 +119,6 @@ export class People {
 			reader.person,
 			this.now() + (kind === 'person' ? LIMITS.personInviteMs : LIMITS.inviteMs),
 			this.now(),
-			scope ? JSON.stringify(scope) : null,
 			vaultName?.trim() || null
 		);
 		return code;
@@ -223,17 +212,16 @@ export class People {
 	/**
 	 * @description Counts the devices of some people, and how many of them are on an older build than asked.
 	 *   Removed devices and removed people never count. A full device counts against `min`. A widget key (the
-	 *   companion app, whose builds are numbered on their own) counts only when `companion` is given and its
-	 *   folders hold `path`.
+	 *   companion app, whose builds are numbered on their own) counts only when `companion` is given: it may
+	 *   read any file its person may.
 	 * @param personIds - whose devices: the people who may read the file
-	 * @param path - the file's path, matched against a widget key's folders
 	 * @param min - the oldest Oxidian build that qualifies
 	 * @param companion - the oldest companion app build that qualifies; absent leaves widget keys out
 	 */
-	builds(personIds: readonly string[], path: string, min: string, companion?: string): FileBuilds {
+	builds(personIds: readonly string[], min: string, companion?: string): FileBuilds {
 		const people = new Set(personIds);
-		const rows = this.sql.all<Pick<DeviceRow, 'person_id' | 'build' | 'kind' | 'folders'>>(
-			'SELECT d.person_id, d.build, d.kind, d.folders FROM devices d JOIN people p ON p.person_id = d.person_id WHERE d.revoked = 0 AND p.removed = 0'
+		const rows = this.sql.all<Pick<DeviceRow, 'person_id' | 'build' | 'kind'>>(
+			'SELECT d.person_id, d.build, d.kind FROM devices d JOIN people p ON p.person_id = d.person_id WHERE d.revoked = 0 AND p.removed = 0'
 		);
 		const result: FileBuilds = { devices: 0, behind: 0 };
 		for (const d of rows) {
@@ -241,8 +229,6 @@ export class People {
 			let oldest = min;
 			if (d.kind === 'widget') {
 				if (!companion) continue;
-				// A widget key without folders (none can be paired so now) sees nothing, as in `folders`.
-				if (!inFolders(path, d.folders ? (JSON.parse(d.folders) as string[]) : [])) continue;
 				oldest = companion;
 			}
 			result.devices++;
@@ -358,15 +344,14 @@ export class People {
 				);
 			const name = this.person(personId!)!.name;
 			if (invite.kind === 'widget') {
-				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", invite.folders, deviceId);
-				return { personId: personId!, deviceId, folders: this.folders(deviceId) ?? [], personName: name };
+				this.sql.run("UPDATE devices SET kind = 'widget' WHERE device_id = ?", deviceId);
+				return { personId: personId!, deviceId, personName: name };
 			}
 			if (phone) {
-				// The companion app joined with a join link: a limited key that sees the Calendar folder (more can
-				// be chosen in Obsidian), and a code for the phone's own vault. That code counts as made by whoever
-				// made this link (so the vault's joining tells the person again, if it was someone else), and lasts
-				// as long as any device invite from now.
-				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", JSON.stringify(widgetFolders([CALENDAR_FOLDER])), deviceId);
+				// The companion app joined with a join link: a limited key, and a code for the phone's own vault.
+				// That code counts as made by whoever made this link (so the vault's joining tells the person again,
+				// if it was someone else), and lasts as long as any device invite from now.
+				this.sql.run("UPDATE devices SET kind = 'widget' WHERE device_id = ?", deviceId);
 				const vaultCode = randomId(18);
 				this.sql.run(
 					"INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, vault_name) VALUES (?, 'device', ?, 0, ?, ?, ?, ?)",
@@ -377,7 +362,7 @@ export class People {
 					this.now(),
 					invite.vault_name
 				);
-				return { personId: personId!, deviceId, folders: this.folders(deviceId) ?? [], personName: name, vaultCode };
+				return { personId: personId!, deviceId, personName: name, vaultCode };
 			}
 			return { personId: personId!, deviceId, personName: name };
 		});
@@ -393,8 +378,8 @@ export class People {
 	 * @param publicKey - the claiming device's key, exactly as sent the first time
 	 * @param recoveryHash - the code's SHA-256 hex, for a recovery link
 	 * @param phone - the request came from the phone app (`ClaimRequest.phone`): never a repeat
-	 * @returns the first claim's `{personId, deviceId, personName}` (and a widget key's folders), or null when this
-	 *   isn't the same device claiming again; `claim` then answers as it always did
+	 * @returns the first claim's `{personId, deviceId, personName}`, or null when this isn't the same device
+	 *   claiming again; `claim` then answers as it always did
 	 */
 	claimedBefore(code: string, publicKey: string, recoveryHash?: string, phone = false): Joined | null {
 		if (phone) return null;
@@ -402,15 +387,13 @@ export class People {
 		// call, so these two checks cover a used invite and a removed person too.
 		const usedBy = this.findInvite(code, recoveryHash)?.invite.used_by;
 		if (!usedBy) return null;
-		const device = this.sql.all<{ person_id: string; kind: string }>(
-			'SELECT person_id, kind FROM devices WHERE device_id = ? AND public_key = ? AND revoked = 0',
+		const device = this.sql.all<{ person_id: string }>(
+			'SELECT person_id FROM devices WHERE device_id = ? AND public_key = ? AND revoked = 0',
 			usedBy,
 			publicKey
 		)[0];
 		if (!device) return null;
-		const joined: Joined = { personId: device.person_id, deviceId: usedBy, personName: this.person(device.person_id)!.name };
-		if (device.kind === 'widget') joined.folders = this.folders(usedBy) ?? [];
-		return joined;
+		return { personId: device.person_id, deviceId: usedBy, personName: this.person(device.person_id)!.name };
 	}
 
 	/**
@@ -418,7 +401,7 @@ export class People {
 	 * `RECOVERY + hash`): knowing the stored key alone gets nobody in.
 	 */
 	private findInvite(code: string, recoveryHash?: string): { invite: InviteRow; code: string } | null {
-		const columns = 'kind, person_id, admin, expires, used, folders, created_by, vault_name, used_by';
+		const columns = 'kind, person_id, admin, expires, used, created_by, vault_name, used_by';
 		const plain = this.sql.all<InviteRow>(`SELECT ${columns} FROM invites WHERE code = ? AND kind != 'recovery'`, code)[0];
 		if (plain) return { invite: plain, code };
 		if (!recoveryHash || !/^[0-9a-f]{64}$/.test(recoveryHash)) return null;
@@ -427,35 +410,10 @@ export class People {
 		return recovery ? { invite: recovery, code: key } : null;
 	}
 
-	/** A widget key's folders, or null for a full device (which sees whatever its person may). */
-	folders(deviceId: string): string[] | null {
-		const raw = this.sql.all<{ kind: string; folders: string | null }>('SELECT kind, folders FROM devices WHERE device_id = ?', deviceId)[0];
-		if (!raw || raw.kind !== 'widget') return null;
-		// A widget key without folders (none can be paired so now) sees nothing.
-		return raw.folders ? (JSON.parse(raw.folders) as string[]) : [];
-	}
-
 	/**
-	 * @description Changes which folders a widget key sees (`Calendar` always among them).
-	 * @param reader - the caller: the key's own person, or an admin
-	 * @param deviceId - the widget key
-	 * @param folders - the folders chosen
-	 * @returns the folders as stored
-	 * @throws not-found for no such (or a removed) device; bad-request for a full device or unusable folders;
-	 *   forbidden for someone else's key when not an admin
+	 * A widget app's limited key: only its subscriptions, its push token and widget commands. What those read and
+	 * change is whatever its person may (sharing decides, as for any device); the limit is on the calls.
 	 */
-	setFolders(reader: Reader, deviceId: string, folders: string[]): string[] {
-		const device = this.device(deviceId);
-		if (!device || device.revoked) throw new SyncError('not-found');
-		if (device.person_id !== reader.person && !reader.admin) throw new SyncError('forbidden');
-		if (!this.limited(deviceId)) throw new SyncError('bad-request');
-		const scope = widgetFolders(folders);
-		if (!scope) throw new SyncError('bad-request');
-		this.sql.run('UPDATE devices SET folders = ? WHERE device_id = ?', JSON.stringify(scope), deviceId);
-		return scope;
-	}
-
-	/** A widget app's limited key: only its subscriptions, its push token and widget commands. */
 	limited(deviceId: string): boolean {
 		return this.sql.all<{ kind: string }>('SELECT kind FROM devices WHERE device_id = ?', deviceId)[0]?.kind === 'widget';
 	}
@@ -489,9 +447,7 @@ export class People {
 			devices: this.sql
 				.all<DeviceRow>('SELECT * FROM devices ORDER BY created')
 				.map((d) => {
-					const folders = this.folders(d.device_id);
-					const device: Device = { deviceId: d.device_id, personId: d.person_id, name: d.name, revoked: !!d.revoked, kind: folders ? 'widget' : 'full' };
-					if (folders) device.folders = folders;
+					const device: Device = { deviceId: d.device_id, personId: d.person_id, name: d.name, revoked: !!d.revoked, kind: d.kind === 'widget' ? 'widget' : 'full' };
 					if (d.last_seen) device.lastSeen = d.last_seen;
 					if (d.build) device.build = d.build;
 					return device;
@@ -568,20 +524,3 @@ export class People {
 		return id;
 	}
 }
-
-/**
- * Folders as stored for a widget key: `Calendar` first (the Calendars note is always the phone's), then the
- * chosen ones; no leading or trailing slashes, no hidden or parent folders. Null when none were chosen or one
- * can't be used.
- */
-function widgetFolders(folders: string[] | undefined): string[] | null {
-	if (!folders?.length) return null;
-	const clean = folders.map((f) => f.trim().replace(/^\/+|\/+$/g, ''));
-	if (clean.some((f) => !f || f.split('/').some((p) => !p || p.startsWith('.')))) return null;
-	const all = [CALENDAR_FOLDER, ...clean];
-	return all.filter((f, i) => all.findIndex((g) => g.toLowerCase() === f.toLowerCase()) === i);
-}
-
-/** Whether a path is inside one of a widget's folders. */
-export const inFolders = (path: string, folders: string[]): boolean =>
-	folders.some((f) => path.toLowerCase().startsWith(f.toLowerCase() + '/'));

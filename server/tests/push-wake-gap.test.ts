@@ -69,7 +69,7 @@ test('a phone with an open socket hears the change on it and is still woken (a l
 	const core = new VaultCore(bunSql(), { conns: () => conns, now: () => 1_000_000, noteLogMs: 0, push: (device) => void wakes.push(device) });
 	const laptop = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
 	const p: Principal = { vault: 'home', person: laptop.value.personId, device: laptop.value.deviceId };
-	const code = callCore(core, 'invite', [p, 'widget', false, ['Calendar']]) as { ok: true; value: string };
+	const code = callCore(core, 'invite', [p, 'widget']) as { ok: true; value: string };
 	const joined = core.claim(code.value, undefined, 'Phone', 'BBBB', 'home');
 	const phone: Principal = { vault: 'home', person: joined.personId, device: joined.deviceId };
 	core.setPushToken(phone, 'token');

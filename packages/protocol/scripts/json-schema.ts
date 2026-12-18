@@ -20,7 +20,6 @@ const DEFINITIONS = {
 	PushTokenRequest: protocol.PushTokenRequest,
 	WidgetCommand: protocol.WidgetCommandSchema,
 	WidgetRequest: protocol.WidgetRequest,
-	WidgetFoldersRequest: protocol.WidgetFoldersRequest,
 	ReminderStatusRequest: protocol.ReminderStatusRequest,
 	SubscriptionItem: protocol.SubscriptionItemSchema,
 	SubscriptionAnswer: protocol.SubscriptionAnswerSchema,
@@ -29,7 +28,6 @@ const DEFINITIONS = {
 	InkResult: protocol.InkResultSchema,
 	FindNotesAnswer: protocol.FindNotesAnswerSchema,
 	DeviceAnswer: protocol.DeviceAnswerSchema,
-	WidgetFoldersAnswer: protocol.WidgetFoldersAnswerSchema,
 	ReminderStatusAnswer: protocol.ReminderStatusAnswerSchema,
 	ErrorAnswer: protocol.ErrorAnswerSchema,
 	// The setup program's note download before Obsidian opens (server 0.1.33+).

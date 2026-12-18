@@ -1,6 +1,6 @@
 <!--
-	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), the
-	folders it may see, and Unpair, which asks first.
+	Settings · Vault and sync: the vault this phone is paired with and when it last synced (tap to sync now), and
+	Unpair, which asks first.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -79,14 +79,6 @@
 					onaction={() => void askPermission('unrestricted')}
 				/>
 			{/if}
-		</SettingsGroup>
-
-		<SettingsGroup title="Folders this phone can see" footer="Change them in Obsidian: Settings → Project Oxidian → Sync.">
-			{#each pairing.folders as folder (folder)}
-				<SettingRow icon="folder" label={folder} />
-			{:else}
-				<SettingRow label="None yet" />
-			{/each}
 		</SettingsGroup>
 
 		<SettingsGroup>

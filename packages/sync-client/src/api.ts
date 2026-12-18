@@ -68,8 +68,8 @@ export async function claimInvite(
 	vault: string,
 	body: { code: string; personName?: string; deviceName: string; phone?: boolean },
 	keys: Keys
-): Promise<DeviceInfo & { vaultCode?: string; folders?: string[] }> {
-	const joined = await request<{ personId: string; deviceId: string; vaultCode?: string; folders?: string[] }>(fetcher, vaultUrl(server, vault, 'claim'), {
+): Promise<DeviceInfo & { vaultCode?: string }> {
+	const joined = await request<{ personId: string; deviceId: string; vaultCode?: string }>(fetcher, vaultUrl(server, vault, 'claim'), {
 		method: 'POST',
 		body: JSON.stringify({ ...body, publicKey: await keys.publicKey() })
 	});
@@ -145,9 +145,9 @@ export class Api {
 	}
 
 	/**
-	 * `folders`: for a widget, the only folders its key sees and changes. `to.personId`: whose device a 'device' or
-	 * 'widget' code adds (someone else's needs an admin). `to.vaultName`: this vault's folder name, which a join page
-	 * suggests for the new device's vault.
+	 * `folders`: only for a widget on a server before 0.1.36, which needs it (the only folders that key then sees);
+	 * later servers ignore it. `to.personId`: whose device a 'device' or 'widget' code adds (someone else's needs an
+	 * admin). `to.vaultName`: this vault's folder name, which a join page suggests for the new device's vault.
 	 */
 	invite = (kind: InviteKind, admin = false, folders?: string[], to: { personId?: string; vaultName?: string } = {}) =>
 		this.authed<{ code: string }>('invites', { method: 'POST', body: JSON.stringify({ kind, admin, folders, ...to }) }).then((r) => r.code);
@@ -175,10 +175,6 @@ export class Api {
 	removePerson = (personId: string) => this.authed('people/remove', { method: 'POST', body: JSON.stringify({ personId }) });
 
 	revokeDevice = (deviceId: string) => this.authed('devices/revoke', { method: 'POST', body: JSON.stringify({ deviceId }) });
-
-	/** Changes which folders a paired phone app (a widget key) may see; `Calendar` is always kept by the server. */
-	setWidgetFolders = (deviceId: string, folders: string[]) =>
-		this.authed<{ folders: string[] }>('devices/folders', { method: 'POST', body: JSON.stringify({ deviceId, folders }) }).then((r) => r.folders);
 
 	/** The caller's paired phones' latest "are my reminders working" reports, newest first. */
 	reminderStatus = () =>

@@ -63,8 +63,7 @@ import org.json.JSONObject
 	  picker, Launch `pick-note`, which calls `setNoteWidget`). Its Settings (long-press) can pick another
 	  note, clear it, or show today's daily note by a pattern (`DailyNote`, `setNoteWidgetSource`). A daily
 	  note that doesn't exist yet offers to make it in Obsidian.
-	→ A note that's deleted, made private or moved out of the app's folders shows "This note isn't
-	  available" instead of old content.
+	→ A note that's deleted or made private shows "This note isn't available" instead of old content.
 */
 
 /** The Note widget. */
@@ -160,9 +159,6 @@ private fun NoteContent(preview: Boolean) {
         }
         when {
             !preview && Core.pairing() == null -> NotPaired(context)
-            // Outside the paired folders the server never sends the note, so "no note yet" would be false.
-            daily != null && item == null && !DailyNote.seesPath(daily.first, Core.pairing()?.folders.orEmpty()) ->
-                Message("This phone can’t see that folder. Tap to choose another.", openApp(context, Launches.widgetSettings(widgetId)))
             daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(obsidianDailyIntent()))
             fileId == null -> PickButton(openApp(context, Launches.pickNote(widgetId)))
             item == null -> Message("This note isn’t available", openApp(context, Launches.pickNote(widgetId)))

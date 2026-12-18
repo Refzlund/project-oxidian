@@ -13,13 +13,11 @@ import {
 	type SyncProgress
 } from '@oxidian/sync-client'
 import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
-import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
-import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { ViewBindings } from './view-binding'
-import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
+import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phoneInviteFolders, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, setupWelcomeMessage, tidyJoinFile, welcomesSetupPairing, type JoinFilePorts } from './join-file'
 import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
@@ -593,49 +591,24 @@ export class SyncController {
 	}
 
 	/**
-	 * A pairing link for the companion phone app, shown as a QR code. Its key may only see `folders`
-	 * (the server always adds `Calendar`), read its subscriptions and make small widget edits.
+	 * A pairing link for the companion phone app, shown as a QR code. Its key reads whatever this person may
+	 * (sharing rules apply), through its own subscriptions only, and makes small widget edits; the phone
+	 * downloads just what its calendar, widgets and chosen notes need.
 	 */
-	async pairPhone(folders: string[]): Promise<string> {
+	async pairPhone(): Promise<string> {
 		const state = this.device
 		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
-		const code = await this.engine.api.invite('widget', false, folders)
+		const version = (await this.serverVersion())?.version ?? null
+		const code = await this.engine.api.invite('widget', false, phoneInviteFolders(version))
 		return phonePairLink(state.device.server, state.device.vault, code, this.plugin.app.vault.getName())
 	}
 
-	/** The vault's top-level folders (hidden ones left out), for choosing what a phone may see. */
-	topFolders(): string[] {
-		return this.plugin.app.vault
-			.getRoot()
-			.children.filter((f) => 'children' in f && !f.name.startsWith('.'))
-			.map((f) => f.name)
-			.sort((a, b) => a.localeCompare(b))
-	}
-
-	/**
-	 * The folders a phone may be given: the vault's top-level ones plus the calendar's own from the Calendars
-	 * note (`Calendar Folders`, `Ink Folder`), which start ticked. Read from the metadata cache, so a note
-	 * not indexed yet reads as the defaults.
-	 */
-	phoneFolders(): PhoneFolderChoices {
-		const { app } = this.plugin
-		const note = app.vault.getFileByPath(CALENDARS_NOTE)
-		const settings = readCalendarSettings(note ? app.metadataCache.getFileCache(note)?.frontmatter : undefined)
-		return phoneFolderChoices(this.topFolders(), settings)
-	}
-
-	/** This person's paired phone apps (widget keys), with the folders each may see. */
+	/** This person's paired phone apps (widget keys). */
 	async phones(): Promise<Device[]> {
 		const state = this.device
 		if (!state || !this.engine) return []
 		const { devices } = await this.engine.api.people()
 		return devices.filter((d) => d.kind === 'widget' && !d.revoked && d.personId === state.device.personId)
-	}
-
-	/** Changes the folders a paired phone app may see. */
-	async setPhoneFolders(deviceId: string, folders: string[]): Promise<string[]> {
-		if (!this.engine) throw new Error('Sync is not set up on this device.')
-		return this.engine.api.setWidgetFolders(deviceId, folders)
 	}
 
 	/**

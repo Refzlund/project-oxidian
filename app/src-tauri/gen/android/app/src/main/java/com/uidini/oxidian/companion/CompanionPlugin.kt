@@ -274,10 +274,11 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(Core.command(cmd))
     }
 
-    /** @description Notes within the app's folders whose path contains `q`. */
+    /** @description One page of the notes this phone's person may see whose path contains `q`; `after` goes on. */
     @Command
     fun findNotes(invoke: Invoke) = run(invoke) {
-        invoke.resolveObject(Core.findNotes(invoke.getArgs().str("q").orEmpty()))
+        val args = invoke.getArgs()
+        invoke.ok(Core.findNotes(args.str("q").orEmpty(), args.str("after")))
     }
 
     /** @description Shows a note on a Note widget. */

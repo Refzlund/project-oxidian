@@ -178,10 +178,11 @@ export interface Device {
 	personId: PersonId;
 	name: string;
 	revoked: boolean;
-	/** 'widget': the phone app's limited key (absent from servers before 0.1.21, which treat every device as full). */
+	/**
+	 * 'widget': the phone app's limited key (absent from servers before 0.1.21, which treat every device as full).
+	 * Servers before 0.1.36 also sent `folders`, the only folders such a key then saw.
+	 */
 	kind?: 'full' | 'widget';
-	/** A widget key's folders: the only notes it sees and changes. */
-	folders?: string[];
 	/** When the device last signed in (ms); absent until it signs in on a server that records it. */
 	lastSeen?: number;
 	/**
@@ -199,8 +200,8 @@ export interface Device {
 export interface FileBuilds {
 	/**
 	 * The devices counted: every full device, not removed, of each person who may read the file now or once a
-	 * sharing wait ends; and, when the request names a companion build, the widget keys among them whose folders
-	 * hold the file.
+	 * sharing wait ends; and, when the request names a companion build, their widget keys (before server 0.1.36,
+	 * only those whose folders held the file).
 	 */
 	devices: number;
 	/** How many of them last reported an older build, or none at all (see `buildAtLeast`). */

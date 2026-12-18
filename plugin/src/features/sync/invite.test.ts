@@ -1,6 +1,19 @@
 import { expect, test } from 'bun:test'
 import { joinUrl, LIMITS } from '@oxidian/protocol'
-import { expiresIn, hasJoinPage, inviteLink, JOIN_PAGE_SINCE, linkLifetime, parseInvite, parsePhonePairLink, parseSetupLink, phonePairLink, shareLink } from './invite'
+import {
+	expiresIn,
+	hasJoinPage,
+	inviteLink,
+	JOIN_PAGE_SINCE,
+	linkLifetime,
+	parseInvite,
+	parsePhonePairLink,
+	parseSetupLink,
+	PHONE_SEES_ALL_SINCE,
+	phoneInviteFolders,
+	phonePairLink,
+	shareLink
+} from './invite'
 
 test('setup links from a fresh server', () => {
 	expect(parseSetupLink('obsidian://oxidian-setup?server=https%3A%2F%2Foxidian-sync.me.workers.dev&code=abcdefgh123')).toEqual({
@@ -21,6 +34,14 @@ test('other links are refused', () => {
 	expect(parseInvite('https://example.com')).toBeNull()
 	expect(parseInvite('obsidian://oxidian-invite?server=javascript:alert(1)&vault=v&code=c')).toBeNull()
 	expect(parseInvite('obsidian://oxidian-invite?server=https://x&vault=../x&code=c')).toBeNull()
+})
+
+test('a phone is paired with no folders, except on a server too old to pair one without them', () => {
+	expect(phoneInviteFolders(PHONE_SEES_ALL_SINCE)).toBeUndefined()
+	expect(phoneInviteFolders('0.2.0')).toBeUndefined()
+	expect(phoneInviteFolders('0.1.35')).toEqual(['Calendar'])
+	// Unknown: none, as the server most likely to answer at all is a current one.
+	expect(phoneInviteFolders(null)).toBeUndefined()
 })
 
 test('phone pairing links round trip, with the vault name for opening notes', () => {

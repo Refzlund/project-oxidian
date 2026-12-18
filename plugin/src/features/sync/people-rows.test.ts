@@ -19,7 +19,7 @@ const people = [person('dana', 'Dana'), person('arthur', 'Arthur', true), person
 const devices = [
 	device('dana-laptop', 'dana', { lastSeen: now - 5 * 60_000 }),
 	device('arthur-pc', 'arthur', { lastSeen: now }),
-	device('arthur-phone', 'arthur', { kind: 'widget', folders: ['Calendar'] }),
+	device('arthur-phone', 'arthur', { kind: 'widget' }),
 	device('arthur-old', 'arthur', { revoked: true }),
 	device('basia-laptop', 'basia'),
 	device('gone-laptop', 'gone')

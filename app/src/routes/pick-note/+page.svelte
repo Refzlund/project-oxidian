@@ -1,11 +1,13 @@
 <!--
-	The Note widget's picker (`/pick-note?widget=ID`): notes within the folders this phone may see,
-	searched by name, recently opened first. Choosing one sets the widget (`setNoteWidget`) and
-	returns.
+	The Note widget's picker (`/pick-note?widget=ID`): every note this phone's person may see, searched
+	by name or path, a page at a time ("More notes"), recently opened first. Only names are listed:
+	choosing one sets the widget (`setNoteWidget`), which fetches that note alone and keeps it live,
+	and returns.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
+	import Button from '#lib/components/Button.svelte'
 	import Icon from '#lib/components/Icon.svelte'
 	import Row from '#lib/components/Row.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
@@ -22,9 +24,13 @@
 
 	let query = $state('')
 	let results = $state<{ fileId: string; path: string }[]>([])
+	/** The search `results` belong to (the box may already hold more letters), and its next page, if any. */
+	let shown = $state<{ q: string; next: string | null; capped: boolean }>({ q: '', next: null, capped: false })
 	let loading = $state(false)
 	let error = $state<string | null>(null)
 	let recent = $state<{ fileId: string; path: string }[]>(readRecent())
+	/** Counts searches: a page that arrives after a newer search began is dropped, never mixed into it. */
+	let searches = 0
 
 	function readRecent(): { fileId: string; path: string }[] {
 		try {
@@ -36,22 +42,35 @@
 		}
 	}
 
+	/**
+	 * @description Lists one page of notes: a new search's first page (replacing the list), or the next page of
+	 *   the one shown (added to it).
+	 * @param q - the search text
+	 * @param after - the shown search's `next`; null starts a new search
+	 */
+	async function load(q: string, after: string | null) {
+		const search = after === null ? ++searches : searches
+		loading = true
+		try {
+			const found = await call('findNotes', after === null ? { q } : { q, after })
+			if (search !== searches) return
+			results = after === null ? found.notes : [...results, ...found.notes]
+			shown = { q, next: found.next, capped: found.capped }
+			error = null
+		} catch (e) {
+			if (search !== searches) return
+			// REPORT: shown plainly; the notes listed so far and the recent ones still work.
+			console.error('[oxidian-companion] findNotes failed', e)
+			error = 'The notes couldn’t be listed. Check the connection and try again.'
+		} finally {
+			if (search === searches) loading = false
+		}
+	}
+
 	// Search as you type, a moment after the last key.
 	$effect(() => {
 		const q = query
-		const timer = setTimeout(async () => {
-			loading = true
-			try {
-				results = await call('findNotes', { q })
-				error = null
-			} catch (e) {
-				// REPORT: shown plainly; the recent notes still work.
-				console.error('[oxidian-companion] findNotes failed', e)
-				error = 'The notes couldn’t be listed. Check the connection and try again.'
-			} finally {
-				loading = false
-			}
-		}, 250)
+		const timer = setTimeout(() => void load(q, null), 250)
 		return () => clearTimeout(timer)
 	})
 
@@ -76,7 +95,6 @@
 	}
 
 	const shownRecent = $derived(query.trim() ? [] : recent)
-	const folders = $derived(app.status?.pairing?.folders ?? [])
 </script>
 
 <TopBar title="Choose a note" onback={() => (history.length > 1 ? history.back() : void goto('/'))} />
@@ -86,7 +104,6 @@
 		<Icon name="search" />
 		<input bind:value={query} type="search" placeholder="Search notes" aria-label="Search notes" />
 	</div>
-	{#if folders.length}<p class="folders">Notes in {folders.join(', ')}. Other folders can be added in Obsidian under Settings → Project Oxidian → Sync → your phone.</p>{/if}
 
 	{#if shownRecent.length}
 		<h2>Recent</h2>
@@ -100,8 +117,13 @@
 	{#each results.filter((r) => !shownRecent.some((n) => n.fileId === r.fileId)) as note (note.fileId)}
 		<Row icon="notes" label={noteNameOf(note.path)} detail={note.path} onclick={() => void choose(note)} />
 	{:else}
-		{#if !loading && !error}<p class="empty">{query.trim() ? `No notes match “${query.trim()}”.` : 'No notes in the folders this phone can see.'}</p>{/if}
+		{#if !loading && !error}<p class="empty">{query.trim() ? `No notes match “${query.trim()}”.` : 'No notes yet.'}</p>{/if}
 	{/each}
+	{#if shown.next}
+		<div class="more"><Button variant="tonal" disabled={loading} onclick={() => void load(shown.q, shown.next)}>More notes</Button></div>
+	{:else if shown.capped}
+		<p class="empty">This server lists only the first {results.length} notes. Search to find the others.</p>
+	{/if}
 </main>
 
 <style>
@@ -129,10 +151,10 @@
 		font-size: 17px;
 		outline: none;
 	}
-	.folders {
-		margin: 10px 16px;
-		font-size: 13px;
-		color: var(--muted);
+	.more {
+		display: flex;
+		justify-content: center;
+		margin: 12px 16px;
 	}
 	h2 {
 		margin: 16px 16px 4px;

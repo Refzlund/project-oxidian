@@ -7,7 +7,7 @@ import { online, until, World, type TestDevice } from './harness';
 
 /**
  * The companion app's server calls: command ids, `set-properties`, `add-note` by title, `delete-note`, `ink`,
- * the key's folders, find-notes, linked locations, Ink text and reminder reports. Each goes through the real
+ * where a phone may write, find-notes, linked locations, Ink text and reminder reports. Each goes through the real
  * router and vault, with Obsidian (the laptop) syncing alongside.
  */
 let world: World;
@@ -56,15 +56,18 @@ beforeAll(async () => {
 });
 afterAll(() => world.stop());
 
-test('pairing answers with the key folders, Calendar always among them; the key reads them back', async () => {
-	expect((phoneInfo as DeviceInfo & { folders?: string[] }).folders).toEqual(['Calendar', 'Lists']);
+test('pairing (with the folders an older Obsidian sent) answers with no folders; the key reads itself back', async () => {
+	expect(phoneInfo).not.toHaveProperty('folders');
 	// The claim answer and the device call both name the person, so the app can show who it is paired as.
 	expect((phoneInfo as DeviceInfo & { personName?: string }).personName).toBe('Arthur');
 	const me = await raw(phone, phoneInfo, 'device');
-	expect(me.body).toEqual({ deviceId: phoneInfo.deviceId, personId: laptop.info.personId, personName: 'Arthur', name: "Arthur's phone", kind: 'widget', folders: ['Calendar', 'Lists'] });
+	// `folders: []`: an older phone app reads it, and takes an empty list as "nothing hidden".
+	expect(me.body).toEqual({ deviceId: phoneInfo.deviceId, personId: laptop.info.personId, personName: 'Arthur', name: "Arthur's phone", kind: 'widget', folders: [] });
 	expect((await raw(basia.engine.api, basia.info, 'device')).body).toMatchObject({ personId: basia.info.personId, personName: 'Basia', kind: 'full', folders: null });
 	const people = await laptop.engine.api.people();
-	expect(people.devices.find((d) => d.deviceId === phoneInfo.deviceId)).toMatchObject({ kind: 'widget', folders: ['Calendar', 'Lists'] });
+	const listed = people.devices.find((d) => d.deviceId === phoneInfo.deviceId)!;
+	expect(listed.kind).toBe('widget');
+	expect(listed).not.toHaveProperty('folders');
 });
 
 test('a command sent twice with the same id changes the note once and answers the same both times', async () => {
@@ -204,6 +207,31 @@ test('ink: an Ink Folder with a `..`, `.`, empty or hidden part is refused, even
 	await world.settle();
 });
 
+test('add-note and ink write wherever the person may, as their Obsidian would, and never over a note they may only read', async () => {
+	// Outside Calendar and Lists, the only folders an older Obsidian paired this phone with.
+	const made = await command({ t: 'add-note', folder: 'Journal/2026', name: 'Phone thoughts', body: 'hello\n' });
+	expect(made).toEqual({ status: 200, body: { fileId: expect.any(String), path: 'Journal/2026/Phone thoughts.md' } });
+	// Basia's note that Arthur may only read (her rule from the delete-note test): there already, so not made.
+	expect((await command({ t: 'add-note', folder: 'Calendar/Basia', name: 'Dinner' })).body).toMatchObject({ error: 'path-taken' });
+
+	const calendars = laptop.fs.text('Calendar/Calendars.md')!;
+	// An Ink Folder outside Calendar: the day note is made there.
+	laptop.fs.put('Calendar/Calendars.md', '---\nCalendars:\n  - Main, 4f6bed\nInk Folder: Handwriting\n---\n');
+	await world.settle();
+	expect((await command({ t: 'ink', day: '2026-12-22', add: [stroke('ffff6666')] })).body).toMatchObject({ path: 'Handwriting/2026-12-22.md', deleted: false });
+	await world.settle();
+	expect(laptop.fs.text('Handwriting/2026-12-22.md')).toContain('Ink: true');
+	// One in Basia's read-only folder, where her day note is: refused, and hers is left as it was.
+	basia.fs.put('Calendar/Basia/2026-12-21.md', '---\nStart: 2026-12-21\n---\nHer page\n');
+	laptop.fs.put('Calendar/Calendars.md', '---\nCalendars:\n  - Main, 4f6bed\nInk Folder: Calendar/Basia\n---\n');
+	await world.settle();
+	expect((await command({ t: 'ink', day: '2026-12-21', add: [stroke('ffff7777')] })).body).toEqual({ error: 'forbidden' });
+	await world.settle();
+	expect(basia.fs.text('Calendar/Basia/2026-12-21.md')).toBe('---\nStart: 2026-12-21\n---\nHer page\n');
+	laptop.fs.put('Calendar/Calendars.md', calendars);
+	await world.settle();
+});
+
 test('set-properties refuses a note whose frontmatter it cannot read (a nested map), and leaves it as it was', async () => {
 	const original = '---\nStart: 2026-12-05T10:00\nPlace:\n  city: Aarhus\n  street: Banegårdspladsen\nTags: [x]\n---\nBody\n';
 	laptop.fs.put('Calendar/Nested.md', original);
@@ -272,32 +300,69 @@ test('locationProps: a place kept under another name is found by link and by ali
 	expect(await linkedOf({ id: 'place-default', filter })).toEqual({ 'Calendar/Planning.md': null, 'Calendar/Review.md': null });
 });
 
-test('find-notes lists note names within the key folders only, any capitals', async () => {
-	const all = (await raw(phone, phoneInfo, 'notes/find?q=')).body;
-	expect(all.more).toBe(false);
-	expect(all.notes.every((n: { path: string }) => n.path.startsWith('Calendar/') || n.path.startsWith('Lists/'))).toBe(true);
-	expect(all.notes.some((n: { path: string }) => n.path === 'Places/Work.md')).toBe(false);
+/** Every page of a find-notes search, following `next`, as `api`'s device; with each page's `next`. */
+async function findAll(api: Api, info: DeviceInfo, query: string): Promise<{ paths: string[]; pages: number; nexts: string[] }> {
+	const paths: string[] = [];
+	const nexts: string[] = [];
+	let after = '';
+	for (let pages = 1; ; pages++) {
+		const page = (await raw(api, info, `notes/find?${query}${after}`)).body;
+		paths.push(...page.notes.map((n: { path: string }) => n.path));
+		if (!page.more) return { paths, pages, nexts };
+		nexts.push(page.next);
+		after = `&after=${encodeURIComponent(page.next)}`;
+	}
+}
+
+test('find-notes lists every note the person may see, anywhere, page by page past 200, and none hidden from them', async () => {
+	for (let i = 0; i < 250; i++) laptop.fs.put(`Archive/Note ${String(i).padStart(3, '0')}.md`, `note ${i}\n`);
+	// Sorted right after the first page's last note: a hidden note there must not leak through `next` either.
+	basia.fs.put('Archive/Note 199b.md', '---\nPrivate: true\n---\nzanzibar\n');
+	laptop.fs.put('Archive/Board.canvas', '{"nodes":[],"edges":[]}');
+	await world.settle();
+	const snapshot = (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted);
+	// Premise: Arthur's full device sees no hidden note, and the canvas is a file of another kind.
+	expect(snapshot.map((f) => f.path)).not.toContain('Archive/Note 199b.md');
+	expect(snapshot.map((f) => f.path)).not.toContain('Basia private/Flat.md');
+	expect(snapshot.find((f) => f.path === 'Archive/Board.canvas')?.kind).toBe('blob');
+	const notes = snapshot.filter((f) => f.kind === 'note').map((f) => f.path);
+
+	const all = await findAll(phone, phoneInfo, 'q=');
+	// Exactly the notes his full device sees, each once, over pages; the first holds 200.
+	expect([...all.paths].sort()).toEqual([...notes].sort());
+	expect(all.pages).toBe(2);
+	expect(all.paths.slice(0, 200)).toEqual(Array.from({ length: 200 }, (_, i) => `Archive/Note ${String(i).padStart(3, '0')}.md`));
+	expect(all.nexts.join('\n').toLowerCase()).not.toContain('199b');
+	// The same pages as a full device of his gets.
+	expect(await findAll(laptop.engine.api, laptop.info, 'q=')).toEqual(all);
+
+	// A search: on the path, any capitals, anywhere in the vault; hidden notes never match.
 	const shop = (await raw(phone, phoneInfo, `notes/find?q=${encodeURIComponent('SHOP')}`)).body;
-	expect(shop.notes).toEqual([{ fileId: (await fileOf(laptop, 'Lists/shopping.md'))!.fileId, path: 'Lists/shopping.md', basename: 'shopping' }]);
-	expect((await raw(phone, phoneInfo, 'notes/find?q=work')).body.notes).toEqual([]);
-	// A full device finds anything its person may read.
-	const laptopFind = (await raw(laptop.engine.api, laptop.info, 'notes/find?q=work')).body;
-	expect(laptopFind.notes.map((n: { path: string }) => n.path)).toEqual(['Places/Work.md']);
+	expect(shop).toEqual({ notes: [{ fileId: (await fileOf(laptop, 'Lists/shopping.md'))!.fileId, path: 'Lists/shopping.md', basename: 'shopping' }], more: false });
+	expect((await raw(phone, phoneInfo, 'notes/find?q=work')).body.notes.map((n: { path: string }) => n.path)).toEqual(['Places/Work.md']);
+	expect((await raw(phone, phoneInfo, 'notes/find?q=flat')).body.notes).toEqual([]);
+	expect((await findAll(phone, phoneInfo, 'q=199')).paths).toEqual(['Archive/Note 199.md']);
+
+	// By id, without paging the vault: where a widget's note is now; nothing for a note hidden from the person.
+	const last = (await fileOf(laptop, 'Archive/Note 249.md'))!.fileId;
+	expect((await raw(phone, phoneInfo, `notes/find?q=&id=${last}`)).body).toEqual({ notes: [{ fileId: last, path: 'Archive/Note 249.md', basename: 'Note 249' }], more: false });
+	const hidden = (await basia.engine.api.snapshot()).files.find((f) => f.path === 'Archive/Note 199b.md')!.fileId;
+	expect((await raw(phone, phoneInfo, `notes/find?q=&id=${hidden}`)).body).toEqual({ notes: [], more: false });
+
+	// Other kinds only when asked for.
+	expect((await raw(phone, phoneInfo, 'notes/find?q=board')).body.notes).toEqual([]);
+	expect((await raw(phone, phoneInfo, 'notes/find?q=board&kinds=blob')).body.notes.map((n: { path: string }) => n.path)).toEqual(['Archive/Board.canvas']);
+	expect((await raw(phone, phoneInfo, 'notes/find?q=archive/board&kinds=note,blob')).body.notes.map((n: { path: string }) => n.path)).toEqual(['Archive/Board.canvas']);
+	expect((await raw(phone, phoneInfo, 'notes/find?q=&kinds=folder')).body).toEqual({ error: 'bad-request' });
+	expect((await raw(phone, phoneInfo, 'notes/find?q=&after=not-ours')).body).toEqual({ error: 'bad-request' });
+	expect((await raw(phone, phoneInfo, `notes/find?q=&after=${encodeURIComponent('[1,2]')}`)).body).toEqual({ error: 'bad-request' });
 });
 
-test("a full device changes the key's folders; the key then sees exactly those, and nobody else may change them", async () => {
+test("folders sent by an older Obsidian change nothing: there is no call to change a key's folders any more", async () => {
+	expect((await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Places'] })).status).toBe(404);
 	await phone.subscribe({ id: 'every', filter: 'file.name != ""' });
-	const changed = await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Places'] });
-	expect(changed).toEqual({ status: 200, body: { folders: ['Calendar', 'Places'] } });
 	const paths = (await phone.subscription('every')).items.map((i) => i.path);
-	expect(paths.some((p) => p.startsWith('Places/'))).toBe(true);
-	expect(paths.every((p) => p.startsWith('Places/') || p.startsWith('Calendar/'))).toBe(true);
-	expect((await raw(phone, phoneInfo, 'notes/find?q=shopping')).body.notes).toEqual([]);
-	// Basia (not an admin) can't change Arthur's key; the key can't change itself.
-	expect((await post(basia.engine.api, basia.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Lists'] })).body).toEqual({ error: 'forbidden' });
-	expect((await post(phone, phoneInfo, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Lists'] })).body).toEqual({ error: 'forbidden' });
-	expect((await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: laptop.info.deviceId, folders: ['Lists'] })).body).toEqual({ error: 'bad-request' });
-	expect((await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['../x'] })).body).toEqual({ error: 'bad-request' });
+	expect(paths).toEqual(expect.arrayContaining(['Lists/shopping.md', 'Places/Work.md', 'Journal/2026/Phone thoughts.md']));
 });
 
 test('reminder reports: the phone tells, its person full devices read the latest', async () => {

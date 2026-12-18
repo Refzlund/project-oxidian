@@ -105,12 +105,11 @@ export function widgetsSummary(placed: WidgetKind[]): string {
 	return kinds.length ? kinds.map((kind) => WIDGET_NAMES[kind]).join(', ') : 'None on the home screen yet'
 }
 
-/** @description The Vault and sync entry's line: who, which folders, and when it last synced. */
+/** @description The Vault and sync entry's line: who, and when it last synced. */
 export function vaultSummary(status: Status, synced: string): string {
 	const pairing = status.pairing
 	if (!pairing) return 'Not paired'
-	const folders = pairing.folders.length === 1 ? `${pairing.folders[0]} folder` : `${pairing.folders.length} folders`
-	return `${pairing.personName} · ${folders} · ${synced}`
+	return `${pairing.personName} · ${synced}`
 }
 
 /** @description The Updates and about entry's line: the version, whether it is the latest, and "donate" in the free APK. */

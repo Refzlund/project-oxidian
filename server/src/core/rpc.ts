@@ -60,7 +60,6 @@ export const RPC_METHODS = [
 	'restoreNote',
 	'usage',
 	'findNotes',
-	'setWidgetFolders',
 	'device',
 	'unpair',
 	'reportReminders',
@@ -72,8 +71,9 @@ export type RpcMethod = (typeof RPC_METHODS)[number];
 
 /** Before sign-in (no principal), and what a widget app's limited key may call. Everything else needs a full device. */
 const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal', 'peekInvite', 'joinPluginFile', 'joinFolders', 'signedIn']);
-// Reading only within the key's folders (subscriptions, find-notes, its own device), widget commands, its push
-// token and its reminder report, and removing itself. Changing a key's folders is a full device's call.
+// Reading through its subscriptions and find-notes (whatever its person may, as on any device), its own device,
+// widget commands, its push token and its reminder report, and removing itself. No snapshot, log or socket talk:
+// the phone fetches only what its calendar, widgets and chosen notes need.
 const WIDGET = new Set<string>([
 	'subscribe',
 	'subscription',

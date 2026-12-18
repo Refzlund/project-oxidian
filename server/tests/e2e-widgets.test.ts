@@ -103,28 +103,63 @@ test("a widget can't change a note its person may only read, or see one hidden f
 	expect(laptop.fs.text('Secret/plans.md')).toBe('- [ ] surprise\n');
 });
 
-test("a widget key sees and changes only the folders it was paired with", async () => {
-	laptop.fs.put('Diary/secret.md', 'my diary: zanzibar\n- [ ] private task\n');
+test('a widget key reads and changes what its person may anywhere, its folders or not, and nothing sharing hides from them', async () => {
+	// Basia's notes for Arthur: one shared as usual, one a rule of hers hides from him, one she marked Private.
+	await basia.engine.api.setRules([{ id: 'hide', filter: 'file.inFolder("Basia hidden")', who: [laptop.info.personId], level: 'hidden' }]);
+	basia.fs.put('Basia shared/recipes.md', 'soup\n- [ ] buy leeks\n');
+	basia.fs.put('Basia hidden/gift.md', 'present: zanzibar\n- [ ] wrap it\n');
+	basia.fs.put('Basia shared/diary.md', '---\nPrivate: true\n---\ndiary: kilimanjaro\n- [ ] her task\n');
+	laptop.fs.put('Diary/mine.md', 'my diary\n- [ ] own task\n');
 	await world.settle();
-	// Even the broadest subscription, with text, returns only its folders.
+	// Premise: Arthur's full device sees exactly this split, so the key is graded against his rights, not luck.
+	const seen = (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted).map((f) => f.path);
+	expect(seen).toEqual(expect.arrayContaining(['Basia shared/recipes.md', 'Diary/mine.md']));
+	expect(seen).not.toContain('Basia hidden/gift.md');
+	expect(seen).not.toContain('Basia shared/diary.md');
+	const ids = Object.fromEntries((await basia.engine.api.snapshot()).files.map((f) => [f.path, f.fileId]));
+
+	// The key was paired (by an older Obsidian) with Lists and Calendar only; it now reads outside them too.
 	const all = await widget.subscribe({ id: 'everything', filter: 'file.name != ""', text: true });
-	expect(all.items.map((i) => i.path).every((p) => p.startsWith('Lists/') || p.startsWith('Calendar/'))).toBe(true);
+	const paths = all.items.map((i) => i.path);
+	expect(paths).toEqual(expect.arrayContaining(['Diary/mine.md', 'Basia shared/recipes.md', 'Lists/shopping.md']));
+	expect(paths).not.toContain('Basia hidden/gift.md');
+	expect(paths).not.toContain('Basia shared/diary.md');
 	expect(JSON.stringify(all)).not.toContain('zanzibar');
-	const diary = (await laptop.engine.api.snapshot()).files.find((f) => f.path === 'Diary/secret.md')!;
-	const tick = await widget.widgetCommand({ t: 'toggle-task', fileId: diary.fileId, n: 0, done: true }).catch((x) => x);
-	expect(tick.code).toBe('not-found');
-	const outside = await widget.widgetCommand({ t: 'add-note', folder: 'Diary', name: 'x' }).catch((x) => x);
-	expect(outside.code).toBe('forbidden');
-	// A widget must be paired with folders.
-	expect((await laptop.engine.api.invite('widget').catch((x) => x)).code).toBe('bad-request');
-	expect((await laptop.engine.api.invite('widget', false, ['.obsidian']).catch((x) => x)).code).toBe('bad-request');
-	expect(laptop.fs.text('Diary/secret.md')).toBe('my diary: zanzibar\n- [ ] private task\n');
+	expect(JSON.stringify(all)).not.toContain('kilimanjaro');
+
+	// Its commands follow the same rights: his own note outside the old folders ticks; hidden ones don't exist.
+	const mine = all.items.find((i) => i.path === 'Diary/mine.md')!;
+	await widget.widgetCommand({ t: 'toggle-task', fileId: mine.fileId, n: 0, done: true, expect: 'own task' });
+	for (const path of ['Basia hidden/gift.md', 'Basia shared/diary.md']) {
+		const tick = await widget.widgetCommand({ t: 'toggle-task', fileId: ids[path], n: 0, done: true }).catch((x) => x);
+		expect([path, tick.code]).toEqual([path, 'not-found']);
+	}
+	await world.settle();
+	expect(laptop.fs.text('Diary/mine.md')).toBe('my diary\n- [x] own task\n');
+	expect(basia.fs.text('Basia hidden/gift.md')).toBe('present: zanzibar\n- [ ] wrap it\n');
+	expect(basia.fs.text('Basia shared/diary.md')).toBe('---\nPrivate: true\n---\ndiary: kilimanjaro\n- [ ] her task\n');
+	await widget.unsubscribe('everything');
+});
+
+test('pairing a widget key needs no folders; folders an older Obsidian still sends are accepted and change nothing', async () => {
+	for (const folders of [undefined, ['Lists'], ['.obsidian']]) {
+		const keys = keysFrom(await generateKeys());
+		const info = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('widget', false, folders), deviceName: 'Spare phone' }, keys);
+		const spare = new Api(fetch, info, keys, Date.now);
+		const paths = (await spare.subscribe({ id: 'mine', filter: 'file.inFolder("Diary")' })).items.map((i) => i.path);
+		expect([folders, paths]).toEqual([folders, ['Diary/mine.md']]);
+		// Still a limited key: its subscriptions and commands only.
+		expect([folders, (await spare.snapshot().catch((x) => x)).code]).toEqual([folders, 'forbidden']);
+		await laptop.engine.api.revokeDevice(info.deviceId);
+	}
 });
 
 test('its socket only listens: it hears its own subscriptions change, nothing else, and is closed if it talks', async () => {
 	await widget.subscribe({ id: 'listen', filter: 'file.inFolder("Lists")', text: true });
-	// Another device's subscriptions, on the same notes and on notes outside the phone's folders: they change
-	// during the test, and the phone must hear neither.
+	// One that matches every file: it hears its person's files anywhere, and never one hidden from them.
+	await widget.subscribe({ id: 'wide', filter: 'file.name != ""', text: true });
+	// Another device's subscriptions, on the same notes and on notes the phone's don't match: they change during
+	// the test, and the phone must hear neither.
 	await laptop.engine.api.subscribe({ id: 'laptop-lists', filter: 'file.inFolder("Lists")', text: true });
 	await laptop.engine.api.subscribe({ id: 'laptop-private', filter: 'file.inFolder("Private")', text: true });
 	const ws = new WebSocket(widget.socketUrl(await widget.ticket()));
@@ -134,19 +169,26 @@ test('its socket only listens: it hears its own subscriptions change, nothing el
 	ws.onclose = (e) => (closed = e.code);
 	await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
 
-	// Inside its folders: the change arrives at once, over the socket.
+	// A change its subscriptions match arrives at once, over the socket.
 	laptop.fs.put('Lists/shopping.md', laptop.fs.text('Lists/shopping.md') + '- [ ] bread\n');
 	await world.settle();
 	await until(() => heard.some((m) => m.t === 'sub' && m.id === 'listen'), 5000);
-	// Outside them, and everything the laptops are told (the log moving, people, notes): never.
-	laptop.fs.put('Private/secret.md', 'not for the phone\n');
+	// Arthur's own new note anywhere reaches `wide`; Basia's notes hidden from him change too, and never do.
+	laptop.fs.put('Private/secret.md', 'only the laptop subscribes to this folder\n');
+	basia.fs.put('Basia hidden/gift.md', basia.fs.text('Basia hidden/gift.md') + '- [ ] card\n');
+	basia.fs.put('Basia hidden/more.md', 'another secret: zanzibar\n');
+	basia.fs.put('Basia shared/diary.md', basia.fs.text('Basia shared/diary.md') + 'more kilimanjaro\n');
 	await world.settle();
+	await until(() => heard.some((m) => [...(m.added ?? []), ...(m.changed ?? [])].some((i) => i.path === 'Private/secret.md')), 5000);
+	// Never what the laptops are told (the log moving, people, notes).
 	expect(heard.filter((m) => m.t !== 'sub')).toEqual([]);
-	// Only its own subscriptions, and only notes inside its folders (`everything` matches any note).
-	expect([...new Set(heard.map((m) => m.id))].sort()).toEqual(['everything', 'listen', 'shop']);
+	// Only its own subscriptions.
+	expect([...new Set(heard.map((m) => m.id))].sort()).toEqual(['listen', 'shop', 'wide']);
 	const paths = heard.flatMap((m) => [...(m.added ?? []), ...(m.changed ?? [])].map((i) => i.path));
 	expect(paths).toContain('Lists/shopping.md');
-	expect(paths.filter((p) => !p.startsWith('Lists/') && !p.startsWith('Calendar/'))).toEqual([]);
+	expect(paths.filter((p) => p.startsWith('Basia hidden/') || p === 'Basia shared/diary.md')).toEqual([]);
+	expect(JSON.stringify(heard)).not.toContain('zanzibar');
+	expect(JSON.stringify(heard)).not.toContain('kilimanjaro');
 	// The laptop's subscriptions did change while the phone listened, so its silence about them means something.
 	expect((await laptop.engine.api.subscription('laptop-private')).items.map((i) => i.path)).toEqual(['Private/secret.md']);
 	expect((await laptop.engine.api.subscription('laptop-lists')).items[0].text).toContain('bread');
@@ -156,6 +198,7 @@ test('its socket only listens: it hears its own subscriptions change, nothing el
 	await until(() => closed !== null, 5000);
 	expect(closed).toBe(4003);
 	await widget.unsubscribe('listen');
+	await widget.unsubscribe('wide');
 	await laptop.engine.api.unsubscribe('laptop-lists');
 	await laptop.engine.api.unsubscribe('laptop-private');
 });

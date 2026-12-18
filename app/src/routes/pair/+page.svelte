@@ -103,7 +103,7 @@
 		<ol>
 			<li>On your computer, open Obsidian.</li>
 			<li>Go to <strong>Settings → Project Oxidian → Sync</strong>.</li>
-			<li>Choose <strong>Pair phone app</strong>, and pick the folders this phone may see.</li>
+			<li>Choose <strong>Pair phone app</strong>.</li>
 			<li>Scan the QR code it shows, or copy its link and paste it below.</li>
 		</ol>
 		<p class="lead">Invited by someone? Scan the QR code of their join link, or paste the link below.</p>

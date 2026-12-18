@@ -112,7 +112,7 @@ export function seedEvents(today: Day): NoteItem[] {
 	]
 }
 
-/** Notes the mock's Note-widget picker can find (within the app's folders). */
+/** Notes that aren't events, for the mock's Note widgets (its picker finds these and every other note). */
 export function seedNotes(): NoteItem[] {
 	return [
 		{ fileId: 'groceries', path: 'Lists/Groceries.md', properties: {}, text: '# Groceries\n- [ ] Milk\n- [x] Rye bread\n- [ ] Apples\n- Coffee (the good one)\n' },

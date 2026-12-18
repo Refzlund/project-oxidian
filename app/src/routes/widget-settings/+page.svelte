@@ -11,7 +11,7 @@
 	import Toggle from '#lib/components/Toggle.svelte'
 	import { noteNameOf } from '#lib/calendar/entries.ts'
 	import { dayOfDate } from '#lib/calendar/now.ts'
-	import { DEFAULT_DAILY_FORMAT, dailyNotePath, seesPath } from '#lib/settings/daily-note.ts'
+	import { DEFAULT_DAILY_FORMAT, dailyNotePath } from '#lib/settings/daily-note.ts'
 	import WidgetPreview from '#lib/settings/previews/WidgetPreview.svelte'
 	import ChoiceChips from '#lib/settings/ui/ChoiceChips.svelte'
 	import LineField from '#lib/settings/ui/LineField.svelte'
@@ -39,7 +39,6 @@
 		widgetTitle
 	} from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
-	import { app } from '#lib/state.svelte.ts'
 
 	// Per widget id, not made once: with the app already open, a second widget's Settings arrives as a new
 	// `?widget=` on this same page, which SvelteKit keeps; it must show and change THAT widget.
@@ -186,12 +185,8 @@
 				</SettingRow>
 				{#if note?.kind === 'daily'}
 					{@const today = dailyNotePath(folder, format || DEFAULT_DAILY_FORMAT, dayOfDate(new Date()))}
-					{@const folders = app.status?.pairing?.folders ?? []}
 					<LineField label="Folder" placeholder="The vault’s top folder" bind:value={folder} onchange={saveDaily} />
 					<LineField label="Date format" bind:value={format} hint="Today: {today}" onchange={saveDaily} />
-					{#if !seesPath(today, folders)}
-						<p class="error" role="alert">This phone can’t see that folder, so the widget can’t show the note. It sees {folders.join(', ')}; add the folder to this phone in Obsidian, or use one of these.</p>
-					{/if}
 				{:else if note?.kind === 'note'}
 					<SettingRow icon="notes" label={noteNameOf(note.path)} detail="Tap to pick another note" onclick={pick} />
 					<SettingRow icon="close" label="Clear" detail="The widget shows a Pick a note button" onclick={() => void settings.setNoteSource('', null)} />

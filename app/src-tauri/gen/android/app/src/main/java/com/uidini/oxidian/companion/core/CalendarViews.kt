@@ -100,7 +100,8 @@ data class ResolvedView(
 )
 
 object CalendarViews {
-    private const val SHARED = "(is its folder shared with this phone?)"
+    /** Why a base can be out of the phone's sight: the phone sees what its person may, so it's hidden or gone. */
+    private const val SHARED = "(is it shared with you?)"
 
     /** @description The bases as stored: each base's path and its JSON as plain values. */
     fun basesOf(items: List<JSONObject>): List<Pair<String, Map<String, Any?>>> = items.mapNotNull { item ->

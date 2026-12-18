@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ERROR_MESSAGES, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
+import { ERROR_MESSAGES, FindNotesAnswerSchema, InviteRequest, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema } from './index';
 import { protocolJsonSchema } from '../scripts/json-schema';
 
 const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
@@ -43,9 +43,13 @@ test('ink: a day, strokes with ids, and an optional day height', () => {
 	expect(cmd({ t: 'ink', day: '2026-12-11', height: 0 })).toBeNull();
 });
 
-test('the folders and reminder requests', () => {
-	expect(parse(WidgetFoldersRequest, { deviceId: 'd', folders: ['Lists'] })).not.toBeNull();
-	expect(parse(WidgetFoldersRequest, { deviceId: 'd', folders: [] })).toBeNull();
+test("a phone's invite with or without the folders older Obsidian sends; find-notes pages; the reminder request", () => {
+	expect(parse(InviteRequest, { kind: 'widget' })).toEqual({ kind: 'widget' });
+	expect(parse(InviteRequest, { kind: 'widget', folders: ['Lists'] })).toEqual({ kind: 'widget', folders: ['Lists'] });
+	const note = { fileId: 'f', path: 'A/b.md', basename: 'b' };
+	expect(parse(FindNotesAnswerSchema, { notes: [note], more: true, next: 'c' })).toEqual({ notes: [note], more: true, next: 'c' });
+	// An older server's answer: no `next`.
+	expect(parse(FindNotesAnswerSchema, { notes: [note], more: true })).toEqual({ notes: [note], more: true });
 	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: null })).not.toBeNull();
 	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: 1.5 })).toBeNull();
 });

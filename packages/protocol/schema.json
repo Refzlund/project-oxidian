@@ -493,29 +493,6 @@
 				"cmd"
 			]
 		},
-		"WidgetFoldersRequest": {
-			"type": "object",
-			"properties": {
-				"deviceId": {
-					"type": "string",
-					"pattern": "^[A-Za-z0-9_-]{1,64}$"
-				},
-				"folders": {
-					"type": "array",
-					"items": {
-						"type": "string",
-						"minLength": 1,
-						"maxLength": 500
-					},
-					"minItems": 1,
-					"maxItems": 20
-				}
-			},
-			"required": [
-				"deviceId",
-				"folders"
-			]
-		},
 		"ReminderStatusRequest": {
 			"type": "object",
 			"properties": {
@@ -722,6 +699,9 @@
 				},
 				"more": {
 					"type": "boolean"
+				},
+				"next": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -770,20 +750,6 @@
 				"personId",
 				"name",
 				"kind",
-				"folders"
-			]
-		},
-		"WidgetFoldersAnswer": {
-			"type": "object",
-			"properties": {
-				"folders": {
-					"type": "array",
-					"items": {
-						"type": "string"
-					}
-				}
-			},
-			"required": [
 				"folders"
 			]
 		},

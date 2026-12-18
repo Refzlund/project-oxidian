@@ -91,7 +91,7 @@ class VaultSetupTest {
     private val deviceForBasiaByName = deviceForBasia.copy(personId = null)
 
     private fun paired(server: String = "https://sync.example.com", vault: String = "home", person: String = "Basia", personId: String = "p1") =
-        Pairing(server, vault, "Family", "d1", personId, person, "Pixel", listOf("Calendar"))
+        Pairing(server, vault, "Family", "d1", personId, person, "Pixel")
 
     @Test
     fun anUnpairedAppPairs() {

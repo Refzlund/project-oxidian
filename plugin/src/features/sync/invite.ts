@@ -16,6 +16,18 @@ export const JOIN_PAGE_SINCE = '0.1.28'
  */
 export const hasJoinPage = (version: string | null): boolean => version !== null && !olderVersion(version, JOIN_PAGE_SINCE)
 
+/** The first server release whose phone keys read whatever their person may, so pairing a phone names no folders. */
+export const PHONE_SEES_ALL_SINCE = '0.1.36'
+
+/**
+ * @description The folders to pair a phone with: none, except on a server older than `PHONE_SEES_ALL_SINCE`, which
+ *   refuses a phone without them. That server then shows it the Calendar folder, as it does a phone that joined
+ *   with a join link.
+ * @param version - the server's release, as for `hasJoinPage`; null (it couldn't be asked) sends none
+ */
+export const phoneInviteFolders = (version: string | null): string[] | undefined =>
+	version !== null && olderVersion(version, PHONE_SEES_ALL_SINCE) ? ['Calendar'] : undefined
+
 /**
  * @description The link to hand someone for an invite code: the join page on the vault's own server when the server
  *   has one (it works before Oxidian is installed, and as a QR code on a phone), otherwise the

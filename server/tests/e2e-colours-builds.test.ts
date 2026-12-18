@@ -105,7 +105,7 @@ test('a device signing in with no build, after reporting one, counts as older ag
 	expect(await arthur.engine.api.fileBuilds(idOf('Mine.md'), '0.2.0')).toEqual({ devices: 2, behind: 1 });
 });
 
-test('the phone app counts only when a companion build is asked about, and only for files in its folders', async () => {
+test('the phone app counts only when a companion build is asked about, for any file its person may read', async () => {
 	await signIn(phoneInfo, phoneKeys, '1.0.0');
 	const plain = await arthur.engine.api.fileBuilds(idOf('Plain.md'), '0.2.0');
 	const list = idOf('Lists/shopping.md');
@@ -113,8 +113,13 @@ test('the phone app counts only when a companion build is asked about, and only 
 	expect(without).toEqual(plain);
 	expect(await arthur.engine.api.fileBuilds(list, '0.2.0', '1.0.0')).toEqual({ devices: plain.devices + 1, behind: plain.behind });
 	expect(await arthur.engine.api.fileBuilds(list, '0.2.0', '1.1.0')).toEqual({ devices: plain.devices + 1, behind: plain.behind + 1 });
-	// Plain.md is outside the key's folders: the phone app never sees it.
-	expect(await arthur.engine.api.fileBuilds(idOf('Plain.md'), '0.2.0', '1.1.0')).toEqual(plain);
+	// Plain.md is outside Lists, the only folder an older Obsidian paired the phone with: it counts there too.
+	expect(await arthur.engine.api.fileBuilds(idOf('Plain.md'), '0.2.0', '1.1.0')).toEqual({ devices: plain.devices + 1, behind: plain.behind + 1 });
+	// Basia's private note, which Arthur can't read: his phone never counts.
+	basia.fs.put('Hers.md', '---\nPrivate: true\n---\njust her\n');
+	await world.settle();
+	const hers = basia.engine.fileIdOf('Hers.md')!;
+	expect(await basia.engine.api.fileBuilds(hers, '0.2.0', '1.1.0')).toEqual(await basia.engine.api.fileBuilds(hers, '0.2.0'));
 });
 
 test("a file the caller can't read, or a build that isn't numbered, is refused", async () => {

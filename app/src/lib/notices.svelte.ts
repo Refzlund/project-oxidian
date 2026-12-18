@@ -40,7 +40,7 @@ export const notices = new Notices()
 export function commandErrorText(error: string): string {
 	switch (error) {
 		case 'not-found':
-			return 'That note isn’t available any more. It may have been deleted, or moved outside the folders this phone can see.'
+			return 'That note isn’t available any more. It may have been deleted, or made private.'
 		case 'conflict':
 			return 'That changed on another device. Look again and retry.'
 		case 'exists':

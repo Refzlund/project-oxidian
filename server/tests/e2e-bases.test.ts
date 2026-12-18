@@ -118,8 +118,8 @@ afterAll(() => world.stop());
 
 test("the bases subscription: every base the phone may see, with its filters and views as JSON", async () => {
 	const a = await subscribe(BASES);
-	// Lists/ is outside the phone key's folders; Calendar is always in them.
-	expect(paths(a.items)).toEqual(['Calendar/Calendar.base', `${FAMILY}/Broken.base`, `${FAMILY}/Family.base`]);
+	// Lists/ is outside the folder an older Obsidian paired the phone with: it sees every base its person may.
+	expect(paths(a.items)).toEqual(['Calendar/Calendar.base', `${FAMILY}/Broken.base`, `${FAMILY}/Family.base`, 'Lists/Elsewhere.base']);
 	const family = itemAt(a.items, `${FAMILY}/Family.base`);
 	expect(family.props.filters).toEqual({
 		or: [
@@ -139,7 +139,7 @@ test("Family.base's own filters, as the phone takes them from that answer, find 
 	const family = itemAt((await answer('bases')).items, `${FAMILY}/Family.base`);
 	const filter = { and: [family.props.filters, viewsOf(family)[2].filters, 'file.ext == "md"'] };
 	const strict = await subscribe({ id: 'v-birthdays', filter, props: ['Date of Birth', 'Nationality'] });
-	// Not Malte: the base names him, the view's folder doesn't hold him (and the phone may not see him anyway).
+	// Not Malte: the base names him, but the view's folder doesn't hold him.
 	expect(paths(strict.items)).toEqual([`${FAMILY}/Mum.md`, `${FAMILY}/Odd.md`, `${FAMILY}/Sub/Cousin.md`]);
 	expect(itemAt(strict.items, `${FAMILY}/Mum.md`).props).toEqual({ 'Date of Birth': '1960-03-02', Nationality: 'Danish' });
 	const lenient = await subscribe({ id: 'v-birthdays-l', filter, props: ['Date of Birth'], lenient: true });

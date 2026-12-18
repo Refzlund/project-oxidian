@@ -58,7 +58,7 @@ interface MockState {
 	bases: NoteItem[]
 	/** The family's notes, which only the Birthdays view shows (they're outside the Calendar Folders). */
 	people: NoteItem[]
-	/** Notes in the app's folders (the Note widget's candidates), by file id. */
+	/** Notes that aren't events, for Note widgets (the picker finds these and every other note). */
 	library: NoteItem[]
 	/** Notes chosen for widgets, by file id. */
 	widgetNotes: string[]
@@ -185,7 +185,7 @@ function status(): Status {
 	const warn = switches.has('warnings')
 	return {
 		pairing: state.paired
-			? { server: 'https://oxidian-sync.example.workers.dev', vaultId: 'vault-demo', personName: 'Arthur', deviceName: state.deviceName, folders: ['Calendar', 'Lists'] }
+			? { server: 'https://oxidian-sync.example.workers.dev', vaultId: 'vault-demo', personName: 'Arthur', deviceName: state.deviceName }
 			: null,
 		lastSync: state.paired ? state.updated : null,
 		syncing: false,
@@ -220,8 +220,9 @@ function snapshot(): Snapshot {
 	const calendars = calendarsNote?.properties ?? null
 	const notes: Record<string, NoteItem> = {}
 	for (const id of state.widgetNotes) {
-		const note = state.library.find((n) => n.fileId === id)
-		if (note) notes[id] = note
+		const note = allNotes().find((n) => n.fileId === id)
+		// A Note widget's note always comes with its text (`setNoteWidget` subscribes it so).
+		if (note) notes[id] = { ...note, text: note.text ?? '' }
 	}
 	return structuredClone({ events: state.events, calendar: mockCalendar(calendars), calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
 }
@@ -259,7 +260,7 @@ function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
 	const base = wanted && state.bases.find((b) => b.path === wanted.base)
 	const view = base ? viewIn(base.properties, wanted.view) : null
 	if (!base || !view) {
-		if (wanted && pref !== 'auto') warnings.push({ kind: 'missing', text: `The phone can't see ${wanted.base} › ${wanted.view} (is its folder shared with this phone?), so it shows the Calendar Folders.` })
+		if (wanted && pref !== 'auto') warnings.push({ kind: 'missing', text: `The phone can't see ${wanted.base} › ${wanted.view} (is it shared with you?), so it shows the Calendar Folders.` })
 		return { pref, shown: null, choices, warnings }
 	}
 
@@ -270,7 +271,7 @@ function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
 		const other = path ? state.bases.find((b) => b.path === path) : undefined
 		const otherView = other ? viewIn(other.properties, include.view) : null
 		if (!other || !otherView) {
-			warnings.push({ kind: 'missing', text: `Couldn't bring in ${include.view ? `${include.base}#${include.view}` : include.base}: the phone can't see it (is its folder shared with this phone?).` })
+			warnings.push({ kind: 'missing', text: `Couldn't bring in ${include.view ? `${include.base}#${include.view}` : include.base}: the phone can't see it (is it shared with you?).` })
 			continue
 		}
 		// Brought-in notes come without their text, as the phone asks for them.
@@ -287,6 +288,8 @@ function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
 }
 
 const allNotes = () => [...state.events, ...state.people, ...state.library]
+/** Notes per page of the mock's `findNotes` (the server's is 200). */
+const MOCK_FIND_PAGE = 10
 const noteName = (path: string) => path.replace(/^.*\//, '').replace(/\.md$/, '')
 const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 
@@ -503,9 +506,15 @@ const handlers: Handlers = {
 		throw new Error('no server in the preview')
 	},
 	command: ({ cmd }) => command(cmd),
-	findNotes: ({ q }) => {
+	// Every note, as the server lists them: by path, a page at a time (small here, so "More notes" shows).
+	findNotes: ({ q, after }) => {
 		const words = q.toLowerCase().split(/\s+/).filter(Boolean)
-		return state.library.filter((n) => words.every((w) => n.path.toLowerCase().includes(w))).map((n) => ({ fileId: n.fileId, path: n.path }))
+		const found = allNotes()
+			.filter((n) => n.path.endsWith('.md') && words.every((w) => n.path.toLowerCase().includes(w)))
+			.sort((a, b) => a.path.toLowerCase().localeCompare(b.path.toLowerCase()))
+		const from = after ? Number(after) : 0
+		const next = from + MOCK_FIND_PAGE < found.length ? String(from + MOCK_FIND_PAGE) : null
+		return { notes: found.slice(from, from + MOCK_FIND_PAGE).map((n) => ({ fileId: n.fileId, path: n.path })), next, capped: false }
 	},
 	setNoteWidget: ({ fileId }) => {
 		if (!state.widgetNotes.includes(fileId)) state.widgetNotes.push(fileId)

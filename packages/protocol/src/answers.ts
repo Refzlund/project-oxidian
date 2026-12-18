@@ -53,13 +53,25 @@ export const AddNoteResultSchema = v.object({ fileId: v.string(), path: v.string
 /** ink's answer: the day's note (null when there is none and nothing was written), and whether it was deleted. */
 export const InkResultSchema = v.object({ fileId: v.nullable(v.string()), path: v.string(), deleted: v.boolean() });
 
-/** `GET notes/find?q=`: up to 200 notes by path; `more` when there were others. */
+/**
+ * `GET notes/find?q=&after=&kinds=&id=`: one page of the files the caller's person may see whose path (as they see
+ * it) holds `q`, any capitals, in path order; at most 200. Server 0.1.36+ also reads `kinds`, comma-separated `note`
+ * (Markdown notes, the default) and `blob` (every other file), and `id`, only that file (where a renamed note is
+ * now). Older servers ignore both, and there a phone's key found only notes in its folders.
+ */
 export const FindNotesAnswerSchema = v.object({
 	notes: v.array(v.object({ fileId: v.string(), path: v.string(), basename: v.string() })),
-	more: v.boolean()
+	/** Others follow this page. */
+	more: v.boolean(),
+	/**
+	 * With `more` (server 0.1.36+): ask again with `after=<next>` (and the same `q` and `kinds`) for the next page.
+	 * Opaque. Servers before 0.1.36 send no `next`: their first page is all a search can show.
+	 */
+	next: v.optional(v.string())
 });
+export type FindNotesAnswer = v.InferOutput<typeof FindNotesAnswerSchema>;
 
-/** `GET device`: the calling device; a widget key's folders. */
+/** `GET device`: the calling device. */
 export const DeviceAnswerSchema = v.object({
 	deviceId: v.string(),
 	personId: v.string(),
@@ -67,6 +79,11 @@ export const DeviceAnswerSchema = v.object({
 	personName: v.optional(v.string()),
 	name: v.string(),
 	kind: v.picklist(['full', 'widget']),
+	/**
+	 * Null for a full device. For a widget key, before server 0.1.36, the only folders it saw; from 0.1.36 always
+	 * empty, as a widget key sees whatever its person may (phone apps that still read it take an empty list as
+	 * "nothing hidden"). New clients ignore it.
+	 */
 	folders: v.nullable(v.array(v.string()))
 });
 
@@ -97,9 +114,6 @@ export const NoteTextsAnswerSchema = v.object({
 	later: v.array(v.string())
 });
 export type NoteTextsAnswer = v.InferOutput<typeof NoteTextsAnswerSchema>;
-
-/** `POST devices/folders`: the key's folders as stored (`Calendar` always first). */
-export const WidgetFoldersAnswerSchema = v.object({ folders: v.array(v.string()) });
 
 /** `GET reminder-status`: each of the person's phones' latest report, newest first. */
 export const ReminderStatusAnswerSchema = v.object({

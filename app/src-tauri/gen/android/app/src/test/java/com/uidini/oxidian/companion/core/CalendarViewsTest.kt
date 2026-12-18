@@ -62,7 +62,7 @@ class CalendarViewsTest {
         assertEquals(listOf("Calendar", "Birthdays"), shown.sources.map { it.view })
         assertEquals(
             listOf(
-                "Couldn't bring in Gone: the phone can't see it (is its folder shared with this phone?).",
+                "Couldn't bring in Gone: the phone can't see it (is it shared with you?).",
                 "Couldn't bring in Family › Overview: only a Calendar view can be brought in.",
                 "Couldn't bring in Family: it has no view called Nope.",
             ),

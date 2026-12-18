@@ -26,8 +26,6 @@ data class Pairing(
     val personName: String,
     /** This phone's name, as Obsidian lists it. */
     val deviceName: String,
-    /** The folders the widget key sees: the server's answer, re-read on every refresh. */
-    val folders: List<String>,
 ) {
     /** @description The contract's `Pairing` object. */
     fun toJson(): JSONObject = JSONObject()
@@ -35,7 +33,6 @@ data class Pairing(
         .put("vaultId", vaultId)
         .put("personName", personName)
         .put("deviceName", deviceName)
-        .put("folders", jsonStrings(folders))
 
     /** @description Everything, for the local file. */
     fun toStored(): JSONObject = toJson()
@@ -44,7 +41,10 @@ data class Pairing(
         .put("personId", personId)
 
     companion object {
-        /** @description Reads the local file's record; null when it's incomplete. */
+        /**
+         * @description Reads the local file's record; null when it's incomplete. A record from before folders were
+         * dropped also holds `folders`, which is ignored.
+         */
         fun fromStored(json: JSONObject?): Pairing? {
             json ?: return null
             return Pairing(
@@ -55,7 +55,6 @@ data class Pairing(
                 personId = json.str("personId").orEmpty(),
                 personName = json.str("personName").orEmpty(),
                 deviceName = json.str("deviceName").orEmpty(),
-                folders = json.strings("folders"),
             )
         }
     }

@@ -95,7 +95,8 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	// 8 (server 0.1.13): migration 7 gave a file emptied before it its old content's version. An empty file's
 	// content has no chunks, which its current version (never given chunks) has too.
 	`UPDATE files SET content_version = version WHERE kind = 'blob' AND size = 0 AND content_version IS NOT version`,
-	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired.
+	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired. Neither column is read or written from
+	// server 0.1.36, where a widget key reads whatever its person may; old rows keep what they held, harmlessly.
 	(sql) => {
 		addColumn(sql, 'invites', 'folders', 'TEXT');
 		addColumn(sql, 'devices', 'folders', 'TEXT');

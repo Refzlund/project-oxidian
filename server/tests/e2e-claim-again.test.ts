@@ -116,11 +116,11 @@ test('a claim records the device it made; an invite never claimed has none', asy
 	expect(sql().all<{ used_by: string | null }>('SELECT used_by FROM invites WHERE code = ?', code)[0].used_by).toBe(first.body.deviceId as string);
 });
 
-test("a widget key claiming again gets the same answer, its folders included", async () => {
-	const code = await arthur.engine.api.invite('widget', false, ['Lists']);
+test('a widget key claiming again gets the same answer', async () => {
+	const code = await arthur.engine.api.invite('widget');
 	const publicKey = await newKey();
 	const first = await claim({ code, deviceName: 'Widgets', publicKey });
-	expect(first.body.folders).toEqual(['Calendar', 'Lists']);
+	expect(first.body).toEqual({ personId: arthur.info.personId, deviceId: expect.any(String), personName: 'Arthur' });
 	const again = await claim({ code, deviceName: 'Widgets', publicKey });
 	expect([again.status, again.body]).toEqual([200, first.body]);
 });

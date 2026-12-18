@@ -24,7 +24,7 @@ function vault() {
 	const core = new VaultCore(bunSql(), { conns: () => conns, now: () => clock });
 	const made = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
 	const laptop: Principal = { vault: 'home', person: made.value.personId, device: made.value.deviceId };
-	const code = callCore(core, 'invite', [laptop, 'widget', false, ['Calendar']]) as { ok: true; value: string };
+	const code = callCore(core, 'invite', [laptop, 'widget']) as { ok: true; value: string };
 	const joined = core.claim(code.value, undefined, 'Phone', 'BBBB', 'home');
 	const phone: Principal = { vault: 'home', person: joined.personId, device: joined.deviceId };
 	core.subscribe(phone, CAL);

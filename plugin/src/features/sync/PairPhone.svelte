@@ -1,7 +1,8 @@
 <!--
-	Pairs the Project Oxidian Companion App (Android) and manages paired phones.
-	The phone gets a limited key: only the chosen folders (the server always adds Calendar),
-	its subscriptions and small widget edits — never the whole vault.
+	Pairs the Project Oxidian Companion App (Android) and lists paired phones.
+	The phone gets a limited key: it may read whatever its person may (sharing rules apply), but only
+	through its own subscriptions and small widget edits, so it downloads just what its calendar,
+	widgets and chosen notes need — never the whole vault.
 -->
 <script lang="ts">
 	import { Notice } from 'obsidian'
@@ -15,13 +16,6 @@
 	}
 	let { sync }: Props = $props()
 
-	/**
-	 * The choices offered: the vault's top-level folders (sub-folders come with their parent), plus the
-	 * calendar's folders from the Calendars note, which may be nested and start ticked.
-	 */
-	const { offered: folders, preselected } = sync.phoneFolders()
-
-	let chosen = $state<string[]>(preselected)
 	let link = $state('')
 	let qrSvg = $state('')
 	let busy = $state(false)
@@ -41,13 +35,9 @@
 		}
 	}
 
-	function toggle(list: string[], name: string): string[] {
-		return list.includes(name) ? list.filter((x) => x !== name) : [...list, name]
-	}
-
 	async function makeCode() {
 		await run(async () => {
-			link = await sync.pairPhone(chosen)
+			link = await sync.pairPhone()
 			qrSvg = makeQrSvg(link)
 		})
 	}
@@ -56,13 +46,6 @@
 		await run(async () => {
 			phones = await sync.phones()
 			shown = true
-		})
-	}
-
-	async function saveFolders(phone: Device, next: string[]) {
-		await run(async () => {
-			const kept = await sync.setPhoneFolders(phone.deviceId, next)
-			phones = phones.map((p) => (p.deviceId === phone.deviceId ? { ...p, folders: kept } : p))
 		})
 	}
 
@@ -76,17 +59,10 @@
 </script>
 
 <SettingItem name="Phone app" heading description="The Project Oxidian Companion App: the calendar, reminders and home-screen widgets on Android." />
-<SettingItem name="Folders the phone may see" description="Calendar is always included; the calendar's other folders from the Calendars note start ticked. A Note widget can only show notes in these folders.">
-	<div class="oxidian-pair-folders">
-		{#each folders as name (name)}
-			<label>
-				<input type="checkbox" checked={chosen.includes(name) || name === 'Calendar'} disabled={name === 'Calendar'} onchange={() => (chosen = toggle(chosen, name))} />
-				{name}
-			</label>
-		{/each}
-	</div>
-</SettingItem>
-<SettingItem name="Pair phone app" description="Shows a QR code to scan in the app. It works once, within a day.">
+<SettingItem
+	name="Pair phone app"
+	description="Shows a QR code to scan in the app. It works once, within a day. The phone may see what you may (sharing rules apply), and downloads only what its calendar, widgets and chosen notes need."
+>
 	<button class="mod-cta" disabled={busy} onclick={makeCode}>Show QR code</button>
 </SettingItem>
 {#if qrSvg}
@@ -96,43 +72,19 @@
 		<button disabled={busy} onclick={() => navigator.clipboard.writeText(link).then(() => new Notice('Pairing link copied'))}>Copy the link instead</button>
 	</div>
 {/if}
-<SettingItem name="Paired phones" description="Change what each phone may see, or remove it.">
+<SettingItem name="Paired phones" description="Remove a phone you no longer use.">
 	<button disabled={busy} onclick={loadPhones}>Show</button>
 </SettingItem>
 {#if shown && !phones.length}
 	<SettingItem name="No phones paired yet" />
 {/if}
 {#each phones as phone (phone.deviceId)}
-	<SettingItem name={phone.name} description={`Sees: ${(phone.folders ?? []).join(', ') || 'Calendar'}`}>
+	<SettingItem name={phone.name}>
 		<button class="mod-warning" disabled={busy} onclick={() => remove(phone)}>Remove</button>
 	</SettingItem>
-	<div class="oxidian-pair-folders oxidian-pair-phone">
-		{#each folders as name (name)}
-			<label>
-				<input
-					type="checkbox"
-					checked={(phone.folders ?? []).includes(name) || name === 'Calendar'}
-					disabled={busy || name === 'Calendar'}
-					onchange={() => saveFolders(phone, toggle(phone.folders ?? [], name))}
-				/>
-				{name}
-			</label>
-		{/each}
-	</div>
 {/each}
 
 <style>
-	.oxidian-pair-folders {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--size-4-2) var(--size-4-4);
-		justify-content: flex-end;
-	}
-	.oxidian-pair-phone {
-		justify-content: flex-start;
-		padding: 0 0 var(--size-4-3) var(--size-4-4);
-		border-bottom: 1px solid var(--background-modifier-border);
-	}
 	.oxidian-pair-qr {
 		display: flex;
 		flex-direction: column;

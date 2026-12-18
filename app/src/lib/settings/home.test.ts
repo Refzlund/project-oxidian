@@ -5,7 +5,7 @@ import { aboutSummary, calendarSummary, NOT_NOW_MS, remindersSummary, suggestion
 /** A paired phone where Android allows everything; `patch` changes parts of it. */
 function status(patch: { reminders?: Partial<Status['reminders']>; sleeping?: boolean; delayed?: boolean; flavor?: Status['flavor'] } = {}): Status {
 	return {
-		pairing: { deviceName: 'SM-A546B', personName: 'Arthur', server: 'https://oxidian.example', folders: ['Calendar'] } as Status['pairing'],
+		pairing: { deviceName: 'SM-A546B', personName: 'Arthur', server: 'https://oxidian.example' } as Status['pairing'],
 		lastSync: null,
 		syncing: false,
 		syncError: null,
@@ -61,11 +61,11 @@ describe('the entries’ lines', () => {
 		expect(widgetsSummary([])).toBe('None on the home screen yet')
 	})
 
-	test('Vault and sync: who, which folders, when', () => {
+	test('Vault and sync: who, and when', () => {
 		const today = '2026-12-17'
 		const synced = syncedText(new Date(2026, 11, 17, 12, 31).getTime(), today, '24h')
 		expect(synced).toBe('synced today 12:31')
-		expect(vaultSummary(status(), synced)).toBe('Arthur · Calendar folder · synced today 12:31')
+		expect(vaultSummary(status(), synced)).toBe('Arthur · synced today 12:31')
 		expect(syncedText(null, today, '24h')).toBe('never synced')
 	})
 
