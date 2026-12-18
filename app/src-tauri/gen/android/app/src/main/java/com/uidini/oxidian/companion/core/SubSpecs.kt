@@ -306,7 +306,8 @@ fun viewProps(sub: ViewSubscription): ViewProps {
 
 /**
  * @description One calendar view as a subscription: its base's and its own filters, Markdown notes only, and
- * the date window (left out when the view repeats every entry: birthdays start decades ago), the properties
+ * the date window (left out when the view repeats every entry: birthdays start decades ago; and when it has a
+ * Limit: Obsidian limits ALL its results, so the phone needs all of them to keep the same ones), the properties
  * its entries are read with (the server's first 50), lenient, in the phone's zone.
  * @param base - the `.base` file's path
  * @param view - the view's name
@@ -321,7 +322,7 @@ fun viewSpec(base: String, view: String, sub: ViewSubscription, main: Boolean, z
     val parts = JSONArray()
     for (part in sub.filter["and"].orEmpty()) parts.put(jsonValue(part))
     parts.put("file.ext == \"md\"")
-    if (!sub.repeatsAll) parts.put(viewWindow(sub.names))
+    if (!sub.repeatsAll && sub.limit == null) parts.put(viewWindow(sub.names))
     val props = viewProps(sub).asked
     val spec = JSONObject()
         .put("id", viewSubId(base, view))

@@ -229,6 +229,8 @@ class ViewExamplesTest(private val example: Example) {
                 "props" to subscription.props,
                 "unsupported" to subscription.unsupported,
                 "repeatsAll" to subscription.repeatsAll,
+                // As the example writes it: a whole number reads back as a Long.
+                "limit" to plain(subscription.limit),
                 "bringIn" to subscription.bringIn.map(::includeJson),
             )
             for (key in expected.keys()) assertEquals(plain(expected.get(key)), seen[key], "subscription.$key")
@@ -247,7 +249,11 @@ class ViewExamplesTest(private val example: Example) {
         val from = LocalDate.parse(ex.getString("from"))
         val to = LocalDate.parse(ex.getString("to"))
         val zone = ZoneId.of(ex.getString("zone"))
-        val entries = viewEntries(notes, readViewSetup(view, settings.propertyNames), settings.colorBy).map { entry ->
+        val read = viewEntries(notes, readViewSetup(view, settings.propertyNames), settings.colorBy)
+        ex.optJSONArray("sorted")?.let { expected ->
+            assertEquals(plain(expected), read.sortedWith { a, b -> compareEntrySort(a.sort, b.sort) }.map { it.file }, "sorted")
+        }
+        val entries = read.map { entry ->
             mapOf(
                 "path" to entry.file,
                 "title" to entry.event.title,

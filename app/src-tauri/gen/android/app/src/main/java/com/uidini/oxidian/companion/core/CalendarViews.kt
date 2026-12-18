@@ -5,6 +5,7 @@ import com.uidini.oxidian.calendar.CalendarSettings
 import com.uidini.oxidian.calendar.ViewOptions
 import com.uidini.oxidian.calendar.ViewSubscription
 import com.uidini.oxidian.calendar.calendarViewsOf
+import com.uidini.oxidian.calendar.displayNamesOf
 import com.uidini.oxidian.calendar.includeText
 import com.uidini.oxidian.calendar.propsFromJsonObject
 import com.uidini.oxidian.calendar.readOptions
@@ -46,6 +47,10 @@ data class ViewSource(
     val options: Map<String, Any?>,
     /** What it asks the server for (Views.kt). */
     val subscription: ViewSubscription,
+    /** Its base's own names for its properties (`displayNamesOf`), for the event page's chosen Properties. */
+    val displayNames: Map<String, String> = emptyMap(),
+    /** Its base's `filters` (for the filter warning the screens show); null when it has none. */
+    val baseFilters: Any? = null,
 ) {
     /** Its subscription's id. */
     val subId: String get() = viewSubId(base, view)
@@ -146,7 +151,7 @@ object CalendarViews {
         }
         val view = viewIn(parsed, sub.view) ?: return folders(emptyList())
         val warnings = ArrayList<ViewWarning>()
-        val sources = arrayListOf(ViewSource(basePath, sub.view, null, view, sub))
+        val sources = arrayListOf(ViewSource(basePath, sub.view, null, view, sub, displayNamesOf(parsed), parsed["filters"]))
         for (include in sub.bringIn) {
             val text = includeText(include)
             val otherPath = resolveBase(include.base, bases.map { it.first }, basePath)
@@ -166,7 +171,7 @@ object CalendarViews {
                 warnings.add(ViewWarning("missing", "Couldn't bring in ${baseName(otherPath)} › $otherName: only a Calendar view can be brought in."))
                 continue
             }
-            val source = ViewSource(otherPath, otherSub.view, baseName(otherPath), otherView, otherSub)
+            val source = ViewSource(otherPath, otherSub.view, baseName(otherPath), otherView, otherSub, displayNamesOf(other), other["filters"])
             if (sources.none { it.subId == source.subId }) sources.add(source)
         }
         val options = readOptions({ view[it] }, settings.propertyNames, false)
@@ -228,7 +233,7 @@ object CalendarViews {
             sources.add(SourceItems(source, (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }))
             for (part in stored.strings(SKIPPED_KEY)) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
             for (id in source.subscription.unsupported) {
-                warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so rules and colours that use it act as if it were empty."))
+                warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so the rules, colours and sorting that use it act as if it were empty."))
             }
             val cut = viewProps(source.subscription).cut
             if (cut.isNotEmpty()) {
@@ -251,7 +256,8 @@ object CalendarViews {
                 items.forEach { notes.put(item(it)) }
                 sources.put(
                     JSONObject().put("base", source.base).put("view", source.view).put("from", source.from ?: JSONObject.NULL)
-                        .put("options", jsonValue(source.options)).put("items", notes),
+                        .put("options", jsonValue(source.options)).put("items", notes)
+                        .put("displayNames", jsonValue(source.displayNames)).put("baseFilters", jsonValue(source.baseFilters)),
                 )
             }
             JSONObject().put("base", s.base).put("view", s.view).put("mode", s.mode.key)

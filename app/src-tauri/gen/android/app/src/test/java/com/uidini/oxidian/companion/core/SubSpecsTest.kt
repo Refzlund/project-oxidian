@@ -242,4 +242,14 @@ class SubSpecsTest {
         assertTrue(ranked.cut.contains("Name 70"))
         assertTrue(viewSubId("V.base", "V") != viewSubId("V.base", "W"))
     }
+
+    /** A view with a Limit is asked for without the date window: Obsidian limits all its results, old ones included. */
+    @Test
+    fun aViewWithALimitIsAskedForWithoutTheDateWindow() {
+        val limited = mapOf("views" to listOf(mapOf("type" to "oxidian-calendar", "name" to "Top", "limit" to 5L, "sort" to listOf(mapOf("property" to "Priority", "direction" to "DESC")))))
+        val sub = viewSubscription(limited, "Top", emptyMap(), null)!!
+        assertEquals(5.0, sub.limit)
+        assertTrue((plain(viewSpec("T.base", "Top", sub, main = true, zone = "UTC").getJSONArray("props")) as List<*>).contains("Priority"))
+        assertEquals(listOf("file.ext == \"md\""), plain(viewSpec("T.base", "Top", sub, main = true, zone = "UTC").getJSONObject("filter").getJSONArray("and")))
+    }
 }

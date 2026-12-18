@@ -2,12 +2,14 @@ package com.uidini.oxidian.companion.core
 
 import com.uidini.oxidian.calendar.CalEvent
 import com.uidini.oxidian.calendar.CalendarSettings
+import com.uidini.oxidian.calendar.EntrySort
 import com.uidini.oxidian.calendar.ListedDeadline
 import com.uidini.oxidian.calendar.Occurrence
 import com.uidini.oxidian.calendar.presentDeadlines
 import com.uidini.oxidian.calendar.Props
 import com.uidini.oxidian.calendar.colorOf
 import com.uidini.oxidian.calendar.colorValue
+import com.uidini.oxidian.calendar.compareEntrySort
 import com.uidini.oxidian.calendar.expand
 import com.uidini.oxidian.calendar.propertyNames
 import com.uidini.oxidian.calendar.propsFromJsonObject
@@ -45,6 +47,8 @@ data class CalendarEntry(
     val pattern: String? = null,
     /** The base a brought-in calendar's entry comes from (`Family`); null for the view's own, and for the folders. */
     val from: String? = null,
+    /** Its place in its view's Sort, which orders it among entries starting at the same moment; null without one. */
+    val sort: EntrySort? = null,
 )
 
 /**
@@ -92,7 +96,8 @@ class CalendarModel(
 ) {
     /**
      * @description The occurrences of the shown entries touching each day of a range, by day, timed ones in start order after
-     * the all-day ones. An occurrence over several days is listed on each.
+     * the all-day ones; those starting at the same moment by their view's Sort (`compareEntrySort`), then by title, as
+     * the app and the desktop order them. An occurrence over several days is listed on each.
      * @param from - first day
      * @param to - last day (inclusive)
      * @param zone - the phone's zone (occurrences are in its wall clock)
@@ -109,7 +114,9 @@ class CalendarModel(
                 }
             }
         }
-        val order = compareBy<Shown>({ !it.occurrence.allDay }, { it.occurrence.start }, { it.occurrence.startMinutes ?: 0 }, { it.entry.event.title.lowercase() })
+        val order = compareBy<Shown>({ !it.occurrence.allDay }, { it.occurrence.start }, { it.occurrence.startMinutes ?: 0 })
+            .thenComparator { a, b -> compareEntrySort(a.entry.sort, b.entry.sort) }
+            .thenBy { it.entry.event.title.lowercase() }
         return out.mapValues { (_, list) -> list.sortedWith(order) }
     }
 
@@ -196,6 +203,7 @@ class CalendarModel(
                         label = entryLabel(e.style, e.event.title),
                         pattern = e.pattern,
                         from = source.source.from,
+                        sort = e.sort,
                     )
                     RuleEntry(entry, e.ruleReminders)
                 }

@@ -161,4 +161,25 @@ class CalendarModelTest {
         assertEquals("gym", model.shown.single().label)
         assertTrue(model.ruleEntries.isEmpty())
     }
+
+    /** A widget lists entries starting at the same moment by their view's Sort (Priority high first), then by title. */
+    @Test
+    fun entriesAtTheSameMomentFollowTheViewsSort() {
+        val view = mapOf("type" to "oxidian-calendar", "name" to "Plans", "sort" to listOf(mapOf("property" to "Priority", "direction" to "DESC")))
+        val source = ViewSource(AUTO_BASE, "Plans", null, view, viewSubscription(mapOf("views" to listOf(view)), "Plans", emptyMap(), null)!!)
+        val own = SourceItems(
+            source,
+            listOf(
+                item("a", JSONObject().put("Start", "2026-12-15T09:00").put("Priority", 1)),
+                item("b", JSONObject().put("Start", "2026-12-15T09:00").put("Priority", 3)),
+                item("c", JSONObject().put("Start", "2026-12-15T09:00")),
+                item("d", JSONObject().put("Start", "2026-12-15T08:00").put("Priority", 0)),
+                item("e", JSONObject().put("Start", "2026-12-15T09:00").put("Priority", 3)),
+            ),
+        )
+        val model = CalendarModel.from(null, emptyList(), listOf(own))
+        val day = LocalDate.of(2026, 12, 15)
+        // 08:00 first whatever its Priority; at 09:00 by Priority (3, 3 by title, 1), no Priority last.
+        assertEquals(listOf("d", "b", "e", "a", "c"), model.byDay(day, day, ZoneId.of("Europe/Copenhagen"))[day].orEmpty().map { it.entry.fileId })
+    }
 }
