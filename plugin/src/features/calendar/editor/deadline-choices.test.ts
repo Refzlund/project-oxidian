@@ -1,25 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { CUSTOM_DEADLINE, deadlineChoice, deadlineHint, deadlineValue, NO_DEADLINE } from './deadline-choices'
 import { readEvent } from '@oxidian/calendar'
+import { deadlineHint } from './deadline-choices'
 import { fieldPatch, formFromDraft, formFromEvent, newNoteProperties } from './event-form'
 
+// The choices and the value written back are shared with the companion app: tested in packages/calendar.
 describe('the Deadline field', () => {
-	test('a note\'s value picks the preset of the same length, else Custom', () => {
-		expect(deadlineChoice('')).toBe(NO_DEADLINE)
-		expect(deadlineChoice('7')).toBe('7')
-		expect(deadlineChoice('1 week')).toBe('7')
-		expect(deadlineChoice('2 weeks')).toBe('14')
-		expect(deadlineChoice('10')).toBe(CUSTOM_DEADLINE)
-		expect(deadlineChoice('3 hours')).toBe(CUSTOM_DEADLINE)
-		expect(deadlineChoice('soon')).toBe(CUSTOM_DEADLINE)
-	})
-
-	test('a plain number of days is written as a number, anything else as typed', () => {
-		expect(deadlineValue(' 7 ')).toBe(7)
-		expect(deadlineValue('1.5')).toBe(1.5)
-		expect(deadlineValue('2 weeks')).toBe('2 weeks')
-	})
-
 	test('the hint says when it starts counting down, from the start time as the engine does', () => {
 		expect(deadlineHint('7', '2026-12-31', null)).toBe('Counts down from Thu 24 Dec to its start.')
 		expect(deadlineHint('1.5', '2026-12-31', null)).toBe('Counts down from Tue 29 Dec to its start.')

@@ -32,8 +32,8 @@
 	import ReminderAdder from './ReminderAdder.svelte'
 	import { isReminderText } from './reminder-choices'
 	import RepeatBuilder from './RepeatBuilder.svelte'
-	import { CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, deadlineHint, NO_DEADLINE } from './deadline-choices'
-	import { parseDeadline } from '@oxidian/calendar'
+	import { deadlineHint } from './deadline-choices'
+	import { CUSTOM_DEADLINE, DEADLINE_PRESETS, deadlineChoice, NO_DEADLINE, parseDeadline } from '@oxidian/calendar'
 	import { choiceFor, CUSTOM, followStart, modelFromRule, repeatChoices, repeatPresets, ruleFromModel } from './repeat-model'
 
 	interface Props {

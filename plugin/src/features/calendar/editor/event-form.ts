@@ -19,6 +19,8 @@ import {
 	addMinutes,
 	cleanName,
 	daysBetween,
+	deadlineFieldText,
+	deadlineValue,
 	fromInstant,
 	listOf,
 	newEventProperties,
@@ -34,7 +36,6 @@ import {
 	type PropertyPatch
 } from '@oxidian/calendar'
 import { locationText } from '../../locations/note-locations'
-import { deadlineValue } from './deadline-choices'
 
 /** The editor's fields. Times are minutes after midnight, in the event's own wall clock. */
 export interface EventForm {
@@ -123,15 +124,6 @@ export function formFromDraft(draft: FormDraft): EventForm {
 	}
 }
 
-/**
- * `Deadline` as the field shows it: its text, or any other value as written (`true`), so an unreadable
- * one shows as an error that can be cleared rather than as "Not a deadline".
- */
-function deadlineText(value: unknown): string {
-	if (value === null || value === undefined) return ''
-	return textOf(value) || String(value)
-}
-
 /** A property's value as one line of text ('' when it has none). */
 function textOf(value: unknown): string {
 	if (typeof value === 'string') return value.trim()
@@ -166,7 +158,7 @@ export function formFromEvent(event: CalEvent, properties: Record<string, unknow
 		changes: listOf(prop(properties, PROP.changes)),
 		zone: event.allDay ? null : (textOf(prop(properties, PROP.zone)) || null),
 		notes: '',
-		deadline: deadlineText(prop(properties, PROP.deadline))
+		deadline: deadlineFieldText(prop(properties, PROP.deadline))
 	}
 }
 
