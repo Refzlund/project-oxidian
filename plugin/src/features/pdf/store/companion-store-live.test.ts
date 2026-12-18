@@ -236,53 +236,255 @@ describe('a PDF companion note bound live', () => {
 		await a.store.close(source)
 		await b.store.close(source)
 	})
+})
 
-	test('a companion split into parts while bound stays bound, the trimmed main note in the live document; let go later, nothing doubled', async () => {
-		// 700 strokes over 140 pages: past 1 MB as one note, so the next save splits it.
-		const inked = (id: string, page: number): Annotation => ({ ...stroke(id, page), points: Array.from({ length: 120 }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation
-		const text = writeCompanionNote(null, { ...emptyCompanion(), annotations: Array.from({ length: 700 }, (_, i) => inked(`s${i}`, 1 + (i % 140))) }, 'Paper.pdf')
-		const net = twoDevices(text, delayMs)
+describe('a companion in parts, and live binding', () => {
+	/** A stroke of 120 points: 700 of them over 140 pages fill a note past 1 MB, so the next save splits it. */
+	const inked = (id: string, page: number): Annotation => ({ ...stroke(id, page), points: Array.from({ length: 120 }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation
+	const textbook = () => writeCompanionNote(null, { ...emptyCompanion(), annotations: Array.from({ length: 700 }, (_, i) => inked(`s${i}`, 1 + (i % 140))) }, 'Paper.pdf')
+	const partPaths = ['Paper.pdf.annotations 51-100.md', 'Paper.pdf.annotations 101-150.md']
+	const big = { ...source, fingerprint: async () => null, pageCount: () => 140 }
+
+	/** Puts `text` in the note's document as a save the server took in (sent on to the other device's document). */
+	const serverTakes = (side: DeviceNote, text: string) => {
+		const content = side.doc.getText('content')
+		if (content.toString() === text) return
+		side.doc.transact(() => {
+			content.delete(0, content.length)
+			content.insert(0, text)
+		})
+	}
+
+	/**
+	 * One device with the PDF open, bound as sync binds it: while `liveFile` names the note, and let go when it stops
+	 * (`ViewBindings.unbind`: the last send, then the live document written over the file, as `close` does). Opening
+	 * merges a save of the main note the server hasn't had (the disk off what it last agreed, `agreed`) into the
+	 * document, as sync's opening does. `docAtLetGo` is what the document held when it was let go.
+	 */
+	async function device(side: DeviceNote, files: Record<string, string>) {
 		const vault = fakeVault()
 		const pdf = vault.pdf('Paper.pdf')
-		vault.put(notePath, text)
-		const store = CompanionStore.open(vault.app as never, pdf as never, { ...source, fingerprint: async () => null, pageCount: () => 140 })
+		for (const [path, text] of Object.entries(files)) vault.put(path, text)
+		const store = CompanionStore.open(vault.app as never, pdf as never, big)
 		await store.ready
 		let live: LiveText | null = null
-		const link: LiveLink = { changed: () => live?.changed(), awareness: net.a.awareness, readOnly: false }
-		store.attachLive(link)
-		live = new LiveText(net.a.note, { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t), valid: () => store.liveFile() === notePath })
-		// As sync lets go when the note can't be bound any more (`ViewBindings.unbind`, synchronously in its refresh):
-		// the last send, if the view still shows the note, then the document written over the file (`close`, docWins).
+		let link: LiveLink | null = null
+		const state = { bound: false, binds: 0, letGo: 0, agreed: files[notePath] ?? null, docAtLetGo: null as string | null, fileAtLetGo: null as string | null }
+		const bind = () => {
+			const disk = vault.text(notePath)
+			if (disk !== null && disk !== state.agreed) {
+				serverTakes(side, disk)
+				state.agreed = disk
+			}
+			const own: LiveLink = { changed: () => live?.changed(), awareness: side.awareness, readOnly: false }
+			link = own
+			store.attachLive(own)
+			live = new LiveText(side.note, { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t), valid: () => store.liveFile() === notePath })
+			state.bound = true
+			state.binds++
+		}
 		const letGo = () => {
 			live!.sync()
+			live!.close()
 			store.attachLive(null, link)
-			vault.put(notePath, net.a.doc.getText('content').toString())
+			live = null
+			state.bound = false
+			state.letGo++
+			state.docAtLetGo = side.doc.getText('content').toString()
+			state.fileAtLetGo = vault.text(notePath)
+			vault.put(notePath, state.docAtLetGo)
+			state.agreed = state.docAtLetGo
 		}
-		let unbound = false
+		if (store.liveFile()) bind()
 		store.onLiveFile(() => {
-			if (store.liveFile() !== null || unbound) return
-			unbound = true
-			letGo()
+			const file = store.liveFile()
+			if (file && !live) bind()
+			else if (!file && live) letGo()
 		})
-		store.add(inked('new', 70))
-		await store.flush()
-		await Bun.sleep(20)
-		expect(vault.paths()).toContain('Paper.pdf.annotations 51-100.md')
-		expect(unbound).toBe(false)
-		expect(store.liveFile()).toBe(notePath)
-		// The live document has the trimmed main note, as written.
-		expect(net.a.doc.getText('content').toString()).toBe(vault.text(notePath)!)
-		// The pane closes later: let go then, and the files are as they should be.
-		letGo()
-		await Bun.sleep(20)
-		await store.flush()
-		const onDisk = (path: string) => readCompanionNote(vault.text(path)!).companion.annotations
-		const main = onDisk(notePath)
-		const parts = [...onDisk('Paper.pdf.annotations 51-100.md'), ...onDisk('Paper.pdf.annotations 101-150.md')]
-		expect(main.every((a) => a.page <= 50)).toBe(true)
-		expect(main.filter((a) => parts.some((b) => b.id === a.id))).toEqual([])
-		expect(main.length + parts.length).toBe(701)
-		expect(store.companion.annotations).toHaveLength(701)
-		await store.close(source)
+		return { side, vault, store, state }
+	}
+	type Device = Awaited<ReturnType<typeof device>>
+
+	/**
+	 * File sync from one device to the other. A part is copied (or, gone there, removed here). The main note: a save
+	 * the server hasn't had goes into its document first, and the server's text reaches the other device's disk
+	 * unless that device holds the note bound (it arrives live then).
+	 */
+	const carry = (from: Device, to: Device, paths: readonly string[]) => {
+		for (const path of paths) {
+			if (path === notePath) {
+				const disk = from.vault.text(notePath)
+				if (!from.state.bound && disk !== null && disk !== from.state.agreed) {
+					serverTakes(from.side, disk)
+					from.state.agreed = disk
+				}
+				const server = from.side.doc.getText('content').toString()
+				if (!to.state.bound && to.vault.text(notePath) !== server) {
+					to.vault.put(notePath, server)
+					to.state.agreed = server
+				}
+				continue
+			}
+			const text = from.vault.text(path)
+			if (text === null) {
+				if (to.vault.text(path) !== null) to.vault.remove(path)
+			} else if (to.vault.text(path) !== text) to.vault.put(path, text)
+		}
+	}
+
+	/** What a device's disk holds: the main note pages 1–50 alone, and every annotation in one note only. */
+	function onDisk(vault: ReturnType<typeof fakeVault>) {
+		const read = (path: string) => (vault.text(path) === null ? [] : readCompanionNote(vault.text(path)!).companion.annotations)
+		const main = read(notePath)
+		const ids = [...main, ...partPaths.flatMap(read)].map((a) => a.id)
+		return { mainOnlyEarlyPages: main.every((a) => a.page <= 50), doubled: ids.length - new Set(ids).size, count: new Set(ids).size }
+	}
+
+	const settled = async (...devices: Device[]) => {
+		for (let i = 0; i < 3; i++) {
+			await Bun.sleep(20)
+			for (const { store } of devices) await store.flush()
+		}
+	}
+
+	const idsOf = (d: Device) => d.store.companion.annotations.map((x) => x.id).sort()
+
+	test('S1: split on one device while bound: the trimmed main note goes live before letting go; nothing doubled or lost on either', async () => {
+		const text = textbook()
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		const b = await device(net.b, { [notePath]: text })
+		expect(a.state.bound && b.state.bound).toBe(true)
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		// Split: let go, and the live document already held the trimmed main note (pushed first), so writing it over
+		// the file changed nothing.
+		expect(a.state.letGo).toBe(1)
+		expect(a.state.docAtLetGo).toBe(a.state.fileAtLetGo)
+		expect(onDisk(a.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		await net.quiet()
+		await settled(a, b)
+		// The parts reach the other device by file sync, after the trimmed main note came live.
+		carry(a, b, partPaths)
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		expect(b.state.letGo).toBe(1)
+		for (const side of [a, b]) {
+			expect(side.store.liveFile()).toBe(null)
+			expect(side.store.companion.annotations).toHaveLength(701)
+			expect(onDisk(side.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		}
+		expect(b.vault.text(notePath)).toBe(a.vault.text(notePath)!)
+		await a.store.close(big)
+		await b.store.close(big)
 	})
+
+	test('S2: the other device annotates while this one splits: its annotation, the split and every other annotation survive on both', async () => {
+		const text = textbook()
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		const b = await device(net.b, { [notePath]: text })
+		// At once: A's crosses the line (it splits); B's goes on page 10, into the main note.
+		a.store.add(inked('new', 70))
+		b.store.add(inked('theirs', 10))
+		await Promise.all([a.store.flush(), b.store.flush()])
+		await net.quiet()
+		await settled(a, b)
+		expect(a.state.letGo).toBe(1)
+		carry(a, b, partPaths)
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		// Both let go by now: the server's main note reaches each disk by file sync.
+		carry(b, a, [notePath])
+		carry(a, b, [notePath])
+		await settled(a, b)
+		const want = [...Array.from({ length: 700 }, (_, i) => `s${i}`), 'new', 'theirs'].sort()
+		for (const side of [a, b]) {
+			expect(side.state.bound).toBe(false)
+			expect(idsOf(side)).toEqual(want)
+			expect(onDisk(side.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 702 })
+		}
+		expect(b.vault.text(notePath)).toBe(a.vault.text(notePath)!)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('a split with nothing else waiting to go live: the trimmed main note is pushed, then let go, and nothing is written back', async () => {
+		const text = textbook()
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		await net.quiet()
+		expect(net.a.doc.getText('content').toString()).toBe(text)
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		expect(a.state.letGo).toBe(1)
+		// The document moved on to the trimmed main note before letting go: writing it over the file changed nothing.
+		expect(a.state.docAtLetGo).not.toBe(text)
+		expect(a.state.docAtLetGo).toBe(a.state.fileAtLetGo)
+		expect(onDisk(a.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		// Not bound again while in parts.
+		await settled(a)
+		expect([a.state.bound, a.state.binds]).toEqual([false, 1])
+		await a.store.close(big)
+	})
+
+	for (const order of ['main note first', 'parts first'] as const) {
+		test(`J1: a companion in parts is never bound, and a join through file sync (${order}) loses nothing`, async () => {
+			// Both devices hold the companion in parts (a save split it before).
+			const whole = textbook()
+			const seedNet = twoDevices(whole, delayMs)
+			const seed = await device(seedNet.a, { [notePath]: whole })
+			seed.store.add(inked('new', 70))
+			await seed.store.flush()
+			await settled(seed)
+			const files = Object.fromEntries([notePath, ...partPaths].map((path) => [path, seed.vault.text(path)!]))
+			expect(onDisk(seed.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+			await seed.store.close(big)
+			await seedNet.quiet()
+			const net = twoDevices(files[notePath], delayMs)
+			const a = await device(net.a, files)
+			const b = await device(net.b, files)
+			expect([a.store.liveFile(), b.store.liveFile(), a.state.bound, b.state.bound]).toEqual([null, null, false, false])
+			// A deletes most strokes; two saves (the first still goes by the size before), and it is one note again.
+			const kept = idsOf(a).filter((id) => id === 'new' || Number(id.slice(1)) % 4 === 0)
+			a.store.change((c) => ({ ...c, annotations: c.annotations.filter((x) => kept.includes(x.id)) }))
+			await a.store.flush()
+			expect(a.state.bound).toBe(false)
+			a.store.add(inked('after', 120))
+			await a.store.flush()
+			await settled(a)
+			const want = [...kept, 'after'].sort()
+			expect(partPaths.map((path) => a.vault.text(path))).toEqual([null, null])
+			// Joined: one note, so bound again, and the server has the joined text.
+			expect(a.state.bound).toBe(true)
+			await net.quiet()
+			// The join reaches the other device by file sync, in either order.
+			if (order === 'main note first') {
+				carry(a, b, [notePath])
+				await settled(a, b)
+				expect(b.state.bound).toBe(false)
+				carry(a, b, partPaths)
+			} else {
+				carry(a, b, partPaths)
+				await settled(a, b)
+				carry(a, b, [notePath])
+			}
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+			for (const side of [a, b]) {
+				expect(side.state.bound).toBe(true)
+				expect(idsOf(side)).toEqual(want)
+				expect(partPaths.map((path) => side.vault.text(path))).toEqual([null, null])
+				// (Bound, the file follows what came live: sync writes nothing into a note it holds.)
+				expect(readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
+			}
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
 })

@@ -75,7 +75,7 @@ import type { LiveLink } from '../../../shared/live-view'
 	  document is the truth and sync neither reads nor writes the file (it holds the note): a change is saved at
 	  once, not 1.5 s later, and the main note's text as written goes to everyone with it open (`liveText`);
 	  another device's text is taken as that note's change made elsewhere and written to the file here
-	  (`liveIncoming`). Only the main note is bound (`liveFile`): a companion's parts stay synced as files.
+	  (`liveIncoming`). Only a companion in ONE note is bound (`liveFile`): one in parts stays synced as files.
 	→ KEY: comment threads (the shared comments system's section of the main note) are written through
 	  `writeComments`, never through `change`: unsaved annotations are saved first, on their own, and the thread's
 	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
@@ -219,6 +219,11 @@ export class CompanionStore {
 	 * an edit made elsewhere (a save of it coming back late, or the file before it followed the document).
 	 */
 	#liveTexts: string[] = []
+	/**
+	 * A save of a bound companion in one note is under way (`#write`): if it splits it, `liveFile` waits for its end
+	 * to say it can't be bound.
+	 */
+	#saving = false
 	/** Taking another device's text in (`liveIncoming`): what changes meanwhile isn't sent back to it. */
 	#takingLive = false
 	/** Hear `liveFile` change (`onLiveFile`), and what they were last told. */
@@ -605,15 +610,19 @@ export class CompanionStore {
 	/* ── Bound live ──────────────────────────────────────────────────────── */
 
 	/**
-	 * The note a pane may be bound live to: the main note, once there is one, every note is whole here, and the
-	 * store is open; null otherwise (no note yet, or waiting for sync's on demand: synced as files then). A companion
-	 * in parts keeps its main note bound (pages 1–50, the header): its parts sync as files.
-	 * → GOTCHA: never let go because the companion split. Sync lets go of a note by writing its live document over
-	 *   the file, and the pass that split it makes the parts before it trims the main note: let go in between, the
-	 *   whole companion came back into the main note, every part's annotations in two notes.
+	 * The note a pane may be bound live to: the main note, when the companion is in it alone, every note is whole
+	 * here, and the store is open; null otherwise (no note yet, in parts, or waiting for sync's on demand: synced as
+	 * files then, the others' pointers still live through the PDF's own presence).
+	 * → GOTCHA: a save that splits the companion makes the parts before it trims the main note, and sync lets go of a
+	 *   note by writing its live document over the file. Let go in between, the whole companion came back into the
+	 *   main note, every part's annotations in two notes. So the main note stays bound until the save is done and its
+	 *   trimmed text is in the live document (`#saving`, `#write`).
+	 * → GOTCHA: a companion in parts is never bound. Bound, a device whose parts were behind (a join arriving live
+	 *   before the parts' deletions) counted them in its own size, split again and sent the trimmed main note to
+	 *   everyone: every annotation past page 50 gone on both devices.
 	 */
 	liveFile(): string | null {
-		if (this.#closed || this.#missing.size) return null
+		if (this.#closed || this.#missing.size || (this.#isSplit() && !this.#saving)) return null
 		return this.#notes.get(mainPart)?.file.path ?? null
 	}
 
@@ -657,13 +666,14 @@ export class CompanionStore {
 		const known = this.#notes.get(mainPart)
 		if (!known || this.#closed) return false
 		if (text !== known.text) {
+			const was = known.text
 			this.#takingLive = true
 			try {
 				this.#take(mainPart, known.file, text)
 			} finally {
 				this.#takingLive = false
 			}
-			this.#queue = this.#queue.then(() => this.#follow(known.file)).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${known.file.path} couldn’t be written with what arrived live`, error))
+			this.#queue = this.#queue.then(() => this.#follow(known.file, was)).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${known.file.path} couldn’t be written with what arrived live`, error))
 		}
 		return this.#pending
 	}
@@ -687,15 +697,17 @@ export class CompanionStore {
 	/**
 	 * Writes the main note's text as the live document gave it into the file, unless the file holds an edit made
 	 * elsewhere (another app): its own change event then merges it, and sends it on.
+	 * @param was - the note's text as this store knew it before what arrived: a file still holding it isn't an edit
+	 *   (a note read from disk and never written here has no `lastWritten` to tell by)
 	 */
-	async #follow(file: TFile): Promise<void> {
+	async #follow(file: TFile, was: string): Promise<void> {
 		// (What's known of the note is replaced as each text is taken: looked up as it is when the write runs.)
 		const at = () => this.#notes.get(mainPart)
 		if (this.#closed || at()?.file !== file) return
 		const current = await this.app.vault.read(file)
 		const known = at()
 		if (!known || known.file !== file || current === known.text) return
-		if (current !== known.lastWritten && !this.#behindLive(mainPart, current)) return
+		if (current !== known.lastWritten && current !== was && !this.#behindLive(mainPart, current)) return
 		await this.app.vault.process(file, (now) => {
 			const latest = at()
 			if (now !== current || !latest || latest.file !== file) return now
@@ -992,9 +1004,20 @@ export class CompanionStore {
 	 * (`#take`), and the next pass writes the merge, so a save never ends with the notes behind what's shown.
 	 */
 	async #write(): Promise<void> {
-		for (let pass = 0; this.#pending && pass < writePasses; pass++) if (!(await this.#writePass())) return
-		// (Changes kept arriving between passes: the next save goes on from what they show.)
-		if (this.#pending) this.#schedule()
+		// (A save that splits a bound companion keeps its main note bound until the save is done: `liveFile`.)
+		this.#saving = this.#links.size > 0 && !this.#isSplit()
+		try {
+			for (let pass = 0; this.#pending && pass < writePasses; pass++) if (!(await this.#writePass())) return
+			// (Changes kept arriving between passes: the next save goes on from what they show.)
+			if (this.#pending) this.#schedule()
+		} finally {
+			// The main note as written (trimmed, if this save split the companion) goes into the live document first:
+			// the binding sends in a microtask queued when the note was written, so before this one. Only then is it
+			// told it may let go.
+			await Promise.resolve()
+			this.#saving = false
+			this.#announceLiveFile()
+		}
 	}
 
 	/**
