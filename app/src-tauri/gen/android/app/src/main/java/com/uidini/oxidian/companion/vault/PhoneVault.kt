@@ -13,6 +13,7 @@ import com.uidini.oxidian.companion.core.CALENDAR_SUB
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.INK_SUB
 import com.uidini.oxidian.companion.core.IN_VAULT_KEY
+import com.uidini.oxidian.companion.core.InVault
 import com.uidini.oxidian.companion.core.LinkState
 import com.uidini.oxidian.companion.core.LinkedVault
 import com.uidini.oxidian.companion.core.NOTE_SUB_PREFIX
@@ -21,10 +22,10 @@ import com.uidini.oxidian.companion.core.VIEW_SUB_PREFIX
 import com.uidini.oxidian.companion.core.copy
 import com.uidini.oxidian.companion.core.dedupedItems
 import com.uidini.oxidian.companion.core.dropTexts
+import com.uidini.oxidian.companion.core.inVault
 import com.uidini.oxidian.companion.core.markDeduped
 import com.uidini.oxidian.companion.core.markerVerdict
 import com.uidini.oxidian.companion.core.pathsWithText
-import com.uidini.oxidian.companion.core.resolvedText
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
@@ -45,6 +46,8 @@ import org.json.JSONObject
 	  texts again, as without a vault (`Core.fetchAll`).
 	→ Only Ink notes' and Note widgets' texts are deduplicated against the vault (`deduped`, `dedupeStored`); the
 	  calendar's and views' notes come without texts while linked, and the event page asks for one when shown.
+	→ KEY: a dropped text whose vault file no longer has its fingerprint (`InVault.Changed`) asks for its
+	  subscription to be fetched whole (`refetchWhole`), once per subscription between fetches.
 */
 object PhoneVault {
     private const val TAG = "OxidianCompanion"
@@ -148,21 +151,57 @@ object PhoneVault {
 
     // ── Texts ──
 
+    /** Subscriptions already asked to be fetched whole since the last fetch (`refetchWhole`). */
+    private val refetching = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * @description A stored item's text: its own, or the vault's while the vault still holds it as dropped (`inVault`);
+     * null otherwise. A dropped text the vault no longer holds has its subscription fetched whole again.
+     * @param subId - the subscription the item is stored in
+     */
+    private fun storedText(context: Context, subId: String, item: JSONObject): String? {
+        item.str("text")?.let { return it }
+        // Only a text dropped as the vault's is looked for there.
+        if (!item.has(IN_VAULT_KEY)) return null
+        val copy = item.str("path")?.let { text(context, it) }
+        return when (val held = inVault(item, copy)) {
+            is InVault.Same -> held.text
+            InVault.Changed -> null.also { refetchWhole(context, subId) }
+            InVault.NotMarked -> null
+        }
+    }
+
+    /**
+     * @description Marks a subscription due for a whole fetch (`full` 0, `SubscriptionChanges.base`) and asks for a
+     * refresh: its texts come back from the server, and are dropped again only where the vault holds them. Once per
+     * subscription until the next fetch (`fetched`), so a widget redrawn meanwhile doesn't ask again.
+     */
+    private fun refetchWhole(context: Context, subId: String) {
+        if (!refetching.add(subId)) return
+        // RECOVER: shown without that text until the fetch; it says why in the log.
+        Log.w(TAG, "[oxidian-companion] a note in $subId changed in the vault on this phone without the server knowing; fetching it again")
+        Core.store.updateIf(Store.SUB_PREFIX + subId) { it.put("full", 0L); true }
+        Background.refreshSoon(context, expedited = false)
+    }
+
+    /** @description A fetch finished: a text that goes missing again may ask for another (`refetchWhole`). */
+    fun fetched() = refetching.clear()
+
     /**
      * @description The Ink notes' texts by file id, from their subscription (stored, or the vault's copy). Empty
      * without one (no vault linked: the calendar's own items carry the texts).
      */
-    fun inkTexts(context: Context): Map<String, String> {
-        val items = Core.items(INK_SUB)
-        if (items.isEmpty()) return emptyMap()
-        val read = { path: String -> text(context, path)?.text }
-        return items.mapNotNull { item -> item.str("fileId")?.let { id -> resolvedText(item, read)?.let { id to it } } }.toMap()
-    }
+    fun inkTexts(context: Context): Map<String, String> =
+        Core.items(INK_SUB).mapNotNull { item -> item.str("fileId")?.let { id -> storedText(context, INK_SUB, item)?.let { id to it } } }.toMap()
 
-    /** @description An item with its text from the vault when its text is there (`IN_VAULT_KEY`); the item itself otherwise. */
-    fun withText(context: Context, item: JSONObject): JSONObject {
-        if (item.str("text") != null || !item.optBoolean(IN_VAULT_KEY)) return item
-        val text = item.str("path")?.let { text(context, it)?.text } ?: return item
+    /**
+     * @description An item with its text from the vault when its text is kept there (`InVault.Same`); the item itself
+     * otherwise.
+     * @param subId - the subscription the item is stored in
+     */
+    fun withText(context: Context, subId: String, item: JSONObject): JSONObject {
+        if (item.str("text") != null) return item
+        val text = storedText(context, subId, item) ?: return item
         return item.copy().put("text", text)
     }
 
@@ -201,7 +240,8 @@ object PhoneVault {
 
     /**
      * @description Drops the texts the calendar's and views' stored answers carry, but for Ink notes' (drawn until the
-     * Ink subscription has them): the vault holds them. For linking while offline; a fetch asks again without texts.
+     * Ink subscription has them): the vault holds them. For linking while offline; a fetch asks again without texts,
+     * or (unlinked meanwhile) whole, with them (`dropTexts`).
      */
     fun dropEventTexts() {
         val settings = readCalendarSettings(Core.calendarsItem()?.optJSONObject("props")?.let(::propsFromJsonObject))

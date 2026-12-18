@@ -8,6 +8,8 @@
 
 	→ KEY: `.oxidian/` never syncs, so the file is this device's own; it says nothing on any other device.
 	→ It is written at every start of sync when it differs, and removed when this device unpairs or is removed.
+	→ GOTCHA: a plugin switched off or deleted can't remove it. The app still checks each text it chose not to keep
+	  against the folder's file, but an event's text it reads from a folder that stopped syncing may be old.
 */
 
 import { PAIRED_FILE, type PairedFile } from '@oxidian/protocol'

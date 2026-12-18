@@ -1,5 +1,8 @@
 package com.uidini.oxidian.companion.vault
 
+import java.security.MessageDigest
+import java.util.Base64
+
 /*
 	──────────────────────────────
 	   Reading the phone's vault: paths
@@ -21,6 +24,23 @@ package com.uidini.oxidian.companion.vault
 
 /** The most bytes of a note read from the vault: an Ink note's text may be 256 KB (the server's own limit), with room. */
 const val MAX_NOTE_BYTES = 512 * 1024
+
+/**
+ * @description A text's fingerprint: SHA-256 of its UTF-8, base64url without padding. What a stored item keeps of a
+ * text it dropped as the vault's (VaultLink.kt), to tell later whether the vault still holds that text.
+ */
+fun textHash(text: String): String =
+    Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
+
+/** A note as the vault holds it. */
+data class VaultText(
+    val text: String,
+    /** When the file last changed, ms since epoch (0 when the storage doesn't say). */
+    val modified: Long,
+) {
+    /** Its fingerprint (`textHash`), worked out once. */
+    val hash: String by lazy { textHash(text) }
+}
 
 /**
  * @description The parts of a note's vault path, or null when it isn't one the app reads: empty, absolute (`/x`,

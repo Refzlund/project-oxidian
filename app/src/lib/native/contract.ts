@@ -156,8 +156,9 @@ export interface NoteItem {
 	path: string
 	properties: Record<string, unknown>
 	/**
-	 * The note's text, when the phone has it: Ink notes and Note widget notes always; other events only without a linked
-	 * vault (`VaultSetup.link`), and never a brought-in calendar's. Ask `noteText` for one that has none.
+	 * The note's text, when the phone has it: Ink notes and Note widget notes whenever it does (read from the linked vault
+	 * when it holds them); other events only without a linked vault (`VaultSetup.link`), and never a brought-in
+	 * calendar's. Ask `noteText` for one that has none.
 	 */
 	text?: string
 	/** The address and coordinates a linked `Location` points to, when the person may read it. */

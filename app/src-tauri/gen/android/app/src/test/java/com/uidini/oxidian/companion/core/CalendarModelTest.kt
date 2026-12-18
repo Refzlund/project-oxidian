@@ -22,6 +22,22 @@ class CalendarModelTest {
         JSONArray(listOf("Start: Start Date, Start", "Repeat: Recurrence", "Location: Place", "Reminders: Alerts")),
     )
 
+    /**
+     * With the vault on the phone linked, the calendar's items come without texts and the Ink notes' texts come from
+     * their own subscription (`Core.inkTexts`): the widgets draw them all the same.
+     */
+    @Test
+    fun anInkNoteWithoutItsTextIsDrawnFromTheInkTexts() {
+        val note = "---\nStart: 2026-12-20\nInk: true\n---\n```oxidian-drawing\n{\"version\":1,\"day\":[100,100]}\n" +
+            "{\"id\":\"s1\",\"type\":\"stroke\",\"x\":1,\"y\":1,\"w\":0,\"h\":0,\"points\":[[0,0,0.5],[5,5,0.5]],\"size\":2}\n```\n"
+        val ink = item("ink", JSONObject().put("Start", "2026-12-20").put("Ink", true))
+        val day = LocalDate.of(2026, 12, 20)
+        assertNull("no text, no drawing", CalendarModel.from(null, listOf(ink)).ink[day])
+        assertEquals(listOf("s1"), CalendarModel.from(null, listOf(ink), inkTexts = mapOf("ink" to note)).ink[day]?.strokes?.map { it.id })
+        // An item's own text wins (no vault linked: the calendar's items carry it).
+        assertEquals(listOf("s1"), CalendarModel.from(null, listOf(ink.put("text", note)), inkTexts = mapOf("ink" to "---\nInk: true\n---\n")).ink[day]?.strokes?.map { it.id })
+    }
+
     @Test
     fun notesAreReadFromTheListedNamesWithTheStandardNamesAsFallback() {
         val model = CalendarModel.from(

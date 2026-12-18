@@ -198,7 +198,8 @@ object Core {
      */
     fun dailyNote(folder: String, format: String): Pair<String, JSONObject?> {
         val path = DailyNote.pathFor(folder, format, java.time.LocalDate.now())
-        return path to items(noteSubId(dailyKey(path))).firstOrNull()?.let { PhoneVault.withText(appContext, it) }
+        val subId = noteSubId(dailyKey(path))
+        return path to items(subId).firstOrNull()?.let { PhoneVault.withText(appContext, subId, it) }
     }
 
     /**
@@ -223,7 +224,7 @@ object Core {
      * @description The stored item of a Note widget's note, or null when it isn't (or is no longer) available. Its
      * text is the vault's when it's kept there (VaultLink.kt).
      */
-    fun noteItem(fileId: String): JSONObject? = items(noteSubId(fileId)).firstOrNull { it.str("fileId") == fileId }?.let { PhoneVault.withText(appContext, it) }
+    fun noteItem(fileId: String): JSONObject? = items(noteSubId(fileId)).firstOrNull { it.str("fileId") == fileId }?.let { PhoneVault.withText(appContext, noteSubId(fileId), it) }
 
     /**
      * @description The Ink notes' texts by file id while the vault on this phone is linked (their own subscription's,
@@ -588,7 +589,9 @@ object Core {
             val written = VaultInstaller.install(appContext, tree, link)
             updateVault { it.installedAt(InstalledVault(written.folder, written.location, written.path, pending.server, pending.vault, System.currentTimeMillis())) }
             // Its texts are read from it once Oxidian there has joined and says so (VaultLink.kt): nothing changes before.
-            if (PhoneVault.keep(appContext, tree)) linkFolder(LinkedVault(tree.toString(), written.folderId, written.folder, written.location, System.currentTimeMillis()))
+            // A folder already linked and in use stays: the new one may never join.
+            val inUse = PhoneVault.state(appContext, fresh = true) == LinkState.LINKED
+            if (!inUse && PhoneVault.keep(appContext, tree)) linkFolder(LinkedVault(tree.toString(), written.folderId, written.folder, written.location, System.currentTimeMillis()))
             sync.withLock {
                 val paired = pairing()?.takeIf { serverOrigin(it.server) == pending.server && it.vaultId == pending.vault }
                 if (paired != null) store.writeJson(Store.PAIRING, paired.copy(vaultName = written.folder).toStored())
@@ -696,8 +699,9 @@ object Core {
 
     /**
      * @description One note's text for a screen (the event page): the stored one; else, while the vault on this phone
-     * is linked, the vault's, or (the vault lacks the note, or holds a copy older than the server's version) the
-     * server's, fetched for this once and not kept. Without a linked vault, only what is stored, as before.
+     * is linked, the vault's, or (the vault lacks the note, holds only its properties, or is behind the server's
+     * version: `vaultCopyServing`) the server's, fetched for this once and not kept. Without a linked vault, only what
+     * is stored, as before.
      * @param fileId - the note's id
      * @returns `{text}`, null when there is none to show
      */
@@ -718,7 +722,7 @@ object Core {
         if (PhoneVault.reader(appContext) == null) return null
         val path = item.str("path") ?: return null
         val copy = PhoneVault.text(appContext, path)
-        if (copy != null && vaultCopyServes(item, copy.modified)) return copy.text
+        vaultCopyServing(item, copy)?.let { return it }
         val fromServer = try {
             serverText(path)
         } catch (e: ApiError) {
@@ -879,7 +883,7 @@ object Core {
             async { fetch(calendarAsked) },
             async { fetch(basesSpec(zone)) },
         )
-        inkAsked?.let { requests += async { fetch(it) } }
+        inkAsked?.let { requests += async { fetchInk(it) } }
         for (spec in viewsAsked) requests += async { fetchView(spec) }
         // One request per subscription: two widgets on one note (even under two stored paths, after a rename
         // this phone hasn't seen) share its subscription, and two requests for it would race on its record.
@@ -900,7 +904,7 @@ object Core {
         // Changed folders or lists in the Calendars note just fetched re-register the calendar now.
         val calendarNow = calendarSpecNow()
         if (!sameSpec(calendarAsked, calendarNow)) fetch(calendarNow)
-        inkSpecNow()?.let { inkNow -> if (!sameSpec(inkAsked, inkNow)) fetch(inkNow) }
+        inkSpecNow()?.let { inkNow -> if (!sameSpec(inkAsked, inkNow)) fetchInk(inkNow) }
         // A view chosen, edited or brought in by the bases or Calendars note just fetched.
         val viewsNow = viewSpecsNow()
         dropSubscriptions { id -> id.startsWith(VIEW_SUB_PREFIX) && viewsNow.none { it.getString("id") == id } }
@@ -909,6 +913,22 @@ object Core {
         dropSubscriptions { id -> id.startsWith(NOTE_SUB_PREFIX) && id !in keep }
         // Texts kept because the vault hadn't caught up, which it has since.
         if (linked) PhoneVault.dedupeStored(appContext)
+        PhoneVault.fetched()
+    }
+
+    /**
+     * @description Fetches the Ink notes subscription. One the server refuses (the device already has its 50
+     * subscriptions, `fetchView`'s refusals) doesn't stop the sync: the drawings it would bring are missing meanwhile,
+     * and the next fetch asks again.
+     */
+    private fun fetchInk(spec: JSONObject) {
+        try {
+            fetch(spec)
+        } catch (e: ApiError) {
+            if (e.code !in VIEW_REFUSALS) throw e
+            // REPORT: the drawings stay off the calendar until a subscription is freed (a Note widget removed).
+            Log.e(TAG, "[oxidian-companion] the server refused the Ink notes subscription (${e.code})", e)
+        }
     }
 
     /**
@@ -1231,15 +1251,16 @@ object Core {
     /** @description The vault's text of a Note widget's note whose text is kept there (`IN_VAULT_KEY`); null otherwise. */
     private fun vaultBackedText(fileId: String): String? {
         for (name in store.names(Store.SUB_PREFIX + NOTE_SUB_PREFIX)) {
-            val item = items(name.removePrefix(Store.SUB_PREFIX)).firstOrNull { it.str("fileId") == fileId && it.optBoolean(IN_VAULT_KEY) } ?: continue
-            return PhoneVault.withText(appContext, item).str("text")
+            val subId = name.removePrefix(Store.SUB_PREFIX)
+            val item = items(subId).firstOrNull { it.str("fileId") == fileId && it.has(IN_VAULT_KEY) } ?: continue
+            return PhoneVault.withText(appContext, subId, item).str("text")
         }
         return null
     }
 
     /** @description An item without its text (it's the vault's) given `text`, so an edit can be shown on it. */
     private fun withVaultText(item: JSONObject, text: String?): JSONObject =
-        if (text == null || item.str("text") != null || !item.optBoolean(IN_VAULT_KEY)) item else item.copy().put("text", text).apply { remove(IN_VAULT_KEY) }
+        if (text == null || item.str("text") != null || !item.has(IN_VAULT_KEY)) item else item.copy().put("text", text).apply { remove(IN_VAULT_KEY) }
 
     /** @description A fresh command id: 16 random bytes, base64url (22 characters). */
     private fun newCommandId(): String {

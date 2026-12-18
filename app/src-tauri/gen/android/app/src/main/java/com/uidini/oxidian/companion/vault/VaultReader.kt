@@ -12,13 +12,6 @@ import java.io.IOException
 /** The linked folder can't be read at all: the permission or the folder is gone. */
 class VaultUnreadable(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** A note as the vault holds it. */
-data class VaultText(
-    val text: String,
-    /** When the file last changed, ms since epoch. */
-    val modified: Long,
-)
-
 /**
  * Reads notes from the vault folder on this phone through the Storage Access Framework, with the read permission
  * the person gave once (no storage permission). Finding a note by path is `locate` (VaultPaths.kt).
@@ -35,8 +28,8 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
     /** Folder listings by document id, with when they were made. */
     private val listings = HashMap<String, Pair<Long, List<VaultEntry>>>()
 
-    /** Texts by document id, with the time and size they were read at; least recently used first. */
-    private val texts = LinkedHashMap<String, Triple<Long, Long, String>>(16, 0.75f, true)
+    /** Texts by document id, with the size they were read at (the time is the text's own); least recently used first. */
+    private val texts = LinkedHashMap<String, Pair<Long, VaultText>>(16, 0.75f, true)
     private var cachedChars = 0L
 
     /** @description A document's address within the granted tree. */
@@ -110,11 +103,14 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
     /** @description Forgets the listings, so the next read sees the folder as it is now. */
     fun forgetListings() = synchronized(lock) { listings.clear() }
 
-    /** @description One file's text, from memory while its time and size are as read. */
+    /**
+     * @description One file's text, from memory while its time and size are as read. A storage that doesn't say when a
+     * file changed (0) is read every time: nothing would tell its kept text is old.
+     */
     private fun readEntry(entry: VaultEntry): VaultText? {
         if (entry.size > MAX_NOTE_BYTES) return null
         synchronized(lock) {
-            texts[entry.id]?.takeIf { it.first == entry.modified && it.second == entry.size }?.let { return VaultText(it.third, entry.modified) }
+            texts[entry.id]?.takeIf { entry.modified != 0L && it.second.modified == entry.modified && it.first == entry.size }?.let { return it.second }
         }
         val bytes = try {
             guarded { resolver.openInputStream(uri(entry.id)) }?.use { input ->
@@ -137,18 +133,18 @@ class VaultReader(private val resolver: ContentResolver, private val tree: Uri, 
             android.util.Log.w(TAG, "[oxidian-companion] couldn't read a note from the vault on this phone", e)
             return null
         }
-        val text = String(bytes, Charsets.UTF_8)
+        val read = VaultText(String(bytes, Charsets.UTF_8), entry.modified)
         synchronized(lock) {
-            texts.remove(entry.id)?.let { cachedChars -= it.third.length }
-            texts[entry.id] = Triple(entry.modified, entry.size, text)
-            cachedChars += text.length
+            texts.remove(entry.id)?.let { cachedChars -= it.second.text.length }
+            texts[entry.id] = entry.size to read
+            cachedChars += read.text.length
             val oldest = texts.entries.iterator()
             while (cachedChars > MAX_CACHED_CHARS && oldest.hasNext()) {
-                cachedChars -= oldest.next().value.third.length
+                cachedChars -= oldest.next().value.second.text.length
                 oldest.remove()
             }
         }
-        return VaultText(text, entry.modified)
+        return read
     }
 
     /** @description Runs a storage call, turning a refused permission into `VaultUnreadable`. */

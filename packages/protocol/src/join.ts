@@ -71,8 +71,9 @@ export const JOIN_FILE = '.oxidian/join.json';
  *
  * The phone app reads it before reading note texts from a vault folder on the same phone, and reads that folder only
  * while it names the app's own server, vault and person (app VaultLink.kt).
- * → KEY: written at every start of sync (when it differs) and removed when this device unpairs or is removed, so a
- *   folder that no longer syncs stops vouching for itself.
+ * → KEY: written at every start of sync (when it differs) and removed when this device unpairs or is removed.
+ * → GOTCHA: a plugin switched off or deleted leaves it behind. The app still checks each text it chose not to keep
+ *   against the folder's file, but an event's text it reads from a folder that stopped syncing may be old.
  */
 export const PAIRED_FILE = '.oxidian/paired.json';
 

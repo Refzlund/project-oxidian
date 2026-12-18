@@ -228,8 +228,9 @@ class CalendarModel(
          * @description The stamp the calendar is cached by: every file it's read from (the Calendars note's, the
          * calendar's, the bases' and the Ink notes' subscriptions, the prefs with the calendar shown, and every view
          * subscription), so a change to any reads it again.
-         * → NOTE: an Ink note read from the vault on this phone isn't in it: a drawing changes in the vault only
-         *   with a change the Ink subscription is told of too (VaultLink.kt).
+         * → NOTE: an Ink note read from the vault on this phone isn't in it. A drawing changed elsewhere reaches the Ink
+         *   subscription with its text; one the vault's Oxidian changed alone (a placeholder, a deletion) makes that
+         *   subscription due for a whole fetch, which writes it (`PhoneVault.refetchWhole`).
          * @param viewFiles - the stored view subscriptions' file names (`sub-v-…`)
          * @param stampOf - a stored file's stamp (`Store.stamp`)
          */

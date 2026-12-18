@@ -4,6 +4,8 @@ import com.uidini.oxidian.calendar.DEFAULT_NAMES
 import com.uidini.oxidian.calendar.Field
 import com.uidini.oxidian.calendar.propertyNames
 import com.uidini.oxidian.calendar.viewSubscription
+import com.uidini.oxidian.companion.vault.VaultText
+import com.uidini.oxidian.companion.vault.textHash
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -85,7 +87,7 @@ class VaultLinkTest {
         val now = 10_000_000L
         val record = SubscriptionChanges.wholeRecord(JSONObject().put("id", "n-x"), 7, JSONArray(), now, queueEmpty = true)
         assertEquals(7L, SubscriptionChanges.base(record, true, now))
-        markDeduped(record.put("items", JSONArray().put(JSONObject().put("fileId", "a").put("path", "A.md").put(IN_VAULT_KEY, true))))
+        markDeduped(record.put("items", JSONArray().put(JSONObject().put("fileId", "a").put("path", "A.md").put(IN_VAULT_KEY, textHash("a")))))
         assertTrue(record.getBoolean(DEDUPED_KEY))
         // Linked: changes only, as before.
         assertEquals(7L, SubscriptionChanges.base(record, true, now, vaultReadable = true))
@@ -108,9 +110,9 @@ class VaultLinkTest {
         val vault = mapOf("Lists/Groceries.md" to "- [ ] milk\n", "Lists/Todo.md" to "- [ ] call\n")
         val out = dedupedItems(items, vault)
         val byId = (0 until out.length()).associate { out.getJSONObject(it).getString("fileId") to out.getJSONObject(it) }
-        // The vault's copy is the same: read from there.
+        // The vault's copy is the same: read from there, while the vault's file still has that text's fingerprint.
         assertFalse(byId.getValue("same").has("text"))
-        assertTrue(byId.getValue("same").getBoolean(IN_VAULT_KEY))
+        assertEquals(textHash("- [ ] milk\n"), byId.getValue("same").getString(IN_VAULT_KEY))
         // The vault hasn't caught up (a tick made elsewhere, or by this phone), or lacks the note: the server's is kept.
         assertEquals("- [x] call\n", byId.getValue("behind").getString("text"))
         assertFalse(byId.getValue("behind").has(IN_VAULT_KEY))
@@ -135,26 +137,42 @@ class VaultLinkTest {
         assertFalse(markDeduped(record).has(DEDUPED_KEY))
     }
 
+    /**
+     * A dropped text is the vault's only while the vault's file is still exactly that text: the phone's Oxidian turns
+     * an "On demand" note into a placeholder of its properties, or deletes a "Not on this device" one, with no change
+     * the server knows of.
+     */
     @Test
-    fun aTextIsTheStoredOneElseTheVaultsWhenItIsThere() {
-        val vault = mapOf("A.md" to "from the vault")
-        assertEquals("stored", resolvedText(item("a", "A.md", "stored"), vault::get))
-        assertEquals("from the vault", resolvedText(item("a", "A.md").put(IN_VAULT_KEY, true), vault::get))
-        // Not linked (nothing to read), or the vault lost it: no text, as an item that never had one.
-        assertNull(resolvedText(item("a", "A.md").put(IN_VAULT_KEY, true)) { null })
-        // An item that came without a text (a properties-only answer) isn't read from the vault here.
-        assertNull(resolvedText(item("a", "A.md"), vault::get))
+    fun aDroppedTextIsReadFromTheVaultOnlyWhileTheVaultStillHoldsIt() {
+        val text = "---\nInk: true\n---\n```oxidian-drawing\n{\"version\":1}\n```\n"
+        val marked = dedupedItems(JSONArray().put(item("a", "Calendar/Ink/2026-12-18.md", text)), mapOf("Calendar/Ink/2026-12-18.md" to text)).getJSONObject(0)
+        assertEquals(InVault.Same(text), inVault(marked, VaultText(text, 1)))
+        // A placeholder (only the properties), a newer edit made in Obsidian here, a deleted file: fetched again.
+        assertEquals(InVault.Changed, inVault(marked, VaultText("---\nInk: true\n---\n", 2)))
+        assertEquals(InVault.Changed, inVault(marked, VaultText(text + "more", 3)))
+        assertEquals(InVault.Changed, inVault(marked, null))
+        // A text that wasn't dropped is the item's own business.
+        assertEquals(InVault.NotMarked, inVault(item("b", "B.md", "own"), VaultText("own", 1)))
+        assertEquals(InVault.NotMarked, inVault(item("c", "C.md"), null))
     }
 
     @Test
     fun linkingDropsTheCalendarsTextsButInkNotesUntilTheirOwnSubscriptionHasThem() {
-        val record = JSONObject().put(
-            "items",
+        // A real clock: `full` 0 reads as a whole fetch more than a day ago.
+        val now = 1_797_000_000_000L
+        val record = SubscriptionChanges.wholeRecord(
+            JSONObject().put("id", CALENDAR_SUB),
+            3,
             JSONArray()
                 .put(item("event", "Calendar/Dentist.md", "Bring the card"))
                 .put(item("ink", "Calendar/Ink/2026-12-18.md", "ink data").put("props", JSONObject().put("Ink", true))),
+            now,
+            queueEmpty = true,
         )
+        assertEquals("fetched whole just now: changes only, next", 3L, SubscriptionChanges.base(record, true, now))
         assertTrue(dropTexts(record) { it.getJSONObject("props").optBoolean("Ink") })
+        // Due for a whole fetch: unlinked meanwhile, the next fetch brings the texts back rather than only changes.
+        assertNull(SubscriptionChanges.base(record, true, now))
         val items = record.getJSONArray("items")
         assertFalse(items.getJSONObject(0).has("text"))
         assertEquals("ink data", items.getJSONObject(1).getString("text"))
@@ -164,18 +182,35 @@ class VaultLinkTest {
     // ── When the server's text is fetched instead ──
 
     @Test
-    fun theVaultsCopyIsShownOnlyWhenItIsntBehindTheServer() {
+    fun theVaultsCopyOfAnEventIsShownOnlyWhenItHasABodyAndIsntBehindTheServer() {
+        val body = "---\nStart: 2026-12-18\n---\nBring the card\n"
         // An event fetched without its text: the vault's copy must be no older than the server's version.
         val event = item("e", "Calendar/Dentist.md", mtime = 5_000)
-        assertTrue(vaultCopyServes(event, 5_000))
-        assertTrue(vaultCopyServes(event, 9_000))
-        assertFalse("the vault hasn't caught up: the server's is fetched", vaultCopyServes(event, 4_999))
-        assertFalse("the vault lacks the note: the server's is fetched", vaultCopyServes(event, null))
-        // A text dropped because the vault held it exactly: the vault's copy is it, or newer.
-        assertTrue(vaultCopyServes(item("n", "Lists/Groceries.md", mtime = 9_000).put(IN_VAULT_KEY, true), 1))
+        assertEquals(body, vaultCopyServing(event, VaultText(body, 5_000)))
+        assertEquals(body, vaultCopyServing(event, VaultText(body, 9_000)))
+        assertNull("the vault hasn't caught up: the server's is fetched", vaultCopyServing(event, VaultText(body, 4_999)))
+        assertNull("the vault lacks the note: the server's is fetched", vaultCopyServing(event, null))
+        // "On demand" on the phone: a placeholder holds only the properties, freshly written. The server can tell it
+        // from a note that is only properties; the phone can't.
+        assertNull(vaultCopyServing(event, VaultText("---\nStart: 2026-12-18\n---\n", 9_000)))
+        // A text dropped because the vault held it: the vault's copy while it still is that text, else the server's.
+        val widget = dedupedItems(JSONArray().put(item("n", "Lists/Groceries.md", "- [ ] milk", mtime = 9_000)), mapOf("Lists/Groceries.md" to "- [ ] milk")).getJSONObject(0)
+        assertEquals("- [ ] milk", vaultCopyServing(widget, VaultText("- [ ] milk", 1)))
+        assertNull(vaultCopyServing(widget, VaultText("- [x] milk", 1)))
         // No server time known: the vault's copy is taken.
-        assertTrue(vaultCopyServes(JSONObject().put("path", "A.md"), 1))
+        assertEquals(body, vaultCopyServing(JSONObject().put("path", "A.md"), VaultText(body, 1)))
         assertTrue(vaultCopyIsCurrent(1, null))
+    }
+
+    @Test
+    fun aNoteHasABodyWhenAnythingFollowsItsProperties() {
+        assertFalse(hasBody("---\nStart: 2026-12-18\n---\n"))
+        assertFalse(hasBody("---\r\nStart: 2026-12-18\r\n---\r\n  \r\n"))
+        assertFalse(hasBody(""))
+        assertTrue(hasBody("---\nStart: 2026-12-18\n---\nBring the card"))
+        assertTrue(hasBody("No properties, just text"))
+        // An unclosed block isn't properties.
+        assertTrue(hasBody("---\nnot closed"))
     }
 
     @Test
