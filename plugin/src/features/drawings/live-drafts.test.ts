@@ -217,3 +217,77 @@ describe('a host’s own space (a PDF: a page and a spot on it)', () => {
 		expect(drawingDraftOf({ g: 'move', anchor: ['a', 1, 2], dx: 3, dy: 4 }, pages)).toBeNull()
 	})
 })
+
+describe('another device’s draft, however it’s made, never breaks this one', () => {
+	const doc = [rect('a'), line('l', [[0, 0], [9, 9]])]
+
+	test('every field is checked before anything uses it: text and names words, numbers finite, points numbers', () => {
+		const good = { g: 'text', put: [rect('a', { text: 'Hi', fontSize: 20 })], gone: [] }
+		expect(drawingDraftOf(good)).not.toBeNull()
+		for (const bad of [
+			{ text: 42 },
+			{ text: { toString: 1 } },
+			{ name: ['x'] },
+			{ fontSize: '20px' },
+			{ angle: 'turn' },
+			{ stroke: 3 },
+			{ groups: 'g' },
+			{ locked: 'yes' },
+			{ crop: [0, 0, 'x', 1] },
+			{ bind: { x: 3 } }
+		])
+			expect({ bad, read: drawingDraftOf({ g: 'text', put: [{ ...rect('a'), ...bad }], gone: [] }) }).toEqual({ bad, read: null })
+		for (const points of [[[0, 'x']], [0, 1], [[0]], [[0, 0, 0, 0, 0]], 'pts'])
+			expect({ points, read: drawingDraftOf({ g: 'path', put: [{ ...line('l', [[0, 0]]), points }], gone: [] }) }).toEqual({ points, read: null })
+		expect(drawingDraftOf({ g: 'path', put: [{ ...line('l', [[0, 0]]), start: { id: 3 } }], gone: [] })).toBeNull()
+	})
+
+	test('a host’s space that throws converting what arrived: no preview, no throw', () => {
+		const throwing: SharedSpace = { ...worldSpace, kind: 'pdf', elementsIn: () => { throw new TypeError('page of undefined') } }
+		expect(drawingDraftOf({ g: 'text', put: [rect('a')], gone: [] }, throwing)).toBeNull()
+	})
+
+	test('an embed, a picture or a PDF part in another’s preview is drawn as a placeholder: its address is never loaded', () => {
+		const embed = { ...rect('e'), type: 'embed', src: 'https://example.invalid/track', caption: 'x' } as DrawingElement
+		const picture = { ...rect('p'), type: 'image', src: 'https://example.invalid/pixel.png' } as DrawingElement
+		const pdf = { ...rect('d'), type: 'pdf', link: 'Secret.pdf' } as DrawingElement
+		const p = previewOf(frame(draft({ g: 'create', put: [embed, picture, pdf], gone: [] })), null, [], [])!
+		const shown = withPreviews([], [p], new Set())!.elements
+		expect(shown.map((el) => el.type)).toEqual(['rectangle', 'rectangle', 'rectangle'])
+		for (const el of shown) expect(JSON.stringify(el)).not.toMatch(/example\.invalid|Secret\.pdf/)
+		expect(shown[0]).toMatchObject({ id: 'e', x: 0, y: 0, w: 100, h: 50 })
+	})
+
+	test('fuzz: thousands of bodies, broken every way, through every step a frame takes, never throw', () => {
+		let seed = 7
+		const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+		const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]
+		const junk = (): unknown => pick([null, undefined, 0, -1, 1e308, 'x', '', true, [], {}, [[1, 'a']], { id: 3 }, [null], { __proto__: null }, Number.MAX_SAFE_INTEGER])
+		const base: DrawingElement[] = [rect('a'), line('l', [[0, 0], [9, 9]]), stroke('s', 4), rect('t', { type: 'text', text: 'Hi' }), { ...rect('e'), type: 'embed', src: 'x' } as DrawingElement]
+		const mutate = (el: DrawingElement): unknown => {
+			const out: Record<string, unknown> = { ...el }
+			const keys = [...Object.keys(out), 'text', 'name', 'points', 'angle', 'fontSize', 'start', 'end', 'groups', 'crop', 'bind', 'labelAt', 'size']
+			for (let i = 0; i < 1 + Math.floor(random() * 3); i++) out[pick(keys)] = junk()
+			return random() < 0.2 ? junk() : out
+		}
+		let accepted = 0
+		for (let i = 0; i < 3000; i++) {
+			const g = pick(['move', 'resize', 'text', 'stroke', 'erase', 'nope', 5])
+			const body: unknown =
+				random() < 0.15
+					? junk()
+					: g === 'move'
+						? { g, anchor: random() < 0.5 ? ['a', junk(), 1] : ['a', 1, 1], dx: random() < 0.8 ? 3 : junk(), dy: 1 }
+						: { g, put: Array.from({ length: Math.floor(random() * 4) }, () => (random() < 0.5 ? mutate(pick(base)) : pick(base))), gone: random() < 0.8 ? ['a'] : junk() }
+			const a = draft(body, 0)
+			const b = draft(body, 100)
+			const read = drawingDraftOf(body)
+			if (read) accepted++
+			const p = previewOf(frame(a, b, random()), random() < 0.5 ? [1, 2, 3, 4] : null, ['a'], doc)
+			if (p) withPreviews(doc, [p], new Set())
+			new DraftHandoff().arrived(1, frame(draft(body, 0, 'dropped'), null, 0, true), doc)
+		}
+		// (Some were valid all along: the checks don't refuse everything.)
+		expect(accepted).toBeGreaterThan(100)
+	})
+})

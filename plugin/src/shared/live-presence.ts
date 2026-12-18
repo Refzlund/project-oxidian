@@ -62,6 +62,15 @@ const maxSnapshots = 12
 /** A draft bigger than this (as JSON) goes without its body: a view keeps its drafts well under it. */
 export const maxDraftChars = 120_000
 
+/**
+ * The numbers drafts and runs of motion are given (`Draft.seq`, `Motion.seq`): one count for every publisher in this
+ * window, started from the time it was loaded. Receivers keep what they've finished with by number for as long as
+ * this awareness client is there, and a note's awareness outlives a publisher (a second pane, a view bound again,
+ * a level change): a count per publisher would start at 1 again and have its drafts taken for finished ones.
+ */
+let lastSeq = Date.now()
+const nextSeq = () => ++lastSeq
+
 /** The clock a publisher is timed by: the real one, or a test's. */
 export interface PresenceClock {
 	/** Now, in ms (any origin; the receivers measure the gap). */
@@ -154,10 +163,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let moving = false
 
 	let open: OpenDraft | null = null
-	let draftSeq = 0
 
 	const draftKey = (d: OpenDraft | null) => (d ? `${d.seq}|${d.state}|${d.t}` : '')
-	const opened = (body: unknown, now: number, state: Draft['state'] = 'held'): OpenDraft => ({ seq: ++draftSeq, t: Math.round(now), body, json: JSON.stringify(body) ?? 'null', state, droppedAt: now })
+	const opened = (body: unknown, now: number, state: Draft['state'] = 'held'): OpenDraft => ({ seq: nextSeq(), t: Math.round(now), body, json: JSON.stringify(body) ?? 'null', state, droppedAt: now })
 
 	/** Reads what's in hand: a draft opens, changes, or (gone without a drop or a cancel) ends. */
 	const readDraft = (now: number) => {
@@ -243,7 +251,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 				// (A new run: what's waiting goes with the last one, so no sample crosses from one run to the other.)
 				if (moving && (samples.length || latest)) send()
 				moving = true
-				motionSeq++
+				motionSeq = nextSeq()
 				tail = []
 			}
 			const sample = [Math.round(now), ...values.map(hundredths)]
@@ -360,6 +368,8 @@ export class PeerTimeline {
 
 	/** @description What arrived from them at `now` (this side's clock). */
 	take(now: number, peer: Pick<Peer, 'motion' | 'draft'>): void {
+		// (Not heard from in a while: what was held was hidden, and isn't kept as dropped if something else follows.)
+		const quiet = now - this.#heard > draftTimeoutMs
 		this.#heard = now
 		const at = Math.max(peer.motion?.at ?? -Infinity, peer.draft?.at ?? -Infinity)
 		if (Number.isFinite(at)) {
@@ -371,7 +381,7 @@ export class PeerTimeline {
 			this.#gap = Math.min(...this.#gaps)
 		}
 		if (peer.motion) this.#takeMotion(peer.motion)
-		this.#takeDraft(now, peer.draft ?? null)
+		this.#takeDraft(now, peer.draft ?? null, quiet)
 	}
 
 	#reset() {
@@ -393,7 +403,7 @@ export class PeerTimeline {
 		this.#samples.sort((a, b) => a.t - b.t)
 	}
 
-	#takeDraft(now: number, draft: Draft | null) {
+	#takeDraft(now: number, draft: Draft | null, quiet: boolean) {
 		const current = this.#held.at(-1)
 		if (!draft) {
 			// Given up (or a heartbeat lost to a newer state without one): gone at once.
@@ -405,7 +415,9 @@ export class PeerTimeline {
 		if (current && current.seq !== draft.seq) {
 			// A new draft with no word of how the last ended (its drop went out with a state overwritten before it was
 			// sent): kept as dropped, which costs at most `dropLingerMs` of a preview that's already in the note.
-			this.#lingering.set(current.seq, { snapshots: this.#held, since: now })
+			// Not one hidden by a silence (it may have been given up meanwhile): that goes.
+			if (quiet) this.#finished.add(current.seq)
+			else this.#lingering.set(current.seq, { snapshots: this.#held, since: now })
 			this.#held = []
 		}
 		if (draft.state === 'dropped') {
@@ -457,11 +469,9 @@ export class PeerTimeline {
 		}
 		const held = this.#held
 		if (held.length) {
-			if (now - this.#heard > draftTimeoutMs) {
-				// Not heard of in a while: they went away mid-gesture. What they had in hand goes.
-				this.#finished.add(held[0].seq)
-				this.#held = []
-			} else {
+			// Not heard of in a while: they went away mid-gesture, or the network stalled. Hidden, not finished with: if
+			// they're heard from again with it still in hand, it shows again.
+			if (now - this.#heard <= draftTimeoutMs) {
 				let behind = 0
 				while (behind < held.length - 1 && held[behind + 1].t < at - keepBehindMs) behind++
 				if (behind) held.splice(0, behind)
@@ -489,9 +499,13 @@ export class PeerTimeline {
 		return (this.#held.at(-1)?.t ?? -Infinity) > at
 	}
 
-	/** @description When a held draft, if nothing more arrives, times out (this side's clock); null with none held. */
-	quietUntil(): number | null {
-		return this.#held.length ? this.#heard + draftTimeoutMs : null
+	/**
+	 * @description When a held draft, if nothing more arrives, times out (this side's clock); null with none held, or
+	 *   one already timed out at `now` (hidden until they're heard from again).
+	 */
+	quietUntil(now: number): number | null {
+		const until = this.#heard + draftTimeoutMs
+		return this.#held.length && until >= now ? until : null
 	}
 }
 
@@ -541,6 +555,8 @@ export class PeerPlayback {
 	#stopped = false
 	/** Everyone else, as of the latest update (read again only when the awareness changes, not every frame). */
 	#peers: Peer[] = []
+	/** People whose drafts the view couldn't draw: left out (their pointer still shown) until they send something new. */
+	#refused = new Set<number>()
 	readonly #onUpdate: (change: { added: number[]; updated: number[]; removed: number[] }) => void
 
 	constructor(
@@ -561,11 +577,14 @@ export class PeerPlayback {
 				let timeline = this.#timelines.get(id)
 				if (!timeline) this.#timelines.set(id, (timeline = new PeerTimeline()))
 				timeline.take(now, peerOf(id, state))
+				// (Something new from them: drawn again, even if what they sent before couldn't be.)
+				this.#refused.delete(id)
 			}
 			for (const id of removed) {
 				if (id === own) continue
 				theirs = true
 				this.#timelines.delete(id)
+				this.#refused.delete(id)
 			}
 			if (!theirs) return
 			this.#peers = peersOf(this.awareness)
@@ -594,10 +613,39 @@ export class PeerPlayback {
 		const frames: PeerFrame[] = []
 		for (const peer of this.#peers) {
 			const timeline = this.#timelines.get(peer.id)
-			frames.push({ peer, point: timeline?.pointAt(now) ?? null, drafts: timeline?.draftsAt(now) ?? [] })
+			const drafts = this.#refused.has(peer.id) ? [] : (timeline?.draftsAt(now) ?? [])
+			frames.push({ peer, point: timeline?.pointAt(now) ?? null, drafts })
 		}
-		this.onFrame(frames)
-		this.#next(now)
+		try {
+			this.#show(frames)
+		} finally {
+			// (Whatever happened, playback goes on: a frame that failed must not stop everyone else's.)
+			this.#next(now)
+		}
+	}
+
+	/**
+	 * Hands the frames to the view. A draft it can't draw (another device's, so nothing this side controls) is
+	 * that person's alone: it's found by trying each person's on their own, reported once, and left out until they
+	 * send something new; everyone else is drawn as usual.
+	 */
+	#show(frames: PeerFrame[]) {
+		try {
+			this.onFrame(frames)
+			return
+		} catch (error) {
+			for (const frame of frames) {
+				if (!frame.drafts.length) continue
+				try {
+					this.onFrame([frame])
+				} catch {
+					this.#refused.add(frame.peer.id)
+					// REPORT: another device's draft broke the view; theirs is left out, the rest go on.
+					console.error(`[Oxidian] Live presence: what ${frame.peer.name} has in hand couldn't be shown, so it's left out`, error)
+				}
+			}
+		}
+		this.onFrame(frames.map((frame) => (this.#refused.has(frame.peer.id) ? { ...frame, drafts: [] } : frame)))
 	}
 
 	#next(now: number) {
@@ -611,7 +659,7 @@ export class PeerPlayback {
 			})
 			return
 		}
-		const quiet = timelines.map((t) => t.quietUntil()).filter((at): at is number => at !== null)
+		const quiet = timelines.map((t) => t.quietUntil(now)).filter((at): at is number => at !== null)
 		if (quiet.length) this.#stopLater = this.clock.later(() => this.render(), Math.max(0, Math.min(...quiet) - now) + 1)
 	}
 

@@ -27,7 +27,7 @@
 
 import { hundredths, lerpValues, type DraftFrame, type PeerFrame } from '../../shared/live-presence'
 import { movingIds, moveBy } from './edit'
-import { isElement, isPath, isStroke, type DrawingElement } from './model'
+import { isElement, isPath, isStroke, type BoxElement, type DrawingElement } from './model'
 import { placeIn, worldSpace, type SharedSpace } from './presence'
 import { keepBound } from './values'
 
@@ -153,11 +153,71 @@ function check(b: Record<string, unknown>, space: SharedSpace): DrawingDraftBody
 		if (!finite(b.dx) || !finite(b.dy)) return null
 		return { g: 'move', anchor: [a[0], a[1], a[2]], dx: b.dx, dy: b.dy }
 	}
-	const put = space.elementsIn(b.put)
-	if (!put || !Array.isArray(b.gone) || put.length > maxDraftElements || b.gone.length > maxGone) return null
-	if (!put.every((el) => isElement(el) && !(Array.isArray((el as { points?: unknown[] }).points) && (el as { points: unknown[] }).points.length > maxDraftPoints))) return null
-	if (!b.gone.every((id) => typeof id === 'string')) return null
+	if (!Array.isArray(b.gone) || b.gone.length > maxGone || !b.gone.every((id) => typeof id === 'string')) return null
+	let put: unknown
+	try {
+		put = space.elementsIn(b.put)
+	} catch {
+		// RECOVER: another device's draft the host's space can't read (`SharedSpace.elementsIn` should check before it
+		// converts; this is the backstop): no preview, as for any other draft that doesn't check out.
+		return null
+	}
+	if (!Array.isArray(put) || put.length > maxDraftElements || !put.every(isDraftElement)) return null
 	return { g: b.g as DraftGesture, put, gone: b.gone as string[] }
+}
+
+/** Fields a draft's element may have, by the type each must be: every one is checked before anything reads it. */
+const stringFields = ['text', 'name', 'stroke', 'fill', 'textColor', 'src', 'link', 'icon', 'plot', 'caption', 'linkTo', 'align', 'valign', 'strokeStyle', 'route', 'labelStyle', 'labelFill', 'startHead', 'endHead', 'brush', 'thread']
+const numberFields = ['angle', 'strokeWidth', 'flow', 'opacity', 'fontSize', 'radius', 'labelAt', 'size', 'arcFrom', 'arcSweep', 'zoom']
+const booleanFields = ['autoSize', 'locked', 'sticky', 'closed', 'jump', 'avoid', 'pressure', 'highlighter', 'arcOpen', 'border', 'header']
+
+const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const finiteList = (v: unknown, min: number, max: number) => Array.isArray(v) && v.length >= min && v.length <= max && v.every(finite)
+
+/** An attachment of a line's end: to an id, maybe at a spot on it. */
+function isAttachment(v: unknown): boolean {
+	if (v === undefined) return true
+	if (!plainObject(v) || typeof v.id !== 'string') return false
+	return (v.at === undefined || finiteList(v.at, 2, 2)) && (v.along === undefined || finite(v.along))
+}
+
+/**
+ * @description Whether another device's element can be drawn here as it is: an element (`isElement`), and every field
+ *   the editor reads of the type it reads it as: words, finite numbers, true or false, points of 2 to 4 finite
+ *   numbers (at most `maxDraftPoints`), attachments, groups, a crop, bindings. `isElement` alone checks only what a
+ *   note must have to be read at all; a preview is drawn the moment it arrives, so it's checked in full.
+ */
+export function isDraftElement(value: unknown): value is DrawingElement {
+	if (!isElement(value)) return false
+	const el = value as unknown as Record<string, unknown>
+	const has = (key: string) => el[key] !== undefined
+	if (stringFields.some((key) => has(key) && typeof el[key] !== 'string')) return false
+	if (numberFields.some((key) => has(key) && !finite(el[key]))) return false
+	if (booleanFields.some((key) => has(key) && typeof el[key] !== 'boolean')) return false
+	if (has('points') && !(Array.isArray(el.points) && el.points.length <= maxDraftPoints && el.points.every((p) => finiteList(p, 2, 4)))) return false
+	if (has('groups') && !(Array.isArray(el.groups) && el.groups.every((g) => typeof g === 'string'))) return false
+	if (has('crop') && !finiteList(el.crop, 4, 4)) return false
+	if (!isAttachment(el.start) || !isAttachment(el.end)) return false
+	if (has('bind') && !(plainObject(el.bind) && Object.values(el.bind).every((v) => v === undefined || typeof v === 'string'))) return false
+	if (has('widthBy') && !(Array.isArray(el.widthBy) && el.widthBy.every((w) => typeof w === 'string'))) return false
+	if ((has('mind') && !plainObject(el.mind)) || (has('chart') && !plainObject(el.chart))) return false
+	return true
+}
+
+/** Element types that load something by its address (a web page, a picture, a PDF): never loaded for a preview. */
+const loadsByAddress = new Set(['embed', 'image', 'pdf', 'quote'])
+
+/**
+ * @description An element of another device's preview, as drawn here: one that would load something by its address
+ *   (an embed's page, a picture, a PDF part) is a dashed box where it would be, its address left out. A preview
+ *   is shown before anything is committed, by anyone in the note; nothing loads until the change itself arrives.
+ */
+export function placeholderFor(el: DrawingElement): DrawingElement {
+	if (!loadsByAddress.has(el.type)) return el
+	const box: BoxElement = { id: el.id, type: 'rectangle', x: el.x, y: el.y, w: el.w, h: el.h, strokeStyle: 'dashed', fill: 'none' }
+	if (el.angle) box.angle = el.angle
+	if (el.groups) box.groups = el.groups
+	return box
 }
 
 /** One person's draft as laid over the drawing now. */
@@ -232,7 +292,7 @@ export function previewOf(frame: DraftFrame, point: readonly number[] | null, se
 	const after = b && 'put' in b ? new Map(b.put.map((el) => [el.id, el])) : null
 	const put = a.put.map((el) => {
 		const to = after?.get(el.id)
-		return to ? tweenElement(el, to, frame.f) : el
+		return placeholderFor(to ? tweenElement(el, to, frame.f) : el)
 	})
 	return { kind: 'put', put, gone: a.gone }
 }

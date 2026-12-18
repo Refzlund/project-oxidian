@@ -11,6 +11,7 @@
 	  back and must not be merged in as someone else's change (they can be older than what arrived live).
 */
 
+import { AWARENESS_FIELDS } from '@oxidian/protocol'
 import type { Awareness } from 'y-protocols/awareness'
 import type OxidianPlugin from '../main'
 
@@ -98,7 +99,7 @@ export function refreshLiveViews(plugin: OxidianPlugin): void {
 }
 
 /** The awareness field a view's place is kept in, per kind of view, so each view reads only its own kind. */
-export const PLACE_FIELD = 'place'
+export const PLACE_FIELD = AWARENESS_FIELDS.place
 
 /** Where someone is in a spreadsheet or a drawing, as shared with everyone who has the note open. */
 export type Place =
@@ -139,11 +140,14 @@ export type Place =
 	  maps them through the gap it measured (`PeerTimeline` in `live-presence.ts`).
 */
 
-/** The awareness field a draft is kept in (`Draft`). */
-export const DRAFT_FIELD = 'draft'
+/**
+ * The awareness field a draft is kept in (`Draft`). Named in the protocol, as the server takes it out of what a
+ * read-only connection sends (`IN_HAND_FIELDS`).
+ */
+export const DRAFT_FIELD = AWARENESS_FIELDS.draft
 
-/** The awareness field pointer motion is kept in (`Motion`). */
-export const MOTION_FIELD = 'motion'
+/** The awareness field pointer motion is kept in (`Motion`); the server takes it from readers too. */
+export const MOTION_FIELD = AWARENESS_FIELDS.motion
 
 /**
  * Something this person has in hand and hasn't committed: shown to the others as a preview, never written

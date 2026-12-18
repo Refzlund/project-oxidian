@@ -356,16 +356,15 @@ describe('playing back: drafts', () => {
 		expect(tl.draftsAt(200 + playoutMs)[0]).toMatchObject({ draft: { t: 100 }, next: null, lingering: false })
 	})
 
-	test('a held draft not heard of in `draftTimeoutMs` goes (its sender went away); heartbeats keep it', () => {
+	test('a held draft not heard of in `draftTimeoutMs` is hidden (its sender went away); heartbeats keep it', () => {
 		const tl = new PeerTimeline()
 		tl.take(0, { draft: snapshot(1, 0, 0) })
 		for (let at = heartbeatMs; at <= 3000; at += heartbeatMs) tl.take(at, { draft: snapshot(1, 0, at) })
 		expect(tl.draftsAt(3000 + draftTimeoutMs - 10)).toHaveLength(1)
-		expect(tl.quietUntil()).toBe(3000 + draftTimeoutMs)
+		expect(tl.quietUntil(3000)).toBe(3000 + draftTimeoutMs)
 		expect(tl.draftsAt(3000 + draftTimeoutMs + 10)).toHaveLength(0)
-		// The same draft re-sent late isn't taken again.
-		tl.take(5000, { draft: snapshot(1, 0, 5000) })
-		expect(tl.draftsAt(5000)).toHaveLength(0)
+		// Timed out: nothing more to wait for (no timer spins on it).
+		expect(tl.quietUntil(3000 + draftTimeoutMs + 10)).toBeNull()
 	})
 
 	test('given up (the field cleared): gone at once', () => {
@@ -460,6 +459,82 @@ describe('playing back everyone in a note', () => {
 		expect(last).toEqual([3])
 		clock.advance(draftTimeoutMs)
 		expect(last).toEqual([])
+		playback.stop()
+	})
+})
+
+describe('the review’s findings, fixed', () => {
+	test('a second publisher on the same awareness (another pane, a rebind, a level change): its drafts show after the first’s finished', () => {
+		const own = awareness()
+		const clock = handClock()
+		const states: Draft[] = []
+		own.on('update', () => {
+			const d = own.getLocalState()?.[DRAFT_FIELD] as Draft | null
+			if (d) states.push(d)
+		})
+		const body = { value: null as unknown }
+		const source = { kind: 'test', place: () => null, draft: () => body.value }
+		const first = presencePublisher(own, source, clock)
+		body.value = { n: 1 }
+		first.nudge()
+		body.value = null
+		first.drop({ n: 1 })
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: states.at(-1)! })
+		tl.settle(states.at(-1)!.seq)
+		first.leave()
+		const second = presencePublisher(own, source, clock)
+		body.value = { n: 2 }
+		second.nudge()
+		tl.take(10, { draft: states.at(-1)! })
+		expect(tl.draftsAt(10 + playoutMs + 50).map((f) => f.newest.body)).toEqual([{ n: 2 }])
+		second.leave()
+	})
+
+	test('a held draft hidden by a network stall shows again when its sender is heard from again', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		expect(tl.draftsAt(draftTimeoutMs + 100)).toHaveLength(0)
+		tl.take(draftTimeoutMs + 200, { draft: snapshot(1, draftTimeoutMs + 200, draftTimeoutMs + 200) })
+		expect(tl.draftsAt(draftTimeoutMs + 200 + playoutMs + 10)).toHaveLength(1)
+	})
+
+	test('a draft timed out and then replaced by a new one is not kept as dropped (no ghost from the stall)', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		expect(tl.draftsAt(draftTimeoutMs + 100)).toHaveLength(0)
+		tl.take(draftTimeoutMs + 200, { draft: snapshot(2, draftTimeoutMs + 200, draftTimeoutMs + 200) })
+		expect(tl.draftsAt(draftTimeoutMs + 200 + playoutMs + 10).map((f) => f.seq)).toEqual([2])
+	})
+
+	test('one peer whose state throws when read freezes no one else’s playback', () => {
+		const own = awareness()
+		const good = awareness()
+		const bad = awareness()
+		const clock = handClock()
+		let last: number[] = []
+		const playback = new PeerPlayback(
+			own,
+			(frames) => {
+				for (const f of frames) if (f.peer.name === 'Bad' && f.drafts.length) throw new Error('a view choked on a body')
+				last = frames.filter((f) => f.point).map((f) => f.point![0])
+			},
+			clock
+		)
+		const errors: unknown[] = []
+		const log = console.error
+		console.error = (...args: unknown[]) => errors.push(args)
+		try {
+			bad.setLocalState({ user: { name: 'Bad', color: '#000000' }, [DRAFT_FIELD]: snapshot(1, 0, 0) })
+			applyAwarenessUpdate(own, encodeAwarenessUpdate(bad, [bad.clientID]), 'remote')
+			good.setLocalState({ user: { name: 'Good', color: '#00ff00' }, [MOTION_FIELD]: { seq: 1, at: 0, samples: [[0, 0], [100, 100]] } })
+			applyAwarenessUpdate(own, encodeAwarenessUpdate(good, [good.clientID]), 'remote')
+			clock.advance(playoutMs + 200)
+		} finally {
+			console.error = log
+		}
+		expect(errors.length).toBeGreaterThan(0)
+		expect(last).toEqual([100])
 		playback.stop()
 	})
 })
