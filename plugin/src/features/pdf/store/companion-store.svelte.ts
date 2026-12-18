@@ -82,6 +82,9 @@ import type { LiveLink } from '../../../shared/live-view'
 	  `noteText` and `onNoteText` give the main note's text as this store knows it, for the comments host.
 */
 
+/** What `#writeNote` answers when what the store knew of the note was replaced while the write waited. */
+const replaced = Symbol('replaced')
+
 /** The longest wait between attempts at a save that keeps failing (ms). */
 const maxRetryDelay = 60_000
 
@@ -456,12 +459,16 @@ export class CompanionStore {
 		if (!(await downloaded(known.file.path))) throw notHere(known.file)
 		await this.app.vault.process(known.file, (current) => {
 			if (!wholeHere(mainPart, known.file.path, current) || this.#mayBePlaceholder(mainPart, current)) throw notHere(known.file)
-			const edits = section(current)
+			// (What the store knows of the note now: a change taken in while this waited replaced the entry read above.)
+			const now = this.#notes.get(mainPart)
+			// A file behind the live document still holds an older text of it: the section goes into what the document has.
+			const base = now && current !== now.text && this.#behindLive(mainPart, current) ? now.text : current
+			const edits = section(base)
 			if (!edits.length) return current
-			const written = applyEdits(current, edits)
-			if (current === known.text || current === known.lastWritten) {
-				known.text = written
-				known.lastWritten = written
+			const written = applyEdits(base, edits)
+			if (now && (base === now.text || current === now.lastWritten)) {
+				now.text = written
+				now.lastWritten = written
 			}
 			return written
 		})
@@ -996,6 +1003,12 @@ export class CompanionStore {
 			}
 			const theirs = await this.#writeNote(key, known, note, linkpath)
 			if (theirs === null) continue
+			if (theirs === replaced) {
+				// What it knew of the note was replaced while the write waited (a change taken in from disk or live):
+				// nothing was written, and the next pass writes what's shown now, that change merged in.
+				this.#pending = true
+				return true
+			}
 			this.#take(key, known.file, theirs, held)
 			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
 			if (!this.#pending && this.#behind(split)) this.#pending = true
@@ -1015,18 +1028,28 @@ export class CompanionStore {
 
 	/**
 	 * Writes one note, if it is as this store last read or wrote it.
-	 * @returns null when written; else its text on disk, changed elsewhere and not yet heard of (left as it is)
+	 * @returns null when written; `replaced` when what the store knew of it was replaced while the write waited (a
+	 *   change taken in meanwhile: nothing written, see `#writePass`); else its text on disk, changed elsewhere and
+	 *   not yet heard of (left as it is)
+	 * → GOTCHA: `known` is the store's entry when the save began, and a change taken in while the write waits
+	 *   (`#take`, from disk or arrived live) REPLACES it. Writing then wrote the companion from before that change
+	 *   over it, and the next pass took the file for an edit deleting what had arrived: lost on every device.
 	 * @throws when it isn't whole on this device (sync's on demand cleared it, and it can't be downloaded)
 	 */
-	async #writeNote(key: PartKey, known: KnownNote, companion: Companion, linkpath: string): Promise<string | null> {
+	async #writeNote(key: PartKey, known: KnownNote, companion: Companion, linkpath: string): Promise<string | null | typeof replaced> {
 		const notHere = () => {
 			this.#notHere(key, known.file)
 			return new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
 		}
 		if (!(await downloaded(known.file.path))) throw notHere()
 		let theirs: string | null = null
+		let stale = false
 		let note = companion
 		const written = await this.app.vault.process(known.file, (current) => {
+			if (this.#notes.get(key) !== known) {
+				stale = true
+				return current
+			}
 			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
 			// its own text, and never taken for every annotation in it deleted.
 			if (!wholeHere(key, known.file.path, current) || this.#mayBePlaceholder(key, current)) throw notHere()
@@ -1036,11 +1059,14 @@ export class CompanionStore {
 				known.lastWritten = current
 				return current
 			}
-			if (key === mainPart) note = this.#pinsWithThreads(companion, current)
-			const text = writeCompanionNote(current, note, linkpath)
+			// (A file behind the live document still holds an older text of it: written over what the document has.)
+			const base = current !== known.text && this.#behindLive(key, current) ? known.text : current
+			if (key === mainPart) note = this.#pinsWithThreads(companion, base)
+			const text = writeCompanionNote(base, note, linkpath)
 			known.lastWritten = text
 			return text
 		})
+		if (stale || this.#notes.get(key) !== known) return replaced
 		if (theirs !== null) return theirs
 		known.text = written
 		known.companion = note
@@ -1136,8 +1162,9 @@ export class CompanionStore {
 				continue
 			}
 			if (emptied !== current) {
-				const written = await this.app.vault.process(known.file, (now) => (now === current ? emptied : now))
-				if (written === emptied) Object.assign(known, { text: emptied, lastWritten: emptied, companion: readCompanionNote(emptied).companion })
+				// (Not when what's known of the part was replaced meanwhile: its change is merged, and the next save empties it.)
+				const written = await this.app.vault.process(known.file, (now) => (now === current && this.#notes.get(key) === known ? emptied : now))
+				if (written === emptied && this.#notes.get(key) === known) Object.assign(known, { text: emptied, lastWritten: emptied, companion: readCompanionNote(emptied).companion })
 			}
 			if (!this.#saidKept.has(key)) this.#say(`“${known.file.name}” holds text of its own, so it was kept; its annotations are in the other notes of “${this.pdf.name}”.`)
 			this.#saidKept.add(key)

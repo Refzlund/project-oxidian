@@ -101,6 +101,28 @@ describe('a PDF companion note bound live', () => {
 		await b.store.close(source)
 	})
 
+	test('a change arriving while a save waits on the file is kept, never written over or taken for a deletion', async () => {
+		const { net, a, b } = await pair()
+		// B's save of its own change waits on the file (a slow disk, a sync client's lock) while A's change arrives.
+		b.vault.beforeNextWrite(async () => {
+			a.store.add(stroke('fromA', 2))
+			await timeUntil(() => ids(b.store).includes('fromA'))
+		})
+		b.store.add(stroke('fromB', 1))
+		await timeUntil(() => ids(a.store).includes('fromB'))
+		await net.quiet()
+		await a.store.flush()
+		await b.store.flush()
+		await net.quiet()
+		for (const side of [a, b]) {
+			expect(ids(side.store).sort()).toEqual(['fromA', 'fromB', 's0'])
+			expect(readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(['fromA', 'fromB', 's0'])
+		}
+		expect(net.a.doc.getText('content').toString()).toBe(net.b.doc.getText('content').toString())
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
 	test('two people changing different annotations at the same moment both keep their change', async () => {
 		const { net, a, b } = await pair()
 		a.store.add(stroke('fromA', 1))
