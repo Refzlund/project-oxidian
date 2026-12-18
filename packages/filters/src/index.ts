@@ -3,10 +3,12 @@ import { evaluate, FILE_FIELDS, FilterEvalError, truthy, type EvalContext, type 
 import { parseBases, walkBases, type BasesExpr } from './bases/parse';
 import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
 import { BasesError } from './bases/values';
+import { metered, WorkBudget } from './bases/work';
 
 export type { Expr } from './expr';
 export type { BasesExpr } from './bases/parse';
 export type { FilterVault } from './bases/links';
+export { WorkBudget, type Meter } from './bases/work';
 export { parseDate, linkMatches, FILE_FIELDS, type EvalContext, type FilterFile } from './evaluate';
 
 /**
@@ -41,8 +43,8 @@ const METHODS = new Set([
  *
  *   `lenient` (subscriptions that follow an Obsidian view): each leaf is parsed in Obsidian 1.15.1's whole Bases
  *   grammar (bases/parse.ts) and evaluated as Obsidian does (`matchesLenient`). A leaf this grammar doesn't read,
- *   and an and/or/not group that isn't one or is empty, becomes a `skip` node instead of refusing the filter;
- *   `skippedLeaves` lists them.
+ *   an and/or/not group that isn't one or is empty, and a `not` of a lone `not` of several parts (which Obsidian
+ *   may read as `and`) become a `skip` node instead of refusing the filter; `skippedLeaves` lists them.
  * @param source - an expression string, or an and/or/not object
  * @param use - 'rule' (sharing) or 'subscription'
  * @param options - `lenient`: skip instead of refusing, as above; ignored for rules, which stay strict
@@ -69,6 +71,10 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 		// An empty group too: Obsidian leaves it out when it joins a base's filter with a view's, where the
 		// server would read an empty `or` as false and answer nothing.
 		if (lenient && (!isGroup || !Array.isArray(list) || list.length === 0)) return { skip: JSON.stringify(source) };
+		// Joining them, Obsidian also rewrites `not` of a lone `not` of several parts as `and` of those parts: not
+		// what `not` means (that's `or`). Whether it joined, the server can't tell, so it can't tell which is read.
+		const notOfNotOfSeveral = keys[0] === 'not' && Array.isArray(list) && list.length === 1 && isNotOfSeveral(list[0]);
+		if (lenient && notOfNotOfSeveral) return { skip: JSON.stringify(source) };
 		if (!isGroup) throw new FilterSyntaxError('a group must be one of and, or, not');
 		if (!Array.isArray(list)) throw new FilterSyntaxError(`"${keys[0]}" must hold a list`);
 		const items = list.map((x) => build(x, use, lenient));
@@ -76,6 +82,14 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 	}
 	if (lenient) return { skip: JSON.stringify(source) ?? String(source) };
 	throw new FilterSyntaxError('a filter is an expression or an and/or/not group');
+}
+
+/** Whether a filter node is a `not` group of two parts or more (see `build`). */
+function isNotOfSeveral(node: unknown): boolean {
+	if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+	const keys = Object.keys(node);
+	const list = (node as Record<string, unknown>).not;
+	return keys.length === 1 && Array.isArray(list) && list.length > 1;
 }
 
 /**
@@ -179,7 +193,15 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
 
 	→ KEY: the file is in the answer when "true" is among the root's answers: never fewer files than Obsidian
 	  shows, and exactly its files where nothing was unsure.
+	→ KEY (security): each match may do at most FILE_WORK units of work (bases/work.ts), and a batch's matches
+	  together what the caller's `work` allows; a leaf past either is unsure.
 */
+
+/**
+ * The work one file's match may do (bases/work.ts): hundreds of times what a calendar view's filter needs, and
+ * at most some tens of milliseconds (measured on a busy laptop: about a microsecond a unit at worst).
+ */
+export const FILE_WORK = 50_000;
 
 /** Answers a node may have: true, false, or "throws". */
 const TRUE = 1;
@@ -198,7 +220,8 @@ const ANY = TRUE | FALSE | THROWS;
  *   → GOTCHA: a note whose facts the server could not read at all (its frontmatter parser refuses some YAML
  *     Obsidian reads, such as a nested map) is left out of every subscription, lenient ones too, and is not
  *     listed in `skipped`.
- * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base) and `offsetAt`
+ * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base), `offsetAt`,
+ *   and `work` (a batch's shared budget)
  * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call)
  */
 export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContext = {}): { value: boolean; thrown: string[] } {
@@ -210,9 +233,11 @@ export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContex
 		formulas: ctx.formulas ?? null,
 		thisFile: ctx.this ?? null
 	});
-	const entry = new Entry(file, evaluation);
 	const thrown: string[] = [];
-	const value = (answers(ast, entry, evaluation, thrown) & TRUE) !== 0;
+	const value = metered(new WorkBudget(FILE_WORK, ctx.work ?? null), () => {
+		const entry = new Entry(file, evaluation);
+		return (answers(ast, entry, evaluation, thrown) & TRUE) !== 0;
+	});
 	return { value, thrown };
 }
 

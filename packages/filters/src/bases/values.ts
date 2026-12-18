@@ -1,6 +1,10 @@
+import type { FileFacts } from '@oxidian/protocol';
 import type { FilterFile } from '../evaluate';
 import { addDuration, DAY, parseDateText, parseDuration, printDate, printTime, toInstant, toWall, unsure, type DurationParts, type OffsetAt } from './dates';
 import { resolveLinkpath, withoutSubpath, type FilterVault } from './links';
+import { frontmatterTagsAsObsidian, linksAsObsidian } from './note-facts';
+import type { PatternShape } from './regex';
+import { building, charge, chars, MAX_SIZE, reading } from './work';
 
 /*
 	──────────────────────────────
@@ -18,7 +22,9 @@ import { resolveLinkpath, withoutSubpath, type FilterVault } from './links';
 	  text is text, not a date or a link, unless an item was read before; that is Obsidian's behaviour too.
 	→ GOTCHA: a file's links and tags as the server keeps them (`file.links`, `file.tags`) lose repeats, order,
 	  a link's `#heading` and its display text: they're `unordered` lists and `stripped` links, which answer
-	  what those losses can't change (membership, emptiness, resolving) and are unsure for the rest.
+	  what those losses can't change (membership, emptiness, resolving) and are unsure for the rest. And they're
+	  read by Oxidian's parser, not Obsidian's: a note the two are known to read differently is unsure
+	  (note-facts.ts).
 */
 
 /** What values need from the evaluation: the time, the reader's time zone and the vault. */
@@ -37,9 +43,6 @@ export class BasesError extends Error {}
 export function obsidianThrows(message: string): never {
 	throw new BasesError(message);
 }
-
-/** The longest text or list the server builds before giving up (unsure): a filter must not exhaust memory. */
-export const MAX_SIZE = 1_000_000;
 
 /** Any Bases value. Obsidian's `Any`. */
 export abstract class BValue {
@@ -124,6 +127,11 @@ export abstract class PrimitiveValue<T extends string | number | boolean> extend
 
 export class TextValue extends PrimitiveValue<string> {
 	static typeName = 'String';
+	/** Charged as built (work.ts): every text a filter makes passes through here. */
+	constructor(data: string) {
+		super(data);
+		chars(data.length);
+	}
 	text(): string {
 		return this.raw();
 	}
@@ -306,6 +314,8 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv): Typer {
 			if (typeof raw === 'string') return new TagListValue([raw]);
 		}
 		if (typeof raw === 'string') {
+			// Read as a link, a web address and a date before it's text: each reading reads it whole.
+			reading(raw.length);
 			const link = LinkValue.parse(raw, sourcePath, env);
 			if (link) return link;
 			if (isUrlText(raw)) return new UrlValue(raw, null);
@@ -331,7 +341,9 @@ export class ListValue extends BValue {
 		readonly unordered = false
 	) {
 		super();
+		// Charged as built (work.ts): every list a filter makes passes through here.
 		if (data.length > MAX_SIZE) unsure('a list too long to build');
+		charge(data.length);
 	}
 
 	/** @throws FilterEvalError for an unordered list, whose order and length the server doesn't know */
@@ -353,6 +365,7 @@ export class ListValue extends BValue {
 	}
 	/** Whether any item loosely equals `value`. */
 	includes(value: BValue): boolean {
+		charge(this.data.length);
 		for (let i = 0; i < this.data.length; i++) if (looseEquals(value, this.get(i))) return true;
 		return false;
 	}
@@ -365,11 +378,17 @@ export class ListValue extends BValue {
 	/** The items as text, joined: raw text, numbers and yes/no as they are, typed values as their text. */
 	join(separator: string): string {
 		const parts: string[] = [];
-		for (let i = 0; i < this.ordered().data.length; i++) {
+		let length = 0;
+		charge(this.ordered().data.length);
+		for (let i = 0; i < this.data.length; i++) {
 			const raw = this.data[i];
-			parts.push(typeof raw === 'string' || typeof raw === 'boolean' || typeof raw === 'number' ? String(raw) : this.get(i).text());
+			const part = typeof raw === 'string' || typeof raw === 'boolean' || typeof raw === 'number' ? String(raw) : this.get(i).text();
+			parts.push(part);
+			length += part.length;
 		}
-		return capped(parts.join(separator));
+		// A long separator between many items is where a short filter builds a huge text: measured first.
+		building(length + separator.length * Math.max(0, parts.length - 1));
+		return parts.join(separator);
 	}
 	field(name: string): BValue | null {
 		return name.toLowerCase() === 'length' ? new NumberValue(this.length()) : null;
@@ -387,6 +406,7 @@ export class ListValue extends BValue {
 		const theirs = other.ordered().data;
 		if (mine === theirs) return true;
 		if (mine.length !== theirs.length) return false;
+		charge(mine.length);
 		for (let i = 0; i < mine.length; i++) if (mine[i] !== theirs[i] && !equal(this.get(i), other.get(i))) return false;
 		return true;
 	}
@@ -402,6 +422,7 @@ export class TagListValue extends ListValue {
 		);
 	}
 	includes(value: BValue): boolean {
+		charge(this.data.length);
 		return this.data.some((t) => (t as TagValue).matches(value));
 	}
 }
@@ -416,7 +437,9 @@ export class ObjectValue extends BValue {
 		super();
 	}
 	keys(): string[] {
-		return Object.keys(this.data);
+		const keys = Object.keys(this.data);
+		charge(keys.length);
+		return keys;
 	}
 	/** The value at exactly `key`, typed and kept typed on first read; NULL when there's none. */
 	get(key: string): BValue {
@@ -438,8 +461,14 @@ export class ObjectValue extends BValue {
 	}
 	text(): string {
 		const texts: Record<string, string> = {};
-		for (const key of this.keys()) texts[key] = this.get(key).text();
-		return capped(JSON.stringify(texts));
+		let length = 2;
+		for (const key of this.keys()) {
+			texts[key] = this.get(key).text();
+			length += key.length + texts[key].length + 6;
+		}
+		// JSON escapes a character into at most six (`\u0000`): the most it can build, measured first.
+		building(length * 6);
+		return JSON.stringify(texts);
 	}
 	field(name: string): BValue {
 		return this.getInsensitive(name);
@@ -452,12 +481,12 @@ export class ObjectValue extends BValue {
 	}
 }
 
-/** A regular expression literal. `safe`: cheap enough for the server to run (see `regexSafety`). */
+/** A regular expression literal, with the shape of its pattern; null when the server won't run it (regex.ts). */
 export class RegexValue extends BValue {
 	static typeName = 'RegExp';
 	constructor(
 		readonly regexp: RegExp,
-		readonly safe: boolean
+		readonly shape: PatternShape | null
 	) {
 		super();
 	}
@@ -621,6 +650,8 @@ export class FileValue extends BValue {
 	private embeds?: ListValue;
 	private tags?: TagListValue;
 	private props?: ObjectValue;
+	/** The note's facts once its links were found read alike (`linkFacts`); null for a file that isn't a note. */
+	private linksRead?: FileFacts | null;
 	constructor(
 		readonly file: FilterFile,
 		readonly env: BasesEnv
@@ -641,12 +672,26 @@ export class FileValue extends BValue {
 		if (this.file.unread) unsure("a note whose properties the server couldn't read");
 		return this.file.facts;
 	}
+	/**
+	 * A note's facts for its links: only when they're the links Obsidian reads (note-facts.ts); null for a file
+	 * that isn't a note, which has none.
+	 * @throws FilterEvalError for a canvas, a note without its text, or one the two read differently
+	 */
+	private linkFacts(): FileFacts | null {
+		if (this.linksRead !== undefined) return this.linksRead;
+		if (this.ext() === 'canvas') unsure("a canvas's links");
+		if (!this.isNote()) return (this.linksRead = null);
+		const facts = this.facts();
+		const text = this.file.text ?? unsure("a note's links without its text");
+		charge(TEXT_READ);
+		if (!linksAsObsidian(text(), facts.properties)) unsure('a note whose links Obsidian reads differently');
+		return (this.linksRead = facts);
+	}
 
 	/** Its links, embeds included: `stripped` links in an `unordered` list (see the section's GOTCHA). */
 	getLinks(): ListValue {
 		if (this.links) return this.links;
-		if (this.ext() === 'canvas') unsure("a canvas's links");
-		const facts = this.isNote() ? this.facts() : null;
+		const facts = this.linkFacts();
 		const targets = facts ? [...facts.links, ...facts.embeds] : [];
 		this.links = new ListValue(
 			targets.map((t) => new LinkValue(t, this.file.path, null, this.env, true)),
@@ -657,8 +702,7 @@ export class FileValue extends BValue {
 	}
 	getEmbeds(): ListValue {
 		if (this.embeds) return this.embeds;
-		if (this.ext() === 'canvas') unsure("a canvas's embeds");
-		const facts = this.isNote() ? this.facts() : null;
+		const facts = this.linkFacts();
 		this.embeds = new ListValue(
 			(facts?.embeds ?? []).map((t) => new LinkValue(t, this.file.path, null, this.env, true)),
 			plainTyper,
@@ -741,27 +785,10 @@ export class FileValue extends BValue {
 const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /**
- * Whether the server read a note's frontmatter tags into its facts as Obsidian 1.15.1 does (its
- * parseFrontMatterTags). Obsidian reads one `tags` key (any case), keeps texts only, trims them, drops those with
- * a space and never splits on commas; the server also reads `tag`, splits on spaces and commas, reads numbers,
- * strips every leading `#` and drops all-digit tags. They agree when every text holds one tag either way.
+ * What reading a note's text costs (work.ts): the server may load the note from storage to read it, which
+ * costs far more than a step of the evaluator (not measured: a guess on the safe side).
  */
-export function frontmatterTagsAsObsidian(properties: Record<string, unknown>): boolean {
-	const keys = Object.keys(properties).filter((k) => /^tags?$/i.test(k));
-	if (keys.length === 0) return true;
-	if (keys.length > 1 || keys[0].toLowerCase() !== 'tags') return false;
-	const value = properties[keys[0]];
-	const items = Array.isArray(value) ? value : [value];
-	return items.every((item) => {
-		// Neither reads anything else from a list (null, yes/no, an object); a number only the server reads.
-		if (typeof item === 'number') return false;
-		if (typeof item !== 'string') return true;
-		const text = item.trim();
-		if (text === '') return true;
-		// One tag, at most one `#` before it, not all digits: the server keeps exactly what Obsidian does.
-		return !/[\s,]/.test(text) && !text.startsWith('##') && /[^0-9]/.test(text.replace(/^#/, ''));
-	});
-}
+const TEXT_READ = 500;
 
 /** Obsidian's `equals` across values: the same value, or the same class and equal. */
 export function strictEquals(a: BValue | null, b: BValue | null): boolean {
@@ -776,8 +803,3 @@ export function looseEquals(a: BValue, b: BValue): boolean {
 	return a.loose(b) || b.loose(a);
 }
 
-/** @throws FilterEvalError for text longer than MAX_SIZE: a filter must not exhaust the server's memory */
-export function capped(text: string): string {
-	if (text.length > MAX_SIZE) unsure('a text too long to build');
-	return text;
-}

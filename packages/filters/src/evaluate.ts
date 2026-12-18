@@ -1,5 +1,6 @@
 import type { FileFacts } from '@oxidian/protocol';
 import type { FilterVault } from './bases/links';
+import type { Meter } from './bases/work';
 import type { BinOp, Expr } from './expr';
 
 /** A file as filters see it: its path and the facts read out of it. */
@@ -13,6 +14,11 @@ export interface FilterFile {
 	 * and links are unknown. Set for a file a link leads to; the file a filter is matched against never has it.
 	 */
 	unread?: boolean;
+	/**
+	 * Lenient only: the note's text, read when a filter asks about its links, to tell whether `facts.links` and
+	 * `facts.embeds` are the ones Obsidian reads (bases/note-facts.ts). Absent: a note's links are unsure.
+	 */
+	text?: () => string;
 }
 
 export interface EvalContext {
@@ -34,6 +40,11 @@ export interface EvalContext {
 	vault?: FilterVault;
 	/** Lenient only: the base's `formulas:` (name → formula text). Absent: `formula.…` is unsure. */
 	formulas?: Readonly<Record<string, unknown>>;
+	/**
+	 * Lenient only: work shared by a batch of matches (one subscription over the vault), charged on top of each
+	 * match's own budget (`FILE_WORK`); once spent, every leaf left is unsure. Absent: each match is bounded alone.
+	 */
+	work?: Meter;
 }
 
 /**

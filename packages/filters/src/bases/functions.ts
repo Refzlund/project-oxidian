@@ -1,17 +1,16 @@
 import { parseDateText, wallOf, unsure, formatDate, printTime } from './dates';
 import { resolveLinkpath, withoutSubpath } from './links';
+import { regexSafety } from './regex';
 import {
 	BValue,
 	type BasesEnv,
 	bool,
 	BooleanValue,
-	capped,
 	DateValue,
 	ErrorValue,
 	FileValue,
 	LinkValue,
 	ListValue,
-	MAX_SIZE,
 	NULL,
 	NullValue,
 	NumberValue,
@@ -24,6 +23,7 @@ import {
 	UrlValue,
 	strictEquals
 } from './values';
+import { building, charge, reading } from './work';
 
 /*
 	──────────────────────────────
@@ -37,8 +37,8 @@ import {
 	→ KEY: arguments are checked as Obsidian checks them, before a function runs (evaluate.ts, `callFunction`):
 	  a missing (null) argument where one is required makes the whole call null; one of the wrong type throws.
 	→ GOTCHA: a plugin may add functions to Obsidian's registry, so a name not found here is unsure, not an error.
-	→ NOTE (security): regular expressions run only when cheap (`regexSafety`), because a filter comes from
-	  whoever subscribes and a backtracking pattern could stall the server for every reader.
+	→ NOTE (security): regular expressions run only when cheap (regex.ts), and every function charges its work
+	  before doing it (work.ts), because a filter comes from whoever subscribes.
 */
 
 /** A parameter type: which values it takes. */
@@ -103,45 +103,14 @@ function fileAt(env: BasesEnv, path: string | null): BValue {
 }
 
 /**
- * Whether a regular expression is cheap enough to run on `text`: no back-references, no repeated group, at most
- * one unbounded repeat (`*`, `+`, `{n,}`, or more than 20), and text of at most 2000 characters. Patterns past
- * that are unsure: their cost on hostile text can grow without bound.
- * @throws FilterEvalError when it isn't
+ * How many times `part` (not empty) is in `text`, without overlaps, as `split` and `replace` find it.
+ * Charged as reading the text once (work.ts).
  */
-export function regexSafety(regex: RegexValue, text: string): RegExp {
-	if (!regex.safe || text.length > 2000) unsure('a regular expression the server would not risk running');
-	return regex.regexp;
-}
-
-/**
- * Whether a regular expression's pattern is cheap to run (see `regexSafety`), read from its text: a repeat
- * other than `?` right after a group's `)` repeats the group, which is where backtracking explodes.
- */
-export function isCheapPattern(pattern: string): boolean {
-	if (/\\[1-9]|\\k</.test(pattern)) return false;
-	let unbounded = 0;
-	let inClass = false;
-	// Whether the last thing read was a group's closing `)` (an escaped one is a character).
-	let afterGroup = false;
-	for (let i = 0; i < pattern.length; i++) {
-		const c = pattern[i];
-		if (c === '\\') {
-			i++;
-			afterGroup = false;
-			continue;
-		}
-		if (inClass) {
-			if (c === ']') inClass = false;
-			continue;
-		}
-		const braces = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
-		const most = braces ? (braces[2] === undefined ? +braces[1] : braces[3] === '' ? Infinity : +braces[3]) : 0;
-		if ((c === '*' || c === '+' || most > 1) && afterGroup) return false;
-		if (c === '*' || c === '+' || most > 20) unbounded++;
-		if (c === '[') inClass = true;
-		afterGroup = c === ')';
-	}
-	return unbounded <= 1;
+function occurrences(text: string, part: string): number {
+	reading(text.length);
+	let count = 0;
+	for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + part.length)) count++;
+	return count;
 }
 
 /** Each function, by its name in lower case. */
@@ -228,9 +197,19 @@ global('file', {
 		return fileAt(env, resolveLinkpath(vaultOf(env), withoutSubpath(str(input)), ''));
 	}
 });
+/** What `escapeHTML` writes for each character it escapes. */
+const ESCAPED: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 global('escapeHTML', {
 	params: [one(TEXT)],
-	apply: (_env, [input]) => new TextValue(str(input).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!))
+	apply: (_env, [input]) => {
+		const text = str(input);
+		// Up to six characters for one: the text it makes, measured first.
+		reading(text.length);
+		let length = 0;
+		for (const c of text) length += ESCAPED[c]?.length ?? c.length;
+		building(length);
+		return new TextValue(text.replace(/[&<>"]/g, (c) => ESCAPED[c]));
+	}
 });
 
 // ── Any value ──
@@ -251,50 +230,86 @@ method(NullValue, 'isEmpty', { params: [one(ANY)], apply: () => bool(true) });
 
 // ── Text ──
 
+// Each text method reads its text once at least: charged as such (work.ts), more where it reads it again.
 const textOp = (fn: (text: string, ...args: (BValue | null)[]) => BValue, ...more: Param[]): BasesFunction => ({
 	params: [one(TEXT), ...more],
-	apply: (_env, [self, ...args]) => fn(str(self), ...args)
+	apply: (_env, [self, ...args]) => {
+		reading(str(self).length);
+		return fn(str(self), ...args);
+	}
 });
 method(TextValue, 'startsWith', textOp((t, q) => bool(t.startsWith(str(q))), one(TEXT)));
 method(TextValue, 'endsWith', textOp((t, q) => bool(t.endsWith(str(q))), one(TEXT)));
 method(TextValue, 'trim', { params: [one(TEXT)], apply: (_env, [self]) => (str(self).trim() === str(self) ? self! : new TextValue(str(self).trim())) });
-method(TextValue, 'title', textOp((t) => new TextValue(t.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' '))));
+method(TextValue, 'title', textOp((t) => {
+	// A word at a time: as many pieces as spaces.
+	charge(occurrences(t, ' ') + 1);
+	return new TextValue(t.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' '));
+}));
 method(TextValue, 'isEmpty', textOp((t) => bool(t.length === 0)));
 method(TextValue, 'replace', {
 	params: [one(TEXT), one(is(TextValue, RegexValue)), one(TEXT)],
 	apply: (_env, [self, pattern, replacement]) => {
 		const text = str(self);
-		if (pattern instanceof RegexValue) return new TextValue(capped(text.replace(regexSafety(pattern, text), str(replacement))));
-		if (str(pattern) === '') return self!;
-		return new TextValue(capped(text.split(str(pattern)).join(str(replacement))));
+		const by = str(replacement);
+		if (pattern instanceof RegexValue) {
+			const regex = pattern.regexp;
+			// Without `g`, a `y` expression starts where it last stopped, which differs from file to file in Obsidian.
+			if (regex.sticky && !regex.global) unsure('replace() with the y flag');
+			const run = regexSafety(pattern, text);
+			// At most a match per place in the text, each written as the replacement, whose `$…` may copy the text.
+			const matches = regex.global ? text.length + 1 : 1;
+			building(text.length + matches * by.length * (by.includes('$') ? text.length + 1 : 1));
+			return new TextValue(text.replace(run, by));
+		}
+		const what = str(pattern);
+		if (what === '') return self!;
+		// Split into the pieces between its occurrences, then joined.
+		const count = occurrences(text, what);
+		charge(count + 1);
+		building(text.length + count * (by.length - what.length));
+		return new TextValue(text.split(what).join(by));
 	}
 });
-method(TextValue, 'reverse', textOp((t) => new TextValue(t.split('').reverse().join(''))));
+method(TextValue, 'reverse', textOp((t) => {
+	// Split into one piece per character first.
+	charge(t.length);
+	return new TextValue(t.split('').reverse().join(''));
+}));
 method(TextValue, 'lower', textOp((t) => new TextValue(t.toLowerCase())));
 method(TextValue, 'split', {
 	params: [one(TEXT), one(is(TextValue, RegexValue)), optional(NUMBER)],
 	apply: (_env, [self, separator, n]) => {
 		const text = str(self);
-		const by = separator instanceof RegexValue ? regexSafety(separator, text) : str(separator);
+		if (separator instanceof RegexValue) {
+			const by = regexSafety(separator, text);
+			return new ListValue(n ? text.split(by, num(n)) : text.split(by));
+		}
+		const by = str(separator);
+		// The pieces, counted before they're made: one per character for no separator.
+		building(by === '' ? text.length : occurrences(text, by) + 1);
 		return new ListValue(n ? text.split(by, num(n)) : text.split(by));
 	}
 });
 method(TextValue, 'contains', textOp((t, v) => bool(str(v) !== '' && t.toLowerCase().includes(str(v).toLowerCase())), one(TEXT)));
-method(TextValue, 'containsAny', textOp((t, ...v) => bool(v.some((x) => t.toLowerCase().includes(str(x).toLowerCase()))), many(TEXT)));
-method(TextValue, 'containsAll', textOp((t, ...v) => bool(v.every((x) => t.toLowerCase().includes(str(x).toLowerCase()))), many(TEXT)));
+method(TextValue, 'containsAny', textOp((t, ...v) => {
+	reading(t.length * v.length);
+	return bool(v.some((x) => t.toLowerCase().includes(str(x).toLowerCase())));
+}, many(TEXT)));
+method(TextValue, 'containsAll', textOp((t, ...v) => {
+	reading(t.length * v.length);
+	return bool(v.every((x) => t.toLowerCase().includes(str(x).toLowerCase())));
+}, many(TEXT)));
 method(TextValue, 'slice', textOp((t, start, end) => new TextValue(t.slice(num(start), end ? num(end) : undefined)), one(NUMBER), optional(NUMBER)));
 method(
 	TextValue,
 	'repeat',
 	textOp((t, count) => {
-		if (t.length * num(count) > MAX_SIZE) unsure('a text too long to build');
-		try {
-			return new TextValue(t.repeat(num(count)));
-		} catch (e) {
-			// PROPAGATE as Obsidian's own throw: JavaScript refuses a negative or endless count there too.
-			if (e instanceof RangeError) obsidianThrows(e.message);
-			throw e;
-		}
+		// JavaScript's own refusal (a RangeError), which Obsidian's view meets too.
+		const times = Math.trunc(num(count));
+		if (times < 0 || times === Infinity) obsidianThrows(`Invalid count value: ${num(count)}`);
+		building(t.length * times);
+		return new TextValue(t.repeat(num(count)));
 	}, one(NUMBER))
 );
 
@@ -332,15 +347,15 @@ method(NumberValue, 'isEmpty', { params: [one(NUMBER)], apply: () => bool(false)
 
 /** The raw numbers of a list, and its typed numbers' data; anything else is passed over. */
 function numbersOf(list: ListValue): number[] {
-	return list
-		.ordered()
-		.data.flatMap((item) => (typeof item === 'number' ? [item] : item instanceof NumberValue ? [item.data] : []));
+	charge(list.ordered().data.length);
+	return list.data.flatMap((item) => (typeof item === 'number' ? [item] : item instanceof NumberValue ? [item.data] : []));
 }
 
 /** The instants of a list's dates: raw text that is a date, text values that are, and dates. */
 function datesOf(list: ListValue, env: BasesEnv): number[] {
 	const out: number[] = [];
-	for (const item of list.ordered().data) {
+	charge(list.ordered().data.length);
+	for (const item of list.data) {
 		const text = typeof item === 'string' ? item : item instanceof TextValue ? item.raw() : null;
 		const parsed = text !== null ? parseDateText(text, env.offsetAt) : null;
 		if (parsed) out.push(parsed.instant);
@@ -358,6 +373,8 @@ const numbersOr = (list: ListValue, fn: (ns: number[]) => number): BValue => {
 	return ns.length ? new NumberValue(fn(ns)) : NULL;
 };
 const sumOf = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
+/** The comparisons sorting `n` items takes, about. */
+const sortCost = (n: number) => n * Math.ceil(Math.log2(n + 1));
 
 method(ListValue, 'isEmpty', listOp((l) => bool(l.data.length === 0)));
 // A new date from the list's dates has a time, even when theirs don't, as Obsidian makes it.
@@ -370,6 +387,7 @@ method(ListValue, 'latest', listOp((l, env) => {
 	return ds.length ? new DateValue(Math.max(...ds), true, env) : NULL;
 }));
 method(ListValue, 'median', listOp((l) => numbersOr(l, (ns) => {
+	charge(sortCost(ns.length));
 	ns.sort((a, b) => a - b);
 	const mid = ns.length / 2;
 	return ns.length % 2 === 0 ? (ns[mid] + ns[mid - 1]) / 2 : ns[(ns.length - 1) / 2];
@@ -387,7 +405,9 @@ method(ListValue, 'join', listOp((l, _env, separator) => new TextValue(l.join(st
 method(ListValue, 'reverse', listOp((l) => new ListValue(l.ordered().data.slice().reverse())));
 method(ListValue, 'flat', listOp((l) => {
 	const out: unknown[] = [];
+	// Charged per list visited, before its items are copied: one list held many times over makes a long one.
 	const visit = (items: unknown[]) => {
+		charge(items.length);
 		for (const item of items) {
 			if (item instanceof ListValue) visit(item.ordered().data);
 			else if (Array.isArray(item)) visit(item);
@@ -400,11 +420,15 @@ method(ListValue, 'flat', listOp((l) => {
 method(ListValue, 'unique', listOp((l) => {
 	// Grouped by text, the groups in JavaScript's key order: number-like keys first, in order.
 	const groups: Record<string, BValue[]> = {};
+	charge(l.length());
 	for (let i = 0; i < l.length(); i++) {
 		const item = l.get(i);
 		const key = item.text();
 		if (!Object.hasOwn(groups, key)) groups[key] = [item];
-		else if (!groups[key].some((seen) => strictEquals(item, seen))) groups[key].push(item);
+		else {
+			charge(groups[key].length);
+			if (!groups[key].some((seen) => strictEquals(item, seen))) groups[key].push(item);
+		}
 	}
 	return new ListValue(Object.values(groups).flat());
 }));
@@ -431,6 +455,7 @@ method(ListValue, 'sort', listOp((l) => {
 	const key = (item: unknown) => (item instanceof NumberValue || item instanceof BooleanValue || item instanceof TextValue ? (item as TextValue).raw() : item instanceof BValue ? item.text() : item);
 	// Text sorts by the device's language (a collator), which the server can't repeat: only numbers sort here.
 	if (!data.every((item) => typeof key(item) === 'number')) unsure('sorting other than numbers');
+	charge(sortCost(data.length));
 	data.sort((a, b) => (key(a) as number) - (key(b) as number));
 	return new ListValue(data);
 }));
@@ -465,7 +490,11 @@ const dateOp = (fn: (d: DateValue, env: BasesEnv, ...args: (BValue | null)[]) =>
 	params: [one(is(DateValue)), ...more],
 	apply: (env, [self, ...args]) => fn(self as DateValue, env, ...args)
 });
-method(DateValue, 'format', dateOp((d, env, format) => new TextValue(formatDate(str(format), d.wall, d.instant, env.offsetAt(d.instant))), one(TEXT)));
+method(DateValue, 'format', dateOp((d, env, format) => {
+	// A token writes at most 17 characters for each of its own (`x`: the milliseconds since 1970, signed).
+	building(str(format).length * 17);
+	return new TextValue(formatDate(str(format), d.wall, d.instant, env.offsetAt(d.instant)));
+}, one(TEXT)));
 method(DateValue, 'date', dateOp((d) => d.dateOnly()));
 method(DateValue, 'time', dateOp((d) => new TextValue(printTime(d.wall))));
 method(DateValue, 'relative', dateOp((d, env) => new DateValue(d.instant, d.time, env, true)));
@@ -495,6 +524,7 @@ method(
 				written = str(dest);
 			}
 			const links = f.getLinks();
+			charge(links.data.length);
 			for (const link of links.data as LinkValue[]) {
 				if (target ? link.resolve() === target : link.writtenAs(written)) return bool(true);
 			}
@@ -510,6 +540,7 @@ method(FileValue, 'inFolder', fileOp((f, _env, folder) => {
 method(FileValue, 'hasTag', fileOp((f, _env, ...tags) => {
 	const wanted = tags.map((t) => new TagValue(str(t)));
 	const have = f.getTags();
+	charge(have.data.length * wanted.length);
 	return bool(have.data.some((t) => wanted.some((w) => (t as TagValue).matches(w))));
 }, many(TEXT)));
 // The key as written: letter case counts here, unlike reading the property.

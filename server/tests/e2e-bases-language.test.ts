@@ -36,7 +36,7 @@ beforeAll(async () => {
 	await online(basia);
 
 	arthur.fs.put('People/Zed Person.md', note({ Born: '1990-05-17' }));
-	arthur.fs.put('Calendar/Dinner.md', note({ Title: 'Dinner', For: '"[[Zed Person|Zed]]"', Start: '2026-12-20T18:00' }));
+	arthur.fs.put('Calendar/Dinner.md', note({ Title: 'Dinner', For: '"[[Zed Person|Zed]]"', Start: '2026-12-20T18:00', Summer: '2026-07-01T12:00' }));
 	arthur.fs.put('Calendar/Lunch.md', note({ Title: 'Lunch', For: '"[[Someone Else]]"', Start: '2026-12-21T12:00' }));
 	arthur.fs.put('Calendar/Views.base', 'formulas:\n  shout: note.Title.lower()\n  loop: formula.loop\nviews:\n  - type: table\n    name: All\n');
 	// Basia's, and hidden from Arthur by her rule: a twin of Zed nearer the events, and a base of her own.
@@ -86,6 +86,79 @@ test('a formula that refers to itself leaves every note out, as Obsidian does, a
 	const a = await subscribe({ id: 'loop', filter: { and: ['file.inFolder("Calendar")', { not: ['formula.loop'] }] }, lenient: true, base: 'Calendar/Views.base' });
 	expect(a.items).toEqual([]);
 	expect(a.skipped).toEqual([]);
+});
+
+test("a hidden file at the base's path changes nothing when it's edited, as if it didn't exist", async () => {
+	const filter = { and: ['file.inFolder("Calendar")', 'file.ext == "md"', 'now() < date("2026-12-18T13:00")'] };
+	const first = await subscribe({ id: 'hers-edit', filter, lenient: true, base: 'Calendar/Hers/Hers.base' });
+	expect(paths(first)).toEqual(['Calendar/Dinner.md', 'Calendar/Lunch.md']);
+	// Past the hour, which nothing rechecks before midnight: only working the subscription out again would see it.
+	world.server.advance(60 * 60_000);
+	basia.fs.put('Calendar/Hers/Hers.base', 'formulas:\n  shout: note.Title.lower() + "?"\n');
+	await world.settle();
+	const after = (await call(arthur, 'subscriptions/hers-edit')) as Answer;
+	expect({ version: after.version, items: paths(after) }).toEqual({ version: first.version, items: paths(first) });
+});
+
+test("a note's modified time and size are the server's, not Obsidian's: skipped, never guessed", async () => {
+	for (const leaf of ['file.mtime > now()', 'file.size > 1000000']) {
+		const a = await subscribe({ id: 'stat', filter: { and: ['file.inFolder("Calendar")', 'file.ext == "md"', leaf] }, lenient: true });
+		expect({ items: paths(a), skipped: a.skipped }).toEqual({ items: ['Calendar/Dinner.md', 'Calendar/Lunch.md'], skipped: [leaf] });
+	}
+});
+
+test("a note's links are answered from its text and facts, when both parsers read them alike", async () => {
+	const a = await subscribe({ id: 'links', filter: { and: ['file.inFolder("Calendar")', 'file.hasLink("Zed Person")'] }, lenient: true });
+	expect({ items: paths(a), skipped: a.skipped }).toEqual({ items: ['Calendar/Dinner.md'], skipped: [] });
+});
+
+test("a base moved to the path the subscription names works it out again", async () => {
+	arthur.fs.put('Calendar/Draft.base', 'formulas:\n  shout: note.Title.lower()\n');
+	await world.settle();
+	const filter = { and: ['file.inFolder("Calendar")', 'file.ext == "md"', 'formula.shout == "dinner"'] };
+	const before = await subscribe({ id: 'later', filter, lenient: true, base: 'Calendar/Later.base' });
+	expect(paths(before)).toEqual(['Calendar/Dinner.md', 'Calendar/Lunch.md']);
+	await arthur.fs.rename('Calendar/Draft.base', 'Calendar/Later.base');
+	await world.settle();
+	expect(paths((await call(arthur, 'subscriptions/later')) as Answer)).toEqual(['Calendar/Dinner.md']);
+});
+
+test("a date is read in the subscriber's zone as it was on that day: summer time in July", async () => {
+	// 12:00 in Copenhagen on 1 July is 10:00 UTC (UTC+2); December's offset (UTC+1) would make it 11:00.
+	const filter = { and: ['file.inFolder("Calendar")', 'note.Summer == date("2026-07-01T10:00Z")'] };
+	const a = await subscribe({ id: 'summer', filter, lenient: true, zone: 'Europe/Copenhagen', zoneOffset: 60 });
+	expect({ items: paths(a), skipped: a.skipped }).toEqual({ items: ['Calendar/Dinner.md'], skipped: [] });
+});
+
+test("a subscription may do only so much work at once: past it, what's left is skipped, never guessed", async () => {
+	const subs = world.server.core(arthur.info.vault).subs;
+	const filter = { and: ['file.inFolder("Calendar")', 'file.ext == "md"', 'note.Title == "Dinner"'] };
+	const before = subs.batchWork;
+	subs.batchWork = 0;
+	try {
+		const spent = await subscribe({ id: 'work', filter, lenient: true });
+		expect(spent.skipped).toEqual(filter.and);
+		expect(paths(spent)).toContain('People/Zed Person.md');
+	} finally {
+		subs.batchWork = before;
+	}
+	const a = await subscribe({ id: 'work', filter, lenient: true });
+	expect({ items: paths(a), skipped: a.skipped }).toEqual({ items: ['Calendar/Dinner.md'], skipped: [] });
+});
+
+test("a hidden base that becomes visible works the subscription out again", async () => {
+	// Basia's base, as she last wrote it (above).
+	const filter = { and: ['file.inFolder("Calendar")', 'file.ext == "md"', 'formula.shout == "dinner?"'] };
+	const hidden = await subscribe({ id: 'shown-later', filter, lenient: true, base: 'Calendar/Hers/Hers.base' });
+	expect(hidden.skipped).toEqual(['formula.shout == "dinner?"']);
+	await basia.engine.api.setRules([{ id: 'b', filter: 'file.hasTag("secret")', who: [arthur.info.personId], level: 'hidden' }]);
+	await world.settle();
+	try {
+		expect(paths((await call(arthur, 'subscriptions/shown-later')) as Answer)).toEqual(['Calendar/Dinner.md']);
+	} finally {
+		await basia.engine.api.setRules([{ id: 'b', filter: 'file.hasTag("secret") || file.inFolder("Calendar/Hers")', who: [arthur.info.personId], level: 'hidden' }]);
+		await world.settle();
+	}
 });
 
 test("the base changing works the subscription out again with its new formulas", async () => {

@@ -1,5 +1,6 @@
 import type { FilterFile } from '../evaluate';
 import { unsure } from './dates';
+import { charge } from './work';
 
 /**
  * The vault as ONE reader sees it, for following links while reading a filter as Obsidian does.
@@ -45,6 +46,8 @@ export const withoutSubpath = (linkpath: string): string => (linkpath.includes('
  * @example resolveLinkpath(vault, 'Malte Arthur Refslund', 'Calendar/Dinner.md') // 'Info/People/Malte Arthur Refslund.md'
  */
 export function resolveLinkpath(vault: FilterVault, linkpath: string, sourcePath: string): string | null {
+	// A lookup in the vault costs a few steps (work.ts), and a step per candidate.
+	charge(4);
 	if (linkpath === '' && sourcePath) return vault.file(sourcePath) ? sourcePath : null;
 	// Obsidian's paths outside the vault.
 	if (linkpath.startsWith('file:')) return null;
@@ -57,6 +60,7 @@ export function resolveLinkpath(vault: FilterVault, linkpath: string, sourcePath
 		candidates = vault.named(lastPart(wanted));
 	}
 	if (!candidates.length) return null;
+	charge(candidates.length);
 	if (lastPart(wanted) === wanted && candidates.length === 1) return candidates[0];
 
 	let folder = parentOf(sourcePath).toLowerCase();

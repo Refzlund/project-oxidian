@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
 import { FilterEvalError, type FilterFile } from '../evaluate';
-import { matchesLenient, parseFilter, type FilterVault } from '../index';
+import { matchesLenient, parseFilter, skippedLeaves, WorkBudget, type FilterVault } from '../index';
 import { Entry, Evaluation, evaluateBases } from './evaluate';
 import { parseBases } from './parse';
 import { BasesError, BValue } from './values';
@@ -21,6 +21,9 @@ const file = (path: string, over: Partial<FileFacts> = {}, extra: Partial<Filter
 const NOW = Date.UTC(2026, 11, 9, 12);
 /** Copenhagen in 2026: UTC+2 from 29 March 01:00 UTC to 25 October 01:00 UTC, else UTC+1. */
 const copenhagen = (at: number) => (at >= Date.UTC(2026, 2, 29, 1) && at < Date.UTC(2026, 9, 25, 1) ? 120 : 60);
+
+/** Dinner's text: its links as both parsers read them (frontmatter shortened to the links). */
+const DINNER_TEXT = '---\nFor: "[[Malte Arthur Refslund|Arthur]]"\nSecret: "[[Secret Plan]]"\n---\nCook from [[Notes/Recipe]].\n\n![[cat.png]]\n';
 
 const DINNER = file(
 	'Calendar/Dinner.md',
@@ -49,11 +52,11 @@ const DINNER = file(
 		links: ['Malte Arthur Refslund', 'Secret Plan', 'Notes/Recipe'],
 		embeds: ['cat.png']
 	},
-	{ size: 120, mtime: Date.UTC(2026, 11, 1, 9, 15) }
+	{ size: 120, mtime: Date.UTC(2026, 11, 1, 9, 15), text: () => DINNER_TEXT }
 );
 
-const MALTE = file('Info/People/Malte Arthur Refslund.md', { properties: { Born: '1990-05-17' } });
-const BARBARA = file('Info/People/Barbara.md');
+const MALTE = file('Info/People/Malte Arthur Refslund.md', { properties: { Born: '1990-05-17' } }, { text: () => '---\nBorn: 1990-05-17\n---\n' });
+const BARBARA = file('Info/People/Barbara.md', {}, { text: () => '' });
 const FAMILY_BASE = file('Info/People/Family.base', { properties: { formulas: {} } });
 
 /**
@@ -210,6 +213,15 @@ const ROWS: [source: string, expected: string][] = [
 	['"abcdef".slice(-2)', 'String:ef'],
 	['"ab".repeat(3)', 'String:ababab'],
 	['"ab".repeat(-1)', 'throws'],
+	// A text or list past a million is unsure, refused before it's built, however it would be made.
+	['"x".repeat(1000000).length', 'Number:1000000'],
+	['"x".repeat(1000001).length', 'unsure'],
+	['"ab".repeat(5000).split("").join("x".repeat(200)).length', 'unsure'],
+	['escapeHTML("\\"".repeat(200000)).length', 'unsure'],
+	['now().format("x".repeat(70000)).length', 'unsure'],
+	['"a".repeat(10).replace("a", "x".repeat(200000)).length', 'unsure'],
+	['"a".repeat(1000).replace(/a/g, "x".repeat(2000)).length', 'unsure'],
+	['("a".repeat(600000).split("") + "a".repeat(600000).split("")).length', 'unsure'],
 	['note.Title.length', 'Number:15'],
 	['"abc"[1]', 'String:b'],
 	['"abc".foo', 'throws'],
@@ -323,6 +335,23 @@ const ROWS: [source: string, expected: string][] = [
 	// Backtracking that could stall the server: not run.
 	['/(a+)+$/.matches("aaa")', 'unsure'],
 	['/a*b*c/.matches("abc")', 'unsure'],
+	// No repeat, but too many ways to match the same text (2 to the 7th, 2 to the 7th): exponential all the same.
+	['/(a|.)(a|.)(a|.)(a|.)(a|.)(a|.)(a|.)x/.matches("aaaaaaaaaaaaaaaaaaaa")', 'unsure'],
+	['/a?a?a?a?a?a?a?aaaaaaa/.matches("aaaaaaa")', 'unsure'],
+	// 2 to the 6th: few enough to run.
+	['/a?a?a?a?a?a?aaaaaa/.matches("aaaaaa")', 'Boolean:true'],
+	['/^\\d{4}-\\d{2}$/.matches("2026-12")', 'Boolean:true'],
+	['/(?=a)a/.matches("a")', 'unsure'],
+	['/(?=a:)a:/.matches("a:")', 'unsure'],
+	// A repeated group whose inside can match one text two ways: exponential in the text's length.
+	['/(a|aa)+b/.matches("aaaa")', 'unsure'],
+	// A repeat bound written long is still a repeat: this one and `a*` make two without a small bound.
+	['/a{0,1000000000000000000000}a*b/.matches("aaa")', 'unsure'],
+	['/a/.matches("b".repeat(1000))', 'Boolean:false'],
+	['/a/.matches("b".repeat(1001))', 'unsure'],
+	// A `y` expression without `g` starts where it last stopped, file after file in Obsidian.
+	['"aa".replace(/a/y, "b")', 'unsure'],
+	['"aa".replace(/a/gy, "b")', 'String:bb'],
 
 	// ── Dates and durations ──
 	['note.Start.format("YYYY-MM-DD HH:mm")', 'String:2026-12-09 18:30'],
@@ -591,5 +620,132 @@ describe('how a lenient filter counts a leaf Obsidian throws on', () => {
 	test('formulas and this, from the base the view belongs to', () => {
 		expect(match('formula.age > 60')).toEqual({ value: true, thrown: [] });
 		expect(match('this.file.name == "Family.base"')).toEqual({ value: true, thrown: [] });
+	});
+});
+
+describe("a note's links, answered only where both parsers read them alike", () => {
+	const at = (text: string | undefined, over: Partial<FileFacts> = {}) => file('Calendar/Plan.md', over, text === undefined ? {} : { text: () => text });
+	const links = (text: string | undefined, over: Partial<FileFacts> = {}) => ({
+		empty: value('file.links.isEmpty()', { at: at(text, over) }),
+		barbara: value('file.hasLink("Barbara")', { at: at(text, over) })
+	});
+	test('a note whose text holds nothing they read differently is answered', () => {
+		expect(links('See [[Barbara]].', { links: ['Barbara'] })).toEqual({ empty: 'Boolean:false', barbara: 'Boolean:true' });
+		expect(links('No links.')).toEqual({ empty: 'Boolean:true', barbara: 'Boolean:false' });
+	});
+	test('without its text, a note\'s links are unsure', () => {
+		expect(links(undefined, { links: ['Barbara'] })).toEqual({ empty: 'unsure', barbara: 'unsure' });
+	});
+	test('a link to its own heading or block: Obsidian keeps it, the server drops it', () => {
+		expect(links('Jump to [[#Plan]].').empty).toBe('unsure');
+		expect(links('[[ ^block]]').empty).toBe('unsure');
+		expect(links('[top](#plan)').empty).toBe('unsure');
+		expect(value('file.embeds.isEmpty()', { at: at('![[#Plan]]') })).toBe('unsure');
+	});
+	test('an obsidian: address, which the server reads as a link to its file', () => {
+		expect(links('[r](obsidian://open?file=Barbara)', { links: ['Barbara'] }).barbara).toBe('unsure');
+	});
+	test('a note full of markdown destinations is looked through once, not again from each one', () => {
+		// Looked through again from each `](`, this text would take some 10 to the 10th steps.
+		expect(links(']('.repeat(100000)).empty).toBe('Boolean:true');
+		expect(links(']('.repeat(100000) + '%').empty).toBe('unsure');
+		expect(links('[a](b) [c](d%20e)').empty).toBe('unsure');
+		expect(links('[a](b) 50%').empty).toBe('Boolean:true');
+	});
+	test("a note's text is read once, however many questions ask about its links", () => {
+		let reads = 0;
+		const note = file('Calendar/Plan.md', { links: ['Barbara'], embeds: ['cat.png'] }, { text: () => (reads++, 'See [[Barbara]] ![[cat.png]]') });
+		expect(value('file.hasLink("Barbara") && file.links.contains(link("Barbara")) && !file.embeds.isEmpty()', { at: note })).toBe('Boolean:true');
+		expect(reads).toBe(1);
+	});
+	test('a markdown destination the two decode differently', () => {
+		expect(links('[r](Info/People/Barbara%2Emd)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
+		expect(links('[r](<Info/People/Barbara.md>)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
+	});
+	test('frontmatter: alike only for a value that is one whole link, outside any map', () => {
+		const fm = (properties: Record<string, unknown>, links: string[]) => value('file.hasLink("Barbara")', { at: at('', { properties, links }) });
+		expect(fm({ Who: '[[Barbara]]' }, ['Barbara'])).toBe('Boolean:true');
+		expect(fm({ Who: ['[[Barbara]]', 'x'] }, ['Barbara'])).toBe('Boolean:true');
+		// Obsidian reads no link out of text around one; the server does.
+		expect(fm({ Who: 'with [[Barbara]]' }, ['Barbara'])).toBe('unsure');
+		// Obsidian reads a link in a map; the server doesn't.
+		expect(fm({ Meta: { who: '[[Barbara]]' } }, [])).toBe('unsure');
+		// Obsidian reads a markdown link; the server doesn't.
+		expect(fm({ Who: '[Barbara](Info/People/Barbara.md)' }, [])).toBe('unsure');
+	});
+	test('a file that is not a note has no links, with or without its text', () => {
+		expect(value('file.links.isEmpty()', { at: FAMILY_BASE })).toBe('Boolean:true');
+	});
+});
+
+describe('the work a filter may do: past its budget a leaf is unsure', () => {
+	const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas: FORMULAS, this: FAMILY_BASE };
+	const leaf = (source: string) => {
+		const ast = parseFilter({ and: [source] }, 'subscription', { lenient: true });
+		if (!ast.ok) throw new Error(ast.error.error);
+		return ast.value;
+	};
+	const match = (source: string, extra: { work?: WorkBudget } = {}, at = DINNER) => matchesLenient(leaf(source), at, { ...ctx, ...extra });
+	const unknown = (source: string) => expect(match(source)).toEqual({ value: true, thrown: [source] });
+	const answered = (source: string) => expect(match(source)).toEqual({ value: true, thrown: [] });
+
+	// Each pair: one within a file's budget (FILE_WORK), one past it only because of the kind of work named.
+	test('every node evaluated, and every step of a loop', () => {
+		answered('"a".repeat(3000).split("").reduce(acc + 1, 0) == 3000');
+		unknown('"a".repeat(10000).split("").reduce(acc + 1, 0) > 0');
+	});
+	test('every text made', () => {
+		answered('"a".repeat(150000).lower().lower().length > 0');
+		unknown('"a".repeat(150000).lower().lower().lower().lower().length > 0');
+	});
+	test('every item looked through, and every comparison of a sort', () => {
+		answered('"a".repeat(30).split("").containsAny("b".repeat(30).split("")) == false');
+		unknown('"a".repeat(300).split("").containsAny("b".repeat(300).split(""))');
+		answered('"1".repeat(4000).split("").map(number(value)).length > 0');
+		unknown('"1".repeat(4000).split("").map(number(value)).sort().length > 0');
+	});
+	test('every item copied: by flat() and by + of two lists, as well as the list they make', () => {
+		const big = { formulas: { ...FORMULAS, big: '"a".repeat(15000).split("")' } };
+		const run = (source: string) => matchesLenient(leaf(source), DINNER, { ...ctx, ...big });
+		expect(run('formula.big.length == 15000')).toEqual({ value: true, thrown: [] });
+		expect(run('[formula.big, formula.big].flat().length > 0')).toEqual({ value: true, thrown: ['[formula.big, formula.big].flat().length > 0'] });
+		expect(run('(formula.big + formula.big).length > 0')).toEqual({ value: true, thrown: ['(formula.big + formula.big).length > 0'] });
+	});
+	test("reading a note's text for its links costs what loading the note does", () => {
+		const at = file('Calendar/Plan.md', {}, { text: () => '' });
+		expect(match('file.links.isEmpty()', { work: new WorkBudget(400) }, at)).toEqual({ value: true, thrown: ['file.links.isEmpty()'] });
+		expect(match('file.links.isEmpty()', { work: new WorkBudget(1000) }, at)).toEqual({ value: true, thrown: [] });
+	});
+	test("a size that is no number can't give work back or switch the budget off", () => {
+		unknown('"a".repeat(0 / 0).length == 0 && "a".repeat(10000).split("").reduce(acc + 1, 0) > 0');
+	});
+	test("an object's text is measured at its longest before it's built: six characters to one, JSON's escapes", () => {
+		const props = (n: number) => file('Calendar/Big.md', { properties: { Big: 'x'.repeat(n) } });
+		expect(value('file.properties.toString().length', { at: props(100000) })).toBe('Number:100010');
+		expect(value('file.properties.toString().length', { at: props(200000) })).toBe('unsure');
+	});
+	test("a batch's matches share its budget: once it's spent, every file left is unsure", () => {
+		const source = 'note.Title == "Dinner with Mum"';
+		const work = new WorkBudget(100);
+		expect(match(source, { work })).toEqual({ value: true, thrown: [] });
+		expect(match(source, { work }, BARBARA)).toEqual({ value: false, thrown: [] });
+		let spent = match(source, { work }, BARBARA);
+		for (let i = 0; i < 100 && !spent.thrown.length; i++) spent = match(source, { work }, BARBARA);
+		expect(spent).toEqual({ value: true, thrown: [source] });
+		// A new batch starts afresh.
+		expect(match(source, { work: new WorkBudget(100) }, BARBARA)).toEqual({ value: false, thrown: [] });
+	});
+});
+
+describe("Obsidian's rewrite of a not of a lone not", () => {
+	const ctx = { now: NOW, zoneOffset: 60 };
+	test('of several parts is skipped (Obsidian may read it as `and`, not `or`); of one part it is that part', () => {
+		const several = { not: [{ not: ['file.inFolder("Calendar")', 'file.inFolder("Nowhere")'] }] };
+		const parsed = parseFilter(several, 'subscription', { lenient: true });
+		if (!parsed.ok) throw new Error(parsed.error.error);
+		expect(skippedLeaves(parsed.value)).toEqual([JSON.stringify(several)]);
+		const one = parseFilter({ not: [{ not: ['file.inFolder("Nowhere")'] }] }, 'subscription', { lenient: true });
+		if (!one.ok) throw new Error(one.error.error);
+		expect(matchesLenient(one.value, DINNER, ctx)).toEqual({ value: false, thrown: [] });
 	});
 });

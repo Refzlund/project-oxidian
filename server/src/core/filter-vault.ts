@@ -1,7 +1,7 @@
 import type { FilterFile, FilterVault } from '@oxidian/filters';
 import { EMPTY_FACTS, type FileFacts } from '@oxidian/protocol';
 import { storedBaseFacts } from './base-facts';
-import type { FileRow } from './rows';
+import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
 
 /*
@@ -39,22 +39,67 @@ export function factsOf(row: FileRow): FileFacts | null {
 	}
 }
 
-/** `%`, `_` and `\` escaped for a LIKE pattern with `ESCAPE '\'`. */
-const likeEscaped = (text: string) => text.replace(/[\\%_]/g, (c) => '\\' + c);
+/**
+ * A file as a lenient filter reads it. No modified time: a note's is when the server first had it, a blob's that
+ * of the device that sent it, never Obsidian's on the reader's device. No size for a note: the server keeps
+ * none. The filter is unsure of both. A note's text is read only when the filter asks about its links, once.
+ * @param text - the note's text (read on demand)
+ */
+export function lenientFile(row: FileRow, path: string, facts: FileFacts, text: () => string): FilterFile {
+	const file: FilterFile = { path, facts };
+	let read: string | undefined;
+	// Read once at most: a filter may ask about links and embeds both.
+	if (row.kind === 'note') file.text = () => (read ??= text());
+	else file.size = row.size;
+	return file;
+}
+
 const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+/**
+ * Every live file's id by its stored name in lower case (the end of its `path_key`), read in one pass the first
+ * time a name is asked for, then kept: one batch's links cost one read of the files, not one per name.
+ * → NOTE: lists files of every person; ReaderVault keeps only those its reader may see.
+ */
+export class VaultNames {
+	private byName: Map<string, string[]> | null = null;
+
+	constructor(private readonly sql: Sql) {}
+
+	/** The ids of the live files stored under `name` (lower case), any person's. */
+	ids(name: string): readonly string[] {
+		if (!this.byName) {
+			const byName = new Map<string, string[]>();
+			for (const row of this.sql.all<{ file_id: string; path_key: string }>('SELECT file_id, path_key FROM files WHERE deleted = 0')) {
+				// `path_key` is the path in lower case after a NUL (and its owner, for a personal file): rows.ts.
+				const key = row.path_key;
+				const stored = key.slice(Math.max(key.lastIndexOf('/'), key.lastIndexOf('\u0000')) + 1);
+				const ids = byName.get(stored);
+				if (ids) ids.push(row.file_id);
+				else byName.set(stored, [row.file_id]);
+			}
+			this.byName = byName;
+		}
+		return this.byName.get(name) ?? [];
+	}
+}
 
 /** The vault as one reader sees it (see the section above). */
 export class ReaderVault implements FilterVault {
 	private readonly byName = new Map<string, Seen[]>();
 
 	/**
+	 * @param names - every file by its stored name, for this batch (shared by every reader)
 	 * @param visible - whether the reader may see a live file (anything but `hidden`)
 	 * @param shown - the path the reader sees a file at (its owner's name added after a clash)
+	 * @param text - a note's text, by file id (read only when a filter asks about the note's links)
 	 */
 	constructor(
 		private readonly sql: Sql,
+		private readonly names: VaultNames,
 		private readonly visible: (row: FileRow) => boolean,
-		private readonly shown: (row: FileRow) => string
+		private readonly shown: (row: FileRow) => string,
+		private readonly text: (fileId: string) => string
 	) {}
 
 	named(name: string): readonly string[] {
@@ -82,18 +127,13 @@ export class ReaderVault implements FilterVault {
 		if (clash) stored.add(clash[1] + (clash[2] ?? ''));
 		const found: Seen[] = [];
 		for (const storedName of stored) {
-			// `path_key` ends with the path in lower case as JavaScript lowers it (rows.ts), which SQLite's lower() doesn't.
-			const rows = this.sql.all<FileRow>(
-				"SELECT * FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
-				'%/' + likeEscaped(storedName),
-				'%\u0000' + likeEscaped(storedName)
-			);
-			for (const row of rows) {
-				if (found.some((s) => s.row.file_id === row.file_id) || !this.visible(row)) continue;
+			for (const id of this.names.ids(storedName)) {
+				const row = getFile(this.sql, id);
+				if (!row || row.deleted || found.some((s) => s.row.file_id === id) || !this.visible(row)) continue;
 				const path = this.shown(row);
 				if (lastPart(path).toLowerCase() !== name) continue;
 				const facts = factsOf(row);
-				const file: FilterFile = { path, facts: facts ?? EMPTY_FACTS, size: row.size, mtime: row.mtime };
+				const file = lenientFile(row, path, facts ?? EMPTY_FACTS, () => this.text(id));
 				if (facts === null) file.unread = true;
 				found.push({ row, file });
 			}

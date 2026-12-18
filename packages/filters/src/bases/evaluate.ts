@@ -1,20 +1,19 @@
 import type { FilterFile } from '../evaluate';
 import { FilterSyntaxError } from '../expr';
 import { parseDateText, unsure } from './dates';
-import { findMethod, GLOBALS, isCheapPattern, type BasesFunction } from './functions';
+import { findMethod, GLOBALS, type BasesFunction } from './functions';
 import { parseBases, type BasesExpr, type BasesOp } from './parse';
+import { patternShape } from './regex';
 import {
 	BasesError,
 	BValue,
 	bool,
-	capped,
 	DateValue,
 	DurationValue,
 	ErrorValue,
 	FileValue,
 	ListValue,
 	looseEquals,
-	MAX_SIZE,
 	NULL,
 	NumberValue,
 	ObjectValue,
@@ -26,6 +25,7 @@ import {
 	frontmatterTyper,
 	type BasesEnv
 } from './values';
+import { building, charge, reading } from './work';
 
 /*
 	──────────────────────────────
@@ -199,12 +199,15 @@ export class Evaluation {
  * @throws BasesError where Obsidian itself throws; FilterEvalError where the server can't be sure of its answer
  */
 export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValue {
+	// Every node is a step of work (work.ts): a loop in `map` or a formula read again is charged each time.
+	charge(1);
 	const value = (x: BasesExpr) => evaluateBases(x, scope, ev);
 	switch (e.k) {
 		case 'lit':
 			return plainValue(e.v);
 		case 'regex':
-			return new RegexValue(new RegExp(e.pattern, e.flags), isCheapPattern(e.pattern));
+			reading(e.pattern.length);
+			return new RegexValue(new RegExp(e.pattern, e.flags), patternShape(e.pattern));
 		case 'list':
 			return new ListValue(e.items.map(value));
 		case 'ident':
@@ -297,17 +300,24 @@ function call(e: Extract<BasesExpr, { k: 'call' }>, scope: Scope, ev: Evaluation
 	return callFunction(fn, e.name, subject, e.args, (x) => value(x), ev.env);
 }
 
+/** What a step of `map`, `filter` or `reduce` costs beyond its expression (work.ts): its names, made afresh. */
+const STEP = 2;
+
 /** `list.map(…)`, `filter(…)` and `reduce(…, initial)`: the argument worked out per item, `value` and `index` named. */
 function listStep(name: string, list: ListValue, args: BasesExpr[], scope: Scope, ev: Evaluation): BValue {
 	const expected = name === 'reduce' ? 2 : 1;
 	if (args.length !== expected) obsidianThrows(`${name}() takes ${expected} argument${expected > 1 ? 's' : ''}`);
 	if (name === 'reduce') {
 		let acc = evaluateBases(args[1], scope, ev);
-		for (let i = 0; i < list.length(); i++) acc = evaluateBases(args[0], new StepScope(scope, { index: new NumberValue(i), value: list.get(i), acc }), ev);
+		for (let i = 0; i < list.length(); i++) {
+			charge(STEP);
+			acc = evaluateBases(args[0], new StepScope(scope, { index: new NumberValue(i), value: list.get(i), acc }), ev);
+		}
 		return acc;
 	}
 	const out: BValue[] = [];
 	for (let i = 0; i < list.length(); i++) {
+		charge(STEP);
 		const item = list.get(i);
 		const result = evaluateBases(args[0], new StepScope(scope, { index: new NumberValue(i), value: item }), ev);
 		if (name === 'map') out.push(result);
@@ -322,6 +332,7 @@ function objectStep(name: string, object: ObjectValue, args: BasesExpr[], scope:
 	const kept: Record<string, BValue> = {};
 	const mapped: BValue[] = [];
 	for (const key of object.keys()) {
+		charge(STEP);
 		const item = object.get(key);
 		const result = evaluateBases(args[0], new StepScope(scope, { key: new TextValue(key), value: item }), ev);
 		if (name === 'map') mapped.push(result);
@@ -337,6 +348,8 @@ function objectStep(name: string, object: ObjectValue, args: BasesExpr[], scope:
  */
 function callFunction(fn: BasesFunction, name: string, subject: BValue | null, args: BasesExpr[], value: (x: BasesExpr) => BValue, env: BasesEnv): BValue {
 	const params = fn.params;
+	// Binding the arguments: a step each (work.ts).
+	charge(args.length + 1);
 	const bound: (BValue | null)[] = [];
 	let at = 0;
 	const bind = (v: BValue): boolean => {
@@ -437,10 +450,16 @@ function arithmetic(op: BasesOp, a: BValue, b: BValue, env: BasesEnv): BValue {
 		);
 	}
 	if (a instanceof ListValue && right instanceof ListValue && op === '+') {
-		if (a.length() + right.length() > MAX_SIZE) unsure('a list too long to build');
+		// Copied, then made into a list (which refuses one too long).
+		charge(a.length() + right.length());
 		return new ListValue([...a.data, ...right.data]);
 	}
-	if (op === '+' && (a instanceof TextValue || right instanceof TextValue)) return new TextValue(capped((a === NULL ? '' : a.text()) + (right === NULL ? '' : right.text())));
+	if (op === '+' && (a instanceof TextValue || right instanceof TextValue)) {
+		const x = a === NULL ? '' : a.text();
+		const y = right === NULL ? '' : right.text();
+		building(x.length + y.length);
+		return new TextValue(x + y);
+	}
 	if (op === '-' && a instanceof DateValue && right instanceof DateValue) return DurationValue.fromMs(a.instant - right.instant, env);
 	if (a === NULL || right === NULL) return NULL;
 	return obsidianThrows(`${op} can't join a ${(a.constructor as typeof BValue).typeName} and a ${(right.constructor as typeof BValue).typeName}`);

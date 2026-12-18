@@ -361,7 +361,9 @@ describe('read as Obsidian 1.15.1 does', () => {
 		// 12:00 local against 10:00 local.
 		['now() - "1h" > note.At', props('a.md', { At: '2026-12-09T10:00' }), true, true],
 		['note.Meta == "x"', props('a.md', { Meta: { a: 1 } }), false, false],
-		['file.links.contains("x")', props('a.md'), false, false],
+		['file.links.contains("x")', { ...props('a.md'), text: () => 'No links here.' }, false, false],
+		// Obsidian keeps a link to the note's own heading, which the server's facts drop: their links can't be trusted.
+		['file.links.isEmpty()', { ...props('a.md'), text: () => 'See [[#Plan]].' }, 'skipped', true],
 		// date() of text it can't read is null, and a comparison with null is null.
 		['date("9 December 2026") < today()', props('a.md'), false, false],
 		// `!` of null is null (false), not true: Obsidian leaves out a note without the property.

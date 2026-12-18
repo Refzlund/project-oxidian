@@ -1,10 +1,10 @@
-import { dependsOnTime, matchesLenient, matchesOrError, parseFilter, skippedLeaves, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
+import { dependsOnTime, matchesLenient, matchesOrError, parseFilter, skippedLeaves, WorkBudget, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
 import { SyncError, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
 import { storedBaseFacts } from './base-facts';
-import { factsOf, ReaderVault } from './filter-vault';
+import { factsOf, lenientFile, ReaderVault, VaultNames } from './filter-vault';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
 
@@ -20,6 +20,13 @@ export const PAGE_BYTES = 900 * 1024;
 export const SUBS_PER_DEVICE = 50;
 /** Removals kept per subscription for changes-since answers; past this the oldest go, and `floor` rises. */
 export const REMOVED_KEEP = 2000;
+/**
+ * The work (the filters package's units, @oxidian/filters `WorkBudget`) one lenient subscription may do in one
+ * batch (a registration, a changed file, a midnight): a few seconds at most on a busy machine (under a microsecond
+ * a unit), and over a hundred units a note for a 20 000-note vault, where a calendar view's filter takes some tens.
+ * Past it, its leaves are unsure for the files left, which it then shows and lists in `skipped`.
+ */
+export const BATCH_WORK = 5_000_000;
 
 interface SubRow {
 	device_id: string;
@@ -109,11 +116,16 @@ export class Subscriptions {
 	/** Changes waiting to be delivered once the current request's transaction is done. */
 	private readonly pending = new Map<string, SubscriptionChange>();
 	/**
-	 * The vault as each subscriber sees it (filter-vault.ts), and each base's formulas, for the batch of
-	 * evaluations under way: emptied as each batch starts (`freshBatch`), since files change between batches.
+	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, and the work each lenient
+	 * subscription may still do, for the batch of evaluations under way: emptied as each batch starts
+	 * (`freshBatch`), since files change between batches.
 	 */
+	private names: VaultNames | null = null;
 	private readonly vaults = new Map<string, ReaderVault>();
 	private readonly formulas = new Map<string, Record<string, unknown> | undefined>();
+	private readonly budgets = new Map<string, WorkBudget>();
+	/** The work one lenient subscription may do in one batch (`BATCH_WORK`); a test may lower it. */
+	batchWork = BATCH_WORK;
 
 	constructor(
 		private readonly sql: Sql,
@@ -445,7 +457,11 @@ export class Subscriptions {
 		const now = this.ports.now();
 		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
 		const ctx: EvalContext = { now, zoneOffset: offsetOf(sub.spec, now), ...(sub.lenient ? this.lenientContext(sub) : {}) };
-		if (!this.matchFor(sub, { path, facts, size: row.size, mtime: row.mtime }, ctx)) return null;
+		// Strict: as always. Lenient: without what isn't as Obsidian has it (filter-vault.ts, lenientFile).
+		const file: FilterFile = sub.lenient
+			? lenientFile(row, path, facts, () => this.ports.text(row.file_id))
+			: { path, facts, size: row.size, mtime: row.mtime };
+		if (!this.matchFor(sub, file, ctx)) return null;
 		const props: Record<string, unknown> = {};
 		for (const p of sub.spec.props ?? []) {
 			const found = Object.keys(facts.properties).find((k) => k.toLowerCase() === p.toLowerCase());
@@ -465,13 +481,16 @@ export class Subscriptions {
 
 	/** Starts a batch of evaluations: what the last one learned of the vault may be out of date. */
 	private freshBatch(): void {
+		this.names = null;
 		this.vaults.clear();
 		this.formulas.clear();
+		this.budgets.clear();
 	}
 
 	/**
 	 * What a lenient subscription's leaves read besides the file: the vault as its person sees it on its device
-	 * (filter-vault.ts), its base (`spec.base`: `this`, and its formulas) and its time zone through the year.
+	 * (filter-vault.ts), its base (`spec.base`: `this`, and its formulas), its time zone through the year, and
+	 * the work it may still do in this batch (`batchWork`: past it, its leaves are unsure for the files left).
 	 * → KEY (security): the base too is looked up among the files the subscriber may see, so naming a hidden one
 	 *   is naming none.
 	 */
@@ -480,16 +499,24 @@ export class Subscriptions {
 		const device = sub.row.device_id;
 		let vault = this.vaults.get(key(device, person));
 		if (!vault) {
+			this.names ??= new VaultNames(this.sql);
 			vault = new ReaderVault(
 				this.sql,
+				this.names,
 				(row) => this.ports.level(person, row, device) !== 'hidden',
-				(row) => this.ports.path?.(person, row) ?? row.path
+				(row) => this.ports.path?.(person, row) ?? row.path,
+				(fileId) => this.ports.text(fileId)
 			);
 			this.vaults.set(key(device, person), vault);
 		}
+		let work = this.budgets.get(key(device, sub.row.sub_id));
+		if (!work) {
+			work = new WorkBudget(this.batchWork);
+			this.budgets.set(key(device, sub.row.sub_id), work);
+		}
 		const base = sub.spec.base ? vault.entry(sub.spec.base) : null;
 		sub.baseId = base?.row.file_id ?? null;
-		const ctx: EvalContext = { vault, offsetAt: sub.offsetAt };
+		const ctx: EvalContext = { vault, offsetAt: sub.offsetAt, work };
 		if (!base) return ctx;
 		ctx.this = base.file;
 		// Kept per batch: the filters package parses a formulas object once, so every file must get the same one.
@@ -499,11 +526,19 @@ export class Subscriptions {
 		return ctx;
 	}
 
-	/** Whether a changed file is, or was until now, a lenient subscription's base (`spec.base`). */
+	/**
+	 * Whether a changed file is, or was until now, a lenient subscription's base (`spec.base`).
+	 * → KEY (security): a file only becomes the base when the subscriber may see it; a hidden file at that path
+	 *   must change nothing, or its edits would show as answers worked out again.
+	 * → GOTCHA: "was" is known only once the subscription was worked out since the server loaded it. A base moved
+	 *   away, deleted or hidden before then is noticed only when it's next worked out again (a midnight, for a
+	 *   filter with formulas or dates; the device subscribing again).
+	 */
 	private isBaseOf(sub: Compiled, fileId: string, row: FileRow | null): boolean {
 		if (!sub.lenient || !sub.spec.base) return false;
 		if (sub.baseId === fileId) return true;
-		return !!row && !row.deleted && (this.ports.path?.(sub.row.person_id, row) ?? row.path) === sub.spec.base;
+		if (!row || row.deleted || (this.ports.path?.(sub.row.person_id, row) ?? row.path) !== sub.spec.base) return false;
+		return this.ports.level(sub.row.person_id, row, sub.row.device_id) !== 'hidden';
 	}
 
 	/**
