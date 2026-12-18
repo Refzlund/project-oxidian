@@ -1,5 +1,5 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
-import { LIMITS, SyncError, toBase64, utf8, type FileMeta } from '@oxidian/protocol';
+import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
 import { conflictPath, freePath, textHash, type Ctx } from './context';
 import { unchanged, type TreeRecord } from './tree';
@@ -71,21 +71,51 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
 }
 
 async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
+	const made = await newNote(ctx, path, text);
+	if (!made) return syncBlob(ctx, path, undefined);
+	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
+	await noteCreated(ctx, path, made, result);
+}
+
+/** A new note ready to go up: its commit op, the documents it was made from (one per segment), its text and disk state. */
+export interface NewNote {
+	op: Extract<CommitOp, { op: 'note' }>;
+	docs: Y.Doc[];
+	text: string;
+	/** The file's size and time when `text` was read, to tell an edit made while it went up. */
+	read: { size: number; mtime: number };
+}
+
+/**
+ * @description Makes a new note's commit op from its text: a large one already in segments.
+ * @returns null when the note can't be live (its frontmatter alone is over the cap): it syncs as a whole file
+ */
+export async function newNote(ctx: Ctx, path: string, text: string): Promise<NewNote | null> {
 	// A large note goes up already in segments; one whose frontmatter alone is over the cap syncs as a whole file.
 	const pieces = text.length > LIMITS.segmentSplitAt ? layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap }) : [text];
-	if (!pieces) return syncBlob(ctx, path, undefined);
+	if (!pieces) return null;
 	const docs = pieces.map((p) => {
 		const d = new Y.Doc();
 		if (p) textOf(d).insert(0, p);
 		return d;
 	});
 	const doc = docs[0];
-	const mtime = (await ctx.fs.stat(path))?.mtime ?? 0;
+	const stat = await ctx.fs.stat(path);
+	const mtime = stat?.mtime ?? 0;
 	const op =
 		docs.length > 1
 			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))) }
 			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime };
-	const [result] = await ctx.api.commit([op], ctx.notes.markerForCommit());
+	return { op, docs, text, read: { size: stat?.size ?? 0, mtime } };
+}
+
+/**
+ * @description What the server answered a new note's commit: taken, it's recorded and its documents kept; refused
+ *   because the path is taken, ours moves aside or turns out to be the same note. An edit made to the file while it
+ *   went up (`made.read` no longer matches) is looked at again rather than recorded as synced.
+ */
+export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<void> {
+	const { docs, text } = made;
 	if (result.ok) {
 		ctx.progress.uploaded.files++;
 		ctx.progress.uploaded.bytes += utf8.encode(text).length;
@@ -93,8 +123,15 @@ async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
 			const keys = docs.map((_, i) => segmentKey(result.fileId, i + 1));
 			await ctx.notes.setLayout(result.fileId, { layout: 1, keys });
 			keys.forEach((k, i) => ctx.notes.adopt(k, docs[i]));
-		} else ctx.notes.adopt(result.fileId, doc);
+		} else ctx.notes.adopt(result.fileId, docs[0]);
 		await agree(ctx, path, result.fileId, result.version, text);
+		const now = await ctx.fs.stat(path);
+		if (now && (now.size !== made.read.size || now.mtime !== made.read.mtime)) {
+			// Written into since it was read: the record must not say this disk state is synced (`unchanged`).
+			const rec = ctx.tree.get(path);
+			if (rec) await ctx.tree.set({ ...rec, mtime: -1 });
+			ctx.again(path);
+		}
 		// An editor that already shows this new note can now bind to it live.
 		ctx.events.emit('note-created', { path });
 		return;

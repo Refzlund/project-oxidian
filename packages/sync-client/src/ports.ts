@@ -93,6 +93,19 @@ export interface DeviceInfo {
 	deviceId: string;
 }
 
+/**
+ * A step of a file operation, for timing one from a vault event on one device to the file on another:
+ * - `local`: the vault reported a change here (`fileChanged`, `fileDeleted`, `fileRenamed`, `folderRenamed`);
+ * - `send` / `ack`: a commit went to the server / was answered;
+ * - `head`: the server's push said its log moved; `pull`: a read of the log began (`reason` why);
+ * - `applied`: one log entry was applied here;
+ * - `nudge`: the network came back or the app is in front again; `poll`: the socket is down, so the log is read.
+ */
+export type TraceEvent = 'local' | 'send' | 'ack' | 'head' | 'pull' | 'applied' | 'nudge' | 'poll';
+
+/** Receives the engine's debug lines (`Ports.trace`): `at` is the engine clock's time, in ms. */
+export type Trace = (event: TraceEvent, fields: { at: number } & Record<string, unknown>) => void;
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface Ports {
@@ -140,4 +153,13 @@ export interface Ports {
 	build?: string;
 	/** For tests: chunk sizes. */
 	chunking?: { min: number; avg: number; max: number };
+	/**
+	 * Files synced at once by a pass or a read of the log (default `LIMITS.transfersDesktop`; a phone passes
+	 * `LIMITS.transfersMobile`). 1: one after another, as before.
+	 */
+	transfers?: number;
+	/** Most chunk bytes in flight at once across those files (default `LIMITS.transferBytes`). */
+	transferBytes?: number;
+	/** Debug lines with timings (see `TraceEvent`); none: nothing is traced. */
+	trace?: Trace;
 }

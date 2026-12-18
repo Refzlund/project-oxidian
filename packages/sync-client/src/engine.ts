@@ -10,7 +10,9 @@ import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
-import { realClock, type LocalStore, type Ports } from './ports';
+import { realClock, type LocalStore, type Ports, type TraceEvent } from './ports';
+import { KeyedPool } from './pool';
+import { batchable, uploadNewFiles } from './new-files';
 import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
@@ -38,6 +40,11 @@ const PLACEHOLDER_MOVES = 'placeholder-moves';
 const PLACEHOLDER_DELETES = 'placeholder-move-deletes';
 /** Obsidian's own trash folder: a placeholder moved there was deleted, never moved. */
 const TRASH = '.trash/';
+/**
+ * How long a placeholder deleted here waits before its delete goes up: a move made outside Obsidian (a file manager)
+ * reaches it as a delete and a create, a moment apart, and the pair must read as one move (see `checkPlaceholders`).
+ */
+const PLACEHOLDER_SETTLE_MS = 1_000;
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
 /**
@@ -123,8 +130,9 @@ export interface DeviceModeResult {
 }
 
 /**
- * The sync engine: a feed of the server's log, a scan of the disk, and one queue that handles one path at a
- * time. It runs the same inside Obsidian and in tests.
+ * The sync engine: a feed of the server's log, a scan of the disk, and one queue that orders all of it. Inside one
+ * queued task, a pass or a read of the log syncs several files at once (`KeyedPool`), never two on one path. It runs
+ * the same inside Obsidian and in tests.
  */
 export class SyncEngine {
 	readonly api: Api;
@@ -154,9 +162,28 @@ export class SyncEngine {
 	private readonly progressOf = new Progress();
 	/** A full pass is queued and hasn't started: another request for one joins it. */
 	private passQueued = false;
-	/** Errors and refusals reported so far; a look that raised it failed. */
-	private problems = 0;
-	private lastProblem = '';
+	/**
+	 * The paths being looked at now (`look`), each with the last problem (an error or a refusal) reported while it
+	 * runs, or null: the look failed if it has one. Several run at once in a pass, so a problem goes to the look of
+	 * its own path; one naming no path, or a path no look is on (a conflict copy's, say), goes to every look running.
+	 */
+	private readonly looking = new Map<string, string | null>();
+	/**
+	 * How many files a pass or a read of the log syncs at once, and the chunk bytes they may hold (see `KeyedPool`).
+	 * A file holds at most one chunk at a time (`chunk`, the largest), so it counts as its size up to that.
+	 */
+	private readonly pool: { size: number; budget: number; chunk: number };
+	/** A push (or a poll) asked for the log to be read, and no read has started since (see `pull`). */
+	private pullWanted = false;
+	/** A quiet read of the log is queued (`readLogQuietly`): another waits for it rather than queueing twice. */
+	private quietRead = false;
+	/** Stops the next read of the log while the socket is down (see `schedulePoll`). */
+	private stopPoll: (() => void) | null = null;
+	/** Placeholders deleted here, waiting for `checkPlaceholders`; and new files that may be one of them moved. */
+	private readonly placeholdersGone = new Set<string>();
+	private readonly maybeMoved = new Set<string>();
+	/** Stops the pending `checkPlaceholders` (null: none pending). */
+	private placeholderCheck: (() => void) | null = null;
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
 	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
@@ -180,6 +207,7 @@ export class SyncEngine {
 			message: (msg) => {
 				if (msg.t === 'head' || msg.t === 'welcome') this.progressOf.head = Math.max(this.progressOf.head, msg.head);
 				if (msg.t === 'sub' || msg.t === 'sub-answer') return this.events.emit('subscription', msg);
+				if (msg.t === 'head') this.trace('head', { head: msg.head, position: this.position });
 				if (msg.t === 'head' && msg.head > this.position) this.pull();
 				else if (msg.t === 'notice') this.showNotices([msg.notice]);
 				else if (msg.t === 'welcome') {
@@ -195,6 +223,9 @@ export class SyncEngine {
 			frame: (frame) => this.notes.frame(frame),
 			state: (connected) => {
 				if (!connected) this.notes.disconnected();
+				// Cut off from the push: the log is read now and then instead (see `schedulePoll`).
+				if (connected) this.cancelPoll();
+				else this.schedulePoll();
 				this.status();
 			}
 		});
@@ -214,6 +245,12 @@ export class SyncEngine {
 			if (ports.liveBatchMs === 0) this.notes.markEveryMs = 0;
 		}
 		this.api.onRemoved = (removed) => this.events.emit('removed', removed);
+		this.api.trace = (event, fields) => this.trace(event, fields);
+		this.pool = {
+			size: Math.max(1, ports.transfers ?? LIMITS.transfersDesktop),
+			budget: ports.transferBytes ?? LIMITS.transferBytes,
+			chunk: ports.chunking?.max ?? LIMITS.chunkMax
+		};
 		this.notes.refused = (fileId, code) => this.enqueue(() => this.refusedNote(fileId, code));
 		this.notes.leveled = (fileId, level) => this.enqueue(() => this.learnLevel(fileId, level));
 		// Unsent edits that wouldn't merge onto a note's new segments: kept as a conflict copy, or, past a conflict
@@ -237,8 +274,7 @@ export class SyncEngine {
 		this.notes.progress = this.progressOf;
 		this.events.on('error', ({ message, path }) => {
 			this.progressOf.lastError = { message, path, at: clock.now() };
-			this.problems++;
-			this.lastProblem = message;
+			this.problem(path, message);
 		});
 		this.events.on('refused', ({ path, code }) => {
 			// Read-only files are the person's access, not a failure; anything else is.
@@ -248,9 +284,9 @@ export class SyncEngine {
 				if (fileId) this.enqueue(() => this.learnLevel(fileId, 'read'));
 				return;
 			}
-			this.problems++;
-			this.lastProblem = isErrorCode(code) ? ERROR_MESSAGES[code] : code;
-			this.progressOf.lastError = { message: this.lastProblem, path, at: clock.now() };
+			const message = isErrorCode(code) ? ERROR_MESSAGES[code] : code;
+			this.problem(path, message);
+			this.progressOf.lastError = { message, path, at: clock.now() };
 		});
 		this.ctx = {
 			api: this.api,
@@ -343,7 +379,77 @@ export class SyncEngine {
 		// Stopped while loading: stays stopped.
 		if (!this.started) return;
 		this.conn.start();
+		if (!this.conn.connected) this.schedulePoll();
 		this.queuePass();
+	}
+
+	/**
+	 * @description The network came back, or the app is in front again (the plugin calls this on the window's
+	 *   `online` and the document turning visible). A socket that's down reconnects now rather than at the end of
+	 *   its backoff (up to 30 s), one that looks open is pinged so a dead one is found in 10 s, and the log is read
+	 *   at once, so what changed elsewhere meanwhile shows without waiting for either.
+	 */
+	nudge(): void {
+		if (!this.started) return;
+		this.trace('nudge', { connected: this.conn.connected });
+		this.conn.nudge();
+		this.readLogQuietly('nudge');
+	}
+
+	/**
+	 * While the socket is down, reads the log every `LIMITS.offlinePollMs` (the log only, never a scan of the disk),
+	 * so a change made elsewhere doesn't wait for the next full pass. Stops once the socket is back, or the engine is.
+	 */
+	private schedulePoll(): void {
+		if (this.stopPoll || !this.started) return;
+		this.stopPoll = this.clock().after(LIMITS.offlinePollMs, () => {
+			this.stopPoll = null;
+			if (!this.started || this.conn.connected) return;
+			this.trace('poll', {});
+			this.readLogQuietly('poll');
+			this.schedulePoll();
+		});
+	}
+
+	private cancelPoll(): void {
+		this.stopPoll?.();
+		this.stopPoll = null;
+	}
+
+	/**
+	 * Queues one read of the log whose network failures are expected (offline, the app just woken), so they aren't
+	 * reported: the next poll, or the socket once back, tries again. A read that got through while the socket is
+	 * still down means the network is back: the socket is nudged to reconnect now.
+	 */
+	private readLogQuietly(reason: 'poll' | 'nudge'): void {
+		if (this.quietRead) return;
+		this.quietRead = true;
+		this.enqueue(async () => {
+			this.quietRead = false;
+			if (!(await this.loaded())) return;
+			try {
+				this.trace('pull', { reason });
+				await this.pullNow();
+			} catch (e) {
+				// RECOVER: a read that couldn't reach the server waits for the next poll, push or pass; anything else is a
+				// real failure, reported as any read's is.
+				if (!transient(e)) throw e;
+				return;
+			}
+			if (!this.conn.connected) this.conn.nudge();
+		});
+	}
+
+	/** A debug line with its time (see `Ports.trace`); nothing is built when no one listens. */
+	private trace(event: TraceEvent, fields: Record<string, unknown>): void {
+		const out = this.ports.trace;
+		if (out) out(event, { at: this.clock().now(), ...fields });
+	}
+
+	/** An error or refusal was reported: it fails the look at its path, or every look running (see `looking`). */
+	private problem(path: string | undefined, message: string): void {
+		if (path !== undefined && this.looking.has(path)) this.looking.set(path, message);
+		else for (const key of this.looking.keys()) this.looking.set(key, message);
 	}
 
 	/**
@@ -477,6 +583,9 @@ export class SyncEngine {
 
 	async stop(): Promise<void> {
 		this.started = false;
+		this.cancelPoll();
+		this.placeholderCheck?.();
+		this.placeholderCheck = null;
 		// A start still loading finishes first (it then stays stopped), so its store isn't closed under it.
 		await this.ready?.catch(() => undefined);
 		this.conn.stop();
@@ -518,10 +627,12 @@ export class SyncEngine {
 	// ── From the plugin ──
 
 	fileChanged(path: string): void {
+		this.trace('local', { op: 'changed', path });
 		this.enqueue(() => this.look(path).then(() => {}));
 	}
 
 	fileDeleted(path: string): void {
+		this.trace('local', { op: 'deleted', path });
 		this.enqueue(() => this.look(path).then(() => {}));
 	}
 
@@ -568,6 +679,7 @@ export class SyncEngine {
 	 * anything at the new place, so the files there arrive already covered by their mark.
 	 */
 	folderRenamed(from: string, to: string): void {
+		this.trace('local', { op: 'folder-renamed', path: from, to });
 		this.enqueueMove(`${from}/`, `${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
@@ -654,6 +766,7 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
+		this.trace('local', { op: 'renamed', path: from, to });
 		this.enqueueMove(from, to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
@@ -931,6 +1044,92 @@ export class SyncEngine {
 	}
 
 	/**
+	 * Acts on what `sortOutPlaceholders` made of the files missing from the disk (`gone`) and the disk's files
+	 * (`entries`): moves go up (one the server refuses is undone), rewritten placeholders are written again, ambiguous
+	 * moves are put back, and carried ones come down at their new place.
+	 * @returns the files of `gone` none of that explains: deleted here (or, carried and still a placeholder because
+	 *   the server can't be reached, left for the next scan, so not among them)
+	 */
+	private async settleMissingPlaceholders(gone: TreeRecord[], entries: { path: string; size: number; mtime: number }[]): Promise<TreeRecord[]> {
+		const sorted = await this.sortOutPlaceholders(gone, entries);
+		// A move the server refuses (a read-only shared file) is undone, like one that can't be told apart.
+		for (const [rec, to] of sorted.moved) {
+			const refused = await this.sendRename(rec, to);
+			if (!refused) continue;
+			sorted.restored.set(rec, to);
+			this.events.emit('refused', { path: to, code: refused });
+		}
+		for (const rec of sorted.rewritten) {
+			const head = rec.kind === 'note' ? ((await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '') : '';
+			await this.writePlaceholder(rec.path, rec.fileId, rec.kind, head, rec.placeholder!);
+		}
+		for (const [rec, from] of sorted.restored) if (!(await this.ports.fs.stat(rec.path))) await this.ports.fs.rename(from, rec.path);
+		for (const [rec, to] of sorted.carried) await this.bringDownInPlace(rec, to);
+		// Carried and still a placeholder (offline): neither half is sent; the next scan tries again.
+		const waiting = (r: TreeRecord) => sorted.carried.has(r) && !!this.tree.byFile(r.fileId)?.placeholder;
+		return gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !sorted.rewritten.has(r) && !waiting(r));
+	}
+
+	/**
+	 * A placeholder deleted here (`gone`), or a new file that may be one moved here (`created`), waits a moment
+	 * (`PLACEHOLDER_SETTLE_MS`) for the other half of a move to show, then `checkPlaceholders` sorts them out: one
+	 * check for a burst of them. Before, they waited for the next scan, up to a minute.
+	 */
+	private checkPlaceholdersSoon(gone: string | null, created: string | null): void {
+		// What the check itself leaves unexplained (a move to carry while offline) waits for the scan: checking again
+		// each second would only list the disk again.
+		if (this.checkingPlaceholders) return;
+		if (gone !== null) this.placeholdersGone.add(gone);
+		if (created !== null) this.maybeMoved.add(created);
+		this.placeholderCheck?.();
+		this.placeholderCheck = this.clock().after(PLACEHOLDER_SETTLE_MS, () => {
+			this.placeholderCheck = null;
+			if (this.started) this.enqueue(() => this.checkPlaceholders());
+		});
+	}
+
+	/**
+	 * Sorts out the placeholders deleted here and the new files that may be them moved, as the scan does
+	 * (`sortOutPlaceholders`), against the whole disk: a placeholder moved into a folder Obsidian doesn't watch
+	 * (a hidden one) is still found. Those none of it explains are real deletes and go up now; the new files that
+	 * waited are looked at again.
+	 * → NOTE: only placeholders reported deleted are deleted here. One gone without a word (Obsidian closed) waits
+	 *   for the scan, where the delete brake can stop a whole folder going at once.
+	 */
+	private async checkPlaceholders(): Promise<void> {
+		if (!(await this.loaded())) return;
+		const reported = [...this.placeholdersGone];
+		const created = [...this.maybeMoved];
+		// A scan since did it all (see `scan`).
+		if (!reported.length && !created.length) return;
+		this.placeholdersGone.clear();
+		this.maybeMoved.clear();
+		const entries = await this.ports.fs.list();
+		const onDisk = new Set(entries.map((e) => e.path));
+		const stats = new Map(entries.map((e) => [e.path, e]));
+		const candidates = (r: TreeRecord) => {
+			if (reported.includes(r.path)) return true;
+			return created.some((path) => stats.get(path)?.size === r.size && stats.get(path)?.mtime === r.mtime);
+		};
+		const missing = this.tree.all().filter((r) => r.placeholder && !onDisk.has(r.path) && candidates(r));
+		this.checkingPlaceholders = true;
+		try {
+			const left = await this.settleMissingPlaceholders(missing, entries);
+			for (const r of left) {
+				if (!reported.includes(r.path)) continue;
+				this.scanGone.add(r.path);
+				await this.look(r.path);
+			}
+			for (const path of created) if (onDisk.has(path)) await this.look(path);
+		} finally {
+			this.checkingPlaceholders = false;
+		}
+	}
+
+	/** `checkPlaceholders` is running (see `checkPlaceholdersSoon`). */
+	private checkingPlaceholders = false;
+
+	/**
 	 * The placeholders among `among` that the file at `path` is, moved: same size, modified time and content (hashed
 	 * the way each placeholder's record was, so a note renamed to `.txt` still matches).
 	 */
@@ -963,7 +1162,7 @@ export class SyncEngine {
 	/** A placeholder now in a part this device keeps whole: it downloads (each pass, until it has). */
 	private async wantWholeIfKept(rec: TreeRecord): Promise<void> {
 		if (!rec.placeholder || modeFor(rec.path, this.modes) !== 'keep') return;
-		await this.ports.store.set(TO_DOWNLOAD, [...new Set([...(await this.listed(TO_DOWNLOAD)), rec.fileId])]);
+		await this.addListed(TO_DOWNLOAD, [rec.fileId]);
 	}
 
 	/** Whether some files inside a folder (those `only` picks, if given) failed to sync and wait for the next pass. */
@@ -1267,6 +1466,20 @@ export class SyncEngine {
 	}
 
 	/**
+	 * Adds file ids to one of the store's lists (`TO_DOWNLOAD`, `STALE_HEADS`), one addition at a time: files applied
+	 * together (`applyPage`) would otherwise each read the list, add their own, and keep only the last one's.
+	 */
+	private addListed(key: string, ids: string[]): Promise<void> {
+		const run = this.listTurn.then(async () => this.ports.store.set(key, [...new Set([...(await this.listed(key)), ...ids])]));
+		// Only the order is kept here: a failure reaches the caller through `run`.
+		this.listTurn = run.catch(() => undefined);
+		return run;
+	}
+
+	/** The last addition `addListed` was given: the next one starts after it. */
+	private listTurn: Promise<void> = Promise.resolve();
+
+	/**
 	 * When each file on demand was last used, by file id: the copy every turn of `usingUsed` reads and changes, read
 	 * from the store once (again at each clean-up, and after a turn that failed). A caller that changes it writes it.
 	 */
@@ -1479,7 +1692,7 @@ export class SyncEngine {
 		// A note's text changes without a new version (the log says `note`): its frontmatter may have changed.
 		if (file.version > ph.version || noteEdited) {
 			next = { ...next, placeholder: { version: file.version, hash: file.hash, size: file.size } };
-			if (rec.kind === 'note') await this.ports.store.set(STALE_HEADS, [...new Set([...(await this.listed(STALE_HEADS)), rec.fileId])]);
+			if (rec.kind === 'note') await this.addListed(STALE_HEADS, [rec.fileId]);
 		}
 		if (next !== rec) await this.tree.set(next);
 		if (next.path !== rec.path) await this.wantWholeIfKept(next);
@@ -2038,8 +2251,13 @@ export class SyncEngine {
 		}
 	}
 
-	/** Pulls the log from this device's position. Concurrent calls fold into one. */
+	/**
+	 * Pulls the log from this device's position. Concurrent calls fold into one. A scan already running reads it
+	 * between two of its files (`pullBetween`), so the read waits for one file, not the whole pass; the queued read
+	 * then finds nothing wanted and costs nothing.
+	 */
 	private pull(): void {
+		this.pullWanted = true;
 		if (this.pulling) {
 			this.pullAgain = true;
 			return;
@@ -2047,9 +2265,26 @@ export class SyncEngine {
 		this.pulling = (async () => {
 			do {
 				this.pullAgain = false;
-				await new Promise<void>((resolve) => this.enqueue(() => this.pullNow().finally(resolve)));
+				await new Promise<void>((resolve) => this.enqueue(() => (this.pullWanted ? this.pullNow() : Promise.resolve()).finally(resolve)));
 			} while (this.pullAgain);
 		})().finally(() => (this.pulling = null));
+	}
+
+	/**
+	 * Inside a long piece of queued work (a scan), between two files: the read of the log a push asked for, if any,
+	 * runs now. It runs alone (the caller's pool is empty), as it would have between two queued tasks.
+	 * → NOTE: what the scan listed before this read may be out of date after it; each file is looked at afresh
+	 *   (`syncPath` stats and reads it again), which it must already survive, as an edit can land at any moment.
+	 */
+	private async pullBetween(): Promise<void> {
+		if (!this.pullWanted || !this.started) return;
+		try {
+			await this.pullNow();
+		} catch (e) {
+			// RECOVER: the read queued by `pull` tries again after the scan; this one only went first.
+			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+			this.pullWanted = true;
+		}
 	}
 
 	/**
@@ -2084,10 +2319,13 @@ export class SyncEngine {
 
 	/** `pullNow`'s read, counting what it brings down into `count`. */
 	private async readLog(count: PullCount): Promise<void> {
+		// This read takes in everything logged so far, whatever asked for it.
+		this.pullWanted = false;
 		try {
 			for (let first = true; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
+				this.trace('pull', { from });
 				const page = await this.api.changes(from);
 				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
 				if (first && page.more && !this.wholeListAsked && (await this.firstSyncRead(from))) {
@@ -2103,44 +2341,17 @@ export class SyncEngine {
 				}
 				this.headsAhead.clear();
 				await this.fetchHeadsAhead(page.entries.flatMap((e) => (e.action === 'hidden' ? [] : [e.file])));
-				for (const entry of page.entries) {
-					const path = entry.action === 'hidden' ? entry.path : entry.file.path;
-					this.progressOf.current = path;
-					// A note this device has comes down only if the log's change isn't already here (its own upload
-					// is logged too, with nothing to tell it apart): it's counted once its sync says it changed it.
-					if (entry.action !== 'hidden') this.progressOf.notesChanged.delete(entry.file.fileId);
-					try {
-						await this.apply(entry);
-						if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
-							this.progressOf.failed.delete(path);
-							await this.saveRetries();
-						}
-					} catch (e) {
-						if (transient(e)) throw e;
-						// A removal that failed here (the file is locked by another program, say) waits on this device
-						// like any other failure; the server already stopped sending it, so nothing else is held up.
-						const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
-						this.retryRemote.set(fileId, entry.action === 'hidden' ? `hidden:${path}` : path);
-						// Saved before the position moves past it, so a restart still retries it.
-						await this.saveRetries();
-						const why = e instanceof Error ? e.message : String(e);
-						if (e instanceof ConflictCapError) this.conflictCapped(e);
-						this.progressOf.failed.set(path, entry.action === 'hidden' ? `Couldn't remove it from this device: ${why}` : why);
-						this.events.emit('error', { message: why, path });
-					} finally {
-						this.progressOf.current = null;
-						if (entry.action !== 'hidden') {
-							if (this.progressOf.notesChanged.delete(entry.file.fileId)) count.expect(entry.file.fileId, 0);
-							count.applied(entry.file.fileId);
-						}
-					}
-				}
+				await this.applyPage(page.entries, count);
 				this.position = page.next;
 				this.progressOf.position = page.next;
 				await this.ports.store.set('position', this.position);
 				if (!page.more) break;
 			}
 			this.wholeCount = null;
+			// Placeholders whose notes' properties changed are rewritten now (one request for up to 200), and those moved
+			// into a part this device keeps whole come down now, not at the next pass.
+			if ((await this.listed(STALE_HEADS)).length) await this.refreshHeads();
+			if ((await this.listed(TO_DOWNLOAD)).length) await this.downloadPending();
 			if (await this.ports.store.get<boolean>(READING_ALL)) await this.ports.store.delete(READING_ALL);
 			if (!(await this.ports.store.get<boolean>(READ_THROUGH))) await this.ports.store.set(READ_THROUGH, true);
 			this.progressOf.pullFailed = null;
@@ -2148,6 +2359,90 @@ export class SyncEngine {
 		} catch (e) {
 			this.progressOf.pullFailed = e instanceof Error ? e.message : String(e);
 			throw e;
+		}
+	}
+
+	/**
+	 * Applies one page of the log, several files at once (`KeyedPool`). An entry that moves or removes a file here (a
+	 * rename, a delete, lost access, or any entry whose file is now at another path than this device has it) is a
+	 * barrier: everything before it finishes, it runs alone, then the rest go on. So no file is written at a path
+	 * another entry is still moving it from or to, and a folder's files never race its moves.
+	 * @throws the first failure worth retrying the whole read for (`transient`): the rest of the page isn't started,
+	 *   what was started finishes, and the position stays where it was, so the page is read again
+	 */
+	private async applyPage(entries: LogEntry[], count: PullCount): Promise<void> {
+		const pool = new KeyedPool(this.pool.size, this.pool.budget);
+		let stopped: unknown = null;
+		// → GOTCHA: a page is applied whole even if the engine stops meanwhile: the position moves past all of it once
+		//   it's done, so an entry skipped here would never be read again.
+		for (const entry of entries) {
+			if (stopped !== null) break;
+			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
+			const path = entry.action === 'hidden' ? entry.path : entry.file.path;
+			const here = this.tree.byFile(fileId)?.path;
+			const keys = [path, `id:${fileId}`, ...(here && here !== path ? [here] : [])];
+			const run = async () => {
+				try {
+					await this.applyEntry(entry, count);
+				} catch (e) {
+					stopped ??= e;
+				}
+			};
+			if (this.movesHere(entry, here)) {
+				await pool.idle();
+				if (stopped !== null) break;
+				await run();
+				continue;
+			}
+			await pool.vacancy();
+			const bytes = entry.action === 'hidden' ? 0 : Math.min(entry.file.size, this.pool.chunk);
+			void pool.run(keys, bytes, run);
+		}
+		await pool.idle();
+		if (stopped !== null) throw stopped;
+	}
+
+	/** Whether applying `entry` moves or removes a file on this device (`here`: where it is now), not just writes it. */
+	private movesHere(entry: LogEntry, here: string | undefined): boolean {
+		if (entry.action !== 'put' && entry.action !== 'note') return true;
+		return entry.file.deleted || (here !== undefined && here !== entry.file.path);
+	}
+
+	/**
+	 * Applies one entry of the log; a failure other than a transient one is set aside for the next pass.
+	 * @throws a transient failure (`transient`), for the read to stop on
+	 */
+	private async applyEntry(entry: LogEntry, count: PullCount): Promise<void> {
+		const path = entry.action === 'hidden' ? entry.path : entry.file.path;
+		this.progressOf.current = path;
+		// A note this device has comes down only if the log's change isn't already here (its own upload
+		// is logged too, with nothing to tell it apart): it's counted once its sync says it changed it.
+		if (entry.action !== 'hidden') this.progressOf.notesChanged.delete(entry.file.fileId);
+		try {
+			await this.apply(entry);
+			this.trace('applied', { seq: entry.seq, action: entry.action, path });
+			if (this.retryRemote.delete(entry.action === 'hidden' ? entry.fileId : entry.file.fileId)) {
+				this.progressOf.failed.delete(path);
+				await this.saveRetries();
+			}
+		} catch (e) {
+			if (transient(e)) throw e;
+			// A removal that failed here (the file is locked by another program, say) waits on this device
+			// like any other failure; the server already stopped sending it, so nothing else is held up.
+			const fileId = entry.action === 'hidden' ? entry.fileId : entry.file.fileId;
+			this.retryRemote.set(fileId, entry.action === 'hidden' ? `hidden:${path}` : path);
+			// Saved before the position moves past it, so a restart still retries it.
+			await this.saveRetries();
+			const why = e instanceof Error ? e.message : String(e);
+			if (e instanceof ConflictCapError) this.conflictCapped(e);
+			this.progressOf.failed.set(path, entry.action === 'hidden' ? `Couldn't remove it from this device: ${why}` : why);
+			this.events.emit('error', { message: why, path });
+		} finally {
+			if (this.progressOf.current === path) this.progressOf.current = null;
+			if (entry.action !== 'hidden') {
+				if (this.progressOf.notesChanged.delete(entry.file.fileId)) count.expect(entry.file.fileId, 0);
+				count.applied(entry.file.fileId);
+			}
 		}
 	}
 
@@ -2375,11 +2670,11 @@ export class SyncEngine {
 		if (!syncs(cls)) return;
 		const stand = this.tree.get(path);
 		if (stand?.placeholder && !this.fetching.has(stand.fileId)) {
-			// Missing from disk: a delete only once the scan has ruled out a move (see sortOutPlaceholders).
-			if (!(await this.ports.fs.stat(path)) && !this.scanGone.delete(path)) return;
+			// Missing from disk: a delete only once a move is ruled out (see sortOutPlaceholders): in a moment.
+			if (!(await this.ports.fs.stat(path)) && !this.scanGone.delete(path)) return this.checkPlaceholdersSoon(path, null);
 			if (await this.placeholderStays(stand)) return;
 		}
-		if (!stand && (await this.mayBeMovedPlaceholder(path))) return;
+		if (!stand && (await this.mayBeMovedPlaceholder(path))) return this.checkPlaceholdersSoon(null, path);
 		if (cls === 'note') {
 			const rec = this.tree.get(path);
 			// An open note belongs to its editor; its saves aren't read back in while it's open. A delete still is.
@@ -2397,8 +2692,8 @@ export class SyncEngine {
 
 	/**
 	 * Every path on disk or in the tree, compared with the last synced state. On a vault's first sync that's every
-	 * file, uploaded one after another; stopping part-way loses nothing, as each finished file is in the tree and
-	 * isn't looked at again.
+	 * file: new ones in batches, the rest several at once; stopping part-way loses nothing, as each finished file is
+	 * in the tree and isn't looked at again.
 	 */
 	private async scan(): Promise<void> {
 		this.scanFinished = false;
@@ -2406,24 +2701,13 @@ export class SyncEngine {
 		const entries = await this.ports.fs.list();
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));
-		let gone = this.tree.all().filter((r) => !onDisk.has(r.path));
-		const sorted = await this.sortOutPlaceholders(gone, entries);
-		// A move the server refuses (a read-only shared file) is undone, like one that can't be told apart.
-		for (const [rec, to] of sorted.moved) {
-			const refused = await this.sendRename(rec, to);
-			if (!refused) continue;
-			sorted.restored.set(rec, to);
-			this.events.emit('refused', { path: to, code: refused });
-		}
-		for (const rec of sorted.rewritten) {
-			const head = rec.kind === 'note' ? ((await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '') : '';
-			await this.writePlaceholder(rec.path, rec.fileId, rec.kind, head, rec.placeholder!);
-		}
-		for (const [rec, from] of sorted.restored) if (!(await this.ports.fs.stat(rec.path))) await this.ports.fs.rename(from, rec.path);
-		for (const [rec, to] of sorted.carried) await this.bringDownInPlace(rec, to);
-		// Carried and still a placeholder (offline): neither half is sent; the next scan tries again.
-		const waiting = (r: TreeRecord) => sorted.carried.has(r) && !!this.tree.byFile(r.fileId)?.placeholder;
-		gone = gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !sorted.rewritten.has(r) && !waiting(r));
+		let gone = await this.settleMissingPlaceholders(
+			this.tree.all().filter((r) => !onDisk.has(r.path)),
+			entries
+		);
+		// Whatever was waiting for a check of its own: this scan has just done it.
+		this.placeholdersGone.clear();
+		this.maybeMoved.clear();
 		// Every listed file gone at once: the folder was emptied or replaced (no one deletes a whole vault this way).
 		// Whatever the brake's thresholds, none of it is deleted; the files come down again instead.
 		if (gone.length && gone.length === this.tree.size) gone = await this.refill(gone);
@@ -2460,12 +2744,14 @@ export class SyncEngine {
 				this.events.emit('paused', { reason: 'delete-brake', deletes: gone.length });
 			} else {
 				this.progressOf.paused = false;
-				for (const r of gone) {
-					if (!this.started) return;
-					const result = await this.look(r.path);
-					scan.done++;
-					if (limited(result)) return;
-				}
+				const finished = await this.lookAll(
+					gone.map((r) => ({ path: r.path, size: 0 })),
+					(result) => {
+						scan.done++;
+						return limited(result);
+					}
+				);
+				if (!finished) return;
 			}
 			// A plugin's code files that changed here go in one commit, so no device gets half of an install or update.
 			const together = new Set<string>();
@@ -2484,21 +2770,96 @@ export class SyncEngine {
 				}
 			}
 			for (const e of changed) {
-				if (!this.started) return;
-				if (together.has(e.path)) {
-					scan.done++;
-					scan.bytesDone += e.size;
-					continue;
-				}
-				const result = await this.look(e.path);
+				if (!together.has(e.path)) continue;
 				scan.done++;
 				scan.bytesDone += e.size;
-				if (limited(result)) return;
 			}
+			// New files go up in batches (a request or two for many files), the rest one by one, several at once.
+			const sizes = new Map(changed.map((e) => [e.path, e.size]));
+			const { sent, limited: stoppedAt } = await this.sendNewFiles(
+				changed.filter((e) => !together.has(e.path)),
+				(paths) => {
+					for (const path of paths) {
+						scan.done++;
+						scan.bytesDone += sizes.get(path) ?? 0;
+					}
+				}
+			);
+			if (stoppedAt) {
+				// As a look stopped by the limit: that file failed, and the rest are left for the next pass.
+				this.events.emit('error', { message: stoppedAt.error.message, path: stoppedAt.path });
+				this.progressOf.failed.set(stoppedAt.path, stoppedAt.error.message);
+				scan.done++;
+				limited({ code: 'rate-limited' });
+				return;
+			}
+			if (!this.started) return;
+			const finished = await this.lookAll(
+				changed.filter((e) => !together.has(e.path) && !sent.has(e.path)),
+				(result, e) => {
+					scan.done++;
+					scan.bytesDone += e.size;
+					return limited(result);
+				}
+			);
+			if (!finished) return;
 			this.scanFinished = !braked;
 		} finally {
 			this.progressOf.scan = null;
 		}
+	}
+
+	/**
+	 * The new files among `changed` that may go up in batches (`uploadNewFiles`): a pass with many new files then
+	 * costs a request or two per batch rather than two or three per file. A single new file goes the usual way.
+	 * @returns `sent`: the paths sent and recorded (the rest are left for `look`); `limited`: the server's request
+	 *   limit stopped it, at that file (see `uploadNewFiles`)
+	 */
+	private async sendNewFiles(
+		changed: { path: string; size: number; mtime: number }[],
+		progress: (sent: string[]) => void
+	): Promise<{ sent: Set<string>; limited: { path: string; error: SyncError } | null }> {
+		const fresh: typeof changed = [];
+		for (const e of changed) if (batchable(this.ctx, e) && !(await this.mayBeMovedPlaceholder(e.path))) fresh.push(e);
+		if (fresh.length < 2) return { sent: new Set(), limited: null };
+		const pool = new KeyedPool(this.pool.size, this.pool.budget);
+		const { left, limited } = await uploadNewFiles(this.ctx, fresh, pool, {
+			wanted: () => this.pullWanted,
+			run: () => this.pullBetween(),
+			going: () => this.started,
+			// One handed back is counted when `look` gets to it.
+			done: progress
+		});
+		const notSent = new Set(left);
+		const sent = new Set(fresh.filter((e) => !notSent.has(e.path)).map((e) => e.path));
+		// Synced now: a failure remembered from an earlier try is over, as after a look that succeeds.
+		for (const path of sent) this.progressOf.failed.delete(path);
+		return { sent, limited };
+	}
+
+	/**
+	 * Looks at each file, several at once (`KeyedPool`: never two on one path). Between files, a read of the log a push
+	 * asked for runs first (`pullBetween`), with nothing else running. `after` hears each result and says whether to
+	 * stop (the server's request limit): no further file is started, and those running finish.
+	 * @returns false when it stopped early (`after` said so, or the engine stopped)
+	 */
+	private async lookAll<T extends { path: string; size: number }>(files: T[], after: (result: { code?: string }, file: T) => boolean): Promise<boolean> {
+		const pool = new KeyedPool(this.pool.size, this.pool.budget);
+		let stop = false;
+		for (const file of files) {
+			await pool.vacancy();
+			if (stop || !this.started) break;
+			if (this.pullWanted) {
+				await pool.idle();
+				await this.pullBetween();
+			}
+			void pool.run([file.path], Math.min(file.size, this.pool.chunk), async () => {
+				const result = await this.look(file.path);
+				if (after(result, file)) stop = true;
+			});
+		}
+		await pool.idle();
+		return !stop && this.started;
 	}
 
 	/**
@@ -2507,8 +2868,9 @@ export class SyncEngine {
 	 */
 	private async look(path: string): Promise<{ code?: string }> {
 		this.progressOf.current = path;
-		const before = this.problems;
+		this.looking.set(path, null);
 		let code: string | undefined;
+		let problem: string | null = null;
 		try {
 			await this.syncPath(path);
 		} catch (err) {
@@ -2517,9 +2879,11 @@ export class SyncEngine {
 			code = err instanceof SyncError ? err.code : 'error';
 			this.events.emit('error', { message: err instanceof Error ? err.message : String(err), path });
 		} finally {
-			this.progressOf.current = null;
+			if (this.progressOf.current === path) this.progressOf.current = null;
+			problem = this.looking.get(path) ?? null;
+			this.looking.delete(path);
 		}
-		if (this.problems > before) this.progressOf.failed.set(path, this.lastProblem);
+		if (problem !== null) this.progressOf.failed.set(path, problem);
 		// A server change set aside for this path (a download or removal to retry) is still failing: only its own
 		// retry clears it.
 		else if (![...this.retryRemote.values()].some((k) => k === path || k === `hidden:${path}`)) this.progressOf.failed.delete(path);

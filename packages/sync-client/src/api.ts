@@ -250,9 +250,16 @@ export class Api {
 	/** Admins: what someone invited now would see of the vault's shared files (counts). */
 	invitePreview = () => this.authed<{ files: number; edit: number; read: number; hidden: number }>('invites/preview');
 
+	/** Where `commit` reports each request sent and answered (`Ports.trace`); the engine sets it. */
+	trace: (event: 'send' | 'ack', fields: Record<string, unknown>) => void = () => {};
+
 	/** `marker`: this device's live note edits made so far (new files wait on the server until it has them). */
-	commit = (ops: CommitOp[], marker?: number) =>
-		this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(marker ? { ops, marker } : { ops }) }).then((r) => r.results);
+	commit = async (ops: CommitOp[], marker?: number): Promise<CommitResult[]> => {
+		this.trace('send', { ops: ops.length, first: opLabel(ops[0]) });
+		const { results } = await this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(marker ? { ops, marker } : { ops }) });
+		this.trace('ack', { ops: ops.length, ok: results.filter((r) => r.ok).length, first: opLabel(ops[0]) });
+		return results;
+	};
 
 	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean }>(`changes?since=${since}`);
 
@@ -332,4 +339,13 @@ export interface FileVersion {
 	replaced: number | null;
 	current: boolean;
 	chunks: { hash: string; size: number }[];
+}
+
+/** One op, briefly, for a debug line: what it does and to which path or file. */
+function opLabel(op: CommitOp | undefined): string {
+	if (!op) return '';
+	if ('path' in op && typeof op.path === 'string') return `${op.op} ${op.path}`;
+	if (op.op === 'rename') return `rename ${op.fileId} → ${op.to}`;
+	if (op.op === 'folder') return `folder ${op.from} → ${op.to}`;
+	return 'fileId' in op ? `${op.op} ${op.fileId}` : op.op;
 }
