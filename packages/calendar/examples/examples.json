@@ -2784,6 +2784,331 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "sort and limit: the Limit keeps the first 5 results in the Sort’s order (Priority high first, then file name with numbers by size), a note without a start taking a place and one without a Priority (last) left out; a formula in the Sort is unsupported on the phone, and the chosen Properties are asked for",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Plans",
+						"limit": 5,
+						"sort": [
+							{
+								"property": "Priority",
+								"direction": "DESC"
+							},
+							{
+								"property": "file.name",
+								"direction": "ASC"
+							},
+							{
+								"property": "formula.score",
+								"direction": "ASC"
+							}
+						],
+						"order": [
+							"file.name",
+							"Owner",
+							"file.folder"
+						]
+					}
+				]
+			},
+			"view": "Plans",
+			"mode": "month",
+			"notes": [
+				{
+					"path": "Calendar/Room 10.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2
+					}
+				},
+				{
+					"path": "Calendar/Untagged.md",
+					"properties": {
+						"Start": "2026-12-15T09:00"
+					}
+				},
+				{
+					"path": "Calendar/Room 9.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2,
+						"Owner": "Ada"
+					}
+				},
+				{
+					"path": "Calendar/Low.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 1
+					}
+				},
+				{
+					"path": "Calendar/Idea.md",
+					"properties": {
+						"Priority": 4
+					}
+				},
+				{
+					"path": "Calendar/Urgent.md",
+					"properties": {
+						"Start": "2026-12-15",
+						"Priority": 5
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"subscription": {
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Priority",
+					"Owner"
+				],
+				"unsupported": [
+					"formula.score"
+				],
+				"repeatsAll": false,
+				"limit": 5
+			},
+			"entries": [
+				{
+					"path": "Calendar/Urgent.md",
+					"title": "Urgent",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15/2026-12-15"
+					]
+				},
+				{
+					"path": "Calendar/Room 9.md",
+					"title": "Room 9",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/Room 10.md",
+					"title": "Room 10",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/Low.md",
+					"title": "Low",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				}
+			],
+			"sorted": [
+				"Calendar/Urgent.md",
+				"Calendar/Room 9.md",
+				"Calendar/Room 10.md",
+				"Calendar/Low.md"
+			]
+		},
+		{
+			"name": "sort among entries at the same moment: by Seat ascending, a number against text compared as text with numbers by size, capitals ignored, an empty Seat last; no Limit, so every note is read in the notes’ order",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Seats",
+						"sort": [
+							{
+								"property": "note.Seat",
+								"direction": "ASC"
+							}
+						]
+					}
+				]
+			},
+			"view": "Seats",
+			"mode": "month",
+			"notes": [
+				{
+					"path": "Calendar/A.md",
+					"properties": {
+						"Start": "2026-12-16T10:00",
+						"Seat": "Row 10"
+					}
+				},
+				{
+					"path": "Calendar/C.md",
+					"properties": {
+						"Start": "2026-12-16T10:00"
+					}
+				},
+				{
+					"path": "Calendar/B.md",
+					"properties": {
+						"Start": "2026-12-16T10:00",
+						"Seat": "row 9"
+					}
+				},
+				{
+					"path": "Calendar/D.md",
+					"properties": {
+						"Start": "2026-12-16T10:00",
+						"Seat": 3
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"subscription": {
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Seat"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"limit": null
+			},
+			"entries": [
+				{
+					"path": "Calendar/A.md",
+					"title": "A",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16T10:00/2026-12-16T11:00"
+					]
+				},
+				{
+					"path": "Calendar/C.md",
+					"title": "C",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16T10:00/2026-12-16T11:00"
+					]
+				},
+				{
+					"path": "Calendar/B.md",
+					"title": "B",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16T10:00/2026-12-16T11:00"
+					]
+				},
+				{
+					"path": "Calendar/D.md",
+					"title": "D",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16T10:00/2026-12-16T11:00"
+					]
+				}
+			],
+			"sorted": [
+				"Calendar/D.md",
+				"Calendar/B.md",
+				"Calendar/A.md",
+				"Calendar/C.md"
+			]
 		}
 	],
 	"labels": [

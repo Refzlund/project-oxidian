@@ -9,7 +9,10 @@
 	→ The app adds the rest of its subscription itself: `file.ext == "md"`, its date window (left out
 	  when the view repeats every entry: birthdays start decades ago), its zone.
 	→ A property only Bases can answer (a formula, `file.mtime`) can't be asked for: it is listed in
-	  `unsupported`, so the app can say what it can't apply.
+	  `unsupported`, so the app can say what it can't apply. The chosen Properties (shown on an event's
+	  page) are asked for too, but one of them the phone can't read just isn't shown: nothing to warn about.
+	→ A view with a Limit is asked for without the date window: Obsidian limits ALL its results, so the
+	  phone needs all of them to keep the same ones (view-sort.ts `limitResults`).
 */
 
 import { coordinatesOf, FIELDS } from '../property-names'
@@ -32,13 +35,15 @@ export interface ViewSubscription {
 	/**
 	 * The note properties to ask for, each once (capitals ignored): every name of every field's list (a
 	 * location name with its coordinates), then the "Stop at" property, the properties its Style and
-	 * reminder rules compare, and the property coloured by.
+	 * reminder rules compare, the property coloured by, its Sort's properties, and its chosen Properties.
 	 */
 	props: string[]
-	/** Properties the view's rules or Colour by use that a note's properties and path can't answer (formulas, `file.mtime`). */
+	/** Properties the view's rules, Colour by or Sort use that a note's properties and path can't answer (formulas, `file.mtime`). */
 	unsupported: string[]
 	/** Whether the view repeats every entry ("Repeat every entry"). */
 	repeatsAll: boolean
+	/** The view's Limit; null for none. With one, the app leaves out its date window (see the section note). */
+	limit: number | null
 	/** The calendars it brings in, in its list's order (resolve each with `resolveBase`). */
 	bringIn: Include[]
 }
@@ -89,6 +94,11 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 	if (setup.colorBy && /^note\./i.test(setup.colorBy)) add(setup.colorBy.slice(5))
 	else if (setup.colorBy && !PATH_FILE_PROPERTIES.includes(setup.colorBy.toLowerCase())) unsupported.push(setup.colorBy)
 	else if (!setup.colorBy && settings.colorBy) add(settings.colorBy)
+	for (const key of setup.sort ?? []) addId(key.property)
+	for (const { id } of setup.chosenProperties ?? []) {
+		const note = notePropertyOf(id)
+		if (note) add(note)
+	}
 
 	return {
 		view: typeof view.name === 'string' ? view.name : '',
@@ -97,6 +107,7 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 		props,
 		unsupported,
 		repeatsAll: setup.pattern !== null,
+		limit: setup.limit ?? null,
 		bringIn: options.includes
 	}
 }

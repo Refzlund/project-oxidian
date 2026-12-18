@@ -22,6 +22,8 @@ import { withPattern, type Pattern } from './pattern'
 import { readReminderRules, remindersFor, type ReminderRule } from './reminder-rules'
 import { readRules, styleFor, valuesOf, type EntryStyle, type StyleRule } from './style-rules'
 import { optionReader, readOptions } from './view-options'
+import { propertyRows, readChosenProperties, type ChosenProperty, type PropertyRow } from './view-properties'
+import { limitResults, readLimit, readSort, sortValuesOf, type EntrySort, type SortKey } from './view-sort'
 import { REMINDER_RULES_KEY, STYLE_KEY } from './view-types'
 
 /** One note a view's base lets through, as a caller hands it over. */
@@ -62,6 +64,10 @@ export interface ViewEntry<F> {
 	ruleReminders: Reminder[]
 	/** Set when it repeats only because the view repeats every entry: the rule in words. Read-only then. */
 	pattern?: string
+	/** Its place in the view's Sort, which orders it among entries starting at the same moment; absent when the view has no Sort. */
+	sort?: EntrySort
+	/** The view's chosen Properties it has a value for, as its pop-up shows them; absent when there are none. */
+	propertyRows?: PropertyRow[]
 }
 
 /** What a view's options say about reading its entries (the parts of `ViewOptions` and its rules that matter here). */
@@ -76,18 +82,37 @@ export interface ViewSetup {
 	styles: readonly StyleRule[]
 	/** Its reminder rules, in order. */
 	reminderRules: readonly ReminderRule[]
+	/** Its Sort (`view-sort.ts`); absent or empty for none. */
+	sort?: readonly SortKey[]
+	/**
+	 * Its Limit, applied here (after its Sort, as Obsidian does); absent or null for none. The plugin leaves it
+	 * out: Bases has applied it before the view sees its notes.
+	 */
+	limit?: number | null
+	/** The properties its Properties menu picked, shown on each entry's pop-up (`view-properties.ts`); absent for none. */
+	chosenProperties?: readonly ChosenProperty[]
 }
 
 /**
  * @description A view's setup from its saved options.
  * @param view - the view's object as parsed from the `.base` file (`viewIn`), or a reader of its options (Bases' `config.get`)
  * @param settings - the Calendars note, for the vault's property lists
+ * @param displayNames - the base's own names for its properties (`displayNamesOf`), for the chosen Properties' names
  */
-export function readViewSetup(view: Record<string, unknown> | ((key: string) => unknown), settings: Pick<CalendarSettings, 'propertyNames'>): ViewSetup {
+export function readViewSetup(view: Record<string, unknown> | ((key: string) => unknown), settings: Pick<CalendarSettings, 'propertyNames'>, displayNames: Readonly<Record<string, string>> = {}): ViewSetup {
 	const get = optionReader(view)
 	// The 12-hour choice says nothing about entries; any value does.
 	const options = readOptions(get, settings, false)
-	return { names: options.names, pattern: options.pattern, colorBy: options.colorBy, styles: readRules(get(STYLE_KEY)), reminderRules: readReminderRules(get(REMINDER_RULES_KEY)) }
+	return {
+		names: options.names,
+		pattern: options.pattern,
+		colorBy: options.colorBy,
+		styles: readRules(get(STYLE_KEY)),
+		reminderRules: readReminderRules(get(REMINDER_RULES_KEY)),
+		sort: readSort(get('sort')),
+		limit: readLimit(get('limit')),
+		chosenProperties: readChosenProperties(get('order'), displayNames)
+	}
 }
 
 /** A path's file name (`a/Ada.md` → `Ada.md`). */
@@ -166,6 +191,8 @@ export function eventColor(settings: Pick<CalendarSettings, 'defaultColor'>, ent
  * @description The entries a view shows of its own notes, in the notes' order: each `.md` note with a
  * readable start, read with the view's lists, styled, given its rule reminders and colour value, and
  * repeated by the view's pattern. Notes without properties or a start aren't events and are skipped.
+ * With a Limit in the setup, only the notes it keeps are read (`limitResults`), in the Sort's order:
+ * Obsidian limits its results, notes that aren't events included, before a view sees them.
  * @param notes - the notes the view's base lets through
  * @param setup - the view's setup (`readViewSetup`)
  * @param vaultColorBy - the Calendars note's Colour by (`settings.colorBy`), used when the view has none
@@ -178,15 +205,19 @@ export function eventColor(settings: Pick<CalendarSettings, 'defaultColor'>, ent
  *   : []
  */
 export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: string | null): ViewEntry<F>[] {
+	const throughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => fileValue(note.path, id))
+	const sortKeys = setup.sort ?? []
+	const limit = setup.limit ?? null
+	const kept = limit ? limitResults([...notes], sortKeys, limit, (note, keys) => sortValuesOf(keys, note.properties ?? {}, throughBasesOf(note))) : notes
 	const entries: ViewEntry<F>[] = []
-	for (const note of notes) {
+	for (const note of kept) {
 		const name = nameOf(note.path)
 		if (extensionOf(name) !== 'md') continue
 		const properties = note.properties
 		if (!properties) continue
 		const read = readEventIn(properties, note.title ?? withoutExtension(name), setup.names)
 		if (!read) continue
-		const throughBases = note.throughBases ?? ((id: string) => fileValue(note.path, id))
+		const throughBases = throughBasesOf(note)
 		const values = (id: string) => valuesOf(properties, id, throughBases)
 		const entry: ViewEntry<F> = {
 			file: note.file,
@@ -198,6 +229,10 @@ export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, v
 			style: setup.styles.length ? styleFor(setup.styles, values) : null,
 			ruleReminders: setup.reminderRules.length ? remindersFor(setup.reminderRules, values) : []
 		}
+		// Only when the view has them, so an entry of a view without a Sort or Properties is as before.
+		if (sortKeys.length) entry.sort = { keys: sortKeys, values: sortValuesOf(sortKeys, properties, throughBases) }
+		const rows = setup.chosenProperties?.length ? propertyRows(setup.chosenProperties, properties, throughBases, setup.names) : []
+		if (rows.length) entry.propertyRows = rows
 		entries.push(withPattern(entry, setup.pattern, properties))
 	}
 	return entries

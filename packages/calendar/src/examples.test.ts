@@ -19,6 +19,7 @@ import { formatRule, parseRule } from './repeat';
 import { entryLabel } from './views/entry-label';
 import { resolveBase } from './views/includes';
 import { eventColor, readViewSetup, viewEntries } from './views/view-entries';
+import { compareEntrySort } from './views/view-sort';
 import { viewSubscription } from './views/view-subscription';
 import { calendarViewsOf, viewIn, viewMode } from './views/view-types';
 
@@ -154,6 +155,8 @@ interface ViewExample {
 	from: string;
 	to: string;
 	entries: unknown[];
+	/** The entries' paths ordered by their view's Sort alone (`compareEntrySort`), ties in the entries' order. */
+	sorted?: string[];
 }
 
 describe('views', () => {
@@ -168,7 +171,9 @@ describe('views', () => {
 			if (ex.subscription) expect(subscription).toMatchObject(ex.subscription);
 			if (ex.bringInPaths) expect(subscription!.bringIn.map((include) => resolveBase(include.base, ex.bases ?? [], ex.basePath ?? null))).toEqual(ex.bringInPaths);
 			const notes = ex.notes.map((note) => ({ file: note.path, path: note.path, properties: note.properties }));
-			const entries = viewEntries(notes, readViewSetup(view, settings), settings.colorBy).map((entry) => ({
+			const read = viewEntries(notes, readViewSetup(view, settings), settings.colorBy);
+			if (ex.sorted) expect([...read].sort((a, b) => compareEntrySort(a.sort, b.sort)).map((entry) => entry.file)).toEqual(ex.sorted);
+			const entries = read.map((entry) => ({
 				path: entry.file,
 				title: entry.event.title,
 				keys: entry.keys,
