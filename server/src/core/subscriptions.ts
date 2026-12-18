@@ -1,11 +1,13 @@
-import { dependsOnTime, matchesLenient, matchesOrError, parseFilter, skippedLeaves, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
-import { EMPTY_FACTS, SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
+import { dependsOnTime, formulaValues, matchesLenient, matchesOrError, parseFilter, skippedLeaves, WorkBudget, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
+import { SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
 import { storedBaseFacts } from './base-facts';
+import { factsOf, lenientFile, ReaderVault, VaultNames } from './filter-vault';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
+import { textHash } from './text-hash';
 
 /** Notes up to this size can send their text with a subscription (a to-do list for a widget). */
 export const SUB_TEXT_MAX = 64 * 1024;
@@ -19,6 +21,23 @@ export const PAGE_BYTES = 900 * 1024;
 export const SUBS_PER_DEVICE = 50;
 /** Removals kept per subscription for changes-since answers; past this the oldest go, and `floor` rises. */
 export const REMOVED_KEEP = 2000;
+/**
+ * The work (the filters package's units, @oxidian/filters `WorkBudget`) the lenient subscriptions of one person
+ * may do together in one batch over the whole vault (a registration, a midnight, a base that changed). Past it,
+ * their leaves are unsure for the files left, which they then show and list in `skipped`. A unit took from about
+ * 50 ns to about 1 µs in measurements on a laptop, by the kind of step and how busy the machine was.
+ */
+export const BATCH_WORK = 5_000_000;
+/**
+ * As BATCH_WORK, for the batch of one changed file (every edit anyone makes): one person's subscriptions together.
+ * At the slowest unit measured, a quarter of a second for each person, at most, every time a file changes.
+ */
+export const TOUCH_WORK = 250_000;
+/**
+ * The longest note text, in characters, given a `textHash`: hashing a million characters took from about 15 to
+ * 150 ms in measurements (text-hash.ts), by how busy the machine was; once per note in a batch.
+ */
+export const TEXT_HASH_MAX = 1_000_000;
 
 interface SubRow {
 	device_id: string;
@@ -43,6 +62,10 @@ interface Compiled {
 	lenient: boolean;
 	/** A lenient subscription's skipped leaves: those the parse skipped, then those that failed for some file. */
 	skipped: string[];
+	/** The subscriber's minutes ahead of UTC at an instant, through the year (`offsetsOf`). */
+	offsetAt: (instant: number) => number;
+	/** The file `spec.base` named when last looked up (null: none the subscriber may see), for `touched`. */
+	baseId: string | null;
 }
 
 export interface SubscriptionAnswer {
@@ -91,6 +114,10 @@ export interface SubscriptionPorts {
  * files it matches (with a signature of the data it sends), so every change to a file is checked against each
  * subscription once: added, changed (its data changed) or removed (no longer matching, deleted, or hidden from
  * the subscriber). Filters with `today()` are checked again at the subscriber's midnight.
+ *
+ * → NOTE: a lenient filter may read other files (a link's file, `file()`, its base). A change to its base works the
+ *   subscription out again; a change to any other file it read is seen when the matched file itself changes, at
+ *   the next midnight recheck (a filter with a formula or `today()`), or when the device subscribes again.
  */
 export class Subscriptions {
 	private compiled = new Map<string, Compiled>();
@@ -99,6 +126,26 @@ export class Subscriptions {
 	removedKeep = REMOVED_KEEP;
 	/** Changes waiting to be delivered once the current request's transaction is done. */
 	private readonly pending = new Map<string, SubscriptionChange>();
+	/**
+	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, the work each lenient
+	 * subscription may still do, the notes' text hashes, and the files read, for the batch of evaluations under way:
+	 * emptied as each batch starts (`freshBatch`), since files change between batches.
+	 */
+	private names: VaultNames | null = null;
+	private readonly vaults = new Map<string, ReaderVault>();
+	private readonly formulas = new Map<string, Record<string, unknown> | undefined>();
+	private readonly budgets = new Map<string, WorkBudget>();
+	/** Each note's `textHash` worked out in this batch, by file id; null past `textHashMax`. */
+	private readonly hashes = new Map<string, string | null>();
+	/** The files lenient filters read in this batch, by file id and the path its reader sees (`lenientFileOf`). */
+	private readonly files = new Map<string, FilterFile>();
+	/** Whether the evaluations under way go over the whole vault (`batchWork`) or one changed file (`touchWork`). */
+	private wide = false;
+	/** The work one person's lenient subscriptions may do together in a batch (BATCH_WORK, TOUCH_WORK); a test may lower them. */
+	batchWork = BATCH_WORK;
+	touchWork = TOUCH_WORK;
+	/** The longest note text given a `textHash` (TEXT_HASH_MAX); a test may lower it. */
+	textHashMax = TEXT_HASH_MAX;
 
 	constructor(
 		private readonly sql: Sql,
@@ -107,12 +154,14 @@ export class Subscriptions {
 
 	/** Registers (or replaces) one of a device's subscriptions and returns its first answer. */
 	register(reader: Reader, device: string, spec: SubscriptionSpec): SubscriptionAnswer {
+		this.freshBatch();
 		const parsed = parseFilter(spec.filter, 'subscription', { lenient: spec.lenient === true });
 		if (!parsed.ok) throw new SyncError('bad-request', undefined, parsed.error);
 		const existing = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM subscriptions WHERE device_id = ? AND sub_id != ?', device, spec.id)[0].n;
 		if (existing >= SUBS_PER_DEVICE) throw new SyncError('too-large');
 		if (spec.zone && zoneOffsetAt(spec.zone, 0) === null) throw new SyncError('bad-request', undefined, { error: `unknown time zone ${spec.zone}` });
-		const recheck = dependsOnTime(parsed.value) ? midnightAfter(this.ports.now(), spec) : null;
+		// A formula may read the date too, in the filter or as a property.
+		const recheck = dependsOnTime(parsed.value) || formulaProps(spec).length ? midnightAfter(this.ports.now(), spec) : null;
 		this.sql.tx(() => {
 			const old = this.sql.all<{ version: number }>('SELECT version FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, spec.id)[0];
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
@@ -135,9 +184,14 @@ export class Subscriptions {
 			this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ?', device, spec.id);
 			this.compiled.delete(key(device, spec.id));
 			const sub = this.load(device, spec.id)!;
-			for (const row of this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault' OR (deleted = 0 AND owner = ?)", reader.person)) {
-				const found = this.evaluate(sub, row);
-				if (found) this.store(sub, row.file_id, found.item, found.via);
+			this.wide = true;
+			try {
+				for (const row of this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault' OR (deleted = 0 AND owner = ?)", reader.person)) {
+					const found = this.evaluate(sub, row);
+					if (found) this.store(sub, row.file_id, found.item, found.via);
+				}
+			} finally {
+				this.wide = false;
 			}
 		});
 		return this.answer(reader, device, spec.id);
@@ -223,11 +277,16 @@ export class Subscriptions {
 
 	/**
 	 * A file changed (content, facts, path, deletion, or who may see it): every subscription looks at it once, and
-	 * so does every item whose linked location passes through it.
+	 * so does every item whose linked location passes through it. A lenient subscription whose base it is (or
+	 * was) is worked out again over every file: the base's formulas and `this` can move any answer.
 	 */
 	touched(fileId: string): void {
+		this.freshBatch();
 		const row = getFile(this.sql, fileId);
-		for (const sub of this.all()) this.check(sub, fileId, row);
+		for (const sub of this.all()) {
+			if (this.isBaseOf(sub, fileId, row)) this.recheckAll(sub);
+			else this.check(sub, fileId, row);
+		}
 		const dependents = this.sql.all<{ device_id: string; sub_id: string; file_id: string }>(
 			'SELECT DISTINCT device_id, sub_id, file_id FROM sub_deps WHERE dep_id = ? AND file_id != ?',
 			fileId,
@@ -241,6 +300,7 @@ export class Subscriptions {
 
 	/** Filters with dates whose midnight has come: worked out again over every file. */
 	tick(): void {
+		this.freshBatch();
 		const now = this.ports.now();
 		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE recheck_at IS NOT NULL AND recheck_at <= ?', now)) {
 			const sub = this.load(r.device_id, r.sub_id);
@@ -254,6 +314,7 @@ export class Subscriptions {
 
 	/** A device now sees other folders: each of its subscriptions is worked out again, with changes sent as usual. */
 	recheckDevice(device: string): void {
+		this.freshBatch();
 		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE device_id = ?', device)) {
 			const sub = this.load(r.device_id, r.sub_id);
 			if (sub) this.recheckAll(sub);
@@ -266,7 +327,13 @@ export class Subscriptions {
 			...this.sql.all<{ file_id: string }>('SELECT file_id FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id).map((x) => x.file_id),
 			...this.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE deleted = 0').map((x) => x.file_id)
 		]);
-		for (const id of ids) this.check(sub, id, getFile(this.sql, id));
+		const was = this.wide;
+		this.wide = true;
+		try {
+			for (const id of ids) this.check(sub, id, getFile(this.sql, id));
+		} finally {
+			this.wide = was;
+		}
 	}
 
 	nextDue(): number | null {
@@ -421,22 +488,132 @@ export class Subscriptions {
 		if (!facts) return null;
 		const now = this.ports.now();
 		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
-		if (!this.matchFor(sub, { path, facts, size: row.size, mtime: row.mtime }, { now, zoneOffset: offsetOf(sub.spec, now) })) return null;
+		const ctx: EvalContext = { now, zoneOffset: offsetOf(sub.spec, now), ...(sub.lenient ? this.lenientContext(sub) : {}) };
+		// Read once at most, by whichever part here needs it first (the text sent, its hash).
+		let read: string | undefined;
+		const text = () => (read ??= this.ports.text(row.file_id));
+		// Strict: as always. Lenient: without what isn't as Obsidian has it (filter-vault.ts, lenientFile).
+		const file: FilterFile = sub.lenient ? this.lenientFileOf(row, path, facts) : { path, facts, size: row.size, mtime: row.mtime };
+		if (!this.matchFor(sub, file, ctx)) return null;
+		const formulas = formulaProps(sub.spec);
 		const props: Record<string, unknown> = {};
 		for (const p of sub.spec.props ?? []) {
+			if (formulas.includes(p)) continue;
 			const found = Object.keys(facts.properties).find((k) => k.toLowerCase() === p.toLowerCase());
 			if (found !== undefined) props[p] = facts.properties[found];
+		}
+		if (formulas.length) {
+			const { values, unsure } = formulaValues(formulas.map((p) => p.slice(FORMULA.length)), file, ctx);
+			for (const p of formulas) props[p] = values[p.slice(FORMULA.length)];
+			this.noteSkipped(sub, unsure.map((name) => FORMULA + name));
 		}
 		const item: SubscriptionItem = { fileId: row.file_id, path, mtime: row.mtime, props };
 		if (sub.spec.text && row.kind === 'note') {
 			const ink = propIn(facts.properties, PROP.ink)?.value;
 			const max = ink === true || ink === 'true' ? INK_TEXT_MAX : SUB_TEXT_MAX;
-			const text = this.ports.text(row.file_id);
-			if (text.length <= max) item.text = text;
+			if (text().length <= max) item.text = text();
+		}
+		if (sub.spec.textHash && !sub.spec.text && row.kind === 'note') {
+			const hash = this.hashOf(row.file_id, text);
+			if (hash !== null) item.textHash = hash;
 		}
 		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps) ?? { place: null, via: [] };
 		if (linked.place) item.linkedLocation = linked.place;
 		return { item, via: linked.via };
+	}
+
+	/** Starts a batch of evaluations: what the last one learned of the vault may be out of date. */
+	private freshBatch(): void {
+		this.names = null;
+		this.vaults.clear();
+		this.formulas.clear();
+		this.budgets.clear();
+		this.hashes.clear();
+		this.files.clear();
+	}
+
+	/**
+	 * A file as lenient filters read it (filter-vault.ts, lenientFile), one object per file and path in a batch:
+	 * what its text says is kept with it (@oxidian/filters), so a note's text is loaded once however many
+	 * subscriptions read its links or a `[[…]]` property.
+	 */
+	private lenientFileOf(row: FileRow, path: string, facts: FileFacts): FilterFile {
+		const k = `${row.file_id}\u0000${path}`;
+		let file = this.files.get(k);
+		if (!file) this.files.set(k, (file = lenientFile(row, path, facts, () => this.ports.text(row.file_id))));
+		return file;
+	}
+
+	/**
+	 * A note's text fingerprint (text-hash.ts), worked out once per batch however many subscriptions ask for it;
+	 * null for a text longer than `textHashMax`.
+	 * @param text - the note's text, read only when this batch hasn't hashed it yet
+	 */
+	private hashOf(fileId: string, text: () => string): string | null {
+		let hash = this.hashes.get(fileId);
+		if (hash === undefined) {
+			const read = text();
+			hash = read.length <= this.textHashMax ? textHash(read) : null;
+			this.hashes.set(fileId, hash);
+		}
+		return hash;
+	}
+
+	/**
+	 * What a lenient subscription's leaves read besides the file: the vault as its person sees it on its device
+	 * (filter-vault.ts), its base (`spec.base`: `this`, and its formulas), its time zone through the year, and
+	 * the work its person's subscriptions may still do together in this batch (`batchWork` over the whole vault,
+	 * `touchWork` for one changed file: past it, their leaves are unsure for the files left).
+	 * → KEY (security): the base too is looked up among the files the subscriber may see, so naming a hidden one
+	 *   is naming none.
+	 */
+	private lenientContext(sub: Compiled): EvalContext {
+		const person = sub.row.person_id;
+		const device = sub.row.device_id;
+		let vault = this.vaults.get(key(device, person));
+		if (!vault) {
+			this.names ??= new VaultNames(this.sql);
+			vault = new ReaderVault(
+				this.sql,
+				this.names,
+				(row) => this.ports.level(person, row, device) !== 'hidden',
+				(row) => this.ports.path?.(person, row) ?? row.path,
+				(fileId) => this.ports.text(fileId)
+			);
+			this.vaults.set(key(device, person), vault);
+		}
+		// Shared by all of a person's subscriptions, on all their devices: many subscriptions get no more work than one.
+		const budget = key(person, this.wide ? 'vault' : 'file');
+		let work = this.budgets.get(budget);
+		if (!work) {
+			work = new WorkBudget(this.wide ? this.batchWork : this.touchWork);
+			this.budgets.set(budget, work);
+		}
+		const base = sub.spec.base ? vault.entry(sub.spec.base) : null;
+		sub.baseId = base?.row.file_id ?? null;
+		const ctx: EvalContext = { vault, offsetAt: sub.offsetAt, work };
+		if (!base) return ctx;
+		ctx.this = base.file;
+		// Kept per batch: the filters package parses a formulas object once, so every file must get the same one.
+		const known = `${base.row.file_id}\u0000${base.row.hash}`;
+		if (!this.formulas.has(known)) this.formulas.set(known, formulasOf(base.row));
+		ctx.formulas = this.formulas.get(known);
+		return ctx;
+	}
+
+	/**
+	 * Whether a changed file is, or was until now, a lenient subscription's base (`spec.base`).
+	 * → KEY (security): a file only becomes the base when the subscriber may see it; a hidden file at that path
+	 *   must change nothing, or its edits would show as answers worked out again.
+	 * → GOTCHA: "was" is known only once the subscription was worked out since the server loaded it. A base moved
+	 *   away, deleted or hidden before then is noticed only when it's next worked out again (a midnight, for a
+	 *   filter with formulas or dates; the device subscribing again).
+	 */
+	private isBaseOf(sub: Compiled, fileId: string, row: FileRow | null): boolean {
+		if (!sub.lenient || !sub.spec.base) return false;
+		if (sub.baseId === fileId) return true;
+		if (!row || row.deleted || (this.ports.path?.(sub.row.person_id, row) ?? row.path) !== sub.spec.base) return false;
+		return this.ports.level(sub.row.person_id, row, sub.row.device_id) !== 'hidden';
 	}
 
 	/**
@@ -449,12 +626,16 @@ export class Subscriptions {
 			return m.ok && m.value;
 		}
 		const m = matchesLenient(sub.ast, file, ctx);
-		const fresh = m.thrown.filter((source) => !sub.skipped.includes(source));
-		if (fresh.length) {
-			sub.skipped = [...sub.skipped, ...new Set(fresh)];
-			this.sql.run('UPDATE subscriptions SET skipped = ? WHERE device_id = ? AND sub_id = ?', JSON.stringify(sub.skipped), sub.row.device_id, sub.row.sub_id);
-		}
+		this.noteSkipped(sub, m.thrown);
 		return m.value;
+	}
+
+	/** Adds what a lenient subscription couldn't answer for some file to its `skipped` (written only when one is new). */
+	private noteSkipped(sub: Compiled, sources: string[]): void {
+		const fresh = sources.filter((source) => !sub.skipped.includes(source));
+		if (!fresh.length) return;
+		sub.skipped = [...sub.skipped, ...new Set(fresh)];
+		this.sql.run('UPDATE subscriptions SET skipped = ? WHERE device_id = ? AND sub_id = ?', JSON.stringify(sub.skipped), sub.row.device_id, sub.row.sub_id);
 	}
 
 	/** Records which notes an item's linked location passed through (written only when they change). */
@@ -517,7 +698,7 @@ export class Subscriptions {
 		// A stored filter that no longer parses matches nothing.
 		const ast: FilterAst = parsed.ok ? parsed.value : { expr: { k: 'lit', v: false }, source: 'false' } as never;
 		const skipped = lenient ? [...new Set([...skippedLeaves(ast), ...storedList(row.skipped)])] : [];
-		const c = { row, spec, ast, lenient, skipped };
+		const c: Compiled = { row, spec, ast, lenient, skipped, offsetAt: offsetsOf(spec), baseId: null };
 		this.compiled.set(k, c);
 		return c;
 	}
@@ -525,34 +706,72 @@ export class Subscriptions {
 
 const key = (device: string, subId: string) => `${device}\u0000${subId}`;
 
-// A linked location joins the signature only when there is one, so items stored before it existed keep theirs.
+// A linked location and a text hash join the signature only when there is one, so items stored before either
+// existed keep theirs. With a hash (a subscription asking for `textHash`), an edit to a note's text alone changes it.
 const signature = (item: SubscriptionItem) =>
-	JSON.stringify(item.linkedLocation ? [item.path, item.props, item.text ?? null, item.linkedLocation] : [item.path, item.props, item.text ?? null]);
+	JSON.stringify([
+		item.path,
+		item.props,
+		item.text ?? null,
+		...(item.linkedLocation ? [item.linkedLocation] : []),
+		...(item.textHash ? [{ textHash: item.textHash }] : [])
+	]);
 
-/** The stored `subscriptions.skipped` list; none when unset or unreadable (it's written only by `matchFor`). */
+/** A lenient subscription's properties named `formula.X`, worked out from its base's formulas (`formulaValues`). */
+const FORMULA = 'formula.';
+
+/**
+ * The properties a subscription names that are its base's formulas: only a lenient one that names a base. For any
+ * other, `formula.X` is a note's property of that name, as before.
+ */
+function formulaProps(spec: SubscriptionSpec): string[] {
+	if (spec.lenient !== true || !spec.base) return [];
+	return (spec.props ?? []).filter((p) => p.startsWith(FORMULA) && p.length > FORMULA.length);
+}
+
+/** The stored `subscriptions.skipped` list; none when unset or unreadable (it's written only by `noteSkipped`). */
 function storedList(text: string | null): string[] {
 	if (!text) return [];
 	try {
 		const list = JSON.parse(text) as unknown;
 		return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
 	} catch {
-		// RECOVER: only `matchFor` writes it, with JSON.stringify; unreadable reads as nothing failed yet.
+		// RECOVER: only `noteSkipped` writes it, with JSON.stringify; unreadable reads as nothing failed yet.
 		return [];
 	}
 }
 
 /**
- * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing),
- * a base's read from its YAML when they're current (base-facts.ts), else none, as for any other file.
+ * A base's `formulas:` as its stored facts hold them, as Obsidian reads them: none written is none; undefined when
+ * the facts aren't current or the key holds no name-to-formula map (the filters package then skips `formula.…`).
  */
-function factsOf(row: FileRow): FileFacts | null {
-	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
-	try {
-		const f = JSON.parse(row.facts) as FileFacts | { error: string };
-		return 'error' in f ? null : f;
-	} catch {
-		return null;
-	}
+function formulasOf(row: FileRow): Record<string, unknown> | undefined {
+	const facts = storedBaseFacts(row);
+	if (!facts) return undefined;
+	const formulas = facts.properties.formulas;
+	if (formulas === undefined || formulas === null) return {};
+	return typeof formulas === 'object' && !Array.isArray(formulas) ? (formulas as Record<string, unknown>) : undefined;
+}
+
+/**
+ * The subscriber's minutes ahead of UTC at an instant: a named zone's through the year (daylight saving), each
+ * instant worked out once; else the fixed `zoneOffset`.
+ */
+function offsetsOf(spec: SubscriptionSpec): (instant: number) => number {
+	const zone = spec.zone;
+	const fixed = spec.zoneOffset ?? 0;
+	if (!zone) return () => fixed;
+	const known = new Map<number, number>();
+	return (instant) => {
+		let offset = known.get(instant);
+		if (offset === undefined) {
+			// A filter reads a handful of dates per note; the bound only stops a pathological one growing it.
+			if (known.size > 10_000) known.clear();
+			offset = zoneOffsetAt(zone, instant) ?? fixed;
+			known.set(instant, offset);
+		}
+		return offset;
+	};
 }
 
 function sortValue(item: SubscriptionItem, prop: string): unknown {

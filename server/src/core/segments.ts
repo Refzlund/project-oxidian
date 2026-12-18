@@ -44,7 +44,10 @@ export class NoteSegments {
 		return this.readFrom(fileId, path, 0, true);
 	}
 
-	/** The whole note's text (for widgets and subscriptions, which only ask for small notes). */
+	/**
+	 * The whole note's text, for widgets and subscriptions: a small note's text sent, and any note's fingerprint
+	 * (`textHash`) or links read by a lenient filter.
+	 */
 	text(fileId: string): string {
 		return this.layout(fileId)
 			.keys.map((k) => this.notes.text(k))

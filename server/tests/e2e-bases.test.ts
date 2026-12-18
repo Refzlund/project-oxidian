@@ -109,7 +109,9 @@ beforeAll(async () => {
 	laptop.fs.put('Lists/Elsewhere.base', 'views: []\n');
 	laptop.fs.put(`${FAMILY}/Mum.md`, person('1960-03-02', 'Danish'));
 	laptop.fs.put(`${FAMILY}/Sub/Cousin.md`, person('1990-07-14', 'Polish'));
-	laptop.fs.put(`${FAMILY}/Odd.md`, person('1970-01-01', 'Thai', 'Period: 3 fortnights\n'));
+	// An ISO duration whose year is no number: Oxidian's older reading refuses it, and the server can't be sure
+	// of the date Obsidian would make of it.
+	laptop.fs.put(`${FAMILY}/Odd.md`, person('1970-01-01', 'Thai', 'Period: P.YT\n'));
 	laptop.fs.put('Info/People/Individuals/Malte Arthur Refslund.md', person('1990-01-01', 'Danish'));
 	laptop.fs.put('Notes/Has views.md', '---\nviews: 1\n---\n');
 	await world.settle();

@@ -166,14 +166,20 @@ export type PathSettingRequest = v.InferOutput<typeof PathSettingRequest>;
 
 /**
  * A standing question: the files matching `filter` (Bases filter subset), with the properties named in `props`
- * (and a note's text, when small, with `text`), optionally sorted and limited. `zoneOffset`: minutes ahead of
- * UTC, for `today()`.
+ * (a lenient one with a `base` may name the base's formulas as `formula.X`: see the answer item's `props`), and
+ * a note's text when small with `text`, or its fingerprint with `textHash`, optionally sorted and limited.
+ * `zoneOffset`: minutes ahead of UTC, for `today()`.
  */
 export const SubscriptionSchema = v.object({
 	id,
 	filter: v.union([v.pipe(v.string(), v.minLength(1), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
 	props: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(50))),
 	text: v.optional(v.boolean()),
+	/**
+	 * Each note's text fingerprint, `textHash` in the answer's items (server 0.1.36+), on a subscription without
+	 * `text`; its notes' items then change when only their text does. Older servers drop the key and send none.
+	 */
+	textHash: v.optional(v.boolean()),
 	sort: v.optional(v.object({ prop: v.pipe(v.string(), v.maxLength(200)), desc: v.optional(v.boolean()) })),
 	limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
 	zoneOffset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-840), v.maxValue(840))),
@@ -187,19 +193,30 @@ export const SubscriptionSchema = v.object({
 	 */
 	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10))),
 	/**
-	 * Follow an Obsidian view's filter (server 0.1.35+). Each leaf is answered by the rules of Obsidian 1.15.1's
-	 * own code (`file.name` is `Plan` for `Plan.md`, `file.ext` is lower case, letter case counts where Obsidian's
-	 * does, a note's `2026-12-09` is a date), or skipped: a leaf that doesn't parse, uses `formula.…`, `this`, a
-	 * bare `note`, an unknown function, method or file field, or a path into a value (`note.Born.year`), an empty
-	 * group, and a leaf the server can't answer as Obsidian would for some file (a link, a time zone, `hasLink`,
-	 * tags Obsidian reads differently) counts as true, or false inside an odd number of `not`s. Built so the answer
-	 * holds every note the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading
-	 * of a note and Obsidian's that the server doesn't know of can still leave one out, and so is a note whose
-	 * properties the server could not read at all (some YAML Obsidian reads, such as a nested map). The answer lists what it
-	 * skipped (`skipped`). Absent or false: strict, as before, where such a filter is refused. Older servers drop
-	 * the key and stay strict.
+	 * Follow an Obsidian view's filter (server 0.1.35+). Each leaf is evaluated in Obsidian 1.15.1's whole Bases
+	 * language, by the rules of its own code (server 0.1.36+: every function and method, `* / %`, `x[i]`, regular
+	 * expressions, links compared by the files they lead to, formulas and `this` with `base`). A leaf the server
+	 * can't answer as Obsidian would for some file (one it can't parse, `image()`, `file.ctime`, `file.backlinks`,
+	 * a note's `file.mtime` or `file.size`, an unknown function a plugin may add, tags or links Obsidian reads
+	 * differently, a property written as `[[x]]` without quotes (a list in a list to Obsidian), one
+	 * needing more work than the server allows…), an empty group, and a `not` of a lone `not` of several parts
+	 * count as true, or as false where that keeps more notes; a leaf Obsidian itself fails on (a formula that
+	 * refers to itself) leaves the note out, as Obsidian does. Built so the answer holds every note
+	 * the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading of a note and
+	 * Obsidian's that the server doesn't know of can still leave one out, and so is a note whose properties the
+	 * server could not read at all (some YAML Obsidian reads, such as a nested map). The answer lists what it
+	 * couldn't answer (`skipped`).
+	 * Absent or false: strict, as before, where such a filter is refused. Older servers drop the key and stay strict.
 	 */
-	lenient: v.optional(v.boolean())
+	lenient: v.optional(v.boolean()),
+	/**
+	 * Lenient only (server 0.1.36+): the path of the `.base` file the view belongs to, as this device sees it. Its
+	 * `formulas:` then work in the filter (`formula.…`), and `this` is that base, as when the base is opened in
+	 * Obsidian. A base the person may not see, or that doesn't exist, is as if none were named: leaves reading
+	 * `formula.…` or `this` are then listed in `skipped`. Only a path ending `.base` (any letter case) is taken.
+	 * Ignored by a strict subscription; older servers drop the key and skip those leaves as before.
+	 */
+	base: v.optional(v.pipe(path, v.check((p) => p.toLowerCase().endsWith('.base'), 'not a .base file')))
 });
 export type SubscriptionSpec = v.InferOutput<typeof SubscriptionSchema>;
 export const SubscribeRequest = v.object({ sub: SubscriptionSchema });
