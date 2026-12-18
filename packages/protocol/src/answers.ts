@@ -20,15 +20,18 @@ export const SubscriptionItemSchema = v.object({
 	 * lenient subscription that names its `base` (server 0.1.36+), a name `formula.X` is the base's formula X
 	 * worked out for this file, always present: text, a number, yes/no, a list of those, or null (a date as its
 	 * text, `2026-12-09` or `2026-12-09T18:30:00` in the subscriber's time; a link as its `[[…]]` text). Null
-	 * too where the server can't give it as Obsidian would, and then `formula.X` is in the answer's `skipped`.
+	 * too where the server can't give it as Obsidian would, and then `formula.X` is in the answer's `skipped`,
+	 * as when one file's formula values would make more than 64 KB of JSON. Worked out when this file changes, the
+	 * base does, or a day begins: a formula reading other files, or the time of day (`now()`), can lag behind.
 	 */
 	props: v.record(v.string(), v.unknown()),
 	/** A small note's text, when the subscription asks for it (up to 64 KB; an Ink note's up to 256 KB). */
 	text: v.optional(v.string()),
 	/**
-	 * A note's text fingerprint, on a subscription that doesn't ask for `text` (server 0.1.36+): SHA-256 of its text
-	 * as UTF-8, in lower-case hex, the hash a device's sync engine keeps for a note. A change to it alone is a
-	 * change to the item. Absent for any other file, and from older servers.
+	 * A note's text fingerprint, when the subscription asks for `textHash` and not `text` (server 0.1.36+):
+	 * SHA-256 of its text as UTF-8, in lower-case hex, the hash a device's sync engine keeps for a note. A change
+	 * to it alone is a change to the item. Absent for any other file, a note of more than a million characters,
+	 * and from older servers.
 	 */
 	textHash: v.optional(v.string()),
 	/**

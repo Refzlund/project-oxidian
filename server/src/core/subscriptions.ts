@@ -28,8 +28,16 @@ export const REMOVED_KEEP = 2000;
  * 50 ns to about 1 µs in measurements on a laptop, by the kind of step and how busy the machine was.
  */
 export const BATCH_WORK = 5_000_000;
-/** As BATCH_WORK, for the batch of one changed file (every edit anyone makes): one person's subscriptions together. */
+/**
+ * As BATCH_WORK, for the batch of one changed file (every edit anyone makes): one person's subscriptions together.
+ * At the slowest unit measured, a quarter of a second for each person, at most, every time a file changes.
+ */
 export const TOUCH_WORK = 250_000;
+/**
+ * The longest note text, in characters, given a `textHash`: hashing here takes about 15 ms a million characters
+ * (text-hash.ts), once per note in a batch.
+ */
+export const TEXT_HASH_MAX = 1_000_000;
 
 interface SubRow {
 	device_id: string;
@@ -119,19 +127,23 @@ export class Subscriptions {
 	/** Changes waiting to be delivered once the current request's transaction is done. */
 	private readonly pending = new Map<string, SubscriptionChange>();
 	/**
-	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, and the work each lenient
-	 * subscription may still do, for the batch of evaluations under way: emptied as each batch starts
-	 * (`freshBatch`), since files change between batches.
+	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, the work each lenient
+	 * subscription may still do, and the notes' text hashes, for the batch of evaluations under way: emptied as
+	 * each batch starts (`freshBatch`), since files change between batches.
 	 */
 	private names: VaultNames | null = null;
 	private readonly vaults = new Map<string, ReaderVault>();
 	private readonly formulas = new Map<string, Record<string, unknown> | undefined>();
 	private readonly budgets = new Map<string, WorkBudget>();
+	/** Each note's `textHash` worked out in this batch, by file id; null past `textHashMax`. */
+	private readonly hashes = new Map<string, string | null>();
 	/** Whether the evaluations under way go over the whole vault (`batchWork`) or one changed file (`touchWork`). */
 	private wide = false;
 	/** The work one person's lenient subscriptions may do together in a batch (BATCH_WORK, TOUCH_WORK); a test may lower them. */
 	batchWork = BATCH_WORK;
 	touchWork = TOUCH_WORK;
+	/** The longest note text given a `textHash` (TEXT_HASH_MAX); a test may lower it. */
+	textHashMax = TEXT_HASH_MAX;
 
 	constructor(
 		private readonly sql: Sql,
@@ -499,7 +511,10 @@ export class Subscriptions {
 			const max = ink === true || ink === 'true' ? INK_TEXT_MAX : SUB_TEXT_MAX;
 			if (text().length <= max) item.text = text();
 		}
-		if (!sub.spec.text && row.kind === 'note') item.textHash = textHash(text());
+		if (sub.spec.textHash && !sub.spec.text && row.kind === 'note') {
+			const hash = this.hashOf(row.file_id, text);
+			if (hash !== null) item.textHash = hash;
+		}
 		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps) ?? { place: null, via: [] };
 		if (linked.place) item.linkedLocation = linked.place;
 		return { item, via: linked.via };
@@ -511,6 +526,22 @@ export class Subscriptions {
 		this.vaults.clear();
 		this.formulas.clear();
 		this.budgets.clear();
+		this.hashes.clear();
+	}
+
+	/**
+	 * A note's text fingerprint (text-hash.ts), worked out once per batch however many subscriptions ask for it;
+	 * null for a text longer than `textHashMax`.
+	 * @param text - the note's text, read only when this batch hasn't hashed it yet
+	 */
+	private hashOf(fileId: string, text: () => string): string | null {
+		let hash = this.hashes.get(fileId);
+		if (hash === undefined) {
+			const read = text();
+			hash = read.length <= this.textHashMax ? textHash(read) : null;
+			this.hashes.set(fileId, hash);
+		}
+		return hash;
 	}
 
 	/**
@@ -660,8 +691,8 @@ export class Subscriptions {
 
 const key = (device: string, subId: string) => `${device}\u0000${subId}`;
 
-// A linked location joins the signature only when there is one, so items stored before it existed keep theirs. A
-// text hash (0.1.36+) changes a note's signature on a props-only subscription once, the next time it's checked.
+// A linked location and a text hash join the signature only when there is one, so items stored before either
+// existed keep theirs. With a hash (a subscription asking for `textHash`), an edit to a note's text alone changes it.
 const signature = (item: SubscriptionItem) =>
 	JSON.stringify([
 		item.path,

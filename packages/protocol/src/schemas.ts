@@ -164,14 +164,19 @@ export type PathSettingRequest = v.InferOutput<typeof PathSettingRequest>;
 /**
  * A standing question: the files matching `filter` (Bases filter subset), with the properties named in `props`
  * (a lenient one with a `base` may name the base's formulas as `formula.X`: see the answer item's `props`), and
- * a note's text when small with `text` (else its `textHash`), optionally sorted and limited. `zoneOffset`:
- * minutes ahead of UTC, for `today()`.
+ * a note's text when small with `text`, or its fingerprint with `textHash`, optionally sorted and limited.
+ * `zoneOffset`: minutes ahead of UTC, for `today()`.
  */
 export const SubscriptionSchema = v.object({
 	id,
 	filter: v.union([v.pipe(v.string(), v.minLength(1), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
 	props: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(50))),
 	text: v.optional(v.boolean()),
+	/**
+	 * Each note's text fingerprint, `textHash` in the answer's items (server 0.1.36+), on a subscription without
+	 * `text`; its notes' items then change when only their text does. Older servers drop the key and send none.
+	 */
+	textHash: v.optional(v.boolean()),
 	sort: v.optional(v.object({ prop: v.pipe(v.string(), v.maxLength(200)), desc: v.optional(v.boolean()) })),
 	limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
 	zoneOffset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-840), v.maxValue(840))),
@@ -190,9 +195,10 @@ export const SubscriptionSchema = v.object({
 	 * expressions, links compared by the files they lead to, formulas and `this` with `base`). A leaf the server
 	 * can't answer as Obsidian would for some file (one it can't parse, `image()`, `file.ctime`, `file.backlinks`,
 	 * a note's `file.mtime` or `file.size`, an unknown function a plugin may add, tags or links Obsidian reads
-	 * differently, one needing more work than the server allows…), an empty group, and a `not` of a lone `not` of
-	 * several parts count as true, or as false where that keeps more notes; a leaf Obsidian itself fails on (a
-	 * formula that refers to itself) leaves the note out, as Obsidian does. Built so the answer holds every note
+	 * differently, a link property written without quotes (`For: [[x]]`, a list in a list to Obsidian), one
+	 * needing more work than the server allows…), an empty group, and a `not` of a lone `not` of several parts
+	 * count as true, or as false where that keeps more notes; a leaf Obsidian itself fails on (a formula that
+	 * refers to itself) leaves the note out, as Obsidian does. Built so the answer holds every note
 	 * the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading of a note and
 	 * Obsidian's that the server doesn't know of can still leave one out, and so is a note whose properties the
 	 * server could not read at all (some YAML Obsidian reads, such as a nested map). The answer lists what it

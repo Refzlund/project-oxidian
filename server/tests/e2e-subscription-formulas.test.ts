@@ -6,7 +6,7 @@ import { online, World, type TestDevice } from './harness';
 /**
  * Two things a subscription's items carry for the phone's views: its base's formulas worked out per file
  * (`formula.X` in `props`, for a lenient subscription that names its base), and a note's text fingerprint
- * (`textHash`, when the subscription doesn't ask for the text), whose change alone is a change to the item.
+ * (`textHash`, when the subscription asks for it and not for the text), whose change alone is a change to the item.
  */
 let world: World;
 let arthur: TestDevice;
@@ -65,25 +65,48 @@ test('without a base, or strict, `formula.X` is a property of that name, as befo
 	expect(lenient.skipped).toEqual([]);
 });
 
-test("a note's text fingerprint, unless its text is sent: the hash a device keeps for a note", async () => {
-	const fingerprints = byPath(await subscribe({ id: 'hashes', filter: 'file.inFolder("Calendar")', props: ['Title'] }));
+test("a note's text fingerprint when asked for, unless its text is sent: the hash a device keeps for a note", async () => {
+	const fingerprints = byPath(await subscribe({ id: 'hashes', filter: 'file.inFolder("Calendar")', props: ['Title'], textHash: true }));
 	expect(fingerprints['Calendar/Dinner.md'].textHash).toBe(textHash(DINNER));
 	expect(fingerprints['Calendar/Lunch.md'].textHash).toBe(textHash(LUNCH));
 	// A base is no note: no fingerprint.
 	expect(fingerprints['Calendar/Views.base'].textHash).toBeUndefined();
-	const texts = byPath(await subscribe({ id: 'texts', filter: 'file.inFolder("Calendar")', text: true }));
+	const texts = byPath(await subscribe({ id: 'texts', filter: 'file.inFolder("Calendar")', text: true, textHash: true }));
 	expect(texts['Calendar/Dinner.md']).toMatchObject({ text: DINNER });
 	expect(texts['Calendar/Dinner.md'].textHash).toBeUndefined();
+	// Not asked for, strict or lenient: none, as before.
+	for (const lenient of [false, true]) {
+		const plain = await subscribe({ id: 'plain', filter: 'file.inFolder("Calendar")', props: ['Title'], lenient });
+		expect(plain.items.map((i) => i.textHash)).toEqual([undefined, undefined, undefined]);
+	}
 });
 
-test("an edit to a note's text alone is a change to a subscription that doesn't send the text", async () => {
-	const first = await subscribe({ id: 'edits', filter: { and: ['file.inFolder("Calendar")', 'file.ext == "md"'] }, props: ['Title'] });
+test("a text longer than the server hashes has no fingerprint; one within it does", async () => {
+	const subs = world.server.core(arthur.info.vault).subs;
+	const before = subs.textHashMax;
+	subs.textHashMax = LUNCH.length;
+	try {
+		const a = byPath(await subscribe({ id: 'capped', filter: 'file.inFolder("Calendar")', props: ['Title'], textHash: true }));
+		expect(a['Calendar/Lunch.md'].textHash).toBe(textHash(LUNCH));
+		expect(a['Calendar/Dinner.md'].textHash).toBeUndefined();
+	} finally {
+		subs.textHashMax = before;
+	}
+});
+
+test("an edit to a note's text alone is a change to a subscription asking for its fingerprint, and only to one", async () => {
+	const filter = { and: ['file.inFolder("Calendar")', 'file.ext == "md"'] };
+	const first = await subscribe({ id: 'edits', filter, props: ['Title'], textHash: true });
+	const without = await subscribe({ id: 'edits-without', filter, props: ['Title'] });
 	const edited = DINNER + 'And bread.\n';
 	arthur.fs.put('Calendar/Dinner.md', edited);
 	await world.settle();
 	const changes = (await call(`subscriptions/edits?since=${first.version}`)) as Answer;
 	expect(changes.version).toBeGreaterThan(first.version);
 	expect(changes.items.map((i) => [i.path, i.props, i.textHash])).toEqual([['Calendar/Dinner.md', { Title: 'Dinner' }, textHash(edited)]]);
+	// Without the fingerprint, as before: its title didn't change, so neither did its item.
+	const unchanged = (await call(`subscriptions/edits-without?since=${without.version}`)) as Answer;
+	expect(unchanged.items).toEqual([]);
 });
 
 test('a formula property is worked out again at midnight, as it may read the date', async () => {

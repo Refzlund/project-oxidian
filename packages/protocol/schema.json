@@ -93,6 +93,9 @@
 				"text": {
 					"type": "boolean"
 				},
+				"textHash": {
+					"type": "boolean"
+				},
 				"sort": {
 					"type": "object",
 					"properties": {

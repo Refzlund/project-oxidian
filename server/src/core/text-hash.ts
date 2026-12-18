@@ -46,7 +46,15 @@ export function textHash(text: string): string {
 			const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
 			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 		}
-		let [a, b, c, d, e, f, g, h] = hash;
+		// One by one: taking them apart as an array walks an iterator per block, several times slower.
+		let a = hash[0];
+		let b = hash[1];
+		let c = hash[2];
+		let d = hash[3];
+		let e = hash[4];
+		let f = hash[5];
+		let g = hash[6];
+		let h = hash[7];
 		for (let i = 0; i < 64; i++) {
 			const t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i];
 			const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));

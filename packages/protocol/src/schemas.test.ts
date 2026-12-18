@@ -82,6 +82,13 @@ test('a lenient subscription may name its base by path; an old one without the k
 	for (const bad of ['', '/Family.base', 'a/../Family.base', 3, 'x'.repeat(1025), 'Info/People/Family.md', 'Family.base.md']) expect(parse(SubscriptionSchema, { ...view, base: bad })).toBeNull();
 });
 
+test('a subscription may ask for its notes\' text fingerprints; an old one without the key still parses', () => {
+	const sub = { id: 'h-1', filter: 'true', props: ['Title'] };
+	expect(parse(SubscriptionSchema, { ...sub, textHash: true })).toMatchObject({ textHash: true });
+	expect(parse(SubscriptionSchema, sub)).not.toHaveProperty('textHash');
+	expect(parse(SubscriptionSchema, { ...sub, textHash: 'yes' })).toBeNull();
+});
+
 test("'changed' is a refusal of its own, answered 409", () => {
 	expect(ERROR_MESSAGES.changed).toBeTruthy();
 	expect(statusFor('changed')).toBe(409);
