@@ -310,3 +310,57 @@ describe('another device’s draft, however it’s made, never breaks this one',
 		expect(accepted).toBeGreaterThan(100)
 	})
 })
+
+describe("a host's own gesture (a PDF's area being dragged, its text being marked)", () => {
+	const peer = { id: 7, name: 'Basia', color: '#ff6633', place: null }
+	const host = (body: unknown, state: Draft['state'] = 'held', t = 0) => ({ ...draft({ g: 'host', host: body }, t, state), kind: 'pdf' })
+	const pdfSpace = (heard: { frames: unknown[]; settle: (peer: number, seq: number) => void }[]): SharedSpace => ({
+		...worldSpace,
+		kind: 'pdf',
+		drafts: (frames, settle) => heard.push({ frames: [...frames], settle })
+	})
+
+	test('goes as it is sent, never through the space’s elements', () => {
+		const space = { ...worldSpace, elementsOut: () => { throw new Error('not elements') } }
+		expect(sentBody({ g: 'host', host: { page: 2, rect: [1, 2, 3, 4] } }, space)).toEqual({ g: 'host', host: { page: 2, rect: [1, 2, 3, 4] } })
+	})
+
+	test('is handed to the host to draw, and stays until the host settles it, never by the editor', () => {
+		const heard: { frames: unknown[]; settle: (peer: number, seq: number) => void }[] = []
+		const space = pdfSpace(heard)
+		const handoff = new DraftHandoff()
+		const settled: number[] = []
+		const held = host({ page: 1, rect: [0, 0, 10, 10] })
+		const shown: PeerFrame = { peer, point: null, drafts: [frame(held)] }
+		expect(previewsOf([shown], [], handoff, (_, seq) => settled.push(seq), space)).toEqual([])
+		expect(heard.at(-1)!.frames).toEqual([{ peer, seq: 1, body: { page: 1, rect: [0, 0, 10, 10] }, next: null, f: 0, lingering: false }])
+		// Dropped: the editor's handoff doesn't take it for arrived (nothing in the note to compare), so it lingers.
+		const dropped = host({ page: 1, rect: [0, 0, 12, 12] }, 'dropped', 5)
+		const lingering: PeerFrame = { peer, point: null, drafts: [frame(dropped, null, 0, true)] }
+		expect(handoff.arrived(peer.id, lingering.drafts[0], [], space)).toBe(false)
+		previewsOf([lingering], [], handoff, (_, seq) => settled.push(seq), space)
+		expect(settled).toEqual([])
+		expect(heard.at(-1)!.frames).toEqual([expect.objectContaining({ lingering: true, body: { page: 1, rect: [0, 0, 12, 12] } })])
+		// The host settles it through what it was given.
+		heard.at(-1)!.settle(peer.id, 1)
+		expect(settled).toEqual([1])
+		// No host draft: the host is told there are none.
+		previewsOf([], [], handoff, () => {}, space)
+		expect(heard.at(-1)!.frames).toEqual([])
+	})
+
+	test('is never read as elements, by the preview or the handoff', () => {
+		const odd = { ...draft({ g: 'host', host: { put: 'not a list' } }) }
+		expect(previewOf(frame(odd), null, [], [])).toBe(null)
+		expect(new DraftHandoff().arrived(1, frame({ ...odd, state: 'dropped' }, null, 0, true), [])).toBe(false)
+	})
+
+	test('a drawing receiving one (another client, hostile or confused) skips it: no preview, no settle, no throw', () => {
+		const handoff = new DraftHandoff()
+		const settled: number[] = []
+		const stray = draft({ g: 'host', host: { page: 1 } }, 0, 'dropped')
+		const frames: PeerFrame[] = [{ peer, point: null, drafts: [frame(stray, null, 0, true)] }]
+		expect(previewsOf(frames, [rect('a')], handoff, (_, seq) => settled.push(seq))).toEqual([])
+		expect(settled).toEqual([])
+	})
+})
