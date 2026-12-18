@@ -132,10 +132,112 @@ export interface NoteItem {
 	linkedLocation?: { address: string; coordinates: { lat: number; lng: number } | null } | null
 }
 
+/**
+ * Which calendar the phone shows (a per-phone pref): `auto` the first calendar view of `Calendar/Calendar.base`
+ * (else the folders), `folders` the notes in the Calendars note's `Calendar Folders` (the app before views), or
+ * one view of one base (`base` its path, `view` its name).
+ */
+export type CalendarPref = 'auto' | 'folders' | { base: string; view: string }
+
+/** A calendar layout (`CalendarMode` in @oxidian/calendar). */
+export type CalendarLayout = 'day' | 'week' | 'month' | 'schedule'
+
+/** One calendar view of a base the phone can see, as the Settings picker lists it (`calendarViewsOf`). */
+export interface CalendarChoice {
+	/** The `.base` file's path. */
+	base: string
+	/** The view's name in it. */
+	view: string
+	/** The layout it opens on (`viewMode`; an old Week view showing one day opens on `day`). */
+	mode: CalendarLayout
+	/** It has reminder rules that give any reminder. */
+	hasReminderRules: boolean
+}
+
+/**
+ * The notes one calendar view lets through (the server ran the base's and the view's filters), as the phone
+ * stored them. The screens read them with @oxidian/calendar, as the Kotlin widgets and reminders do (Views.kt):
+ * `viewEntries(items.map((i) => ({ file: i, path: i.path, properties: i.properties })), readViewSetup(options,
+ * settings), settings.colorBy)`. Each entry then has its `names` (the view's lists: read AND write with them),
+ * `keys`, `colorValue`, `style`, `ruleReminders` and, when only the view repeats it, `pattern` (READ-ONLY: no
+ * edit, drag or delete; "Repeats every year in Birthdays; open the note to change Date of Birth").
+ */
+export interface CalendarSource {
+	/** The `.base` file's path. */
+	base: string
+	/** The view's name. */
+	view: string
+	/**
+	 * Null for the shown view's own notes; for a brought-in calendar, the name of the base it comes from
+	 * (`Family`, the plugin's `CalendarEntry.from`).
+	 */
+	from: string | null
+	/** The view's object as the `.base` file holds it (`viewIn`): its options, rules and property lists. */
+	options: Record<string, unknown>
+	/**
+	 * Its notes, properties as written (only those the view reads: its lists' names, its rules' properties).
+	 * Text only in the shown view's own source (Ink notes are drawn from it).
+	 */
+	items: NoteItem[]
+}
+
+/**
+ * The calendar view the phone shows, from the local copy (Kotlin owns the subscriptions; the screens read the
+ * entries themselves with the same shared code, see `CalendarSource`).
+ *
+ * → KEY: the entries to show are `sources[0]`'s followed by every brought-in source's, in order, a note shown
+ *   twice kept where it first appears (`withBroughtIn(own, rest, (e) => e.file.path)`). Calendar Folders do NOT
+ *   limit them. `Snapshot.events` is unchanged (the folders' notes) and is what the screens show when
+ *   `shown` is null.
+ * → An entry's title as drawn (`label`): its style's EMOJI icons (`/\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u`;
+ *   an Obsidian icon id is left out: only Obsidian can draw it), then `style.prefix`, then the title.
+ * → Its colour: `eventColor(settings, entry)` (own Color › style colour › Colour by value › default).
+ */
+export interface CalendarView {
+	/** The pref as stored (set it with `setCalendarView`). */
+	pref: CalendarPref
+	/** The view shown; null in folder mode (the pref, or a fallback a warning explains). */
+	shown: {
+		base: string
+		view: string
+		/** The layout to open on when the phone hasn't remembered one (the phone's own week start and clock win). */
+		mode: CalendarLayout
+		weekNumbers: boolean
+		/** Week layout: days across; null when the base doesn't say. */
+		days: 3 | 5 | 7 | null
+		/** Day and Week layouts: the hour at the top. */
+		firstHour: number
+		/** Schedule layout: a heading for every week. */
+		weekHeadings: boolean
+		/** The shown view's own notes first, then each brought-in calendar's, in its "Bring in calendars" order. */
+		sources: CalendarSource[]
+	} | null
+	/** Every calendar view among the bases the phone can see, by base path then the base's order. */
+	choices: CalendarChoice[]
+	/**
+	 * One line each, to show above the calendar: a filter the server couldn't apply ("may show more"), a
+	 * property only Obsidian can read, a base or brought-in calendar the phone can't see, an old server.
+	 */
+	warnings: CalendarWarning[]
+}
+
+/** A line about what the phone can't show as Obsidian would; `text` is ready to show. */
+export interface CalendarWarning {
+	/**
+	 * `skipped`: the server left out filters it can't run (the view may show more); `unsupported`: a rule or
+	 * Colour by reads a formula or file property only Obsidian has; `missing`: the chosen base or view (or a
+	 * brought-in one) isn't among those the phone sees; `old-server`: the server can't run views (folders shown).
+	 */
+	kind: 'skipped' | 'unsupported' | 'missing' | 'old-server'
+	text: string
+}
+
 /** Everything the screens show, from the local copy. */
 export interface Snapshot {
 	/** Calendar notes (events and Ink notes) in the calendar folders. */
 	events: NoteItem[]
+	/** The calendar view shown, its sources, the views to choose from and warnings (Kotlin and the mock always send it; optional so an empty snapshot needs none). */
+	calendar?: CalendarView
 	/** `Calendar/Calendars.md`'s properties, or null when the vault has none yet. */
 	calendars: Record<string, unknown> | null
 	/** The Calendars note's file id, for `set-properties` from the settings screen; null when it doesn't exist. */
@@ -182,6 +284,8 @@ export interface Prefs {
 	 * (`AppState.supporter`, Kotlin `LauncherIcon.wantsGold`).
 	 */
 	supporter?: boolean
+	/** Which calendar the phone shows; `auto` until chosen. Change it with `setCalendarView`, which also fetches it. */
+	calendar: CalendarPref
 }
 
 /** What the free APK's updater knows (the Google Play build: `enabled` false, nothing else). */
@@ -300,7 +404,13 @@ export interface NativeMethods {
 	/** This app's widgets on the home screen, so Settings can open each one's settings. */
 	placedWidgets: { args: Record<string, never>; result: { widgets: { widgetId: number; kind: WidgetKind }[] } }
 	getPrefs: { args: Record<string, never>; result: Prefs }
+	/** Saves prefs; a `calendar` given here is saved too, but fetched only at the next refresh (use `setCalendarView`). */
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
+	/**
+	 * Saves which calendar the phone shows (`Prefs.calendar`), fetches it, plans reminders and redraws the widgets;
+	 * resolves with the new snapshot (offline: the stored copy, `calendar` saying what it can).
+	 */
+	setCalendarView: { args: { calendar: CalendarPref }; result: Snapshot }
 	/** Opens Android's screen for one permission. */
 	requestPermission: {
 		args: {

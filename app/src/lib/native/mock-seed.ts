@@ -5,7 +5,8 @@
 	Realistic notes for running the app in a desktop browser: a repeating Tue–Thu work event
 	with a pause and a change, yearly all-day holidays, a multi-day trip, a Time Zone call, two
 	deadlines (one overdue), a linked location, overlapping events, a handwriting note and two
-	Note-widget lists.
+	Note-widget lists. Two bases: the calendar the phone shows brings in a family's Birthdays view
+	(flags by nationality, one person who has passed away).
 
 	→ Dates are relative to today, so every screenshot has something to show.
 */
@@ -117,5 +118,81 @@ export function seedNotes(): NoteItem[] {
 		{ fileId: 'groceries', path: 'Lists/Groceries.md', properties: {}, text: '# Groceries\n- [ ] Milk\n- [x] Rye bread\n- [ ] Apples\n- Coffee (the good one)\n' },
 		{ fileId: 'packing', path: 'Lists/Packing for the ski trip.md', properties: {}, text: '## Clothes\n- [ ] Gloves\n- [ ] Goggles\n\n## Other\n1. [ ] Passport\n2. [ ] Charger\n' },
 		{ fileId: 'ideas', path: 'Lists/Ideas.md', properties: {}, text: 'Things to try:\n\n- A **bigger** desk\n- `ripgrep` aliases\n' }
+	]
+}
+
+/** Where the mock's family notes live (outside the Calendar Folders: only the Birthdays view shows them). */
+const FAMILY = 'Info/People/Individuals/Family'
+
+/** The year-dropped `MM-DD` of a day, put in another year: a birthday that falls `offset` days from `today`. */
+function bornOn(today: Day, offset: number, year: number): Day {
+	// A 29 February birthday in a year without one would be no date at all.
+	return `${year}${addDays(today, offset).slice(4)}`.replace(/-02-29$/, '-02-28')
+}
+
+/**
+ * @description The mock vault's bases, as the server sends a base (its YAML as JSON, `filters` and `views`):
+ * `Calendar/Calendar.base` (the calendar the phone shows on `auto`, bringing in the family's birthdays) and the
+ * family base whose Birthdays view repeats every person yearly from their `Date of Birth`, flagged by
+ * `Nationality`, stopped at a `Date of Passing`, with a reminder rule.
+ * → NOTE: the `cake` icon is an Obsidian (Lucide) icon id, which the phone leaves out of a title.
+ */
+export function seedBases(): NoteItem[] {
+	const flag = (nationality: string, icon: string) => ({ match: 'all', conditions: [{ property: 'note.Nationality', operator: 'is', value: nationality }], icons: [icon], prefix: '', color: '' })
+	return [
+		{
+			fileId: 'calendar-base',
+			path: 'Calendar/Calendar.base',
+			properties: {
+				filters: { and: ['file.inFolder("Calendar")'] },
+				views: [
+					{ type: 'oxidian-calendar', name: 'Calendar', mode: 'month', bringIn: [`${FAMILY}/Family.base#Birthdays`] },
+					{ type: 'table', name: 'All entries' }
+				]
+			}
+		},
+		{
+			fileId: 'family-base',
+			path: `${FAMILY}/Family.base`,
+			properties: {
+				filters: { and: [`file.inFolder("${FAMILY}")`] },
+				views: [
+					{ type: 'table', name: 'Overview' },
+					{
+						type: 'oxidian-calendar-month',
+						name: 'Birthdays',
+						'properties:start': ['Date of Birth'],
+						repeatAll: 'Every year',
+						repeatUntil: 'note.Date of Passing',
+						colorBy: 'note.Side of Family',
+						entryStyles: [
+							flag('Danish', '🇩🇰'),
+							flag('Polish', '🇵🇱'),
+							flag('German', '🇩🇪'),
+							flag('Thai', '🇹🇭'),
+							{ match: 'all', conditions: [], icons: ['cake'], prefix: '', color: '' }
+						],
+						entryReminders: [{ match: 'all', conditions: [], reminders: ['1 day before at 09:00'] }]
+					}
+				]
+			}
+		}
+	]
+}
+
+/**
+ * @description The mock family (made-up people), birthdays around `today`: two nationalities on one person
+ * (two flags), and one who has passed away (no birthdays after their `Date of Passing`).
+ * @param today - the phone's current day
+ */
+export function seedPeople(today: Day): NoteItem[] {
+	const { y } = parts(today)
+	const person = (name: string, properties: Record<string, unknown>): NoteItem => ({ fileId: mockId(), path: `${FAMILY}/${name}.md`, properties })
+	return [
+		person('Karen Holm', { 'Date of Birth': bornOn(today, 3, y - 64), Nationality: 'Danish', 'Side of Family': 'Mother' }),
+		person('Piotr Nowak', { 'Date of Birth': bornOn(today, 9, y - 81), 'Date of Passing': `${y - 6}-02-10`, Nationality: 'Polish', 'Side of Family': 'Father' }),
+		person('Greta Vogel', { 'Date of Birth': bornOn(today, 12, y - 37), Nationality: ['German', 'Danish'], 'Side of Family': 'Mother' }),
+		person('Somchai Rattana', { 'Date of Birth': bornOn(today, -4, y - 29), Nationality: 'Thai', 'Side of Family': 'Partner' }),
+		person('Lea Holm', { 'Date of Birth': bornOn(today, 20, y - 8), Nationality: 'Danish', 'Side of Family': 'Mother' })
 	]
 }

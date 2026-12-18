@@ -17,6 +17,7 @@
 	  join      a join link was redeemed: a code for the phone's vault is kept (Install the vault…)
 	  vault     the phone's vault is installed (Open Obsidian)
 	  obsidian  Obsidian is installed on the phone
+	  skipped   the server left out a filter of the shown calendar view (its warning line)
 	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
 	("person" in the code invites someone new, "expired" in it is refused).
 	`?launch=<json>` hands one Launch to `takeLaunch`.
@@ -26,18 +27,24 @@
 
 import {
 	applyPatch,
+	calendarViewsOf,
 	CALENDARS_NOTE,
 	nameForEvent,
+	optionReader,
 	parseWhen,
 	readCalendarSettings,
+	readOptions,
+	resolveBase,
+	viewIn,
+	viewMode,
 	type PropertyPatch
 } from '@oxidian/calendar'
 import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay, type StrokeElement } from '@oxidian/drawing'
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
 import { isJoinLink } from '../join-link'
-import type { Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetKind, WidgetOptions } from './contract'
-import { mockId, seedCalendars, seedEvents, seedNotes } from './mock-seed'
+import type { CalendarChoice, CalendarSource, CalendarView, CalendarWarning, Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetKind, WidgetOptions } from './contract'
+import { mockId, seedBases, seedCalendars, seedEvents, seedNotes, seedPeople } from './mock-seed'
 import { DEADLINE_DEFAULTS } from '../settings/widget-options'
 
 const STORE = 'oxidian-companion-mock-v1'
@@ -47,6 +54,10 @@ interface MockState {
 	paired: boolean
 	deviceName: string
 	events: NoteItem[]
+	/** The `.base` files the phone sees, as the server sends one (its `filters` and `views` as properties). */
+	bases: NoteItem[]
+	/** The family's notes, which only the Birthdays view shows (they're outside the Calendar Folders). */
+	people: NoteItem[]
 	/** Notes in the app's folders (the Note widget's candidates), by file id. */
 	library: NoteItem[]
 	/** Notes chosen for widgets, by file id. */
@@ -74,9 +85,11 @@ function seed(): MockState {
 		paired: !switches.has('unpaired'),
 		deviceName: 'Pixel test phone',
 		events: [calendarsNote, ...seedEvents(nowParts().today)],
+		bases: seedBases(),
+		people: seedPeople(nowParts().today),
 		library: seedNotes(),
 		widgetNotes: ['groceries'],
-		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1 },
+		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1, calendar: 'auto' },
 		permissions: { notifications: true, exactAlarms: true, fullScreen: !switches.has('warnings'), unrestricted: !switches.has('warnings') },
 		updated: Date.now(),
 		vault: seedVault()
@@ -101,6 +114,10 @@ function load(): MockState {
 		if (switches.has('unpaired')) state.paired = false
 		// Stored before the mock knew of the phone's vault, or asked for by a switch.
 		if (!state.vault || switches.has('join') || switches.has('vault')) state.vault = seedVault()
+		// Stored before the mock knew of calendar views.
+		state.bases ??= seedBases()
+		state.people ??= seedPeople(nowParts().today)
+		state.prefs.calendar ??= 'auto'
 		return state
 	} catch (error) {
 		// RECOVER: a broken store (an older shape) is replaced by a fresh seed; say why.
@@ -198,7 +215,7 @@ function vaultSetup(): VaultSetup {
 }
 
 function snapshot(): Snapshot {
-	if (!state.paired) return { events: [], calendars: null, calendarsFileId: null, notes: {}, updated: null }
+	if (!state.paired) return { events: [], calendar: { pref: state.prefs.calendar, shown: null, choices: [], warnings: [] }, calendars: null, calendarsFileId: null, notes: {}, updated: null }
 	const calendarsNote = state.events.find((e) => e.path === CALENDARS_NOTE)
 	const calendars = calendarsNote?.properties ?? null
 	const notes: Record<string, NoteItem> = {}
@@ -206,10 +223,70 @@ function snapshot(): Snapshot {
 		const note = state.library.find((n) => n.fileId === id)
 		if (note) notes[id] = note
 	}
-	return structuredClone({ events: state.events, calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
+	return structuredClone({ events: state.events, calendar: mockCalendar(calendars), calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
 }
 
-const allNotes = () => [...state.events, ...state.library]
+/** The base `auto` shows the first calendar view of (Kotlin `AUTO_BASE`). */
+const AUTO_BASE = 'Calendar/Calendar.base'
+
+/**
+ * The notes a base's filters let through, as far as the mock knows (it runs no filters): the calendar's by
+ * folder, the family base's people.
+ */
+function notesOf(basePath: string): NoteItem[] {
+	if (basePath === AUTO_BASE) return state.events.filter((e) => e.path.startsWith('Calendar/') && e.path !== CALENDARS_NOTE)
+	if (basePath.endsWith('/Family.base')) return state.people
+	return []
+}
+
+/** A `.base` file's name, as a brought-in calendar is named (`Family`). */
+const baseName = (path: string) => path.replace(/^.*\//, '').replace(/\.base$/i, '')
+
+/**
+ * @description `Snapshot.calendar` as the phone builds it (Kotlin `CalendarViews`): the view the pref names
+ * (`auto`: `Calendar/Calendar.base`'s first calendar view), its notes and its brought-in calendars' notes,
+ * the views to choose from, and warnings. The warning texts are the phone's.
+ * @param calendars - the Calendars note's properties
+ */
+function mockCalendar(calendars: Record<string, unknown> | null): CalendarView {
+	const settings = readCalendarSettings(calendars)
+	const pref = state.prefs.calendar
+	const choices: CalendarChoice[] = state.bases.flatMap((base) =>
+		calendarViewsOf(base.properties).map((view) => ({ base: base.path, view: view.name, mode: viewMode(viewIn(base.properties, view.name) ?? {}), hasReminderRules: view.hasReminderRules }))
+	)
+	const warnings: CalendarWarning[] = []
+	const wanted = pref === 'folders' ? null : pref === 'auto' ? (choices.find((c) => c.base === AUTO_BASE) ?? null) : pref
+	const base = wanted && state.bases.find((b) => b.path === wanted.base)
+	const view = base ? viewIn(base.properties, wanted.view) : null
+	if (!base || !view) {
+		if (wanted && pref !== 'auto') warnings.push({ kind: 'missing', text: `The phone can't see ${wanted.base} › ${wanted.view} (is its folder shared with this phone?), so it shows the Calendar Folders.` })
+		return { pref, shown: null, choices, warnings }
+	}
+
+	const options = readOptions(optionReader(view), settings, false)
+	const sources: CalendarSource[] = [{ base: base.path, view: wanted.view, from: null, options: view, items: notesOf(base.path) }]
+	for (const include of options.includes) {
+		const path = resolveBase(include.base, state.bases.map((b) => b.path), base.path)
+		const other = path ? state.bases.find((b) => b.path === path) : undefined
+		const otherView = other ? viewIn(other.properties, include.view) : null
+		if (!other || !otherView) {
+			warnings.push({ kind: 'missing', text: `Couldn't bring in ${include.view ? `${include.base}#${include.view}` : include.base}: the phone can't see it (is its folder shared with this phone?).` })
+			continue
+		}
+		// Brought-in notes come without their text, as the phone asks for them.
+		const items = notesOf(other.path).map(({ text: _text, ...item }) => item)
+		sources.push({ base: other.path, view: String(otherView.name ?? ''), from: baseName(other.path), options: otherView, items })
+	}
+	if (switches.has('skipped')) warnings.push({ kind: 'skipped', text: `The phone can't apply «file.fullname == "Ada Nielsen.md"»; it may show more.` })
+	return {
+		pref,
+		shown: { base: base.path, view: wanted.view, mode: viewMode(view), weekNumbers: options.weekNumbers, days: options.days, firstHour: options.firstHour, weekHeadings: options.weekHeadings, sources },
+		choices,
+		warnings
+	}
+}
+
+const allNotes = () => [...state.events, ...state.people, ...state.library]
 const noteName = (path: string) => path.replace(/^.*\//, '').replace(/\.md$/, '')
 const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 
@@ -440,6 +517,11 @@ const handlers: Handlers = {
 		state.prefs = { ...state.prefs, ...prefs }
 		save()
 		return structuredClone(state.prefs)
+	},
+	setCalendarView: ({ calendar }) => {
+		state.prefs = { ...state.prefs, calendar }
+		save()
+		return snapshot()
 	},
 	requestPermission: ({ kind }) => {
 		state.permissions[kind === 'exactAlarm' ? 'exactAlarms' : kind] = true
