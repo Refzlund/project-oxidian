@@ -33,6 +33,8 @@ export function fakeVault() {
 	let failingCreates = 0
 	/** Runs once before the next write (another writer landing in between). */
 	let beforeNext: (() => Promise<void>) | null = null
+	/** Runs once after the next `process` has written, before it returns (another change landing in between). */
+	let afterNext: (() => Promise<void>) | null = null
 	/** The files' modification times: every write is later than the one before. */
 	let clock = 1
 	const stamp = (file: FakeFile) => void (file.stat = { ...file.stat, mtime: ++clock })
@@ -85,6 +87,9 @@ export function fakeVault() {
 			stamp(file)
 			writes.push(file.path)
 			emit('modify', file)
+			const hook = afterNext
+			afterNext = null
+			if (hook) await hook()
 			return text
 		},
 		modify: async (file: FakeFile, text: string) => {
@@ -142,6 +147,8 @@ export function fakeVault() {
 		failCreates: (n: number) => void (failingCreates = n),
 		/** Runs `hook` before the next write, whoever makes it. */
 		beforeNextWrite: (hook: () => Promise<void>) => void (beforeNext = hook),
+		/** Runs `hook` after the next `process` has written its file, before the writer hears it's done. */
+		afterNextProcess: (hook: () => Promise<void>) => void (afterNext = hook),
 		paths: () => [...files.keys()].sort(),
 		attempts,
 		text: (path: string) => texts.get(path) ?? null,

@@ -123,6 +123,31 @@ describe('a PDF companion note bound live', () => {
 		await b.store.close(source)
 	})
 
+	test('a comment written while another device’s change arrives, after it hit the disk, is kept on both (QA4)', async () => {
+		const { net, a, b } = await pair()
+		const comment = '\n> [!note] B: a comment\n'
+		// B's comment is on disk; before B's write hears it's done, A's annotation arrives (live, and the file follows).
+		b.vault.afterNextProcess(async () => {
+			a.store.add(stroke('fromA', 2))
+			await timeUntil(() => ids(b.store).includes('fromA'))
+		})
+		await b.store.writeComments((text) => [{ from: text.length, to: text.length, insert: comment }])
+		await net.quiet()
+		await a.store.flush()
+		await b.store.flush()
+		await net.quiet()
+		for (const side of [a, b]) {
+			const onDisk = side.vault.text(notePath)!
+			expect(onDisk.includes('B: a comment')).toBe(true)
+			expect(onDisk.split('B: a comment').length).toBe(2)
+			expect(readCompanionNote(onDisk).companion.annotations.map((x) => x.id).sort()).toEqual(['fromA', 's0'])
+			expect(side.store.noteText).toBe(onDisk)
+		}
+		expect(net.a.doc.getText('content').toString()).toBe(b.vault.text(notePath))
+		await a.store.close(source)
+		await b.store.close(source)
+	})
+
 	test('two people changing different annotations at the same moment both keep their change', async () => {
 		const { net, a, b } = await pair()
 		a.store.add(stroke('fromA', 1))
@@ -210,5 +235,54 @@ describe('a PDF companion note bound live', () => {
 		expect(ids(b.store)).toEqual(['s0', 'byHand'])
 		await a.store.close(source)
 		await b.store.close(source)
+	})
+
+	test('a companion split into parts while bound stays bound, the trimmed main note in the live document; let go later, nothing doubled', async () => {
+		// 700 strokes over 140 pages: past 1 MB as one note, so the next save splits it.
+		const inked = (id: string, page: number): Annotation => ({ ...stroke(id, page), points: Array.from({ length: 120 }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation
+		const text = writeCompanionNote(null, { ...emptyCompanion(), annotations: Array.from({ length: 700 }, (_, i) => inked(`s${i}`, 1 + (i % 140))) }, 'Paper.pdf')
+		const net = twoDevices(text, delayMs)
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(notePath, text)
+		const store = CompanionStore.open(vault.app as never, pdf as never, { ...source, fingerprint: async () => null, pageCount: () => 140 })
+		await store.ready
+		let live: LiveText | null = null
+		const link: LiveLink = { changed: () => live?.changed(), awareness: net.a.awareness, readOnly: false }
+		store.attachLive(link)
+		live = new LiveText(net.a.note, { text: () => store.liveText(), incoming: (t) => store.liveIncoming(t), sent: (t) => store.liveSent(t), valid: () => store.liveFile() === notePath })
+		// As sync lets go when the note can't be bound any more (`ViewBindings.unbind`, synchronously in its refresh):
+		// the last send, if the view still shows the note, then the document written over the file (`close`, docWins).
+		const letGo = () => {
+			live!.sync()
+			store.attachLive(null, link)
+			vault.put(notePath, net.a.doc.getText('content').toString())
+		}
+		let unbound = false
+		store.onLiveFile(() => {
+			if (store.liveFile() !== null || unbound) return
+			unbound = true
+			letGo()
+		})
+		store.add(inked('new', 70))
+		await store.flush()
+		await Bun.sleep(20)
+		expect(vault.paths()).toContain('Paper.pdf.annotations 51-100.md')
+		expect(unbound).toBe(false)
+		expect(store.liveFile()).toBe(notePath)
+		// The live document has the trimmed main note, as written.
+		expect(net.a.doc.getText('content').toString()).toBe(vault.text(notePath))
+		// The pane closes later: let go then, and the files are as they should be.
+		letGo()
+		await Bun.sleep(20)
+		await store.flush()
+		const onDisk = (path: string) => readCompanionNote(vault.text(path)!).companion.annotations
+		const main = onDisk(notePath)
+		const parts = [...onDisk('Paper.pdf.annotations 51-100.md'), ...onDisk('Paper.pdf.annotations 101-150.md')]
+		expect(main.every((a) => a.page <= 50)).toBe(true)
+		expect(main.filter((a) => parts.some((b) => b.id === a.id))).toEqual([])
+		expect(main.length + parts.length).toBe(701)
+		expect(store.companion.annotations).toHaveLength(701)
+		await store.close(source)
 	})
 })

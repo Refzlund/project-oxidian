@@ -75,7 +75,7 @@ import type { LiveLink } from '../../../shared/live-view'
 	  document is the truth and sync neither reads nor writes the file (it holds the note): a change is saved at
 	  once, not 1.5 s later, and the main note's text as written goes to everyone with it open (`liveText`);
 	  another device's text is taken as that note's change made elsewhere and written to the file here
-	  (`liveIncoming`). Only a companion in ONE note is bound (`liveFile`): one in parts stays synced as files.
+	  (`liveIncoming`). Only the main note is bound (`liveFile`): a companion's parts stay synced as files.
 	→ KEY: comment threads (the shared comments system's section of the main note) are written through
 	  `writeComments`, never through `change`: unsaved annotations are saved first, on their own, and the thread's
 	  lines go out as a second save that changes only the section (`Docs/Comments (design).md` → The section).
@@ -472,21 +472,28 @@ export class CompanionStore {
 		const known = this.#notes.get(mainPart) ?? this.#arrived(mainPart)
 		if (!known) return this.#createForComments(section)
 		if (!(await downloaded(known.file.path))) throw notHere(known.file)
-		await this.app.vault.process(known.file, (current) => {
-			if (!wholeHere(mainPart, known.file.path, current) || this.#mayBePlaceholder(mainPart, current)) throw notHere(known.file)
-			// (What the store knows of the note now: a change taken in while this waited replaced the entry read above.)
-			const now = this.#notes.get(mainPart)
-			// A file behind the live document still holds an older text of it: the section goes into what the document has.
-			const base = now && current !== now.text && this.#behindLive(mainPart, current) ? now.text : current
-			const edits = section(base)
-			if (!edits.length) return current
-			const written = applyEdits(base, edits)
-			if (now && (base === now.text || current === now.lastWritten)) {
-				now.text = written
-				now.lastWritten = written
-			}
-			return written
-		})
+		// → GOTCHA: a change taken in while this writes (arrived live, or read from disk) REPLACES the entry, on either
+		//   side of the write: before it, the section must go into the new text; after it, the file the next change
+		//   follows (`#follow`) is the new text, without the section. So it's written into the entry it was meant for,
+		//   and written again, into the entry there is now, until no change came in meanwhile.
+		for (let tries = 0; tries < writePasses; tries++) {
+			const used = this.#notes.get(mainPart) ?? known
+			await this.app.vault.process(used.file, (current) => {
+				if (!wholeHere(mainPart, used.file.path, current) || this.#mayBePlaceholder(mainPart, current)) throw notHere(used.file)
+				// Replaced before this runs: written on the next try, into what the store knows then.
+				if (this.#notes.get(mainPart) !== used && this.#notes.has(mainPart)) return current
+				const base = this.#writeBase(mainPart, used, current)
+				const edits = section(base)
+				if (!edits.length) return current
+				const written = applyEdits(base, edits)
+				if (base === used.text || current === used.lastWritten) {
+					used.text = written
+					used.lastWritten = written
+				}
+				return written
+			})
+			if ((this.#notes.get(mainPart) ?? known) === used) break
+		}
 		this.#announceText()
 	}
 
@@ -598,11 +605,15 @@ export class CompanionStore {
 	/* ── Bound live ──────────────────────────────────────────────────────── */
 
 	/**
-	 * The note a pane may be bound live to: the main note, when the companion is in it alone, whole here, and the
-	 * store open; null otherwise (no note yet, in parts, or waiting for sync's on demand: synced as files then).
+	 * The note a pane may be bound live to: the main note, once there is one, every note is whole here, and the
+	 * store is open; null otherwise (no note yet, or waiting for sync's on demand: synced as files then). A companion
+	 * in parts keeps its main note bound (pages 1–50, the header): its parts sync as files.
+	 * → GOTCHA: never let go because the companion split. Sync lets go of a note by writing its live document over
+	 *   the file, and the pass that split it makes the parts before it trims the main note: let go in between, the
+	 *   whole companion came back into the main note, every part's annotations in two notes.
 	 */
 	liveFile(): string | null {
-		if (this.#closed || this.#missing.size || this.#isSplit()) return null
+		if (this.#closed || this.#missing.size) return null
 		return this.#notes.get(mainPart)?.file.path ?? null
 	}
 
@@ -898,6 +909,9 @@ export class CompanionStore {
 		void this.ready.then(async () => {
 			const key = this.#keyOf(file)
 			if (key === null) return
+			// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is. Worked out
+			// before the read, so nothing is awaited between reading the file and taking it in.)
+			if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 			const text = await this.app.vault.read(file as TFile)
 			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
 			if (!wholeHere(key, file.path, text) || this.#mayBePlaceholder(key, text)) return this.#notHere(key, file as TFile)
@@ -905,11 +919,7 @@ export class CompanionStore {
 			const known = this.#notes.get(key)
 			if (text === (known?.text ?? '') || text === known?.lastWritten || this.#behindLive(key, text)) {
 				if (!known) this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion: readCompanionNote(text).companion })
-			} else {
-				// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
-				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
-				this.#take(key, file as TFile, text)
-			}
+			} else this.#take(key, file as TFile, text)
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
@@ -1074,8 +1084,7 @@ export class CompanionStore {
 				known.lastWritten = current
 				return current
 			}
-			// (A file behind the live document still holds an older text of it: written over what the document has.)
-			const base = current !== known.text && this.#behindLive(key, current) ? known.text : current
+			const base = this.#writeBase(key, known, current)
 			if (key === mainPart) note = this.#pinsWithThreads(companion, base)
 			const text = writeCompanionNote(base, note, linkpath)
 			known.lastWritten = text
@@ -1088,6 +1097,17 @@ export class CompanionStore {
 		this.#dropUnwritten(companion, note)
 		this.#announceText()
 		return null
+	}
+
+	/**
+	 * What a write goes into: the file as it is, unless it's behind what the store knows of the note (it holds this
+	 * store's own last write, or an older text the live document held), when what the store knows has moved on
+	 * without it (a change taken in live, whose file write is still to come: `#follow`). Writing into the file then
+	 * took the note's other text (its comments) back to the older version.
+	 */
+	#writeBase(key: PartKey, known: KnownNote, current: string): string {
+		if (current === known.text) return current
+		return current === known.lastWritten || this.#behindLive(key, current) ? known.text : current
 	}
 
 	/**
