@@ -1,5 +1,11 @@
 # @oxidian/app
 
+## 0.1.19
+
+### Patch Changes
+
+- bb2cd9b: The phone shows the same calendar as Obsidian's calendar view, not just every note in the Calendar folder. By default that is the first calendar view in `Calendar/Calendar.base`; Settings → Calendar → "Calendar shown on this phone" picks another view, or "Every event note" as before. Calendars the view brings in show too, such as birthdays from a family base, with their Style rule icons (flags) before the title and the view's colours. Entries a view repeats for every note (birthdays) can't be changed on the phone: their page says which property to change in the note. Editing a note writes to the property names its view reads, such as Date of Birth. The month shows week numbers. The widgets show the same calendar. If the server can't apply part of a view's filter, a line under the layout switcher says so, and the phone shows more rather than less. This needs the server update that reads bases; with an older server the phone keeps showing the Calendar folder and says so.
+
 ## 0.1.18
 
 ### Patch Changes
