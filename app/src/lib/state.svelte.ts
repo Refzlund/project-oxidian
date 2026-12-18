@@ -17,10 +17,11 @@
 */
 
 import { readCalendarSettings, type Day, type PropertyNames } from '@oxidian/calendar'
-import { entriesOf, inkDays } from './calendar/entries'
+import { entriesOf, inkDays, type Entry } from './calendar/entries'
 import { deadlinesByFile } from './calendar/deadlines'
 import { notesByFile, toNoteCommand, type NoteNames } from './calendar/note-keys'
-import { newEventNames, viewEntriesOf } from './calendar/views'
+import { findEntry, newEventNames, viewEntriesOf } from './calendar/views'
+import { SnapshotRequests, snapshotChanged } from './snapshot-requests'
 import { localeClock, type ClockStyle } from './calendar/format'
 import { dayOfDate, viewerZone } from './calendar/now'
 import { call, listen, sendCommand } from './native'
@@ -58,12 +59,20 @@ class AppState {
 	/** The property lists a NEW event is written with: the shown view's, else the vault's. */
 	names = $derived(newEventNames(this.calendar, this.settings))
 	/**
+	 * Every event note in the Calendar Folders, read with the vault's lists: what the phone's reminders ring,
+	 * and what a reminder or widget tap may open even when the calendar view shown leaves it out.
+	 */
+	folderEntries = $derived(entriesOf(this.snapshot.events, this.settings))
+	/**
 	 * Every event shown, read (Ink notes included): the calendar view's entries (its own, then those it
 	 * brings in), or, when none is shown, every event note in the Calendar Folders.
 	 */
-	entries = $derived(this.calendar?.shown ? viewEntriesOf(this.calendar.shown.sources, this.settings) : entriesOf(this.snapshot.events, this.settings))
-	/** Every shown note's own property names and lists, by file id, for renaming edits. */
-	noteNames = $derived(notesByFile(this.entries))
+	entries = $derived(this.calendar?.shown ? viewEntriesOf(this.calendar.shown.sources, this.settings) : this.folderEntries)
+	/**
+	 * Every note's own property names and lists, by file id, for renaming edits: as shown, else as a folder
+	 * note (one a reminder opened from outside the view).
+	 */
+	noteNames = $derived(notesByFile([...this.entries, ...this.folderEntries]))
 	/** Each day's handwriting. */
 	ink = $derived(inkDays(this.entries))
 	/** The entries that are present deadlines now, by file id (re-read as the clock ticks). */
@@ -79,8 +88,17 @@ class AppState {
 	onLaunch: ((launch: Launch) => void) | null = null
 
 	#started = false
-	/** Each snapshot request's number: only the newest one's answer is kept, so a slow poll can't undo an edit. */
-	#snapshotRequest = 0
+	/** Only the newest snapshot request's answer is kept, so a slow poll can't undo an edit or a switch. */
+	#requests = new SnapshotRequests()
+
+	/**
+	 * @description The entry a note's file id opens (the event page, the editor): as shown, else as a Calendar
+	 * Folders note (`findEntry`).
+	 * @returns the entry, or null when the phone has no such note
+	 */
+	entryById(fileId: string): Entry | null {
+		return findEntry(this.entries, this.folderEntries, fileId)
+	}
 
 	/**
 	 * @description Loads everything once, then keeps it fresh (events, polling, visibility).
@@ -141,12 +159,11 @@ class AppState {
 
 	/** Reloads status and snapshot (and prefs the first time). */
 	async reload(withPrefs: boolean): Promise<void> {
-		const request = ++this.#snapshotRequest
+		const request = this.#requests.start()
 		try {
 			const [status, snapshot, prefs] = await Promise.all([call('status', {}), call('snapshot', {}), withPrefs ? call('getPrefs', {}) : Promise.resolve(null)])
 			this.status = status
-			const fresh = request === this.#snapshotRequest
-			if (fresh && (snapshot.updated !== this.snapshot.updated || snapshot.events.length !== this.snapshot.events.length)) this.snapshot = snapshot
+			if (this.#requests.keeps(request) && snapshotChanged(this.snapshot, snapshot)) this.snapshot = snapshot
 			if (prefs) this.prefs = prefs
 			this.loadError = null
 		} catch (error) {
@@ -160,16 +177,16 @@ class AppState {
 
 	/** Reloads only the snapshot (after an edit or a `changed` event). */
 	async reloadSnapshot(): Promise<void> {
-		const request = ++this.#snapshotRequest
+		const request = this.#requests.start()
 		const snapshot = await call('snapshot', {})
-		if (request === this.#snapshotRequest) this.snapshot = snapshot
+		if (this.#requests.keeps(request)) this.snapshot = snapshot
 	}
 
 	/** Asks the native side to fetch from the server now. */
 	async refresh(): Promise<void> {
-		const request = ++this.#snapshotRequest
+		const request = this.#requests.start()
 		const snapshot = await call('refresh', {})
-		if (request === this.#snapshotRequest) this.snapshot = snapshot
+		if (this.#requests.keeps(request)) this.snapshot = snapshot
 		this.status = await call('status', {})
 	}
 
@@ -179,7 +196,7 @@ class AppState {
 	 * @throws when the bridge itself fails
 	 */
 	async send(cmd: Command): Promise<CommandResult> {
-		const result = await sendWithFreeName(cmd, this.names, this.noteNames)
+		const result = await sendWithFreeName(cmd, this.names, this.noteNames, null)
 		// Reloaded either way: a refusal usually means this phone's copy is behind.
 		await this.reloadSnapshot()
 		return result
@@ -187,11 +204,13 @@ class AppState {
 
 	/**
 	 * @description Sends commands in order, stopping at the first refusal.
+	 * @param pinned - notes' names kept from when the commands were planned (an Undo: `pinNames`); they win
+	 *   over the names now, as the note may have left the calendar view since
 	 * @returns the refusal (and its index), or null when all were applied or queued
 	 */
-	async sendAll(cmds: readonly Command[]): Promise<{ index: number; result: Exclude<CommandResult, { ok: true }> } | null> {
+	async sendAll(cmds: readonly Command[], pinned: ReadonlyMap<string, NoteNames> | null = null): Promise<{ index: number; result: Exclude<CommandResult, { ok: true }> } | null> {
 		for (let index = 0; index < cmds.length; index++) {
-			const result = await sendWithFreeName(cmds[index], this.names, this.noteNames)
+			const result = await sendWithFreeName(cmds[index], this.names, this.noteNames, pinned)
 			if (!result.ok) {
 				await this.reloadSnapshot()
 				return { index, result }
@@ -212,9 +231,10 @@ class AppState {
 	 * @throws when the bridge fails (the caller reports it)
 	 */
 	async setCalendarView(calendar: CalendarPref): Promise<void> {
-		const request = ++this.#snapshotRequest
 		const snapshot = await call('setCalendarView', { calendar })
-		if (request === this.#snapshotRequest) this.snapshot = snapshot
+		// Always applied: it carries the switch. Answers asked before it still show the old calendar.
+		this.#requests.overrule()
+		this.snapshot = snapshot
 		this.prefs = { ...this.prefs, calendar }
 	}
 
@@ -239,10 +259,11 @@ const NAME_RETRIES = 5
  * because of, an unrelated note. The phone can't list notes to pick first.
  * @param cmd - the command, in the standard names
  * @param names - the lists a new note is written with (the shown view's, else the vault's)
- * @param noteNames - each shown note's own keys and lists, by file id
+ * @param noteNames - each note's own keys and lists now, by file id
+ * @param pinned - names kept from when the command was planned (an Undo), winning over `noteNames`; null for none
  */
-async function sendWithFreeName(cmd: Command, names: PropertyNames, noteNames: ReadonlyMap<string, NoteNames>): Promise<CommandResult> {
-	const inNote = toNoteCommand(cmd, names, (fileId) => noteNames.get(fileId))
+async function sendWithFreeName(cmd: Command, names: PropertyNames, noteNames: ReadonlyMap<string, NoteNames>, pinned: ReadonlyMap<string, NoteNames> | null): Promise<CommandResult> {
+	const inNote = toNoteCommand(cmd, names, (fileId) => pinned?.get(fileId) ?? noteNames.get(fileId))
 	const sent = inNote.cmd
 	let result = await sendCommand(sent)
 	if (sent.t === 'add-note' && 'name' in sent) {

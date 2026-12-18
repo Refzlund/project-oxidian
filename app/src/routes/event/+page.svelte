@@ -13,7 +13,7 @@
 	import { canMarkDone } from '#lib/calendar/done.ts'
 	import { nextOccurrence, occurrenceOf } from '#lib/calendar/entries.ts'
 	import { occurrenceTimes, relativeDayText, dayText } from '#lib/calendar/format.ts'
-	import { readOnlyText, remindersLine } from '#lib/calendar/views.ts'
+	import { canChange, readOnlyText, remindersLine } from '#lib/calendar/views.ts'
 	import { deleteEvent, markDone, splitOffEvent } from '#lib/calendar-ui/actions.ts'
 	import DeadlineBlock from '#lib/calendar-ui/DeadlineBlock.svelte'
 	import Button from '#lib/components/Button.svelte'
@@ -30,7 +30,8 @@
 
 	const id = $derived(page.url.searchParams.get('id') ?? '')
 	const original = $derived(page.url.searchParams.get('o'))
-	const entry = $derived(app.entries.find((e) => e.item.fileId === id) ?? null)
+	// As shown, else as a Calendar Folders note: a reminder or widget may open one the calendar view leaves out.
+	const entry = $derived(app.entryById(id))
 	const event = $derived(entry?.event ?? null)
 	// Opened without a repetition (a notification for the event itself): show the next one.
 	const occ = $derived(entry ? (original ? occurrenceOf(entry.event, original, app.zone) : nextOccurrence(entry.event, app.today, app.zone)) : null)
@@ -41,7 +42,8 @@
 		return state && (!occ || state.occurrence.original === occ.original) ? state : null
 	})
 	/** Why it can't be changed here; null when it can. */
-	const readOnly = $derived(entry ? readOnlyText(entry) : null)
+	/** Why it can't be changed here; null when it can (`canChange`). */
+	const readOnly = $derived(entry && !canChange(entry) ? readOnlyText(entry) : null)
 	const editHref = $derived(`/edit?id=${encodeURIComponent(id)}${occ ? `&o=${occ.original}` : ''}`)
 
 	const thisYear = $derived(parts(app.today).y)
@@ -52,8 +54,9 @@
 	})
 	const repeatText = $derived(event?.rule ? `${formatRule(event.rule)}${event.until ? `, until ${dayText(event.until, thisYear)}` : ''}` : null)
 	// A view's entry from outside the Calendar Folders isn't among the folder notes the phone rings reminders for.
-	const inFolders = $derived(!!entry && (!entry.source || app.snapshot.events.some((note) => note.fileId === entry.item.fileId)))
-	const reminders = $derived(entry ? remindersLine(entry, inFolders, app.settings.defaultReminders) : null)
+	// Its own reminders are read as the phone's reminders read them: as a Calendar Folders note, with the vault's lists.
+	const folderEvent = $derived(app.folderEntries.find((e) => e.item.fileId === id)?.event ?? null)
+	const reminders = $derived(entry ? remindersLine(entry, folderEvent, app.settings.defaultReminders) : null)
 
 	/** Where the event is: a linked location's address (it points at another note), else the property. */
 	const place = $derived.by(() => {
@@ -129,7 +132,7 @@
 
 		{#if deadline}
 			{@const done = canMarkDone(entry, deadline) && !readOnly ? () => void markDone(entry) : null}
-			<DeadlineBlock {deadline} color={entry.color} text={entry.item.text} ondone={done} onnewdate={() => void goto(editHref)} />
+			<DeadlineBlock {deadline} color={entry.color} text={entry.item.text} ondone={done} onnewdate={readOnly ? null : () => void goto(editHref)} />
 		{/if}
 
 		<div class="rows">

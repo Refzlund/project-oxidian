@@ -126,7 +126,7 @@
 				<div class="cell" class:other={p.m !== month.m} class:today={cell.day === app.today} style:left="{cell.x}px" style:top="{cell.y}px" style:width="{cell.w}px" style:height="{cell.h}px">
 					<span class="number" class:sunday={weekday(cell.day) === 7}>{p.d}</span>
 					{#each dayEvents.slice(0, 3) as item (item.entry.item.fileId + item.occ.original)}
-						<span class="event" style:--color={item.entry.color}>{item.entry.event.title}</span>
+						<span class="event" style:--color={item.entry.color}>{item.entry.label}</span>
 					{/each}
 					<!-- Say that more exist, as the month view does: a fourth event was dropped silently. -->
 					{#if dayEvents.length > 3}<span class="more">+{dayEvents.length - 3}</span>{/if}
