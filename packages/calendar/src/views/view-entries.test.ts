@@ -83,12 +83,17 @@ describe('the value an entry is coloured by', () => {
 })
 
 describe('file properties from a path', () => {
-	test('as the server reads them', () => {
-		expect(fileValue('Info/People/Ada.md', 'file.name')).toBe('Ada.md')
+	test("as Obsidian 1.15 and the server's lenient subscriptions read them", () => {
+		expect(fileValue('Info/People/Ada.md', 'file.name')).toBe('Ada')
+		// Only a note drops its extension from its name; the full name always keeps it.
+		expect(fileValue('Info/cat.png', 'file.name')).toBe('cat.png')
+		expect(fileValue('Info/People/Ada.md', 'file.fullname')).toBe('Ada.md')
+		expect(fileValue('Info/People/Ada.md', 'File.Name')).toBe('Ada')
 		expect(fileValue('Info/People/Ada.md', 'file.basename')).toBe('Ada')
 		expect(fileValue('Info/People/Ada.md', 'file.path')).toBe('Info/People/Ada.md')
 		expect(fileValue('Info/People/Ada.md', 'file.folder')).toBe('Info/People')
-		expect(fileValue('Ada.md', 'file.folder')).toBe('')
+		// The vault's root folder is `/`.
+		expect(fileValue('Ada.md', 'file.folder')).toBe('/')
 		expect(fileValue('Info/People/Ada.md', 'file.ext')).toBe('md')
 		expect(fileValue('Info/.hidden', 'file.ext')).toBe('')
 		expect(fileValue('Info/People/Ada.md', 'file.mtime')).toBeNull()

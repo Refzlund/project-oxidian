@@ -637,24 +637,28 @@ private fun extensionOf(name: String): String = if (name.lastIndexOf('.') > 0) n
 private fun withoutExtension(name: String): String = if (name.lastIndexOf('.') > 0) name.substring(0, name.lastIndexOf('.')) else name
 
 /**
- * @description The value of a file property that the note's path says: `file.name` (`Ada.md`),
- * `file.basename` (`Ada`), `file.path`, `file.folder` (`People`), `file.ext` (`md`).
+ * @description The value of a file property that the note's path says, as Obsidian 1.15's Bases gives it:
+ * `file.name` (a note's name without `.md`, `Ada`; any other file keeps its extension), `file.fullname`
+ * (`Ada.md`), `file.basename` (`Ada`), `file.path`, `file.folder` (`People`; `/` at the vault's root),
+ * `file.ext` (`md`). The property's name is read in any letter case.
  * @returns null for any other property
  */
 fun fileValue(path: String, id: String): String? {
     val name = nameOf(path)
     return when (id.lowercase(Locale.ROOT)) {
-        "file.name" -> name
+        // Obsidian's TFile.getShortName(): the basename for a Markdown file, the whole name for any other.
+        "file.name" -> if (extensionOf(name) == "md") withoutExtension(name) else name
+        "file.fullname" -> name
         "file.basename" -> withoutExtension(name)
         "file.path" -> path
-        "file.folder" -> if (path.contains('/')) path.substring(0, path.lastIndexOf('/')) else ""
+        "file.folder" -> if (path.contains('/')) path.substring(0, path.lastIndexOf('/')) else "/"
         "file.ext" -> extensionOf(name)
         else -> null
     }
 }
 
 /** The file properties [fileValue] reads from a path. */
-val PATH_FILE_PROPERTIES: List<String> = listOf("file.name", "file.basename", "file.path", "file.folder", "file.ext")
+val PATH_FILE_PROPERTIES: List<String> = listOf("file.name", "file.fullname", "file.basename", "file.path", "file.folder", "file.ext")
 
 /**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the

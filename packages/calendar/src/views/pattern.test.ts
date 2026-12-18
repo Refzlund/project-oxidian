@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readCalendarSettings } from '../calendars'
+import type { CalEvent } from '../event'
 import { expand } from '../expand'
 import { propertyNames, readEventIn } from '../property-names'
 import { includeText, readIncludes, readIncludeText } from './includes'
@@ -7,7 +8,7 @@ import { notePropertyOf, readPattern, withPattern } from './pattern'
 import { readOptions } from './view-options'
 
 /** A person's note, read with Start from `Date of Birth`, as a birthday view reads it. */
-const person = (properties: Record<string, unknown>) => {
+const person = (properties: Record<string, unknown>): { file: string; event: CalEvent; pattern?: string } => {
 	const read = readEventIn(properties, 'Ada', propertyNames({ start: ['Date of Birth'] }))
 	if (!read) throw new Error('fixture has no readable Date of Birth')
 	return { file: 'People/Ada.md', event: read.event }

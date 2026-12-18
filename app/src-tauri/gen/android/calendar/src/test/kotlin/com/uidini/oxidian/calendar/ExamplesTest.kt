@@ -176,7 +176,7 @@ class TableTest {
         assertTrue(ExampleTable.count("reminderTexts") >= 17, "reminderTexts")
         assertTrue(ExampleTable.count("deadlines") >= 27, "deadlines")
         assertTrue(ExampleTable.count("deadlineTexts") >= 10, "deadlineTexts")
-        assertTrue(ExampleTable.count("views") >= 5, "views")
+        assertTrue(ExampleTable.count("views") >= 7, "views")
     }
 
     /** Proves the testNewYork run really ran in New York, so its pass means something. */

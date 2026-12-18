@@ -115,7 +115,7 @@ describe('note names', () => {
 test('the table is big enough to mean something', () => {
 	const total = examples.events.length + examples.reminders.length + examples.rules.length + examples.reminderTexts.length + examples.quickAdd.length + examples.names.length + examples.views.length;
 	// Pinned so a deleted example is noticed: raise it when adding examples, never lower it.
-	expect(total).toBeGreaterThanOrEqual(125);
+	expect(total).toBeGreaterThanOrEqual(135);
 });
 
 test('examples.props.json, the input of the Kotlin port, matches examples.json', async () => {

@@ -2366,6 +2366,311 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "style rules: every matching rule applies in order, so when two give a colour the last one wins; a note's own Color still wins over both",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Work",
+						"entryStyles": [
+							{
+								"conditions": [
+									{
+										"property": "note.Group",
+										"operator": "is",
+										"value": "Work"
+									}
+								],
+								"icons": [
+									"💼"
+								],
+								"color": "#c8102e"
+							},
+							{
+								"conditions": [
+									{
+										"property": "note.Urgent",
+										"operator": "is not empty"
+									}
+								],
+								"prefix": "! ",
+								"color": "#f6bf26"
+							}
+						]
+					}
+				]
+			},
+			"view": "Work",
+			"mode": "month",
+			"subscription": {
+				"filter": {
+					"and": []
+				},
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done",
+					"Group",
+					"Urgent"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "Calendar/Review.md",
+					"properties": {
+						"Start": "2026-12-14",
+						"Group": "Work",
+						"Urgent": true
+					}
+				},
+				{
+					"path": "Calendar/Standup.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Group": "Work"
+					}
+				},
+				{
+					"path": "Calendar/Fire drill.md",
+					"properties": {
+						"Start": "2026-12-16",
+						"Group": "Work",
+						"Urgent": "yes",
+						"Color": "0b8043"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"entries": [
+				{
+					"path": "Calendar/Review.md",
+					"title": "Review",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"💼"
+						],
+						"prefix": "! ",
+						"color": "#f6bf26"
+					},
+					"colorValue": null,
+					"color": "#f6bf26",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-14/2026-12-14"
+					]
+				},
+				{
+					"path": "Calendar/Standup.md",
+					"title": "Standup",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"💼"
+						],
+						"prefix": "",
+						"color": "#c8102e"
+					},
+					"colorValue": null,
+					"color": "#c8102e",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/Fire drill.md",
+					"title": "Fire drill",
+					"keys": {
+						"start": "Start",
+						"color": "Color"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [
+							"💼"
+						],
+						"prefix": "! ",
+						"color": "#f6bf26"
+					},
+					"colorValue": null,
+					"color": "#0b8043",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-16/2026-12-16"
+					]
+				}
+			]
+		},
+		{
+			"name": "file properties from the path as Obsidian 1.15 reads them: file.name without .md, file.fullname with it, file.folder / at the vault's root, any letter case",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "People",
+						"colorBy": "file.basename",
+						"entryStyles": [
+							{
+								"conditions": [
+									{
+										"property": "file.name",
+										"operator": "is",
+										"value": "Ada"
+									}
+								],
+								"prefix": "A: "
+							},
+							{
+								"conditions": [
+									{
+										"property": "File.Fullname",
+										"operator": "is",
+										"value": "bo.md"
+									}
+								],
+								"prefix": "B: "
+							},
+							{
+								"conditions": [
+									{
+										"property": "file.folder",
+										"operator": "is",
+										"value": "/"
+									}
+								],
+								"prefix": "root "
+							},
+							{
+								"conditions": [
+									{
+										"property": "file.name",
+										"operator": "is",
+										"value": "Ada.md"
+									}
+								],
+								"prefix": "never "
+							}
+						]
+					}
+				]
+			},
+			"view": "People",
+			"mode": "month",
+			"subscription": {
+				"filter": {
+					"and": []
+				},
+				"props": [
+					"Start",
+					"End",
+					"Title",
+					"Repeat",
+					"Repeat Until",
+					"Repeat Pauses",
+					"Repeat Changes",
+					"Repeat Of",
+					"Reminders",
+					"Location",
+					"Location Coordinates",
+					"Color",
+					"Time Zone",
+					"Ink",
+					"Deadline",
+					"Done"
+				],
+				"unsupported": [],
+				"repeatsAll": false,
+				"bringIn": []
+			},
+			"notes": [
+				{
+					"path": "People/Ada.md",
+					"properties": {
+						"Start": "2026-12-14"
+					}
+				},
+				{
+					"path": "Bo.md",
+					"properties": {
+						"Start": "2026-12-15"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"entries": [
+				{
+					"path": "People/Ada.md",
+					"title": "Ada",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [],
+						"prefix": "A: ",
+						"color": null
+					},
+					"colorValue": "Ada",
+					"color": "#8e24aa",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-14/2026-12-14"
+					]
+				},
+				{
+					"path": "Bo.md",
+					"title": "Bo",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": {
+						"icons": [],
+						"prefix": "B: root ",
+						"color": null
+					},
+					"colorValue": "Bo",
+					"color": "#c0ca33",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15/2026-12-15"
+					]
+				}
+			]
 		}
 	]
 }

@@ -9,7 +9,7 @@
 	the server as JSON); the app's Kotlin port mirrors it and is tested on examples.json's `views`.
 
 	→ KEY: what only Obsidian can answer (Bases' value of `file.*` or a formula) arrives as a callback
-	  on each note; without one, the five file properties a path says are read from the path
+	  on each note; without one, the six file properties a path says are read from the path
 	  (`fileValue`), and anything else has no value.
 	→ Which notes reach here is the base's filter (Bases' job, or the server's); nothing here filters.
 */
@@ -100,10 +100,12 @@ const extensionOf = (name: string): string => (name.lastIndexOf('.') > 0 ? name.
 const withoutExtension = (name: string): string => (name.lastIndexOf('.') > 0 ? name.slice(0, name.lastIndexOf('.')) : name)
 
 /**
- * @description The value of a file property that the note's path says, as Bases gives it as text:
- * `file.name` (`Ada.md`), `file.basename` (`Ada`), `file.path`, `file.folder` (`People`), `file.ext` (`md`).
- * → NOTE: the same reading as the server's filters (packages/filters evaluate.ts `fileField`), so the
- *   phone's conditions and its subscription agree. A note at the vault's root has folder `''` here.
+ * @description The value of a file property that the note's path says, as Obsidian 1.15's Bases gives it as
+ * text: `file.name` (a note's name without `.md`, `Ada`; any other file keeps its extension, `cat.png`),
+ * `file.fullname` (`Ada.md`), `file.basename` (`Ada`), `file.path`, `file.folder` (`People`; `/` at the
+ * vault's root), `file.ext` (`md`). The property's name is read in any letter case (`file.Name`).
+ * → NOTE: the same reading as the server's lenient subscriptions (packages/filters evaluate.ts `fileField`
+ *   with `obsidian`), so the phone's conditions and its view subscriptions agree.
  * @param path - the note's path
  * @param id - the property, as Bases names it
  * @returns null for any other property (another file property, a formula, a note property)
@@ -112,13 +114,16 @@ export function fileValue(path: string, id: string): string | null {
 	const name = nameOf(path)
 	switch (id.toLowerCase()) {
 		case 'file.name':
+			// Obsidian's TFile.getShortName(): the basename for a Markdown file, the whole name for any other.
+			return extensionOf(name) === 'md' ? withoutExtension(name) : name
+		case 'file.fullname':
 			return name
 		case 'file.basename':
 			return withoutExtension(name)
 		case 'file.path':
 			return path
 		case 'file.folder':
-			return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+			return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '/'
 		case 'file.ext':
 			return extensionOf(name)
 	}
@@ -126,7 +131,7 @@ export function fileValue(path: string, id: string): string | null {
 }
 
 /** The file properties `fileValue` reads from a path, which a caller without Bases can still answer. */
-export const PATH_FILE_PROPERTIES: readonly string[] = ['file.name', 'file.basename', 'file.path', 'file.folder', 'file.ext']
+export const PATH_FILE_PROPERTIES: readonly string[] = ['file.name', 'file.fullname', 'file.basename', 'file.path', 'file.folder', 'file.ext']
 
 /**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
