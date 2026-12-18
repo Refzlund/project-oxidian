@@ -157,14 +157,17 @@ const SERVER_CLOSE = /(?:---|\.\.\.)[ \t]*(?:\r|\n|$)/y;
 
 /**
  * Where a note's frontmatter lies, when both parsers find the same one: from just after its opening line to the
- * start of its closing line. Both skip a leading BOM. The server's parser (packages/metadata, markdown.ts) opens
- * on `---` with any spaces or tabs after it, and closes on `---` or `...` with any after it; Obsidian (its
- * metadata cache's markdown reader) opens on `---` alone, and closes on any line starting `---`.
+ * start of its closing line. Both skip a leading BOM, the server's parser (packages/metadata, markdown.ts) any
+ * number of them. The server's parser opens on `---` with any spaces or tabs after it, and closes on `---` or
+ * `...` with any after it; Obsidian (its metadata cache's markdown reader) opens on `---` alone, and closes on
+ * any line starting `---`.
  * @returns 'none' when neither finds one; 'differ' when only one does, they close on different lines, or it
  *   never closes (the server's parser refuses that, Obsidian finds none)
  */
 function frontmatterRegion(text: string): { from: number; to: number } | 'none' | 'differ' {
 	const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+	// The server's parser skips any number of BOMs, Obsidian one: past one, only the server may find one.
+	if (text.charCodeAt(start) === 0xfeff) return 'differ';
 	if (!text.startsWith('---', start)) return 'none';
 	OPENING_REST.lastIndex = start + 3;
 	const opening = OPENING_REST.exec(text);

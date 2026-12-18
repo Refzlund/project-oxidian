@@ -307,16 +307,14 @@ function isUrlText(text: string): boolean {
  *   reads a list in a list
  */
 export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterAlike: () => boolean): Typer {
-	/** Whether a text read from the frontmatter may have been `[[x]]` without quotes, read otherwise by Obsidian. */
-	const inDoubt = (t: unknown) => typeof t === 'string' && t.startsWith('[[') && !frontmatterAlike();
 	const typer: Typer = (key, raw) => {
-		// Before it's read as anything, a tag included.
-		if (inDoubt(raw)) return unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
+		// Before any of it is read as anything (a tag, a list's items joined, copied or compared raw): every list,
+		// map and item in a property's value passes here whole, as the property's, before its parts.
+		if (holdsLinkText(raw) && !frontmatterAlike()) return unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
 		if (typeof key === 'string' && key.toLowerCase() === 'tags') {
 			if (Array.isArray(raw) && raw.every((t) => t === null || t === undefined || typeof t === 'string')) {
 				// Obsidian fails on an empty item while making the tags; whether it throws or skips is the device's.
 				if (raw.some((t) => t === null || t === undefined)) return unsure('a tags list with an empty item');
-				if (raw.some(inDoubt)) return unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
 				return new TagListValue(raw as string[]);
 			}
 			if (typeof raw === 'string') return new TagListValue([raw]);
@@ -335,6 +333,25 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterA
 		return value;
 	};
 	return typer;
+}
+
+/**
+ * Whether a frontmatter value holds a text starting `[[` anywhere in it, in any list or map: what the server's
+ * parser may have kept from `[[x]]` written without quotes. Each part looked at is charged (work.ts).
+ */
+function holdsLinkText(raw: unknown): boolean {
+	const left = [raw];
+	let looked = 0;
+	let found = false;
+	while (left.length && !found) {
+		const part = left.pop();
+		looked++;
+		if (typeof part === 'string') found = part.startsWith('[[');
+		else if (Array.isArray(part)) for (const item of part) left.push(item);
+		else if (part && typeof part === 'object' && !(part instanceof BValue)) for (const item of Object.values(part)) left.push(item);
+	}
+	charge(looked);
+	return found;
 }
 
 /**

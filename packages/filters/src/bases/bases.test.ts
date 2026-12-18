@@ -573,6 +573,33 @@ describe('the filter that started this: For != link("Malte Arthur Refslund", "Ar
 	test('Malte deleted: both links lead nowhere, and their texts are alike, so it is left out', () => {
 		expect(shown('[[Malte Arthur Refslund]]', vaultOf([BARBARA]))).toEqual({ value: false, thrown: [] });
 	});
+	test('a list holding [[x]] without quotes is in doubt as a whole: joined, copied or compared raw too', () => {
+		const props = { For: ['[[Malte Arthur Refslund]]'], Also: ['[[Malte Arthur Refslund]]'], Title: 'Tea' };
+		const text = '---\nFor:\n  - [[Malte Arthur Refslund]]\nAlso: ["[[Malte Arthur Refslund]]"]\nTitle: Tea\n---\n';
+		const at = file('Calendar/Event.md', { properties: props }, { text: () => text });
+		const sources = [
+			'note.For.join(",") != "[[Malte Arthur Refslund]]"',
+			'note.For.toString() != "[[Malte Arthur Refslund]]"',
+			'note.For.flat().contains("Malte Arthur Refslund")',
+			'note.For.slice(0)[0] != "[[Malte Arthur Refslund]]"',
+			'note.For != note.Also',
+			'note.toString().length > 0'
+		];
+		for (const source of sources) expect({ source, got: value(source, { at }) }).toEqual({ source, got: 'unsure' });
+		// Inside a map in a list too, which a copy (`slice`) would otherwise type plainly.
+		const inMap = file('Calendar/Event.md', { properties: { For: [{ who: '[[Barbara]]' }] } }, { text: () => '---\nFor:\n  - who: [[Barbara]]\n---\n' });
+		expect(value('note.For.slice(0)[0].toString()', { at: inMap })).toBe('unsure');
+		// A property without `[[` in it is answered.
+		expect(value('note.Title', { at })).toBe('String:Tea');
+		const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas: { joined: 'note.For.join(", ")' }, this: FAMILY_BASE };
+		expect(formulaValues(['joined'], at, ctx)).toEqual({ values: { joined: null }, unsure: ['joined'] });
+		// Quoted, but in a frontmatter the two find apart (`...` closes it for the server only): unsure as well.
+		const apart = file('Calendar/Event.md', { properties: { For: ['[[Malte Arthur Refslund]]'] } }, { text: () => '---\nFor: ["[[Malte Arthur Refslund]]"]\n...\n' });
+		expect(value('note.For.length != 1', { at: apart })).toBe('unsure');
+		// Two BOMs: the server's parser skips both, Obsidian one, and then finds no frontmatter.
+		const boms = file('Calendar/Event.md', { properties: { For: '[[Malte Arthur Refslund]]' } }, { text: () => '\uFEFF\uFEFF---\nFor: "[[Malte Arthur Refslund]]"\n---\n' });
+		expect(value('note.For', { at: boms })).toBe('unsure');
+	});
 	test("For written without quotes: a list in a list to YAML, a link to the server's parser, so unsure", () => {
 		// The facts as the server's parser reads each text (packages/metadata keeps an unquoted `[[x]]` as text).
 		const written = (fm: string, For: unknown) => file('Calendar/Event.md', { properties: { For } }, { text: () => `---\n${fm}\n---\n` });
@@ -920,7 +947,7 @@ describe('every step of work is charged, by what it costs', () => {
 		['split by text, the pieces made', `"a,".repeat(${N}).split(",")`, `"a,".repeat(${N})`, N + N / 16],
 		['map, each step', `"a".repeat(${N}).split("").map(1)`, `"a".repeat(${N}).split("")`, 3.5 * N],
 		['filter, each step', `"a".repeat(${N}).split("").filter(true)`, `"a".repeat(${N}).split("")`, 3.5 * N],
-		["an object's map, each step", 'file.properties.map(1)', 'file.properties', 3.5 * N, at],
+		["an object's map, each step", 'file.properties.map(1)', 'file.properties', 5.5 * N, at],
 		["an object's keys", 'file.properties.keys()', 'file.properties', 1.8 * N, at],
 		['a call, each argument', `max(${'1, '.repeat(2000)}1)`, '1', 2 * 2000, {}],
 		['two lists compared', `"a".repeat(${N}).split("") == "a".repeat(${N}).split("")`, `"a".repeat(${N}).split("").length == "a".repeat(${N}).split("").length`, 0.9 * N],
@@ -957,6 +984,11 @@ describe('every step of work is charged, by what it costs', () => {
 		const head = 'x'.repeat(256 * 1000);
 		const at = { at: file('Calendar/Big.md', { properties: { Who: '[[Barbara]]', Other: 'x' } }, { text: () => `---\nWho: "[[Barbara]]"\nOther: ${head}\n---\n` }) };
 		expect(unitsOf('note.Who', at) - unitsOf('note.Other', at)).toBeGreaterThanOrEqual(5000 + (256 * 1000) / 256);
+	});
+	test('a property looked through for a [[, every list and item in it', () => {
+		const nested = Array.from({ length: 1000 }, () => Array.from({ length: 20 }, () => 'x'));
+		const at = { at: file('Calendar/Big.md', { properties: { Nested: nested, Other: 'x' } }) };
+		expect(unitsOf('note.Nested', at) - unitsOf('note.Other', at)).toBeGreaterThanOrEqual(1000 * 21);
 	});
 	test("a property's text read as a link, an address and a date before it's text", () => {
 		const big = file('Calendar/Big.md', { properties: { Big: 'x'.repeat(256 * 1000) } });
