@@ -218,16 +218,19 @@ export class Files {
 	/**
 	 * Live bases whose facts weren't read from the content they have now (uploaded before the server read bases,
 	 * or changed by an older server after a rollback), with what the Worker needs to read them: their current
-	 * chunks. At most `max`.
+	 * chunks. At most `max`, in a fixed order, leaving out `skip` (`fileId:hash` of ones that failed to read), so
+	 * a base that keeps failing never holds back the ones after it.
 	 */
-	basesToRead(max: number): BaseToRead[] {
-		// LIKE folds ASCII case, which is all `.base` has; the extension check in TS keeps it exact.
+	basesToRead(max: number, skip: ReadonlySet<string> = new Set()): BaseToRead[] {
+		// LIKE folds ASCII case, which is all `.base` has; the extension check in TS keeps it exact. Asking for
+		// `skip.size` more is enough: at most that many of them are skipped.
 		return this.sql
 			.all<FileRow>(
-				"SELECT * FROM files WHERE deleted = 0 AND kind = 'blob' AND path LIKE '%.base' AND (base_hash IS NULL OR base_hash != hash) LIMIT ?",
-				max
+				"SELECT * FROM files WHERE deleted = 0 AND kind = 'blob' AND path LIKE '%.base' AND (base_hash IS NULL OR base_hash != hash) ORDER BY rowid LIMIT ?",
+				max + skip.size
 			)
-			.filter((row) => isBasePath(row.path))
+			.filter((row) => isBasePath(row.path) && !skip.has(`${row.file_id}:${row.hash}`))
+			.slice(0, max)
 			.map((row) => ({ fileId: row.file_id, hash: row.hash, size: row.size, chunks: chunksOf(this.sql, row.file_id, row.content_version ?? row.version) }));
 	}
 
