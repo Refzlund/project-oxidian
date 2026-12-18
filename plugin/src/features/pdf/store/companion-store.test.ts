@@ -9,7 +9,7 @@ import { updateCompanion } from '../tools/vault-io'
 import { readCompanionFiles } from './companion-files'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
 import { setOnDemandFiles } from './on-demand'
-import { fakeVault } from '../testing/fake-vault'
+import { fakeVault, FakeFile } from '../testing/fake-vault'
 
 /*
 	The companion store against a vault in memory (`testing/fake-vault.ts`), and a PDF given as its fingerprint and

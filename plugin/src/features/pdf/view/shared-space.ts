@@ -59,15 +59,29 @@ function roundedPoints(points: unknown): unknown {
 	return Array.isArray(points) ? points.map((p) => (Array.isArray(p) ? p.map((n) => (typeof n === 'number' ? round(n) : n)) : p)) : points
 }
 
+/** The shown page whose box holds a world point (1-based), or null between and beside pages. */
+function pageUnder(arrangement: Arrangement, p: Point): number | null {
+	const i = arrangement.slots.findIndex(({ page: s, hidden }) => !hidden && p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h)
+	return i < 0 ? null : i + 1
+}
+
+/** The page an element (as it is in the editor) belongs to: its own `page` (stored, or stamped as it was made). */
+export function ownPage(el: DrawingElement): number | null {
+	const page = (el as { page?: unknown }).page
+	return Number.isInteger(page) ? (page as number) : null
+}
+
 /**
- * @description Elements in hand (world) as sent: each in the user space of its page, with `page` set.
- * @param pageOf - the page an element already belongs to (the stored one, or the one stamped on a new element);
- *   otherwise it's the page nearest where it starts, as a new element's is
+ * @description Elements in hand (world) as sent: each in the user space of its page, with `page` set. That's the
+ *   page under its centre, as a move dropped there makes it (`canvas-elements.ts` `pinOf`); beside or between pages,
+ *   the page it belongs to (`pageOf`), else the one nearest where it starts, as a new element's.
  */
-export function elementsOut(arrangement: Arrangement, elements: readonly DrawingElement[], pageOf: (el: DrawingElement) => number | null): DrawingElement[] {
+export function elementsOut(arrangement: Arrangement, elements: readonly DrawingElement[], pageOf: (el: DrawingElement) => number | null = ownPage): DrawingElement[] {
 	const out: DrawingElement[] = []
 	for (const el of elements) {
-		const page = pageOf(el) ?? pageOfNew(el, arrangement.slots)
+		const own = pageOf(el)
+		const under = pageUnder(arrangement, { x: el.x + el.w / 2, y: el.y + el.h / 2 })
+		const page = under ?? own ?? pageOfNew(el, arrangement.slots)
 		if (!shownPage(arrangement, page)) continue
 		const user = elementToUser(el, arrangement.slots[page - 1].page, arrangement.matrices[page - 1])
 		const sent: Record<string, unknown> = { ...user, page, x: round(user.x), y: round(user.y), w: round(user.w), h: round(user.h) }

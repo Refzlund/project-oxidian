@@ -52,7 +52,7 @@ describe('page space', () => {
 	test('an element goes in its page’s user space and comes back where it is on that page, turned with it', () => {
 		const slot = column.slots[2].page
 		const ink = { id: 'k', type: 'stroke', x: slot.x + 100, y: slot.y + 200, w: 50, h: 20, points: [[0, 0, 0.5], [50.123456, 20, 0.5]] } as unknown as DrawingElement
-		const sent = elementsOut(column, [ink], () => null)
+		const sent = elementsOut(column, [ink])
 		expect(sent).toHaveLength(1)
 		expect((sent[0] as unknown as { page: number }).page).toBe(3)
 		expect((sent[0].points as number[][])[1][0]).toBe(50.12)
@@ -68,11 +68,13 @@ describe('page space', () => {
 		expect(elementsIn(spreads, 'nope')).toBe(null)
 	})
 
-	test('an element keeps the page it belongs to, even dragged over the next', () => {
+	test('an element goes with the page under its middle, as its drop will store it; beside the pages, with its own', () => {
 		const slot = column.slots[0].page
-		const el = { id: 'n', type: 'rectangle', x: slot.x + 10, y: slot.y + slot.h + 30, w: 40, h: 40 } as unknown as DrawingElement
-		expect((elementsOut(column, [el], () => 1)[0] as unknown as { page: number }).page).toBe(1)
-		expect((elementsOut(column, [el], () => null)[0] as unknown as { page: number }).page).toBe(2)
+		const over = { id: 'n', type: 'rectangle', x: slot.x + 10, y: slot.y + slot.h + 30, w: 40, h: 40, page: 1 } as unknown as DrawingElement
+		expect((elementsOut(column, [over])[0] as unknown as { page: number }).page).toBe(2)
+		const beside = { ...over, x: slot.x + slot.w + 200, y: slot.y + slot.h + 30 } as DrawingElement
+		expect((elementsOut(column, [beside])[0] as unknown as { page: number }).page).toBe(1)
+		expect((elementsOut(column, [{ ...beside, page: undefined } as unknown as DrawingElement])[0] as unknown as { page: number }).page).toBe(2)
 	})
 })
 
@@ -180,7 +182,7 @@ describe('two devices', () => {
 	})
 
 	/** A drag on the laptop as the editor sends it with `shared` set: absolute elements in page space. */
-	const dragged = (el: DrawingElement) => ({ g: 'move', put: elementsOut(column, [el], () => 1), gone: [] })
+	const dragged = (el: DrawingElement) => ({ g: 'move', put: elementsOut(column, [el]), gone: [] })
 
 	for (const kind of ['move', 'resize', 'ink', 'text'] as const) {
 		test(`a ${kind} preview reaches the other device on its page, and its drop stays until the commit is seen`, () => {
