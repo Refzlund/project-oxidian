@@ -164,6 +164,8 @@ class SubSpecsTest {
         assertEquals("file.ext == \"base\"", spec.getString("filter"))
         assertEquals(listOf("filters", "views"), plain(spec.getJSONArray("props")))
         assertTrue(!spec.has("text"))
+        // Lenient reads extensions in lower case, as Obsidian does, so `X.BASE` is found too.
+        assertEquals(true, spec.getBoolean("lenient"))
     }
 
     private val birthdays = mapOf(

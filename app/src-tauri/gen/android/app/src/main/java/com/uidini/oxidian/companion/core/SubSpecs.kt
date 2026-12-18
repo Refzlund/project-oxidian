@@ -225,8 +225,11 @@ private fun comparable(value: Any?): Any? = when (value) {
 	  skipped). A server before views ignores `lenient`, answers without `skipped` and sends the bases with
 	  no properties; the phone then shows the Calendar Folders (CalendarViews.resolve).
 	→ Always lenient: a strict subscription is refused (400) for a file field the server doesn't know.
-	→ The server backfills an old base's properties only when a subscription is POSTed, as `Core.fetch`
-	  registers one; keep registering by POST.
+	→ The server reads an old base's properties on the first page of any subscription answer (POST, GET or
+	  `since`), 20 bases per answer, so a phone registered against an older server catches up after the
+	  server is updated.
+	→ The bases subscription is lenient too: lenient reads a file's extension in lower case, as Obsidian
+	  does, so `X.BASE` is found as well. Its one leaf is answered exactly, so its `skipped` stays empty.
 */
 
 /** The bases subscription's id. */
@@ -246,7 +249,11 @@ val BASE_PROPS = listOf("filters", "views")
 
 /** @description The bases subscription: every `.base` file the phone can see, with its filters and views. */
 fun basesSpec(zone: String): JSONObject =
-    withZone(JSONObject().put("id", BASES_SUB).put("filter", "file.ext == \"base\"").put("props", JSONArray(BASE_PROPS)), zone)
+    withZone(
+        JSONObject().put("id", BASES_SUB).put("filter", "file.ext == \"base\"").put("props", JSONArray(BASE_PROPS))
+            .put(LENIENT_KEY, true),
+        zone
+    )
 
 /**
  * @description A view subscription's id: `v-` and a hash of `base#view` (ids are at most 64 characters).
