@@ -1,6 +1,7 @@
 <!--
 	One event: title (with its calendar view's icons), the calendar it's brought in from, times, its deadline
-	(countdown, or the overdue banner, with Mark done), repeat, reminders, the value it's coloured by, location
+	(countdown, or the overdue banner, with Mark done), repeat, reminders, the value it's coloured by, the
+	properties its calendar view's Properties menu picked (one "name: value" row each, as the desktop's pop-up), location
 	with Open in Maps, the note's text shown simply, and its actions (Edit, Delete, Make this one its own note,
 	Write on this day, Open in Obsidian). An entry only its view repeats (a birthday) is read-only: no Edit,
 	Delete, Mark done or splitting, and a line saying why.
@@ -140,6 +141,9 @@
 			{#if readOnly}<Row icon="info" label={readOnly} />{/if}
 			{#if reminders}<Row icon="bell" label={reminders} />{/if}
 			{#if entry.colorBy && entry.colorByValue}<Row dot={entry.color} label={entry.colorByValue} detail={entry.colorBy} />{/if}
+			{#each entry.propertyRows ?? [] as row (row.id)}
+				<Row icon="list" label="{row.label}: {row.value}" />
+			{/each}
 			{#if place}
 				<Row icon="pin" label={place.address} detail={place.note ? `From the note “${place.note}”` : 'missing' in place ? 'The linked note’s address isn’t available on this phone.' : null}>
 					{#snippet trailing()}

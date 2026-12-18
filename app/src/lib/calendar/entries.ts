@@ -11,7 +11,7 @@
 	→ Ink notes (`Ink: true`) are never event lines: they're drawn inside their day (`inkDays`).
 */
 
-import { addDays, colorOf, colorValue, expand, prop, propertyNames, readEvent, type CalEvent, type CalendarSettings, type Day, type EntryStyle, type Occurrence, type PropertyNames, type Reminder } from '@oxidian/calendar'
+import { addDays, colorOf, colorValue, compareEntrySort, expand, prop, propertyNames, readEvent, type CalEvent, type CalendarSettings, type Day, type EntryStyle, type EntrySort, type Occurrence, type PropertyNames, type PropertyRow, type Reminder } from '@oxidian/calendar'
 import { parseInkDay, type InkDay } from '@oxidian/drawing'
 import type { NoteItem } from '../native/contract'
 import { readNote, type NoteKeys } from './note-keys'
@@ -58,6 +58,10 @@ export interface Entry {
 	 * (`Family`, shown as "From Family"), null for the shown view's own notes.
 	 */
 	source: { base: string; view: string; from: string | null } | null
+	/** Its place in its view's Sort, which orders it among entries starting at the same moment; absent without one (folder mode). */
+	sort?: EntrySort
+	/** Its view's chosen Properties it has a value for, as the event page shows them; absent for none (folder mode). */
+	propertyRows?: PropertyRow[]
 }
 
 /** One occurrence of an entry. */
@@ -106,13 +110,16 @@ export function entriesOf(items: readonly NoteItem[], settings: CalendarSettings
 	return out
 }
 
-/** Sort order inside a day: all-day first (longest first), then by start time, then title. */
+/**
+ * Sort order inside a day: all-day first (longest first), then by start time; entries starting at the same moment
+ * (all-day ones on the same days) by their view's Sort (`compareEntrySort`), then by title.
+ */
 export function comparePlaced(a: Placed, b: Placed): number {
 	if (a.occ.allDay !== b.occ.allDay) return a.occ.allDay ? -1 : 1
 	if (a.occ.allDay && a.occ.end !== b.occ.end) return a.occ.end > b.occ.end ? -1 : 1
 	if (a.occ.start !== b.occ.start) return a.occ.start < b.occ.start ? -1 : 1
 	const time = (a.occ.startMinutes ?? 0) - (b.occ.startMinutes ?? 0)
-	return time || a.entry.event.title.localeCompare(b.entry.event.title)
+	return time || compareEntrySort(a.entry.sort, b.entry.sort) || a.entry.event.title.localeCompare(b.entry.event.title)
 }
 
 /**

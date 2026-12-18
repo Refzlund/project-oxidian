@@ -12,9 +12,13 @@
 	  where it first appears (`withBroughtIn`). Calendar Folders do NOT limit them.
 	→ KEY: each entry keeps the lists it was read with (`Entry.names`), and is written with them
 	  (`note-keys.ts`): editing a note whose start the view reads from `Date of Birth` writes `Date of Birth`.
+	→ Bases' toolbar on the phone: the view's Sort orders entries starting at the same moment
+	  (`Entry.sort`, entries.ts `comparePlaced`), its Limit keeps the first notes in that order (`viewEntries`),
+	  its chosen Properties are rows on the event page (`Entry.propertyRows`), and its filters and Limit get the
+	  desktop's warning line (`viewWarning`). Group has no calendar meaning and is ignored, as on the desktop.
 */
 
-import { defaultRemindersFor, entryLabel, eventColor, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalEvent, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
+import { defaultRemindersFor, entryLabel, eventColor, filterWarning, formatReminder, propertyNames, readViewSetup, viewEntries, withBroughtIn, type CalEvent, type CalendarSettings, type DefaultReminders, type EntryStyle, type PropertyNames } from '@oxidian/calendar'
 import type { CalendarChoice, CalendarLayout, CalendarPref, CalendarSource, CalendarView, NoteItem } from '../native/contract'
 import type { CalendarViewKind, WeekSpan } from './view-state.svelte'
 import { noteNameOf, type Entry } from './entries'
@@ -50,8 +54,11 @@ export const baseNameOf = (path: string) => path.replace(/^.*\//, '').replace(/\
  */
 export function viewEntriesOf(sources: readonly CalendarSource[], settings: CalendarSettings): Entry[] {
 	const perSource = sources.map((source): Entry[] => {
-		const setup = readViewSetup(source.options, settings)
+		const setup = readViewSetup(source.options, settings, source.displayNames ?? {})
 		const colorBy = setup.colorBy ?? settings.colorBy
+		// The event page shows the value coloured by on its own row: not again as a chosen property.
+		const colorId = setup.colorBy ?? (settings.colorBy ? `note.${settings.colorBy}` : null)
+		const notColor = (row: { id: string }) => row.id.toLowerCase() !== colorId?.toLowerCase()
 		const notes = source.items.map((item) => ({ file: item, path: item.path, properties: item.properties }))
 		return viewEntries<NoteItem>(notes, setup, settings.colorBy).map((read) => ({
 			item: { ...read.file, properties: read.properties },
@@ -66,11 +73,26 @@ export function viewEntriesOf(sources: readonly CalendarSource[], settings: Cale
 			style: read.style,
 			ruleReminders: read.ruleReminders,
 			pattern: read.pattern ?? null,
-			source: { base: source.base, view: source.view, from: source.from }
+			source: { base: source.base, view: source.view, from: source.from },
+			sort: read.sort,
+			propertyRows: read.propertyRows?.filter(notColor)
 		}))
 	})
 	const [own = [], ...broughtIn] = perSource
 	return withBroughtIn(own, broughtIn, (entry) => entry.item.path)
+}
+
+/**
+ * @description The line the desktop shows above a view whose filters can hide repeating events or whose Limit can
+ * leave events out (the shared `filterWarning`, same words), for the view the phone shows; null when neither.
+ * Only the shown view's own: the desktop says nothing of a brought-in calendar's filters either.
+ * @param calendar - `Snapshot.calendar`; absent or showing nothing in folder mode
+ * @param settings - the Calendars note, read (the vault's lists, under the view's Start list)
+ */
+export function viewWarning(calendar: CalendarView | undefined, settings: CalendarSettings): string | null {
+	const own = calendar?.shown?.sources[0]
+	if (!own) return null
+	return filterWarning({ baseFilters: own.baseFilters, viewFilters: own.options.filters, limit: own.options.limit, startNames: readViewSetup(own.options, settings).names.start })
 }
 
 /**
