@@ -15,6 +15,30 @@ export const LIMITS = {
 	 * at most this often; devices with it open get every edit at once anyway.
 	 */
 	noteLogMs: 30_000,
+	/**
+	 * A new note's first logged change waits at most this long after its creation, not `noteLogMs`: Obsidian makes a
+	 * note empty and its first text follows, which a device without the note open learns of only from the log.
+	 * → NOTE: one log entry more per new note; typing after it is gathered by `noteLogMs` as before.
+	 */
+	noteFirstLogMs: 2_000,
+	/**
+	 * While a device's socket is down, it reads the server's log this often (log only, no disk scan), so a change made
+	 * elsewhere doesn't wait for the next full pass (a minute). About 360 requests an hour, only while disconnected.
+	 */
+	offlinePollMs: 10_000,
+	/**
+	 * Files synced at once, per device kind: the requests of a small file are latency, not bandwidth, so a few in
+	 * flight go nearly that many times faster. Leaves room in a browser's 6 connections per host for live notes and
+	 * the rest; a phone holds whole files in memory while reading them, so it runs fewer.
+	 */
+	transfersDesktop: 4,
+	transfersMobile: 2,
+	/**
+	 * Most chunk bytes in flight at once across the files syncing together, so large files never stack up in memory
+	 * (a chunk is up to `chunkMax`; the Worker holds each one whole, in an isolate of 128 MB). A file counts as its
+	 * size, at most one chunk (its chunks go one at a time); one larger than this runs alone.
+	 */
+	transferBytes: 32 * 1024 * 1024,
 	/** FastCDC chunk sizes, in bytes. */
 	chunkMin: 512 * 1024,
 	chunkAvg: 2 * 1024 * 1024,

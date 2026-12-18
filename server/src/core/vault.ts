@@ -1528,10 +1528,17 @@ export class VaultCore {
 	 * Logs a live note's change, unless it was logged less than `noteLogMs` ago: then once that time is up (by
 	 * `tick`), so typing doesn't make every other device fetch the log each second. Subscriptions hear at once.
 	 * Returns whether it was logged now.
+	 *
+	 * → KEY: a note's first change after it was made waits only `noteFirstLogMs` from its making. Obsidian makes a
+	 *   new note empty and the first text follows; at the full wait, every other device showed the new note empty
+	 *   for up to 30 s. Typing after that first entry is gathered as before.
 	 */
 	private logNote(fileId: string, path: string): boolean {
-		const wait = this.options.noteLogMs ?? LIMITS.noteLogMs;
+		const gather = this.options.noteLogMs ?? LIMITS.noteLogMs;
 		const last = this.sql.all<{ at: number }>("SELECT at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL ORDER BY seq DESC LIMIT 1", fileId)[0]?.at;
+		// The entry logged is still the note's making (a note's later entries replace it: see `Files.log`).
+		const made = this.sql.all<{ created: number }>('SELECT created FROM files WHERE file_id = ?', fileId)[0]?.created;
+		const wait = last !== undefined && made !== undefined && last <= made ? Math.min(gather, LIMITS.noteFirstLogMs) : gather;
 		if (wait <= 0 || last === undefined || this.now() - last >= wait) {
 			this.files.log(fileId, 'note', path);
 			if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);
