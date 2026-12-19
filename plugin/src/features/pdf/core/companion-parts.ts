@@ -259,6 +259,41 @@ export function movesOutOfMain(held: ReadonlyMap<PartKey, Companion>, layout: Re
 	return false
 }
 
+/**
+ * A note's change moved annotations into it from another note held here (a join elsewhere), each as that note was
+ * agreed (last read from elsewhere, or as made here), while this device has changed them in that note since: its
+ * changes stay, in place of the moved copies. A moved copy that differs from the agreed one was changed by whoever
+ * moved it, and stands as ever.
+ * → NOTE: without it, an edit made here in a part just before another device's join of it arrived gave way to the
+ *   joiner's older copy, on both devices: a note's added annotation stands over the copy elsewhere.
+ * @param result - the companion after the change (`withNoteChange`)
+ * @param before - what the changed note held before
+ * @param after - what it holds now
+ * @param others - each other note: what it holds now, and what it held as agreed (unknown: nothing kept)
+ * @returns `result` with those changes kept, and whether any was
+ */
+export function keepEditsOverMoves(
+	result: Companion,
+	before: Companion,
+	after: Companion,
+	others: ReadonlyMap<PartKey, { held: Companion; agreed?: Companion }>
+): { companion: Companion; kept: boolean } {
+	const had = new Set(allOf(before).map((annotation) => annotation.id))
+	const mine = new Map<string, Annotation>()
+	for (const moved of allOf(after)) {
+		if (had.has(moved.id)) continue
+		for (const { held, agreed } of others.values()) {
+			const agreedCopy = agreed && allOf(agreed).find((annotation) => annotation.id === moved.id)
+			const heldCopy = allOf(held).find((annotation) => annotation.id === moved.id)
+			if (agreedCopy && heldCopy && sameJson(moved, agreedCopy) && !sameJson(heldCopy, agreedCopy)) mine.set(moved.id, heldCopy)
+		}
+	}
+	if (!mine.size) return { companion: result, kept: false }
+	const pick = (annotation: Annotation) => mine.get(annotation.id) ?? annotation
+	const all = allOf(result).map(pick)
+	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, kept: true }
+}
+
 /** One write of a save: a note, and the companion it is written with. */
 export interface NoteWrite {
 	key: PartKey

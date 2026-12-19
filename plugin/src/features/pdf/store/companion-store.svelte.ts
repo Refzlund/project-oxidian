@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepsSplit, layoutInPlace, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { isEmptyCompanion, joinCompanion, keepEditsOverMoves, keepsSplit, layoutInPlace, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -170,6 +170,11 @@ interface KnownNote {
 	lastWritten: string | null
 	/** What it holds as of `text` (the objects written, so an unchanged note is told apart without writing it). */
 	companion: Companion
+	/**
+	 * What it held as last read from elsewhere, or as this store made it: what the other devices are known to have
+	 * had of it. This store's own later writes don't move it (`keepEditsOverMoves`). Unknown for a note met unread.
+	 */
+	agreed?: Companion
 }
 
 /** Whether two companions write the same block. */
@@ -538,7 +543,7 @@ export class CompanionStore {
 		const base = writeCompanionNote(null, empty, this.app.metadataCache.fileToLinktext(this.pdf, this.path, false))
 		const text = applyEdits(base, section(base))
 		const file = await this.app.vault.create(this.path, text)
-		this.#notes.set(mainPart, { file, text, lastWritten: text, companion: empty })
+		this.#notes.set(mainPart, { file, text, lastWritten: text, companion: empty, agreed: empty })
 		this.exists = true
 		this.#announceText()
 	}
@@ -764,7 +769,10 @@ export class CompanionStore {
 				// of it waits in sync's queue. The design doc tells other features never to write into one.
 				this.#missing.add(key)
 				unsure.push([key, file])
-			} else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
+			} else {
+				const { companion } = readCompanionNote(text)
+				this.#notes.set(key, { file, text, lastWritten: null, companion, agreed: companion })
+			}
 		}
 		if (this.#notes.size) {
 			this.exists = this.#notes.has(mainPart)
@@ -961,7 +969,10 @@ export class CompanionStore {
 			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
 			if (text === (known?.text ?? '') || text === known?.lastWritten || this.#behindLive(key, text)) {
-				if (!known) this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion: readCompanionNote(text).companion })
+				if (!known) {
+					const { companion } = readCompanionNote(text)
+					this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion, agreed: companion })
+				}
 			} else this.#take(key, file as TFile, text)
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
@@ -982,9 +993,15 @@ export class CompanionStore {
 		const base = this.#base(held)
 		// (The other notes as they are now: a part this device or file sync put here is where a trimmed note's pages went.)
 		const others = new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, note.companion]))
-		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs, others)
-		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
-		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
+		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
+		// A join elsewhere moving annotations this device has changed in a part since: those changes stay (and are saved).
+		const moved =
+			key === mainPart
+				? keepEditsOverMoves(withNoteChange(base, key, had, theirs, others), had, theirs, new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, { held: note.companion, agreed: note.agreed }])))
+				: { companion: withNoteChange(base, key, had, theirs, others), kept: false }
+		const outside = outsideChange(base, this.companion, moved.companion, this.#pending, this.#sha)
+		const result = moved.kept ? { ...outside, write: true } : outside
+		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs, agreed: theirs })
 		if (key === mainPart) this.#mainArrived()
 		else this.#staleParts.delete(key)
 		this.exists = this.#notes.has(mainPart)
@@ -1287,7 +1304,7 @@ export class CompanionStore {
 		const note = key === mainPart ? this.#pinsWithThreads(companion, null) : companion
 		const text = writeCompanionNote(null, note, linkpath)
 		const file = await this.app.vault.create(partPath(this.pdf.path, key), text)
-		this.#notes.set(key, { file, text, lastWritten: text, companion: note })
+		this.#notes.set(key, { file, text, lastWritten: text, companion: note, agreed: note })
 		this.#dropUnwritten(companion, note)
 		this.#announceText()
 	}
