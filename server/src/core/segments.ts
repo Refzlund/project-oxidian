@@ -1,4 +1,4 @@
-import { createFactsReader, isPrivate, START, type ParserState } from '@oxidian/metadata';
+import { createFactsReader, frontmatterBlock, isPrivate, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
 import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
@@ -8,7 +8,7 @@ interface SegFacts {
 	key: string;
 	start: ParserState;
 	end: ParserState;
-	facts: FileFacts | { error: string };
+	facts: StoredFacts;
 }
 
 /**
@@ -175,6 +175,23 @@ export class NoteSegments {
 		return { layout, facts: keys.length === 1 && keys[0] === fileId ? factsOf(path, this.notes.text(fileId), wasPrivate) : this.readFrom(fileId, path, at, wasPrivate) };
 	}
 
+	/**
+	 * @description Reads a note's facts again from its stored text, every segment (none of the facts kept from an
+	 *   earlier read trusted), as after the reader changed (facts-reread.ts). Keeps the segments' new facts; the
+	 *   text is only read.
+	 * @param fileId - a live note
+	 * @param path - its path, which its facts name
+	 * @returns its facts, and its length in characters (what reading it cost)
+	 */
+	reread(fileId: string, path: string): { facts: NoteFacts; chars: number } {
+		if (!this.segmented(fileId)) {
+			const text = this.notes.text(fileId);
+			return { facts: factsOf(path, text, false), chars: text.length };
+		}
+		const read = { chars: 0 };
+		return { facts: this.readFrom(fileId, path, 0, false, read), chars: read.chars };
+	}
+
 	/** Forgets every loaded segment of a note (deleted, or hidden from everyone loaded). */
 	forget(fileId: string): void {
 		for (const k of this.layout(fileId).keys) this.notes.forget(k);
@@ -182,9 +199,11 @@ export class NoteSegments {
 
 	/**
 	 * Reads segment facts from segment \`from\` on, each starting from the end state of the one before, and stops
-	 * once a segment's start state is what it was (the rest can't have changed). Returns the note's facts.
+	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\` is given: then
+	 * every segment is read, as after the reader itself changed, and \`whole.chars\` counts the characters read.
+	 * Returns the note's facts.
 	 */
-	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean): NoteFacts {
+	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean, whole?: { chars: number }): NoteFacts {
 		const keys = this.layout(fileId).keys;
 		const stored = new Map(
 			this.sql
@@ -194,11 +213,13 @@ export class NoteSegments {
 		let start: ParserState = from === 0 ? START : (stored.get(keys[from - 1])?.end ?? START);
 		for (let i = from; i < keys.length; i++) {
 			const before = stored.get(keys[i]);
-			if (i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
+			if (!whole && i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
 			const reader = createFactsReader(path, start);
-			reader.push(this.notes.text(keys[i]));
+			const text = this.notes.text(keys[i]);
+			if (whole) whole.chars += text.length;
+			reader.push(text);
 			const { facts, endState } = reader.end(i === keys.length - 1);
-			const seg: SegFacts = { key: keys[i], start, end: endState, facts: facts.ok ? facts.value : { error: facts.error.error } };
+			const seg: SegFacts = { key: keys[i], start, end: endState, facts: storedFacts(facts) };
 			stored.set(keys[i], seg);
 			this.sql.run(
 				`INSERT INTO seg_facts (seg_key, file_id, start_state, end_state, facts) VALUES (?, ?, ?, ?, ?)
@@ -215,20 +236,30 @@ export class NoteSegments {
 	}
 }
 
-/** Properties from the first segment; tags, links and embeds from all; unknown if any segment is (failing closed). */
+/**
+ * Properties from the segment where the frontmatter closed; tags, links and embeds from all; unknown if any segment
+ * is (failing closed). A frontmatter that gives no properties keeps the note's facts beside its error, as one read
+ * whole would (`storedFacts`).
+ */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
-	const all = segs.map((s) => s?.facts ?? { error: 'unread' });
-	const bad = all.find((f): f is { error: string } => 'error' in f);
+	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread' });
+	const read = all.map(viewFacts);
+	const bad = all.find((f, i): f is { error: string } => read[i] === null);
 	if (bad) return { private: wasPrivate, facts: JSON.stringify({ error: bad.error }) };
-	const ok = all as FileFacts[];
+	const ok = read as FileFacts[];
+	const unread = all.find((f): f is FileFacts & { error: string } => 'error' in f);
+	// Usually the first segment; a cut can fall inside the frontmatter (a device's older layout, or a frontmatter
+	// longer than a segment), and then only the segment it closes in has read it.
+	const closed = segs.findIndex((s) => s && !s.end.start && !s.end.fm && !s.end.probe);
 	const uniq = (xs: string[]) => [...new Set(xs)];
 	const facts: FileFacts = {
-		properties: ok[0].properties,
+		properties: closed < 0 ? {} : ok[closed].properties,
 		tags: uniq(ok.flatMap((f) => f.tags)),
 		links: uniq(ok.flatMap((f) => f.links)),
 		embeds: uniq(ok.flatMap((f) => f.embeds)),
 		hasCode: ok.some((f) => f.hasCode)
 	};
+	if (unread) return { private: wasPrivate, facts: JSON.stringify({ error: unread.error, ...facts }) };
 	return { private: isPrivate(facts.properties), facts: JSON.stringify(facts) };
 }
 
@@ -249,15 +280,10 @@ function freshUpdate(text: string): Uint8Array {
 }
 
 /** Where the server cuts a segment in two: a line start near the middle (after the frontmatter in the first). */
-function splitPoint(text: string, first: boolean): number {
+export function splitPoint(text: string, first: boolean): number {
 	const mid = Math.floor(text.length / 2);
-	let fm = 0;
-	if (first && text.startsWith('---')) {
-		const m = /\r?\n---[ \t]*(\r?\n|$)/g;
-		m.lastIndex = 3;
-		const r = m.exec(text);
-		fm = r ? r.index + r[0].length : 0;
-	}
+	// Where the facts reader finds the frontmatter's end (none when it never closes).
+	const fm = first ? frontmatterBlock(text).length : 0;
 	const after = text.indexOf('\n', Math.max(mid, fm));
 	if (after !== -1 && after + 1 < text.length) return after + 1;
 	const before = text.lastIndexOf('\n', mid);

@@ -1,3 +1,4 @@
+import { frontmatterBlock } from '@oxidian/metadata';
 import { drawingVersion, emptyDrawing, hasWords, isChart, isComment, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
 
 // (Where they were first: the plugin's imports of them from here still work.)
@@ -208,10 +209,13 @@ export function hasDrawingFlag(frontmatter: Record<string, unknown> | null | und
 	return value !== false && value !== 'false' && value !== null && value !== undefined && value !== '';
 }
 
-/** End of the frontmatter (after its closing line's newline), or 0. */
+/**
+ * End of the frontmatter (after its closing line's line break), or 0 with none: where Obsidian, and the facts reader
+ * that decides a note's privacy, find it (`frontmatterBlock`). A block put anywhere else could push the frontmatter
+ * down, and its properties (`private` among them) would stop being read.
+ */
 export function frontmatterEnd(text: string): number {
-	const m = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
-	return m ? m[0].length : 0;
+	return frontmatterBlock(text).length;
 }
 
 export const newDrawingNote = () =>

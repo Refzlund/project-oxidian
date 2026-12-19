@@ -1,5 +1,6 @@
 import type { FilterFile, FilterVault } from '@oxidian/filters';
 import { EMPTY_FACTS, type FileFacts } from '@oxidian/protocol';
+import { viewFacts } from '@oxidian/metadata';
 import { storedBaseFacts } from './base-facts';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
@@ -25,14 +26,14 @@ interface Seen {
 }
 
 /**
- * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing),
- * a base's read from its YAML when they're current (base-facts.ts), else none, as for any other file.
+ * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing;
+ * with a frontmatter that isn't valid YAML, the rest of them with no properties, as Obsidian shows it), a base's read
+ * from its YAML when they're current (base-facts.ts), else none, as for any other file.
  */
 export function factsOf(row: FileRow): FileFacts | null {
 	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
 	try {
-		const f = JSON.parse(row.facts) as FileFacts | { error: string };
-		return 'error' in f ? null : f;
+		return viewFacts(JSON.parse(row.facts));
 	} catch {
 		// RECOVER: unreadable stored facts read as unread (null), which the caller already handles.
 		return null;

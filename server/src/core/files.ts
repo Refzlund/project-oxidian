@@ -596,10 +596,15 @@ export function withoutOwner(path: string): string | null {
 	return m ? m[1] + (m[2] ?? '') : null;
 }
 
-/** The embeds in a note's stored facts. */
+/**
+ * The embeds in a note's stored facts; none while they carry an error. A note whose frontmatter gives no properties
+ * keeps its embeds beside the error (for views), but its access is unread, so it must not open up an attachment:
+ * with none recorded, what it embedded keeps what it had (Sharing.levelBy, "orphaned").
+ */
 export function embedsOf(facts: string): string[] {
 	try {
-		const parsed = JSON.parse(facts) as { embeds?: unknown };
+		const parsed = JSON.parse(facts) as { embeds?: unknown; error?: unknown };
+		if (parsed.error !== undefined) return [];
 		return Array.isArray(parsed.embeds) ? parsed.embeds.filter((e): e is string => typeof e === 'string') : [];
 	} catch {
 		return [];

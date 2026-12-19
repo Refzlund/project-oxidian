@@ -1,7 +1,6 @@
-import { FM_CLOSE, fmFacts, fmFinish, fmLine, newFm } from './frontmatter';
+import { fmFacts, readProperties } from './frontmatter';
 import { step, type Out } from './inline';
 import {
-	FM_LINE_MAX,
 	FM_SIZE_MAX,
 	isWs,
 	newLine,
@@ -22,6 +21,8 @@ export class Acc {
 	embeds = new Set<string>();
 	hasCode = false;
 	properties: Record<string, unknown> = {};
+	/** Why the frontmatter this reader closed gives no properties (see ParseError); null when it does, or none closed here. */
+	badFrontmatter: string | null = null;
 
 	tag(t: string): void {
 		const k = t.toLowerCase();
@@ -39,9 +40,13 @@ export class Acc {
 	}
 }
 
+/** What a reader found: its facts, or why they couldn't be read (see ParseError). */
 export function result(st: ParserState, acc: Acc): Result<FileFacts, ParseError> {
-	if (st.failed === 'frontmatter') return { ok: false, error: { error: 'frontmatter', message: 'malformed or unterminated frontmatter' } };
+	if (st.failed === 'frontmatter') return { ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } };
 	if (st.failed === 'unknown') return { ok: false, error: { error: 'unknown', message: 'a link or tag is too long to read' } };
+	if (acc.badFrontmatter !== null) {
+		return { ok: false, error: { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() } };
+	}
 	return { ok: true, value: acc.facts() };
 }
 
@@ -133,13 +138,16 @@ export class MdRun {
 			const p = st.probe;
 			st.probe = null;
 			this.replay('-', p.n);
-			this.replay(' ', p.sp);
 			if (st.failed) return;
 		}
 		if (st.fm) {
-			if (FM_CLOSE.test(st.fm.line)) this.closeFm();
-			else st.failed = 'frontmatter';
-			return;
+			// Never closed: as for Obsidian, there is no frontmatter, and its lines are the note's first lines.
+			const text = st.fm.text + st.fm.line;
+			st.fm = null;
+			this.replay('-', 3);
+			this.body('\n');
+			for (const c of text) this.body(c);
+			if (st.failed) return;
 		}
 		this.body('\n');
 		if (!st.fence) this.paragraphBreak();
@@ -157,10 +165,10 @@ export class MdRun {
 			c = '\n';
 		} else st.cr = false;
 		if (st.start) {
-			if (c === '\uFEFF') return;
 			st.start = false;
-			if (c === '-') {
-				st.probe = { n: 1, sp: 0 };
+			// One BOM is dropped, as Obsidian drops one; frontmatter may still open after it.
+			if (c === '\uFEFF' || c === '-') {
+				st.probe = { n: c === '-' ? 1 : 0 };
 				return;
 			}
 		}
@@ -173,54 +181,59 @@ export class MdRun {
 		for (let i = 0; i < n; i++) this.body(c);
 	}
 
+	/** The first line: frontmatter opens on exactly `---` and its line break (Obsidian: no space after it). */
 	private probeChar(c: string): void {
 		const st = this.st;
 		const p = st.probe!;
-		if (c === '-' && p.n < 3 && p.sp === 0) {
+		if (c === '-' && p.n < 3) {
 			p.n++;
-			return;
-		}
-		if (p.n === 3 && (c === ' ' || c === '\t')) {
-			p.sp++;
 			return;
 		}
 		st.probe = null;
 		if (p.n === 3 && c === '\n') {
-			st.fm = newFm();
+			st.fm = { text: '', line: '' };
 			return;
 		}
 		this.replay('-', p.n);
-		this.replay(' ', p.sp);
 		this.body(c);
 	}
 
+	/** A frontmatter character: held until a line starting `---` closes it, at its third `-`. */
 	private fmChar(c: string): void {
 		const st = this.st;
 		const fm = st.fm!;
-		if (c === '\n') {
-			const line = fm.line;
-			fm.line = '';
-			if (FM_CLOSE.test(line)) this.closeFm();
-			else if (!fmLine(fm, line)) st.failed = 'frontmatter';
-			return;
-		}
-		fm.size += c.length;
-		if (fm.line.length >= FM_LINE_MAX || fm.size > FM_SIZE_MAX) {
+		if (fm.text.length + fm.line.length + c.length > FM_SIZE_MAX) {
 			st.failed = 'frontmatter';
 			return;
 		}
+		if (c === '\n') {
+			fm.text += fm.line + c;
+			fm.line = '';
+			return;
+		}
 		fm.line += c;
+		if (fm.line.length === 3 && fm.line === '---') this.closeFm();
 	}
 
+	/**
+	 * The frontmatter closed: its YAML read into properties, and their tags and links. What follows the closing
+	 * `---` on its line is the body's, read as a new line (Obsidian's reader carries on from just after it).
+	 */
 	private closeFm(): void {
 		const st = this.st;
 		const fm = st.fm!;
-		fmFinish(fm);
 		st.fm = null;
 		st.line = newLine();
-		this.acc.properties = fm.props;
+		// Up to the line break before the closing line (none when it closes at once).
+		const read = readProperties(fm.text.slice(0, -1));
+		if (!read.ok) {
+			if (read.error === 'too-large') st.failed = 'frontmatter';
+			else this.acc.badFrontmatter = read.message;
+			return;
+		}
+		this.acc.properties = read.properties;
 		fmFacts(
-			fm.props,
+			read.properties,
 			(t) => this.acc.tag(t),
 			(t) => this.acc.links.add(t),
 		);

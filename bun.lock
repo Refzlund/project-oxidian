@@ -71,6 +71,7 @@
       "name": "@oxidian/drawing",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/metadata": "workspace:*",
         "perfect-freehand": "^1.2.3",
       },
     },
@@ -86,6 +87,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@oxidian/protocol": "workspace:*",
+        "yaml": "^2.9.1",
       },
     },
     "packages/notes": {
@@ -93,6 +95,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@oxidian/content": "workspace:*",
+        "@oxidian/metadata": "workspace:*",
         "@oxidian/protocol": "workspace:*",
         "yjs": "^13.6.33",
       },

@@ -311,3 +311,16 @@ test('typing while a refused edit is being dealt with ends up in the unsaved cop
 	a.close();
 	await world.settle();
 });
+
+test('a large note whose frontmatter is not YAML keeps the facts of all its segments beside the error', async () => {
+	laptop.fs.put('Broken big.md', BIG.replace('title: Big\n', 'title: Big\ntitle: again\n'));
+	await world.settle();
+	const id = await idOf('Broken big.md');
+	expect(core().segments.layout(id).keys.length).toBeGreaterThanOrEqual(3);
+	const facts = factsOf(id);
+	// For access the note is unread (it keeps its access); for views, as Obsidian shows it: no properties.
+	expect(facts.error).toBe('frontmatter');
+	expect(facts.properties).toEqual({});
+	expect(facts.tags).toContain('secret');
+	expect(facts.tags).not.toContain('notatag');
+});

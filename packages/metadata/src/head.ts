@@ -1,21 +1,25 @@
-import { FM_CLOSE } from './frontmatter';
+/** A line break, as Obsidian reads one: `\r\n`, `\r` or `\n`. */
+const BREAK = /\r\n|\r|\n/g;
+/** The opening line, after at most one BOM: `---` alone. */
+const OPENING = /---(?:\r\n|\r|\n)/y;
 
 /**
- * A note's frontmatter block exactly as written: from the opening `---` line through the closing `---` (or `...`)
- * line and its line break. Empty when the note has none, or its frontmatter never closes. What an on-demand
- * placeholder holds of a note, so its properties stay on the device (see Docs/Selective sync (design).md).
+ * A note's frontmatter block exactly as written: from the opening `---` line (and a BOM before it) through the
+ * closing line and its line break. Where Obsidian 1.15.1 finds one, as the facts reader does (frontmatter.ts): the
+ * note starts `---` and a line break, and the first line after it that starts `---` closes it. Empty when the note
+ * has none, or its frontmatter never closes. What an on-demand placeholder holds of a note, so its properties stay
+ * on the device (see Docs/Selective sync (design).md).
  *
  * @example frontmatterBlock('---\ntags: a\n---\nbody') === '---\ntags: a\n---\n'
  */
 export function frontmatterBlock(text: string): string {
-	const open = /^---[ \t]*\r?\n/.exec(text);
-	if (!open) return '';
-	let at = open[0].length;
-	for (;;) {
-		const nl = text.indexOf('\n', at);
-		const end = nl < 0 ? text.length : nl;
-		if (FM_CLOSE.test(text.slice(at, end).replace(/\r$/, ''))) return text.slice(0, nl < 0 ? text.length : nl + 1);
-		if (nl < 0) return '';
-		at = nl + 1;
+	OPENING.lastIndex = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+	if (!OPENING.exec(text)) return '';
+	for (let at = OPENING.lastIndex; ; ) {
+		BREAK.lastIndex = at;
+		const lineBreak = BREAK.exec(text);
+		if (text.startsWith('---', at)) return lineBreak ? text.slice(0, lineBreak.index + lineBreak[0].length) : text;
+		if (!lineBreak) return '';
+		at = lineBreak.index + lineBreak[0].length;
 	}
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { readFacts } from '@oxidian/metadata';
 import { EMPTY_FACTS } from '@oxidian/protocol';
-import { BASE_READ_MAX, baseFactsText, isBasePath, jsonWithin, readBaseFacts, storedBaseFacts } from '../src/core/base-facts';
+import { BASE_KEYS, BASE_READ_MAX, baseFactsText, isBasePath, jsonWithin, readBaseFacts, storedBaseFacts } from '../src/core/base-facts';
 
 /**
  * A base's YAML read into facts (base-facts.ts), on the owner's own two bases (fixtures/, copied as they are in
@@ -62,6 +63,49 @@ describe('reading a base', () => {
 	test('an empty base has no views; a key it lacks is left out', () => {
 		expect(readBaseFacts('')).toEqual(EMPTY_FACTS);
 		expect(readBaseFacts('views: []\n')).toEqual({ ...EMPTY_FACTS, properties: { views: [] } });
+	});
+	test("a base reads as a note's frontmatter with the same YAML does: the same values, refused alike", () => {
+		const texts = [
+			'views:\n  - type: table\n    name: All\nfilters: {and: [a, b]}\n',
+			'views: !!timestamp 2026-12-19\nformulas: !!set {a, b}\n',
+			'views: [.inf, .nan, 0x1F, 1e3, ~, yes]\n',
+			'x: &v {name: a}\nviews: [*v, *v]\n',
+			'views: 1\nviews: 2\n',
+			'views: [unclosed\n',
+			'- a list\n- at the top\n',
+			'views: *nowhere\n',
+			''
+		];
+		for (const text of texts) {
+			const note = readFacts('Note.md', `---\n${text}---\n`);
+			const base = JSON.parse(baseFactsText(text)) as { properties?: Record<string, unknown>; error?: string };
+			if (!note.ok) {
+				expect([text, base.error]).toEqual([text, expect.any(String)]);
+				continue;
+			}
+			const picked = Object.fromEntries(Object.entries(note.value.properties).filter(([k]) => (BASE_KEYS as readonly string[]).includes(k)));
+			expect([text, base.properties]).toEqual([text, picked]);
+		}
+	});
+	test('a base of 256 KB of keys reads in time in step with its length, and a key written twice is still found', () => {
+		const lines: string[] = [];
+		for (let length = 0, n = 0; length < BASE_READ_MAX - 20; n++) {
+			lines.push(`k${n}: 1\n`);
+			length += lines[n].length;
+		}
+		const text = `${lines.join('')}k0: 2\n`;
+		expect(text.length).toBeLessThanOrEqual(BASE_READ_MAX);
+		// Measured: about 0.3 s (0.8 s cold); yaml's own unique-key check took 40 s over these 27,000 keys.
+		const started = performance.now();
+		expect(readBaseFacts(text)).toEqual({ error: 'not YAML: Map keys must be unique' });
+		expect(performance.now() - started).toBeLessThan(5_000);
+	});
+	test('a base whose alias sits inside what it names keeps no facts, and never throws', () => {
+		expect(baseFactsText('views: &v [*v]\n')).toBe(JSON.stringify({ error: 'too-large' }));
+	});
+	test('more anchors and aliases than a frontmatter may have is too large to read', () => {
+		const text = `x: &a 1\nviews: [${Array(250).fill('*a').join(', ')}]\n`;
+		expect(readBaseFacts(text)).toEqual({ error: 'too-large' });
 	});
 });
 

@@ -11,6 +11,7 @@
 		"test": "bun test"
 	},
 	"dependencies": {
-		"@oxidian/protocol": "workspace:*"
+		"@oxidian/protocol": "workspace:*",
+		"yaml": "^2.9.1"
 	}
 }

@@ -1,0 +1,174 @@
+import { FACTS_READER } from '@oxidian/metadata';
+import type { Sql } from './sql';
+
+/*
+	──────────────────────────────
+	  Notes' facts read again
+	──────────────────────────────
+	When the facts reader changes (@oxidian/metadata FACTS_READER), facts kept from the older one are stale: a note
+	whose YAML the older reader refused stays out of every subscription until someone edits it. So every stored
+	live note is read again, once, a batch per request or alarm, in `files` order; facts that changed go the way an
+	edit's do (the vault's `rereadFacts`): stored, sharing worked out again, subscriptions told. Text is only read.
+
+	→ KEY: where the pass has got to is kept in `meta` (`facts_read`), so a restart carries on where it stopped,
+	  and a finished pass costs nothing: not even a database read, once this object knows it's done.
+	→ KEY: every request and socket message runs a step first, so the pass must never fail them: a note's own
+	  failure is caught per note, and any other stops the pass for this object (`step`).
+	→ NOTE: a note whose read fails keeps the facts it had and is listed (`failed`), and the pass goes on. The next
+	  object to start reads the listed ones once more, as bases that failed to read are (vault.ts `basesToRead`);
+	  one that fails again is left as it is (`failedTwice`) until it is edited, or the reader changes again.
+	→ GOTCHA: a step's cost is bounded by NOTES_PER_STEP and CHARS_PER_STEP, plus one note however long. The place
+	  is kept only when a step ends, so a note whose reading stopped the object outright (its memory or time, not
+	  a throw) would be read again by the next object, at its first request.
+	→ NOTE: notes kept as whole files (their text in storage, their facts read by the Worker) aren't read again
+	  here: they are at their next upload.
+	→ GOTCHA: rolled back to a server from before this pass and then forward again, the notes edited meanwhile
+	  keep the older reader's facts until they're next edited: the pass for this reader is done by then.
+*/
+
+/** Notes read per step: each loads its note's text, which a request's or an alarm's time has to fit. */
+const NOTES_PER_STEP = 20;
+/** A step stops once it has read this many characters (after at least one note, however long that is). */
+const CHARS_PER_STEP = 2_000_000;
+/** Most notes listed as failed, per list: past it a failure is only reported, as something is wrong with them all. */
+const FAILED_MAX = 100;
+
+/** One note read again (the vault's `rereadFacts`): whether its facts changed, and how many characters it read. */
+export interface NoteReread {
+	/** Its stored facts changed, so sharing and subscriptions were told. */
+	changed: boolean;
+	/** The length of its text: what reading it cost. */
+	chars: number;
+}
+
+/** Where the pass has got to, as `meta` keeps it under `facts_read` (JSON). */
+interface Progress {
+	/** The FACTS_READER this pass reads with: a stored one unlike the current reader's starts a new pass. */
+	reader: number;
+	/** The `files` rowid of the last note read; null once the pass has read every note. */
+	after: number | null;
+	/** Notes that failed under an earlier object, being read once more after the pass. */
+	retry: string[];
+	/** Notes whose read failed, waiting for the next object to read them once more. */
+	failed: string[];
+	/** Notes that failed again when read once more: left with the facts they had until edited. */
+	failedTwice: string[];
+}
+
+const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/** Whether a stored value is this reader's progress, every field of the shape `step` writes. */
+function isProgress(v: unknown): v is Progress {
+	if (!v || typeof v !== 'object') return false;
+	const p = v as Record<string, unknown>;
+	return p.reader === FACTS_READER && (p.after === null || typeof p.after === 'number') && isTexts(p.retry) && isTexts(p.failed) && isTexts(p.failedTwice);
+}
+
+/**
+ * The once-per-reader pass over stored notes (see the banner). The vault calls `step` from `tick`, so every
+ * request and alarm moves it on, and asks `pending` for its alarm.
+ */
+export class FactsReread {
+	/** This object read every note there was (or stopped the pass): no later step reads the database again. */
+	private finished = false;
+	/** This object already took the failures earlier objects listed (or found none to take). */
+	private retried = false;
+
+	/**
+	 * @param readNote - reads one live note's facts again, as after an edit; may throw (the note is then listed
+	 *   as failed); a note that is gone or no longer live reads as unchanged
+	 */
+	constructor(
+		private readonly sql: Sql,
+		private readonly readNote: (fileId: string) => NoteReread
+	) {}
+
+	/** Whether a step still has work: the alarm then comes at once. */
+	pending(): boolean {
+		return !this.finished;
+	}
+
+	/**
+	 * @description Reads the next batch of notes again (`readBatch`). Never throws: it runs before every request,
+	 *   which must go on whatever happens here.
+	 * @returns how many notes' facts changed (the caller then closes what is now hidden, and tells devices)
+	 */
+	step(): number {
+		if (this.finished) return 0;
+		const tally = { changed: 0 };
+		try {
+			this.readBatch(tally);
+		} catch (e) {
+			// REPORT: a bug in the pass itself, not in one note (those are caught in `readBatch`). It stops for this
+			// object so that requests go on; notes changed before it stopped are counted, and the next object to
+			// start carries on from the last place kept.
+			console.error("[oxidian-server] reading notes' facts again stopped until the server restarts", e);
+			this.finished = true;
+		}
+		return tally.changed;
+	}
+
+	/**
+	 * Reads at most NOTES_PER_STEP notes, stopping early once past CHARS_PER_STEP; a note whose read throws is
+	 * reported and listed, and the rest go on. Keeps where it got to in `meta`. Counts changed notes in `tally`.
+	 */
+	private readBatch(tally: { changed: number }): void {
+		const progress = this.progress();
+		const kept = JSON.stringify(progress);
+		if (progress.after === null && !this.retried) {
+			progress.retry = [...progress.retry, ...progress.failed];
+			progress.failed = [];
+		}
+		this.retried = true;
+
+		const retrying = progress.after === null;
+		const queue = progress.after === null ? progress.retry.slice(0, NOTES_PER_STEP).map((fileId) => ({ fileId, rid: 0 })) : this.notesAfter(progress.after);
+		let taken = 0;
+		let chars = 0;
+		for (const note of queue) {
+			if (chars >= CHARS_PER_STEP) break;
+			taken++;
+			try {
+				const read = this.readNote(note.fileId);
+				chars += read.chars;
+				if (read.changed) tally.changed++;
+			} catch (e) {
+				// REPORT: a bug with this one note. It keeps the facts it had (its transaction stored nothing) and is
+				// listed, for the next object to try once more when this was the first failure; the others go on.
+				console.error(`[oxidian-server] reading the facts of note ${note.fileId} again failed${retrying ? ' a second time; left as it is' : ''}`, e);
+				const list = retrying ? progress.failedTwice : progress.failed;
+				if (list.length < FAILED_MAX && !list.includes(note.fileId)) list.push(note.fileId);
+			}
+		}
+
+		if (progress.after === null) progress.retry = progress.retry.slice(taken);
+		else progress.after = taken === queue.length && queue.length < NOTES_PER_STEP ? null : queue[taken - 1]!.rid;
+		this.finished = progress.after === null && progress.retry.length === 0;
+		const json = JSON.stringify(progress);
+		if (json !== kept) this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('facts_read', ?)", json);
+	}
+
+	/** The next live notes after `after`, in `files` order. */
+	private notesAfter(after: number): { fileId: string; rid: number }[] {
+		return this.sql
+			.all<{ rid: number; file_id: string }>("SELECT rowid AS rid, file_id FROM files WHERE kind = 'note' AND deleted = 0 AND rowid > ? ORDER BY rowid LIMIT ?", after, NOTES_PER_STEP)
+			.map((r) => ({ fileId: r.file_id, rid: r.rid }));
+	}
+
+	/** The stored progress; a new pass from the first note when none is kept for this reader in the shape written. */
+	private progress(): Progress {
+		const fresh: Progress = { reader: FACTS_READER, after: 0, retry: [], failed: [], failedTwice: [] };
+		const stored = this.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'facts_read'")[0]?.value;
+		if (stored === undefined) return fresh;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(stored);
+		} catch (e) {
+			// RECOVER: only `step` writes this, with JSON.stringify. Unreadable, the pass starts over, which changes
+			// nothing for a note already read with this reader.
+			if (e instanceof SyntaxError) return fresh;
+			throw e;
+		}
+		return isProgress(parsed) ? parsed : fresh;
+	}
+}

@@ -464,6 +464,32 @@ describe('downloading', () => {
 		expect(conflicts(laptop)).toEqual([]);
 	});
 
+	test('a placeholder an older release cut elsewhere (at `...`) splices exactly when a line is added to it', async () => {
+		const whole = '---\ntype: inbox\n...\nmore: yes\n---\n- first\n';
+		laptop.fs.put('Lib/Old.md', whole);
+		await world.settle();
+		// Today's head runs to the line starting `---`, as Obsidian's frontmatter does.
+		expect(phone.fs.text('Lib/Old.md')).toBe('---\ntype: inbox\n...\nmore: yes\n---\n');
+		// As the previous release placed it: cut at its `...` line, which is the agreed text.
+		const id = (await laptop.engine.api.snapshot()).files.find((f) => f.path === 'Lib/Old.md')!.fileId;
+		const old = '---\ntype: inbox\n...\n';
+		await phone.store.set(`text:${id}`, old);
+		phone.fs.put('Lib/Old.md', old + '- captured on the phone\n');
+		await world.settle();
+		expect(laptop.fs.text('Lib/Old.md')).toBe(whole + '- captured on the phone\n');
+		expect(conflicts(laptop)).toEqual([]);
+	});
+
+	test('a property set on the empty placeholder of a note with no frontmatter goes above its body', async () => {
+		laptop.fs.put('Lib/Plain.md', 'just text\n');
+		await world.settle();
+		expect(phone.fs.text('Lib/Plain.md')).toBe('');
+		phone.fs.put('Lib/Plain.md', '---\nstatus: done\n---\n');
+		await world.settle();
+		expect(laptop.fs.text('Lib/Plain.md')).toBe('---\nstatus: done\n---\njust text\n');
+		expect(conflicts(laptop)).toEqual([]);
+	});
+
 	test('a line added under a body without a final line break gets a line of its own', async () => {
 		laptop.fs.put('Lib/Inbox2.md', '---\ntype: inbox\n---\n- first');
 		await world.settle();

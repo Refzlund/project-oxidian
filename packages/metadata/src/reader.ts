@@ -30,8 +30,31 @@ const EMPTY = (hasCode: boolean): Result<FileFacts, ParseError> => ({
 	value: { properties: {}, tags: [], links: [], embeds: [], hasCode },
 });
 
+/**
+ * A copy of a state to read on from. One stored before frontmatter was read as YAML (`v` 1) is the same but for an
+ * open frontmatter, which it held as parsed lines rather than text: with one open, or about to open, it can't go on,
+ * and reads as too large (failing closed until the note is read again from its start).
+ */
+function resumable(start: ParserState): ParserState {
+	const st = structuredClone(start);
+	if ((st.v as number) !== 1) return st;
+	st.v = 2;
+	if (st.fm || st.probe) {
+		st.fm = null;
+		st.probe = null;
+		st.failed ??= 'frontmatter';
+	}
+	return st;
+}
+
+/**
+ * @description A reader of one file's facts, fed in pieces. Notes are read as Obsidian reads them; canvases as JSON;
+ *   other files have none (a `.js` file holds code).
+ * @param path - the file's path: its extension says how to read it
+ * @param start - where a previous reader of the text before this one ended (its `endState`); START for a whole file
+ */
 export function createFactsReader(path: string, start: ParserState = START): FactsReader {
-	const st: ParserState = structuredClone(start);
+	const st = resumable(start);
 	const kind = kindOf(path);
 	if (kind === 'md') {
 		const acc = new Acc();

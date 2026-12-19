@@ -232,15 +232,26 @@ test('add-note and ink write wherever the person may, as their Obsidian would, a
 	await world.settle();
 });
 
-test('set-properties refuses a note whose frontmatter it cannot read (a nested map), and leaves it as it was', async () => {
+test('set-properties edits beside a nested map, and refuses an edit that would break the YAML, leaving the note as it was', async () => {
 	const original = '---\nStart: 2026-12-05T10:00\nPlace:\n  city: Aarhus\n  street: Banegårdspladsen\nTags: [x]\n---\nBody\n';
 	laptop.fs.put('Calendar/Nested.md', original);
 	await world.settle();
 	const nested = (await fileOf(laptop, 'Calendar/Nested.md'))!;
+	// Taking out `Place:` alone would leave its lines orphaned, and Obsidian would show no properties at all.
 	expect((await command({ t: 'set-properties', fileId: nested.fileId, remove: ['Place'] })).body).toEqual({ error: 'bad-request' });
-	expect((await command({ t: 'set-properties', fileId: nested.fileId, set: { Start: '2026-12-06T10:00' } })).body).toEqual({ error: 'bad-request' });
 	await world.settle();
 	expect(laptop.fs.text('Calendar/Nested.md')).toBe(original);
+	expect((await command({ t: 'set-properties', fileId: nested.fileId, set: { Start: '2026-12-06T10:00' } })).body).toEqual({ fileId: nested.fileId });
+	await world.settle();
+	expect(laptop.fs.text('Calendar/Nested.md')).toBe(original.replace('2026-12-05T10:00', '2026-12-06T10:00'));
+	// A note whose frontmatter isn't YAML is refused, untouched.
+	const broken = '---\nStart: 2026-12-05T10:00\nStart: 2026-12-07T10:00\n---\nBody\n';
+	laptop.fs.put('Calendar/Broken.md', broken);
+	await world.settle();
+	const brokenFile = (await fileOf(laptop, 'Calendar/Broken.md'))!;
+	expect((await command({ t: 'set-properties', fileId: brokenFile.fileId, set: { Start: '2026-12-06T10:00' } })).body).toEqual({ error: 'bad-request' });
+	await world.settle();
+	expect(laptop.fs.text('Calendar/Broken.md')).toBe(broken);
 });
 
 test('Ink notes come with their text up to 256 KB; other notes keep the 64 KB limit', async () => {

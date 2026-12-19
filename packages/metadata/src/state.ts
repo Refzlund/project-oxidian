@@ -2,13 +2,20 @@ import type { FileFacts } from '@oxidian/protocol';
 
 export type { FileFacts };
 
-export type ParseError = { error: 'frontmatter' | 'unknown'; message: string };
+/**
+ * Why a file's facts couldn't be read.
+ * - `frontmatter`: its properties couldn't be read. With `facts`, the frontmatter isn't valid YAML, or is YAML but
+ *   not a mapping (a text, a list), and `facts` is the rest of the note read as Obsidian reads such a note: no
+ *   properties, its tags, links and embeds. Without, the frontmatter is too large to read (FM_SIZE_MAX), and
+ *   nothing was read.
+ * - `unknown`: a link or tag too long to read, or a canvas that isn't JSON.
+ */
+export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; facts?: FileFacts };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */
 export const LIMIT = 4096;
-/** Longest frontmatter line, and the whole frontmatter, in UTF-16 units. */
-export const FM_LINE_MAX = 65536;
+/** Longest frontmatter read, in UTF-16 units; also the longest its properties may be, as JSON. */
 export const FM_SIZE_MAX = 1 << 20;
 /** Longest canvas file the reader buffers. */
 export const CANVAS_MAX = 64 << 20;
@@ -96,32 +103,37 @@ export interface FenceState {
 	run: number;
 }
 
+/**
+ * An open frontmatter: everything after its opening line read so far. It is read as YAML only once it closes,
+ * since YAML can't be read a line at a time; FM_SIZE_MAX bounds what is held.
+ */
 export interface FmState {
-	props: Record<string, unknown>;
-	/** The frontmatter line read so far. */
+	/** The whole lines read so far, each with its line break as `\n`. */
+	text: string;
+	/**
+	 * The current line so far: a line starting `---` closes the frontmatter. Held apart so that test reads three
+	 * characters, never the whole text (a string built a character at a time is flattened by every read of it).
+	 */
 	line: string;
-	size: number;
-	/** The last key whose value was empty or a block scalar. */
-	key: string | null;
-	mode: 'none' | 'list' | 'block';
-	/** Block scalar header, e.g. `|` or `>-`. */
-	style: string;
-	indent: number;
-	lines: string[];
 }
 
-/** Everything the reader knows between two pieces of text. Plain data: safe to JSON. */
+/**
+ * Everything the reader knows between two pieces of text. Plain data: safe to JSON.
+ * → NOTE: `v` 2 holds an open frontmatter as text (FmState). A stored `v` 1 state resumes only where no frontmatter
+ *   is open or about to open (reader.ts, `resumable`).
+ */
 export interface ParserState {
-	v: 1;
-	/** Nothing has been read yet: frontmatter may start here. */
+	v: 2;
+	/** Nothing has been read yet: a BOM, then frontmatter, may start here. */
 	start: boolean;
+	/** `frontmatter`: too large to read. `unknown`: a link or tag too long to read, or a canvas too large. */
 	failed: null | 'frontmatter' | 'unknown';
 	/** A high surrogate waiting for its pair. */
 	hi: string;
 	/** The last character was `\r`: a `\n` next is part of the same line break. */
 	cr: boolean;
-	/** Dashes and spaces read on the first line, which may open frontmatter. */
-	probe: { n: number; sp: number } | null;
+	/** Dashes read on the first line, which may open frontmatter. */
+	probe: { n: number } | null;
 	fm: FmState | null;
 	line: LineState;
 	fence: FenceState | null;
@@ -157,7 +169,7 @@ export const newInline = (): InlineState => ({
 export const newLine = (): LineState => ({ ls: true, lead: 0, fch: '', run: 0, blank: true });
 
 export const newState = (): ParserState => ({
-	v: 1,
+	v: 2,
 	start: true,
 	failed: null,
 	hi: '',
