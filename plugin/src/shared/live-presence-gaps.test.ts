@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { handClock } from '../testing/hand-clock'
-import { DRAFT_FIELD, type Draft } from './live-view'
+import { DRAFT_FIELD, MOTION_FIELD, type Draft } from './live-view'
 import { draftTimeoutMs, PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
 
 /*
@@ -119,6 +119,38 @@ describe('playing back everyone in a note', () => {
 		clock.advance(playoutMs + 50)
 		expect(playoutMs + 50).toBeLessThan(draftTimeoutMs)
 		expect(last).toEqual([3])
+		playback.stop()
+	})
+
+	test('a frame the view throws on, for no draft’s sake, stops no playback: frames go on to the last sample (M28)', () => {
+		const own = awareness()
+		const other = awareness()
+		const clock = handClock()
+		let failing = 0
+		const played: number[] = []
+		const playback = new PeerPlayback(
+			own,
+			(frames) => {
+				if (failing > 0) {
+					failing--
+					throw new Error('the view broke on something of its own')
+				}
+				played.push(frames[0]?.point?.[0] ?? -1)
+			},
+			clock
+		)
+		other.setLocalState({ user: { name: 'Basia', color: '#00ff00' }, [MOTION_FIELD]: { seq: 1, at: 0, samples: [[0, 0], [100, 100]] } })
+		arrive(own, other)
+		clock.advance(playoutMs + 40)
+		// (The premise: mid-playback, the pointer under way.)
+		const mid = played.at(-1)!
+		expect(mid).toBeGreaterThan(0)
+		expect(mid).toBeLessThan(100)
+		// The next frame throws, and so does its retry (no draft to leave out): the throw reaches the frame's caller.
+		failing = 2
+		expect(() => clock.advance(16)).toThrow('the view broke')
+		clock.advance(300)
+		expect(played.at(-1)).toBe(100)
 		playback.stop()
 	})
 })
