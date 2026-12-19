@@ -326,6 +326,8 @@ const ROWS: [source: string, expected: string][] = [
 	['note.Meta.keys()', 'List:a, B'],
 	['note.Meta.values()', 'List:1, x'],
 	['note.Meta.map(value)', 'List:1, x'],
+	// Raw, as stored: a property's date text is text here, until something reads the property itself.
+	['note.values()[4]', 'String:2026-12-09T18:30'],
 	['note.Meta.filter(key == "a")', 'Object:{"a":"1"}'],
 	['note.Meta.b', 'String:x'],
 	['note.Meta["B"]', 'String:x'],
@@ -393,6 +395,8 @@ const ROWS: [source: string, expected: string][] = [
 	// JavaScript's month overflow: 31 February is 3 March.
 	['date("2026-01-31") + "1M"', 'Date:2026-03-03'],
 	['date("2024-02-29") + "1y"', 'Date:2025-03-01'],
+	// Months before days: 31 January, a month on, is 3 March, and a day after that.
+	['date("2026-01-31") + "P1M1DT"', 'Date:2026-03-04'],
 	['today() + "2h"', 'Date:2026-12-09T02:00:00'],
 	['today() - "1w"', 'Date:2026-12-02'],
 	['today() + "x"', 'String:2026-12-09x'],
@@ -453,6 +457,9 @@ const ROWS: [source: string, expected: string][] = [
 	['note.For.asFile().path', 'String:Info/People/Malte Arthur Refslund.md'],
 	['note.For.asFile().properties.Born.year', 'Number:1990'],
 	['note.For.linksTo(file("Malte Arthur Refslund"))', 'Boolean:true'],
+	// The text as written, `#…` and all: no file is named that.
+	['link("Malte Arthur Refslund#Born").linksTo(file("Malte Arthur Refslund"))', 'Boolean:false'],
+	['link("Malte Arthur Refslund#Born").asFile().path', 'String:Info/People/Malte Arthur Refslund.md'],
 	['note.For == "[[Malte Arthur Refslund]]"', 'Boolean:true'],
 	['note.For == file("Malte Arthur Refslund")', 'Boolean:true'],
 	// Text against a link compares with the link's text, from the text's side.
@@ -520,6 +527,41 @@ describe('what the server needs to know, and is unsure without', () => {
 		expect(value('note.For.asFile().properties', { vault: vaultOf([DINNER, unread]) })).toBe('unsure');
 		expect(value('note.For.asFile().name', { vault: vaultOf([DINNER, unread]) })).toBe('String:Malte Arthur Refslund');
 	});
+	test("a note whose facts the server can't trust, matched itself: its path answers, nothing read from it does", () => {
+		const lost = file(
+			'Calendar/Lost.md',
+			{ properties: { Start: '2026-12-09' }, tags: ['x'], links: ['Barbara'] },
+			{ unread: true, text: () => '---\nStart: 2026-12-09\n---\n#x [[Barbara]]\n' }
+		);
+		const facts = ['note.Start', 'Start', 'note', 'note.keys()', 'file.properties', 'file.hasProperty("Start")', 'file.tags.isEmpty()', 'file.hasTag("x")', 'file.links.isEmpty()', 'file.hasLink("Barbara")', 'file.embeds.isEmpty()'];
+		for (const leaf of facts) expect({ leaf, got: value(leaf, { at: lost }) }).toEqual({ leaf, got: 'unsure' });
+		// The premise: the same facts, trusted, answer every one of those.
+		for (const leaf of facts) expect({ leaf, got: value(leaf, { at: { ...lost, unread: false } }) }).not.toEqual({ leaf, got: 'unsure' });
+		expect(value('file.name', { at: lost })).toBe('String:Lost');
+		expect(value('file.path', { at: lost })).toBe('String:Calendar/Lost.md');
+		expect(value('file.folder', { at: lost })).toBe('String:Calendar');
+		expect(value('file.ext', { at: lost })).toBe('String:md');
+		expect(value('file.inFolder("Calendar")', { at: lost })).toBe('Boolean:true');
+	});
+	test("an unread file that isn't a note: it has no properties or tags in Obsidian either, so those still answer", () => {
+		const board = file('Boards/Plan.canvas', {}, { unread: true });
+		expect(value('note.Start', { at: board })).toBe('Null:null');
+		expect(value('Start', { at: board })).toBe('Null:null');
+		expect(value('file.tags.contains("x")', { at: board })).toBe('Boolean:false');
+	});
+	test('a lenient filter on an unread note: answered by its path, else counted every way', () => {
+		const lost = file('Calendar/Lost.md', { properties: { Start: '2026-12-09' } }, { unread: true });
+		const match = (source: unknown) => {
+			const ast = parseFilter(source, 'subscription', { lenient: true });
+			if (!ast.ok) throw new Error(ast.error.error);
+			return matchesLenient(ast.value, lost, { now: NOW, zoneOffset: 60, vault: VAULT });
+		};
+		expect(match('file.inFolder("Calendar")')).toEqual({ value: true, thrown: [] });
+		expect(match('file.inFolder("Nowhere")')).toEqual({ value: false, thrown: [] });
+		expect(match({ and: ['file.inFolder("Calendar")', 'note.Start == "2026-12-10"'] })).toEqual({ value: true, thrown: ['note.Start == "2026-12-10"'] });
+		// Obsidian stops at the first part, so the unsure one is never reached.
+		expect(match({ and: ['file.inFolder("Nowhere")', 'note.Start == "2026-12-10"'] })).toEqual({ value: false, thrown: [] });
+	});
 	test('a date-time with a zone the browser may read differently, or a date out of range', () => {
 		expect(value('date("2026-12-09T10:00+0100")')).toBe('unsure');
 		expect(value('date("2026-02-30")')).toBe('unsure');
@@ -546,6 +588,33 @@ describe('daylight saving, in the reader\'s zone', () => {
 	});
 	test('a summer date-time with a zone is read through the summer offset', () => {
 		expect(value('date("2026-07-01T10:00Z").hour', spring)).toBe('Number:12');
+	});
+	test('a time in the repeated hour is the earlier of the two, as JavaScript reads it', () => {
+		// Sunday 25 October 2026: at 03:00 summer time the clocks go back to 02:00, so 02:30 comes twice.
+		const autumn = { now: Date.UTC(2026, 9, 24, 12), offsetAt: copenhagen };
+		expect(value('date("2026-10-25T02:30").timestamp', autumn)).toBe(`Number:${Date.UTC(2026, 9, 25, 0, 30)}`);
+	});
+});
+
+describe('names Obsidian reads in its own way', () => {
+	test('a property named tags in any letter case holds tags', () => {
+		const shouting = file('Calendar/Plan.md', { properties: { TAGS: ['a', 'b'] } });
+		expect(value('note.TAGS.toString()', { at: shouting })).toBe('String:#a, #b');
+		expect(value('note.TAGS[0].matches("A")', { at: shouting })).toBe('Boolean:true');
+	});
+	test('a tags list with an empty item: Obsidian fails as it makes the tags, so it leaves the note out', () => {
+		const holed = file('Calendar/Plan.md', { properties: { tags: ['a', null], Tags2: ['a', null] } });
+		expect(value('note.tags.isEmpty()', { at: holed })).toBe('throws');
+		expect(value('note.tags', { at: holed })).toBe('throws');
+		// Only a key named tags: any other list keeps its empty item.
+		expect(value('note.Tags2.length', { at: holed })).toBe('Number:2');
+	});
+	test('a folder is compared in its composed form, the path as it is', () => {
+		const composed = file('Caf\u00e9/Menu.md');
+		const decomposed = file('Cafe\u0301/Menu.md');
+		expect(value('file.inFolder("Cafe\u0301")', { at: composed })).toBe('Boolean:true');
+		expect(value('file.inFolder("Caf\u00e9")', { at: composed })).toBe('Boolean:true');
+		expect(value('file.inFolder("Cafe\u0301")', { at: decomposed })).toBe('Boolean:false');
 	});
 });
 
@@ -597,6 +666,16 @@ describe('a link resolves only to files the reader may see', () => {
 	const asReader = vaultOf(everything, [HIDDEN_TWIN.path, SECRET.path]);
 	const withoutThem = vaultOf([DINNER, MALTE, BARBARA, FAMILY_BASE]);
 
+	test("a `./` or `../` link is read from the linking note's folder", () => {
+		const plans = vaultOf([DINNER, file('Calendar/Plan.md'), file('Plan.md'), file('Info/Plan.md')]);
+		const from = (path: string, target: string) => ({ at: note(path, { properties: { Up: `[[${target}]]` } }), vault: plans });
+		// The premise: without them, a path as written from the vault's root wins over the note's own folder.
+		expect(value('note.Up.asFile().path', from('Calendar/Dinner.md', 'Plan'))).toBe('String:Plan.md');
+		expect(value('note.Up.asFile().path', from('Calendar/Dinner.md', './Plan'))).toBe('String:Calendar/Plan.md');
+		expect(value('note.Up.asFile().path', from('Calendar/Week/Day.md', '../Plan'))).toBe('String:Calendar/Plan.md');
+		expect(value('note.Up.asFile().path', from('Calendar/Week/Day.md', './../Plan'))).toBe('String:Calendar/Plan.md');
+		expect(value('note.Up.asFile().path', from('Calendar/Week/Day.md', '../../Plan'))).toBe('String:Plan.md');
+	});
 	test('outside the linking note\'s folder the shortest path wins; a tie is unsure, as only the device knows its order', () => {
 		const twins = (...paths: string[]) => vaultOf([DINNER, ...paths.map((p) => file(p))]);
 		expect(value('link("Twin").asFile().path', { vault: twins('Long/Twin.md', 'A/Twin.md') })).toBe('String:A/Twin.md');

@@ -198,13 +198,13 @@ export const SubscriptionSchema = v.object({
 	 * expressions, links compared by the files they lead to, formulas and `this` with `base`). A leaf the server
 	 * can't answer as Obsidian would for some file (one it can't parse, `image()`, `file.ctime`, `file.backlinks`,
 	 * a note's `file.mtime` or `file.size`, an unknown function a plugin may add, links Obsidian reads
-	 * differently, one needing more work than the server allows…), an empty group, and a `not` of a lone `not` of
-	 * several parts count as true, or as false where that keeps more notes; a leaf Obsidian itself fails on (a
-	 * formula that refers to itself) leaves the note out, as Obsidian does. Built so the answer holds every note
-	 * the view shows in Obsidian 1.15.1, and maybe more; a difference between the server's reading of a note and
-	 * Obsidian's that the server doesn't know of can still leave one out, and so is a note the server could not
-	 * read at all (a frontmatter too large or too deeply nested to read). The answer lists what it couldn't answer
-	 * (`skipped`).
+	 * differently, one reading a note the server couldn't read, one needing more work than the server allows…),
+	 * an empty group, and a `not` of a lone `not` of several parts count as true, or as false where that keeps more
+	 * notes; a leaf Obsidian itself fails on (a formula that refers to itself) leaves the note out, as Obsidian
+	 * does. A note the server couldn't read (a frontmatter too large to read, say) is still matched by its path.
+	 * Built so the answer holds every note the view shows in Obsidian 1.15.1, and maybe more; a difference between
+	 * the server's reading of a note and Obsidian's that the server doesn't know of can still leave one out. The
+	 * answer lists what it couldn't answer (`skipped`).
 	 * Absent or false: strict, as before, where such a filter is refused. Older servers drop the key and stay strict.
 	 */
 	lenient: v.optional(v.boolean()),

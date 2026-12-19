@@ -299,16 +299,17 @@ function isUrlText(text: string): boolean {
 }
 
 /**
- * How Obsidian types a note's property values (and the items and fields inside them): a `tags` key's text or
- * texts are tags; other text is a link (`[[x]]`), a web address, a date, or text, in that order.
+ * How Obsidian types a note's property values (and the items and fields inside them): a `tags` key's (in any letter
+ * case) text or texts are tags; other text is a link (`[[x]]`), a web address, a date, or text, in that order.
  * @param sourcePath - the note's path: its links resolve from there
  */
 export function frontmatterTyper(sourcePath: string, env: BasesEnv): Typer {
 	const typer: Typer = (key, raw) => {
 		if (typeof key === 'string' && key.toLowerCase() === 'tags') {
 			if (Array.isArray(raw) && raw.every((t) => t === null || t === undefined || typeof t === 'string')) {
-				// Obsidian fails on an empty item while making the tags; whether it throws or skips is the device's.
-				if (raw.some((t) => t === null || t === undefined)) return unsure('a tags list with an empty item');
+				// Obsidian takes such a list as tags too, then fails on the empty item as it makes it a tag (it reads its
+				// first character): reading the property always throws, and its view leaves the note out.
+				if (raw.some((t) => t === null || t === undefined)) return obsidianThrows('a tags list with an empty item');
 				return new TagListValue(raw as string[]);
 			}
 			if (typeof raw === 'string') return new TagListValue([raw]);

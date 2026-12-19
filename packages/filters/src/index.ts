@@ -249,8 +249,11 @@ const ANY = TRUE | FALSE | THROWS;
  *   → NOTE: the rules were read from Obsidian 1.15.1's code, and a later Obsidian may change them. Where the
  *     server knows its reading of a note differs from Obsidian's (some links: bases/note-facts.ts), it answers
  *     what can't differ or is unsure; a difference it doesn't know of can still drop a file Obsidian shows.
- *   → GOTCHA: a note whose facts the server could not read at all (a frontmatter too large or too deeply nested
- *     to read) is left out of every subscription, lenient ones too, and is not listed in `skipped`.
+ *   → NOTE: a note whose facts the caller can't trust (`file.unread`: the server couldn't read them, or an older
+ *     reader did) is matched by its path alone: every leaf reading its properties, tags or links is unsure. The
+ *     server reads no facts from a note whose frontmatter is over 2^20 characters long, nested more than 256
+ *     deep or holds more than 200 anchors and aliases, or whose properties come to over 2^20 characters of JSON;
+ *     nor, mostly, from one with a link or tag over 4096 characters (@oxidian/metadata).
  * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base), `offsetAt`,
  *   and `work` (a batch's shared budget)
  * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call)

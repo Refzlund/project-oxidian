@@ -60,7 +60,7 @@ const RUNNING = Symbol('running');
 
 /** One file as a filter or formula sees it: its properties, its fields, and the base's formulas worked out for it. */
 export class Entry implements Scope {
-	readonly note: ObjectValue;
+	private readonly note: ObjectValue;
 	readonly implicit: FileValue;
 	private readonly formulaValues = new Map<string, BValue | typeof RUNNING>();
 
@@ -77,14 +77,22 @@ export class Entry implements Scope {
 			case 'this':
 				return this.ctx.thisValue();
 			case 'note':
-				return this.note;
+				return this.properties();
 			case 'file':
 				return this.implicit;
 			case 'formula':
 				return new FormulasValue(this);
 		}
-		if (this.file.unread) unsure("a note whose properties the server couldn't read");
-		return this.note.getInsensitive(name);
+		return this.properties().getInsensitive(name);
+	}
+
+	/**
+	 * Its properties, as `note` and a name alone read them: none for a file that isn't a note, as in Obsidian.
+	 * @throws FilterEvalError for a note whose facts the server can't trust (FilterFile.unread)
+	 */
+	private properties(): ObjectValue {
+		if (this.file.unread && this.implicit.ext() === 'md') unsure("a note whose properties the server couldn't read");
+		return this.note;
 	}
 
 	/**
