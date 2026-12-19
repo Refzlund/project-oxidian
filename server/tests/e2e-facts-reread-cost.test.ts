@@ -82,3 +82,18 @@ test('a step whose notes changed only their reader stamp stores the stamp, tells
 	expect(queries.all + queries.run).toBeLessThan(NOTES * 20);
 	expect(ms).toBeLessThan(2000);
 });
+
+test('subscriptions hear of a note whose facts gained only their reader stamp: a lenient view stops reading it as unread', async () => {
+	const db = inside().sql;
+	db.run("UPDATE files SET facts = json_remove(facts, '$.reader') WHERE kind = 'note'");
+	const paths = (items: { path: string }[]) => items.map((i) => i.path).sort();
+	// Facts from another reader read as unread: unsure of `n`, a lenient view shows every note.
+	const first = await laptop.engine.api.subscribe({ id: 'n0', filter: 'file.inFolder("Notes") && note["n"] == 0', props: ['n'], lenient: true });
+	expect(first.items.length).toBe(NOTES);
+
+	db.run("DELETE FROM meta WHERE key = 'facts_read'");
+	Object.assign(inside().factsReread, { finished: false, retried: false });
+	while (inside().factsReread.pending()) inside().factsReread.step();
+	const after = await laptop.engine.api.subscription('n0');
+	expect(paths(after.items)).toEqual(['Notes/N0.md']);
+});

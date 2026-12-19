@@ -617,9 +617,10 @@ export class Sharing {
 		// → GOTCHA: SQLite's LIKE, GLOB, instr, substr and length all stop at a NUL, so `LIKE '%' || NUL || path` was
 		//   `LIKE '%'`: every embed pointed at every attachment its owner has. Keys are compared here with `=` (which
 		//   compares every byte) or read into JavaScript, never with those.
+		// Only notes end `.md` (paths.ts classifyPath), and one kept as a whole file is still a note.
 		if (target.endsWith('.md')) return [];
 		const exact = this.sql.all<{ file_id: string }>(
-			"SELECT file_id FROM files WHERE deleted = 0 AND kind = 'blob' AND owner = ? AND path_key IN (?, ?)",
+			"SELECT file_id FROM files WHERE deleted = 0 AND owner = ? AND path_key IN (?, ?)",
 			owner,
 			'\u0000' + target,
 			`${owner}\u0000`.toLowerCase() + target
@@ -628,13 +629,13 @@ export class Sharing {
 		// Narrowed on `path` (no NUL in it) by the end of the name (`asciiTail`), then matched exactly.
 		const tail = asciiTail(target).replace(/[%_\\]/g, (c) => '\\' + c);
 		const named = this.sql
-			.all<{ file_id: string; owner: string; kind: string; path_key: string }>(
-				"SELECT file_id, owner, kind, path_key FROM files WHERE deleted = 0 AND lower(path) LIKE ? ESCAPE '\\'",
+			.all<{ file_id: string; owner: string; path_key: string }>(
+				"SELECT file_id, owner, path_key FROM files WHERE deleted = 0 AND lower(path) LIKE ? ESCAPE '\\'",
 				'%' + tail
 			)
 			.filter((f) => keyName(f.path_key) === target);
 		const only = named.length === 1 ? named[0]! : null;
-		return only && only.owner === owner && only.kind === 'blob' ? [only.file_id] : [];
+		return only && only.owner === owner ? [only.file_id] : [];
 	}
 
 	private row(fileId: string, person: string): AccessRow | null {

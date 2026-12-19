@@ -49,6 +49,17 @@ test('a bare name that one file has points at it, written in any case, letters b
 	expect(sentText(world, basia)).not.toContain('zzodegaard-bytes');
 });
 
+test('a bare name points at the one file of that name, not at one whose name only ends the same', async () => {
+	arthur.fs.put('Private/secret.png', 'PNG zzsecret-bytes');
+	arthur.fs.put('Other/topsecret.png', 'PNG zztopsecret-bytes');
+	arthur.fs.put('Secrets.md', '---\nprivate: true\n---\n![[secret.png]]\n');
+	await world.settle();
+	expect(embeddedEver('Private/secret.png')).toBe(1);
+	expect(embeddedEver('Other/topsecret.png')).toBe(0);
+	expect(basia.fs.files.has('Private/secret.png')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('zzsecret-bytes');
+});
+
 test('a bare name found through a capital that lower-cases to ASCII (the Kelvin sign) still points at its file', async () => {
 	// `\u212Aey.png` lower-cases to `key.png` in JavaScript, but SQLite's lower leaves the sign as it is.
 	arthur.fs.put('Private/\u212Aey.png', 'PNG zzkelvin-bytes');
