@@ -100,7 +100,14 @@ export function fakeVault() {
 			emit('modify', file)
 		}
 	}
-	const app = { vault, metadataCache: { fileToLinktext: (file: FakeFile) => file.name } }
+	// (Obsidian's device-local storage: kept while the vault object lives, as across a PDF closed and opened again.)
+	const local = new Map<string, unknown>()
+	const app = {
+		vault,
+		metadataCache: { fileToLinktext: (file: FakeFile) => file.name },
+		loadLocalStorage: (key: string) => local.get(key) ?? null,
+		saveLocalStorage: (key: string, value: unknown) => void (value == null ? local.delete(key) : local.set(key, value))
+	}
 	return {
 		app,
 		pdf: (path: string) => {

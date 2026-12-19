@@ -1225,6 +1225,72 @@ describe('a companion in parts, and live binding', () => {
 		await b.store.close(big)
 	})
 
+	for (const order of ['the joined main note reaches B first', 'B’s changed part reaches A first', 'both cross'] as const) {
+		test(`an annotation edited on both sides before a join ends as the joined main note has it, on both devices (${order}); B writes no part`, async () => {
+			const { net, a, b, want, stale, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
+			const wroteBefore = b.vault.writes.length
+			if (order === 'B’s changed part reaches A first') {
+				carry(b, a, changedParts)
+				await settled(a, b)
+				await net.quiet()
+				carry(a, b, [notePath])
+			} else if (order === 'both cross') {
+				carry(b, a, changedParts)
+				carry(a, b, [notePath])
+			} else carry(a, b, [notePath])
+			await settled(a, b)
+			await b.store.flush()
+			await settled(a, b)
+			expect(b.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
+			// Sync keeps B's changed part (once: it reaches A, if it hasn't) and removes its unchanged one; the main
+			// notes go round. Then A, having settled the returned part, writes it, and its notes reach B.
+			if (order === 'the joined main note reaches B first') carry(b, a, changedParts)
+			carry(a, b, partPaths.filter((path) => !changedParts.includes(path)))
+			await settled(a, b)
+			await net.quiet()
+			carry(b, a, [notePath])
+			await settled(a, b)
+			await net.quiet()
+			await a.store.flush()
+			await settled(a, b)
+			await net.quiet()
+			carry(a, b, [notePath, ...partPaths])
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+			for (const side of [a, b]) {
+				const held = byId(side)
+				expect(held.get('s68')).toMatchObject({ color: '#0000aa' })
+				expect(want.filter((id) => !held.has(id))).toEqual([])
+				expect([...held.keys()].filter((id) => !want.includes(id)).every((id) => stale.has(id))).toBe(true)
+			}
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
+
+	test('the same with A closing the PDF and opening it again before B’s part comes back: what its join emptied is remembered on the device', async () => {
+		const { net, a: first, b, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
+		carry(first, b, [notePath])
+		await settled(first, b)
+		await first.store.close(big)
+		const a = await device(net.a, {}, first)
+		carry(b, a, changedParts)
+		carry(a, b, partPaths.filter((path) => !changedParts.includes(path)))
+		await settled(a, b)
+		await net.quiet()
+		await a.store.flush()
+		await settled(a, b)
+		await net.quiet()
+		carry(a, b, [notePath, ...partPaths])
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		for (const side of [a, b]) expect(byId(side).get('s68')).toMatchObject({ color: '#0000aa' })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
 	test('an annotation edited on both sides before a join: on its arrival the joiner’s edit, moved into the joined main note, stands as ever', async () => {
 		const { a, b } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
 		expect(byId(b).get('s68')).toMatchObject({ color: '#00ff00' })

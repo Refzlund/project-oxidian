@@ -1,5 +1,5 @@
 import { annotationLine, companionPathFor, emptyCompanion } from './companion'
-import { sameJson } from './merge'
+import { canonical, sameJson } from './merge'
 import type { Annotation, Companion } from './types'
 
 /*
@@ -292,6 +292,43 @@ export function keepEditsOverMoves(
 	const pick = (annotation: Annotation) => mine.get(annotation.id) ?? annotation
 	const all = allOf(result).map(pick)
 	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, kept: true }
+}
+
+/** A short fingerprint of an annotation as written, its fields in any order (FNV-1a over its JSON): alike copies print alike. */
+export function annotationPrint(annotation: Annotation): string {
+	const json = canonical(annotation)
+	let hash = 0x811c9dc5
+	for (let i = 0; i < json.length; i++) hash = Math.imul(hash ^ json.charCodeAt(i), 0x01000193) >>> 0
+	return hash.toString(36) + json.length.toString(36)
+}
+
+/** The prints of what a note held, by annotation id (`annotationPrint`). */
+export const notePrints = (note: Companion): Record<string, string> => Object.fromEntries(allOf(note).map((annotation) => [annotation.id, annotationPrint(annotation)]))
+
+/**
+ * A part this device's own join emptied has come back (sync kept another device's change to it). An annotation that
+ * device and this one each changed since the part was agreed (`prints`: its copies then) takes the main note's copy,
+ * the one the joined main note gave everyone; any other keeps what the part's change made of it.
+ * → NOTE: without it, the other device kept the main note's copy and this one took the part's: each ended with the
+ *   other's edit.
+ * @param result - the companion after the part's change (`withNoteChange`)
+ * @param returned - what the part holds now
+ * @param main - what the main note holds
+ * @param prints - the part's copies as agreed when the join emptied it
+ * @returns `result` with those annotations settled, and whether any was
+ */
+export function settleReturnedPart(result: Companion, returned: Companion, main: Companion, prints: Readonly<Record<string, string>>): { companion: Companion; settled: boolean } {
+	const inMain = new Map(allOf(main).map((annotation) => [annotation.id, annotation]))
+	const mains = new Map<string, Annotation>()
+	for (const theirs of allOf(returned)) {
+		const was = prints[theirs.id]
+		const ours = inMain.get(theirs.id)
+		if (!was || !ours || sameJson(theirs, ours)) continue
+		if (annotationPrint(theirs) !== was && annotationPrint(ours) !== was) mains.set(theirs.id, ours)
+	}
+	if (!mains.size) return { companion: result, settled: false }
+	const all = allOf(result).map((annotation) => mains.get(annotation.id) ?? annotation)
+	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, settled: true }
 }
 
 /** One write of a save: a note, and the companion it is written with. */
