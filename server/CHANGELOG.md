@@ -1,5 +1,30 @@
 # @oxidian/server
 
+## 0.1.37
+
+### Patch Changes
+
+- 4ab7a26: Edits a device hadn't sent yet when a large note's segments were split, joined or rebuilt by another device or the server are moved onto the new segments instead of being lost without a word. Edits to neighbouring lines no longer make a conflict copy; only both devices changing the same line does. A spreadsheet's cells and a drawing's shapes are moved whole lines at a time, prose letter by letter. The server keeps each replaced segment readable for 30 days so a device can merge against it.
+- 828a1e0: New files reach the people you share them with in about a second instead of 30 seconds: notes made with their text (a paste, a template, a PDF's companion note, a drawing, a new spreadsheet) and attachments such as a pasted picture. A note you make empty is still held while you type its name and first words, so there's time to add `Private: true`, even when Oxidian reads it only after you've started typing, and renaming it or moving it to another folder starts the wait again; closing its tab shares it at once (switching it to Reading view, or to another note in the same tab, doesn't), and you can set how long it's held in the sharing settings ("Hold my new notes from others while I type their name": 30 seconds, 5 seconds or off). A pasted picture still waits for the embed in its note, so a picture pasted into a private note is never shown.
+  
+  This needs the server update that comes with this release; until your server has it, new files are held for 30 seconds as before. Devices still on an older Oxidian keep the 30-second hold for the files they make.
+- 52f9cc8: A new note's first text reaches your other devices within about two seconds, instead of the note showing there empty for up to 30 seconds. Later typing is still gathered as before.
+- 907fb04: A file that isn't a note can have a live presence of its own: an awareness with no document, which the server passes on to everyone with the file open who may read it. PDFs use it, so people see each other's pointers in a PDF whether or not it has a companion note yet. The file keeps syncing as a file meanwhile. An older server ignores the request, and nothing else is held up by it.
+- 328d368: Someone who may only read a note can no longer show the others a preview of a change in it. The server now drops what a read-only person has in hand from the presence it passes on, and keeps their name, place, cursor and smooth pointer. Devices running the new drawing previews need this server release for that protection; until it's deployed, the plugin still draws a reader's embed, picture or PDF preview only as an empty box.
+- Updated dependencies [8350d5e]
+- Updated dependencies [4ab7a26]
+- Updated dependencies [828a1e0]
+- Updated dependencies [907fb04]
+  - @oxidian/protocol@0.1.1
+  - @oxidian/content@0.1.1
+  - @oxidian/notes@0.1.1
+  - @oxidian/access@0.1.1
+  - @oxidian/filters@0.1.1
+  - @oxidian/metadata@0.1.1
+  - @oxidian/paths@0.1.1
+  - @oxidian/calendar@0.1.1
+  - @oxidian/drawing@0.1.1
+
 ## 0.1.36
 
 ### Patch Changes
