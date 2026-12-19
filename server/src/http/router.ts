@@ -12,6 +12,7 @@ import {
 	InviteRequest,
 	CancelInviteRequest,
 	ColorRequest,
+	NoteHoldRequest,
 	isBuild,
 	INSTALLER_ASSET,
 	JOIN_CHOICES_PLUGIN,
@@ -251,6 +252,12 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	if (method === 'GET' && rest === 'people') return json(await call('listPeople', p));
+	if (method === 'GET' && rest === 'people/note-hold') return json({ ms: await call('noteHold', p) });
+	if (method === 'POST' && rest === 'people/note-hold') {
+		const req = await body<{ ms: number }>(NoteHoldRequest);
+		await call('setNoteHold', p, req.ms);
+		return json({ ok: true });
+	}
 	if (method === 'POST' && rest === 'people/color') {
 		const req = await body<{ color: string }>(ColorRequest);
 		await call('setColor', p, req.color);
@@ -282,7 +289,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<CommitRequest>(CommitRequest);
 		for (const op of req.ops) if (op.op === 'put' && (await contentHash(op.chunks)) !== op.hash) return fail('bad-hash');
 		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op)));
-		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? 0) });
+		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true) });
 	}
 	if (method === 'GET' && rest === 'changes') {
 		const since = Number(url.searchParams.get('since') ?? 0);

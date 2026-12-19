@@ -173,6 +173,8 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 		const result = results[i];
 		if (!result || !(await r.done(result))) left.push(r.path);
 	}
+	// The attachments are held from others until this device's next mark (see `upload` in blob-sync).
+	if (ready.some((r, i) => r.op.op === 'put' && results[i]?.ok)) ctx.notes.markAfterCommit();
 	return left;
 }
 

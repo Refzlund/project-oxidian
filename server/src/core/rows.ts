@@ -26,6 +26,8 @@ export interface FileRow {
 	/** A new file held until this device's live edits up to `wait_mark` have arrived. */
 	wait_device: string | null;
 	wait_mark: number | null;
+	/** How long this new file is held from others after its owner's last edit (null: `LIMITS.holdMs`). */
+	hold_ms?: number | null;
 }
 
 /** Everyone a file was handed over from, oldest first (a removed admin may have taken over someone else's files). */

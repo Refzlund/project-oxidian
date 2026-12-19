@@ -31,8 +31,8 @@ interface LogRow {
 }
 
 export interface NoteSink {
-	/** Stores a new note's first state (one update, or one per segment) and returns its facts. */
-	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string };
+	/** Stores a new note's first state (one update, or one per segment) and returns its facts, and whether it's empty. */
+	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string; empty?: boolean };
 }
 
 /** The file pipeline: chunks, versions, commits and the numbered log. Runs inside the vault's single thread. */
@@ -280,8 +280,25 @@ export class Files {
 
 	private hold: Hold | null = null;
 
-	private holdNew(fileId: string, scope: string): void {
-		if (this.hold && scope === 'vault') this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', this.hold.device, this.hold.mark, fileId);
+	/**
+	 * How long a new file is held from other people (`hold_ms`), and what it waits for first. Only a note made empty
+	 * is held while typed (its owner's choice, `note_hold`); a note made with its text for `LIMITS.newFileHoldMs`,
+	 * its `Private` having been read from that first upload. An attachment waits first:
+	 * - for its device's live edits up to the commit's marker, when the server hadn't had them yet (as before);
+	 * - else, from a device that marks after its commits (`markAfter`), for that next mark, so an image pasted while
+	 *   the commit was on its way waits for the embed its note got meanwhile (which may make it private);
+	 * then `LIMITS.newFileHoldMs`. From a device that does neither (before it marked after commits) it is held
+	 * `LIMITS.holdMs`, as every new file was, since an embed typed during its commit could still be on its way.
+	 */
+	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string): void {
+		if (scope !== 'vault') return;
+		const from = this.hold;
+		const waits = kind === 'blob' && !!from && (from.ahead || from.markAfter);
+		const chosen = this.sql.all<{ h: number | null }>('SELECT note_hold AS h FROM people WHERE person_id = ?', owner)[0]?.h;
+		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : kind === 'note' || waits ? LIMITS.newFileHoldMs : LIMITS.holdMs;
+		this.sql.run('UPDATE files SET hold_ms = ? WHERE file_id = ?', holdMs, fileId);
+		// A note waits for the edits ahead of it too: they may be its own (typed as it was made).
+		if (from && (from.ahead || waits)) this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', from.device, from.mark, fileId);
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | null): CommitResult {
@@ -434,7 +451,7 @@ export class Files {
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 			this.recordVersion(fileId, version, op, reader.person);
-			this.holdNew(fileId, scope);
+			this.holdNew(fileId, scope, 'blob', reader.person);
 			this.sharing.recompute(fileId, reader.person, true);
 			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
 			// A new attachment may already be embedded by notes made before it arrived.
@@ -490,7 +507,7 @@ export class Files {
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.log(fileId, 'note', op.path);
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
-		this.holdNew(fileId, scope);
+		this.holdNew(fileId, scope, facts.empty ? 'empty-note' : 'note', reader.person);
 		this.sharing.recompute(fileId, reader.person, true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
 		return { ok: true, fileId, version: 1 };
@@ -556,9 +573,14 @@ export function embedsOf(facts: string): string[] {
 	}
 }
 
+/** The device a commit's new files came from, with its live-edit count when it committed them (the marker). */
 export interface Hold {
 	device: string;
 	mark: number;
+	/** The server hadn't applied that device's edits up to `mark` yet: its new files wait for them. */
+	ahead: boolean;
+	/** The device sends a mark after each commit with new attachments, which they wait for (see `Files.holdNew`). */
+	markAfter: boolean;
 }
 
 export interface BlobVersion {

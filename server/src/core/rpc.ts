@@ -23,6 +23,8 @@ export const RPC_METHODS = [
 	'requireAdmin',
 	'listPeople',
 	'setColor',
+	'noteHold',
+	'setNoteHold',
 	'fileBuilds',
 	'revokeDevice',
 	'removePerson',

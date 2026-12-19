@@ -1,0 +1,260 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { LIMITS, SyncError } from '@oxidian/protocol';
+import { online, randomBytes, sentText, until, World, type TestDevice } from './harness';
+
+/**
+ * How long a new file is held from other people (`Files.holdNew`). Only a note made EMPTY is held while its owner
+ * types (Obsidian makes a new note empty, and its name and first words, `Private: true` among them, come after):
+ * for the owner's choice, 30 s by default, from their last edit, or until they close it. A note made with its text
+ * (a paste, a template, a note Oxidian writes) and an attachment are held about a second: the note's `Private` is
+ * read from that first upload, and an attachment waits first for its device's next mark, so the embed a note got as
+ * it was pasted arrives before it.
+ *
+ * Timings are real (the local server's clock runs in real time, ticking every 250 ms); `world.server.advance` jumps
+ * it where a test waits out a long hold.
+ */
+let world: World;
+let arthur: TestDevice;
+let basia: TestDevice;
+
+beforeAll(async () => {
+	world = new World();
+	arthur = await world.setup('Arthur');
+	await online(arthur);
+	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+	await online(basia);
+	await until(() => arthur.engine.connected && basia.engine.connected);
+	await world.settle();
+});
+afterAll(() => world.stop());
+
+/** Writes `path` on Arthur's laptop as Obsidian would, and returns when it was written (ms, real time). */
+function arthurWrites(path: string, content: string | Uint8Array): number {
+	arthur.fs.put(path, content);
+	arthur.engine.fileChanged(path);
+	return Date.now();
+}
+
+/** How long after `since` Basia's laptop has `path` (fails past `ms`). */
+async function reachesBasia(path: string, since: number, ms = 5000): Promise<number> {
+	await until(() => basia.fs.files.has(path), ms);
+	return Date.now() - since;
+}
+
+/** Lets both laptops sync with the server's clock held still: nothing held opens by time. */
+async function syncStill(): Promise<void> {
+	await world.settle(2, false);
+}
+
+const serverRow = (path: string) =>
+	world.server.core(world.vault).files['sql'].all<{ hold_ms: number | null; wait_device: string | null }>('SELECT hold_ms, wait_device FROM files WHERE path = ? AND deleted = 0', path)[0];
+
+test('a note made with its text reaches someone else in about a second', async () => {
+	const at = arthurWrites('Fast/pasted.md', 'Pasted from elsewhere\n');
+	const took = await reachesBasia('Fast/pasted.md', at);
+	console.log(`a note made with its text reached Basia in ${took} ms`);
+	expect(took).toBeGreaterThanOrEqual(LIMITS.newFileHoldMs - 50);
+	expect(took).toBeLessThan(2500);
+	expect(basia.fs.text('Fast/pasted.md')).toBe('Pasted from elsewhere\n');
+});
+
+test('a private note made with its text (a template) is never shown', async () => {
+	arthurWrites('Fast/template.md', '---\nPrivate: true\n---\nMy diary template\n');
+	await Bun.sleep(2000);
+	await world.settle(4);
+	expect(basia.fs.files.has('Fast/template.md')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('Fast/template.md');
+	expect(sentText(world, basia)).not.toContain('My diary template');
+});
+
+test('a burst of 200 new files (notes and pictures) reaches someone else in a second or two', async () => {
+	const at = Date.now();
+	for (let i = 0; i < 200; i++) {
+		if (i % 4 === 0) arthur.fs.put(`Burst/pic ${i}.png`, randomBytes(2_000, 100 + i));
+		else arthur.fs.put(`Burst/note ${i}.md`, `note ${i}\n`);
+		arthur.engine.fileChanged(i % 4 === 0 ? `Burst/pic ${i}.png` : `Burst/note ${i}.md`);
+	}
+	await until(() => [...basia.fs.files.keys()].filter((p) => p.startsWith('Burst/')).length === 200, 10_000);
+	const took = Date.now() - at;
+	console.log(`200 new files reached Basia in ${took} ms`);
+	expect(took).toBeLessThan(3000);
+});
+
+test('a picture nobody embeds reaches someone else in about a second, after the mark that follows its commit', async () => {
+	const at = arthurWrites('Fast/lone.png', randomBytes(20_000, 31));
+	const took = await reachesBasia('Fast/lone.png', at);
+	console.log(`a lone picture reached Basia in ${took} ms`);
+	expect(took).toBeGreaterThanOrEqual(LIMITS.newFileHoldMs - 50);
+	expect(took).toBeLessThan(2500);
+});
+
+test("a PDF's first annotation, which makes its companion note, reaches someone else in about a second", async () => {
+	arthur.fs.put('Papers/report.pdf', randomBytes(30_000, 41));
+	await world.settle();
+	expect(basia.fs.files.has('Papers/report.pdf')).toBe(true);
+	// As the PDF view writes it (`writeCompanionFiles` → `writeCompanionNote`, its output here verbatim): the
+	// companion note, made with its first annotation in one write.
+	const text =
+		'---\noxidian-pdf: "[[report.pdf]]"\n---\n```oxidian-pdf\n{"version":1,"pageMap":0,"remaps":[]}\n' +
+		'{"id":"h1","type":"highlight","page":0,"created":"2026-12-19T10:00:00Z","color":"#ffd400","quads":[[10,10,110,10,10,22,110,22]],"quote":{"exact":"first highlight"}}\n' +
+		'```\n\n<!-- oxidian-pdf-text -->\n\n<!-- /oxidian-pdf-text -->\n';
+	const at = arthurWrites('Papers/report.md', text);
+	const took = await reachesBasia('Papers/report.md', at);
+	console.log(`a PDF's first annotation reached Basia in ${took} ms`);
+	expect(took).toBeLessThan(2500);
+	expect(basia.fs.text('Papers/report.md')).toContain('first highlight');
+});
+
+test('a note made empty is held while it is typed, each edit starting the hold again', async () => {
+	arthurWrites('Typed/Untitled.md', '');
+	await syncStill();
+	expect(serverRow('Typed/Untitled.md').hold_ms).toBe(LIMITS.holdMs);
+
+	world.server.advance(20_000);
+	arthurWrites('Typed/Untitled.md', 'The first words\n');
+	await syncStill();
+	world.server.advance(20_000);
+	await syncStill();
+	// 40 s since it was made, 20 s since the last edit.
+	expect(basia.fs.files.has('Typed/Untitled.md')).toBe(false);
+
+	world.server.advance(11_000);
+	await syncStill();
+	expect(basia.fs.text('Typed/Untitled.md')).toBe('The first words\n');
+});
+
+test('`Private: true` typed into a note made empty, during its hold, is never shown', async () => {
+	arthurWrites('Typed/Secret.md', '');
+	await syncStill();
+	world.server.advance(10_000);
+	arthurWrites('Typed/Secret.md', '---\nPrivate: true\n---\nWhat nobody may read\n');
+	await syncStill();
+	await world.settle(6);
+	expect(basia.fs.files.has('Typed/Secret.md')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('Typed/Secret.md');
+	expect(sentText(world, basia)).not.toContain('What nobody may read');
+});
+
+test('a note made empty and filled from a private template a moment later is never shown', async () => {
+	arthurWrites('Typed/From template.md', '');
+	await Bun.sleep(150);
+	arthurWrites('Typed/From template.md', '---\nPrivate: true\n---\nTemplate body\n');
+	await Bun.sleep(2000);
+	await world.settle(6);
+	expect(basia.fs.files.has('Typed/From template.md')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('Template body');
+});
+
+test('closing a new note ends its hold: it reaches someone else in about a second', async () => {
+	arthurWrites('Typed/Closed.md', '');
+	await syncStill();
+	const live = (await arthur.engine.openNote('Typed/Closed.md'))!;
+	expect(live).not.toBeNull();
+	live.text.insert(0, 'Done typing\n');
+	await Bun.sleep(300);
+	await syncStill();
+	expect(basia.fs.files.has('Typed/Closed.md')).toBe(false);
+
+	const at = Date.now();
+	live.close();
+	const took = await reachesBasia('Typed/Closed.md', at);
+	console.log(`a new note closed reached Basia in ${took} ms`);
+	expect(took).toBeLessThan(2500);
+	expect(basia.fs.text('Typed/Closed.md')).toBe('Done typing\n');
+});
+
+test('closing a private new note shares nothing', async () => {
+	arthurWrites('Typed/Closed private.md', '');
+	await syncStill();
+	const live = (await arthur.engine.openNote('Typed/Closed private.md'))!;
+	live.text.insert(0, '---\nPrivate: true\n---\nnot for Basia\n');
+	await Bun.sleep(300);
+	live.close();
+	await Bun.sleep(1500);
+	await world.settle(4);
+	expect(basia.fs.files.has('Typed/Closed private.md')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('not for Basia');
+});
+
+test('a picture pasted into a private note while its commit was on its way never reaches someone else', async () => {
+	arthur.fs.put('Pasted/Diary.md', '---\nPrivate: true\n---\nToday\n');
+	await world.settle();
+	const live = (await arthur.engine.openNote('Pasted/Diary.md'))!;
+	await Bun.sleep(300);
+
+	// Arthur's socket, held: the embed typed during the picture's commit, and the mark after it, wait here.
+	const conn = (arthur.engine as unknown as { conn: { send(d: string | Uint8Array): boolean } }).conn;
+	const send = conn.send.bind(conn);
+	const queued: (string | Uint8Array)[] = [];
+	let slow = false;
+	conn.send = (data) => {
+		if (!slow) return send(data);
+		queued.push(data);
+		return true;
+	};
+	const api = arthur.engine.api;
+	const commit = api.commit;
+	api.commit = async (ops, marker) => {
+		if (ops.some((op) => op.op === 'put' && op.path === 'Pasted/scan.png')) {
+			// The commit's marker was taken already: the embed is newer than it.
+			slow = true;
+			live.text.insert(live.text.length, '![[scan.png]]\n');
+		}
+		return commit(ops, marker);
+	};
+	try {
+		arthurWrites('Pasted/scan.png', randomBytes(20_000, 51));
+		await until(() => !!serverRow('Pasted/scan.png'), 5000);
+		// Well past the short hold, the embed and the mark still on their way.
+		await Bun.sleep(300);
+		world.server.advance(5_000);
+		await world.settle(2, false);
+		expect(basia.fs.files.has('Pasted/scan.png')).toBe(false);
+		expect(serverRow('Pasted/scan.png').wait_device).not.toBeNull();
+	} finally {
+		api.commit = commit;
+		slow = false;
+		for (const d of queued.splice(0)) send(d);
+	}
+	await Bun.sleep(1500);
+	await world.settle(4);
+	expect(basia.fs.files.has('Pasted/scan.png')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('Pasted/scan.png');
+	live.close();
+	await world.settle();
+});
+
+test('the hold of my new empty notes is my choice: 30 s, 5 s or none', async () => {
+	expect(await arthur.engine.api.noteHold()).toBe(30_000);
+	await expect(arthur.engine.api.setNoteHold(1_000 as never)).rejects.toBeInstanceOf(SyncError);
+
+	await arthur.engine.api.setNoteHold(5_000);
+	expect(await arthur.engine.api.noteHold()).toBe(5_000);
+	// Basia's own choice is apart.
+	expect(await basia.engine.api.noteHold()).toBe(30_000);
+	arthurWrites('Choice/five.md', '');
+	await syncStill();
+	expect(serverRow('Choice/five.md').hold_ms).toBe(5_000);
+	world.server.advance(4_000);
+	await syncStill();
+	expect(basia.fs.files.has('Choice/five.md')).toBe(false);
+	world.server.advance(1_500);
+	await syncStill();
+	expect(basia.fs.files.has('Choice/five.md')).toBe(true);
+
+	await arthur.engine.api.setNoteHold(0);
+	const at = arthurWrites('Choice/none.md', '');
+	const took = await reachesBasia('Choice/none.md', at);
+	console.log(`an empty note with no hold reached Basia in ${took} ms`);
+	expect(took).toBeLessThan(1500);
+
+	await arthur.engine.api.setNoteHold(30_000);
+	arthurWrites('Choice/thirty.md', '');
+	await syncStill();
+	world.server.advance(25_000);
+	await syncStill();
+	expect(basia.fs.files.has('Choice/thirty.md')).toBe(false);
+	world.server.advance(6_000);
+	await syncStill();
+	expect(basia.fs.files.has('Choice/thirty.md')).toBe(true);
+});

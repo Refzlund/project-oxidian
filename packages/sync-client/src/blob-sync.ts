@@ -140,6 +140,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {
+		// A new attachment is held from others until this device's next mark, which brings the embed typed with it.
+		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
 		await keepBase(ctx, path, result.fileId);
 		ctx.progress.uploaded.files++;
@@ -229,6 +231,8 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 		await keepBase(ctx, r.path, result.fileId);
 		ctx.progress.uploaded.files++;
 	}
+	// New files among them are held until this device's next mark (see `upload`).
+	if (ready.some((r, i) => !r.rec && results[i]?.ok)) ctx.notes.markAfterCommit();
 	return rest;
 }
 

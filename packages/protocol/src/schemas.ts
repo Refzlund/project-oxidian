@@ -77,6 +77,9 @@ export const SessionRequest = v.object({
 /** The caller's own sync colour, as their "Cursor colour" setting holds it (0.1.32+). */
 export const ColorRequest = v.object({ color: v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/)) });
 
+/** How long the caller's new empty notes are held from others while typed: one of `LIMITS.noteHoldChoices` (0.1.35+). */
+export const NoteHoldRequest = v.object({ ms: v.picklist(LIMITS.noteHoldChoices) });
+
 export const MissingRequest = v.object({
 	hashes: v.pipe(v.array(hash), v.maxLength(LIMITS.missingBatch))
 });
@@ -106,7 +109,12 @@ export const CommitRequest = v.object({
 	 * How many live note edits this device had made when it committed. New files are held from others until the
 	 * server has this device's edits up to here (an embed typed into an open note may still be on its way).
 	 */
-	marker: v.optional(count)
+	marker: v.optional(count),
+	/**
+	 * This device sends a mark once the commit is answered: its new attachments wait for that mark rather than the
+	 * long hold (an embed typed while the commit was on its way comes with it).
+	 */
+	markAfter: v.optional(v.boolean())
 });
 
 export const NoteUpdateRequest = v.object({ update: b64 });

@@ -155,6 +155,20 @@ export class NoteDocs {
 		return this.made;
 	}
 
+	/**
+	 * A new attachment was just committed: the server holds it from other people until this device's next mark
+	 * (so the embed a note gets a moment after a paste arrives first, and makes it private if the note is), so the
+	 * mark goes out now, even with no edit since the last.
+	 */
+	markAfterCommit(): void {
+		this.markWanted = true;
+		this.markAgain = true;
+		this.sendMark();
+	}
+
+	/** A mark is owed even if no edit was made since the last (see `markAfterCommit`). */
+	private markAgain = false;
+
 	/** The server's count from the welcome: the device's own count is never below it. */
 	welcomed(mark: number): void {
 		this.made = Math.max(this.made, mark);
@@ -1113,7 +1127,7 @@ export class NoteDocs {
 		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
-		if (this.made <= this.markSent || this.dirty.size || this.flushing || this.outgoing.size) return;
+		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.flushing || this.outgoing.size) return;
 		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
 			this.scheduleMark();
 			return;
@@ -1124,6 +1138,7 @@ export class NoteDocs {
 			if (this.markingHttp) return;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
+			this.markAgain = false;
 			this.markingHttp = this.api
 				.mark(n)
 				.then(() => {
@@ -1141,6 +1156,7 @@ export class NoteDocs {
 			this.markSent = this.made;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
+			this.markAgain = false;
 		}
 	}
 

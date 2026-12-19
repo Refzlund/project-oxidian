@@ -58,8 +58,23 @@ export const LIMITS = {
 	sessionMs: 10 * 60_000,
 	/** How far a device's signed time may be from the server's. */
 	clockSkewMs: 5 * 60_000,
-	/** How long a new file is held before others see it. */
+	/**
+	 * How long a new note made EMPTY is held from other people after its owner's last edit to it, by default
+	 * (`noteHoldChoices`): Obsidian makes a new note empty and its name and first words are typed after, so there is
+	 * time to add `Private: true` before they leave. Also how long a new attachment from a device before it marked
+	 * after its commits is held (see `Files.holdNew` on the server).
+	 */
 	holdMs: 30_000,
+	/**
+	 * The lengths a person may choose for that hold of their own new empty notes ("Hold my new notes from others
+	 * while I type their name"): 30 s (the default), 5 s, or none.
+	 */
+	noteHoldChoices: [30_000, 5_000, 0],
+	/**
+	 * How long any other new file is held from other people: a note made with its text (its `Private` is read from
+	 * that first upload), or an attachment, once the edits its device made around it (the embed) have arrived.
+	 */
+	newFileHoldMs: 1_000,
 	/** How long an owner's loosening waits for a quiet file. */
 	loosenQuietMs: 30_000,
 	/** Conflict copies per file per day, and per sync pass. */

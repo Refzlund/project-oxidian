@@ -74,7 +74,7 @@ for (const gap of [1, 5, 20, 50]) {
 test("each step once the other devices show the last (the rig's pacing): the delete reaches both", async () => {
 	const { desktop, laptop, cyril } = await three();
 	const p3 = await steps(desktop, 99, async (step, path) => {
-		// Cyril gets a new note only after the 30-second hold; the rig waited for it, so the server's clock moves on.
+		// Cyril gets a new note only after its hold; the rig waited for it, so the server's clock moves on.
 		if (step === 'create') {
 			await desktop.engine.idle();
 			world.server.advance(LIMITS.holdMs + 1_000);

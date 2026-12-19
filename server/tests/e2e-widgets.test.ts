@@ -75,7 +75,7 @@ test('adding a calendar note: an ordinary note of the widget person, in the fold
 	const { fileId } = await widget.widgetCommand({ t: 'add-note', folder: 'Calendar', name: 'Dentist', properties: { 'Start Date': '2026-12-11', title: 'Dentist' } });
 	await world.settle();
 	expect(laptop.fs.text('Calendar/Dentist.md')).toBe('---\nStart Date: 2026-12-11\ntitle: Dentist\n---\n');
-	// Someone else gets it after the usual 30-second hold, which settle has passed.
+	// Someone else gets it after its short hold (made with its text), which settle has passed.
 	expect(basia.fs.text('Calendar/Dentist.md')).toBe('---\nStart Date: 2026-12-11\ntitle: Dentist\n---\n');
 	expect(fileId).toBeTruthy();
 	const taken = await widget.widgetCommand({ t: 'add-note', folder: 'Calendar', name: 'Dentist' }).catch((x) => x);

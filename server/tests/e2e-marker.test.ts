@@ -5,7 +5,8 @@ import { online, randomBytes, sentText, SMALL_CHUNKS, until, World, type TestDev
 /**
  * A picture pasted into an open note: the embed goes through the live editor, the file through an upload, and the
  * upload can arrive first. Each new file's commit carries the device's live-edit count, and the server holds the
- * file from others until it has that device's edits up to there; only then does the 30-second hold start.
+ * file from others until it has that device's edits up to there; only then does its short hold
+ * (`LIMITS.newFileHoldMs`) start. (The hold's other cases: e2e-new-file-hold.)
  */
 let world: World;
 let arthur: TestDevice;
@@ -48,7 +49,7 @@ test('a picture pasted into a private note never reaches Basia, even when its up
 	live.text.insert(live.text.length, '![[scan.png]]\n');
 	arthur.fs.put('scan.png', randomBytes(20_000, 3));
 	arthur.engine.fileChanged('scan.png');
-	// Minutes pass on the server, well beyond the 30-second hold, while the embed is still on its way.
+	// Minutes pass on the server, well beyond any hold, while the embed is still on its way.
 	await world.settle(6);
 	expect(basia.fs.files.has('scan.png')).toBe(false);
 
@@ -71,7 +72,7 @@ test('a new picture nobody embeds is shared once the device has caught up, after
 
 	await release();
 	await world.settle(1, false);
-	// Caught up, but the 30 seconds start only now.
+	// Caught up, but its hold starts only now.
 	expect(basia.fs.files.has('Pics/public.png')).toBe(false);
 	await world.settle(3);
 	expect(basia.fs.files.has('Pics/public.png')).toBe(true);
@@ -79,7 +80,7 @@ test('a new picture nobody embeds is shared once the device has caught up, after
 	await world.settle();
 });
 
-test('with nothing still on its way, a new file waits only the usual 30 seconds', async () => {
+test('with nothing still on its way, a new file waits only for the mark after its commit, then its short hold', async () => {
 	arthur.fs.put('Pics/later.png', randomBytes(20_000, 5));
 	await world.settle(1, false);
 	expect(basia.fs.files.has('Pics/later.png')).toBe(false);

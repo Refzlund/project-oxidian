@@ -14,6 +14,8 @@ interface Loaded {
 export interface NoteFacts {
 	private: boolean;
 	facts: string;
+	/** A new note's first state holds no text but white space (Obsidian's "New note"); only `create` says. */
+	empty?: boolean;
 }
 
 /** Durable Object SQLite refuses rows over 2 MB, so every stored update is cut into parts of at most 1 MB. */
@@ -44,7 +46,8 @@ export class NoteHost {
 		}
 		this.store(fileId, update);
 		this.remember(fileId, { doc, stored: 1, used: 0, cost: 0 });
-		return factsOf(path, textOf(doc).toString(), true);
+		const text = textOf(doc).toString();
+		return { ...factsOf(path, text, true), empty: !text.trim() };
 	}
 
 	text(fileId: string): string {

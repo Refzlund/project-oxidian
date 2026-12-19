@@ -87,7 +87,7 @@ describe('Private: the waits', () => {
 		expect(basia.fs.text('Plans.md')).toContain('zebra');
 	});
 
-	test('a new note is held from others for 30 seconds', async () => {
+	test('a new note is held from others for a moment (`LIMITS.newFileHoldMs`)', async () => {
 		laptop.fs.put('Fresh.md', 'just made\n');
 		await world.settle(2, false);
 		expect(phone.fs.text('Fresh.md')).toBe('just made\n');

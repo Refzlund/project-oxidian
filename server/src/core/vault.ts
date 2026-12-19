@@ -620,6 +620,22 @@ export class VaultCore {
 	}
 
 	/**
+	 * How long the caller's new empty notes are held from others while they type, in ms (`LIMITS.noteHoldChoices`):
+	 * their own choice, or the default. It counts for notes made from now on.
+	 */
+	noteHold(p: Principal): number {
+		const person = this.people.authorize(p).person;
+		return this.sql.all<{ h: number | null }>('SELECT note_hold AS h FROM people WHERE person_id = ?', person)[0]?.h ?? LIMITS.holdMs;
+	}
+
+	/** Sets `noteHold` for the caller. @throws SyncError('bad-request') for a length that isn't one of the choices. */
+	setNoteHold(p: Principal, ms: number): void {
+		const person = this.people.authorize(p).person;
+		if (!(LIMITS.noteHoldChoices as readonly number[]).includes(ms)) throw new SyncError('bad-request');
+		this.sql.run('UPDATE people SET note_hold = ? WHERE person_id = ?', ms, person);
+	}
+
+	/**
 	 * @description How many devices sync a file, and how many of them are on an older build than `min` (or never
 	 *   said). The devices are those of everyone who may read the file now or once a sharing wait ends, so someone
 	 *   about to get it counts too. A device that keeps the file on demand, or one that hasn't connected in a long
@@ -1156,9 +1172,14 @@ export class VaultCore {
 	}
 
 	/** `facts`: what the Worker read from whole-file notes, one entry per op (null for the rest). */
-	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker = 0): CommitResult[] {
+	/**
+	 * `marker`: the device's live-edit count when it committed new files (null: none given, as the server's own files
+	 * and older devices' commits with nothing typed yet). Its new files wait for those edits (see `Files.holdNew`).
+	 * `markAfter`: the device sends a mark once this commit is answered, which its new attachments wait for.
+	 */
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker: number | null = null, markAfter = false): CommitResult[] {
 		const reader = this.people.authorize(p);
-		const hold = marker > this.appliedMark(p.device) ? { device: p.device, mark: marker } : null;
+		const hold = marker === null ? null : { device: p.device, mark: marker, ahead: marker > this.appliedMark(p.device), markAfter };
 		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.
 		const deleting = new Map<string, string>();
 		for (const op of ops) {
@@ -1357,6 +1378,8 @@ export class VaultCore {
 		if (msg.t === 'close') {
 			conn.open.delete(msg.file);
 			conn.save();
+			// A new note of theirs, closed: its hold ends now (see `Sharing.closed`).
+			if (this.sharing.closed(msg.file, conn.principal.person)) this.tick();
 			return;
 		}
 		if (msg.t === 'mark') {
@@ -1491,6 +1514,8 @@ export class VaultCore {
 					this.history.changedBy(fileId, source);
 				}
 				if (facts) this.noteFactsChanged(reader, row, facts);
+				// Typed into while new: its first hold starts again (see `Sharing.typed`).
+				this.sharing.typed(row, reader.person);
 				// Near the hard cap, the server splits the segment itself, from its own current text.
 				for (const [key] of changed) {
 					const near = this.segments.splitIfNear(key, row.path, false);
