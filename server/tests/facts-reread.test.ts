@@ -61,7 +61,7 @@ describe('the pass', () => {
 		expect(progressOf(sql).after).not.toBeNull();
 		expect(finish(pass)).toBe(2);
 		expect(seen).toEqual(Array.from({ length: 45 }, (_, i) => `n${i}`));
-		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [] });
+		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: [] });
 		expect(pass.pending()).toBe(false);
 	});
 
@@ -109,14 +109,47 @@ describe('the pass', () => {
 		expect(all).not.toHaveBeenCalled();
 	});
 
-	test('a pass kept for another reader, or kept unreadable, starts over from the first note', () => {
-		for (const kept of [JSON.stringify({ reader: FACTS_READER - 1, after: null, retry: [], failed: [] }), '{not json']) {
+	test('a pass kept for another reader, kept unreadable or kept in another shape, starts over from the first note', () => {
+		const done = { reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: [] };
+		const kept = [
+			JSON.stringify({ ...done, reader: FACTS_READER - 1 }),
+			'{not json',
+			'null',
+			'[]',
+			JSON.stringify({ reader: FACTS_READER }),
+			JSON.stringify({ ...done, after: '7' }),
+			JSON.stringify({ ...done, failed: [1] }),
+			JSON.stringify({ ...done, failedTwice: undefined })
+		];
+		for (const value of kept) {
 			const sql = vaultWith(3);
-			sql.run("INSERT INTO meta (key, value) VALUES ('facts_read', ?)", kept);
+			sql.run("INSERT INTO meta (key, value) VALUES ('facts_read', ?)", value);
 			const { pass, seen } = reading(sql);
 			finish(pass);
-			expect(seen).toEqual(['n0', 'n1', 'n2']);
+			expect([value, seen]).toEqual([value, ['n0', 'n1', 'n2']]);
 		}
+		// The control: the same shape, whole, is a finished pass.
+		const sql = vaultWith(3);
+		sql.run("INSERT INTO meta (key, value) VALUES ('facts_read', ?)", JSON.stringify(done));
+		const { pass, seen } = reading(sql);
+		finish(pass);
+		expect(seen).toEqual([]);
+	});
+
+	test('a failure outside any one note stops the pass for this object, never the request it runs in', () => {
+		const sql = vaultWith(3);
+		const run = sql.run.bind(sql);
+		spyOn(sql, 'run').mockImplementation((query: string, ...params) => {
+			if (query.includes('facts_read')) throw new Error('storage refused the write');
+			return run(query, ...params);
+		});
+		const { pass, seen } = reading(sql, () => ({ changed: true, chars: 1 }));
+		// Notes changed before it stopped are still counted, so the vault tells devices of them.
+		expect(pass.step()).toBe(3);
+		expect(seen).toEqual(['n0', 'n1', 'n2']);
+		expect(pass.pending()).toBe(false);
+		expect(errors).toHaveBeenCalledTimes(1);
+		expect(pass.step()).toBe(0);
 	});
 });
 
@@ -130,13 +163,13 @@ describe('a note that fails', () => {
 		expect(pass.step()).toBe(19);
 		finish(pass);
 		expect(seen.length).toBe(25);
-		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: ['n3'] });
+		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: ['n3'], failedTwice: [] });
 		expect(errors).toHaveBeenCalledTimes(1);
 		expect(String(errors.mock.calls[0]![0])).toContain('n3');
 		expect(pass.pending()).toBe(false);
 	});
 
-	test('is read once more by the next object to start: kept when it reads, listed again when it fails', () => {
+	test('is read once more by the next object to start: kept when it reads, and left as it is when it fails again', () => {
 		const sql = vaultWith(4);
 		finish(reading(sql, (id) => {
 			if (id === 'n1' || id === 'n2') throw new Error('broken note');
@@ -151,10 +184,15 @@ describe('a note that fails', () => {
 		expect(next.pass.pending()).toBe(true);
 		finish(next.pass);
 		expect(next.seen).toEqual(['n1', 'n2']);
-		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: ['n2'] });
+		expect(progressOf(sql)).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: ['n2'] });
 		// Once per object: the same object doesn't try it again.
 		next.pass.step();
 		expect(next.seen).toEqual(['n1', 'n2']);
+		// Nor does any later one: it waits for its next edit, or the next reader.
+		const later = reading(sql);
+		finish(later.pass);
+		expect(later.seen).toEqual([]);
+		expect(later.pass.pending()).toBe(false);
 	});
 
 	test('is read once more over as many steps as that takes, and not again by the same object when it fails again', () => {
@@ -166,7 +204,8 @@ describe('a note that fails', () => {
 		const next = reading(sql, broken);
 		expect(finish(next.pass)).toBe(2);
 		expect(next.seen.length).toBe(25);
-		expect(progressOf(sql).failed.length).toBe(25);
+		expect(progressOf(sql)).toMatchObject({ failed: [], retry: [] });
+		expect(progressOf(sql).failedTwice.length).toBe(25);
 	});
 
 	test('fails no more than 100 times into the list, however many fail', () => {

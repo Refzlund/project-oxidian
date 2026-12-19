@@ -185,8 +185,8 @@ export class NoteSegments {
 			const text = this.notes.text(fileId);
 			return { facts: factsOf(path, text, false), chars: text.length };
 		}
-		const facts = this.readFrom(fileId, path, 0, false, true);
-		return { facts, chars: this.layout(fileId).keys.reduce((n, k) => n + this.notes.text(k).length, 0) };
+		const read = { chars: 0 };
+		return { facts: this.readFrom(fileId, path, 0, false, read), chars: read.chars };
 	}
 
 	/** Forgets every loaded segment of a note (deleted, or hidden from everyone loaded). */
@@ -196,10 +196,11 @@ export class NoteSegments {
 
 	/**
 	 * Reads segment facts from segment \`from\` on, each starting from the end state of the one before, and stops
-	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\`: then every
-	 * segment is read, as after the reader itself changed. Returns the note's facts.
+	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\` is given: then
+	 * every segment is read, as after the reader itself changed, and \`whole.chars\` counts the characters read.
+	 * Returns the note's facts.
 	 */
-	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean, whole = false): NoteFacts {
+	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean, whole?: { chars: number }): NoteFacts {
 		const keys = this.layout(fileId).keys;
 		const stored = new Map(
 			this.sql
@@ -211,7 +212,9 @@ export class NoteSegments {
 			const before = stored.get(keys[i]);
 			if (!whole && i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
 			const reader = createFactsReader(path, start);
-			reader.push(this.notes.text(keys[i]));
+			const text = this.notes.text(keys[i]);
+			if (whole) whole.chars += text.length;
+			reader.push(text);
 			const { facts, endState } = reader.end(i === keys.length - 1);
 			const seg: SegFacts = { key: keys[i], start, end: endState, facts: storedFacts(facts) };
 			stored.set(keys[i], seg);

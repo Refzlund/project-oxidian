@@ -105,7 +105,7 @@ test('a calendar note the older reader refused reaches the phone once the vault 
 	const a = await phone.engine.api.subscription('cal');
 	expect(a.items.map((i) => [i.path, i.props])).toEqual([['Calendar/meet.md', { Start: '2026-12-20', meta: { source: 'x' } }]]);
 	expect(texts()).toEqual(before);
-	expect(progress()).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [] });
+	expect(progress()).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: [] });
 	expect(inside().factsReread.pending()).toBe(false);
 });
 
@@ -124,10 +124,17 @@ test('a note the older reader left shared though it now says private is hidden f
 	await until(() => (basia.engine as unknown as { notes: { isLive(id: string): boolean } }).notes.isLive(id));
 
 	upgrade();
+	const sentBefore = world.server.sentTo(basia.info.personId).length;
 	core.tick();
-	// At once: the server's clock hasn't moved, and her open note was closed.
+	// At once: the server's clock hasn't moved, her open note was closed, and her device was told the log moved
+	// (before any device of hers asks for changes on its own).
 	expect(accessOf(basia, 'Plans.md')).toMatchObject({ level: 'hidden', pending: null, loosen_at: null });
-	expect(sentText(world, basia)).toContain(JSON.stringify({ t: 'closed', file: id, reason: 'hidden' }));
+	const sentNow = world.server
+		.sentTo(basia.info.personId)
+		.slice(sentBefore)
+		.map((b) => new TextDecoder().decode(b));
+	expect(sentNow).toContain(JSON.stringify({ t: 'closed', file: id, reason: 'hidden' }));
+	expect(sentNow.some((m) => m.startsWith('{"t":"head"'))).toBe(true);
 	await world.settle(4, false);
 	expect(basia.fs.files.has('Plans.md')).toBe(false);
 	laptop.fs.put('Plans.md', '---\nstatus: open\nprivate: true\nmeta:\n  source: x\n---\nthe word is quince\n');
