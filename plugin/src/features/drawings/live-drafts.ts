@@ -219,21 +219,27 @@ export function isDraftElement(value: unknown): value is DrawingElement {
 	return true
 }
 
-/** Element types that load something by its address (a web page, a picture, a PDF): never loaded for a preview. */
-const loadsByAddress = new Set(['embed', 'image', 'pdf', 'quote'])
+/**
+ * Element types that load or read something by its address (a web page, a picture, a PDF; a chart's data, which may
+ * be another note's): never loaded for a preview.
+ */
+const loadsByAddress = new Set(['embed', 'image', 'pdf', 'quote', 'chart'])
+/** Where an element's address is: a chart's is its whole definition, which says where its data is read from. */
+const addressKeys = ['src', 'link', 'chart'] as const
 
 /**
  * @description An element of another device's preview, as drawn here: one that would load something by an address
- *   this note doesn't already show (an embed's page, a picture, a PDF part, new or pointed elsewhere) is a dashed box
- *   where it would be, its address left out. A preview is shown before anything is committed; nothing new loads until
- *   the change itself arrives. One the note has, at the same address (a picture resized, an embed moved), is drawn as
- *   itself: its address is the note's own, and a box would make a playing video start again.
+ *   this note doesn't already show (an embed's page, a picture, a PDF part, a chart's data; new or pointed elsewhere)
+ *   is a dashed box where it would be, its address left out. A preview is shown before anything is committed; nothing
+ *   new loads or is read until the change itself arrives. One the note has, at the same address (a picture resized, an
+ *   embed moved), is drawn as itself: its address is the note's own, and a box would make a playing video start again.
  * @param inNote - the note's element with that id, if it has one
  */
 export function placeholderFor(el: DrawingElement, inNote: DrawingElement | undefined): DrawingElement {
 	if (!loadsByAddress.has(el.type)) return el
-	const sameAddress = (key: 'src' | 'link') => (inNote as Record<string, unknown> | undefined)?.[key] === (el as Record<string, unknown>)[key]
-	if (inNote && inNote.type === el.type && sameAddress('src') && sameAddress('link')) return el
+	// (As JSON: a chart's definition arrives as a new object, equal or not.)
+	const sameAddress = (key: (typeof addressKeys)[number]) => JSON.stringify((inNote as Record<string, unknown> | undefined)?.[key]) === JSON.stringify((el as Record<string, unknown>)[key])
+	if (inNote && inNote.type === el.type && addressKeys.every(sameAddress)) return el
 	const box: BoxElement = { id: el.id, type: 'rectangle', x: el.x, y: el.y, w: el.w, h: el.h, strokeStyle: 'dashed', fill: 'none' }
 	if (el.angle) box.angle = el.angle
 	if (el.groups) box.groups = el.groups

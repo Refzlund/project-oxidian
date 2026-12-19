@@ -13,6 +13,7 @@ import type { Spreadsheet } from './model'
 import { appendLines, readLines } from '@oxidian/comments/section'
 import type { CommentLine } from '@oxidian/comments/lines'
 import { withThreadOn } from './comment-cells'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -202,6 +203,7 @@ const notices: string[] = []
 const noticesBy: { who: string | null; message: string }[] = []
 let acting: string | null = null
 mock.module('obsidian', () => ({
+	...obsidianStandIns,
 	TextFileView: TextFileViewStandIn,
 	Component: class {},
 	Scope: class {},

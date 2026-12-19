@@ -1249,7 +1249,9 @@
 			untrack(() => {
 				// (Nothing saved: left as it was, or a box placed and left empty. The others' preview goes at once.)
 				if (lastSaved === saved) return own.cancel()
-				const el = elements.find((x) => x.id === id)
+				// → GOTCHA: as saved, from `lastSaved` (a plain variable), never `elements`: a teardown sees state as it was
+				//   before the writes that ended it, so `elements` here is the text before finishing (typed text gone).
+				const el = lastSaved.elements.find((x) => x.id === id)
 				own.drop(heldDraft('text', el ? [el] : [], el ? [] : [id]))
 			})
 	})
