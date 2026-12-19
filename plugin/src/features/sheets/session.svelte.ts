@@ -312,8 +312,9 @@ export class SheetSession {
 	 * → GOTCHA: by address, so every change made here that moves lines takes them through its op: a command (`apply`),
 	 *   an undo or a redo (`#travel`). Left where they arrived as a command moved lines, the command's own undo read them
 	 *   one command out of date: one standing where a column went in read as in the column its undo takes away, and was
-	 *   dropped from what had arrived, then lost by an undo of an older step (arm F seed 718, QUIET=1); one beyond it was
-	 *   taken through that deletion from the column before its own, its formula's references rewritten for it.
+	 *   dropped from what had arrived, then lost by an undo of an older step, on every device; one beyond it was taken
+	 *   through that deletion from the column before its own, its formula's references rewritten for it
+	 *   (`arrived-follows-commands.test.ts`).
 	 */
 	#arrived = new Map<string, { cell: CellData | null; at: number }>()
 
@@ -621,10 +622,15 @@ export class SheetSession {
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
 		current.op = stepped.op
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
-		// (Cells that arrived before this step that its change takes out with the lines it deletes: an undo shows them again
-		// as the step has them, so they are noted again for the steps further back; a redo takes them out again, noted on
-		// the step it leaves, for that step's undo. As a command's are: `apply`, `Snapshot.arrivedOut`.)
-		const takenOut = !back && op ? new Map([...takenOutThrough(this.#arrived, this.spreadsheet, op)].filter(([, { at }]) => at <= stepped.arrivals)) : null
+		// (Cells that arrived that this step's change takes out with the lines it deletes: an undo shows them again as the
+		// step has them, so they are noted again for the steps further back; a redo takes them out again, noted on the step
+		// it leaves, for that step's undo. As a command's are: `apply`, `Snapshot.arrivedOut`.)
+		// → GOTCHA: a redo notes every one of them, those arrived since the undo it redoes included. Left out, one typed
+		//   elsewhere between that undo and this redo was deleted by the redo, shown again by its undo but no longer among
+		//   what had arrived, and written over by an undo of an older step, on every device. (The v2 branch leaves those out
+		//   here because it keeps them aside, `droppedThrough`; format v1 has nothing that does.) Each is noted on `current`,
+		//   whose count is this one's, so it is never among what its own undo puts in, only what older steps do.
+		const takenOut = !back && op ? takenOutThrough(this.#arrived, this.spreadsheet, op) : null
 		if (takenOut?.size) current.arrivedOut = takenOut
 		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
 		// structural step, where their records go.

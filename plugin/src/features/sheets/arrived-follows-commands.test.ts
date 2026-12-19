@@ -161,8 +161,7 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 	// (A command that deletes the line an arrived cell is in takes it out of what arrived, as an undo of an insertion
 	// takes out what is in the line it inserted. The deletion's undo shows it again, as its step has it: noted again, it
 	// is in what a step further back puts in. Taken out and never noted again, the Remove duplicates undone put c's record
-	// back without it, on every device. Before commands took arrived cells through their ops these two cases kept the
-	// value: never taken out, its stale key stayed among what had arrived.)
+	// back without it, on every device.)
 	test('a value typed elsewhere in a column then deleted here comes back with the deletion undone, and with its record when an older step is undone', () => {
 		const { arthur, basia } = undoneAfterOwnColumn('deleted', (s) => setInput(s, 's1', parseRange('D3')!.start, 'v3'), (s) => deleteLines(s, 's1', 'col', 3, 1))
 		const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '1', A3: 'b', B3: '1', A4: 'c', B4: '2', C4: 'n', D4: 'v3' }
@@ -217,7 +216,56 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 		expect([shown(arthur), arthur.notices]).toEqual([settled, []])
 		expect([shown(basia), basia.notices]).toEqual([settled, []])
 	})
+
+	// (A value that arrives between an undo and its redo: the redo deletes it with the column, and must note it on the step
+	// it leaves, as one that arrived before the undo is. Left out, the redo's undo showed it again from the step while it
+	// was no longer among what had arrived, and the undo of the older step wrote over it, on every device.)
+	test('a value typed elsewhere in a column whose deletion here was undone, the deletion then redone and undone, stays when an older step is undone', () => {
+		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1' })
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, start)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('B2')!.start, 'theirs'))
+		const typed = basia.text
+		receive(arthur, typed, undone)
+		arthur.session.redo()
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, typed)
+		console.log('between undo and redo | arthur:', grid(arthur, 2), arthur.notices, '| basia:', grid(basia, 2), basia.notices)
+		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
+		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(basia), basia.notices]).toEqual([kept, []])
+	})
+
+	// (A cell cleared elsewhere is noted as arrived with nothing in it, by its address alone: a command's undo takes that
+	// address through its op as it does a cell's, so the clear stays where it was made.)
+	test('a cell cleared elsewhere stays cleared through an undo of a column inserted here before it', () => {
+		const start = sheet({ A1: 'tag', B1: 'note', A2: 'r1', B2: 'n1' })
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => insertLines(s, 's1', 'col', 0, 1))
+		const inserted = arthur.text
+		receive(basia, inserted, start)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('C2')!.start, undefined))
+		const cleared = basia.text
+		receive(arthur, cleared, inserted)
+		arthur.session.undo()
+		receive(basia, arthur.text, cleared)
+		const kept = { A1: 'tag', B1: 'note', A2: 'r1' }
+		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(basia), basia.notices]).toEqual([kept, []])
+	})
 })
+
+/**
+ * @description A note's block holding `cells` on Sheet 1, format v1.
+ * @param cells - each input by its address
+ * @returns the block
+ */
+const sheet = (cells: Record<string, string>) => ['{"type":"oxidian-sheet","version":1}', '{"sheet":"s1","name":"Sheet 1","order":0}', ...Object.entries(cells).map(([cell, input]) => JSON.stringify({ sheet: 's1', cell, input }))].join('\n')
 
 /** Where 718's shape ends when nothing is lost: c's record back in row 4, v3 its price. */
 const settled = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '1', A3: 'b', B3: '1', A4: 'c', B4: '2', C4: 'n', D4: 'v3' }
