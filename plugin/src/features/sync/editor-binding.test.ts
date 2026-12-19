@@ -137,6 +137,13 @@ afterEach(() => made.splice(0).forEach((bindings) => bindings.unbindAll()))
 /** Tabs, each showing a path with an editor text; the files on "disk"; the bindings over them. */
 function tabs(files: Record<string, string>, shown: [path: string, editorText: string][], timings?: BindingTimings) {
 	const disk = new Map(Object.entries(files))
+	const leaves = new WeakMap<object, { view: unknown }>()
+	/** A tab's leaf: the same object while the tab is open, whatever its view. */
+	const leafOf = (ed: { view: unknown }) => {
+		let leaf = leaves.get(ed)
+		if (!leaf) leaves.set(ed, (leaf = { get view() { return ed.view } }))
+		return leaf
+	}
 	const eds = shown.map(([path, text]) => {
 		const ed = editor(text)
 		const view = markdownView(path, ed.cm)
@@ -155,7 +162,8 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 		pathOfFile: (fileId: string) => `${fileId}.md`
 	} as unknown as SyncEngine
 	const app = {
-		workspace: { getLeavesOfType: () => eds.map(({ view }) => ({ view })) },
+		// One leaf per tab for its life, showing whatever view the tab has now (a test swaps it for a PDF's).
+		workspace: { getLeavesOfType: () => eds.map(leafOf), iterateAllLeaves: (fn: (leaf: unknown) => void) => eds.forEach((ed) => fn(leafOf(ed))) },
 		vault: {
 			adapter: {
 				read: async (p: string) => {
@@ -537,6 +545,24 @@ describe('leaving a note', () => {
 		t.eds.splice(0, 1)
 		await t.bindings.refresh()
 		expect(t.left.sort()).toEqual(['A', 'B'])
+	})
+
+	test('a tab switched to a PDF (a file the note embeds) is still open: the note is left only when the tab closes', async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		// The same tab shows a PDF now: no Markdown editor in it, the tab itself still there.
+		;(t.eds[0] as { view: unknown }).view = { file: { path: 'Paper.pdf' }, getViewType: () => 'pdf' }
+		await t.bindings.refresh()
+		expect(a.closed).toEqual(['A'])
+		expect(t.left).toEqual([])
+
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual(['A'])
 	})
 
 	test('a closed tab leaves no note another tab still shows, bound or not (Reading view)', async () => {
@@ -1194,7 +1220,8 @@ describe("the note's level", () => {
 			mode: 'source' | 'preview'
 		}
 		view.getMode = () => view.mode
-		const app = { workspace: { getLeavesOfType: () => [{ view }] }, vault: { adapter: { read: async () => text } } }
+		const leaf = { view }
+		const app = { workspace: { getLeavesOfType: () => [leaf], iterateAllLeaves: (fn: (l: unknown) => void) => fn(leaf) }, vault: { adapter: { read: async () => text } } }
 		const bindings = new EditorBindings(app as never, () => engine as never)
 		made.push(bindings)
 		const cm = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindings.extension()] }), parent: window.document.body as unknown as HTMLElement })
@@ -1290,8 +1317,9 @@ describe("a reader's editor that isn't bound", () => {
 			view.getMode = () => view.mode
 			return view
 		})
+		const leaves = views.map((view) => ({ view }))
 		const app = {
-			workspace: { getLeavesOfType: () => views.map((view) => ({ view })) },
+			workspace: { getLeavesOfType: () => leaves, iterateAllLeaves: (fn: (l: unknown) => void) => leaves.forEach(fn) },
 			vault: { adapter: { read: async (p: string) => disk.get(p) ?? Promise.reject(new Error('missing')) } }
 		}
 		const bindings = new EditorBindings(app as never, () => engine as never, timings)

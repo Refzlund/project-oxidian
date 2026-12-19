@@ -105,6 +105,41 @@ test('an editor letting go of a new note because its tab switched to another not
 	await until(() => basia.fs.files.has('Edges/Switched.md'), LIMITS.holdMs / 2);
 });
 
+test("leaving a new note waits for its edits' catch-up over HTTP: held until that lands", async () => {
+	arthurMakesEmpty('Edges/Catch-up.md');
+	await syncStill();
+	const live = (await arthur.engine.openNote('Edges/Catch-up.md'))!;
+	live.text.insert(0, 'caught up late\n');
+	await Bun.sleep(300);
+	// A note just closed is caught up over HTTP once (`NoteDocs` end): that catch-up is held.
+	const api = arthur.engine.api;
+	const noteState = api.noteState;
+	let landed = () => {};
+	const held = new Promise<void>((resolve) => (landed = resolve));
+	let asked = 0;
+	api.noteState = async (key, sv) => {
+		if (key.startsWith(live.fileId)) {
+			asked++;
+			await held;
+		}
+		return noteState(key, sv);
+	};
+	try {
+		live.close();
+		arthur.engine.noteLeft(live.fileId);
+		await until(() => asked > 0, 5000);
+		await Bun.sleep(1500);
+		await basia.engine.syncNow();
+		expect(basia.fs.files.has('Edges/Catch-up.md')).toBe(false);
+	} finally {
+		api.noteState = noteState;
+		landed();
+	}
+	// It landed: now the person's leaving is said, and it's shared.
+	await until(() => basia.fs.files.has('Edges/Catch-up.md'), LIMITS.holdMs / 2);
+	expect(basia.fs.text('Edges/Catch-up.md')).toBe('caught up late\n');
+});
+
 test("closing a new note on one of the owner's devices while another still has it open keeps its hold", async () => {
 	arthurMakesEmpty('Edges/Two devices.md');
 	await syncStill();
