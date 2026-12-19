@@ -9,6 +9,7 @@ import { Emitter, type EngineEvents } from './events';
 import { EDITED_NOTES, NoteDocs, type LiveNote } from './live-notes';
 import { NoteMerges } from './note-merges';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
+import { MadeEmpty } from './made-empty';
 import { brakeTripped } from './planner';
 import { realClock, type LocalStore, type Ports, type TraceEvent } from './ports';
 import { KeyedPool } from './pool';
@@ -320,6 +321,7 @@ export class SyncEngine {
 			refused: new Map(),
 			held: new Set(),
 			merges: ports.merges ?? new NoteMerges(),
+			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
 			movingFrom: (path) => {
 				for (const from of this.movesFrom.keys()) if (from.endsWith('/') ? path.startsWith(from) : path === from) return true;
@@ -346,6 +348,7 @@ export class SyncEngine {
 			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			await this.checkFolder();
 			await this.tree.load();
+			await this.ctx.madeEmpty.load();
 			this.readOnly = new Set((await this.ports.store.keys(READ_ONLY)).map((key) => key.slice(READ_ONLY.length)));
 			this.levelChecked = new Set();
 			await this.notes.load();
@@ -616,6 +619,7 @@ export class SyncEngine {
 		await this.idle();
 		// After the last catch-up: nothing the notes armed may fire once this engine is stopped (`NoteDocs.stop`).
 		await this.notes.stop();
+		await this.ctx.madeEmpty.settled();
 	}
 
 	/** Subscribes over the socket; the answer and later changes arrive as 'subscription' events. */
@@ -658,8 +662,21 @@ export class SyncEngine {
 		this.vaultEvent(path);
 	}
 
+	/**
+	 * A file Obsidian just made (its create event), `size` bytes long then. A new note made empty is marked so: its
+	 * first upload says so, and the server keeps it from others while it's typed, whatever it holds by the time this
+	 * device reads it (see `MadeEmpty`). Otherwise as `fileChanged`.
+	 * → NOTE: only while started: Obsidian reports every file as created while it opens the vault, before sync starts.
+	 */
+	fileCreated(path: string, size: number): void {
+		if (this.started && size === 0 && !this.tree.get(path) && classify(this.ctx, path) === 'note') this.ctx.madeEmpty.add(path);
+		this.fileChanged(path);
+	}
+
 	fileDeleted(path: string): void {
 		this.trace('local', { op: 'deleted', path });
+		// → NOTE: only while started, here and for renames: once stopped, the store may be closed.
+		if (this.started) this.ctx.madeEmpty.forget(path);
 		this.vaultEvent(path);
 	}
 
@@ -771,6 +788,7 @@ export class SyncEngine {
 	 */
 	folderRenamed(from: string, to: string): void {
 		this.trace('local', { op: 'folder-renamed', path: from, to });
+		if (this.started) this.ctx.madeEmpty.moved(`${from}/`, `${to}/`);
 		this.enqueueMove(`${from}/`, `${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
@@ -858,6 +876,8 @@ export class SyncEngine {
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
 		this.trace('local', { op: 'renamed', path: from, to });
+		// Typing a new note's name renames it: still the note made empty.
+		if (this.started) this.ctx.madeEmpty.moved(from, to);
 		this.enqueueMove(from, to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).

@@ -103,7 +103,8 @@ export class SyncController {
 		const { app } = plugin
 		plugin.registerEditorExtension(this.bindings.extension())
 		const changed = (file: TAbstractFile) => file instanceof TFile && this.engine?.fileChanged(file.path)
-		plugin.registerEvent(app.vault.on('create', changed))
+		// Its size as made: a note Obsidian makes empty ("New note") is held from others while it's typed.
+		plugin.registerEvent(app.vault.on('create', (file) => file instanceof TFile && this.engine?.fileCreated(file.path, file.stat.size)))
 		plugin.registerEvent(app.vault.on('modify', changed))
 		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path)))
 		plugin.registerEvent(

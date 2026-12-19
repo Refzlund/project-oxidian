@@ -102,10 +102,12 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 	const doc = docs[0];
 	const stat = await ctx.fs.stat(path);
 	const mtime = stat?.mtime ?? 0;
+	// Obsidian made it empty: the server holds it while it's typed, whatever it holds now (see `MadeEmpty`).
+	const madeEmpty = ctx.madeEmpty.has(path) ? { madeEmpty: true } : {};
 	const op =
 		docs.length > 1
-			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))) }
-			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime };
+			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...madeEmpty }
+			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime, ...madeEmpty };
 	return { op, docs, text, read: { size: stat?.size ?? 0, mtime } };
 }
 
@@ -117,6 +119,7 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<void> {
 	const { docs, text } = made;
 	if (result.ok) {
+		ctx.madeEmpty.forget(path);
 		ctx.progress.uploaded.files++;
 		ctx.progress.uploaded.bytes += utf8.encode(text).length;
 		if (docs.length > 1) {

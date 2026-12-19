@@ -507,7 +507,8 @@ export class Files {
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.log(fileId, 'note', op.path);
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
-		this.holdNew(fileId, scope, facts.empty ? 'empty-note' : 'note', reader.person);
+		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
+		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person);
 		this.sharing.recompute(fileId, reader.person, true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
 		return { ok: true, fileId, version: 1 };

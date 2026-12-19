@@ -123,6 +123,37 @@ test('a note made empty is held while it is typed, each edit starting the hold a
 	expect(basia.fs.text('Typed/Untitled.md')).toBe('The first words\n');
 });
 
+test('a note made empty and typed into before this device read it is still held while it is typed', async () => {
+	// Obsidian makes the note empty (its create event says 0 bytes); the name and first words are typed before the
+	// engine reads it, so its first upload already holds text.
+	arthur.fs.put('Typed/Untitled 2.md', '');
+	arthur.engine.fileCreated('Typed/Untitled 2.md', 0);
+	arthur.fs.put('Typed/Untitled 2.md', 'Dear diary, today');
+	arthur.engine.fileChanged('Typed/Untitled 2.md');
+	// The name typed too: the note renamed, still before it went up.
+	await arthur.fs.rename('Typed/Untitled 2.md', 'Typed/Meeting notes.md');
+	arthur.engine.fileRenamed('Typed/Untitled 2.md', 'Typed/Meeting notes.md');
+	await until(() => !!serverRow('Typed/Meeting notes.md'), 5000);
+	expect(serverRow('Typed/Meeting notes.md').hold_ms).toBe(LIMITS.holdMs);
+
+	// Well past the one-second hold: still held while it's typed.
+	await Bun.sleep(2000);
+	await syncStill();
+	expect(basia.fs.files.has('Typed/Meeting notes.md')).toBe(false);
+	expect(sentText(world, basia)).not.toContain('Dear diary');
+	world.server.advance(LIMITS.holdMs + 1_000);
+	await syncStill();
+	expect(basia.fs.text('Typed/Meeting notes.md')).toBe('Dear diary, today');
+});
+
+test('a note Oxidian makes with its text (its create event says so) takes the short hold', async () => {
+	arthur.fs.put('Typed/Drawing.md', '---\noxidian-drawing: 1\n---\n');
+	const at = Date.now();
+	arthur.engine.fileCreated('Typed/Drawing.md', 30);
+	const took = await reachesBasia('Typed/Drawing.md', at);
+	expect(took).toBeLessThan(2500);
+});
+
 test('`Private: true` typed into a note made empty, during its hold, is never shown', async () => {
 	arthurWrites('Typed/Secret.md', '');
 	await syncStill();

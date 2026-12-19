@@ -89,6 +89,8 @@ export type CommitOp =
 			mtime: number;
 			/** A large note: one Yjs state per segment, in order (then \`update\` is ignored). */
 			segments?: string[];
+			/** Obsidian made it empty: held from others while it's typed, whatever it holds now (servers 0.1.35+). */
+			madeEmpty?: boolean;
 	  }
 	| { op: 'delete'; fileId: FileId; base: number }
 	| { op: 'rename'; fileId: FileId; to: string; base: number }

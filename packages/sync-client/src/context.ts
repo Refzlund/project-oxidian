@@ -1,3 +1,4 @@
+import type { MadeEmpty } from './made-empty';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
@@ -61,6 +62,8 @@ export interface Ctx {
 	staging?: PluginStaging;
 	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
 	merges: NoteMerges;
+	/** New notes Obsidian made empty, until their first upload (it says so: see `MadeEmpty`). */
+	madeEmpty: MadeEmpty;
 }
 
 export const CONFIG_BACKUP = '.oxidian/config-backup/';

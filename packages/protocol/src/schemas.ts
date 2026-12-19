@@ -95,8 +95,19 @@ export const CommitOpSchema = v.variant('op', [
 		mtime: count,
 		chunks: v.array(ChunkRefSchema)
 	}),
-	/** A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one. */
-	v.object({ op: v.literal('note'), path, update: b64, mtime: count, segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))) }),
+	/**
+	 * A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one.
+	 * `madeEmpty`: Obsidian made it empty (its "New note"), so it's held from others while it's typed, whatever it
+	 * holds by its first upload (servers 0.1.35+).
+	 */
+	v.object({
+		op: v.literal('note'),
+		path,
+		update: b64,
+		mtime: count,
+		segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))),
+		madeEmpty: v.optional(v.boolean())
+	}),
 	v.object({ op: v.literal('delete'), fileId: id, base: count }),
 	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count }),
 	/** The caller renamed a folder: their folder settings move with it, before the renames in the same commit (0.1.23+). */
