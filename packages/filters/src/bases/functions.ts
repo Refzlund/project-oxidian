@@ -548,7 +548,8 @@ method(FileValue, 'hasProperty', fileOp((f, _env, property) => bool(f.getProps()
 
 method(LinkValue, 'linksTo', {
 	params: [one(is(LinkValue)), one(is(FileValue))],
-	// The link's text as written, from no particular file: neither its `#…` nor where it's written counts.
+	// The link's whole text as written, `#…` kept (so `[[Plan#Goals]]` never leads to `Plan.md`), resolved from no
+	// particular file: where the link is written doesn't count.
 	apply: (env, [self, file]) => bool(resolveLinkpath(vaultOf(env), (self as LinkValue).raw(), '') === (file as FileValue).file.path)
 });
 method(LinkValue, 'asFile', { params: [one(is(LinkValue))], apply: (env, [self]) => fileAt(env, (self as LinkValue).resolve()) });

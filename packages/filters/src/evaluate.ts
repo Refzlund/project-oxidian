@@ -10,8 +10,10 @@ export interface FilterFile {
 	size?: number;
 	mtime?: number;
 	/**
-	 * Lenient only: the server couldn't read this note's facts (`facts` is then empty), so its properties, tags
-	 * and links are unknown. Set for a file a link leads to; the file a filter is matched against never has it.
+	 * Lenient only: the server can't trust this note's facts (it couldn't read them, and `facts` is then empty; or
+	 * an older reader read them), so its properties, tags and links are unknown: every leaf reading them is unsure,
+	 * and only its path and what follows from it (`file.name`, `file.folder`, `file.inFolder(…)`…) are answered.
+	 * For the file a filter is matched against, and for one a link leads to.
 	 */
 	unread?: boolean;
 	/**

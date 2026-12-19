@@ -1,6 +1,6 @@
 import type { FilterFile, FilterVault } from '@oxidian/filters';
 import { EMPTY_FACTS, type FileFacts } from '@oxidian/protocol';
-import { viewFacts } from '@oxidian/metadata';
+import { FACTS_READER, viewFacts } from '@oxidian/metadata';
 import { storedBaseFacts } from './base-facts';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
@@ -26,18 +26,74 @@ interface Seen {
 }
 
 /**
- * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing;
- * with a frontmatter that isn't valid YAML, the rest of them with no properties, as Obsidian shows it), a base's read
- * from its YAML when they're current (base-facts.ts), else none, as for any other file.
+ * Whether stored facts say which facts reader read them (`reader`, @oxidian/metadata FACTS_READER), so a lenient
+ * filter can tell facts from an older reader (`factsCurrent`).
+ * → GOTCHA: false until @oxidian/metadata stamps `reader` on every facts it stores (`{ error }` ones included);
+ *   meanwhile facts from an older reader are read as current, as before. Flip it in the same change as the
+ *   stamp: flipped without it, every note reads as unread, and every lenient answer holds every note its
+ *   path-only leaves let through.
+ */
+export const STAMPED_FACTS = false;
+
+/**
+ * @description Whether a file's kept facts were read by the facts reader this server runs: stamped with its
+ *   FACTS_READER. Facts from any other reader (an older one; a newer one, after a rollback) are stale until the
+ *   background pass reads the note again (facts-reread.ts), which a whole-file note waits for its next upload for.
+ * @param stored - a file's kept facts, parsed from JSON
+ * @example factsCurrent({ reader: FACTS_READER, properties: {}, … }) // true
+ */
+export function factsCurrent(stored: unknown): boolean {
+	return typeof stored === 'object' && stored !== null && (stored as { reader?: unknown }).reader === FACTS_READER;
+}
+
+/** A row's kept facts parsed from JSON; undefined when none are kept, or they aren't JSON. */
+function keptFacts(row: FileRow): unknown {
+	if (!row.facts) return undefined;
+	try {
+		return JSON.parse(row.facts);
+	} catch {
+		// RECOVER: facts that aren't JSON were never read, as far as a view can tell: the caller's "none" (null).
+		return undefined;
+	}
+}
+
+/** factsOf, from the row's kept facts already parsed (`keptFacts`). */
+function viewOf(row: FileRow, kept: unknown): FileFacts | null {
+	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
+	return viewFacts(kept);
+}
+
+/**
+ * The facts a subscription matches a file by: a note's own (null when they couldn't be read: a strict filter
+ * matches nothing; with a frontmatter that isn't valid YAML, the rest of them with no properties, as Obsidian
+ * shows it), a base's read from its YAML when they're current (base-facts.ts), else none, as for any other file.
  */
 export function factsOf(row: FileRow): FileFacts | null {
-	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
-	try {
-		return viewFacts(JSON.parse(row.facts));
-	} catch {
-		// RECOVER: unreadable stored facts read as unread (null), which the caller already handles.
-		return null;
-	}
+	return viewOf(row, keptFacts(row));
+}
+
+/** A file's facts as a lenient filter reads them, and whether it reads the file as unread (FilterFile.unread). */
+export interface LenientFacts {
+	/** factsOf's, or none (EMPTY_FACTS) when there are none. */
+	facts: FileFacts;
+	/**
+	 * No facts could be read (factsOf's null: `{ error }` kept, as for a frontmatter too large to read; none kept
+	 * yet), or, once facts are stamped (STAMPED_FACTS), another reader read them: a filter is unsure of all but the
+	 * file's path.
+	 */
+	unread: boolean;
+}
+
+/**
+ * @description The facts a lenient filter reads a file by (see LenientFacts): unlike a strict one, it still
+ *   answers by a note's path when its facts can't be trusted, and is unsure of the rest.
+ */
+export function lenientFactsOf(row: FileRow): LenientFacts {
+	const kept = keptFacts(row);
+	const facts = viewOf(row, kept);
+	if (!facts) return { facts: EMPTY_FACTS, unread: true };
+	// Only facts kept in `facts` are the reader's: a base's own (base-facts.ts) and a blob's none never go stale.
+	return { facts, unread: STAMPED_FACTS && !!row.facts && !factsCurrent(kept) };
 }
 
 /**
@@ -45,10 +101,12 @@ export function factsOf(row: FileRow): FileFacts | null {
  * of the device that sent it, never Obsidian's on the reader's device. No size for a note: the server keeps
  * none. The filter is unsure of both. A note's text is read only when the filter asks about its links or a
  * property written as `[[…]]`; what it says is kept with this object, the text isn't (@oxidian/filters).
+ * @param read - its facts, and whether they're read as unread (`lenientFactsOf`)
  * @param text - the note's text (read on demand)
  */
-export function lenientFile(row: FileRow, path: string, facts: FileFacts, text: () => string): FilterFile {
-	const file: FilterFile = { path, facts };
+export function lenientFile(row: FileRow, path: string, read: LenientFacts, text: () => string): FilterFile {
+	const file: FilterFile = { path, facts: read.facts };
+	if (read.unread) file.unread = true;
 	if (row.kind === 'note') file.text = text;
 	else file.size = row.size;
 	return file;
@@ -132,10 +190,7 @@ export class ReaderVault implements FilterVault {
 				if (!row || row.deleted || found.some((s) => s.row.file_id === id) || !this.visible(row)) continue;
 				const path = this.shown(row);
 				if (lastPart(path).toLowerCase() !== name) continue;
-				const facts = factsOf(row);
-				const file = lenientFile(row, path, facts ?? EMPTY_FACTS, () => this.text(id));
-				if (facts === null) file.unread = true;
-				found.push({ row, file });
+				found.push({ row, file: lenientFile(row, path, lenientFactsOf(row), () => this.text(id)) });
 			}
 		}
 		this.byName.set(name, found);

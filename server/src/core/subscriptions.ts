@@ -1,10 +1,10 @@
 import { dependsOnTime, formulaValues, matchesLenient, matchesOrError, parseFilter, skippedLeaves, WorkBudget, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
-import { SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
+import { SyncError, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
 import { storedBaseFacts } from './base-facts';
-import { factsOf, lenientFile, ReaderVault, VaultNames } from './filter-vault';
+import { factsOf, lenientFactsOf, lenientFile, ReaderVault, VaultNames, type LenientFacts } from './filter-vault';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
 import { textHash } from './text-hash';
@@ -34,10 +34,26 @@ export const BATCH_WORK = 5_000_000;
  */
 export const TOUCH_WORK = 250_000;
 /**
- * The longest note text, in characters, given a `textHash`: hashing a million characters took from about 15 to
- * 150 ms in measurements (text-hash.ts), by how busy the machine was; once per note in a batch.
+ * The longest note text, in bytes of UTF-8, given a `textHash`. Hashing costs by the byte (text-hash.ts): a million
+ * took from about 15 to 150 ms in measurements, by how busy the machine was, and a million characters can be three
+ * million bytes. Worked out once each time the note is logged (`hashOf`), not at every live edit.
  */
 export const TEXT_HASH_MAX = 1_000_000;
+/**
+ * Notes whose `textHash` is kept from batch to batch (`hashOf`), a few hundred bytes each: past it they're all
+ * worked out again as they're next asked for.
+ */
+const TEXT_HASHES_KEPT = 20_000;
+
+/** A note's `textHash` as last worked out (`hashOf`). */
+interface KeptHash {
+	/** The `seq` of the note's latest log entry when it was (-1: none). */
+	logged: number;
+	/** `textHashMax` then: a hash worked out under another limit isn't reused. */
+	max: number;
+	/** The fingerprint; null for a text over `max` bytes. */
+	hash: string | null;
+}
 
 interface SubRow {
 	device_id: string;
@@ -135,7 +151,7 @@ export class Subscriptions {
 	private readonly vaults = new Map<string, ReaderVault>();
 	private readonly formulas = new Map<string, Record<string, unknown> | undefined>();
 	private readonly budgets = new Map<string, WorkBudget>();
-	/** Each note's `textHash` worked out in this batch, by file id; null past `textHashMax`. */
+	/** Each note's `textHash` looked up in this batch, by file id; null past `textHashMax`. */
 	private readonly hashes = new Map<string, string | null>();
 	/** The files lenient filters read in this batch, by file id and the path its reader sees (`lenientFileOf`). */
 	private readonly files = new Map<string, FilterFile>();
@@ -146,6 +162,8 @@ export class Subscriptions {
 	touchWork = TOUCH_WORK;
 	/** The longest note text given a `textHash` (TEXT_HASH_MAX); a test may lower it. */
 	textHashMax = TEXT_HASH_MAX;
+	/** Each note's `textHash` as of its latest log entry, by file id: kept from batch to batch (`hashOf`). */
+	private readonly loggedHashes = new Map<string, KeptHash>();
 
 	constructor(
 		private readonly sql: Sql,
@@ -484,7 +502,9 @@ export class Subscriptions {
 	private evaluate(sub: Compiled, row: FileRow): { item: SubscriptionItem; via: string[] } | null {
 		if (row.deleted) return null;
 		if (this.ports.level(sub.row.person_id, row, sub.row.device_id) === 'hidden') return null;
-		const facts = factsOf(row);
+		// Lenient: a note whose facts can't be trusted is still matched, by its path (filter-vault.ts, lenientFactsOf).
+		const lenient = sub.lenient ? lenientFactsOf(row) : null;
+		const facts = lenient ? lenient.facts : factsOf(row);
 		if (!facts) return null;
 		const now = this.ports.now();
 		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
@@ -493,15 +513,17 @@ export class Subscriptions {
 		let read: string | undefined;
 		const text = () => (read ??= this.ports.text(row.file_id));
 		// Strict: as always. Lenient: without what isn't as Obsidian has it (filter-vault.ts, lenientFile).
-		const file: FilterFile = sub.lenient ? this.lenientFileOf(row, path, facts) : { path, facts, size: row.size, mtime: row.mtime };
+		const file: FilterFile = lenient ? this.lenientFileOf(row, path, lenient) : { path, facts, size: row.size, mtime: row.mtime };
 		if (!this.matchFor(sub, file, ctx)) return null;
 		const formulas = formulaProps(sub.spec);
+		const named = (sub.spec.props ?? []).filter((p) => !formulas.includes(p));
 		const props: Record<string, unknown> = {};
-		for (const p of sub.spec.props ?? []) {
-			if (formulas.includes(p)) continue;
-			const found = Object.keys(facts.properties).find((k) => k.toLowerCase() === p.toLowerCase());
+		for (const p of named) {
+			const found = propertyKey(facts.properties, p);
 			if (found !== undefined) props[p] = facts.properties[found];
 		}
+		// What an unread note has (nothing, or what an older reader read) may not be what Obsidian shows.
+		if (file.unread) this.noteSkipped(sub, named);
 		if (formulas.length) {
 			const { values, unsure } = formulaValues(formulas.map((p) => p.slice(FORMULA.length)), file, ctx);
 			for (const p of formulas) props[p] = values[p.slice(FORMULA.length)];
@@ -537,26 +559,36 @@ export class Subscriptions {
 	 * what its text says is kept with it (@oxidian/filters), so a note's text is loaded once however many
 	 * subscriptions read its links or a `[[…]]` property.
 	 */
-	private lenientFileOf(row: FileRow, path: string, facts: FileFacts): FilterFile {
+	private lenientFileOf(row: FileRow, path: string, read: LenientFacts): FilterFile {
 		const k = `${row.file_id}\u0000${path}`;
 		let file = this.files.get(k);
-		if (!file) this.files.set(k, (file = lenientFile(row, path, facts, () => this.ports.text(row.file_id))));
+		if (!file) this.files.set(k, (file = lenientFile(row, path, read, () => this.ports.text(row.file_id))));
 		return file;
 	}
 
 	/**
-	 * A note's text fingerprint (text-hash.ts), worked out once per batch however many subscriptions ask for it;
-	 * null for a text longer than `textHashMax`.
-	 * @param text - the note's text, read only when this batch hasn't hashed it yet
+	 * A note's text fingerprint (text-hash.ts) as of its latest log entry: worked out when the note is logged, not
+	 * at each live edit in between (vault.ts `logNote`), so typing changes it at most once per `noteLogMs`; looked up
+	 * once per batch however many subscriptions ask. Null for a text over `textHashMax` bytes of UTF-8.
+	 * → GOTCHA: between two logs it's the logged text's hash, behind the text a device opening the note gets. And
+	 *   one worked out first after the server started is of the text then, live edits not yet logged included.
+	 * @param text - the note's text, read only when the note was logged since its hash was worked out
 	 */
 	private hashOf(fileId: string, text: () => string): string | null {
-		let hash = this.hashes.get(fileId);
-		if (hash === undefined) {
+		const known = this.hashes.get(fileId);
+		if (known !== undefined) return known;
+		// The log only grows (files.ts `log`), so its latest entry for a note names the note's version as logged.
+		const logged = this.sql.all<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM log WHERE file_id = ?', fileId)[0]?.seq ?? -1;
+		let kept = this.loggedHashes.get(fileId);
+		if (!kept || kept.logged !== logged || kept.max !== this.textHashMax) {
 			const read = text();
-			hash = read.length <= this.textHashMax ? textHash(read) : null;
-			this.hashes.set(fileId, hash);
+			kept = { logged, max: this.textHashMax, hash: utf8Within(read, this.textHashMax) ? textHash(read) : null };
+			// Bounded as `offsetsOf`'s memo is: emptied when full, each note's then worked out again at its next batch.
+			if (this.loggedHashes.size >= TEXT_HASHES_KEPT) this.loggedHashes.clear();
+			this.loggedHashes.set(fileId, kept);
 		}
-		return hash;
+		this.hashes.set(fileId, kept.hash);
+		return kept.hash;
 	}
 
 	/**
@@ -727,6 +759,36 @@ const FORMULA = 'formula.';
 function formulaProps(spec: SubscriptionSpec): string[] {
 	if (spec.lenient !== true || !spec.base) return [];
 	return (spec.props ?? []).filter((p) => p.startsWith(FORMULA) && p.length > FORMULA.length);
+}
+
+/**
+ * The key a note's property is read by, as Obsidian reads `note.X`: the name as written, else the first key equal
+ * to it in any letter case (in the frontmatter's order); undefined when there's none.
+ * @example propertyKey({ title: 'a', Title: 'b' }, 'Title') // 'Title'
+ */
+function propertyKey(properties: Record<string, unknown>, name: string): string | undefined {
+	if (Object.hasOwn(properties, name)) return name;
+	const lower = name.toLowerCase();
+	return Object.keys(properties).find((k) => k.toLowerCase() === lower);
+}
+
+/**
+ * Whether a text is at most `max` bytes in UTF-8, as TextEncoder writes it (a lone surrogate as three bytes):
+ * counted only where the text's length leaves it open, and only until it's past.
+ */
+function utf8Within(text: string, max: number): boolean {
+	// A UTF-16 unit is one to three bytes, a surrogate pair four for its two.
+	if (text.length > max) return false;
+	if (text.length * 3 <= max) return true;
+	let bytes = 0;
+	for (let i = 0; i < text.length && bytes <= max; i++) {
+		const unit = text.charCodeAt(i);
+		if (unit < 0x80) bytes += 1;
+		else if (unit < 0x800) bytes += 2;
+		else if ((unit & 0xfc00) === 0xd800 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) (bytes += 4), i++;
+		else bytes += 3;
+	}
+	return bytes <= max;
 }
 
 /** The stored `subscriptions.skipped` list; none when unset or unreadable (it's written only by `noteSkipped`). */

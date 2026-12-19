@@ -9,13 +9,16 @@ import { reading } from './work';
 	whether a note is clear of every known difference; the caller is unsure when it isn't.
 
 	Its frontmatter the server reads as Obsidian 1.15.1 does (YAML, its boundaries, its tags, its links; metadata
-	FACTS_READER 2), so a note's properties and frontmatter tags need no check here, and its frontmatter links
+	FACTS_READER 3), so a note's properties and frontmatter tags need no check here, and its frontmatter links
 	only the one difference left (`frontmatterLinksAgree`).
 
 	→ NOTE: only the differences found by reading both readers are checked. One not yet found can still make a
 	  lenient answer miss a file Obsidian shows (index.ts, matchesLenient).
-	→ GOTCHA: facts the server kept from its older reader are read again once, in the background (server
-	  facts-reread.ts); until a note's are, answers about its frontmatter are the older reader's.
+	→ GOTCHA: facts the server kept from an older reader are read again in the background (server
+	  facts-reread.ts), but only a live note's: a note kept as a whole file waits for its next upload, and one
+	  whose reading failed twice for its next edit. A lenient filter reads a note whose facts are an older
+	  reader's as unread (FilterFile.unread: server filter-vault.ts) once stored facts say which reader read them
+	  (STAMPED_FACTS there); until then, answers about such a note are the older reader's.
 */
 
 /*
@@ -120,7 +123,10 @@ export function linksAsObsidian(text: string, properties: Record<string, unknown
  * Whether the server read the links Obsidian reads from a note's properties (its frontmatterLinks: each text, in
  * maps and lists at any depth, that is one whole `[[…]]` or markdown link). The server's reader follows Obsidian's
  * (metadata frontmatterLink) but drops a link whose target is empty once its `#heading` is cut (`[[#Plan]]`,
- * `[[ ]]`, `[x](#plan)`), where Obsidian keeps one (a link to the note itself).
+ * `[[ ]]`, `[x](#plan)`), where Obsidian keeps it, with the target as written (`#Plan`, or nothing). A markdown
+ * link with no address at all (`[x]()`, `[x]( )`) isn't one of these: Obsidian's reader throws on it and keeps no
+ * metadata for the note, and the server reads such a note the same way (metadata `breaksObsidianReader`), so its
+ * properties are empty here.
  */
 function frontmatterLinksAgree(properties: Record<string, unknown>): boolean {
 	const left: unknown[] = [properties];
@@ -139,10 +145,11 @@ function frontmatterLinksAgree(properties: Record<string, unknown>): boolean {
 const EMPTY_ADDRESS = /\s*<?\s*[#%)>]/y;
 
 /**
- * Whether a frontmatter text is a link Obsidian reads whose target is empty once its `#heading` is cut: a whole
- * `[[…]]` written as Obsidian splits one (a `|` after its first character, a last `\` dropped, then trimmed: a
- * no-break space is trimmed too), or a markdown link whose address may be empty or start with `#` (and, as an
- * address that decodes to nothing may start with `%`, those too).
+ * Whether a frontmatter text may be a link whose target the server drops (see frontmatterLinksAgree): a whole
+ * `[[…]]` whose target is empty once its `#heading` is cut, split as Obsidian splits one (a `|` after its first
+ * character, a last `\` dropped, then trimmed: a no-break space is trimmed too); or a markdown link whose address
+ * may start with `#` (or be empty: such a text leaves the note no metadata in both readers, so it never reaches
+ * here with properties) (and, as an address that decodes to nothing may start with `%`, those too).
  */
 function mayLinkToNothing(text: string): boolean {
 	if (text.startsWith('[[') && text.endsWith(']]')) {
