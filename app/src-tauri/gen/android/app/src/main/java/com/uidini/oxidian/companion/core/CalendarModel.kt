@@ -229,8 +229,9 @@ class CalendarModel(
          * calendar's, the bases' and the Ink notes' subscriptions, the prefs with the calendar shown, and every view
          * subscription), so a change to any reads it again.
          * → NOTE: an Ink note read from the vault on this phone isn't in it. A drawing changed elsewhere reaches the Ink
-         *   subscription with its text; one the vault's Oxidian changed alone (a placeholder, a deletion) makes that
-         *   subscription due for a whole fetch, which writes it (`PhoneVault.refetchWhole`).
+         *   subscription (its new fingerprint, or its text from an older server); one the vault's Oxidian changed alone
+         *   (a placeholder, a deletion) asks for a refresh that writes that subscription: the server's text, or the
+         *   note marked tried, or (an older server) a whole fetch (`PhoneVault.refetch`).
          * @param viewFiles - the stored view subscriptions' file names (`sub-v-…`)
          * @param stampOf - a stored file's stamp (`Store.stamp`)
          */

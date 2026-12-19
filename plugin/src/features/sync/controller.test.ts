@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { localStoreName, MemoryStore, SyncEngine, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
+import { PAIRED_FILE } from '@oxidian/protocol'
 import { loadDevice, type DeviceState } from './device-store'
 import { MarkdownView } from 'obsidian'
 import { EditorState } from '@codemirror/state'
@@ -184,6 +185,17 @@ describe('the first start of a pairing the setup program made', () => {
 		await quietly(() => sync.start(takeFrom))
 		return { sync, welcomed, env }
 	}
+
+	test("writes this folder's pairing for a phone app (paired-file.ts) once sync has started", async () => {
+		const { sync, env } = await started()
+		try {
+			// Written without being awaited by `start`: give its few adapter calls their turn.
+			for (let i = 0; i < 20 && !env.disk.has(PAIRED_FILE); i++) await new Promise((done) => setTimeout(done, 0))
+			expect(env.disk.get(PAIRED_FILE)).toBe('{"server":"http://127.0.0.1:9","vault":"family","person":"p1"}\n')
+		} finally {
+			await sync.stop()
+		}
+	})
 
 	test('is welcomed once; a store moved off a shared one is not a new pairing', async () => {
 		const first = await started()

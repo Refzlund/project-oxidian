@@ -15,11 +15,29 @@
 	import TopBar from '#lib/components/TopBar.svelte'
 	import { PEN_COLORS, PEN_SIZES, strokeCss, strokeOutline } from '#lib/ink/stroke.ts'
 	import { WriteSession, type PenSize } from '#lib/ink/write-session.svelte.ts'
+	import { call } from '#lib/native/index.ts'
 	import { commandErrorText, notices } from '#lib/notices.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
 
 	const start = parseWhen(page.url.searchParams.get('day'))?.day ?? app.today
-	const session = new WriteSession(start)
+	const session = new WriteSession(start, (day) => notices.show(`The writing already on ${dayName(day)} isn’t on this phone yet, so nothing can be written there now.`, { tone: 'error' }))
+
+	// The writing on days whose Ink note came without its text (the vault on this phone is behind the server): asked
+	// for at once, and those days stay locked until it comes (write-session.svelte.ts).
+	for (const { fileId } of session.waiting) {
+		call('noteText', { fileId }).then(
+			(answer) => (answer.text === null ? session.unavailable(fileId) : session.loadDay(fileId, answer.text)),
+			(error) => {
+				// REPORT: that day stays locked, and the page says so; the cause goes to the log.
+				console.error('[oxidian-companion] reading an Ink note’s text failed', error)
+				session.unavailable(fileId)
+			}
+		)
+	}
+
+	/** A day as the notices name it: `18 December`. */
+	const dayName = (day: string) => `${parts(day).d} ${MONTH_LONG[parts(day).m - 1]}`
+	const unavailableText = $derived([...session.unavailableDays].sort().map(dayName).join(', '))
 
 	let viewport = $state<HTMLDivElement>()
 	let width = $state(0)
@@ -99,6 +117,12 @@
 			<button type="button" class="save" disabled={session.saving} onclick={() => void save()}>{session.saving ? 'Saving…' : 'Save'}</button>
 		{/snippet}
 	</TopBar>
+
+	{#if unavailableText}
+		<p class="waiting" role="status">The writing on {unavailableText} isn’t on this phone yet, so those days can’t be written on now.</p>
+	{:else if session.locked.size}
+		<p class="waiting" role="status">Loading the writing already on the calendar…</p>
+	{/if}
 
 	<div class="weekdays" aria-hidden="true">
 		{#each headerDays as day (day)}<span class:sunday={weekday(day) === 7}>{WEEKDAY_LETTER[weekday(day) - 1]}</span>{/each}
@@ -232,6 +256,12 @@
 		font-size: 17px;
 		font-weight: 700;
 		cursor: pointer;
+	}
+	.waiting {
+		margin: 0;
+		padding: 0 12px 6px;
+		font-size: 13px;
+		color: var(--muted);
 	}
 	.weekdays {
 		display: grid;

@@ -527,7 +527,7 @@ const handlers: Handlers = {
 		return status()
 	},
 	// The mock's notes are its "vault": what Kotlin would read from the folder.
-	noteText: ({ fileId }) => ({ text: allNotes().find((n) => n.fileId === fileId)?.text ?? null }),
+	noteText: ({ fileId }) => ({ text: allNotes().find((n) => n.fileId === fileId)?.text ?? null, stale: false }),
 	snapshot,
 	refresh: () => {
 		save()

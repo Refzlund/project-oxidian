@@ -8,9 +8,17 @@
 	first results. One reading for the plugin and the companion app; the app's Kotlin port (Views.kt)
 	mirrors it and is tested on examples.json's `views`.
 
-	→ KEY: the comparison is Obsidian 1.15.1's own (app.js `applySort`): an empty value last in either
-	  direction, numbers by size, a true/false by truth, anything else as text with numbers in it read as
-	  numbers and capitals and accents ignored (its `Intl.Collator` with `numeric` and `sensitivity: base`).
+	→ KEY: values of one kind compare as Obsidian 1.15.1 compares them (app.js `applySort`): numbers by size,
+	  false before true, texts with numbers in them read as numbers and capitals and accents ignored (its
+	  `Intl.Collator` with `numeric` and `sensitivity: base`), and an empty value last in either direction.
+	→ GOTCHA: Obsidian's comparison of DIFFERENT kinds is not an order: a true/false against anything goes by
+	  truth (true equals 5 and equals "abc"), a number against a text as text (5 before "abc"). A browser's sort
+	  copes; Java's TimSort may throw on it ("Comparison method violates its general contract") once a list
+	  holds 32 or more, which would break the widgets and the reminder planner. So kinds rank first here, true/false
+	  before numbers before texts, which matches Obsidian whenever a property holds one kind, and keeps
+	  its "false first" against everything else. One more difference: Obsidian puts a note WITHOUT the value
+	  among the falses of a true/false property (a missing checkbox reads as false); here it is last like any
+	  other empty value, as an order can't have it both ways.
 	→ A note property is read from the note itself; a file property or formula through Bases. The phone has
 	  no Bases: the path answers the file properties it says (`fileValue`), and a formula is the server's
 	  answer in the note's properties (`answeredValue`); from a server before 0.1.36 it has none, so a Sort by
@@ -138,13 +146,18 @@ export function naturalCompare(a: string, b: string): number {
 	return Math.sign(x.length - y.length)
 }
 
-/** Truth as Obsidian reads it for a true/false comparison: true, a non-zero number, any text. */
-const truthy = (value: Exclude<SortValue, null>): boolean => (typeof value === 'number' ? value !== 0 : typeof value === 'boolean' ? value : true)
+/** A value's kind, for values of different kinds: true/false first, then numbers, then texts (see the section note). */
+const kindOf = (value: Exclude<SortValue, null>): number => (typeof value === 'boolean' ? 0 : typeof value === 'number' ? 1 : 2)
 
-/** Two values neither of which is empty, ascending (app.js `applySort`'s comparison). */
-function compareValues(a: Exclude<SortValue, null>, b: Exclude<SortValue, null>): number {
+/**
+ * @description Two values neither of which is empty, ascending: by kind, then within a kind as Obsidian compares them
+ * (app.js `applySort`). An order, so any sort can use it (see the section note).
+ * @returns -1, 0 or 1
+ */
+export function compareValues(a: Exclude<SortValue, null>, b: Exclude<SortValue, null>): number {
+	if (kindOf(a) !== kindOf(b)) return Math.sign(kindOf(a) - kindOf(b))
 	if (typeof a === 'number' && typeof b === 'number') return Math.sign(a - b)
-	if (typeof a === 'boolean' || typeof b === 'boolean') return Math.sign(Number(truthy(a)) - Number(truthy(b)))
+	if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
 	return naturalCompare(String(a), String(b))
 }
 

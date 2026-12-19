@@ -211,6 +211,88 @@ class VaultLinkTest {
         assertTrue(hasBody("No properties, just text"))
         // An unclosed block isn't properties.
         assertTrue(hasBody("---\nnot closed"))
+        // Obsidian's edges (NoteLines.kt): `...` doesn't close it, a line starting `---` does and its rest is body.
+        assertTrue("never closed, so all body", hasBody("---\nStart: 2026-12-18\n...\n"))
+        assertFalse(hasBody("---\nStart: 2026-12-18\n...\nmore: 1\n---\n"))
+        assertTrue(hasBody("---\nStart: 2026-12-18\n---tail\n"))
+        assertFalse(hasBody("---\nStart: 2026-12-18\n---  \r\n"))
+        assertFalse(hasBody("\uFEFF---\nStart: 2026-12-18\n---\n"))
+    }
+
+    // ── Fetching a text once per fingerprint ──
+
+    /** What a widget shows for an item, and when it asks for a fetch: the four cases, the vault read only when needed. */
+    @Test
+    fun aWidgetShowsTheVaultsCopyOnlyWhileItIsTheServersAndAsksOncePerFingerprintOtherwise() {
+        var reads = 0
+        fun vault(text: String?) = { reads++; text?.let { VaultText(it, 1) } }
+        // Its own text: the vault isn't read.
+        assertEquals(StoredText("own", fetch = false), storedText(item("a", "A.md", "own"), vault("other")))
+        assertEquals(0, reads)
+        // No fingerprint to read the vault by: nothing, and nothing to ask.
+        assertEquals(StoredText(null, fetch = false), storedText(item("b", "B.md"), vault("b")))
+        assertEquals(0, reads)
+
+        val hashed = hashed("c", "C.md", "server's")
+        assertEquals(StoredText("server's", fetch = false), storedText(hashed, vault("server's")))
+        // The vault's copy isn't the server's version: no text (never the vault's other copy), and a fetch asked.
+        assertEquals(StoredText(null, fetch = true), storedText(hashed, vault("older")))
+        assertEquals(StoredText(null, fetch = true), storedText(hashed, vault(null)))
+        // Tried for this fingerprint already: not asked again, endlessly.
+        val tried = markTried(JSONArray().put(hashed), listOf("C.md")).first.getJSONObject(0)
+        assertEquals(textHash("server's"), tried.getString(TEXT_TRIED_KEY))
+        assertEquals(StoredText(null, fetch = false), storedText(tried, vault("older")))
+        // The server's next version is another fingerprint: tried once more.
+        val next = tried.copy().put(TEXT_HASH_KEY, textHash("newer"))
+        assertEquals(StoredText(null, fetch = true), storedText(next, vault("older")))
+        // A text dropped from an older server's answer is guarded the same way.
+        val dropped = dedupedItems(JSONArray().put(item("d", "D.md", "kept")), mapOf("D.md" to "kept"))
+        assertEquals(StoredText(null, fetch = true), storedText(dropped.getJSONObject(0), vault("changed")))
+        assertEquals(StoredText(null, fetch = false), storedText(markTried(dropped, listOf("D.md")).first.getJSONObject(0), vault("changed")))
+    }
+
+    @Test
+    fun aTextTheServerCantSendIsntAskedForAgainUntilTheNoteChanges() {
+        val items = JSONArray().put(hashed("big", "Big.md", "huge")).put(hashed("small", "Small.md", "small"))
+        val vault = emptyMap<String, String>()
+        assertEquals(listOf("Big.md", "Small.md"), textsToFetch(items, vault))
+        // The fetch brought Small's text and none for Big.
+        val (filled, got) = withServerTexts(items, mapOf("Small.md" to "small"))
+        assertTrue(got)
+        val (marked, triedAny) = markTried(filled, listOf("Big.md"))
+        assertTrue(triedAny)
+        assertEquals(emptyList<String>(), textsToFetch(marked, vault))
+        // Marking again changes nothing; an item holding a text, or another path, isn't marked.
+        assertFalse(markTried(marked, listOf("Big.md", "Small.md", "Other.md")).second)
+        assertFalse(marked.getJSONObject(1).has(TEXT_TRIED_KEY))
+        // A text that does come later clears the mark, so a vault that falls behind again asks once more.
+        val came = withServerTexts(marked, mapOf("Big.md" to "huge")).first.getJSONObject(0)
+        assertEquals("huge", came.getString("text"))
+        assertFalse(came.has(TEXT_TRIED_KEY))
+        val dropped = dedupedItems(JSONArray().put(came), mapOf("Big.md" to "huge")).getJSONObject(0)
+        assertEquals(StoredText(null, fetch = true), storedText(dropped) { VaultText("placeholder", 1) })
+    }
+
+    @Test
+    fun onlyTheInkAndNoteWidgetTextsAreKeptOnlyWhereTheVaultDiffers() {
+        val items = JSONArray().put(item("a", "A.md", "same")).put(item("b", "B.md", "server's"))
+        val vault = mapOf("A.md" to "same", "B.md" to "older")
+        var asked: List<String>? = null
+        val read = { paths: List<String> -> asked = paths; vault.filterKeys { it in paths } }
+        for (id in listOf(INK_SUB, NOTE_SUB_PREFIX + "x")) {
+            val stored = itemsToStore(id, linked = true, items, read)
+            assertFalse(stored.getJSONObject(0).has("text"))
+            assertEquals("server's", stored.getJSONObject(1).getString("text"))
+            assertEquals(listOf("A.md", "B.md"), asked)
+        }
+        // The calendar's and views' items, and anything while not linked, are stored as they came.
+        asked = null
+        for ((id, linked) in listOf(CALENDAR_SUB to true, VIEW_SUB_PREFIX + "x" to true, INK_SUB to false, NOTE_SUB_PREFIX + "x" to false)) {
+            assertEquals(items.toString(), itemsToStore(id, linked, items, read).toString())
+        }
+        assertNull("the vault isn't read for them", asked)
+        assertTrue(dedupesTexts(INK_SUB, true))
+        assertFalse(dedupesTexts(INK_SUB, false))
     }
 
     // ── With the server's fingerprints (0.1.36+) ──

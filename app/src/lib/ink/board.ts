@@ -77,6 +77,51 @@ export interface BoardStroke {
 	el: StrokeElement
 }
 
+/** An Ink note the calendar shows without its text, so its day's writing isn't on the board yet (`inkWaiting`). */
+export interface InkWaiting {
+	fileId: string
+	day: Day
+}
+
+/**
+ * @description The Ink notes shown without their text. While the vault on this phone is linked, a drawing's text is
+ * read from the vault, and one the vault doesn't hold as the server does (not synced yet, the folder unreadable, a
+ * text the server didn't send) comes without. Its day can't be written on until the text is loaded: the board would
+ * show it empty, and new writing would take a fresh day's shape instead of the note's.
+ * @param entries - the calendar's entries (`app.entries`)
+ */
+export function inkWaiting(entries: readonly { event: { ink: boolean; start: Day }; item: { fileId: string; text?: string } }[]): InkWaiting[] {
+	return entries.filter((entry) => entry.event.ink && entry.item.text === undefined).map((entry) => ({ fileId: entry.item.fileId, day: entry.event.start }))
+}
+
+/** The writing session's strokes: as loaded, now, and the undo and redo steps between. */
+export interface StrokeHistory {
+	original: ReadonlyMap<string, BoardStroke>
+	strokes: ReadonlyMap<string, BoardStroke>
+	undo: readonly ReadonlyMap<string, BoardStroke>[]
+	redo: readonly ReadonlyMap<string, BoardStroke>[]
+}
+
+/**
+ * @description The history with a day's writing added to every step, once its note's text came (`inkWaiting`): as if
+ * it had been loaded at the start, so Save sends nothing for it and undo never takes it away. A step that WAS the
+ * original stays the original (the same map), so undoing back to the start still means "nothing to save".
+ * @param loaded - the day's strokes, from its note
+ */
+export function withDayLoaded(history: StrokeHistory, day: Day, loaded: readonly StrokeElement[]): StrokeHistory {
+	const done = new Map<ReadonlyMap<string, BoardStroke>, ReadonlyMap<string, BoardStroke>>()
+	const add = (step: ReadonlyMap<string, BoardStroke>) => {
+		let next = done.get(step)
+		if (!next) {
+			const map = new Map(step)
+			for (const el of loaded) if (!map.has(el.id)) map.set(el.id, { day, el })
+			done.set(step, (next = map))
+		}
+		return next
+	}
+	return { original: add(history.original), strokes: add(history.strokes), undo: history.undo.map(add), redo: history.redo.map(add) }
+}
+
 /**
  * @description The `ink` commands that turn `before` into `after`.
  * @param before - strokes as loaded from the Ink notes, by id

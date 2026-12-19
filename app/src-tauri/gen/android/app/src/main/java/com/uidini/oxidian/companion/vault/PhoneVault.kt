@@ -12,8 +12,6 @@ import com.uidini.oxidian.calendar.readCalendarSettings
 import com.uidini.oxidian.companion.core.CALENDAR_SUB
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.INK_SUB
-import com.uidini.oxidian.companion.core.IN_VAULT_KEY
-import com.uidini.oxidian.companion.core.InVault
 import com.uidini.oxidian.companion.core.LinkState
 import com.uidini.oxidian.companion.core.LinkedVault
 import com.uidini.oxidian.companion.core.NOTE_SUB_PREFIX
@@ -23,10 +21,11 @@ import com.uidini.oxidian.companion.core.VIEW_SUB_PREFIX
 import com.uidini.oxidian.companion.core.copy
 import com.uidini.oxidian.companion.core.dedupedItems
 import com.uidini.oxidian.companion.core.dropTexts
-import com.uidini.oxidian.companion.core.inVault
 import com.uidini.oxidian.companion.core.markDeduped
+import com.uidini.oxidian.companion.core.markTried
 import com.uidini.oxidian.companion.core.markerVerdict
 import com.uidini.oxidian.companion.core.pathsWithText
+import com.uidini.oxidian.companion.core.storedText
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
@@ -49,8 +48,10 @@ import org.json.JSONObject
 	  `dedupeStored`, `vaultHashes` for `Core.fillServerTexts`); the calendar's and views' notes come without
 	  texts while linked, and the event page asks for one when shown.
 	→ KEY: a note read from the vault whose file no longer has its fingerprint (`InVault.Changed`) asks for a
-	  refresh, once per subscription between fetches (`refetch`): with the server's fingerprints the refresh fetches
-	  the server's text for it; with a dropped text (an older server) the subscription is fetched whole again.
+	  refresh (`refetch`): with the server's fingerprints the refresh fetches the server's text for it; with a
+	  dropped text (an older server) the subscription is fetched whole again. Only once per fingerprint
+	  (VaultLink.kt `TEXT_TRIED_KEY`): a text the server can't send (too long, refused) would otherwise make every
+	  fetch ask for the next, back to back while the app is open and on each widget redraw while it is closed.
 */
 object PhoneVault {
     private const val TAG = "OxidianCompanion"
@@ -158,33 +159,35 @@ object PhoneVault {
     private val refetching = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /**
-     * @description A stored item's text: its own, or the vault's while the vault holds the server's version of it
-     * (`inVault`); null otherwise, when a refresh is asked for (`refetch`).
+     * @description A stored item's text: its own, or the vault's while the vault holds the server's version of it;
+     * null otherwise, when a refresh is asked for if none was tried for its fingerprint (VaultLink.kt `storedText`).
      * @param subId - the subscription the item is stored in
      */
-    private fun storedText(context: Context, subId: String, item: JSONObject): String? {
-        item.str("text")?.let { return it }
-        // Only a note whose text is the vault's (a fingerprint says which) is looked for there.
-        if (!item.has(TEXT_HASH_KEY) && !item.has(IN_VAULT_KEY)) return null
-        val copy = item.str("path")?.let { text(context, it) }
-        return when (val held = inVault(item, copy)) {
-            is InVault.Same -> held.text
-            InVault.Changed -> null.also { refetch(context, subId, whole = !item.has(TEXT_HASH_KEY)) }
-            InVault.NotMarked -> null
-        }
+    private fun shownText(context: Context, subId: String, item: JSONObject): String? {
+        val read = storedText(item) { item.str("path")?.let { text(context, it) } }
+        if (read.fetch) refetch(context, subId, item)
+        return read.text
     }
 
     /**
      * @description Asks for a refresh that brings the server's text of a note the vault doesn't hold as it should: with
-     * the server's fingerprints the fetch gets it (`Core.fillServerTexts`); a dropped text (an older server) needs its
-     * subscription fetched whole (`full` 0, `SubscriptionChanges.base`). Once per subscription until the next fetch
+     * the server's fingerprints the fetch gets it, and marks it tried if it can't (`Core.fillServerTexts`); a dropped
+     * text (an older server) needs its subscription fetched whole (`full` 0, `SubscriptionChanges.base`), and is marked
+     * tried here (`markTried`; the whole answer replaces the item). Once per subscription until the next fetch
      * (`fetched`), so a widget redrawn meanwhile doesn't ask again.
      */
-    private fun refetch(context: Context, subId: String, whole: Boolean) {
+    private fun refetch(context: Context, subId: String, item: JSONObject) {
         if (!refetching.add(subId)) return
         // RECOVER: shown without that text until the fetch; it says why in the log.
         Log.w(TAG, "[oxidian-companion] a note in $subId isn't in the vault on this phone as the server has it; fetching it")
-        if (whole) Core.store.updateIf(Store.SUB_PREFIX + subId) { it.put("full", 0L); true }
+        val path = item.str("path")
+        if (!item.has(TEXT_HASH_KEY) && path != null) {
+            Core.store.updateIf(Store.SUB_PREFIX + subId) { record ->
+                val (items, _) = markTried(record.optJSONArray("items") ?: JSONArray(), listOf(path))
+                record.put("items", items).put("full", 0L)
+                true
+            }
+        }
         Background.refreshSoon(context, expedited = false)
     }
 
@@ -208,7 +211,7 @@ object PhoneVault {
      * without one (no vault linked: the calendar's own items carry the texts).
      */
     fun inkTexts(context: Context): Map<String, String> =
-        Core.items(INK_SUB).mapNotNull { item -> item.str("fileId")?.let { id -> storedText(context, INK_SUB, item)?.let { id to it } } }.toMap()
+        Core.items(INK_SUB).mapNotNull { item -> item.str("fileId")?.let { id -> shownText(context, INK_SUB, item)?.let { id to it } } }.toMap()
 
     /**
      * @description An item with its text from the vault when its text is kept there (`InVault.Same`); the item itself
@@ -217,18 +220,16 @@ object PhoneVault {
      */
     fun withText(context: Context, subId: String, item: JSONObject): JSONObject {
         if (item.str("text") != null) return item
-        val text = storedText(context, subId, item) ?: return item
+        val text = shownText(context, subId, item) ?: return item
         return item.copy().put("text", text)
     }
 
     /**
-     * @description A fetched answer's items with each text the vault holds exactly left out (`dedupedItems`); the
-     * items themselves when the vault can't be read.
+     * @description The vault's text of each of `paths` it holds (for `itemsToStore`); empty when it can't be read.
      */
-    fun deduped(context: Context, items: JSONArray): JSONArray {
-        if (reader(context) == null) return items
-        val copies = pathsWithText(items).mapNotNull { path -> text(context, path)?.let { path to it.text } }.toMap()
-        return if (copies.isEmpty()) items else dedupedItems(items, copies)
+    fun vaultTexts(context: Context, paths: List<String>): Map<String, String> {
+        if (reader(context) == null) return emptyMap()
+        return paths.mapNotNull { path -> text(context, path)?.let { path to it.text } }.toMap()
     }
 
     /**

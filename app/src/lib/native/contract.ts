@@ -434,8 +434,10 @@ export interface NativeMethods {
 	/**
 	 * One note's text, for a screen showing a note that came without it: from the vault on this phone (or, when that
 	 * lacks it or is behind, the server's, not kept). Without a linked vault only what the phone has; null for none.
+	 * `stale`: it is the vault's copy, shown because the server's couldn't be had (offline, refused, or one the server
+	 * doesn't send), so it may be out of date.
 	 */
-	noteText: { args: { fileId: string }; result: { text: string | null } }
+	noteText: { args: { fileId: string }; result: { text: string | null; stale: boolean } }
 	snapshot: { args: Record<string, never>; result: Snapshot }
 	/** Fetches now; resolves with the new snapshot. */
 	refresh: { args: Record<string, never>; result: Snapshot }

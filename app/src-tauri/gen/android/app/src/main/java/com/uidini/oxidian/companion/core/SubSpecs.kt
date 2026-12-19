@@ -379,8 +379,10 @@ data class ViewProps(
 /**
  * @description The properties a view asks the server for, ranked as `eventProps` ranks the calendar's, so the
  * server's 50 keep what most notes use: each field's first and standard names (a location with its
- * coordinates), then what the view's "Stop at", rules and Colour by read, then the fields' other names in the
- * view's order.
+ * coordinates), then what the view's "Stop at", rules, Colour by and Sort read (formulas included), then the
+ * fields' other names in the view's order, and last the properties only its chosen Properties show (`shown`):
+ * a cut field name loses events (a note dated by the vault's second Start name drops out), a cut column only a
+ * row on the event's page.
  * @param sub - what the view asks for (`viewSubscription`); its `props` are the whole list
  */
 fun viewProps(sub: ViewSubscription): ViewProps {
@@ -394,7 +396,9 @@ fun viewProps(sub: ViewSubscription): ViewProps {
     for (field in Field.entries) addName(field, field.standard)
     val names = Field.entries.flatMap { field -> sub.names[field].orEmpty().flatMap { if (field == Field.LOCATION) listOf(it, coordinatesOf(it)) else listOf(it) } }
         .map { it.lowercase() }.toSet()
-    for (prop in sub.props) if (prop.lowercase() !in names) add(prop)
+    val shown = sub.shown.map { it.lowercase() }.toSet()
+    for (prop in sub.props) if (prop.lowercase() !in names && prop.lowercase() !in shown) add(prop)
+    for (prop in sub.props) if (prop.lowercase() !in shown) add(prop)
     for (prop in sub.props) add(prop)
     val fits = ranked.filter { it.length <= MAX_PROP_LENGTH }
     return ViewProps(fits.take(MAX_PROPS), ranked.filter { it.length > MAX_PROP_LENGTH } + fits.drop(MAX_PROPS))

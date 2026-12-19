@@ -11,6 +11,9 @@
 	  fingers only zoom and pan (they never draw), as on Samsung's screen.
 	→ The whole edit is one undo history of immutable stroke maps: undo restores the map, so
 	  "nothing to save" is simply `strokes === original`.
+	→ KEY: a day whose Ink note came without its text (the vault on this phone is linked and behind:
+	  board.ts `inkWaiting`) is locked until the page loads it (`loadDay`): no stroke may start on it or be
+	  moved onto it, since the board can't show its writing and would give new writing the wrong shape.
 */
 
 import { addDays, daysBetween, type Day } from '@oxidian/calendar'
@@ -18,7 +21,7 @@ import { inkPath, parseInkDay, type InkPoint, type StrokeElement } from '@oxidia
 import { weekStartOf } from '../calendar/month-window'
 import type { Command } from '../native/contract'
 import { app } from '../state.svelte'
-import { boardFit, cellAt, dayShape, fromBoard, inkCommands, layoutCells, strokeHit, strokeInLasso, toBoard, type BoardStroke, type Cell } from './board'
+import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke, type Cell, type InkWaiting } from './board'
 import type { Fit } from './fit'
 import { PEN_SIZES, strokeFrom, transformStroke } from './stroke'
 
@@ -49,7 +52,8 @@ export class WriteSession {
 	color = $state<string>('default')
 	size = $state<PenSize>('medium')
 
-	readonly original: ReadonlyMap<string, BoardStroke>
+	/** The strokes as loaded (a day's are added when its note's text comes: `loadDay`). */
+	original = $state.raw<ReadonlyMap<string, BoardStroke>>(new Map())
 	strokes = $state.raw<ReadonlyMap<string, BoardStroke>>(new Map())
 	#undo = $state.raw<ReadonlyMap<string, BoardStroke>[]>([])
 	#redo = $state.raw<ReadonlyMap<string, BoardStroke>[]>([])
@@ -92,10 +96,23 @@ export class WriteSession {
 	 */
 	#newShapes = new Map<Day, [number, number]>()
 
+	/** The Ink notes whose text the page must load (`loadDay`) before their days can be written on. */
+	readonly waiting: readonly InkWaiting[]
+	/** Days not to write on: their Ink note's writing isn't on the board yet (see the section note). */
+	locked = $state.raw<ReadonlySet<Day>>(new Set())
+	/** Of `locked`, the days whose text couldn't be had (`unavailable`): they stay locked. */
+	unavailableDays = $state.raw<ReadonlySet<Day>>(new Set())
+	/** The notes still waiting, by file id. */
+	#pending = new Map<string, Day>()
+	/** Told when writing was refused on a locked day, so the page can say why. */
+	readonly #refused: (day: Day) => void
+
 	/**
 	 * @param month - any day of the month to show first
+	 * @param refused - told the day when a stroke starting on, or moved onto, a locked day is dropped
 	 */
-	constructor(month: Day) {
+	constructor(month: Day, refused: (day: Day) => void = () => {}) {
+		this.#refused = refused
 		const loaded = new Map<string, BoardStroke>()
 		for (const entry of app.entries) {
 			if (!entry.event.ink || entry.item.text === undefined) continue
@@ -106,7 +123,34 @@ export class WriteSession {
 		}
 		this.original = loaded
 		this.strokes = loaded
+		this.waiting = inkWaiting(app.entries)
+		for (const { fileId, day } of this.waiting) this.#pending.set(fileId, day)
+		this.locked = new Set(this.waiting.map((w) => w.day))
 		this.showMonth(month)
+	}
+
+	/**
+	 * @description A waiting Ink note's text came (`waiting`): its writing joins the board as if loaded at the start,
+	 * and its day is unlocked once every note of that day has come.
+	 */
+	loadDay(fileId: string, text: string) {
+		const day = this.#pending.get(fileId)
+		if (day === undefined) return
+		this.#pending.delete(fileId)
+		const ink = parseInkDay(text)
+		if (!this.#noteShapes.has(day)) this.#noteShapes.set(day, ink.day)
+		const next = withDayLoaded({ original: this.original, strokes: this.strokes, undo: this.#undo, redo: this.#redo }, day, ink.strokes)
+		this.original = next.original
+		this.strokes = next.strokes
+		this.#undo = [...next.undo]
+		this.#redo = [...next.redo]
+		if (![...this.#pending.values()].includes(day)) this.locked = new Set([...this.locked].filter((d) => d !== day))
+	}
+
+	/** @description A waiting Ink note's text couldn't be had: its day stays locked, and the page says so. */
+	unavailable(fileId: string) {
+		const day = this.#pending.get(fileId)
+		if (day !== undefined) this.unavailableDays = new Set([...this.unavailableDays, day])
 	}
 
 	/** Shows the month holding `day` (unsaved writing elsewhere is kept). */
@@ -356,6 +400,7 @@ export class WriteSession {
 		this.#points = []
 		if (!points.length || !this.cells.length) return
 		const cell = cellAt(this.cells, points[0][0], points[0][1])
+		if (this.locked.has(cell.day)) return this.#refused(cell.day)
 		const fit = this.#claim(cell)
 		const dayPoints = points.map((p) => [(p[0] - fit.x) / fit.scale, (p[1] - fit.y) / fit.scale, p[2]] as InkPoint)
 		const el = strokeFrom(dayPoints, { size: PEN_SIZES[this.size], stroke: this.color, pressure: pen, widthBy: pen ? ['pressure'] : [] })
@@ -421,6 +466,8 @@ export class WriteSession {
 				// A stroke belongs to the day it starts on, so a moved one may change day.
 				const start = moved.points[0] ?? [0, 0]
 				const cell = cellAt(this.cells, moved.x + start[0], moved.y + start[1])
+				// The selection stays where it was: nothing may land on a day whose writing isn't on the board.
+				if (this.locked.has(cell.day)) return this.#refused(cell.day)
 				next.set(board.id, { day: cell.day, el: fromBoard(moved, this.#claim(cell)) })
 			}
 		}

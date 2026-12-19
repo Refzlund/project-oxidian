@@ -228,6 +228,7 @@ class ViewExamplesTest(private val example: Example) {
                 "filter" to subscription.filter,
                 "props" to subscription.props,
                 "formulas" to subscription.formulas,
+                "shown" to subscription.shown,
                 "unsupported" to subscription.unsupported,
                 "repeatsAll" to subscription.repeatsAll,
                 // As the example writes it: a whole number reads back as a Long.

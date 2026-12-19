@@ -44,6 +44,11 @@ export interface ViewSubscription {
 	props: string[]
 	/** The base's formulas the view reads, as ids (`formula.age`), each also in `props`; see the section note. */
 	formulas: string[]
+	/**
+	 * Of `props`, those asked for only because the view's chosen Properties show them (nothing else reads them): the
+	 * least needed, so the app asks for them last when the server's 50 properties can't hold all (SubSpecs.kt).
+	 */
+	shown: string[]
 	/** Properties the view's rules, Colour by or Sort use that the server's answer and the path can't (`file.mtime`). */
 	unsupported: string[]
 	/** Whether the view repeats every entry ("Repeat every entry"). */
@@ -108,10 +113,13 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 	else if (setup.colorBy && !PATH_FILE_PROPERTIES.includes(setup.colorBy.toLowerCase())) unsupported.push(setup.colorBy)
 	else if (!setup.colorBy && settings.colorBy) add(settings.colorBy)
 	for (const key of setup.sort ?? []) addId(key.property)
+	const shown: string[] = []
 	for (const { id } of setup.chosenProperties ?? []) {
-		const note = notePropertyOf(id)
-		if (note) add(note)
-		else if (isFormulaId(id)) addFormula(id)
+		const name = notePropertyOf(id) ?? (isFormulaId(id) ? id : null)
+		if (!name || props.some((p) => p.toLowerCase() === name.toLowerCase())) continue
+		shown.push(name)
+		if (isFormulaId(name)) addFormula(name)
+		else add(name)
 	}
 
 	return {
@@ -120,6 +128,7 @@ export function viewSubscription(base: unknown, viewName: string, settings: Pick
 		names: setup.names,
 		props,
 		formulas,
+		shown,
 		unsupported,
 		repeatsAll: setup.pattern !== null,
 		limit: setup.limit ?? null,
