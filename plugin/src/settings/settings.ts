@@ -272,6 +272,8 @@ export interface AutoScrollSettings {
 export interface IntegrationsSettings {
 	/** Notebook Navigator: `{{…|}}` images as note thumbnails, and `{{…}}` values in its preview text. */
 	notebookNavigator: boolean
+	/** Bases: a base's `cssclasses` (top level, and each view's) go on the base, as a note's do (`features/bases-css-classes`). */
+	basesCssClasses: boolean
 }
 
 /** Per person (data.json syncs with the person's settings). What's per device lives in local storage. */
@@ -480,7 +482,8 @@ export const defaultSettings: OxidianSettings = {
 	},
 	comments: { enabled: true, side: 'right', highlight: true, showResolved: false },
 	integrations: {
-		notebookNavigator: true
+		notebookNavigator: true,
+		basesCssClasses: true
 	},
 	// Both the phone and the computer ring by default (Arthur: the app notifies "as well").
 	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto', deadlineStyle: 'bars', scheduleSource: '' }

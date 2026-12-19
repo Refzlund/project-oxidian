@@ -50,7 +50,8 @@ describe('withDefaults', () => {
 
 	test('a saved MathLive switch from before its removal is dropped, and the rest is kept', () => {
 		expect(withDefaults({ integrations: { notebookNavigator: false, mathlive: true } }).integrations).toEqual({
-			notebookNavigator: false
+			notebookNavigator: false,
+			basesCssClasses: true
 		})
 	})
 
