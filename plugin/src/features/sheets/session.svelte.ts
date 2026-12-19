@@ -163,9 +163,9 @@ interface Snapshot {
 	 * undo, and only when something had arrived.
 	 * → NOTE: whole, not only what the change took out or rewrote. An undo then takes every cell that arrived before the
 	 *   step from here and only those that arrived since through the inverse, the two apart by their count (`at`): later
-	 *   take-ins note cells at a greater count, and later steps, undone before this one, only moved these. Kept in part,
-	 *   a key kept here would meet the same key taken through the inverse, and the merge would have to let one that
-	 *   arrived since win. It costs one map of the cells that arrived per structural step; each step already keeps the
+	 *   take-ins note cells at a greater count, and later steps, undone before this one, only moved these. A cell
+	 *   changed again since meets its kept self on the same key: those since are spread last, so the newer wins; don't
+	 *   reorder. It costs one map of the cells that arrived per structural step; each step already keeps the
 	 *   spreadsheet's cells.
 	 */
 	arrivedOut?: ReadonlyMap<string, { cell: CellData | null; at: number }>

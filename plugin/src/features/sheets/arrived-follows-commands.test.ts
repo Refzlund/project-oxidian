@@ -324,6 +324,78 @@ describe("a formula that arrived from elsewhere reading a line this person's own
 	})
 })
 
+describe('a structural undo or redo held for the others to agree, made later', () => {
+	// (The gate holds it (`SheetSession.gate`, the barrier) and makes it later, from what is there then: the same step,
+	// so it keeps and takes what had arrived as one made at once does (`Snapshot.arrivedOut`). The review's gate probes.)
+	test('a redo held while a value arrives in the column it deletes: the value stays when the redo is made, undone, and an older step is undone', () => {
+		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1' })
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		arthur.session.undo()
+		const undone = arthur.text
+		receive(basia, undone, start)
+		const retry = holdsNextTravel(arthur)
+		arthur.session.redo()
+		// (The premise: held, nothing changed yet.)
+		expect(shown(arthur)).toMatchObject({ B1: 'h1' })
+		basia.session.apply((s) => setInput(s, 's1', parseRange('B2')!.start, 'theirs'))
+		const typed = basia.text
+		receive(arthur, typed, undone)
+		expect(retry()?.()).toBe(true)
+		arthur.session.gate = null
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, typed)
+		const kept = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'theirs' }
+		expect([shown(arthur), arthur.notices]).toEqual([kept, []])
+		expect([shown(basia), basia.notices]).toEqual([kept, []])
+	})
+
+	test('an undo held while a formula that arrived is changed again: made later, then an older step undone, the newer value stays', () => {
+		const start = sheet({ A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'x' })
+		const [arthur, basia] = [device(start), device(start)]
+		arthur.session.apply((s) => setInput(s, 's1', parseRange('D1')!.start, 'older step'))
+		const older = arthur.text
+		receive(basia, older, start)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('C2')!.start, '=B2&"!"'))
+		const formula = basia.text
+		receive(arthur, formula, older)
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 1, 1))
+		const deleted = arthur.text
+		receive(basia, deleted, formula)
+		const retry = holdsNextTravel(arthur)
+		arthur.session.undo()
+		// (Held: Basia changes the formula's cell, B2 with column B gone, to a value.)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('B2')!.start, 'v9'))
+		const retyped = basia.text
+		receive(arthur, retyped, deleted)
+		expect(retry()?.()).toBe(true)
+		arthur.session.gate = null
+		arthur.session.undo()
+		receive(basia, arthur.text, retyped)
+		const newer = { A1: 'tag', B1: 'h1', C1: 'h2', A2: 'r1', B2: 'x', C2: 'v9' }
+		expect([shown(arthur), arthur.notices]).toEqual([newer, []])
+		expect([shown(basia), basia.notices]).toEqual([newer, []])
+	})
+})
+
+/**
+ * @description Sets a gate on `made` that holds its next undo or redo, as the barrier does while the others answer,
+ * and lets everything after it through.
+ * @param made - the device
+ * @returns a reader of the held travel's retry (null until one is held): calling the retry makes it
+ */
+function holdsNextTravel(made: Device): () => (() => boolean) | null {
+	let retry: (() => boolean) | null = null
+	made.session.gate = (_before, _next, again, travel) => {
+		if (!travel || retry) return true
+		retry = again
+		return false
+	}
+	return () => retry
+}
+
 /**
  * @description The hotfix review's probe 2 shape: Arthur types into b's note (C3: the older step), and Basia, having
  * taken that in, changes c's record (`basiaTypes`); Arthur takes her change in, makes `command`, undoes it (`redone`:

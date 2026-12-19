@@ -82,17 +82,6 @@ export function arrivedThrough<T extends { cell: CellData | null }>(arrived: Rea
 }
 
 /**
- * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) that `op`, done now, takes out
- * with the lines it deletes, those gone (null) included: the ones `arrivedThrough` leaves out, each by its key now.
- * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
- * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
- * @param op - the change
- */
-export function takenOutThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp): Map<string, T> {
-	return new Map([...arrived].filter(([key, entry]) => !entryThrough(key, entry, sheets, op)))
-}
-
-/**
  * @description Where `op`, done now, takes one cell that arrived (`arrivedThrough`), or null where it deletes it: a
  * cell gone (null) by its key's address.
  * @param key - its `cellKey`
