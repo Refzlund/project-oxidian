@@ -21,7 +21,7 @@ import { inkPath, parseInkDay, type InkPoint, type StrokeElement } from '@oxidia
 import { weekStartOf } from '../calendar/month-window'
 import type { Command } from '../native/contract'
 import { app } from '../state.svelte'
-import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke, type Cell, type InkWaiting } from './board'
+import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, lockedLanding, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke, type Cell, type InkWaiting } from './board'
 import type { Fit } from './fit'
 import { PEN_SIZES, strokeFrom, transformStroke } from './stroke'
 
@@ -400,7 +400,8 @@ export class WriteSession {
 		this.#points = []
 		if (!points.length || !this.cells.length) return
 		const cell = cellAt(this.cells, points[0][0], points[0][1])
-		if (this.locked.has(cell.day)) return this.#refused(cell.day)
+		const refused = lockedLanding(this.cells, this.locked, [[points[0][0], points[0][1]]])
+		if (refused) return this.#refused(refused)
 		const fit = this.#claim(cell)
 		const dayPoints = points.map((p) => [(p[0] - fit.x) / fit.scale, (p[1] - fit.y) / fit.scale, p[2]] as InkPoint)
 		const el = strokeFrom(dayPoints, { size: PEN_SIZES[this.size], stroke: this.color, pressure: pen, widthBy: pen ? ['pressure'] : [] })
@@ -458,18 +459,24 @@ export class WriteSession {
 		this.drag = { dx: 0, dy: 0 }
 		this.#points = []
 		if (!dx && !dy) return
-		const next = new Map(this.strokes)
+		// A stroke belongs to the day it starts on, so a moved one may change day.
+		const moves: { id: string; moved: StrokeElement; start: [number, number] }[] = []
 		for (const slot of this.visible.values()) {
 			for (const board of slot.strokes) {
 				if (!this.selection.has(board.id)) continue
 				const moved = transformStroke(board, 1, dx, dy)
-				// A stroke belongs to the day it starts on, so a moved one may change day.
 				const start = moved.points[0] ?? [0, 0]
-				const cell = cellAt(this.cells, moved.x + start[0], moved.y + start[1])
-				// The selection stays where it was: nothing may land on a day whose writing isn't on the board.
-				if (this.locked.has(cell.day)) return this.#refused(cell.day)
-				next.set(board.id, { day: cell.day, el: fromBoard(moved, this.#claim(cell)) })
+				moves.push({ id: board.id, moved, start: [moved.x + start[0], moved.y + start[1]] })
 			}
+		}
+		// The selection stays where it was: nothing may land on a day whose writing isn't on the board. Checked before
+		// any day's shape is claimed for it.
+		const refused = lockedLanding(this.cells, this.locked, moves.map((m) => m.start))
+		if (refused) return this.#refused(refused)
+		const next = new Map(this.strokes)
+		for (const { id, moved, start } of moves) {
+			const cell = cellAt(this.cells, start[0], start[1])
+			next.set(id, { day: cell.day, el: fromBoard(moved, this.#claim(cell)) })
 		}
 		this.#commit(next)
 	}

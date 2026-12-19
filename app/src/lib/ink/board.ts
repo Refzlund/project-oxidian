@@ -39,6 +39,20 @@ export function layoutCells(first: Day, weeks: number, width: number, height: nu
 	return out
 }
 
+/**
+ * @description The first locked day writing would land on, or null when none: a stroke belongs to the day it starts
+ * on, so each start point's cell is the day it would be written in (`WriteSession`'s locked days, `inkWaiting`).
+ * @param starts - board points where strokes would start (a new stroke's first point, a moved stroke's new start)
+ */
+export function lockedLanding(cells: readonly Cell[], locked: ReadonlySet<Day>, starts: readonly (readonly [number, number])[]): Day | null {
+	if (!locked.size || !cells.length) return null
+	for (const [x, y] of starts) {
+		const day = cellAt(cells, x, y).day
+		if (locked.has(day)) return day
+	}
+	return null
+}
+
 /** The cell a board point is in; outside every cell (a gap, an edge), the nearest one. */
 export function cellAt(cells: readonly Cell[], x: number, y: number): Cell {
 	let best = cells[0]

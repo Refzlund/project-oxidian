@@ -340,6 +340,13 @@ const val TEXT_HASH_KEY = "textHash"
 /** The answer key listing the filter parts the server skipped, as text. */
 const val SKIPPED_KEY = "skipped"
 
+/**
+ * The answer key (and stored record key) saying how many of the notes a lenient subscription matched the server
+ * couldn't read yet, or read with an older reader, so they may be matched wrongly: recomputed on every answer; absent
+ * or 0 for none. Newer servers send it instead of listing the properties of such notes in `skipped`.
+ */
+const val UNREAD_KEY = "unread"
+
 /** The base properties the bases subscription asks for. */
 val BASE_PROPS = listOf("filters", "views")
 

@@ -784,37 +784,38 @@ object Core {
     /**
      * @description With the server's fingerprints (VaultLink.kt): each Ink and Note widget note whose vault copy isn't the
      * server's version, and that holds no text, gets the server's text, kept on its item until the vault catches up.
-     * Fetched for all of them at once. A note the fetch brings no text for is marked tried for its fingerprint
-     * (`markTried`), so neither this nor a widget asks again until the note changes. Never fails the sync.
-     * → NOTE: only `offline` leaves the notes unmarked: the next fetch tries again, and can't loop (a fetch offline
-     *   fails before it reaches here). Any other refusal (the server's 50 subscriptions, an error) marks them.
+     * Fetched for all of them at once (`afterTextFetch`): a note the ANSWER leaves without its text is marked tried for
+     * its fingerprint, so neither this nor a widget asks again until the note changes; a fetch that FAILS marks them
+     * failed, tried again after a growing wait (15 minutes to a day, VaultLink.kt `textRetryDelay`). Never fails the sync.
+     * → NOTE: `offline` leaves the notes unmarked: the next fetch tries again, and can't loop (a fetch offline fails
+     *   before it reaches here).
      */
     private suspend fun fillServerTexts() {
+        val now = System.currentTimeMillis()
         val wanted = LinkedHashMap<String, List<String>>()
         for (name in store.names(Store.SUB_PREFIX)) {
             val id = name.removePrefix(Store.SUB_PREFIX)
             if (id != INK_SUB && !id.startsWith(NOTE_SUB_PREFIX)) continue
             val items = store.readJson(name)?.optJSONArray("items") ?: continue
-            val paths = textsToFetch(items, PhoneVault.vaultHashes(appContext, items))
+            val paths = textsToFetch(items, PhoneVault.vaultHashes(appContext, items), now)
             if (paths.isNotEmpty()) wanted[name] = paths
         }
         if (wanted.isEmpty()) return
         val texts = try {
             serverTexts(wanted.values.flatten())
         } catch (e: ApiError) {
-            // RECOVER: those notes show nothing until one of them changes (or, offline, until the next fetch).
-            Log.w(TAG, "[oxidian-companion] couldn't fetch the texts the vault on this phone doesn't hold (${e.code})", e)
+            // RECOVER: those notes show nothing until the fetch is tried again (offline: at the next fetch).
+            Log.w(TAG, "[oxidian-companion] couldn't fetch the texts the vault on this phone doesn't hold (${e.code}); trying again later", e)
             if (e.code == "offline") return
-            emptyMap()
+            null
         }
+        val missing = texts?.let { got -> wanted.values.flatten().count { it !in got } } ?: 0
+        if (missing > 0) Log.w(TAG, "[oxidian-companion] the server sent no text for $missing note(s) the vault on this phone doesn't hold; not asked again until they change")
         for ((name, paths) in wanted) {
-            val missing = paths.filter { it !in texts }
-            if (missing.isNotEmpty()) Log.w(TAG, "[oxidian-companion] the server sent no text for ${missing.size} note(s) the vault on this phone doesn't hold; not asked again until they change")
             store.updateIf(name) { record ->
-                val (filled, gotAny) = withServerTexts(record.optJSONArray("items") ?: JSONArray(), texts)
-                val (items, triedAny) = markTried(filled, missing)
-                if (gotAny || triedAny) record.put("items", items)
-                gotAny || triedAny
+                val (items, changed) = afterTextFetch(record.optJSONArray("items") ?: JSONArray(), paths, texts, now)
+                if (changed) record.put("items", items)
+                changed
             }
         }
     }
@@ -1135,7 +1136,7 @@ object Core {
                 val changes = JSONObject(first.toString()).put("items", itemsToStore(id, fetchLinked, changed) { vaultTexts(it) })
                 return store.update(Store.SUB_PREFIX + id) { record ->
                     SubscriptionChanges.applyChanges(record, spec, changes, System.currentTimeMillis(), queueEmpty())
-                    withSkipped(record, first)
+                    SubscriptionChanges.withAnswerNotes(record, first)
                     markDeduped(record)
                 }
             }
@@ -1166,7 +1167,7 @@ object Core {
             learnHashes(spec, items, whole = true)
             val all = withQueuedEdits(items)
             val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), itemsToStore(id, fetchLinked, all) { vaultTexts(it) }, System.currentTimeMillis(), queueEmpty())
-            withSkipped(record, first)
+            SubscriptionChanges.withAnswerNotes(record, first)
             markDeduped(record)
             store.writeJson(Store.SUB_PREFIX + id, record)
             return record
@@ -1190,15 +1191,6 @@ object Core {
         if (!sends && !whole) return
         if (store.readJson(Store.STATE)?.opt(TEXT_HASHES_KEY) == sends) return
         store.update(Store.STATE) { it.put(TEXT_HASHES_KEY, sends) }
-    }
-
-    /**
-     * @description Keeps the filter parts a lenient subscription's answer says the server skipped (`skipped`), for the
-     * warning line; an answer without the field (an older server, or a changes answer that doesn't repeat it) keeps
-     * what the record had.
-     */
-    private fun withSkipped(record: JSONObject, answer: JSONObject) {
-        answer.optJSONArray(SKIPPED_KEY)?.let { record.put(SKIPPED_KEY, it) }
     }
 
     /** @description Whether no edit waits to be sent. */

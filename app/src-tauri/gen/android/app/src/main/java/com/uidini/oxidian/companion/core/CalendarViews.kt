@@ -7,6 +7,7 @@ import com.uidini.oxidian.calendar.ViewSubscription
 import com.uidini.oxidian.calendar.calendarViewsOf
 import com.uidini.oxidian.calendar.displayNamesOf
 import com.uidini.oxidian.calendar.includeText
+import com.uidini.oxidian.calendar.isFormulaId
 import com.uidini.oxidian.calendar.propsFromJsonObject
 import com.uidini.oxidian.calendar.readOptions
 import com.uidini.oxidian.calendar.resolveBase
@@ -216,13 +217,49 @@ object CalendarViews {
     private fun formulaAnswered(id: String, notes: List<JSONObject>): Boolean =
         notes.isEmpty() || notes.any { it.optJSONObject("props")?.has(id) == true }
 
+    /**
+     * @description The parts of a stored answer's `skipped` the warning lines name: filter parts (each one the filter
+     * the subscription was registered with holds, as written) and formulas (`formula.X`). A plain property name the
+     * subscription asks for, and that no filter part is, is left out: a server before `unread` (`UNREAD_KEY`) listed
+     * the properties of every note it couldn't read yet there, which would be a line per property.
+     * @param record - the stored record (`skipped`, and the registered `spec`)
+     */
+    fun skippedParts(record: JSONObject): List<String> {
+        val skipped = record.strings(SKIPPED_KEY)
+        val spec = record.optJSONObject("spec") ?: return skipped
+        val leaves = HashSet<String>().also { collectTexts(spec.opt("filter"), it) }
+        val props = spec.strings("props").toSet()
+        return skipped.filter { it in leaves || isFormulaId(it) || it !in props }
+    }
+
+    /** @description Every text in a filter as registered (a string, or `and`/`or`/`not` lists of them), into `into`. */
+    private fun collectTexts(filter: Any?, into: MutableSet<String>) {
+        when (filter) {
+            is String -> into.add(filter)
+            is JSONArray -> for (i in 0 until filter.length()) collectTexts(filter.opt(i), into)
+            is JSONObject -> for (key in filter.keys()) collectTexts(filter.opt(key), into)
+        }
+    }
+
+    /**
+     * @description The line for the notes a view's answer matched but the server couldn't read yet (`UNREAD_KEY`): one
+     * per view, naming a brought-in calendar; null when there are none.
+     */
+    private fun unreadLine(record: JSONObject, source: ViewSource): ViewWarning? {
+        val unread = (record.opt(UNREAD_KEY) as? Number)?.toInt()?.takeIf { it > 0 } ?: return null
+        val notes = if (unread == 1) "1 note" else "$unread notes"
+        val where = source.from?.let { " in $it" }.orEmpty()
+        return ViewWarning("skipped", "$notes$where couldn't be read yet; the phone may show more.")
+    }
+
     /** @description The line for a server before views. */
     private fun oldServer() = ViewWarning("old-server", "This server can't show calendar views yet; update it. The phone shows the Calendar Folders.")
 
     /**
      * @description The plan with the stored answers read: the view shown only once its own notes are stored by a
      * server that ran it (`problem`); a brought-in calendar that wasn't is left out with a line; each filter part
-     * the server skipped, each property only Obsidian can read, each formula the server didn't answer (one before
+     * the server skipped (`skippedParts`), the notes it couldn't read yet (`unreadLine`), each property only Obsidian
+     * can read, each formula the server didn't answer (one before
      * 0.1.36) or couldn't work out for some notes (`formulaAnswered`, `skipped`), and each property past the
      * server's 50 (`viewProps`) gets a line, each line once.
      * @param record - a subscription's stored record (`spec`, `items`, `skipped`, or `refused`), or null
@@ -246,10 +283,11 @@ object CalendarViews {
             val items = stored.optJSONArray("items")
             val notes = (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
             sources.add(SourceItems(source, notes))
-            val skipped = stored.strings(SKIPPED_KEY)
+            val skipped = skippedParts(stored)
             val formulas = source.subscription.formulas
             // A formula the server couldn't work out is named in `skipped` too: its own line below, not "may show more".
             for (part in skipped) if (part !in formulas) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))
+            unreadLine(stored, source)?.let(warnings::add)
             for (id in source.subscription.unsupported + formulas.filter { !formulaAnswered(it, notes) }) {
                 warnings.add(ViewWarning("unsupported", "The phone can't read «$id», so the rules, colours and sorting that use it act as if it were empty."))
             }
