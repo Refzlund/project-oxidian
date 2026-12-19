@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { handClock } from '../testing/hand-clock'
 import { DRAFT_FIELD, MOTION_FIELD, type Draft } from './live-view'
-import { draftTimeoutMs, PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
+import { draftTimeoutMs, heartbeatMs, maxDraftChars, PeerPlayback, playoutMs, PeerTimeline, presencePublisher } from './live-presence'
 
 /*
 	Presence behaviour the mutation run on `live/drawings` (116b55ce) found no test of: each case here is the one
@@ -49,6 +49,32 @@ describe('sending: drafts', () => {
 		publisher.nudge()
 		expect(drafts.at(-1)).toMatchObject({ state: 'held', body: { text: 'B' } })
 		expect(drafts.at(-1)!.seq).not.toBe(held.seq)
+	})
+})
+
+describe('sending: a draft too big to send', () => {
+	test('goes without its body, its number and state still sent, held and dropped (M13)', () => {
+		const { drafts, clock, source, publisher } = publishing()
+		// A text box with a big paste: more than `maxDraftChars` as JSON.
+		source.body = { text: 'x'.repeat(maxDraftChars + 1) }
+		publisher.nudge()
+		expect(drafts.at(-1)).toMatchObject({ state: 'held', body: null })
+		const seq = drafts.at(-1)!.seq
+		clock.advance(heartbeatMs + 10)
+		expect(drafts.at(-1)).toMatchObject({ seq, state: 'held', body: null })
+		source.body = null
+		publisher.drop({ text: 'y'.repeat(maxDraftChars + 1) })
+		expect(drafts.at(-1)).toMatchObject({ seq, state: 'dropped', body: null })
+		// (One of exactly `maxDraftChars` after it goes whole: `{"text":"…"}` is 11 characters more than its text.)
+		const fits = { text: 'z'.repeat(maxDraftChars - 11) }
+		expect(JSON.stringify(fits)).toHaveLength(maxDraftChars)
+		source.body = fits
+		publisher.nudge()
+		expect(drafts.at(-1)).toMatchObject({ state: 'held', body: fits })
+		// One character more, and it goes without.
+		source.body = { text: `${fits.text}z` }
+		clock.advance(heartbeatMs)
+		expect(drafts.at(-1)).toMatchObject({ state: 'held', body: null })
 	})
 })
 
