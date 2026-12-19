@@ -64,7 +64,7 @@ const UTF8 = new TextEncoder();
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
 export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
-import { Sharing } from './sharing';
+import { REREAD, Sharing, type Editor } from './sharing';
 import type { Rule } from '@oxidian/access';
 import { embedsOf, type BaseToRead, type WorkerBaseFacts, type WorkerFacts } from './files';
 import { migrate } from './schema';
@@ -1347,9 +1347,10 @@ export class VaultCore {
 
 	/**
 	 * After a note's facts were read again: stored, access worked out, embeds updated. `editor`: who changed the
-	 * note (null: the system, as when the reader changed), which decides whether looser access waits (sharing.ts).
+	 * note (REREAD: the server, reading it again with a newer reader), which decides whether looser access waits or
+	 * is held (sharing.ts `recompute`).
 	 */
-	private noteFactsChanged(editor: string | null, row: FileRow, facts: { facts: string }): void {
+	private noteFactsChanged(editor: Editor, row: FileRow, facts: { facts: string }): void {
 		// Typing that leaves the properties, tasks and embeds as they were changes nothing here.
 		if (facts.facts === row.facts) return;
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
@@ -1361,8 +1362,9 @@ export class VaultCore {
 
 	/**
 	 * @description Reads a stored note's facts again (facts-reread.ts), and when they changed, takes them as after
-	 *   an edit by the system: stored, sharing worked out again (stricter at once, looser after the usual wait),
-	 *   subscriptions told. Its text is only read. One transaction: a note that fails keeps what it had.
+	 *   an edit nobody made (REREAD): stored, sharing worked out again (stricter at once, looser held until the
+	 *   owner shares it as it is now), subscriptions told. Its text is only read. One transaction: a note that fails
+	 *   keeps what it had.
 	 * @param fileId - a file the pass lists as a live note; one gone or no longer live reads as unchanged
 	 */
 	private rereadFacts(fileId: string): NoteReread {
@@ -1371,7 +1373,7 @@ export class VaultCore {
 			if (!row || row.deleted || row.kind !== 'note') return { changed: false, chars: 0 };
 			const read = this.segments.reread(fileId, row.path);
 			if (read.facts.facts === row.facts) return { changed: false, chars: read.chars };
-			this.noteFactsChanged(null, row, read.facts);
+			this.noteFactsChanged(REREAD, row, read.facts);
 			this.subs.touched(fileId);
 			return { changed: true, chars: read.chars };
 		});

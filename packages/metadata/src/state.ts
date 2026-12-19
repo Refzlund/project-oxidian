@@ -6,8 +6,9 @@ export type { FileFacts };
  * Why a file's facts couldn't be read.
  * - `frontmatter`: its properties couldn't be read. With `facts`, the frontmatter isn't valid YAML, or is YAML but
  *   not a mapping (a text, a list), and `facts` is the rest of the note read as Obsidian reads such a note: no
- *   properties, its tags, links and embeds. Without, the frontmatter is too large to read (FM_SIZE_MAX), and
- *   nothing was read.
+ *   properties, its tags, links and embeds; or the frontmatter holds a text Obsidian's reader throws on, and
+ *   `facts` holds nothing but `hasCode`, as Obsidian keeps no metadata for such a note. Without, the frontmatter
+ *   is too large to read (FM_SIZE_MAX), and nothing was read.
  * - `unknown`: a link or tag too long to read, or a canvas that isn't JSON.
  */
 export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; facts?: FileFacts };
@@ -15,8 +16,12 @@ export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */
 export const LIMIT = 4096;
-/** Longest frontmatter read, in UTF-16 units; also the longest its properties may be, as JSON. */
-export const FM_SIZE_MAX = 1 << 20;
+/**
+ * Longest frontmatter read, in UTF-16 units; also the longest its properties may be, as JSON. Every edit reads the
+ * note's frontmatter again when it changed, at about 2 ms a KB (V8), so this bounds a keystroke inside one; the
+ * largest frontmatter in the owner's vault was 1.7 KB.
+ */
+export const FM_SIZE_MAX = 64 << 10;
 /** Longest canvas file the reader buffers. */
 export const CANVAS_MAX = 64 << 20;
 
@@ -141,6 +146,12 @@ export interface ParserState {
 	alt: AltState | null;
 	/** Canvas files: the JSON read so far. */
 	canvas: string | null;
+	/**
+	 * The frontmatter holds a text Obsidian's reader throws on (frontmatter.ts `breaksObsidianReader`): Obsidian
+	 * keeps no metadata for the note, so what is read on is counted only for `hasCode`. Present only when set, so
+	 * every other state is the JSON it was before it existed (a stored segment state then still matches).
+	 */
+	noMetadata?: true;
 }
 
 export const newInline = (): InlineState => ({

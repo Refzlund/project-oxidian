@@ -1,14 +1,30 @@
 import { expect, test } from 'bun:test';
-import { createFactsReader, readFacts, START, storedFacts, viewFacts, type ParserState } from './index';
+import { createFactsReader, FACTS_READER, readFacts, START, storedFacts, viewFacts, type ParserState } from './index';
 
 const BODY = { tags: ['t'], links: ['L'], embeds: [], hasCode: false };
 
 test('kept facts: what was read; an error beside the rest when only the frontmatter gave no properties; else the error alone', () => {
-	expect(storedFacts(readFacts('n.md', '---\na: 1\n---\n#t [[L]]'))).toEqual({ properties: { a: 1 }, ...BODY });
-	expect(storedFacts(readFacts('n.md', '---\na: [\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY });
-	expect(storedFacts(readFacts('n.md', '---\nprivate:true\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY });
-	expect(storedFacts(readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t'))).toEqual({ error: 'frontmatter' });
-	expect(storedFacts(readFacts('n.md', '#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown' });
+	const reader = FACTS_READER;
+	expect(storedFacts(readFacts('n.md', '---\na: 1\n---\n#t [[L]]'))).toEqual({ properties: { a: 1 }, ...BODY, reader });
+	expect(storedFacts(readFacts('n.md', '---\na: [\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
+	expect(storedFacts(readFacts('n.md', '---\nprivate:true\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
+	expect(storedFacts(readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t'))).toEqual({ error: 'frontmatter', reader });
+	expect(storedFacts(readFacts('n.md', '#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown', reader });
+});
+
+test('kept facts name the reader version last, which a view passes on when kept, and only then', () => {
+	expect(FACTS_READER).toBe(3);
+	expect(Object.keys(storedFacts(readFacts('n.md', '#t'))).at(-1)).toBe('reader');
+	expect(viewFacts({ properties: { a: 1 }, ...BODY, reader: 3 })).toEqual({ properties: { a: 1 }, ...BODY, reader: 3 });
+	expect(viewFacts({ error: 'frontmatter', properties: {}, ...BODY, reader: 3 })).toEqual({ properties: {}, ...BODY, reader: 3 });
+	expect(viewFacts({ error: 'frontmatter', properties: {}, ...BODY })).toEqual({ properties: {}, ...BODY });
+	expect(viewFacts({ error: 'frontmatter', properties: {}, ...BODY })).not.toHaveProperty('reader');
+});
+
+test("a frontmatter text Obsidian's reader throws on leaves the note no metadata, as in Obsidian, failing closed", () => {
+	const note = '---\nprivate: false\nsee:\n  - a: "[x]( )"\n---\n#t [[L]] ![[p.png]]\n```dataviewjs\n```\n';
+	expect(storedFacts(readFacts('n.md', note))).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(viewFacts(storedFacts(readFacts('n.md', note)))).toEqual({ properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
 });
 
 test('a view reads the rest beside a frontmatter error with no properties, and nothing from any other error', () => {

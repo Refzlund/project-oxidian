@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { FACTS_READER } from '@oxidian/metadata';
 import { freshDocument } from '@oxidian/notes';
 import { factsOf, NoteHost } from '../src/core/notes';
 import { migrate } from '../src/core/schema';
@@ -21,6 +22,8 @@ const cases: [string, string[]][] = [
 	['never closed: every line the body’s', ['---\nprivate: true\n#x\n', 'still open #y\n']],
 	['not YAML, closed in a later segment', ['---\nprivate: true\n', 'private: true\n---\n#t [[L]]\n']],
 	['closed in the first', ['---\nprivate: true\n---\n#a\n', '#b\n']],
+	['a link Obsidian throws on, closed in the first: no segment keeps anything', ['---\nsee: "[x]()"\n---\n#a\n', '#b [[L]] ![[p.png]]\n', '```dataviewjs\n```\n']],
+	['a link Obsidian throws on, closed in a later segment', ['---\nsee:\n  - "[x]( )"\n', '---\n#a [[L]]\n', '#b\n']],
 ];
 
 for (const [name, parts] of cases) {
@@ -68,4 +71,10 @@ test('reading a note of one segment again reads its text whole', () => {
 	const text = '---\nmeta: {a: 1}\n---\n#t\n';
 	segments.create('one', [freshDocument(text)], 'One.md');
 	expect(segments.reread('one', 'One.md')).toEqual({ facts: factsOf('One.md', text, false), chars: text.length });
+});
+
+test("a note whose frontmatter Obsidian's reader throws on keeps no tags, links or embeds from any segment", () => {
+	const r = segmented(cases.find(([name]) => name.startsWith('a link Obsidian throws on, closed in the first'))![1]);
+	expect(JSON.parse(r.facts)).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(r.private).toBe(true);
 });

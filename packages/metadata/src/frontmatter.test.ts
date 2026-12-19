@@ -1,10 +1,28 @@
 import { describe, expect, test } from 'bun:test';
 import { parse } from 'yaml';
-import { frontmatterLink, frontmatterTags, jsonWithin, readProperties } from './frontmatter';
+import { breaksObsidianReader, frontmatterLink, frontmatterTags, jsonWithin, readProperties, readYaml } from './frontmatter';
 import { frontmatterBlock, isPrivate, readFacts } from './index';
+import { FM_SIZE_MAX } from './state';
 
 /** What Obsidian shows of a note's frontmatter (see `obsidian`). */
-type Shown = 'none' | 'invalid' | 'not-a-mapping' | Record<string, unknown>;
+type Shown = 'none' | 'invalid' | 'not-a-mapping' | 'no-metadata' | Record<string, unknown>;
+
+/** Obsidian 1.15.1's markdown-link pattern (`ia` in its worker.js): its group 5 is the address. */
+const LINK = /^(!?\[)(.*?)(]\(\s*)((<[^>]*?>|[^ "]+?)(\s+([^ ]+|"[^"]+"|'[^']+'|\([^']+\)))?)?(\s*\))$/;
+
+/**
+ * Whether Obsidian's frontmatter-link walk (`sa` in its worker.js) throws on a frontmatter: it reads
+ * `.startsWith` of group 5 for every text starting `[` and ending `)` that the pattern matches, and a match may
+ * leave group 5 unset. Its walk: texts at any depth, through lists by index and objects by their own keys.
+ */
+function saThrows(value: unknown): boolean {
+	if (typeof value === 'string') {
+		const m = value.startsWith('[') && value.endsWith(')') ? LINK.exec(value) : null;
+		return !!m && m[5] === undefined;
+	}
+	if (value && typeof value === 'object') return Object.values(value).some(saThrows);
+	return false;
+}
 
 /**
  * Obsidian 1.15.1's properties of a note, re-written from its metadata cache as read in `obsidian-1.15.1.asar`
@@ -13,7 +31,8 @@ type Shown = 'none' | 'invalid' | 'not-a-mapping' | Record<string, unknown>;
  * when it is a mapping, and none on any error. Its faster reader is left out: it answers as `parse` does or defers.
  * Warnings aren't logged (`logLevel`), which changes nothing it returns or throws.
  * @returns 'none' with no frontmatter, 'invalid' when parse throws, 'not-a-mapping' for YAML that is a text or a
- *   list (no properties either), else the properties as JSON
+ *   list (no properties either), 'no-metadata' when its link walk then throws (the worker posts null: nothing at
+ *   all for the note), else the properties as JSON
  */
 function obsidian(note: string): Shown {
 	let t = note.indexOf('\r') === -1 ? note : note.replace(/\r\n|\r/g, '\n');
@@ -33,6 +52,7 @@ function obsidian(note: string): Shown {
 	}
 	if (value === null) return {};
 	if (typeof value !== 'object' || Array.isArray(value)) return 'not-a-mapping';
+	if (saThrows(value)) return 'no-metadata';
 	return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
 }
 
@@ -45,6 +65,10 @@ function ours(note: string): Shown {
 	if (!r.ok) {
 		expect(r.error.error).toBe('frontmatter');
 		expect(r.error.facts?.properties).toEqual({});
+		if (r.error.message.includes('Obsidian keeps no metadata')) {
+			expect(r.error.facts).toMatchObject({ tags: [], links: [], embeds: [] });
+			return 'no-metadata';
+		}
 		return r.error.message.endsWith('not a mapping of properties') ? 'not-a-mapping' : 'invalid';
 	}
 	// No properties and no block: none. The reader decides, not frontmatterBlock: properties it read where the block
@@ -105,6 +129,15 @@ const TABLE: [string, string, Shown][] = [
 	['none: never closes', '---\na: 1\nno end\n', 'none'],
 	['none: `...` alone does not close', '---\na: 1\n...\nbody', 'none'],
 	['none: --- alone', '---', 'none'],
+	['no metadata: a markdown link with no address', '---\na: "[x]()"\n---\n#t [[L]]', 'no-metadata'],
+	['no metadata: only spaces where the address goes', '---\na: "[x]( \t)"\n---\n', 'no-metadata'],
+	['no metadata: in a list', '---\na:\n  - ok\n  - "[x]()"\n---\n', 'no-metadata'],
+	['no metadata: in a map in a list', '---\na:\n  - b: "[x]( )"\n---\n', 'no-metadata'],
+	['no metadata: before the link that has an address', '---\na: "[](  )"\nb: "[y](z)"\n---\n', 'no-metadata'],
+	['a markdown link with an address is a property', '---\na: "[x](y)"\n---\n', { a: '[x](y)' }],
+	['an embed with no address is a property (not starting `[`)', '---\na: "![x]()"\n---\n', { a: '![x]()' }],
+	['a second `](` with an address comes after the first', '---\na: "[x]() ](y)"\n---\n', { a: '[x]() ](y)' }],
+	['a key with no address is a key', '---\n"[x]()": 1\n---\n', { '[x]()': 1 }],
 ];
 
 describe('frontmatter as Obsidian 1.15.1 reads it', () => {
@@ -156,22 +189,27 @@ describe('the same answer as Obsidian, over generated YAML', () => {
 		'a: 1', 'a: 2', 'b: x', '"a": 3', "'b': y", 'c:', '  - i', '  - [j, k]', '- top', '  d: 1', '    e: [1, {f: g}]', 'h: {a: 1, a: 2}',
 		'i: &n [1]', 'j: *n', 'k: *m', 'l: |', '  text', 'm: >-', '  folded', '...', '# note', '', '\ta: tab', 'n: "open', 'o: [x, y',
 		'p: [[Link]]', 'q: "[[Link]]"', '1: one', '1.0: also one', 'r: yes', 's: .inf', '? [x]', ': complex', 't: a: b', 'u: 0x10', 'v: ~',
+		'w: "[x]( )"', 'x: "[a](b)"', '  - "[]()"',
 	];
 	test('2000 generated frontmatters', () => {
 		const rand = rng(20261219);
 		let invalid = 0;
 		let read = 0;
+		let unread = 0;
 		for (let n = 0; n < 2000; n++) {
 			const lines = Array.from({ length: 1 + Math.floor(rand() * 6) }, () => LINES[Math.floor(rand() * LINES.length)]!);
 			const note = `---\n${lines.join('\n')}\n---\nbody`;
 			const expected = obsidian(note);
 			expect({ note, got: ours(note) }).toEqual({ note, got: expected });
 			if (expected === 'invalid') invalid++;
+			else if (expected === 'no-metadata') unread++;
 			else read++;
 		}
-		// Both outcomes are well represented, or the comparison grades little.
+		// Every outcome is well represented, or the comparison grades little.
 		expect(invalid).toBeGreaterThan(400);
 		expect(read).toBeGreaterThan(400);
+		// 47 with this seed: invalid YAML around the link hides most of them.
+		expect(unread).toBeGreaterThan(30);
 	});
 
 	const PIECES = ['---', '--- ', '----', '---x', '...', 'a: 1', 'b: [x]', '#t', '\n', '\r\n', '\r', '\uFEFF', ' '];
@@ -188,25 +226,27 @@ describe('the same answer as Obsidian, over generated YAML', () => {
 });
 
 describe('guards against a note made to cost minutes', () => {
+	// Through readYaml: a base is read with it up to 256 KB (server base-facts.ts); a frontmatter stops at FM_SIZE_MAX.
 	const timed = (text: string) => {
 		const t = performance.now();
-		const r = readProperties(text);
+		const r = readYaml(text);
 		return { r, ms: performance.now() - t };
 	};
 
 	test('many keys are checked for duplicates in one pass', () => {
 		const keys = Array.from({ length: 30000 }, (_, i) => `key${i}: v`).join('\n');
 		const { r, ms } = timed(keys);
-		expect(r.ok && Object.keys(r.properties).length).toBe(30000);
+		expect(r.ok && Object.keys(r.value as object).length).toBe(30000);
 		// yaml's own check takes minutes here (quadratic); one pass, well under a second even on a slow runner.
 		expect(ms).toBeLessThan(5000);
-		expect(readProperties(keys + '\nkey123: again')).toMatchObject({ ok: false, error: 'invalid' });
+		expect(readYaml(keys + '\nkey123: again')).toMatchObject({ ok: false, error: 'invalid' });
+		expect(readProperties('a: 1\nb: 2\na: 3')).toMatchObject({ ok: false, error: 'invalid' });
 	});
 
 	test('YAML 1.1 tags read as untagged: a big !!set costs one pass and stays JSON', () => {
 		const set = 's: !!set\n' + Array.from({ length: 20000 }, (_, i) => `  ? k${i}`).join('\n');
 		const { r, ms } = timed(set);
-		expect(r.ok && Object.keys((r.properties as { s: object }).s).length).toBe(20000);
+		expect(r.ok && Object.keys((r.value as { s: object }).s).length).toBe(20000);
 		expect(ms).toBeLessThan(5000);
 		expect(readProperties('t: !!timestamp 2020-01-01\nb: !!binary aGk=')).toEqual({ ok: true, properties: { t: '2020-01-01', b: 'aGk=' } });
 	});
@@ -230,9 +270,11 @@ describe('guards against a note made to cost minutes', () => {
 	});
 
 	test('the JSON limit counts escapes: a short text of control characters is long as JSON', () => {
-		// 200 000 characters, 800 KB of YAML, 1.2 MB as JSON (each written `\u0001` there).
-		expect(readProperties('a: "' + '\\x01'.repeat(200000) + '"')).toEqual({ ok: false, error: 'too-large' });
-		expect(readProperties('a: "' + '\\x01'.repeat(100000) + '"').ok).toBe(true);
+		// 12 000 characters: 48 KB of YAML, under the limit, and 72 KB as JSON (each written `\u0001` there), over it.
+		const text = (n: number) => 'a: "' + '\\x01'.repeat(n) + '"';
+		expect(text(12000).length).toBeLessThan(FM_SIZE_MAX);
+		expect(readProperties(text(12000))).toEqual({ ok: false, error: 'too-large' });
+		expect(readProperties(text(8000)).ok).toBe(true);
 	});
 
 	test('writing JSON stops as soon as it passes the limit, so repeats cost no more than the limit', () => {
@@ -262,8 +304,14 @@ describe('guards against a note made to cost minutes', () => {
 		}
 	});
 
-	test('a frontmatter over FM_SIZE_MAX fails, nothing read', () => {
-		const r = readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t');
+	test('a frontmatter over FM_SIZE_MAX (64 KB) fails, nothing read; one exactly at it is read', () => {
+		const note = (yaml: string) => '---\n' + yaml + '\n---\n#t';
+		// What is held counts its lines with their line breaks, and the closing `---`: here 5 + (1 + n + 1) + 3. A
+		// comment, so the properties' JSON stays short (it has the same limit).
+		const at = 'x: 1\n#' + 'y'.repeat(FM_SIZE_MAX - 10);
+		expect(FM_SIZE_MAX).toBe(64 * 1024);
+		expect(readFacts('n.md', note(at))).toMatchObject({ ok: true, value: { tags: ['t'] } });
+		const r = readFacts('n.md', note(at + 'y'));
 		expect(r).toEqual({ ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } });
 	});
 });

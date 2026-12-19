@@ -14,16 +14,25 @@ import { FM_SIZE_MAX } from './state';
 	  the same or defers: YAML 1.2, core schema, unique keys, at most 100 alias uses. On any error the note has no
 	  properties and is otherwise read as usual. Only a mapping gives properties.
 	- reads tags from the first `tags` key (any case), and links from texts that are one whole `[[…]]` or a markdown
-	  link to a note, anywhere in the properties (parseFrontMatterTags, and its frontmatter links).
+	  link to a note, anywhere in the properties (parseFrontMatterTags, and its frontmatter links, `sa`).
+	- throws reading a text that matches its markdown-link pattern with no address (`[x]()`, `[x]( )`): `sa` reads
+	  `.startsWith` of the missing address. The worker catches it and posts null, so the note has no metadata at
+	  all: no properties, and none of its tags or links, the body's included (`breaksObsidianReader`).
 
 	→ KEY: the same package and options, with three guards against a note made to cost the Worker minutes, since
 	  yaml's checks of unique keys and aliases take time growing with the square of their count: unique keys are
 	  checked here in one pass, YAML 1.1 tags (`!!set`, `!!omap`, `!!pairs`, `!!binary`, `!!timestamp`, `!!merge`)
-	  are read as if untagged (which also keeps every value JSON), and YAML with more than ANCHORS_MAX anchors and
-	  aliases, or nested deeper than DEPTH_MAX, isn't read (too large, as a frontmatter past FM_SIZE_MAX).
+	  are read as if untagged, and YAML with more than ANCHORS_MAX anchors and aliases, or nested deeper than
+	  DEPTH_MAX, isn't read (too large, as a frontmatter past FM_SIZE_MAX).
 	→ NOTE: a fourth, for links: Obsidian's markdown-link pattern is matched in one pass (markdown-link.ts), since
 	  the pattern itself can take minutes over one short text.
-	→ NOTE: properties are JSON values, Obsidian's after JSON.stringify: `.inf` and `.nan` read as null.
+	→ NOTE: a fifth, for typing: every edit reads the whole note again (server notes.ts, segments.ts), so a
+	  frontmatter read lately is remembered with what it read as (`readProperties`), and typing in the body never
+	  reads the YAML again; FM_SIZE_MAX bounds a keystroke inside the frontmatter.
+	→ GOTCHA: properties are kept as JSON, and Obsidian keeps what yaml gives it: there `.inf` and `.nan` are
+	  Infinity and NaN (here null), and `!!timestamp`, `!!set` and `!!binary` values are a Date, a Set and bytes
+	  (here read as untagged: a text, a map, a text). A filter comparing such a value may answer otherwise than
+	  Obsidian does.
 	→ NOTE: YAML that is a text or a list (`private:true`, no space, is a text) gives no properties, as in Obsidian,
 	  but reads as `invalid` rather than as a note with none: nothing in it may be taken for "no `private`".
 */
@@ -87,16 +96,54 @@ export function readYaml(text: string): YamlRead {
  */
 export function readProperties(text: string): PropertiesRead {
 	if (text.length > FM_SIZE_MAX) return TOO_LARGE;
+	let read = text.length < REMEMBER_MIN ? undefined : remembered.get(text);
+	if (read !== undefined) {
+		// Read last, so forgotten last.
+		remembered.delete(text);
+		remembered.set(text, read);
+	} else {
+		read = propertiesJson(text);
+		if (text.length >= REMEMBER_MIN) remember(text, read);
+	}
+	// A copy each time: a caller may change what it is given, and the next reader must not see that.
+	return read.ok ? { ok: true, properties: JSON.parse(read.json) as Record<string, unknown> } : read;
+}
+
+/** A frontmatter's properties as JSON, or why there are none (`readProperties`, which reads them from this). */
+type PropertiesJson = { ok: true; json: string } | YamlRefused;
+
+/** `readProperties`, but its properties as JSON. */
+function propertiesJson(text: string): PropertiesJson {
 	const read = readYaml(text);
 	if (!read.ok) return read;
 
 	const value = read.value;
-	if (value === null) return { ok: true, properties: {} };
+	if (value === null) return { ok: true, json: '{}' };
 	// A text or a list (`private:true` with no space is one text): Obsidian shows no properties, as for invalid YAML,
 	// and like invalid YAML it says nothing a reader may take as "no `private`".
 	if (typeof value !== 'object' || Array.isArray(value)) return invalid('YAML that is not a mapping of properties');
 	const json = jsonWithin(value, FM_SIZE_MAX);
-	return json === null ? TOO_LARGE : { ok: true, properties: JSON.parse(json) as Record<string, unknown> };
+	return json === null ? TOO_LARGE : { ok: true, json };
+}
+
+/** Frontmatters shorter than this are read again each time: that costs less than remembering them. */
+const REMEMBER_MIN = 1024;
+/** Most characters remembered, frontmatters and their JSON together: a few large frontmatters being typed in. */
+const REMEMBERED_MAX = 1 << 20;
+/** Frontmatters read lately and what they read as, the last read last (see the banner: typing). */
+const remembered = new Map<string, PropertiesJson>();
+let rememberedChars = 0;
+
+/** Keeps what a frontmatter read as, forgetting the longest-unread ones past REMEMBERED_MAX. */
+function remember(text: string, read: PropertiesJson): void {
+	const cost = (t: string, r: PropertiesJson) => t.length + (r.ok ? r.json.length : 0);
+	remembered.set(text, read);
+	rememberedChars += cost(text, read);
+	for (const [t, r] of remembered) {
+		if (rememberedChars <= REMEMBERED_MAX || t === text) break;
+		remembered.delete(t);
+		rememberedChars -= cost(t, r);
+	}
 }
 
 /**
@@ -193,8 +240,8 @@ export function frontmatterLink(text: string): string | null {
 		if (target.endsWith('\\')) target = target.slice(0, -1);
 	} else if (text.startsWith('[') && text.endsWith(')')) {
 		let address = markdownLinkAddress(text);
-		// `[text]()`: Obsidian's reader fails on it (it reads the missing address); here it is no link.
-		if (address === undefined) return null;
+		// `[text]()` (null): Obsidian's reader throws on it, and the note has no metadata (`breaksObsidianReader`).
+		if (address === undefined || address === null) return null;
 		if (address.startsWith('<') && address.endsWith('>')) address = address.slice(1, -1).trim();
 		if (!address.startsWith('./') && !address.startsWith('../') && address.includes(':')) return null;
 		target = decodeUriOr(address);
@@ -212,6 +259,27 @@ function decodeUriOr(s: string): string {
 		if (e instanceof URIError) return s;
 		throw e;
 	}
+}
+
+/**
+ * @description Whether Obsidian's metadata reader throws on these properties (see the banner): a text, in maps and
+ *   lists at any depth, that starts `[`, ends `)` and matches Obsidian's markdown-link pattern with no address. The
+ *   note then has no metadata at all in Obsidian.
+ * @param properties - the properties as read (JSON values)
+ * @example breaksObsidianReader({ see: ['[x]( )'] }) // true
+ * @example breaksObsidianReader({ see: '[x](Plan)' }) // false
+ */
+export function breaksObsidianReader(properties: Record<string, unknown>): boolean {
+	const stack: unknown[] = [properties];
+	while (stack.length) {
+		const value = stack.pop();
+		if (typeof value === 'string') {
+			if (value.startsWith('[') && value.endsWith(')') && markdownLinkAddress(value) === null) return true;
+		} else if (value && typeof value === 'object') {
+			for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push(item);
+		}
+	}
+	return false;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { fmFacts, readProperties } from './frontmatter';
+import { breaksObsidianReader, fmFacts, readProperties } from './frontmatter';
 import { step, type Out } from './inline';
 import {
 	FM_SIZE_MAX,
@@ -44,6 +44,10 @@ export class Acc {
 export function result(st: ParserState, acc: Acc): Result<FileFacts, ParseError> {
 	if (st.failed === 'frontmatter') return { ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } };
 	if (st.failed === 'unknown') return { ok: false, error: { error: 'unknown', message: 'a link or tag is too long to read' } };
+	if (st.noMetadata) {
+		const facts = { properties: {}, tags: [], links: [], embeds: [], hasCode: acc.hasCode };
+		return { ok: false, error: { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", facts } };
+	}
 	if (acc.badFrontmatter !== null) {
 		return { ok: false, error: { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() } };
 	}
@@ -229,6 +233,10 @@ export class MdRun {
 		if (!read.ok) {
 			if (read.error === 'too-large') st.failed = 'frontmatter';
 			else this.acc.badFrontmatter = read.message;
+			return;
+		}
+		if (breaksObsidianReader(read.properties)) {
+			st.noMetadata = true;
 			return;
 		}
 		this.acc.properties = read.properties;

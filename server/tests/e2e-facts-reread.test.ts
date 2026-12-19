@@ -7,14 +7,15 @@ import { online, sentText, until, World, type TestDevice } from './harness';
 /**
  * Notes kept by an older server, whose reader refused YAML with a nested property, are read again once after the
  * upgrade (facts-reread.ts), without anyone editing them: they reach the phone's views, and sharing takes the
- * change as the system's edit (stricter at once, looser after the usual wait). Their text is never changed, and a
- * second pass changes nothing. The older server is played by reading facts the older way while notes are made and
+ * change as nobody's (sharing.ts REREAD): stricter at once, looser held until the owner shares the note as it is
+ * now. Their text is never changed, and a second pass changes nothing. The older server is played by reading facts the older way while notes are made and
  * edited (`olderServer`), and the upgrade by forgetting the pass (`upgrade`).
  */
 let world: World;
 let laptop: TestDevice;
 let phone: TestDevice;
 let basia: TestDevice;
+let carl: TestDevice;
 let core: VaultCore;
 
 type Db = { run(q: string, ...a: unknown[]): void; all<T>(q: string, ...a: unknown[]): T[] };
@@ -24,8 +25,8 @@ const inside = () => core as unknown as { sql: Db; factsReread: Pass; now(): num
 const fileId = (path: string) => inside().sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE path = ? AND deleted = 0', path)[0]!.file_id;
 const factsAt = (path: string) => JSON.parse(inside().sql.all<{ facts: string }>('SELECT facts FROM files WHERE file_id = ?', fileId(path))[0]!.facts);
 const accessOf = (d: TestDevice, path: string) =>
-	inside().sql.all<{ level: string; pending: string | null; loosen_at: number | null }>(
-		'SELECT level, pending, loosen_at FROM access WHERE file_id = ? AND person_id = ?',
+	inside().sql.all<{ level: string; pending: string | null; loosen_at: number | null; held: number }>(
+		'SELECT level, pending, loosen_at, held FROM access WHERE file_id = ? AND person_id = ?',
 		fileId(path),
 		d.info.personId
 	)[0];
@@ -44,8 +45,11 @@ function olderFacts(facts: string): string {
 	return 'error' in read || Object.values(read.properties ?? {}).some(nested) ? JSON.stringify({ error: 'frontmatter' }) : facts;
 }
 
-/** Runs `run` with notes made and edited meanwhile read as the older server read them. */
-async function olderServer(run: () => Promise<void>): Promise<void> {
+/**
+ * Runs `run` with notes made and edited meanwhile read as the older server read them: by `olderFacts`, or for a
+ * path in `read`, the facts given (what the older reader made of that note's text).
+ */
+async function olderServer(run: () => Promise<void>, read: Record<string, object> = {}): Promise<void> {
 	type Facts = { facts: string };
 	const segments = core.segments as unknown as {
 		create(...a: unknown[]): Facts;
@@ -53,13 +57,15 @@ async function olderServer(run: () => Promise<void>): Promise<void> {
 	};
 	const made = segments.create;
 	const edited = segments.apply;
+	// create(fileId, updates, path) and apply(key, update, path, wasPrivate): the path is the third.
+	const older = (facts: string, path: unknown) => (typeof path === 'string' && read[path] ? JSON.stringify(read[path]) : olderFacts(facts));
 	segments.create = (...a) => {
 		const r = made.apply(core.segments, a);
-		return { ...r, facts: olderFacts(r.facts) };
+		return { ...r, facts: older(r.facts, a[2]) };
 	};
 	segments.apply = (...a) => {
 		const r = edited.apply(core.segments, a);
-		return r?.facts ? { ...r, facts: { ...r.facts, facts: olderFacts(r.facts.facts) } } : r;
+		return r?.facts ? { ...r, facts: { ...r.facts, facts: older(r.facts.facts, a[2]) } } : r;
 	};
 	try {
 		await run();
@@ -82,6 +88,8 @@ beforeAll(async () => {
 	phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone");
 	basia = await world.join(await laptop.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
 	await online(basia);
+	carl = await world.join(await laptop.engine.api.invite('person'), 'Carl', "Carl's laptop", 'Carl');
+	await online(carl);
 	core = world.server.core(world.vault);
 	await world.settle();
 });
@@ -137,12 +145,12 @@ test('a note the older reader left shared though it now says private is hidden f
 	expect(sentNow.some((m) => m.startsWith('{"t":"head"'))).toBe(true);
 	await world.settle(4, false);
 	expect(basia.fs.files.has('Plans.md')).toBe(false);
-	laptop.fs.put('Plans.md', '---\nstatus: open\nprivate: true\nmeta:\n  source: x\n---\nthe word is quince\n');
+	laptop.fs.put('Plans.md', '---\nstatus: open\nprivate: true\nmeta:\n  source: x\n---\nthe word is zzquince\n');
 	await world.settle();
 	expect(sentText(world, basia)).not.toContain('quince');
 });
 
-test('a note the older reader held back opens up for the others only after the usual wait', async () => {
+test('a note the older reader held back stays held for its owner, and opens once they share it, after the wait', async () => {
 	await olderServer(async () => {
 		laptop.fs.put('Recipes.md', '---\nstatus: open\nmeta:\n  source: x\n---\nthe word is lychee\n');
 		await world.settle();
@@ -151,20 +159,97 @@ test('a note the older reader held back opens up for the others only after the u
 	expect(basia.fs.files.has('Recipes.md')).toBe(false);
 
 	upgrade();
-	const started = inside().now();
 	core.tick();
-	const ended = inside().now();
-	const access = accessOf(basia, 'Recipes.md')!;
-	expect(access).toMatchObject({ level: 'hidden', pending: 'edit' });
-	// The server's clock runs on between the two reads.
-	expect(access.loosen_at).toBeGreaterThanOrEqual(started + LIMITS.loosenQuietMs);
-	expect(access.loosen_at).toBeLessThanOrEqual(ended + LIMITS.loosenQuietMs);
-	await world.settle(4, false);
+	// Nobody made this change: looser is held, not waited for.
+	expect(accessOf(basia, 'Recipes.md')).toMatchObject({ level: 'hidden', pending: null, loosen_at: null, held: 1 });
+	expect(await laptop.engine.api.heldFiles()).toContainEqual(expect.objectContaining({ fileId: fileId('Recipes.md'), reason: 'held' }));
+	// However long it waits, and whatever the owner types meanwhile.
+	await world.settle();
+	laptop.fs.put('Recipes.md', '---\nstatus: open\nmeta:\n  source: x\n---\nthe word is lychee, and pear\n');
+	await world.settle();
 	expect(basia.fs.files.has('Recipes.md')).toBe(false);
 	expect(sentText(world, basia)).not.toContain('lychee');
+
+	// The owner's "Share as it is now": the usual wait, then open.
+	await laptop.engine.api.release(fileId('Recipes.md'));
+	expect(accessOf(basia, 'Recipes.md')).toMatchObject({ level: 'hidden', pending: 'edit', held: 0 });
+	await world.settle(4, false);
+	expect(basia.fs.files.has('Recipes.md')).toBe(false);
 	world.server.advance(LIMITS.loosenQuietMs + 1000);
 	await world.settle();
-	expect(basia.fs.text('Recipes.md')).toContain('lychee');
+	expect(basia.fs.text('Recipes.md')).toContain('lychee, and pear');
+});
+
+/**
+ * Notes the older reader read as private (or tagged `private`, under a rule hiding that tag from Basia) that read
+ * otherwise now, each with what that reader made of it: the reader from before YAML parity (0b7b9dc3), run on
+ * these texts. One BOM opens a frontmatter for both readers: that note stays private either way.
+ */
+const SHAPES: { path: string; text: string; older: object; opens: boolean }[] = [
+	{ path: 'Shapes/space.md', text: '--- \nprivate: true\n---\nthe word is zzmango\n', older: { properties: { private: true } }, opens: true },
+	{ path: 'Shapes/tab.md', text: '---\t\nprivate: true\n---\nthe word is zzpapaya\n', older: { properties: { private: true } }, opens: true },
+	{ path: 'Shapes/crlf space.md', text: '--- \r\nprivate: true\r\n---\r\nthe word is zzguava\r\n', older: { properties: { private: true } }, opens: true },
+	// The test device reads text with a TextDecoder, which drops one BOM: this reaches the server with one, and
+	// reads as private. Two BOMs on the server (another client) would open: held as the others are (sharing tests).
+	{ path: 'Shapes/two boms.md', text: '\uFEFF\uFEFF---\nprivate: true\n---\nthe word is zzkiwi\n', older: { properties: { private: true } }, opens: false },
+	{ path: 'Shapes/one bom.md', text: '\uFEFF---\nprivate: true\n---\nthe word is zzlime\n', older: { properties: { private: true } }, opens: false },
+	{ path: 'Shapes/dots.md', text: '---\nprivate: true\n...\nthe word is zzplum\n', older: { properties: { private: true } }, opens: true },
+	{ path: 'Shapes/tags comma.md', text: '---\ntags: private, work\n---\nthe word is zzfig\n', older: { properties: { tags: 'private, work' }, tags: ['private', 'work'] }, opens: true },
+	{ path: 'Shapes/tags space.md', text: '---\ntags: private work\n---\nthe word is zzdate\n', older: { properties: { tags: 'private work' }, tags: ['private', 'work'] }, opens: true },
+	{ path: 'Shapes/tag key.md', text: '---\ntag: private\n---\nthe word is zzquince\n', older: { properties: { tag: 'private' }, tags: ['private'] }, opens: true }
+];
+const wordOf = (text: string) => text.match(/the word is (\w+)/)![1]!;
+
+test('every note the older reader read as private stays hidden after the reread, held for its owner when it would open', async () => {
+	await laptop.engine.api.setRules([{ id: 'private-tag', filter: 'file.hasTag("private")', who: [basia.info.personId], level: 'hidden' }]);
+	const older = Object.fromEntries(SHAPES.map((s) => [s.path, { properties: {}, tags: [], links: [], embeds: [], hasCode: false, ...s.older }]));
+	await olderServer(async () => {
+		for (const s of SHAPES) laptop.fs.put(s.path, s.text);
+		await world.settle();
+	}, older);
+	for (const s of SHAPES) expect([s.path, accessOf(basia, s.path)?.level]).toEqual([s.path, 'hidden']);
+
+	upgrade();
+	while (inside().factsReread.pending()) core.tick();
+	for (const s of SHAPES) {
+		// The premise: the new reader reads it as not private (no `private`, no `private` tag), or still private.
+		const facts = factsAt(s.path);
+		const reads = facts.properties?.private === true || facts.tags?.includes('private') ? 'private' : 'open';
+		expect([s.path, reads]).toEqual([s.path, s.opens ? 'open' : 'private']);
+		expect([s.path, accessOf(basia, s.path)]).toEqual([s.path, { level: 'hidden', pending: null, loosen_at: null, held: s.opens ? 1 : 0 }]);
+	}
+	for (let i = 0; i < 3; i++) await world.settle();
+	const sent = sentText(world, basia);
+	for (const s of SHAPES) {
+		expect([s.path, basia.fs.files.has(s.path)]).toEqual([s.path, false]);
+		expect([s.path, sent.includes(wordOf(s.text))]).toEqual([s.path, false]);
+	}
+});
+
+test("someone else's edit made before the upgrade, which only the reread reads, is held for the owner", async () => {
+	await laptop.engine.api.setRules([
+		{ id: 'private-tag', filter: 'file.hasTag("private")', who: [basia.info.personId], level: 'hidden' },
+		{ id: 'secret', filter: 'note["status"] == "secret"', who: [carl.info.personId], level: 'hidden' }
+	]);
+	laptop.fs.put('Shared plan.md', '---\nstatus: secret\n---\nthe word is cherry\n');
+	await world.settle();
+	expect(basia.fs.text('Shared plan.md')).toContain('cherry');
+	expect(carl.fs.files.has('Shared plan.md')).toBe(false);
+	// Basia, who may edit it, opens it up under the older reader, which can't read the nested YAML: kept as it was.
+	await olderServer(async () => {
+		basia.fs.put('Shared plan.md', '---\nstatus: open\nmeta:\n  by: basia\n---\nthe word is cherry\n');
+		await world.settle();
+	});
+	expect(factsAt('Shared plan.md')).toEqual({ error: 'frontmatter' });
+	expect(accessOf(carl, 'Shared plan.md')?.level).toBe('hidden');
+
+	upgrade();
+	while (inside().factsReread.pending()) core.tick();
+	expect(factsAt('Shared plan.md').properties).toEqual({ status: 'open', meta: { by: 'basia' } });
+	expect(accessOf(carl, 'Shared plan.md')).toMatchObject({ level: 'hidden', held: 1 });
+	for (let i = 0; i < 3; i++) await world.settle();
+	expect(carl.fs.files.has('Shared plan.md')).toBe(false);
+	expect(sentText(world, carl)).not.toContain('cherry');
 });
 
 test('a second pass changes nothing: no facts, access, log entries, subscriptions or texts', async () => {
@@ -238,4 +323,18 @@ test('a note whose read fails keeps the facts it had, is reported, and the other
 	core.tick();
 	expect(factsAt('Fails/A.md').properties).toEqual({ meta: { n: 1 } });
 	expect(progress().failed).toEqual([]);
+});
+
+test('a reread never opens a note to someone with no access row yet (which reads as hidden): held too', async () => {
+	await olderServer(async () => {
+		laptop.fs.put('Rowless.md', '---\nstatus: open\nmeta:\n  source: x\n---\nthe word is zzsloe\n');
+		await world.settle();
+	});
+	inside().sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', fileId('Rowless.md'), basia.info.personId);
+
+	upgrade();
+	while (inside().factsReread.pending()) core.tick();
+	expect(accessOf(basia, 'Rowless.md')).toEqual({ level: 'hidden', pending: null, loosen_at: null, held: 1 });
+	await world.settle();
+	expect(sentText(world, basia)).not.toContain('zzsloe');
 });

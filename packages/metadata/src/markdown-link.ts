@@ -25,11 +25,13 @@ const LINE_BREAK = /[\n\r\u2028\u2029]/;
  * @description The address of a markdown link `[text](address "title")` as Obsidian's pattern finds it (see the
  *   banner): the same text, in time growing with the text's length alone.
  * @param s - a text
- * @returns the address as written (`<…>` kept); undefined when the text is no such link, or one with no address
+ * @returns the address as written (`<…>` kept); null when the text matches with no address (group 5 unset,
+ *   which Obsidian's reader throws on); undefined when it is no such link
  * @example markdownLinkAddress('[a](Some%20Note.md "t")') // 'Some%20Note.md'
- * @example markdownLinkAddress('[a]()') // undefined
+ * @example markdownLinkAddress('[a]()') // null
+ * @example markdownLinkAddress('[a] (b)') // undefined
  */
-export function markdownLinkAddress(s: string): string | undefined {
+export function markdownLinkAddress(s: string): string | null | undefined {
 	const L = s.length;
 	const open = s[0] === '!' ? 1 : 0;
 	if (s[open] !== '[' || s[L - 1] !== ')') return undefined;
@@ -93,7 +95,7 @@ export function markdownLinkAddress(s: string): string | undefined {
 				if (u <= r + plain[r]!) return s.slice(r, u);
 			}
 			// No address: a match, but nothing to link to.
-			if (end(r)) return undefined;
+			if (end(r)) return null;
 		}
 	}
 	return undefined;

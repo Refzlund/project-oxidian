@@ -10,6 +10,11 @@ import type { Sql } from './sql';
 	live note is read again, once, a batch per request or alarm, in `files` order; facts that changed go the way an
 	edit's do (the vault's `rereadFacts`): stored, sharing worked out again, subscriptions told. Text is only read.
 
+	→ KEY: nobody made that change, so sharing takes it as sharing.ts REREAD: stricter at once, but looser held
+	  until the owner shares the file as it is now. A note the older reader read as private (`--- ` opening its
+	  frontmatter, `...` closing it, `tags: private work`) can read as not private now, and only its owner may
+	  open it.
+
 	→ KEY: where the pass has got to is kept in `meta` (`facts_read`), so a restart carries on where it stopped,
 	  and a finished pass costs nothing: not even a database read, once this object knows it's done.
 	→ KEY: every request and socket message runs a step first, so the pass must never fail them: a note's own

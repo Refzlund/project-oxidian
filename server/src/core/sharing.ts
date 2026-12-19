@@ -22,6 +22,18 @@ interface SettingRow {
 
 /** The id prefix of the rules made from Sharing-view marks (`setting:folder:Journal`), never a stored rule's. */
 const SETTING_RULE = 'setting:';
+
+/**
+ * The editor of a change the server made by reading a file again with a newer reader (facts-reread.ts): nobody
+ * typed it, and the owner never saw what it reads as. Stricter applies at once; looser is held, as for someone
+ * else's change, until the owner shares the file as it is now (`release`).
+ * → KEY: a note the older reader read as private may read as not private now (`--- ` as its first line, `...`
+ *   closing its frontmatter, `tags: private work`): the owner meant it private, and must be the one to open it.
+ */
+export const REREAD = Symbol('read again by a newer reader');
+
+/** Who made a change, for `recompute`: a person, null for the system, or REREAD. */
+export type Editor = string | null | typeof REREAD;
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
 
 interface AccessRow {
@@ -285,10 +297,10 @@ export class Sharing {
 
 	/**
 	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
-	 * change (null: the system, such as a hand-over). `created`: a new file, held from others at first.
-	 * Returns the people whose access got stricter.
+	 * change (null: the system, such as a hand-over; REREAD: the file read again by a newer reader).
+	 * `created`: a new file, held from others at first. Returns the people whose access got stricter.
 	 */
-	recompute(fileId: string, editor: string | null, created = false): string[] {
+	recompute(fileId: string, editor: Editor, created = false): string[] {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
@@ -297,8 +309,9 @@ export class Sharing {
 			const prev = this.row(fileId, person);
 			const target = this.target(person, row, prev?.level ?? null);
 			if (!prev) {
-				// Someone else's change is held back on this file: a newcomer starts held too, never looser.
-				if (this.heldBack(fileId)) {
+				// Someone else's change is held back on this file, or a reread would open it (no row reads as
+				// hidden): a newcomer starts held too, never looser.
+				if (this.heldBack(fileId) || (editor === REREAD && target !== 'hidden')) {
 					this.write(fileId, person, 'hidden', null, null, 1);
 					continue;
 				}
@@ -330,9 +343,10 @@ export class Sharing {
 			} else if (editor === row.owner || editor === null) {
 				this.write(fileId, person, prev.level, target, this.now() + LIMITS.loosenQuietMs, 0);
 			} else if (prev.pending) {
-				// Someone else's change during the owner's wait: the wait stands, and it never ends looser than the
-				// owner's own change asked for (see tick).
+				// Someone else's change (or a reread) during the owner's wait: the wait stands, and it never ends
+				// looser than the owner's own change asked for (see tick).
 			} else {
+				// Someone else's change, or a reread: held until the owner shares it as it is now.
 				this.write(fileId, person, prev.level, null, null, 1);
 			}
 		}
@@ -490,7 +504,7 @@ export class Sharing {
 	 * `editor`: who changed the note. An attachment only opens up through the owner's own change, so someone else
 	 * embedding the owner's private picture in a shared note is held, as for any loosening by someone else.
 	 */
-	setEmbeds(noteId: string, embeds: string[], editor: string | null): void {
+	setEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const before = this.embeddedByIds(noteId);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of new Set(embeds.map(normaliseTarget))) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);

@@ -1,42 +1,62 @@
 import type { FileFacts, ParseError, Result } from './state';
 
 /**
+ * The version of what this package reads from a note's text: raised whenever some text reads differently, which
+ * makes facts kept from an older version stale, so the server reads every stored note again (server
+ * facts-reread.ts). Kept with the facts as `reader` (`stamp`). 2: frontmatter read as Obsidian 1.15.1 reads it,
+ * as YAML. 3: a frontmatter Obsidian's reader throws on leaves the note no metadata, as in Obsidian; facts carry
+ * `reader`.
+ */
+export const FACTS_READER = 3;
+
+/** The reader version kept with facts (FACTS_READER); none on facts kept before version 3. */
+type Stamp = { reader?: number };
+
+/**
  * A file's facts as the server keeps them (JSON): what was read; `{ error }` when nothing could be; or, for a note
- * whose frontmatter gives no properties (not valid YAML, or not a mapping), everything else read from it beside
- * `error: 'frontmatter'`.
+ * whose frontmatter gives no properties (not valid YAML, not a mapping, or a text Obsidian's reader throws on),
+ * what Obsidian keeps of it beside `error: 'frontmatter'`. Each with the reader version that read it (`reader`).
  * → KEY: that last keeps `error`, so every reader that only knows `{ error }` (access, sharing rules, privacy)
  *   keeps failing closed for such a note; a view asks `viewFacts`, which reads it as Obsidian does.
  */
-export type StoredFacts = FileFacts | { error: string } | (FileFacts & { error: 'frontmatter' });
+export type StoredFacts = (FileFacts | { error: string } | (FileFacts & { error: 'frontmatter' })) & Stamp;
+
+/** Facts as a view reads them (`viewFacts`), with the reader version that read them when one was kept. */
+export type ViewFacts = FileFacts & Stamp;
 
 /**
- * The version of what this package reads from a note's text: raised whenever some text reads differently, which
- * makes facts kept from an older version stale, so the server reads every stored note again (server
- * facts-reread.ts). 2: frontmatter read as Obsidian 1.15.1 reads it, as YAML.
+ * @description Facts with this reader's version (FACTS_READER) as `reader`, last, so a later reader can tell facts
+ *   read by an older one. Every facts text the server keeps from a reader is stamped by this.
+ * @param facts - facts as read
  */
-export const FACTS_READER = 2;
+export function stamp<T extends object>(facts: T): T & { reader: number } {
+	return { ...facts, reader: FACTS_READER };
+}
 
 /**
- * @description The facts to keep for a read (see StoredFacts).
+ * @description The facts to keep for a read (see StoredFacts), stamped with this reader's version.
  * @param read - what a facts reader found
- * @example storedFacts(readFacts('a.md', '---\na: [\n---\n#t')) // { error: 'frontmatter', properties: {}, tags: ['t'], … }
+ * @example storedFacts(readFacts('a.md', '---\na: [\n---\n#t')) // { error: 'frontmatter', properties: {}, tags: ['t'], …, reader: 3 }
  */
 export function storedFacts(read: Result<FileFacts, ParseError>): StoredFacts {
-	if (read.ok) return read.value;
+	if (read.ok) return stamp(read.value);
 	const { error, facts } = read.error;
-	return facts ? { error, ...facts } : { error };
+	return stamp(facts ? { error, ...facts } : { error });
 }
 
 /**
  * @description The facts a view (a subscription, a filter for the phone) matches a file by: its facts; for a note
- *   whose frontmatter gives no properties (see StoredFacts), the rest of them, as Obsidian shows it; null when none
- *   could be read. Never for access, which fails closed on any `error`.
+ *   whose frontmatter gives no properties (see StoredFacts), what Obsidian keeps of it; null when none could be
+ *   read. With `reader` as kept (absent on facts from before it was). Never for access, which fails closed on any
+ *   `error`.
  * @param stored - a file's kept facts, parsed from JSON
  */
-export function viewFacts(stored: unknown): FileFacts | null {
+export function viewFacts(stored: unknown): ViewFacts | null {
 	if (!stored || typeof stored !== 'object') return null;
-	if (!('error' in stored)) return stored as FileFacts;
-	const s = stored as Partial<FileFacts> & { error: unknown };
+	if (!('error' in stored)) return stored as ViewFacts;
+	const s = stored as Partial<ViewFacts> & { error: unknown };
 	if (s.error !== 'frontmatter' || !Array.isArray(s.tags) || !Array.isArray(s.links) || !Array.isArray(s.embeds)) return null;
-	return { properties: {}, tags: s.tags, links: s.links, embeds: s.embeds, hasCode: s.hasCode === true };
+	const facts: ViewFacts = { properties: {}, tags: s.tags, links: s.links, embeds: s.embeds, hasCode: s.hasCode === true };
+	if (typeof s.reader === 'number') facts.reader = s.reader;
+	return facts;
 }

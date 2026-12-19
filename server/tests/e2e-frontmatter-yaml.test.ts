@@ -48,9 +48,34 @@ describe('views', () => {
 		const dated = await phone.engine.api.subscription('cal');
 		expect(paths(dated.items)).toEqual(['Calendar/meet.md']);
 	});
+
+	test("a note whose frontmatter Obsidian's reader throws on has no metadata at all: no properties, tags or links", async () => {
+		laptop.fs.put('Calendar/no metadata.md', '---\nStart: 2026-12-23\nsee: "[x]()"\n---\nbody #tagged [[Calendar/meet]]\n');
+		await world.settle();
+		const all = await phone.engine.api.subscribe({ id: 'folder2', filter: 'file.inFolder("Calendar")', props: ['Start'] });
+		expect(paths(all.items)).toContain('Calendar/no metadata.md');
+		expect(all.items.find((i) => i.path === 'Calendar/no metadata.md')!.props).toEqual({});
+		// Not its body's tag either, nor its link, nor its `Start`: Obsidian's reader gave up on the whole note.
+		const tagged = await phone.engine.api.subscribe({ id: 'tag2', filter: 'file.hasTag("tagged")' });
+		expect(paths(tagged.items)).not.toContain('Calendar/no metadata.md');
+		const linking = await phone.engine.api.subscribe({ id: 'links2', filter: 'file.hasLink("Calendar/meet")' });
+		expect(paths(linking.items)).not.toContain('Calendar/no metadata.md');
+		const dated = await phone.engine.api.subscription('cal');
+		expect(paths(dated.items)).not.toContain('Calendar/no metadata.md');
+	});
 });
 
 describe('sharing', () => {
+	test("a note whose frontmatter Obsidian's reader throws on fails closed: a new one is never shared", async () => {
+		laptop.fs.put('No metadata.md', '---\nstatus: open\nsee: "[x]( )"\n---\nthe word is zzrowan\n');
+		await world.settle();
+		expect(laptop.fs.text('No metadata.md')).toContain('zzrowan');
+		for (const d of [basia, carl]) {
+			expect(d.fs.files.has('No metadata.md')).toBe(false);
+			expect(sentText(world, d)).not.toContain('zzrowan');
+		}
+	});
+
 	test('a note with a nested property is shared by its properties: a rule on them applies', async () => {
 		laptop.fs.put('Nested.md', '---\nstatus: secret\nmeta:\n  source: x\n---\nthe word is quince\n');
 		laptop.fs.put('Open.md', '---\nstatus: open\nmeta:\n  source: x\n---\nthe word is lychee\n');
