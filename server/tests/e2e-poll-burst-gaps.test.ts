@@ -183,20 +183,37 @@ describe('bursts of vault events', () => {
 		}
 	}, 30_000);
 
-	// M26: a rename queued behind gathered events must not overtake them.
-	test('an edit gathered in a burst goes before a rename that follows it', async () => {
-		const { laptop, phone } = await twoDevices({ 'a.csv': 'a\n', 'x.csv': 'old\n' });
+	// M26: work queued after gathered events must not overtake them. Graded through the timing of a slow download
+	// queued after the events, because a move, a restore or a pass looks at its own files again, so their end states
+	// cannot tell the two orders apart (measured: a gathered edit or delete against a read bringing an edit, a delete
+	// or a rename ends the same either way). Not a read of the log: a burst reads the pushed log before its files on
+	// purpose (`pullWanted`), so a read overtakes it either way.
+	test('an edit gathered in a burst goes up before a slow download asked for after it', async () => {
+		// Once `slow`, each chunk the phone downloads takes 4 s.
+		let slow = false;
+		const net = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (slow && (init?.method ?? 'GET') === 'GET' && String(input).includes('/chunks/')) await Bun.sleep(4_000);
+			return fetch(input, init);
+		}) as typeof fetch;
+		const { laptop, phone } = await twoDevices({ 'a.csv': 'a\n', 'x.csv': 'old\n', 'Lib/b.png': 'PNG b' }, { fetch: net });
 		await until(() => laptop.engine.connected && phone.engine.connected);
-		await laptop.engine.idle();
+		// `Lib/b.png` is a placeholder on the phone, to be downloaded slowly.
+		await phone.engine.setDeviceMode('Lib', 'demand');
+		expect(await phone.engine.evictIdle(0)).toBe(1);
+		await phone.engine.idle();
+		slow = true;
 
-		// The first event goes at once and starts a burst; the edit to `x.csv` gathers behind it; then the rename.
-		laptop.fs.put('a.csv', 'a2\n');
-		laptop.engine.fileChanged('a.csv');
-		laptop.fs.put('x.csv', 'new\n');
-		laptop.engine.fileChanged('x.csv');
-		await laptop.fs.rename('x.csv', 'y.csv');
-		laptop.engine.fileRenamed('x.csv', 'y.csv');
+		// The first event goes at once and starts a burst; the edit to `x.csv` gathers behind it; then the download.
+		phone.fs.put('a.csv', 'a2\n');
+		phone.engine.fileChanged('a.csv');
+		phone.fs.put('x.csv', 'new\n');
+		phone.engine.fileChanged('x.csv');
+		const download = phone.engine.downloadNow('Lib/b.png');
 
-		await until(() => phone.fs.text('y.csv') === 'new\n' && !phone.fs.files.has('x.csv') && phone.fs.text('a.csv') === 'a2\n', PUSHED_MS);
+		await until(() => laptop.fs.text('x.csv') === 'new\n', 2_500);
+		// The download was still under way: the edit went before it, not after.
+		expect(phone.engine.placeholderOf('Lib/b.png')).not.toBeNull();
+		expect(await download).toBe(true);
+		expect(phone.fs.text('Lib/b.png')).toBe('PNG b');
 	}, 30_000);
 });
