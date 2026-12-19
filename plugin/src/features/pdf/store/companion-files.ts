@@ -50,6 +50,31 @@ export class NotesNotHere extends Error {
 	}
 }
 
+/** A join elsewhere is half here (`joinUnderWay`): a page tool rewriting the PDF now could cut the main note. */
+export class NotesBeingJoined extends Error {
+	constructor() {
+		super('this PDF’s notes are still being joined on this device; try again once sync is done')
+		this.name = 'NotesBeingJoined'
+	}
+}
+
+/**
+ * Whether a join of a PDF's notes made elsewhere is half here: the main note holds annotations that a part written
+ * before it holds too (the parts' removal hasn't arrived). Laid out by size then, a write splits again and cuts
+ * the main note; the store saves in place for a while instead (`CompanionStore`), and a page tool refuses.
+ * @param notes - the PDF's notes, as read (`readCompanionFiles`)
+ */
+export function joinUnderWay(notes: ReadonlyMap<PartKey, CompanionNoteFile>): boolean {
+	const main = notes.get(mainPart)
+	if (!main) return false
+	const idsOf = (companion: Companion) => [...companion.annotations, ...(companion.unplaced ?? [])].map((a) => a.id)
+	const inMain = new Set(idsOf(main.companion))
+	for (const [key, note] of notes) {
+		if (key !== mainPart && note.file.stat.mtime < main.file.stat.mtime && idsOf(note.companion).some((id) => inMain.has(id))) return true
+	}
+	return false
+}
+
 /**
  * A PDF's notes in the vault: the main note and its parts, by key, the main note first, then the parts by page.
  *

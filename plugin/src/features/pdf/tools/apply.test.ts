@@ -68,6 +68,33 @@ describe('Apply in place', () => {
 		expect(followed?.problems).toEqual([{ where: 'Notes/Reading.md', text: '[[Paper.pdf#page=2]]', status: 'deleted' }])
 	})
 
+	test('refused before the PDF changes while a join of its notes made elsewhere is half here', async () => {
+		const { bytes } = await corpusFile('text')
+		const main = companionPathFor('Papers/Paper.pdf')
+		const part = 'Papers/Paper.pdf.annotations 51-100.md'
+		const stroke = { id: 's70', type: 'stroke', page: 70, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] } as Annotation
+		const joined: Companion = { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], sha256: await sha256Hex(bytes) }, annotations: [stroke] }
+		const v = fakeApp(
+			{
+				'Papers/Paper.pdf': bytes,
+				[main]: writeCompanionNote(null, joined, 'Paper.pdf'),
+				[part]: writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], part: '51-100' }, annotations: [stroke] }, 'Paper.pdf')
+			},
+			{ systemTrash: false }
+		)
+		// The joined main note came after the part it emptied; the part's removal hasn't.
+		v.file(part).stat.mtime = 1
+		v.file(main).stat.mtime = 2
+		const output = await engine.organise(bytes, [{ kind: 'delete', pages: [2] }], {})
+		await expect(applyInPlace(v.app as never, v.file('Papers/Paper.pdf') as never, bytes, { ...output, pages: 2 })).rejects.toThrow('this PDF’s notes are still being joined on this device; try again once sync is done')
+		expect(v.bytesOf('Papers/Paper.pdf')).toEqual(bytes)
+		expect(v.record.trashed).toEqual([])
+		// The other way round (a split whose trimmed main note hasn't arrived) isn't a join: the tool goes ahead.
+		v.file(main).stat.mtime = 0
+		await applyInPlace(v.app as never, v.file('Papers/Paper.pdf') as never, bytes, { ...output, pages: 2 })
+		expect(v.bytesOf('Papers/Paper.pdf')).toEqual(output.bytes)
+	})
+
 	test('a PDF without a companion note gets none, and pages that didn’t move follow no links', async () => {
 		const { bytes } = await corpusFile('text')
 		const v = fakeApp({ 'Paper.pdf': bytes }, { systemTrash: true })

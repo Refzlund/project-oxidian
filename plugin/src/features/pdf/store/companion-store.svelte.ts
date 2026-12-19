@@ -240,6 +240,13 @@ export class CompanionStore {
 	/** When the main note last arrived from elsewhere (or the PDF was opened with stale parts), for `disagreeSettleMs`. */
 	#mainArrivedAt = 0
 	/**
+	 * The parts this device wrote since it last wrote the main note: a split of its own under way. Never stale (a
+	 * main note arriving in between was written without them); writing the main note ends it.
+	 * → GOTCHA: not "a part still as this device wrote it". A part this device split out earlier and never touched
+	 *   again is exactly what a join elsewhere leaves stale.
+	 */
+	#ownPartsAhead = new Set<PartKey>()
+	/**
 	 * A save of a bound companion in one note is under way (`#write`): if it splits it, `liveFile` waits for its end
 	 * to say it can't be bound.
 	 */
@@ -978,7 +985,10 @@ export class CompanionStore {
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
 		if (key === mainPart) this.#mainArrived()
-		else this.#staleParts.delete(key)
+		else {
+			this.#staleParts.delete(key)
+			this.#ownPartsAhead.delete(key)
+		}
 		this.exists = this.#notes.has(mainPart)
 		this.#takeOutside(result)
 		this.#announceText()
@@ -1027,7 +1037,7 @@ export class CompanionStore {
 		const inMain = new Set([...main.companion.annotations, ...(main.companion.unplaced ?? [])].map((a) => a.id))
 		this.#staleParts = new Set(
 			[...this.#notes]
-				.filter(([key, note]) => key !== mainPart && older(note) && [...note.companion.annotations, ...(note.companion.unplaced ?? [])].some((a) => inMain.has(a.id)))
+				.filter(([key, note]) => key !== mainPart && !this.#ownPartsAhead.has(key) && older(note) && [...note.companion.annotations, ...(note.companion.unplaced ?? [])].some((a) => inMain.has(a.id)))
 				.map(([key]) => key)
 		)
 		if (this.#staleParts.size) this.#mainArrivedAt = Date.now()
@@ -1095,10 +1105,14 @@ export class CompanionStore {
 			const known = this.#notes.get(key) ?? this.#arrived(key)
 			if (!known) {
 				await this.#createNote(key, note, linkpath)
+				this.#wrote(key)
 				continue
 			}
 			const theirs = await this.#writeNote(key, known, note, linkpath)
-			if (theirs === null) continue
+			if (theirs === null) {
+				this.#wrote(key)
+				continue
+			}
 			if (theirs === replaced) {
 				// What it knew of the note was replaced while the write waited (a change taken in from disk or live):
 				// nothing was written, and the next pass writes what's shown now, that change merged in.
@@ -1215,6 +1229,12 @@ export class CompanionStore {
 		return known
 	}
 
+	/** This device wrote a note in a save (`#ownPartsAhead`). */
+	#wrote(key: PartKey): void {
+		if (key === mainPart) this.#ownPartsAhead.clear()
+		else this.#ownPartsAhead.add(key)
+	}
+
 	/**
 	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), or in place (`layoutInPlace`) while
 	 * that would cut annotations out of the main note that a stale part (`#staleParts`) holds too, within
@@ -1222,8 +1242,10 @@ export class CompanionStore {
 	 * → GOTCHA: parts that arrived after the main note (a split reaching this device) aren't stale, and the main note
 	 *   is trimmed as ever. Kept in place there, an edit this device made to an annotation it held in both went to the
 	 *   main note only, and the trimmed main note arriving after left the part's older copy.
-	 * → GOTCHA: this device's own join or split lays out as ever, and so do live edits to a companion in one note: no
-	 *   part is stale then.
+	 * → GOTCHA: this device's own split lays out as ever: a main note arriving while its parts are written ahead of
+	 *   its own main note (`#ownPartsAhead`) leaves them out of `#staleParts`. Marked stale, the split's own fresh
+	 *   parts kept every annotation twice, and an edit went to the main note only, to be lost to the parts' copies.
+	 *   Live edits to a companion in one note lay out as ever too: there are no parts.
 	 */
 	#layout(companion: Companion): Map<PartKey, Companion> {
 		const layout = layoutCompanion(companion, keepsSplit(notesBytes(this.#notes.values()), this.#isSplit()))

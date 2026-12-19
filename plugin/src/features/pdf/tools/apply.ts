@@ -23,7 +23,7 @@ import type { LinkRemap } from '../core/rewrite'
 import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId, withSelectionsFollowed, type PageMap, type PdfFacts } from './companion-ops'
 import { followPageChanges, type FollowResult, type KeptNotesReady } from './links'
 import { isIdentity } from './map'
-import { companionFiles, NotesNotHere } from '../store/companion-files'
+import { companionFiles, joinUnderWay, NotesBeingJoined, NotesNotHere } from '../store/companion-files'
 import { downloadQueued } from '../store/on-demand'
 import { moveToTrash } from '../store/vault-trash'
 import { factsOf, openResult, readCompanion, replaceInPlace, sha256Hex, unchangedSince, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
@@ -56,8 +56,10 @@ export async function applyInPlace(app: App, file: TFile, before: Uint8Array, ou
 	const fromSha256 = await sha256Hex(before)
 	const id = newRemapId()
 	// Its notes whole here before the PDF changes: one sync keeps on demand is downloaded now, or the tool stops
-	// with the PDF as it was (`NotesNotHere`), never after rewriting it.
-	await readCompanion(app, file.path)
+	// with the PDF as it was (`NotesNotHere`), never after rewriting it. So does a join elsewhere half here, whose
+	// note this rewrite would cut (`NotesBeingJoined`).
+	const { notes } = await readCompanion(app, file.path)
+	if (joinUnderWay(notes)) throw new NotesBeingJoined()
 	await replaceInPlace(app, file, before, output.bytes)
 
 	// The PDF is the new one from here: its note and links must follow, or the person must hear that they didn't.
