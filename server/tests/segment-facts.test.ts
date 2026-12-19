@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { freshDocument } from '@oxidian/notes';
 import { factsOf, NoteHost } from '../src/core/notes';
 import { migrate } from '../src/core/schema';
-import { NoteSegments } from '../src/core/segments';
+import { NoteSegments, splitPoint } from '../src/core/segments';
 import { bunSql } from '../src/local/bun-sql';
 
 /**
@@ -34,4 +34,13 @@ test('a private note cut inside its frontmatter stays private', () => {
 	const r = segmented(cases[0]![1]);
 	expect(r.private).toBe(true);
 	expect(JSON.parse(r.facts)).toMatchObject({ properties: { private: true, notes: 'one\ntwo\n' }, tags: ['tag'], links: ['Link'] });
+});
+
+test('the server cuts a first segment after its frontmatter, found where the reader finds it', () => {
+	// Longer than half the text, closed by `----`: a cut near the middle would fall inside it.
+	const fm = '---\nlong: ' + 'x'.repeat(200) + '\n----\n';
+	const text = fm + 'line\n'.repeat(10);
+	// After the first line break at or past its end: here the first body line's.
+	expect(splitPoint(text, true)).toBe(fm.length + 'line\n'.length);
+	expect(splitPoint('\uFEFF' + text, true)).toBe(1 + fm.length + 'line\n'.length);
 });

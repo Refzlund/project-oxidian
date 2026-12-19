@@ -480,6 +480,16 @@ describe('downloading', () => {
 		expect(conflicts(laptop)).toEqual([]);
 	});
 
+	test('a property set on the empty placeholder of a note with no frontmatter goes above its body', async () => {
+		laptop.fs.put('Lib/Plain.md', 'just text\n');
+		await world.settle();
+		expect(phone.fs.text('Lib/Plain.md')).toBe('');
+		phone.fs.put('Lib/Plain.md', '---\nstatus: done\n---\n');
+		await world.settle();
+		expect(laptop.fs.text('Lib/Plain.md')).toBe('---\nstatus: done\n---\njust text\n');
+		expect(conflicts(laptop)).toEqual([]);
+	});
+
 	test('a line added under a body without a final line break gets a line of its own', async () => {
 		laptop.fs.put('Lib/Inbox2.md', '---\ntype: inbox\n---\n- first');
 		await world.settle();

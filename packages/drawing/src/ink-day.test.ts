@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { findDrawingBlocks, parseDrawing, serializeDrawing } from './format';
+import { readFacts } from '@oxidian/metadata';
 import { mergeDrawings } from './merge';
 import {
 	addStrokes,
@@ -75,6 +76,17 @@ describe('reading and writing a day', () => {
 	test('a note with no block gets one right after the frontmatter', () => {
 		const out = writeInkDay('---\nStart: 2026-12-10\n---\nHello\n', addStrokes(emptyDay(100), [stroke('a')]));
 		expect(out).toMatch(/^---\nStart: 2026-12-10\n---\n```oxidian-drawing\n[\s\S]*\n```\n\nHello\n$/);
+	});
+
+	test('the frontmatter is found where Obsidian finds it, so the block never pushes it down', () => {
+		const ink = addStrokes(emptyDay(100), [stroke('a')]);
+		// A BOM, and a closing line that starts `---`: the block goes after; its properties (private) still read.
+		for (const head of ['\uFEFF---\nprivate: true\n---\n', '---\nprivate: true\n----\n']) {
+			expect(writeInkDay(head + 'Hello\n', ink).startsWith(head + '```oxidian-drawing\n')).toBe(true);
+			expect(readFacts('n.md', writeInkDay(head + 'Hello\n', ink))).toMatchObject({ ok: true, value: { properties: { private: true } } });
+		}
+		// `...` closes no frontmatter: the note has none, and the block goes first.
+		expect(writeInkDay('---\na: 1\n...\nHello\n', ink).startsWith('```oxidian-drawing\n')).toBe(true);
 	});
 });
 

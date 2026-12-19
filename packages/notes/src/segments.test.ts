@@ -246,3 +246,16 @@ test('two documents replacing the same line at once each keep a whole line, neve
 	expect(a.getText('t').toString()).toBe(b.getText('t').toString());
 	expect(lines.filter((l) => l.startsWith('x=')).sort()).toEqual(['x=25', 'x=70']);
 });
+
+test('the frontmatter ends where Obsidian, and the facts reader, find it', () => {
+	expect(frontmatterEnd('\uFEFF---\na: 1\n---\nbody')).toBe('\uFEFF---\na: 1\n---\n'.length);
+	expect(frontmatterEnd('---\na: 1\n----\nbody')).toBe('---\na: 1\n----\n'.length);
+	expect(frontmatterEnd('---\na: 1\n---x\nbody')).toBe('---\na: 1\n---x\n'.length);
+	expect(frontmatterEnd('---\ra: 1\r---\rbody')).toBe('---\ra: 1\r---\r'.length);
+	// `...` closes nothing, and `--- ` opens nothing.
+	expect(frontmatterEnd('---\na: 1\n...\nbody')).toBeNull();
+	expect(frontmatterEnd('--- \na: 1\n---\nbody')).toBe(0);
+	// Laid out, a frontmatter closed by `----` stays whole in the first piece.
+	const fm = `---\ntitle: x\nlong: ${'y'.repeat(150)}\n----\n`;
+	expect(layoutText(fm + lines(40), sizes)![0].startsWith(fm)).toBe(true);
+});

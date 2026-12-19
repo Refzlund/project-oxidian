@@ -256,7 +256,7 @@ function freshUpdate(text: string): Uint8Array {
 }
 
 /** Where the server cuts a segment in two: a line start near the middle (after the frontmatter in the first). */
-function splitPoint(text: string, first: boolean): number {
+export function splitPoint(text: string, first: boolean): number {
 	const mid = Math.floor(text.length / 2);
 	// Where the facts reader finds the frontmatter's end (none when it never closes).
 	const fm = first ? frontmatterBlock(text).length : 0;

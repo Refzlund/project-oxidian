@@ -1577,8 +1577,9 @@ export class SyncEngine {
 		const placed = earlier?.placed ?? (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
 		const server = joinTexts(await this.notes.texts(rec.fileId));
 		// The head as the placeholder holds it: a release finding frontmatter by other rules may have cut it elsewhere
-		// than frontmatterBlock does now. While both texts still start with it, it is where they split.
-		const held = disk.startsWith(placed) && server.startsWith(placed);
+		// than frontmatterBlock does now. While both texts still start with it, it is where they split. An empty one
+		// (a note with no frontmatter, or none recorded) holds no head: what was written into it is read for one.
+		const held = placed !== '' && disk.startsWith(placed) && server.startsWith(placed);
 		const body = server.slice(held ? placed.length : frontmatterBlock(server).length);
 		const head = held ? placed : frontmatterBlock(disk);
 		const added = disk.slice(head.length);

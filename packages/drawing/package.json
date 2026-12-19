@@ -19,6 +19,7 @@
 		"test": "bun test"
 	},
 	"dependencies": {
+		"@oxidian/metadata": "workspace:*",
 		"perfect-freehand": "^1.2.3"
 	}
 }
