@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepsSplit, layoutInPlace, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { isEmptyCompanion, joinCompanion, keepsSplit, layoutInPlace, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -93,11 +93,10 @@ export const saveDelay = 1500
 
 /**
  * A main note joined elsewhere, its parts' removal not here yet, is saved in place (`#layout`) for this long after
- * it changed (ms). The removal (file sync takes up to 30 s) has arrived by then, or isn't coming: the parts are kept
- * (sync kept them), and saves lay out by size again.
- * → GOTCHA: a device that keeps such a state past this (offline after the main note arrived, before the removal)
- *   lays out by size on its next save, and so cuts the main note; where the parts are gone, that loses what was
- *   past page 50, unless sync keeps the parts this device then writes.
+ * it arrived (ms). The removal (file sync takes up to 30 s) has arrived by then, or isn't coming: saves then lay
+ * the companion out sized without the stale parts, so the main note takes what they hold and they empty into it.
+ * → GOTCHA: what only the stale parts held (the join's deletions) comes back that way, for everyone. Sized with
+ *   them, the save cut the main note instead, and a part it didn't change was then removed with its pages.
  */
 export const disagreeSettleMs = 120_000
 
@@ -240,10 +239,12 @@ export class CompanionStore {
 	/** When the main note last arrived from elsewhere (or the PDF was opened with stale parts), for `disagreeSettleMs`. */
 	#mainArrivedAt = 0
 	/**
-	 * The parts this device wrote since it last wrote the main note: a split of its own under way. Never stale (a
-	 * main note arriving in between was written without them); writing the main note ends it.
-	 * → GOTCHA: not "a part still as this device wrote it". A part this device split out earlier and never touched
-	 *   again is exactly what a join elsewhere leaves stale.
+	 * The parts a split of this device's own has written so far: a save that moved annotations out of the main note
+	 * into them, before it writes the main note. Never stale (a main note arriving in between was written without
+	 * them); writing the main note ends it.
+	 * → GOTCHA: not every part written since the main note was. A part edit in an ordinary save made a part exempt
+	 *   for good, and a join arriving after it cut the main note. Nor "a part still as this device wrote it": a part
+	 *   this device split out earlier and never touched again is exactly what a join elsewhere leaves stale.
 	 */
 	#ownPartsAhead = new Set<PartKey>()
 	/**
@@ -985,10 +986,7 @@ export class CompanionStore {
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
 		if (key === mainPart) this.#mainArrived()
-		else {
-			this.#staleParts.delete(key)
-			this.#ownPartsAhead.delete(key)
-		}
+		else this.#staleParts.delete(key)
 		this.exists = this.#notes.has(mainPart)
 		this.#takeOutside(result)
 		this.#announceText()
@@ -1101,16 +1099,17 @@ export class CompanionStore {
 		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 		const layout = this.#layout(companion)
 		const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
+		const splits = movesOutOfMain(held, layout)
 		for (const { key, companion: note } of noteWrites(held, layout)) {
 			const known = this.#notes.get(key) ?? this.#arrived(key)
 			if (!known) {
 				await this.#createNote(key, note, linkpath)
-				this.#wrote(key)
+				this.#wrote(key, splits)
 				continue
 			}
 			const theirs = await this.#writeNote(key, known, note, linkpath)
 			if (theirs === null) {
-				this.#wrote(key)
+				this.#wrote(key, splits)
 				continue
 			}
 			if (theirs === replaced) {
@@ -1229,16 +1228,20 @@ export class CompanionStore {
 		return known
 	}
 
-	/** This device wrote a note in a save (`#ownPartsAhead`). */
-	#wrote(key: PartKey): void {
+	/**
+	 * This device wrote a note in a save (`#ownPartsAhead`).
+	 * @param splits - whether the save moves annotations out of the main note into parts
+	 */
+	#wrote(key: PartKey, splits: boolean): void {
 		if (key === mainPart) this.#ownPartsAhead.clear()
-		else this.#ownPartsAhead.add(key)
+		else if (splits) this.#ownPartsAhead.add(key)
 	}
 
 	/**
-	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), or in place (`layoutInPlace`) while
-	 * that would cut annotations out of the main note that a stale part (`#staleParts`) holds too, within
-	 * `disagreeSettleMs` of the main note's arrival: a join elsewhere whose parts' removal hasn't arrived.
+	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), unless that would cut annotations
+	 * out of the main note that a stale part (`#staleParts`) holds too: a join elsewhere whose parts' removal hasn't
+	 * arrived. Within `disagreeSettleMs` of the main note's arrival it is then written in place (`layoutInPlace`);
+	 * after that, laid out sized without the stale parts, so it joins rather than cuts the main note.
 	 * → GOTCHA: parts that arrived after the main note (a split reaching this device) aren't stale, and the main note
 	 *   is trimmed as ever. Kept in place there, an edit this device made to an annotation it held in both went to the
 	 *   main note only, and the trimmed main note arriving after left the part's older copy.
@@ -1250,14 +1253,18 @@ export class CompanionStore {
 	#layout(companion: Companion): Map<PartKey, Companion> {
 		const layout = layoutCompanion(companion, keepsSplit(notesBytes(this.#notes.values()), this.#isSplit()))
 		const main = this.#notes.get(mainPart)
-		if (!main || !this.#staleParts.size || Date.now() - this.#mainArrivedAt >= disagreeSettleMs) return layout
+		if (!main || !this.#staleParts.size) return layout
 		const idsOf = (note: Companion | undefined) => new Set([...(note?.annotations ?? []), ...(note?.unplaced ?? [])].map((a) => a.id))
 		const shown = idsOf(companion)
 		const keeps = idsOf(layout.get(mainPart))
 		const stale = new Set([...this.#staleParts].flatMap((key) => [...idsOf(this.#notes.get(key)?.companion)]))
 		const cuts = [...idsOf(main.companion)].some((id) => shown.has(id) && !keeps.has(id) && stale.has(id))
 		if (!cuts) return layout
-		return layoutInPlace(companion, new Map([...this.#notes].map(([key, note]) => [key, note.companion])))
+		if (Date.now() - this.#mainArrivedAt < disagreeSettleMs) return layoutInPlace(companion, new Map([...this.#notes].map(([key, note]) => [key, note.companion])))
+		// The removal isn't coming. Sized without the stale parts, the companion joins: the main note keeps what it
+		// holds and takes what they alone held (the join's deletions, back), and they empty into it.
+		const fresh = [...this.#notes].filter(([key]) => !this.#staleParts.has(key))
+		return layoutCompanion(companion, keepsSplit(notesBytes(fresh.map(([, note]) => note)), fresh.some(([key]) => key !== mainPart)))
 	}
 
 	/** Whether a note on disk holds other annotations than the companion shown would write to it (`#layout`). */

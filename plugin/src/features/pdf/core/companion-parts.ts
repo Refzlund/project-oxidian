@@ -247,6 +247,18 @@ export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, C
 	return layout
 }
 
+/**
+ * Whether a layout moves annotations out of the main note into parts: a split (of a companion in one note, or of
+ * the main note's pages grown past 50 again).
+ * @param held - what each note holds now, by key
+ * @param layout - what each note is to hold
+ */
+export function movesOutOfMain(held: ReadonlyMap<PartKey, Companion>, layout: ReadonlyMap<PartKey, Companion>): boolean {
+	const inMain = new Set(allOf(held.get(mainPart) ?? emptyCompanion()).map((annotation) => annotation.id))
+	for (const [key, note] of layout) if (key !== mainPart && allOf(note).some((annotation) => inMain.has(annotation.id))) return true
+	return false
+}
+
 /** One write of a save: a note, and the companion it is written with. */
 export interface NoteWrite {
 	key: PartKey

@@ -95,6 +95,28 @@ describe('Apply in place', () => {
 		expect(v.bytesOf('Papers/Paper.pdf')).toEqual(output.bytes)
 	})
 
+	test('goes ahead for a companion in parts as ever: a main note written after its parts, holding none of theirs', async () => {
+		const { bytes } = await corpusFile('text')
+		const main = companionPathFor('Papers/Paper.pdf')
+		const part = 'Papers/Paper.pdf.annotations 51-100.md'
+		const at = (id: string, page: number) => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
+		const header = { version: 1 as const, pageMap: 0, remaps: [], sha256: await sha256Hex(bytes) }
+		const v = fakeApp(
+			{
+				'Papers/Paper.pdf': bytes,
+				[main]: writeCompanionNote(null, { ...emptyCompanion(), header, annotations: [at('s3', 3)] }, 'Paper.pdf'),
+				[part]: writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], part: '51-100' }, annotations: [at('s70', 70)] }, 'Paper.pdf')
+			},
+			{ systemTrash: false }
+		)
+		// (A save of the main note after the split: written last, as ever.)
+		v.file(part).stat.mtime = 1
+		v.file(main).stat.mtime = 2
+		const output = await engine.organise(bytes, [{ kind: 'delete', pages: [2] }], {})
+		await applyInPlace(v.app as never, v.file('Papers/Paper.pdf') as never, bytes, { ...output, pages: 2 })
+		expect(v.bytesOf('Papers/Paper.pdf')).toEqual(output.bytes)
+	})
+
 	test('a PDF without a companion note gets none, and pages that didn’t move follow no links', async () => {
 		const { bytes } = await corpusFile('text')
 		const v = fakeApp({ 'Paper.pdf': bytes }, { systemTrash: true })
