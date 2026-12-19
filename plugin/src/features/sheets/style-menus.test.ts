@@ -69,16 +69,21 @@ mock.module('obsidian', () => ({ ...standIns, Menu: MenuStandIn }))
 const { bordersMenu, colorMenu } = await import('./style-menus')
 const { tabMenu } = await import('./menus')
 
-const globals = globalThis as { document?: unknown; HTMLElement?: unknown }
-const real = { document: globals.document, HTMLElement: globals.HTMLElement }
+// (Obsidian's `activeDocument` too, which the picker reads to find the focused element (`visual-picker.ts`). Set
+// here, not left to whichever file set it before: alone, or run first, this file read none and every menu threw.)
+const globals = globalThis as { document?: unknown; HTMLElement?: unknown; activeDocument?: unknown }
+const real = { document: globals.document, HTMLElement: globals.HTMLElement, activeDocument: globals.activeDocument, hadActiveDocument: 'activeDocument' in globals }
 beforeAll(() => {
 	const window = new Window()
 	globals.document = window.document
 	globals.HTMLElement = window.HTMLElement
+	globals.activeDocument = window.document
 })
 afterAll(() => {
 	globals.document = real.document
 	globals.HTMLElement = real.HTMLElement
+	if (real.hadActiveDocument) globals.activeDocument = real.activeDocument
+	else delete globals.activeDocument
 })
 
 /** A session as the menus read it: its host (with `colors`), one empty sheet, A1 active. */
