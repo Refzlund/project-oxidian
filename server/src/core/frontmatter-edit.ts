@@ -165,7 +165,7 @@ export function editProperties(text: string, edits: PropertyEdits): Edit[] | 'un
  * @param changes - the changes, last first
  * @param edits - the command
  */
-function editsHold(text: string, changes: Edit[], edits: PropertyEdits): boolean {
+export function editsHold(text: string, changes: Edit[], edits: PropertyEdits): boolean {
 	const before = readFacts('note.md', text);
 	let after = text;
 	for (const c of changes) after = after.slice(0, c.at) + c.insert + after.slice(c.at + c.remove);

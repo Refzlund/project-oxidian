@@ -119,7 +119,7 @@ class TooLong extends Error {}
  *   aliases repeating a large value cost no more than `max`.
  * @param max - the most characters the JSON may have
  */
-function jsonWithin(value: unknown, max: number): string | null {
+export function jsonWithin(value: unknown, max: number): string | null {
 	let estimate = 0;
 	try {
 		const json = JSON.stringify(value, (key, item: unknown) => {

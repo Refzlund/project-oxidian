@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { parse } from 'yaml';
-import { frontmatterLink, frontmatterTags, readProperties } from './frontmatter';
+import { frontmatterLink, frontmatterTags, jsonWithin, readProperties } from './frontmatter';
 import { frontmatterBlock, isPrivate, readFacts } from './index';
 
 /** What Obsidian shows of a note's frontmatter (see `obsidian`). */
@@ -47,7 +47,9 @@ function ours(note: string): Shown {
 		expect(r.error.facts?.properties).toEqual({});
 		return r.error.message.endsWith('not a mapping of properties') ? 'not-a-mapping' : 'invalid';
 	}
-	return frontmatterBlock(note) === '' ? 'none' : r.value.properties;
+	// No properties and no block: none. The reader decides, not frontmatterBlock: properties it read where the block
+	// finds none are a difference to see.
+	return frontmatterBlock(note) === '' && Object.keys(r.value.properties).length === 0 ? 'none' : r.value.properties;
 }
 
 /** Note text → what Obsidian 1.15.1 shows as its properties (by hand, from its rules; checked by `obsidian` too). */
@@ -227,6 +229,20 @@ describe('guards against a note made to cost minutes', () => {
 		expect(readProperties(bomb)).toMatchObject({ ok: false, error: 'invalid' });
 	});
 
+	test('the JSON limit counts escapes: a short text of control characters is long as JSON', () => {
+		// 200 000 characters, 800 KB of YAML, 1.2 MB as JSON (each written `\u0001` there).
+		expect(readProperties('a: "' + '\\x01'.repeat(200000) + '"')).toEqual({ ok: false, error: 'too-large' });
+		expect(readProperties('a: "' + '\\x01'.repeat(100000) + '"').ok).toBe(true);
+	});
+
+	test('writing JSON stops as soon as it passes the limit, so repeats cost no more than the limit', () => {
+		let written = 0;
+		const item = { toJSON: () => (written++, 'x'.repeat(1000)) };
+		expect(jsonWithin(Array(1000).fill(item), 10000)).toBeNull();
+		expect(written).toBeLessThan(20);
+		expect(jsonWithin({ a: [1, 'b'] }, 100)).toBe('{"a":[1,"b"]}');
+	});
+
 	test('a markdown-link text with many `](` is no link, and costs nothing', () => {
 		const text = '[' + '](< '.repeat(100000) + ')';
 		const t = performance.now();
@@ -263,6 +279,7 @@ describe('tags and links from properties, as Obsidian reads them', () => {
 		expect(frontmatterLink('[[#Heading]]')).toBeNull();
 		expect(frontmatterLink('[[a]] and [[b]]')).toBe('a]] and [[b');
 		expect(frontmatterLink('see [[a]]')).toBeNull();
+		expect(frontmatterLink('[[a]] and more')).toBeNull();
 		expect(frontmatterLink('![[pic.png]]')).toBeNull();
 		expect(frontmatterLink('[[Cafe\u0301\u00A0x]]')).toBe('Caf\u00E9 x');
 		expect(frontmatterLink('[text](Some%20Note.md#part)')).toBe('Some Note.md');

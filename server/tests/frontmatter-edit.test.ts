@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFacts } from '@oxidian/metadata';
 import { applyPatch, type PropertyPatch } from '@oxidian/calendar';
-import { editProperties, yamlString, type PropertyEdits } from '../src/core/frontmatter-edit';
+import { editProperties, editsHold, yamlString, type PropertyEdits } from '../src/core/frontmatter-edit';
 
 /** Applies `edits` to a note's text, as the vault does (last change first). */
 function edit(text: string, edits: PropertyEdits): string {
@@ -180,4 +180,14 @@ test('the frontmatter is where Obsidian finds it', () => {
 	expect(edit('--- \nStart: x\n---\n', { set: { Start: 'y' } })).toBe('---\nStart: y\n---\n--- \nStart: x\n---\n');
 	// A line breaking on a lone `\r` isn't edited.
 	expect(editProperties('---\rStart: x\r---\r', { set: { Start: 'y' } })).toBe('unreadable');
+});
+
+test('editsHold: a change to a property the command does not name is refused, though the YAML stays valid', () => {
+	const text = '---\nA: 1\nB: 2\n---\n';
+	// As if the editor, setting A, had also rewritten B's line (last change first).
+	const setA = { at: text.indexOf('A: 1') + 3, remove: 1, insert: '5' };
+	const alsoB = { at: text.indexOf('B: 2') + 3, remove: 1, insert: '3' };
+	expect(editsHold(text, [alsoB, setA], { set: { A: 5 } })).toBe(false);
+	expect(editsHold(text, [setA], { set: { A: 5 } })).toBe(true);
+	expect(editsHold(text, [alsoB, setA], { set: { A: 5, B: 3 } })).toBe(true);
 });
