@@ -380,6 +380,13 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		if (q.length > 200 || (after !== undefined && after.length > 4096) || (id !== undefined && id.length > 64)) return fail('bad-request');
 		return json(await call('findNotes', p, q, { after, kinds, id }));
 	}
+	// Obsidian before 0.1.36 still shows per-phone folder ticks that call this. Folders no longer limit a phone (it
+	// sees what its person may), so a tick is answered as done and changes nothing, rather than shown as an error.
+	// `[]`, as `GET device` answers a widget key: no folder limit.
+	if (method === 'POST' && rest === 'devices/folders') {
+		await call('device', p);
+		return json({ folders: [] });
+	}
 	if (method === 'GET' && rest === 'device') return json(await call('device', p));
 	if (method === 'POST' && rest === 'device/unpair') {
 		await call('unpair', p);
