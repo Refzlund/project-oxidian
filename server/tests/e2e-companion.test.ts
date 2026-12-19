@@ -370,8 +370,8 @@ test('find-notes lists every note the person may see, anywhere, page by page pas
 	// 250 notes synced and paged over HTTP: more than the default 5 s on a busy machine.
 }, 60_000);
 
-test("folders sent by an older Obsidian change nothing: there is no call to change a key's folders any more", async () => {
-	expect((await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Places'] })).status).toBe(404);
+test("folders sent by an older Obsidian change nothing: its folder tick is answered as done, and the key still sees all", async () => {
+	expect(await post(laptop.engine.api, laptop.info, 'devices/folders', { deviceId: phoneInfo.deviceId, folders: ['Places'] })).toEqual({ status: 200, body: { folders: [] } });
 	await phone.subscribe({ id: 'every', filter: 'file.name != ""' });
 	const paths = (await phone.subscription('every')).items.map((i) => i.path);
 	expect(paths).toEqual(expect.arrayContaining(['Lists/shopping.md', 'Places/Work.md', 'Journal/2026/Phone thoughts.md']));

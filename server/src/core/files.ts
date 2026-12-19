@@ -377,8 +377,10 @@ export class Files {
 	/**
 	 * Where the reader sees a file. Files at the same path that the reader can see: theirs keeps the path (or, if
 	 * none is theirs, the one there longest); each other one gets its owner's name, `Plan (Basia).md`.
+	 * → KEY: a file whose `path_key` no other live file shares always shows at its own path. `VaultCore.findNotes`
+	 *   relies on it to search most files without asking here; change both together.
 	 */
-	shownPath(reader: Reader, row: FileRow): string {
+	shownPath(reader: Reader, row: Pick<FileRow, 'file_id' | 'path' | 'path_key' | 'scope' | 'owner'>): string {
 		const all = this.sql.all<FileRow & { rid: number }>('SELECT rowid AS rid, * FROM files WHERE path_key = ? AND deleted = 0', row.path_key);
 		if (all.length < 2) return row.path;
 		const seen = all.filter((r) => r.file_id === row.file_id || this.sharing.level(reader, r) !== 'hidden');

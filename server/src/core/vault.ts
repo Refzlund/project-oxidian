@@ -97,6 +97,28 @@ export const COMMAND_KEEP_MS = 7 * 86_400_000;
 /** Most files one page of a find-notes answer lists; its `next` leads to the rest. */
 export const FIND_PAGE = 200;
 
+/**
+ * Rows `findNotes` reads from storage at a time, until a page and one more are found. A little over a page, so a
+ * listing with a few files hidden from the caller usually takes one read.
+ */
+export const FIND_CHUNK = 250;
+
+/**
+ * GLOB patterns for the paths whose match `findNotes` can't leave to SQLite's `lower` (which folds only A–Z):
+ * for an ASCII search, those holding one of the two characters JavaScript lower-cases to ASCII (`İ` U+0130 → `i̇`,
+ * Kelvin `K` U+212A → `k`; every other one stays outside ASCII); for any other search, every path holding a
+ * character outside printable ASCII.
+ */
+const FIND_UNFOLDED = { ascii: '*[\u0130\u212a]*', other: '*[^ -~]*' };
+
+/** What `findNotes` reads of a file: enough to decide who sees it and where, never its facts or content. */
+type FoundRow = Pick<FileRow, 'file_id' | 'path' | 'path_key' | 'scope' | 'owner'> & {
+	/** SQLite's `lower(path)`: the order pages follow, and the key a `next` holds. */
+	sort_key: string;
+	/** Live files at its `path_key`, itself included: under 2, it shows at its own path (`Files.shownPath`). */
+	clashes: number;
+};
+
 /** What `findNotes` narrows its search by, besides the text. */
 export interface FindOptions {
 	/** A page's `next`, to go on after it; absent starts at the beginning. */
@@ -973,7 +995,8 @@ export class VaultCore {
 	/**
 	 * @description Lists and searches, by path, the files a device's person may see, for the Note widget's picker: a
 	 *   phone's widget key finds what its person's full devices find. One page at a time, in path order (any
-	 *   capitals); only ids and paths, never a file's content.
+	 *   capitals); only ids and paths, never a file's content. Storage is read `FIND_CHUNK` rows at a time and only
+	 *   until a page and one more are found; files whose path can't hold `q` are left out by the query itself.
 	 * @param q - text the path, as the person sees it, must hold (any capitals); empty lists every file
 	 * @param options - see `FindOptions`; none lists notes from the beginning
 	 * @returns up to `FIND_PAGE` files; `more` when others follow, with `next` to ask for them
@@ -986,39 +1009,67 @@ export class VaultCore {
 		if (!asked.length || asked.some((k) => k !== 'note' && k !== 'blob')) throw new SyncError('bad-request');
 		// Each once: `kinds=note,note,…` from a URL must not bind a query parameter per repeat.
 		const kinds = [...new Set(asked)];
-		const from = options.after === undefined ? null : findCursor(options.after);
 		const wanted = q.trim().toLowerCase();
-
-		// Ordered by the same key the cursor holds, the file id breaking ties, so a page never repeats or skips a
-		// file that stays put. The key is SQLite's own `lower`, never JavaScript's, so both sides compare alike.
-		const where = [`deleted = 0`, `kind IN (${kinds.map(() => '?').join(', ')})`];
-		const params: string[] = [...kinds];
-		if (from) {
-			where.push('(lower(path) > ? OR (lower(path) = ? AND file_id > ?))');
-			params.push(from.key, from.key, from.fileId);
-		}
-		if (options.id !== undefined) {
-			where.push('file_id = ?');
-			params.push(options.id);
-		}
-		const rows = this.sql.all<FileRow & { sort_key: string }>(
-			`SELECT lower(path) AS sort_key, * FROM files WHERE ${where.join(' AND ')} ORDER BY lower(path), file_id`,
-			...params
-		);
 
 		const notes: FindNotesAnswer['notes'] = [];
 		// → KEY: the cursor names the last file LISTED, never the last one read: a hidden file's path and id must
-		// not reach the caller, not even inside `next`.
+		// not reach the caller, not even inside `next`. `read` is where reading has got to, and stays in here.
 		let next = '';
-		for (const row of rows) {
-			if (this.sharing.level(reader, row) === 'hidden') continue;
-			const path = this.files.shownPath(reader, row);
-			if (wanted && !path.toLowerCase().includes(wanted)) continue;
-			if (notes.length === FIND_PAGE) return { notes, more: true, next };
-			notes.push({ fileId: row.file_id, path, basename: path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '') });
-			next = JSON.stringify([row.sort_key, row.file_id]);
+		let read = options.after === undefined ? null : findCursor(options.after);
+		for (;;) {
+			const rows = this.findChunk(kinds, read, options.id, wanted);
+			for (const row of rows) {
+				read = { key: row.sort_key, fileId: row.file_id };
+				// Unshared path: matched on the path itself, before any lookup (most files a search reads fail here).
+				if (wanted && row.clashes < 2 && !row.path.toLowerCase().includes(wanted)) continue;
+				if (this.sharing.level(reader, row) === 'hidden') continue;
+				const path = row.clashes < 2 ? row.path : this.files.shownPath(reader, row);
+				if (wanted && !path.toLowerCase().includes(wanted)) continue;
+				if (notes.length === FIND_PAGE) return { notes, more: true, next };
+				notes.push({ fileId: row.file_id, path, basename: path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '') });
+				next = JSON.stringify([row.sort_key, row.file_id]);
+			}
+			if (rows.length < FIND_CHUNK) return { notes, more: false };
 		}
-		return { notes, more: false };
+	}
+
+	/**
+	 * @description One chunk of `findNotes`' reading: live files of these kinds after `after`, in its order (SQLite's
+	 *   `lower(path)`, then the file id, so a page never repeats or skips a file that stays put), at most `FIND_CHUNK`.
+	 *   With `wanted`, only files whose path, as anyone may be shown it, can hold it: a superset, which the caller
+	 *   narrows in JavaScript's lower case.
+	 * @param after - the last file read (its sort key and id); null starts at the beginning
+	 * @param id - only this file
+	 * @param wanted - the search, already in JavaScript's lower case; empty keeps every file
+	 */
+	private findChunk(kinds: readonly string[], after: { key: string; fileId: string } | null, id: string | undefined, wanted: string): FoundRow[] {
+		const where = [`deleted = 0`, `kind IN (${kinds.map(() => '?').join(', ')})`];
+		const params: (string | number)[] = [...kinds];
+		if (after) {
+			where.push('(lower(path) > ? OR (lower(path) = ? AND file_id > ?))');
+			params.push(after.key, after.key, after.fileId);
+		}
+		if (id !== undefined) {
+			where.push('file_id = ?');
+			params.push(id);
+		}
+		if (wanted) {
+			// Its path holds the text in SQLite's lower case; or it has a character SQLite doesn't fold the way
+			// JavaScript does (`FIND_UNFOLDED`); or another live file shares its key, so it may be shown with its
+			// owner's name added (`Plan (Basia).md`), which the text may be in.
+			where.push(
+				`(instr(lower(path), ?) > 0 OR path GLOB ?
+				 OR EXISTS (SELECT 1 FROM files o WHERE o.path_key = files.path_key AND o.deleted = 0 AND o.file_id != files.file_id))`
+			);
+			params.push(wanted, /^[\x00-\x7f]*$/.test(wanted) ? FIND_UNFOLDED.ascii : FIND_UNFOLDED.other);
+		}
+		return this.sql.all<FoundRow>(
+			`SELECT lower(path) AS sort_key, file_id, path, path_key, scope, owner,
+			 (SELECT COUNT(*) FROM files o WHERE o.path_key = files.path_key AND o.deleted = 0) AS clashes
+			 FROM files WHERE ${where.join(' AND ')} ORDER BY lower(path), file_id LIMIT ?`,
+			...params,
+			FIND_CHUNK
+		);
 	}
 
 	/** The calling device as the server knows it, with its person's name. */

@@ -56,7 +56,7 @@ export class Sharing {
 	) {}
 
 	/** What `reader` may do with a file: personal and own files directly, everyone else's from `access`. */
-	level(reader: Reader, row: FileRow): Level {
+	level(reader: Reader, row: Pick<FileRow, 'file_id' | 'scope' | 'owner' | 'path'>): Level {
 		const stored =
 			row.scope === 'person' || row.owner === reader.person
 				? null
