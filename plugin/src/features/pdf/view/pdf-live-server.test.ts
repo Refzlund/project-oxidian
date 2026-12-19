@@ -132,15 +132,19 @@ describe('a PDF on two devices, through the real server', () => {
 			}
 			await until(() => b.seen.previews.length > 0)
 			const final = moved(12)
-			a.hold(null)
+			// (The hand is let go of and the drop made together, as the editor's `released()` does: a hand let go of
+			// with no drop in the same packet reads on the other device as a gesture cancelled.)
 			if (order === 'drop first') {
+				a.hold(null)
 				a.editor.drop(elementsDraft('move', [start], [final])!)
 				// (The commit held back until the drop has surely arrived: the preview must hold its place meanwhile.)
 				await Bun.sleep(300)
 				a.commit([final])
 			} else {
+				// The commit goes while the hand is still held, and lands before the drop.
 				a.commit([final])
 				await until(() => Math.abs(placeOf(b.layout, b.elements()[0])[1] - placeOf(a.layout, final)[1]) < 1)
+				a.hold(null)
 				a.editor.drop(elementsDraft('move', [start], [final])!)
 			}
 			// It lands where the laptop put it, and the preview goes.
