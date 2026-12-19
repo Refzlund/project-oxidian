@@ -46,7 +46,7 @@ import {
 	type Principal
 } from '@oxidian/protocol';
 import { contentHash, sha256 } from '@oxidian/content';
-import { createFactsReader, isPrivate } from '@oxidian/metadata';
+import { createFactsReader, isPrivate, storedFacts } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
 import type { CommitOp } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
@@ -459,8 +459,7 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
 	}
 	reader.push(decoder.decode());
 	const { facts } = reader.end(true);
-	if (!facts.ok) return { private: true, facts: JSON.stringify({ error: facts.error.error }) };
-	return { private: isPrivate(facts.value.properties), facts: JSON.stringify(facts.value) };
+	return { private: facts.ok ? isPrivate(facts.value.properties) : true, facts: JSON.stringify(storedFacts(facts)) };
 }
 
 /**

@@ -148,3 +148,36 @@ test('lines a person wrote around the edit keep every character', () => {
 		expect(out).toContain('status: Done\n');
 	}
 });
+
+test('a text YAML 1.2 reads as a number is quoted: octal, hexadecimal, infinity, NaN', () => {
+	for (const s of ['0o17', '0x1F', '.inf', '-.Inf', '+.INF', '.nan', '.NaN']) {
+		expect(yamlString(s)).toBe(`"${s}"`);
+		expect(props(`---\nk: ${yamlString(s)}\n---\n`).k).toBe(s);
+	}
+	expect(agrees(EVENT, { set: { Code: '0x1F' } })).toContain('Code: "0x1F"\n');
+});
+
+test('every result is read back: an edit that would break the YAML or change what it does not name is refused', () => {
+	const nested = '---\nStart: 2026-12-05\nPlace:\n  city: Aarhus\nTitle: a long\n  title\nTags: [x]\n---\nBody\n';
+	// Beside YAML the line editor doesn't model, an edit that reads right goes through.
+	expect(agrees(nested, { set: { Start: '2026-12-06' }, add: { Tags: ['y'] } })).toBe(nested.replace('2026-12-05', '2026-12-06').replace('[x]', '[x, y]'));
+	// On it: orphaned lines (invalid YAML), or a value continued on the next line that the set would join.
+	expect(editProperties(nested, { remove: ['Place'] })).toBe('unreadable');
+	expect(editProperties(nested, { set: { Place: 'Odense' } })).toBe('unreadable');
+	expect(editProperties(nested, { set: { Title: 'short' } })).toBe('unreadable');
+	expect(editProperties(nested, { add: { Place: ['x'] } })).toBe('unreadable');
+	// A frontmatter that isn't YAML, or isn't a mapping, is never edited.
+	expect(editProperties('---\na: 1\na: 2\n---\n', { set: { b: 'x' } })).toBe('unreadable');
+	expect(editProperties('---\njust text\n---\n', { set: { b: 'x' } })).toBe('unreadable');
+});
+
+test('the frontmatter is where Obsidian finds it', () => {
+	// `...` doesn't close it: the editor works up to the next line starting `---`. A property added there would
+	// follow the YAML's end `...`, a second YAML document, which Obsidian refuses: so the edit is.
+	expect(agrees('---\nStart: x\n...\n---\nBody\n', { set: { Start: 'y' } })).toBe('---\nStart: y\n...\n---\nBody\n');
+	expect(editProperties('---\nStart: x\n...\n---\nBody\n', { set: { End: 'y' } })).toBe('unreadable');
+	// `--- ` with a space opens none: a new frontmatter goes before it.
+	expect(edit('--- \nStart: x\n---\n', { set: { Start: 'y' } })).toBe('---\nStart: y\n---\n--- \nStart: x\n---\n');
+	// A line breaking on a lone `\r` isn't edited.
+	expect(editProperties('---\rStart: x\r---\r', { set: { Start: 'y' } })).toBe('unreadable');
+});

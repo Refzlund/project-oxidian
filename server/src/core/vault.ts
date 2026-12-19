@@ -784,9 +784,9 @@ export class VaultCore {
 			cmd.fileId,
 			([first]) => {
 				const text = first.toString();
-				// The line editor models only the frontmatter `readFacts` reads; on anything else (a nested map, a
-				// key written twice, a list item over two lines) its edits would leave orphaned lines and break the
-				// note's frontmatter for Obsidian too. So a note it can't read is refused, untouched.
+				// A note whose frontmatter isn't valid YAML (Obsidian shows none of its properties) or is too large
+				// to read is refused, untouched. The line editor reads its own result back and refuses an edit that
+				// would break the YAML or change what wasn't asked (`editProperties`, 'unreadable').
 				const read = readFacts(row.path, text);
 				if (!read.ok) throw new SyncError('bad-request');
 				if (cmd.expect) {

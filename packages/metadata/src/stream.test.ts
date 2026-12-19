@@ -2,28 +2,32 @@ import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
 import { createFactsReader, readFacts, START, type ParseError, type ParserState, type Result } from './index';
 
-type Norm =
-	| { error: string }
-	| { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean };
+/** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read. */
+type Facts = { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean };
+type Norm = { error: string } | Facts | (Facts & { error: string });
 
 const sorted = (xs: string[]) => [...new Set(xs)].sort();
 
 function norm(r: Result<FileFacts, ParseError>): Norm {
-	if (!r.ok) return { error: r.error.error };
-	const v = r.value;
-	return { properties: v.properties, tags: sorted(v.tags.map((t) => t.toLowerCase())), links: sorted(v.links), embeds: sorted(v.embeds), hasCode: v.hasCode };
+	const v = r.ok ? r.value : r.error.facts;
+	if (!v) return { error: r.ok ? '' : r.error.error };
+	const facts = { properties: v.properties, tags: sorted(v.tags.map((t) => t.toLowerCase())), links: sorted(v.links), embeds: sorted(v.embeds), hasCode: v.hasCode };
+	return r.ok ? facts : { error: r.error.error, ...facts };
 }
 
+/** Two pieces' facts as one note's, as the server joins a note's segments: an error with nothing read wins. */
 function union(a: Norm, b: Norm): Norm {
-	if ('error' in a) return a;
-	if ('error' in b) return b;
-	return {
+	if (!('tags' in a)) return a;
+	if (!('tags' in b)) return b;
+	const facts = {
 		properties: { ...a.properties, ...b.properties },
 		tags: sorted([...a.tags, ...b.tags]),
 		links: sorted([...a.links, ...b.links]),
 		embeds: sorted([...a.embeds, ...b.embeds]),
 		hasCode: a.hasCode || b.hasCode,
 	};
+	const error = ('error' in a ? a.error : undefined) ?? ('error' in b ? b.error : undefined);
+	return error === undefined ? facts : { error, ...facts };
 }
 
 const whole = (path: string, text: string) => norm(readFacts(path, text));
@@ -95,12 +99,17 @@ const DOCS: [string, string][] = [
 		'---\nkey: value\nblock: |\n  #notatag\n  [[notalink]]\n---\nLast line with #trailing',
 	],
 	['badfm.md', '---\nprivate: true\nnot valid\n---\n#tag [[x]]\n'],
-	['unterminated.md', '---\nprivate: true\nstill open\n'],
+	['unterminated.md', '---\nprivate: true\nstill open #open [[In]]\n'],
 	[
 		'board.canvas',
 		JSON.stringify({ nodes: [{ id: 'a', type: 'file', file: 'A.md' }, { id: 'b', type: 'text', text: '#t [[L]] `#no`' }] }),
 	],
 	['misc.md', 'a\rb #cr\r\n\r\n- [ ] task #todo [[T]]\n> quote #q\n\t```\n#x\n\t```\n<!-->#h -->\n<!--#c--> ! [[x]] !![[y]] [![[z]]](w.md)'],
+	[
+		'nested.md',
+		'\uFEFF---\r\nStart: 2026-12-20\r\nmeta:\r\n  source: "[[Src]]"\r\n  loc: {lat: 1}\r\ntags:\r\n  - one\r\nnotes: |\r\n  #notatag\r\n---\r\nBody #two [[B]]',
+	],
+	['fmtail.md', '---\ra: [x]\r---```\r#hidden\r```\r#shown'],
 ];
 
 describe('streaming gives the same facts as one read', () => {
@@ -142,11 +151,22 @@ describe('streaming gives the same facts as one read', () => {
 		});
 		expect(whole('fence.md', DOCS[1]![1])).toMatchObject({ tags: ['secret'], links: ['After', 'Before'], embeds: ['emb.png'] });
 		expect(whole('spans.md', DOCS[2]![1])).toMatchObject({ tags: ['t1', 't10', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'], links: ['l1'] });
-		expect(whole('trail.md', DOCS[4]![1])).toMatchObject({ tags: ['trailing'], links: ['notalink'] });
-		expect(whole('badfm.md', DOCS[5]![1])).toEqual({ error: 'frontmatter' });
-		expect(whole('unterminated.md', DOCS[6]![1])).toEqual({ error: 'frontmatter' });
+		// Text in a block scalar is no link: only a text that is one whole `[[…]]` is (Obsidian's frontmatter links).
+		expect(whole('trail.md', DOCS[4]![1])).toMatchObject({ tags: ['trailing'], links: [] });
+		expect(whole('badfm.md', DOCS[5]![1])).toEqual({ error: 'frontmatter', properties: {}, tags: ['tag'], links: ['x'], embeds: [], hasCode: false });
+		// Never closed: no frontmatter, its lines the body's.
+		expect(whole('unterminated.md', DOCS[6]![1])).toEqual({ properties: {}, tags: ['open'], links: ['In'], embeds: [], hasCode: false });
 		expect(whole('board.canvas', DOCS[7]![1])).toMatchObject({ tags: ['t'], links: ['L'], embeds: ['A.md'] });
 		expect(whole('misc.md', DOCS[8]![1])).toMatchObject({ tags: ['cr', 'q', 'todo'], links: ['T', 'w.md', 'x'], embeds: ['y', 'z'] });
+		expect(whole('nested.md', DOCS[9]![1])).toEqual({
+			properties: { Start: '2026-12-20', meta: { source: '[[Src]]', loc: { lat: 1 } }, tags: ['one'], notes: '#notatag\n' },
+			tags: ['one', 'two'],
+			links: ['B', 'Src'],
+			embeds: [],
+			hasCode: false,
+		});
+		// The rest of the closing line starts the body: here a fence, hiding the tag inside it.
+		expect(whole('fmtail.md', DOCS[10]![1])).toEqual({ properties: { a: ['x'] }, tags: ['shown'], links: [], embeds: [], hasCode: false });
 	});
 });
 

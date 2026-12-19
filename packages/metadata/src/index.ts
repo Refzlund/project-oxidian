@@ -15,3 +15,5 @@ export function isPrivate(properties: Record<string, unknown>): boolean {
 	return false;
 }
 export { frontmatterBlock } from './head';
+export type { StoredFacts } from './stored';
+export { storedFacts, viewFacts } from './stored';

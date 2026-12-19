@@ -1,4 +1,4 @@
-import { createFactsReader, isPrivate, START, type ParserState } from '@oxidian/metadata';
+import { createFactsReader, isPrivate, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
 import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
@@ -8,7 +8,7 @@ interface SegFacts {
 	key: string;
 	start: ParserState;
 	end: ParserState;
-	facts: FileFacts | { error: string };
+	facts: StoredFacts;
 }
 
 /**
@@ -195,7 +195,7 @@ export class NoteSegments {
 			const reader = createFactsReader(path, start);
 			reader.push(this.notes.text(keys[i]));
 			const { facts, endState } = reader.end(i === keys.length - 1);
-			const seg: SegFacts = { key: keys[i], start, end: endState, facts: facts.ok ? facts.value : { error: facts.error.error } };
+			const seg: SegFacts = { key: keys[i], start, end: endState, facts: storedFacts(facts) };
 			stored.set(keys[i], seg);
 			this.sql.run(
 				`INSERT INTO seg_facts (seg_key, file_id, start_state, end_state, facts) VALUES (?, ?, ?, ?, ?)
@@ -212,12 +212,17 @@ export class NoteSegments {
 	}
 }
 
-/** Properties from the first segment; tags, links and embeds from all; unknown if any segment is (failing closed). */
+/**
+ * Properties from the first segment; tags, links and embeds from all; unknown if any segment is (failing closed).
+ * A frontmatter that isn't valid YAML keeps the note's facts beside its error, as one read whole would (`storedFacts`).
+ */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
-	const all = segs.map((s) => s?.facts ?? { error: 'unread' });
-	const bad = all.find((f): f is { error: string } => 'error' in f);
+	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread' });
+	const read = all.map(viewFacts);
+	const bad = all.find((f, i): f is { error: string } => read[i] === null);
 	if (bad) return { private: wasPrivate, facts: JSON.stringify({ error: bad.error }) };
-	const ok = all as FileFacts[];
+	const ok = read as FileFacts[];
+	const unread = all.find((f): f is FileFacts & { error: string } => 'error' in f);
 	const uniq = (xs: string[]) => [...new Set(xs)];
 	const facts: FileFacts = {
 		properties: ok[0].properties,
@@ -226,6 +231,7 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		embeds: uniq(ok.flatMap((f) => f.embeds)),
 		hasCode: ok.some((f) => f.hasCode)
 	};
+	if (unread) return { private: wasPrivate, facts: JSON.stringify({ error: unread.error, ...facts }) };
 	return { private: isPrivate(facts.properties), facts: JSON.stringify(facts) };
 }
 

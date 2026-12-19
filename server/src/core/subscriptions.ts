@@ -1,6 +1,7 @@
 import { dependsOnTime, matchesLenient, matchesOrError, parseFilter, skippedLeaves, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
 import { EMPTY_FACTS, SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
+import { viewFacts } from '@oxidian/metadata';
 import type { Reader } from './access';
 import { propIn, type Place } from './locations';
 import { storedBaseFacts } from './base-facts';
@@ -542,14 +543,14 @@ function storedList(text: string | null): string[] {
 }
 
 /**
- * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing),
- * a base's read from its YAML when they're current (base-facts.ts), else none, as for any other file.
+ * The facts a subscription matches a file by: a note's own (null when they couldn't be read: it matches nothing;
+ * with a frontmatter that isn't valid YAML, the rest of them with no properties, as Obsidian shows it), a base's read
+ * from its YAML when they're current (base-facts.ts), else none, as for any other file.
  */
 function factsOf(row: FileRow): FileFacts | null {
 	if (!row.facts) return row.kind === 'note' ? null : (storedBaseFacts(row) ?? EMPTY_FACTS);
 	try {
-		const f = JSON.parse(row.facts) as FileFacts | { error: string };
-		return 'error' in f ? null : f;
+		return viewFacts(JSON.parse(row.facts));
 	} catch {
 		return null;
 	}

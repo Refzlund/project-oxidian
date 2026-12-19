@@ -1,4 +1,4 @@
-import { readFacts } from '@oxidian/metadata';
+import { frontmatterBlock, readFacts } from '@oxidian/metadata';
 import { changeBetween } from '@oxidian/notes';
 import type { Edit } from './widgets';
 
@@ -11,9 +11,13 @@ import type { Edit } from './widgets';
 	per line) stay exactly as written. The edits come back as small text changes, so a person typing in the
 	same note at the same moment loses nothing.
 
-	The lines are read with the same grammar as `@oxidian/metadata`'s frontmatter parser (top-level keys,
-	`-` items at any indent, `|`/`>` block text, comments), and single values are read BY that parser, so
-	"the item `"a, b"`" means here what it means to every device.
+	The frontmatter is found where `@oxidian/metadata` finds it (as Obsidian does), and single values are read BY
+	that package, so "the item `"a, b"`" means here what it means to every device. The lines themselves are read
+	in a subset of YAML: top-level keys, `-` items at any indent, `|`/`>` block text, comments.
+
+	→ KEY: on other YAML (a nested map, a value continued on the next line) an edit could break the frontmatter,
+	  and Obsidian then shows none of its properties. So every result is read back (`editsHold`), and one that
+	  isn't valid YAML, changes a property the command doesn't name, or doesn't hold what it asked is refused.
 
 	→ GOTCHA: the order is `applyPatch`'s (`@oxidian/calendar`): remove, set, drop, add. A command that sets
 	  a list and adds to it gets both.
@@ -68,10 +72,13 @@ interface Entry {
 	emptied?: boolean;
 }
 
-const CLOSE = /^(?:---|\.\.\.)[ \t]*$/;
+/** A note opening a frontmatter: `---` alone on its first line (after a BOM). */
+const OPENS = /^\uFEFF?---(?:\r\n|\r|\n)/;
 const ITEM = /^([ \t]*-)(?:([ \t]+)(.*))?$/;
 const WIKI = /^\[\[[^[\]]*\]\]$/;
 const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
+/** The rest of what YAML 1.2 reads as a number: octal, hexadecimal, infinity and NaN. */
+const OTHER_NUMBER = /^(?:0o[0-7]+|0x[0-9a-fA-F]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
 const SPECIAL_WORD = /^(?:true|false|null|~)$/i;
 
 /**
@@ -79,22 +86,21 @@ const SPECIAL_WORD = /^(?:true|false|null|~)$/i;
  * @param text - the note's first segment (its frontmatter is always wholly in it)
  * @param edits - what to change
  * @returns the changes, last first (apply them in this order and each `at` stays right), or `'unreadable'`
- *   when the note opens a frontmatter that never closes
+ *   when the note opens a frontmatter that never closes, its frontmatter breaks lines on a lone `\r`, or the
+ *   changes wouldn't do what was asked (`editsHold`)
  */
 export function editProperties(text: string, edits: PropertyEdits): Edit[] | 'unreadable' {
 	const bom = text.startsWith('\uFEFF') ? 1 : 0;
 	const lines = splitLines(text, bom);
 	const eol = lines[0]?.text.endsWith('\r') || /\r\n/.test(text.slice(0, 2000)) ? '\r\n' : '\n';
 	const plain = (l: Line) => l.text.replace(/\r$/, '');
-	const opens = lines.length > 0 && plain(lines[0]).trimEnd() === '---';
-	let close = -1;
-	if (opens) {
-		for (let i = 1; i < lines.length; i++) if (CLOSE.test(plain(lines[i]))) {
-			close = i;
-			break;
-		}
-		if (close < 0) return 'unreadable';
-	}
+	const head = frontmatterBlock(text);
+	// Lines here are split on `\n` alone, where a lone `\r` breaks one too.
+	if ((!head && OPENS.test(text)) || /\r(?!\n)/.test(head)) return 'unreadable';
+	const opens = head !== '';
+	// The block's last line closes it.
+	const blockLines = head.slice(bom).split('\n');
+	const close = opens ? blockLines.length - (blockLines[blockLines.length - 1] === '' ? 2 : 1) : -1;
 	const body = opens ? lines.slice(1, close).map(plain) : [];
 	const entries = readEntries(body);
 	const prefix = itemPrefix(body, entries);
@@ -147,7 +153,53 @@ export function editProperties(text: string, edits: PropertyEdits): Edit[] | 'un
 		if (opens) out.push({ at: lines[close].start, remove: 0, insert });
 		else out.push({ at: bom, remove: 0, insert: `---${eol}${insert}---${eol}` });
 	}
-	return out.sort((a, b) => b.at - a.at);
+	out.sort((a, b) => b.at - a.at);
+	return editsHold(text, out, edits) ? out : 'unreadable';
+}
+
+/**
+ * @description Whether changes do what a command asks, read back as every device reads the note: the frontmatter
+ *   after is valid YAML; every property the command doesn't name is as it was; each it sets holds the value set; each
+ *   it adds to holds the items; each it drops from holds none of the dropped (but those it adds again).
+ * @param text - the note's first segment before
+ * @param changes - the changes, last first
+ * @param edits - the command
+ */
+function editsHold(text: string, changes: Edit[], edits: PropertyEdits): boolean {
+	const before = readFacts('note.md', text);
+	let after = text;
+	for (const c of changes) after = after.slice(0, c.at) + c.insert + after.slice(c.at + c.remove);
+	const read = readFacts('note.md', after);
+	if (!before.ok || !read.ok) return false;
+	const was = before.value.properties;
+	const now = read.value.properties;
+
+	const named = new Set([...Object.keys(edits.set ?? {}), ...(edits.remove ?? []), ...Object.keys(edits.add ?? {}), ...Object.keys(edits.drop ?? {})].map((n) => n.toLowerCase()));
+	for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+		if (named.has(key.toLowerCase())) continue;
+		if (Object.hasOwn(was, key) !== Object.hasOwn(now, key) || JSON.stringify(was[key]) !== JSON.stringify(now[key])) return false;
+	}
+
+	const valueOf = (name: string) => now[Object.keys(now).find((k) => k.toLowerCase() === name.toLowerCase()) ?? ''];
+	const itemsOf = (name: string) => {
+		const v = valueOf(name);
+		return v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).map(itemText);
+	};
+	const listed = (record: Record<string, unknown> | undefined, name: string) => Object.keys(record ?? {}).some((n) => n.toLowerCase() === name.toLowerCase());
+	for (const [name, value] of Object.entries(edits.set ?? {})) {
+		if (listed(edits.add, name) || listed(edits.drop, name)) continue;
+		if (JSON.stringify(valueOf(name) ?? null) !== JSON.stringify(value)) return false;
+	}
+	for (const [name, items] of Object.entries(edits.add ?? {})) {
+		const held = itemsOf(name);
+		if (items.some((x) => x.trim() && !held.includes(x.trim()))) return false;
+	}
+	for (const [name, items] of Object.entries(edits.drop ?? {})) {
+		const held = itemsOf(name);
+		const again = Object.entries(edits.add ?? {}).filter(([n]) => n.toLowerCase() === name.toLowerCase()).flatMap(([, xs]) => xs.map((x) => x.trim()));
+		if (items.some((x) => !again.includes(x.trim()) && held.includes(x.trim()))) return false;
+	}
+	return true;
 }
 
 /** The note's lines from `from` on, each with its offsets. */
@@ -240,8 +292,9 @@ function quotedEnd(s: string, i: number): number {
 }
 
 /**
- * A single value as `@oxidian/metadata` reads it (`"a, b"` → `a, b`, `5` → 5, `[[Work]]` stays), so matching
- * and comparing use the same reading as every device. Unreadable text is taken as written.
+ * A single value as `@oxidian/metadata` reads it (`"a, b"` → `a, b`, `5` → 5, `"[[Work]]"` → `[[Work]]`, where
+ * `[[Work]]` unquoted is a list in a list, as YAML reads it), so matching and comparing use the same reading as
+ * every device. Unreadable text is taken as written.
  */
 export function scalarValue(raw: string): unknown {
 	const r = readFacts('x.md', `---\nk: ${raw}\n---\n`);
@@ -432,6 +485,7 @@ export function yamlString(s: string, inFlow = false): string {
 		/:[ \t]|:$|[ \t]#/.test(s) ||
 		SPECIAL_WORD.test(s) ||
 		NUMBER.test(s) ||
+		OTHER_NUMBER.test(s) ||
 		(inFlow && /[,[\]{}]/.test(s));
 	return risky ? quote(s) : s;
 }

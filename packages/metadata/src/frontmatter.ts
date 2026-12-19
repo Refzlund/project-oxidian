@@ -1,277 +1,230 @@
-import { resolveTarget, validTag, type FmState } from './state';
+import { isAlias, isCollection, isMap, isPair, isScalar, isSeq, parseDocument, YAMLError, type DocumentOptions, type ParseOptions, type SchemaOptions } from 'yaml';
+import { FM_SIZE_MAX } from './state';
 
-/** A line that closes the frontmatter. */
-export const FM_CLOSE = /^(?:---|\.\.\.)[ \t]*$/;
+/*
+	──────────────────────────────
+	  Frontmatter, as Obsidian reads it
+	──────────────────────────────
+	Obsidian 1.15.1's metadata cache (`worker.js` and `app.js` in `obsidian-1.15.1.asar`):
+	- finds the frontmatter in the note with every line break made `\n` and one leading BOM dropped: the text starts
+	  `---\n`, and the frontmatter ends at the first line that starts `---`, whatever follows on it (that rest is
+	  the body's). With no such line there is no frontmatter: every line is the body's. `...` doesn't end it.
+	- reads it with the `yaml` package, `parse(text, null, {})`, after a faster reader for simple YAML that answers
+	  the same or defers: YAML 1.2, core schema, unique keys, at most 100 alias uses. On any error the note has no
+	  properties and is otherwise read as usual. Only a mapping gives properties.
+	- reads tags from the first `tags` key (any case), and links from texts that are one whole `[[…]]` or a markdown
+	  link to a note, anywhere in the properties (parseFrontMatterTags, and its frontmatter links).
 
-export const newFm = (): FmState => ({
-	props: {},
-	line: '',
-	size: 0,
-	key: null,
-	mode: 'none',
-	style: '',
-	indent: -1,
-	lines: [],
-});
+	→ KEY: the same package and options, with three guards against a note made to cost the Worker minutes, since
+	  yaml's checks of unique keys and aliases take time growing with the square of their count: unique keys are
+	  checked here in one pass, YAML 1.1 tags (`!!set`, `!!omap`, `!!pairs`, `!!binary`, `!!timestamp`, `!!merge`)
+	  are read as if untagged (which also keeps every value JSON), and YAML with more than ANCHORS_MAX anchors and
+	  aliases, or nested deeper than DEPTH_MAX, isn't read (too large, as a frontmatter past FM_SIZE_MAX).
+	→ NOTE: a fourth guard, for links: a text with more than MD_LINK_OPENS_MAX `](` is no markdown link here, since
+	  Obsidian's pattern for one takes time growing with the square of their count.
+	→ NOTE: properties are JSON values, Obsidian's after JSON.stringify: `.inf` and `.nan` read as null.
+	→ NOTE: YAML that is a text or a list (`private:true`, no space, is a text) gives no properties, as in Obsidian,
+	  but reads as `invalid` rather than as a note with none: nothing in it may be taken for "no `private`".
+*/
 
-const BAD: unique symbol = Symbol('bad');
-type Bad = typeof BAD;
+/** Obsidian's options (all yaml's defaults), but for the guards above and no warnings logged; errors still throw. */
+const YAML_OPTIONS: ParseOptions & DocumentOptions & SchemaOptions = { logLevel: 'error', prettyErrors: false, resolveKnownTags: false, uniqueKeys: false };
+/** Most anchors and aliases read: yaml finds each alias's anchor by a walk past every anchor and alias before it. */
+const ANCHORS_MAX = 200;
+/** Deepest nesting read: far past any hand-made frontmatter, and short of any runtime's stack. */
+const DEPTH_MAX = 256;
+/** Most `](` in one text read as a markdown link: Obsidian's pattern takes time growing with their count. */
+const MD_LINK_OPENS_MAX = 16;
 
-const WIKI_VALUE = /^\[\[[^[\]]*\]\]$/;
-const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
-const REST_OK = /^[ \t]*(?:#.*)?$/;
+/**
+ * A frontmatter's properties, or why there are none: `invalid` YAML, or YAML that isn't a mapping (Obsidian shows
+ * none for either), or `too-large` to read.
+ */
+export type PropertiesRead =
+	| { ok: true; properties: Record<string, unknown> }
+	| { ok: false; error: 'invalid'; message: string }
+	| { ok: false; error: 'too-large' };
 
-function plain(p: string): unknown {
-	if (p === 'true' || p === 'True' || p === 'TRUE') return true;
-	if (p === 'false' || p === 'False' || p === 'FALSE') return false;
-	if (p === 'null' || p === 'Null' || p === 'NULL' || p === '~') return null;
-	if (NUMBER.test(p)) {
-		const n = Number(p);
-		if (Number.isFinite(n)) return n;
+const TOO_LARGE: PropertiesRead = { ok: false, error: 'too-large' };
+const invalid = (message: string): PropertiesRead => ({ ok: false, error: 'invalid', message: message.split('\n')[0]! });
+
+/**
+ * @description Reads a frontmatter's YAML into properties as Obsidian 1.15.1 does (see the banner).
+ * @param text - the frontmatter between its opening and closing lines, line breaks as `\n`
+ * @returns the properties (none for empty YAML), or why there are none: `invalid` also for YAML that is a text or
+ *   a list, which Obsidian shows no properties for either
+ * @example readProperties('meta:\n  source: x') // { ok: true, properties: { meta: { source: 'x' } } }
+ * @example readProperties('a: 1\na: 2') // { ok: false, error: 'invalid', message: 'Map keys must be unique' }
+ */
+export function readProperties(text: string): PropertiesRead {
+	if (text.length > FM_SIZE_MAX) return TOO_LARGE;
+	const doc = parseDocument(text, YAML_OPTIONS);
+	const error = doc.errors[0];
+	if (error) return invalid(error.message);
+	const shape = shapeOf(doc.contents);
+	if (shape === 'duplicate-key') return invalid('Map keys must be unique');
+	if (shape === 'too-large') return TOO_LARGE;
+
+	let value: unknown;
+	try {
+		value = doc.toJS();
+	} catch (e) {
+		// What `parse` throws past composing: an alias with no anchor before it, or more alias uses than it allows.
+		if (e instanceof ReferenceError || e instanceof YAMLError) return invalid(e.message);
+		throw e;
 	}
-	return p;
+	if (value === null) return { ok: true, properties: {} };
+	// A text or a list (`private:true` with no space is one text): Obsidian shows no properties, as for invalid YAML,
+	// and like invalid YAML it says nothing a reader may take as "no `private`".
+	if (typeof value !== 'object' || Array.isArray(value)) return invalid('YAML that is not a mapping of properties');
+	const json = jsonWithin(value, FM_SIZE_MAX);
+	return json === null ? TOO_LARGE : { ok: true, properties: JSON.parse(json) as Record<string, unknown> };
 }
 
-function parseQuoted(s: string, i: number): { value: string; end: number } | null {
-	const q = s[i];
-	let out = '';
-	for (let j = i + 1; j < s.length; j++) {
-		const c = s[j]!;
-		if (q === "'") {
-			if (c === "'") {
-				if (s[j + 1] === "'") {
-					out += "'";
-					j++;
-					continue;
+/**
+ * Whether a document has a map with a key written twice (yaml's `uniqueKeys`: two scalar keys of the same value;
+ * NaN is never one), or is too large to read (ANCHORS_MAX, DEPTH_MAX). One pass, without recursion.
+ */
+function shapeOf(root: unknown): 'ok' | 'duplicate-key' | 'too-large' {
+	const stack: [unknown, number][] = [[root, 0]];
+	let anchors = 0;
+	while (stack.length) {
+		const [node, depth] = stack.pop()!;
+		if (depth > DEPTH_MAX) return 'too-large';
+		const anchored = isAlias(node) || ((isScalar(node) || isCollection(node)) && !!node.anchor);
+		if (anchored && ++anchors > ANCHORS_MAX) return 'too-large';
+
+		if (isMap(node)) {
+			const keys = new Set<unknown>();
+			for (const pair of node.items) {
+				const key = pair.key;
+				if (isScalar(key) && !Number.isNaN(key.value)) {
+					if (keys.has(key.value)) return 'duplicate-key';
+					keys.add(key.value);
 				}
-				return { value: out, end: j + 1 };
+				stack.push([pair.key, depth + 1], [pair.value, depth + 1]);
 			}
-			out += c;
-			continue;
-		}
-		if (c === '"') return { value: out, end: j + 1 };
-		if (c === '\\') {
-			const e = s[++j];
-			if (e === undefined) return null;
-			if (e === 'n') out += '\n';
-			else if (e === 't') out += '\t';
-			else if (e === 'r') out += '\r';
-			else if (e === '0') out += '\0';
-			else if (e === 'u' || e === 'x') {
-				const len = e === 'u' ? 4 : 2;
-				const hex = s.slice(j + 1, j + 1 + len);
-				if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== len) return null;
-				out += String.fromCharCode(parseInt(hex, 16));
-				j += len;
-			} else out += e;
-			continue;
-		}
-		out += c;
+		} else if (isSeq(node)) for (const item of node.items) stack.push([item, depth + 1]);
+		else if (isPair(node)) stack.push([node.key, depth + 1], [node.value, depth + 1]);
 	}
-	return null;
+	return 'ok';
 }
 
-/** A flow sequence `[a, "b", [c]]` starting at `s[i] === '['`. */
-function parseFlow(s: string, i: number, depth: number): { value: unknown[]; end: number } | null {
-	if (depth > 32) return null;
-	const out: unknown[] = [];
-	let j = i + 1;
-	const skip = () => {
-		while (j < s.length && (s[j] === ' ' || s[j] === '\t')) j++;
-	};
-	skip();
-	if (s[j] === ']') return { value: out, end: j + 1 };
-	for (;;) {
-		skip();
-		const c = s[j];
-		if (c === undefined) return null;
-		if (c === ']') return { value: out, end: j + 1 };
-		if (c === ',') return null;
-		if (c === '[') {
-			const w = /^\[\[[^[\]]*\]\]/.exec(s.slice(j));
-			if (w) {
-				out.push(w[0]);
-				j += w[0].length;
-			} else {
-				const r = parseFlow(s, j, depth + 1);
-				if (!r) return null;
-				out.push(r.value);
-				j = r.end;
-			}
-		} else if (c === '"' || c === "'") {
-			const r = parseQuoted(s, j);
-			if (!r) return null;
-			out.push(r.value);
-			j = r.end;
-		} else {
-			let k = j;
-			while (k < s.length && s[k] !== ',' && s[k] !== ']' && s[k] !== '[') k++;
-			const p = s.slice(j, k).trim();
-			if (p === '' || p.startsWith('{') || /:\s|:$/.test(p)) return null;
-			out.push(plain(p));
-			j = k;
-		}
-		skip();
-		if (s[j] === ',') {
-			j++;
-			continue;
-		}
-		if (s[j] === ']') return { value: out, end: j + 1 };
-		return null;
+/** Thrown out of JSON.stringify to stop it once its estimate passes the limit (`jsonWithin`). */
+class TooLong extends Error {}
+
+/**
+ * @description A value as JSON, or null when that would be over `max` characters or can't be JSON: an alias
+ *   inside the node it names makes a cycle, which Obsidian keeps. Stops as soon as an estimate passes `max`, so
+ *   aliases repeating a large value cost no more than `max`.
+ * @param max - the most characters the JSON may have
+ */
+function jsonWithin(value: unknown, max: number): string | null {
+	let estimate = 0;
+	try {
+		const json = JSON.stringify(value, (key, item: unknown) => {
+			estimate += key.length + (typeof item === 'string' ? item.length : 0) + 4;
+			if (estimate > max) throw new TooLong();
+			return item;
+		});
+		return json.length > max ? null : json;
+	} catch (e) {
+		if (e instanceof TooLong || e instanceof TypeError) return null;
+		throw e;
 	}
 }
 
-function parseValue(v: string): unknown | Bad {
-	if (v.startsWith('#')) return null;
-	if (v[0] === '"' || v[0] === "'") {
-		const q = parseQuoted(v, 0);
-		if (!q || !REST_OK.test(v.slice(q.end))) return BAD;
-		return q.value;
-	}
-	const p = v.replace(/[ \t]+#.*$/, '');
-	if (p[0] === '[') {
-		if (WIKI_VALUE.test(p)) return p;
-		const r = parseFlow(p, 0, 0);
-		if (!r || !REST_OK.test(p.slice(r.end))) return BAD;
-		return r.value;
-	}
-	if (/:[ \t]/.test(p) || p.endsWith(':')) return BAD;
-	return plain(p);
+/** The key Obsidian reads tags from: the first own key matching it, in the properties' order. */
+const TAGS_KEY = /^tags$/i;
+
+/**
+ * @description Tags from properties as Obsidian's parseFrontMatterTags reads them: from the first `tags` key (any
+ *   case), its text or its list's texts, each trimmed, keeping those with no space; each without one leading `#`.
+ *   Never from `tag`, never split on commas, never a number.
+ * @param properties - a note's properties
+ * @returns the tags as written (the reader dedupes them, any case)
+ * @example frontmatterTags({ Tags: ['#a', 'b c', 'd,e', 7, '2024'] }) // ['a', 'd,e', '2024']
+ */
+export function frontmatterTags(properties: Record<string, unknown>): string[] {
+	const key = Object.keys(properties).find((k) => TAGS_KEY.test(k));
+	const value = key === undefined ? undefined : properties[key];
+	if (!value) return [];
+	const texts = typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+	return texts
+		.map((t) => t.trim())
+		.filter((t) => t !== '' && !t.includes(' '))
+		.map((t) => (t.startsWith('#') ? t.slice(1) : t));
 }
 
-function endBlock(fm: FmState): void {
-	const key = fm.key;
-	if (key !== null) {
-		const lines = fm.lines;
-		let end = lines.length;
-		while (end > 0 && lines[end - 1] === '') end--;
-		const content = lines.slice(0, end);
-		let text = '';
-		if (fm.style[0] === '|') text = content.join('\n');
-		else
-			for (const l of content) {
-				if (l === '') text += '\n';
-				else if (text === '' || text.endsWith('\n')) text += l;
-				else text += ' ' + l;
-			}
-		if (content.length > 0) {
-			if (fm.style.includes('+')) text += '\n'.repeat(lines.length - end + 1);
-			else if (!fm.style.includes('-')) text += '\n';
-		}
-		fm.props[key] = text;
-	}
-	fm.key = null;
-	fm.mode = 'none';
-	fm.style = '';
-	fm.indent = -1;
-	fm.lines = [];
+/** Obsidian's markdown link: `[text](address "title")`; the address is group 5. */
+const MD_LINK = /^(!?\[)(.*?)(]\(\s*)((<[^>]*?>|[^ "]+?)(\s+([^ ]+|"[^"]+"|'[^']+'|\([^']+\)))?)?(\s*\))$/;
+
+/** A link target as Obsidian writes one: no-break spaces made spaces, trimmed, letters composed (NFC). */
+const linkText = (s: string): string => s.replace(/\u00A0/g, ' ').trim().normalize('NFC');
+
+/**
+ * @description The note a frontmatter text links to, as Obsidian reads its frontmatter links: a text that is one
+ *   whole `[[target|alias]]`, or a markdown link `[text](target)` to a note (no scheme, or `./`/`../`), decoded.
+ *   The target without its `#heading`, as a note's other links; null when the text is no such link or names no note.
+ * @example frontmatterLink('[[Projects/Plan#Goals|plan]]') // 'Projects/Plan'
+ * @example frontmatterLink('[[a]] and [[b]]') // 'a]] and [[b' (one whole link, as Obsidian reads it)
+ */
+export function frontmatterLink(text: string): string | null {
+	let target: string;
+	if (text.startsWith('[[') && text.endsWith(']]')) {
+		const inner = text.slice(2, -2);
+		const bar = inner.indexOf('|');
+		target = (bar > 0 ? inner.slice(0, bar) : inner).trim();
+		if (target.endsWith('\\')) target = target.slice(0, -1);
+	} else if (text.startsWith('[') && text.endsWith(')') && opensAtMost(text, MD_LINK_OPENS_MAX)) {
+		let address = MD_LINK.exec(text)?.[5];
+		// `[text]()`: Obsidian's reader fails on it (it reads the missing address); here it is no link.
+		if (address === undefined) return null;
+		if (address.startsWith('<') && address.endsWith('>')) address = address.slice(1, -1).trim();
+		if (!address.startsWith('./') && !address.startsWith('../') && address.includes(':')) return null;
+		target = decodeUriOr(address);
+	} else return null;
+	const path = linkText(target);
+	const hash = path.indexOf('#');
+	return (hash < 0 ? path : path.slice(0, hash)) || null;
 }
 
-/** Read one whole frontmatter line (without its line break). False if it is malformed. */
-export function fmLine(fm: FmState, line: string): boolean {
-	if (fm.mode === 'block') {
-		if (line.trim() === '') {
-			fm.lines.push('');
-			return true;
-		}
-		const ind = line.length - line.trimStart().length;
-		if (fm.indent < 0 && ind > 0) fm.indent = ind;
-		if (ind > 0 && ind >= fm.indent) {
-			fm.lines.push(line.slice(fm.indent));
-			return true;
-		}
-		endBlock(fm);
-	}
-	const t = line.trim();
-	if (t === '' || t.startsWith('#')) return true;
-	const item = /^[ \t]*-(?:[ \t]+(.*))?$/.exec(line);
-	if (item) {
-		if (fm.key === null) return false;
-		const raw = (item[1] ?? '').trim();
-		const v = raw === '' ? null : parseValue(raw);
-		if (v === BAD) return false;
-		if (fm.mode === 'none') {
-			fm.props[fm.key] = [];
-			fm.mode = 'list';
-		}
-		(fm.props[fm.key] as unknown[]).push(v);
-		return true;
-	}
-	if (/^\s/.test(line)) return false;
-	fm.key = null;
-	fm.mode = 'none';
-	let key: string;
-	let value: string;
-	if (line[0] === '"' || line[0] === "'") {
-		const q = parseQuoted(line, 0);
-		if (!q) return false;
-		const m = /^[ \t]*:(?:[ \t]+(.*))?$/.exec(line.slice(q.end));
-		if (!m) return false;
-		key = q.value;
-		value = (m[1] ?? '').trim();
-	} else {
-		const m = /^(.*?)[ \t]*:(?:[ \t]+(.*))?$/.exec(line);
-		if (!m) return false;
-		key = m[1]!;
-		value = (m[2] ?? '').trim();
-		if (key === '' || /^[[\]{},&*!|>%@`]/.test(key)) return false;
-	}
-	if (Object.prototype.hasOwnProperty.call(fm.props, key)) return false;
-	if (value === '' || value.startsWith('#')) {
-		fm.props[key] = null;
-		fm.key = key;
-		return true;
-	}
-	const block = /^([|>][+-]?[1-9]?|[|>][1-9]?[+-]?)(?:[ \t]+#.*)?$/.exec(value);
-	if (block) {
-		fm.props[key] = '';
-		fm.key = key;
-		fm.mode = 'block';
-		fm.style = block[1]!;
-		fm.indent = -1;
-		fm.lines = [];
-		return true;
-	}
-	const v = parseValue(value);
-	if (v === BAD) return false;
-	fm.props[key] = v;
+/** Whether `](` occurs at most `max` times in a text. */
+function opensAtMost(text: string, max: number): boolean {
+	let count = 0;
+	for (let at = text.indexOf(']('); at !== -1; at = text.indexOf('](', at + 2)) if (++count > max) return false;
 	return true;
 }
 
-/** The frontmatter closed: finish a pending block scalar. */
-export function fmFinish(fm: FmState): void {
-	if (fm.mode === 'block') endBlock(fm);
-	fm.key = null;
-	fm.mode = 'none';
+/** `decodeURI`, or the text as it is when it isn't valid percent-encoding (as Obsidian). */
+function decodeUriOr(s: string): string {
+	try {
+		return decodeURI(s);
+	} catch (e) {
+		if (e instanceof URIError) return s;
+		throw e;
+	}
 }
 
-function strings(v: unknown, out: string[], depth = 0): void {
-	if (typeof v === 'string') out.push(v);
-	else if (Array.isArray(v) && depth < 32) for (const x of v) strings(x, out, depth + 1);
-}
-
-/** Tags from `tags`/`tag`, and links from `[[x]]` in any string value. */
-export function fmFacts(props: Record<string, unknown>, tag: (t: string) => void, link: (t: string) => void): void {
-	for (const [k, v] of Object.entries(props)) {
-		const lk = k.toLowerCase();
-		if (lk === 'tags' || lk === 'tag') {
-			const items = Array.isArray(v) ? v : [v];
-			for (const item of items) {
-				if (typeof item !== 'string' && typeof item !== 'number') continue;
-				for (const part of String(item).split(/[\s,]+/)) {
-					const t = part.replace(/^#+/, '');
-					if (validTag(t)) tag(t);
-				}
-			}
-		}
-		const all: string[] = [];
-		strings(v, all);
-		for (const s of all) {
-			for (const m of s.matchAll(/\[\[([^[\]]*?)\]\]/g)) {
-				const raw = m[1]!.split(/[|#]/)[0]!.trim();
-				const t = resolveTarget(raw, false);
-				if (t) link(t);
-			}
+/**
+ * @description Reports the tags and links of a note's properties as Obsidian reads them from its frontmatter:
+ *   `frontmatterTags`, and `frontmatterLink` of every text in them, in maps and lists at any depth.
+ * @param properties - the properties as read (JSON values)
+ * @param tag - called with each tag
+ * @param link - called with each link target
+ */
+export function fmFacts(properties: Record<string, unknown>, tag: (t: string) => void, link: (t: string) => void): void {
+	for (const t of frontmatterTags(properties)) tag(t);
+	const stack: unknown[] = [properties];
+	while (stack.length) {
+		const value = stack.pop();
+		if (typeof value === 'string') {
+			const target = frontmatterLink(value);
+			if (target) link(target);
+		} else if (value && typeof value === 'object') {
+			// Last first, so the stack hands them out in the order written.
+			const items = Array.isArray(value) ? value : Object.values(value);
+			for (let i = items.length - 1; i >= 0; i--) stack.push(items[i]);
 		}
 	}
 }

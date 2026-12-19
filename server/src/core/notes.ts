@@ -1,5 +1,5 @@
 import { LIMITS, SyncError } from '@oxidian/protocol';
-import { readFacts, isPrivate } from '@oxidian/metadata';
+import { readFacts, isPrivate, storedFacts } from '@oxidian/metadata';
 import { docFrom, joinParts, splitUpdate, textOf, Y } from '@oxidian/notes';
 import { bytes, type Sql } from './sql';
 
@@ -227,9 +227,11 @@ export class NoteHost {
 	}
 }
 
-/** Reads a note's facts; when they can't be read, the note keeps `fallback` privacy (fail closed). */
+/**
+ * Reads a note's facts; when they can't be read, the note keeps `fallback` privacy (fail closed). A note whose
+ * frontmatter isn't valid YAML keeps the rest of its facts beside the error, for views (`storedFacts`).
+ */
 export function factsOf(path: string, text: string, fallback: boolean): NoteFacts {
 	const result = readFacts(path, text);
-	if (!result.ok) return { private: fallback, facts: JSON.stringify({ error: result.error.error }) };
-	return { private: isPrivate(result.value.properties), facts: JSON.stringify(result.value) };
+	return { private: result.ok ? isPrivate(result.value.properties) : fallback, facts: JSON.stringify(storedFacts(result)) };
 }
