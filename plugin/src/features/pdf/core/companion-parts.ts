@@ -220,12 +220,17 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
  *   sync to keep, so the removal wins; an edit written into it would have gone with it, or, kept by sync, brought
  *   back everything the join deleted from it. What the part holds that the companion no longer has stays there too
  *   (it goes with the part).
+ * - But for a copy this device changed in a part since it was agreed (`agreed`), of an annotation the main note
+ *   holds too: it takes the companion's version (an edit on both sides: the main note's copy, which the other device
+ *   has). Sync keeps such a part anyway (it holds this device's change), so writing it brings nothing back that it
+ *   wasn't bringing; left as it was, the other device took this device's version from it and the two ended apart.
  * → NOTE: laid out by size instead, a device whose parts a join had made stale split again and cut everyone's main
  *   note, or wrote the stale parts back and so undid the join's deletions.
  * @param companion - what's shown
  * @param held - what each note holds now, by key
+ * @param agreed - what each part held as agreed (`keepEditsOverMoves`), by key; unknown: kept as it is
  */
-export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, Companion>): Map<PartKey, Companion> {
+export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, Companion>, agreed: ReadonlyMap<PartKey, Companion | undefined> = new Map()): Map<PartKey, Companion> {
 	const current = new Map(allOf(companion).map((annotation) => [annotation.id, annotation]))
 	const main = held.get(mainPart) ?? { ...emptyCompanion(), header: companion.header }
 	const inMain = new Set(allOf(main).map((annotation) => annotation.id))
@@ -243,6 +248,18 @@ export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, C
 	const heldLines = new Set([...held.values()].flatMap((note) => note.broken))
 	const broken = [...main.broken.filter((line) => companion.broken.includes(line)), ...companion.broken.filter((line) => !heldLines.has(line))]
 	const layout = new Map(held)
+	for (const [key, note] of held) {
+		const was = agreed.get(key)
+		if (key === mainPart || !was) continue
+		const wasCopy = (id: string) => allOf(was).find((annotation) => annotation.id === id)
+		// (Changed here since agreed, of what the main note holds, and not as shown: lined up with the companion.)
+		const lined = allOf(note).map((annotation) => {
+			const now = current.get(annotation.id)
+			const before = wasCopy(annotation.id)
+			return inMain.has(annotation.id) && now && before && !sameJson(annotation, before) && !sameJson(annotation, now) ? now : annotation
+		})
+		if (lined.some((annotation, i) => annotation !== allOf(note)[i])) layout.set(key, { ...note, annotations: lined.filter((a) => !a.unplaced), unplaced: lined.filter((a) => a.unplaced) })
+	}
 	layout.set(mainPart, { ...main, header: companion.header, annotations: kept.filter((a) => !a.unplaced), unplaced: kept.filter((a) => a.unplaced), broken })
 	return layout
 }
@@ -270,7 +287,9 @@ export function movesOutOfMain(held: ReadonlyMap<PartKey, Companion>, layout: Re
  * @param before - what the changed note held before
  * @param after - what it holds now
  * @param others - each other note: what it holds now, and what it held as agreed (unknown: nothing kept)
- * @returns `result` with those changes kept, and whether any was
+ * @returns `result` with those changes kept, and whether a save is owed: a change kept, or an annotation changed on
+ *   both sides (the moved copy and the held one each differ from the agreed one), which the main note's copy settles
+ *   (`layoutInPlace` lines the part up with it)
  */
 export function keepEditsOverMoves(
 	result: Companion,
@@ -280,15 +299,18 @@ export function keepEditsOverMoves(
 ): { companion: Companion; kept: boolean } {
 	const had = new Set(allOf(before).map((annotation) => annotation.id))
 	const mine = new Map<string, Annotation>()
+	let bothSides = false
 	for (const moved of allOf(after)) {
 		if (had.has(moved.id)) continue
 		for (const { held, agreed } of others.values()) {
 			const agreedCopy = agreed && allOf(agreed).find((annotation) => annotation.id === moved.id)
 			const heldCopy = allOf(held).find((annotation) => annotation.id === moved.id)
-			if (agreedCopy && heldCopy && sameJson(moved, agreedCopy) && !sameJson(heldCopy, agreedCopy)) mine.set(moved.id, heldCopy)
+			if (!agreedCopy || !heldCopy || sameJson(heldCopy, agreedCopy)) continue
+			if (sameJson(moved, agreedCopy)) mine.set(moved.id, heldCopy)
+			else if (!sameJson(moved, heldCopy)) bothSides = true
 		}
 	}
-	if (!mine.size) return { companion: result, kept: false }
+	if (!mine.size) return { companion: result, kept: bothSides }
 	const pick = (annotation: Annotation) => mine.get(annotation.id) ?? annotation
 	const all = allOf(result).map(pick)
 	return { companion: { ...result, annotations: all.filter((a) => !a.unplaced), unplaced: all.filter((a) => a.unplaced) }, kept: true }

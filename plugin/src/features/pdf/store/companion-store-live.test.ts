@@ -1133,16 +1133,32 @@ describe('a companion in parts, and live binding', () => {
 		await b.store.close(big)
 	})
 
-	test('an annotation edited on both sides before a join: on its arrival the joiner’s edit, moved into the joined main note, stands as ever', async () => {
-		const { a, b } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
-		expect(byId(b).get('s68')).toMatchObject({ color: '#00ff00' })
-		carry(a, b, [notePath])
-		await settled(a, b)
-		// The moved copy isn't the one B's part was agreed with: the joiner changed it, and it stands.
-		expect(byId(b).get('s68')).toMatchObject({ color: '#0000aa' })
-		await a.store.close(big)
-		await b.store.close(big)
-	})
+	for (const order of ['the joined main note reaches B first', 'B’s changed part reaches A first', 'both cross'] as const) {
+		test(`an annotation edited on both sides before a join ends as the joined main note has it, on both devices (${order}); B’s part write changes that copy only`, async () => {
+			const { net, a, b, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
+			const partBefore = readCompanionNote(b.vault.text(changedParts[0])!).companion.annotations.map((x) => x.id)
+			if (order === 'B’s changed part reaches A first') {
+				carry(b, a, changedParts)
+				await settled(a, b)
+				await net.quiet()
+				carry(a, b, [notePath])
+			} else if (order === 'both cross') {
+				carry(b, a, changedParts)
+				carry(a, b, [notePath])
+			} else carry(a, b, [notePath])
+			await settled(a, b)
+			await b.store.flush()
+			await settled(a, b)
+			// B lined its part up with the main note's copy: the same annotations, `s68` as A has it.
+			const part = readCompanionNote(b.vault.text(changedParts[0])!).companion.annotations
+			expect(part.map((x) => x.id)).toEqual(partBefore)
+			expect(part.find((x) => x.id === 's68')).toMatchObject({ color: '#0000aa' })
+			await settleChangedParts(net, a, b, changedParts)
+			for (const side of [a, b]) expect(byId(side).get('s68')).toMatchObject({ color: '#0000aa' })
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
 
 	test('a stale part made new elsewhere within the 2 minutes (the joiner split again) isn’t stale: an edit held in both reaches it, and survives the trimmed main note', async () => {
 		const { net, a, b } = await joinedOnA()
