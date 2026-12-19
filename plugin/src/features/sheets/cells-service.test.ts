@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import type { TFile } from 'obsidian'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 
 /*
 	`SheetCells` against a stand-in vault: notes with text and frontmatter, read asynchronously (a read
@@ -9,6 +10,7 @@ import type { TFile } from 'obsidian'
 
 // cells-service reaches Obsidian at run time only for `MarkdownView` (and Live Preview's fields, through its import).
 mock.module('obsidian', () => ({
+	...obsidianStandIns,
 	MarkdownView: class {},
 	editorLivePreviewField: {},
 	editorInfoField: {},
