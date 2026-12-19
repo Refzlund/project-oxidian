@@ -17,7 +17,7 @@ function obsidianPlugin() {
 	const handlers = new Map<string, ((...args: unknown[]) => void)[]>()
 	/** Runs every handler registered for `name`, as Obsidian does. */
 	const fire = (name: string, ...args: unknown[]) => (handlers.get(name) ?? []).forEach((fn) => fn(...args))
-	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {} }
+	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {}, createSpan: () => ({ setText() {}, toggle() {} }) }
 	const app = {
 		appId: 'app1',
 		loadLocalStorage: () => null,
@@ -30,7 +30,7 @@ function obsidianPlugin() {
 			},
 			adapter: { exists: async () => false }
 		},
-		workspace: { on: () => ({}), onLayoutReady: (run: () => void) => run(), getActiveFile: () => null }
+		workspace: { on: () => ({}), onLayoutReady: (run: () => void) => run(), getActiveFile: () => null, iterateAllLeaves: () => {} }
 	}
 	const plugin = {
 		app,
@@ -75,6 +75,9 @@ test("a file's create event tells the engine its size as made; a change event do
 		fire('create', fileOf('Drawing.md', 42))
 		fire('modify', fileOf('Untitled.md', 12))
 		expect(told).toEqual(['created Untitled.md 0', 'created Drawing.md 42', 'changed Untitled.md'])
+		// What `register` set going stops (left running, its timers land in a later file's hand-driven timers).
+		sync.engine = null
+		await sync.stop()
 	} finally {
 		if (!hadWindow) delete (globalThis as { window?: unknown }).window
 	}
