@@ -390,7 +390,7 @@
 		<p class="oxidian-sharing-note">New: waiting for the device it was made on to send its edits, then 30 seconds, before anyone else gets it.</p>
 	{/if}
 	{#if node.status === 'held'}
-		<p class="oxidian-sharing-note">Someone else's change would have opened this up, so it was kept as strict as before.</p>
+		<p class="oxidian-sharing-note">A change you didn't make (someone else's edit, or the server reading notes again after an update) would have opened this up, so it was kept as strict as before.</p>
 	{/if}
 	<div class="oxidian-sharing-actions">
 		<button onclick={() => model.open(node.path)}>Open</button>

@@ -68,7 +68,7 @@ export function accessLines(node: FileNode, names: Names, now: number, skew = 0)
 	if (!mine) return []
 	return mine.access.map((a) => {
 		let line = `${nameOf(names, a.person)} ${LEVEL_TEXT[a.level]}`
-		if (a.held) line += ', held after someone else’s change'
+		if (a.held) line += ', held until you share it'
 		else if (a.pending && a.loosenAt !== null) line += ` (opens to ${a.pending === 'edit' ? 'editing' : 'reading'} ${countdown(a.loosenAt + skew, now)})`
 		return line
 	})
