@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { Draft } from '../../shared/live-view'
 import type { DraftFrame } from '../../shared/live-presence'
-import { elementsDraft, previewOf, withPreviews } from './live-drafts'
-import type { BoxElement, DrawingElement } from './model'
+import { drawingDraftOf, elementsDraft, previewOf, withPreviews } from './live-drafts'
+import type { BoxElement, DrawingElement, StrokeElement } from './model'
 
 /*
 	A drawing's drafts as they arrive: behaviour the mutation run on `live/drawings` (116b55ce) found no test of.
@@ -27,5 +27,23 @@ describe('what another’s preview may load', () => {
 		// (The same part resized, its link the note's own, is drawn as itself.)
 		const resized = previewOf(frame(draft(elementsDraft('resize', doc, [{ ...part, w: 300 }])!)), null, [], doc)!
 		expect(withPreviews(doc, [resized], new Set())!.elements[0]).toMatchObject({ type: 'pdf', link: '[[A.pdf#page=1]]', w: 300 })
+	})
+})
+
+describe('another device’s element, checked before it’s drawn', () => {
+	const stroke: StrokeElement = { id: 's', type: 'stroke', x: 0, y: 0, w: 4, h: 1, size: 4, points: [[0, 0, 0.5, 0], [4, 0, 0.5, 0]] }
+
+	test('a stroke’s `widthBy` (read as a list of names while drawn) is checked (M40)', () => {
+		expect(drawingDraftOf({ g: 'stroke', put: [{ ...stroke, widthBy: ['speed'] }], gone: [] })).not.toBeNull()
+		for (const widthBy of [5, [3], 'speed', null])
+			expect({ widthBy, read: drawingDraftOf({ g: 'stroke', put: [{ ...stroke, widthBy }], gone: [] }) }).toEqual({ widthBy, read: null })
+	})
+
+	test('a mind map idea’s `mind` and a chart’s `chart` (read as objects while drawn) are checked (M41)', () => {
+		const idea = { ...rect('i'), mind: { parent: 'root' } }
+		const chart = { ...rect('c'), type: 'chart', chart: { kind: 'bar' } }
+		expect(drawingDraftOf({ g: 'resize', put: [idea, chart], gone: [] })).not.toBeNull()
+		for (const bad of [{ mind: null }, { mind: 'x' }, { mind: [] }, { chart: [] }, { chart: 3 }, { chart: null }])
+			expect({ bad, read: drawingDraftOf({ g: 'resize', put: [{ ...rect('a'), ...bad }], gone: [] }) }).toEqual({ bad, read: null })
 	})
 })
