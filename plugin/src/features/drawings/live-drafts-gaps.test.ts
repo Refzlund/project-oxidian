@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Draft } from '../../shared/live-view'
-import type { DraftFrame } from '../../shared/live-presence'
-import { drawingDraftOf, elementsDraft, previewOf, withPreviews, type Preview } from './live-drafts'
+import type { DraftFrame, PeerFrame } from '../../shared/live-presence'
+import { DraftHandoff, drawingDraftOf, elementsDraft, previewOf, previewsOf, withPreviews, type Preview } from './live-drafts'
 import type { BoxElement, DrawingElement, StrokeElement } from './model'
 
 /*
@@ -57,5 +57,28 @@ describe('another’s move while this person drags', () => {
 		expect(withPreviews(here, [theirs], new Set(['a']))).toBeNull()
 		// (The premise: with a not in hand, b moves by their offset.)
 		expect(withPreviews(doc, [theirs], new Set())!.elements.find((el) => el.id === 'b')).toMatchObject({ x: 230, y: 5 })
+	})
+})
+
+describe('drafts of another kind on the same note', () => {
+	test('show nothing and settle nothing, even one whose body would read as a drawing’s (M43)', () => {
+		const doc = [rect('a'), rect('b', { x: 200 })]
+		const body = elementsDraft('resize', doc, [rect('a', { w: 300 }), doc[1]])!
+		const peer = { id: 4, name: 'Basia', color: '#ff0000', place: null }
+		const of = (kind: string, state: Draft['state'], lingering: boolean): PeerFrame => {
+			const d: Draft = { kind, seq: 1, t: 0, at: 0, state, body }
+			return { peer, point: null, drafts: [frame(d, lingering)] }
+		}
+		const settled: number[] = []
+		const settle = (_: number, seq: number) => settled.push(seq)
+		// (The premise: as a drawing's, the same frames preview, and the dropped one, its change already here, settles.)
+		expect(previewsOf([of('drawing', 'held', false)], doc, new DraftHandoff(), settle)).toHaveLength(1)
+		previewsOf([of('drawing', 'dropped', true)], [rect('a', { w: 300 }), doc[1]], new DraftHandoff(), settle)
+		expect(settled).toEqual([1])
+		settled.length = 0
+		// A PDF's draft on the same awareness, read in a drawing's own (world) space.
+		expect(previewsOf([of('pdf', 'held', false)], doc, new DraftHandoff(), settle)).toEqual([])
+		expect(previewsOf([of('pdf', 'dropped', true)], [rect('a', { w: 300 }), doc[1]], new DraftHandoff(), settle)).toEqual([])
+		expect(settled).toEqual([])
 	})
 })
