@@ -260,6 +260,114 @@ describe("cells that arrived from elsewhere are taken through this person's own 
 	})
 })
 
+describe("a formula that arrived from elsewhere reading a line this person's own command moves comes back as it read when an older step is undone", () => {
+	// (The step's undo shows the formula as its step has it; what arrived was taken through the command's op, which
+	// rewrites a reference into a line it deletes to #REF!, and an undo's inverse op can't turn #REF! back into a
+	// reference. Noted so, the older undo then wrote =#REF!&"!" into c's record, on every device: 0.6.0 hotfix review,
+	// 🟡1. Each command's step keeps what had arrived as it was before its op (`Snapshot.arrivedOut`).)
+	test("a formula typed elsewhere reading a column then deleted here, the deletion undone, reads that column again when an older step is undone", () => {
+		const { arthur, basia } = undoneAfterOwnColumn('ref-col', readsNote, (s) => deleteLines(s, 's1', 'col', 2, 1))
+		expect([shown(arthur), arthur.notices]).toEqual([readingNote, []])
+		expect([shown(basia), basia.notices]).toEqual([readingNote, []])
+	})
+
+	test("a formula typed elsewhere reading a column deleted here, undone, redone and undone again, reads that column again when an older step is undone", () => {
+		const { arthur, basia } = undoneAfterOwnColumn('ref-col-redone', readsNote, (s) => deleteLines(s, 's1', 'col', 2, 1), true)
+		expect([shown(arthur), arthur.notices]).toEqual([readingNote, []])
+		expect([shown(basia), basia.notices]).toEqual([readingNote, []])
+	})
+
+	// (What the step kept is from before it; a value that arrived since in the same cell is newer, and stays.)
+	test("a value typed elsewhere, since a column the formula there read was deleted here, stays in its cell when the deletion and an older step are undone, never the older formula", () => {
+		const [arthur, basia] = [device(base), device(base)]
+		arthur.session.apply((s) => setInput(s, 's1', parseRange('C3')!.start, 'mine'))
+		const typedHere = arthur.text
+		receive(basia, typedHere, base)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('D4')!.start, '=C4&"!"'))
+		const formula = basia.text
+		receive(arthur, formula, typedHere)
+		arthur.session.apply((s) => deleteLines(s, 's1', 'col', 2, 1))
+		const deleted = arthur.text
+		receive(basia, deleted, formula)
+		// (c's price, in column C with the note column gone.)
+		basia.session.apply((s) => setInput(s, 's1', parseRange('C4')!.start, 'v9'))
+		const retyped = basia.text
+		receive(arthur, retyped, deleted)
+		arthur.session.undo()
+		arthur.session.undo()
+		receive(basia, arthur.text, retyped)
+		const settledV9 = { ...readingNote, D4: 'v9' }
+		expect([shown(arthur), arthur.notices]).toEqual([settledV9, []])
+		expect([shown(basia), basia.notices]).toEqual([settledV9, []])
+	})
+
+	// (A row the formula reads, its older step Arthur's own typing (the review's probe 2), not the Remove duplicates.)
+	test("a formula typed elsewhere reading another record's row then deleted here, the deletion undone, reads that row again when an older step is undone", () => {
+		const { arthur, basia } = undoneAfterOwnTyping('ref-row', readsQtyOfA, (s) => deleteLines(s, 's1', 'row', 1, 1))
+		expect([shown(arthur), arthur.notices]).toEqual([readingQtyOfA, []])
+		expect([shown(basia), basia.notices]).toEqual([readingQtyOfA, []])
+	})
+
+	// (These two held before the step kept what had arrived: an inverse op gives a shifted or sorted reference back. They
+	// grade that the undo still finds such a formula in what its step kept.)
+	test("a formula typed elsewhere reading another record's row, a row then inserted above it here and undone, reads that row again when an older step is undone", () => {
+		const { arthur, basia } = undoneAfterOwnTyping('ref-row-above', readsQtyOfA, (s) => insertLines(s, 's1', 'row', 1, 1))
+		expect([shown(arthur), arthur.notices]).toEqual([readingQtyOfA, []])
+		expect([shown(basia), basia.notices]).toEqual([readingQtyOfA, []])
+	})
+
+	test("a formula typed elsewhere reading another record's row, that record then swapped with the next by a sort here and undone, reads that row again when an older step is undone", () => {
+		// (Rows 2 and 3 sorted by tag, descending: a's record and b's swap.)
+		const { arthur, basia } = undoneAfterOwnTyping('ref-row-sort', readsQtyOfA, swapsAandC)
+		expect([shown(arthur), arthur.notices]).toEqual([readingQtyOfA, []])
+		expect([shown(basia), basia.notices]).toEqual([readingQtyOfA, []])
+	})
+})
+
+/**
+ * @description The hotfix review's probe 2 shape: Arthur types into b's note (C3: the older step), and Basia, having
+ * taken that in, changes c's record (`basiaTypes`); Arthur takes her change in, makes `command`, undoes it (`redone`:
+ * then redoes it and undoes it again), then undoes his typing; Basia takes that in.
+ * @param label - the case's name in the log
+ * @param basiaTypes - Basia's change of c's record, made in row 4
+ * @param command - Arthur's command that moves lines
+ * @param redone - whether Arthur redoes that command and undoes it again before his typing
+ * @returns both devices, each after the last take-in
+ */
+function undoneAfterOwnTyping(label: string, basiaTypes: (s: Spreadsheet) => Spreadsheet, command: (s: Spreadsheet) => Spreadsheet, redone = false) {
+	const [arthur, basia] = [device(base), device(base)]
+	arthur.session.apply((s) => setInput(s, 's1', parseRange('C3')!.start, 'mine'))
+	const typedHere = arthur.text
+	receive(basia, typedHere, base)
+	basia.session.apply(basiaTypes)
+	const typed = basia.text
+	receive(arthur, typed, typedHere)
+	arthur.session.apply(command)
+	arthur.session.undo()
+	if (redone) {
+		arthur.session.redo()
+		arthur.session.undo()
+	}
+	console.log(`${label} | arthur undid his command:`, grid(arthur))
+	arthur.session.undo()
+	console.log(`${label} | arthur undid his typing:`, grid(arthur), arthur.notices)
+	receive(basia, arthur.text, typed)
+	console.log(`${label} | basia took it in:`, grid(basia), basia.notices)
+	return { arthur, basia }
+}
+
+/** Basia's formula at D3, c's price, reading c's note (C3), after the Remove duplicates moved c's record up. */
+const readsNote = (s: Spreadsheet) => setInput(s, 's1', parseRange('D3')!.start, '=C3&"!"')
+
+/** Where `readsNote` ends when nothing is lost: c's record back in row 4, its price reading its note. */
+const readingNote = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '1', A3: 'b', B3: '1', A4: 'c', B4: '2', C4: 'n', D4: '=C4&"!"' }
+
+/** Basia's formula at D4, c's price, reading a's qty (B2). */
+const readsQtyOfA = (s: Spreadsheet) => setInput(s, 's1', parseRange('D4')!.start, '=B2&"!"')
+
+/** Where `readsQtyOfA` ends when nothing is lost: c's record in row 4, its price reading a's qty. */
+const readingQtyOfA = { A1: 'tag', B1: 'qty', C1: 'note', D1: 'price', A2: 'a', B2: '1', A3: 'b', B3: '1', A4: 'c', B4: '2', C4: 'n', D4: '=B2&"!"' }
+
 /**
  * @description A note's block holding `cells` on Sheet 1, format v1.
  * @param cells - each input by its address

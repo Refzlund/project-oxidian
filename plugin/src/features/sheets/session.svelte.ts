@@ -29,7 +29,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { arrivedCells, arrivedThrough, takenOutThrough, withArrivedCells } from './arrived-cells'
+import { arrivedCells, arrivedThrough, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -155,9 +155,18 @@ interface Snapshot {
 	 */
 	op?: LineOp
 	/**
-	 * The cells that arrived from elsewhere (`SheetSession.#arrived`) that the change from this step took out with the
-	 * lines it deleted, by `cellKey` as this step has them: noted among those arrived again when this step is gone back
-	 * to, as it shows them again, so a step further back still puts them in. Only on a step to undo.
+	 * The cells that arrived from elsewhere (`SheetSession.#arrived`), all of them, as they were when the structural
+	 * change from this step was made (or redone), by `cellKey` as this step has them: when this step is gone back to,
+	 * those that arrived before it are noted from here, not taken through the change's inverse, so a step further back
+	 * puts them in as they were. The inverse can't give back a cell the change took out with the lines it deleted, nor a
+	 * reference into such a line, which the change rewrote to `#REF!` (0.6.0 hotfix review, 🟡1). Only on a step to
+	 * undo, and only when something had arrived.
+	 * → NOTE: whole, not only what the change took out or rewrote. An undo then takes every cell that arrived before the
+	 *   step from here and only those that arrived since through the inverse, the two apart by their count (`at`): later
+	 *   take-ins note cells at a greater count, and later steps, undone before this one, only moved these. Kept in part,
+	 *   a key kept here would meet the same key taken through the inverse, and the merge would have to let one that
+	 *   arrived since win. It costs one map of the cells that arrived per structural step; each step already keeps the
+	 *   spreadsheet's cells.
 	 */
 	arrivedOut?: ReadonlyMap<string, { cell: CellData | null; at: number }>
 }
@@ -552,8 +561,9 @@ export class SheetSession {
 			if (gone.length) comments.anchorsTaken(gone)
 		}
 		const op = lineOpBetween(before, next) ?? undefined
-		const arrivedOut = op ? takenOutThrough(this.#arrived, before, op) : undefined
-		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut?.size ? { arrivedOut } : {}) })
+		// (What had arrived, whole, as it was before the op: `Snapshot.arrivedOut`.)
+		const arrivedOut = op && this.#arrived.size ? new Map(this.#arrived) : undefined
+		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut && { arrivedOut }) })
 		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
@@ -622,20 +632,19 @@ export class SheetSession {
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
 		current.op = stepped.op
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
-		// (Cells that arrived that this step's change takes out with the lines it deletes: an undo shows them again as the
-		// step has them, so they are noted again for the steps further back; a redo takes them out again, noted on the step
-		// it leaves, for that step's undo. As a command's are: `apply`, `Snapshot.arrivedOut`.)
-		// → GOTCHA: a redo notes every one of them, those arrived since the undo it redoes included. Left out, one typed
-		//   elsewhere between that undo and this redo was deleted by the redo, shown again by its undo but no longer among
-		//   what had arrived, and written over by an undo of an older step, on every device. (The v2 branch leaves those out
-		//   here because it keeps them aside, `droppedThrough`; format v1 has nothing that does.) Each is noted on `current`,
-		//   whose count is this one's, so it is never among what its own undo puts in, only what older steps do.
-		const takenOut = !back && op ? takenOutThrough(this.#arrived, this.spreadsheet, op) : null
-		if (takenOut?.size) current.arrivedOut = takenOut
+		// (A redo keeps on the step it leaves what had arrived, whole, as it was before its op, for that step's undo, as a
+		// command does: `apply`, `Snapshot.arrivedOut`.)
+		// → GOTCHA: whole, those that arrived since the undo it redoes included. Left out, one typed elsewhere between that
+		//   undo and this redo was deleted by the redo, shown again by its undo but no longer among what had arrived, and
+		//   written over by an undo of an older step, on every device (0.6.0 hotfix review, 🔴1). Kept on `current`, whose
+		//   count is this one's, it is never among what its own undo puts in, only what older steps do.
+		if (!back && op && this.#arrived.size) current.arrivedOut = new Map(this.#arrived)
 		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
-		// structural step, where their records go.
+		// structural step, where their records go. An undo of one takes those that arrived before the step as the step
+		// kept them, not through its inverse op: one taken out by the lines it deleted is noted again, and a reference
+		// its op rewrote to #REF! reads its line again, for the steps further back.
 		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
-		const arrived = back && stepped.arrivedOut ? new Map([...through, ...stepped.arrivedOut]) : through
+		const arrived = back && op ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
 		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
