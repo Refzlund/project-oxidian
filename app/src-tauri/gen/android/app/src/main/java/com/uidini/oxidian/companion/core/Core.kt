@@ -703,13 +703,23 @@ object Core {
      * version: `vaultCopyServing`) the server's, fetched for this once and not kept. Without a linked vault, only what
      * is stored, as before.
      * @param fileId - the note's id
-     * @returns `{text}`, null when there is none to show
+     * @returns `{text, stale}`: text null when there is none to show; stale when it is the vault's copy, which couldn't
+     *   be checked against the server's (offline, refused, or a text the server doesn't send)
      */
     suspend fun noteText(fileId: String): JSONObject = withContext(Dispatchers.IO) {
         val found = storedItems(fileId)
-        val text = found.firstNotNullOfOrNull { it.str("text") } ?: found.firstOrNull()?.let { linkedText(it) }
-        JSONObject().put("text", text ?: JSONObject.NULL)
+        val own = found.firstNotNullOfOrNull { it.str("text") }
+        val linked = if (own == null) found.firstOrNull()?.let { linkedText(it) } else null
+        JSONObject().put("text", own ?: linked?.text ?: JSONObject.NULL).put("stale", linked?.stale == true)
     }
+
+    /** A note's text for a screen, and whether it may be out of date (see `noteText`). */
+    private data class ScreenText(
+        /** The text. */
+        val text: String,
+        /** The vault's copy, shown because the server's couldn't be had. */
+        val stale: Boolean,
+    )
 
     /** @description Every stored item of a note, across the subscriptions (the calendar's, a view's, a widget's). */
     private fun storedItems(fileId: String): List<JSONObject> = store.names(Store.SUB_PREFIX).flatMap { name ->
@@ -718,19 +728,20 @@ object Core {
     }
 
     /** @description A stored item's text from the linked vault, or the server's when the vault's copy won't do (see `noteText`). */
-    private suspend fun linkedText(item: JSONObject): String? {
+    private suspend fun linkedText(item: JSONObject): ScreenText? {
         if (PhoneVault.reader(appContext) == null) return null
         val path = item.str("path") ?: return null
         val copy = PhoneVault.text(appContext, path)
-        vaultCopyServing(item, copy)?.let { return it }
+        vaultCopyServing(item, copy)?.let { return ScreenText(it, stale = false) }
         val fromServer = try {
             serverTexts(listOf(path))[path]
         } catch (e: ApiError) {
-            // RECOVER: offline or refused: the vault's older copy, when it has one, is better than nothing.
+            // RECOVER: offline or refused: the vault's older copy, when it has one, is better than nothing; the screen
+            // says it may be out of date.
             Log.w(TAG, "[oxidian-companion] couldn't fetch a note's text (${e.code}); showing the vault's copy if any", e)
             null
         }
-        return fromServer ?: copy?.text
+        return fromServer?.let { ScreenText(it, stale = false) } ?: copy?.let { ScreenText(it.text, stale = true) }
     }
 
     /** One texts subscription at a time (`noteTextsSpec` has one id). */
@@ -773,7 +784,10 @@ object Core {
     /**
      * @description With the server's fingerprints (VaultLink.kt): each Ink and Note widget note whose vault copy isn't the
      * server's version, and that holds no text, gets the server's text, kept on its item until the vault catches up.
-     * Fetched for all of them at once. Never fails the sync: a note left without shows nothing until the next fetch.
+     * Fetched for all of them at once. A note the fetch brings no text for is marked tried for its fingerprint
+     * (`markTried`), so neither this nor a widget asks again until the note changes. Never fails the sync.
+     * → NOTE: only `offline` leaves the notes unmarked: the next fetch tries again, and can't loop (a fetch offline
+     *   fails before it reaches here). Any other refusal (the server's 50 subscriptions, an error) marks them.
      */
     private suspend fun fillServerTexts() {
         val wanted = LinkedHashMap<String, List<String>>()
@@ -788,15 +802,19 @@ object Core {
         val texts = try {
             serverTexts(wanted.values.flatten())
         } catch (e: ApiError) {
-            // RECOVER: those notes show nothing until the next fetch asks again (a widget asks for one: PhoneVault).
+            // RECOVER: those notes show nothing until one of them changes (or, offline, until the next fetch).
             Log.w(TAG, "[oxidian-companion] couldn't fetch the texts the vault on this phone doesn't hold (${e.code})", e)
-            return
+            if (e.code == "offline") return
+            emptyMap()
         }
-        for (name in wanted.keys) {
+        for ((name, paths) in wanted) {
+            val missing = paths.filter { it !in texts }
+            if (missing.isNotEmpty()) Log.w(TAG, "[oxidian-companion] the server sent no text for ${missing.size} note(s) the vault on this phone doesn't hold; not asked again until they change")
             store.updateIf(name) { record ->
-                val (items, changed) = withServerTexts(record.optJSONArray("items") ?: JSONArray(), texts)
-                if (changed) record.put("items", items)
-                changed
+                val (filled, gotAny) = withServerTexts(record.optJSONArray("items") ?: JSONArray(), texts)
+                val (items, triedAny) = markTried(filled, missing)
+                if (gotAny || triedAny) record.put("items", items)
+                gotAny || triedAny
             }
         }
     }
@@ -993,8 +1011,8 @@ object Core {
     @Volatile
     private var fetchHashes = false
 
-    /** @description Whether a subscription's texts are stored only where the vault's copy differs (VaultLink.kt). */
-    private fun dedupes(id: String): Boolean = fetchLinked && (id == INK_SUB || id.startsWith(NOTE_SUB_PREFIX))
+    /** @description The vault's text of each of `paths` it holds, for `itemsToStore` (VaultLink.kt). */
+    private fun vaultTexts(paths: List<String>): Map<String, String> = PhoneVault.vaultTexts(appContext, paths)
 
     /**
      * @description Removes the stored subscriptions `unwanted` picks, on the server and on the phone.
@@ -1114,7 +1132,7 @@ object Core {
                 // The changed items are the server's: queued edits are shown on them once.
                 learnHashes(spec, first.optJSONArray("items"), whole = false)
                 val changed = withQueuedEdits(first.optJSONArray("items") ?: JSONArray())
-                val changes = JSONObject(first.toString()).put("items", if (dedupes(id)) PhoneVault.deduped(appContext, changed) else changed)
+                val changes = JSONObject(first.toString()).put("items", itemsToStore(id, fetchLinked, changed) { vaultTexts(it) })
                 return store.update(Store.SUB_PREFIX + id) { record ->
                     SubscriptionChanges.applyChanges(record, spec, changes, System.currentTimeMillis(), queueEmpty())
                     withSkipped(record, first)
@@ -1147,7 +1165,7 @@ object Core {
             }
             learnHashes(spec, items, whole = true)
             val all = withQueuedEdits(items)
-            val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), if (dedupes(id)) PhoneVault.deduped(appContext, all) else all, System.currentTimeMillis(), queueEmpty())
+            val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), itemsToStore(id, fetchLinked, all) { vaultTexts(it) }, System.currentTimeMillis(), queueEmpty())
             withSkipped(record, first)
             markDeduped(record)
             store.writeJson(Store.SUB_PREFIX + id, record)

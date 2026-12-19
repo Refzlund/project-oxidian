@@ -279,6 +279,32 @@ class SubSpecsTest {
         assertTrue(viewProps(sub).cut.contains("Name 70"))
     }
 
+    /**
+     * A cut field name loses events (a note dated by the vault's second Start name drops out); a cut column only loses
+     * a row on an event's page. So the columns only the chosen Properties show are asked for last.
+     */
+    @Test
+    fun theColumnsOnlyTheChosenPropertiesShowAreCutFirst() {
+        val columns = (1..35).map { "Column $it" }
+        val view = mapOf(
+            "views" to listOf(
+                mapOf(
+                    "type" to "oxidian-calendar", "name" to "Plans", "properties:start" to listOf("Start", "Date"),
+                    "properties:title" to (1..12).map { "Title $it" }, "order" to listOf("file.name") + columns,
+                ),
+            ),
+        )
+        val sub = viewSubscription(view, "Plans", emptyMap(), null)!!
+        assertEquals(columns, sub.shown)
+        val ranked = viewProps(sub)
+        assertTrue(ranked.asked.contains("Date"))
+        assertTrue((2..12).all { "Title $it" in ranked.asked })
+        assertEquals(ranked.asked.size, 50)
+        assertEquals(sub.props.size - 50, ranked.cut.size)
+        assertTrue(ranked.cut.all { it in columns })
+        assertEquals(columns.takeLast(ranked.cut.size), ranked.cut)
+    }
+
     /** Server 0.1.36+: where no text is asked, each note's text fingerprint can be; never both. */
     @Test
     fun fingerprintsAreAskedOnlyWhereTextsArent() {

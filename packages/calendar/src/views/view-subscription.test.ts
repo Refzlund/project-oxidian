@@ -79,6 +79,21 @@ describe('a view as a subscription', () => {
 		expect(viewSubscription({ views: [{ ...view, sort: [{ property: 'file.ctime', direction: 'ASC' }] }] }, 'Plans', settings)!.unsupported).toEqual(['file.ctime'])
 	})
 
+	test('what only the chosen Properties show is listed as such, so the app asks for it last', () => {
+		const view = {
+			type: 'oxidian-calendar',
+			name: 'Plans',
+			'properties:start': ['Start', 'Date'],
+			entryStyles: [{ conditions: [{ property: 'note.Owner', operator: 'is', value: 'Ada' }], icons: ['x'] }],
+			order: ['file.name', 'Owner', 'Date', 'note.Room', 'formula.days left', 'room']
+		}
+		const sub = viewSubscription({ views: [view] }, 'Plans', settings)!
+		// Owner is read by a rule and Date is a field's name: needed whatever is shown. `room` is Room again.
+		expect(sub.shown).toEqual(['Room', 'formula.days left'])
+		expect(sub.props.slice(-2)).toEqual(['Room', 'formula.days left'])
+		expect(sub.formulas).toEqual(['formula.days left'])
+	})
+
 	test('no such view, or one that is not a calendar: nothing', () => {
 		expect(viewSubscription(base, 'Missing', settings)).toBeNull()
 		expect(viewSubscription(base, 'All', settings)).toBeNull()

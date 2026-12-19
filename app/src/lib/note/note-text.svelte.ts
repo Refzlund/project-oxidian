@@ -15,6 +15,8 @@ import type { NoteItem } from '#lib/native/contract.ts'
 export interface NoteTextView {
 	/** The text; undefined while it's asked for, or when the phone has none. */
 	readonly text: string | undefined
+	/** The text is the vault's copy, which couldn't be checked against the server's: it may be out of date. */
+	readonly stale: boolean
 }
 
 /**
@@ -23,7 +25,7 @@ export interface NoteTextView {
  * @param item - the note shown, read reactively (null while there is none)
  */
 export function noteTextOf(item: () => NoteItem | null | undefined): NoteTextView {
-	let asked = $state<{ fileId: string; text: string | undefined } | null>(null)
+	let asked = $state<{ fileId: string; text: string | undefined; stale: boolean } | null>(null)
 
 	$effect(() => {
 		const note = item()
@@ -32,12 +34,12 @@ export function noteTextOf(item: () => NoteItem | null | undefined): NoteTextVie
 		let current = true
 		call('noteText', { fileId }).then(
 			(answer) => {
-				if (current) asked = { fileId, text: answer.text ?? undefined }
+				if (current) asked = { fileId, text: answer.text ?? undefined, stale: answer.text !== null && answer.stale }
 			},
 			(error) => {
 				// REPORT: the screen shows the note without its text, as for a note the phone has none of.
 				console.error('[oxidian-companion] reading a note’s text failed', error)
-				if (current) asked = { fileId, text: undefined }
+				if (current) asked = { fileId, text: undefined, stale: false }
 			}
 		)
 		return () => {
@@ -51,6 +53,10 @@ export function noteTextOf(item: () => NoteItem | null | undefined): NoteTextVie
 			if (!note) return undefined
 			if (note.text !== undefined) return note.text
 			return asked?.fileId === note.fileId ? asked.text : undefined
+		},
+		get stale() {
+			const note = item()
+			return !!note && note.text === undefined && asked?.fileId === note.fileId && asked.stale
 		}
 	}
 }

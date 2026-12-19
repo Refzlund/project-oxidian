@@ -55,6 +55,7 @@ import { CalendarModel } from './model.svelte'
 import { layoutFor, ModeMemory } from './mode-memory'
 import { FLAG_FONT } from './flag-font'
 import { addToolbarButtons } from './toolbar-buttons'
+import { basesSortValue } from './bases-sort-value'
 import { hideGroupButton } from './group-button'
 import { openScheduleSidebar } from './schedule-sidebar'
 
@@ -220,7 +221,9 @@ export class CalendarBasesView extends BasesView {
 			path: result.file.path,
 			title: result.file.basename,
 			properties: this.app.metadataCache.getFileCache(result.file)?.frontmatter as Record<string, unknown> | undefined,
-			throughBases: (id: string) => result.getValue(id as BasesPropertyId)?.toString() ?? null
+			throughBases: (id: string) => result.getValue(id as BasesPropertyId)?.toString() ?? null,
+			// The Sort compares Bases' value of its kind (a number as a number), not its text: bases-sort-value.ts.
+			sortThroughBases: (id: string) => basesSortValue(result.getValue(id as BasesPropertyId))
 		}))
 		const setup = {
 			names: options.names,

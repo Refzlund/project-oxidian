@@ -162,6 +162,7 @@
 		<!-- The text starts with the frontmatter, so test what would be SHOWN: an event note with only properties drew an empty box. -->
 		{#if note.text && renderNote(note.text).length}
 			<section class="notes" aria-label="Notes">
+				{#if note.stale}<p class="stale">This is the copy in the vault on this phone: the server’s couldn’t be had, so it may be out of date.</p>{/if}
 				<NoteText text={note.text} />
 			</section>
 		{/if}
@@ -229,6 +230,11 @@
 		padding: 16px;
 		border-radius: var(--radius-m);
 		background: var(--surface);
+	}
+	.stale {
+		margin: 0 0 8px;
+		font-size: 13px;
+		color: var(--muted);
 	}
 	.actions {
 		display: flex;

@@ -42,6 +42,12 @@ export interface ViewNote<F> {
 	 * Absent: `answeredValue` (a formula from the properties as the server answered them, the path's file properties).
 	 */
 	throughBases?: (id: string) => string | null
+	/**
+	 * Bases' value of a file property or formula for the Sort, as a plain value of its kind: a number as a number, a
+	 * true/false as one, a date as its local ISO text, anything else as its text; null for none. So 2.25 sorts before
+	 * 2.5, as Obsidian sorts it. Absent: `throughBases`'s text, else `answeredSortValue` (the phone).
+	 */
+	sortThroughBases?: (id: string) => unknown
 }
 
 /**
@@ -198,6 +204,16 @@ export function answeredValue(properties: Record<string, unknown>, path: string,
 }
 
 /**
+ * @description As `answeredValue`, for a Sort: a formula keeps the kind the server sent it as (a number stays a number,
+ * so 2.25 sorts before 2.5 as Obsidian sorts it; a date is the local text the server sends), where `answeredValue`
+ * gives the text Bases prints.
+ */
+export function answeredSortValue(properties: Record<string, unknown>, path: string, id: string): unknown {
+	if (isFormulaId(id)) return Object.hasOwn(properties, id) ? properties[id] : null
+	return fileValue(path, id)
+}
+
+/**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
  * vault's (Settings → Calendar). A note property is read from the note itself, so a list gives its first
  * item; a file property or formula (`file.folder`) is read through Bases.
@@ -245,9 +261,11 @@ export function eventColor(settings: Pick<CalendarSettings, 'defaultColor'>, ent
  */
 export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: string | null): ViewEntry<F>[] {
 	const throughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => answeredValue(note.properties ?? {}, note.path, id))
+	// A Sort reads a value of its kind, a number as a number: Bases' (`sortThroughBases`), or the server's answer.
+	const sortedThroughBasesOf = (note: ViewNote<F>) => note.sortThroughBases ?? note.throughBases ?? ((id: string) => answeredSortValue(note.properties ?? {}, note.path, id))
 	const sortKeys = setup.sort ?? []
 	const limit = setup.limit ?? null
-	const kept = limit ? limitResults([...notes], sortKeys, limit, (note, keys) => sortValuesOf(keys, note.properties ?? {}, throughBasesOf(note))) : notes
+	const kept = limit ? limitResults([...notes], sortKeys, limit, (note, keys) => sortValuesOf(keys, note.properties ?? {}, sortedThroughBasesOf(note))) : notes
 	const entries: ViewEntry<F>[] = []
 	for (const note of kept) {
 		const name = nameOf(note.path)
@@ -269,7 +287,7 @@ export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, v
 			ruleReminders: setup.reminderRules.length ? remindersFor(setup.reminderRules, values) : []
 		}
 		// Only when the view has them, so an entry of a view without a Sort or Properties is as before.
-		if (sortKeys.length) entry.sort = { keys: sortKeys, values: sortValuesOf(sortKeys, properties, throughBases) }
+		if (sortKeys.length) entry.sort = { keys: sortKeys, values: sortValuesOf(sortKeys, properties, sortedThroughBasesOf(note)) }
 		const rows = setup.chosenProperties?.length ? propertyRows(setup.chosenProperties, properties, throughBases, setup.names) : []
 		if (rows.length) entry.propertyRows = rows
 		entries.push(withPattern(entry, setup.pattern, properties))

@@ -644,8 +644,10 @@ private fun sortValue(value: Any?): Any? = when (value) {
 /**
  * @description A note's value of each Sort key: a note property from the note's own properties, a file property
  * or formula through [throughBases].
+ * @param throughBases - Bases' value of a file property or formula: its text, or (the phone, [answeredSortValue]) a
+ *   formula as the server sent it, so a number stays a number; null (or the text `null`) for none
  */
-fun sortValuesOf(keys: List<SortKey>, properties: Map<String, Any?>, throughBases: (String) -> String?): List<Any?> = keys.map { key ->
+fun sortValuesOf(keys: List<SortKey>, properties: Map<String, Any?>, throughBases: (String) -> Any?): List<Any?> = keys.map { key ->
     if (!FILE_OR_FORMULA.matches(key.property)) sortValue(Props.get(properties, notePropertyOf(key.property) ?: key.property))
     else throughBases(key.property)?.takeIf { it != "null" }?.let(::sortValue)
 }
@@ -680,17 +682,24 @@ fun naturalCompare(a: String, b: String): Int {
     return Integer.signum(x.size - y.size)
 }
 
-/** @description Truth as Obsidian reads it for a true/false comparison. */
-private fun truthy(value: Any): Boolean = when (value) {
-    is Double -> value != 0.0
-    is Boolean -> value
-    else -> true
+/** @description A value's kind, for values of different kinds: true/false first, then numbers, then texts. */
+private fun kindOf(value: Any): Int = when (value) {
+    is Boolean -> 0
+    is Double -> 1
+    else -> 2
 }
 
-/** @description Two values neither of which is empty, ascending. */
-private fun compareValues(a: Any, b: Any): Int = when {
-    a is Double && b is Double -> a.compareTo(b).let(Integer::signum)
-    a is Boolean || b is Boolean -> (if (truthy(a)) 1 else 0) - (if (truthy(b)) 1 else 0)
+/**
+ * @description Two values neither of which is empty, ascending: by kind, then within a kind as Obsidian compares them,
+ * as view-sort.ts does. An order: Obsidian's own mix of kinds isn't one, and Java's TimSort may throw on that once
+ * a list holds 32 or more (view-sort.ts's section note).
+ * @returns -1, 0 or 1
+ */
+fun compareValues(a: Any, b: Any): Int = when {
+    kindOf(a) != kindOf(b) -> Integer.signum(kindOf(a) - kindOf(b))
+    // Not `compareTo`, which puts -0.0 before 0.0 where JavaScript's subtraction finds them equal.
+    a is Double && b is Double -> if (a < b) -1 else if (a > b) 1 else 0
+    a is Boolean && b is Boolean -> a.compareTo(b)
     else -> naturalCompare(jsString(a), jsString(b))
 }
 
@@ -890,6 +899,16 @@ fun answeredValue(properties: Map<String, Any?>, path: String, id: String): Stri
 }
 
 /**
+ * @description As [answeredValue], for a Sort: a formula keeps the kind the server sent it as (a number stays a number,
+ * so 2.25 sorts before 2.5 as Obsidian sorts it; a date is the local text the server sends), where [answeredValue]
+ * gives the text Bases prints.
+ */
+fun answeredSortValue(properties: Map<String, Any?>, path: String, id: String): Any? {
+    if (isFormulaId(id)) return properties[id]
+    return fileValue(path, id)
+}
+
+/**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
  * vault's. A note property is read from the note; anything else through [throughBases].
  * @param colorBy - the view's Colour by; null for the vault's
@@ -925,8 +944,10 @@ fun <F> eventColor(settings: CalendarSettings, entry: ViewEntry<F>): String =
  */
 fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: String?): List<ViewEntry<F>> {
     val throughBasesOf = { note: ViewNote<F> -> note.throughBases ?: { id: String -> answeredValue(note.properties ?: emptyMap(), note.path, id) } }
+    // A Sort reads a formula as the server sent it, a number as a number ([answeredSortValue]).
+    val sortedThroughBasesOf: (ViewNote<F>) -> (String) -> Any? = { note -> note.throughBases ?: { id -> answeredSortValue(note.properties ?: emptyMap(), note.path, id) } }
     val limit = setup.limit
-    val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), throughBasesOf(note)) } else notes
+    val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), sortedThroughBasesOf(note)) } else notes
     val entries = ArrayList<ViewEntry<F>>()
     for (note in kept) {
         val name = nameOf(note.path)
@@ -945,7 +966,7 @@ fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy
             colorValue = viewColorValue(setup.colorBy, vaultColorBy, properties, throughBases),
             style = if (setup.styles.isNotEmpty()) styleFor(setup.styles, values) else null,
             ruleReminders = if (setup.reminderRules.isNotEmpty()) remindersFor(setup.reminderRules, values) else emptyList(),
-            sort = if (setup.sort.isNotEmpty()) EntrySort(setup.sort, sortValuesOf(setup.sort, properties, throughBases)) else null,
+            sort = if (setup.sort.isNotEmpty()) EntrySort(setup.sort, sortValuesOf(setup.sort, properties, sortedThroughBasesOf(note))) else null,
         )
         entries.add(withPattern(entry, setup.pattern, properties))
     }
@@ -988,6 +1009,11 @@ data class ViewSubscription(
      * [props]: a server that knows the base (0.1.36+) answers them in each note's properties ([answeredValue]).
      */
     val formulas: List<String> = emptyList(),
+    /**
+     * Of [props], those asked for only because the view's chosen Properties show them (nothing else reads them): the
+     * least needed, so the app asks for them last when the server's 50 properties can't hold all (SubSpecs.kt).
+     */
+    val shown: List<String> = emptyList(),
 )
 
 /**
@@ -1039,9 +1065,12 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
     else if (colorBy == null && !vaultColorBy.isNullOrEmpty()) add(vaultColorBy)
     for (key in setup.sort) addId(key.property)
     // A chosen property the phone can't read just isn't shown on the event's page: nothing to warn about.
+    val shown = ArrayList<String>()
     for (id in setup.chosen) {
-        val note = notePropertyOf(id)
-        if (note != null) add(note) else if (isFormulaId(id)) addFormula(id)
+        val name = notePropertyOf(id) ?: id.takeIf(::isFormulaId) ?: continue
+        if (name.isEmpty() || props.any { it.lowercase(Locale.ROOT) == name.lowercase(Locale.ROOT) }) continue
+        shown.add(name)
+        if (isFormulaId(name)) addFormula(name) else add(name)
     }
 
     return ViewSubscription(
@@ -1054,5 +1083,6 @@ fun viewSubscription(base: Any?, viewName: String, vaultNames: Map<Field, List<S
         limit = setup.limit,
         bringIn = options.includes,
         formulas = formulas,
+        shown = shown,
     )
 }

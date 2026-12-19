@@ -2079,7 +2079,8 @@
 				"bringIn": [],
 				"formulas": [
 					"formula.age"
-				]
+				],
+				"shown": []
 			},
 			"notes": [
 				{
@@ -2895,6 +2896,9 @@
 				"limit": 5,
 				"formulas": [
 					"formula.score"
+				],
+				"shown": [
+					"Owner"
 				]
 			},
 			"entries": [
@@ -3115,6 +3119,1178 @@
 				"Calendar/B.md",
 				"Calendar/A.md",
 				"Calendar/C.md"
+			]
+		},
+		{
+			"name": "sort over mixed kinds, 40 notes at one moment: true/false first (false before true), then numbers by size, then texts with numbers by size, a note without the value last; an order a JVM sort accepts (Obsidian’s own mix of kinds is not one)",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Mixed",
+						"sort": [
+							{
+								"property": "Priority",
+								"direction": "ASC"
+							}
+						]
+					}
+				]
+			},
+			"view": "Mixed",
+			"mode": "month",
+			"notes": [
+				{
+					"path": "Calendar/N01.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N02.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 5
+					}
+				},
+				{
+					"path": "Calendar/N03.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "abc"
+					}
+				},
+				{
+					"path": "Calendar/N04.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": false
+					}
+				},
+				{
+					"path": "Calendar/N05.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2.5
+					}
+				},
+				{
+					"path": "Calendar/N06.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 10"
+					}
+				},
+				{
+					"path": "Calendar/N07.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": -3
+					}
+				},
+				{
+					"path": "Calendar/N08.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N09.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 9"
+					}
+				},
+				{
+					"path": "Calendar/N10.md",
+					"properties": {
+						"Start": "2026-12-15T09:00"
+					}
+				},
+				{
+					"path": "Calendar/N11.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N12.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 5
+					}
+				},
+				{
+					"path": "Calendar/N13.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "abc"
+					}
+				},
+				{
+					"path": "Calendar/N14.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": false
+					}
+				},
+				{
+					"path": "Calendar/N15.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2.5
+					}
+				},
+				{
+					"path": "Calendar/N16.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 10"
+					}
+				},
+				{
+					"path": "Calendar/N17.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": -3
+					}
+				},
+				{
+					"path": "Calendar/N18.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N19.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 9"
+					}
+				},
+				{
+					"path": "Calendar/N20.md",
+					"properties": {
+						"Start": "2026-12-15T09:00"
+					}
+				},
+				{
+					"path": "Calendar/N21.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N22.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 5
+					}
+				},
+				{
+					"path": "Calendar/N23.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "abc"
+					}
+				},
+				{
+					"path": "Calendar/N24.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": false
+					}
+				},
+				{
+					"path": "Calendar/N25.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2.5
+					}
+				},
+				{
+					"path": "Calendar/N26.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 10"
+					}
+				},
+				{
+					"path": "Calendar/N27.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": -3
+					}
+				},
+				{
+					"path": "Calendar/N28.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N29.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 9"
+					}
+				},
+				{
+					"path": "Calendar/N30.md",
+					"properties": {
+						"Start": "2026-12-15T09:00"
+					}
+				},
+				{
+					"path": "Calendar/N31.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N32.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 5
+					}
+				},
+				{
+					"path": "Calendar/N33.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "abc"
+					}
+				},
+				{
+					"path": "Calendar/N34.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": false
+					}
+				},
+				{
+					"path": "Calendar/N35.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": 2.5
+					}
+				},
+				{
+					"path": "Calendar/N36.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 10"
+					}
+				},
+				{
+					"path": "Calendar/N37.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": -3
+					}
+				},
+				{
+					"path": "Calendar/N38.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": true
+					}
+				},
+				{
+					"path": "Calendar/N39.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"Priority": "Room 9"
+					}
+				},
+				{
+					"path": "Calendar/N40.md",
+					"properties": {
+						"Start": "2026-12-15T09:00"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"sorted": [
+				"Calendar/N04.md",
+				"Calendar/N14.md",
+				"Calendar/N24.md",
+				"Calendar/N34.md",
+				"Calendar/N01.md",
+				"Calendar/N08.md",
+				"Calendar/N11.md",
+				"Calendar/N18.md",
+				"Calendar/N21.md",
+				"Calendar/N28.md",
+				"Calendar/N31.md",
+				"Calendar/N38.md",
+				"Calendar/N07.md",
+				"Calendar/N17.md",
+				"Calendar/N27.md",
+				"Calendar/N37.md",
+				"Calendar/N05.md",
+				"Calendar/N15.md",
+				"Calendar/N25.md",
+				"Calendar/N35.md",
+				"Calendar/N02.md",
+				"Calendar/N12.md",
+				"Calendar/N22.md",
+				"Calendar/N32.md",
+				"Calendar/N03.md",
+				"Calendar/N13.md",
+				"Calendar/N23.md",
+				"Calendar/N33.md",
+				"Calendar/N09.md",
+				"Calendar/N19.md",
+				"Calendar/N29.md",
+				"Calendar/N39.md",
+				"Calendar/N06.md",
+				"Calendar/N16.md",
+				"Calendar/N26.md",
+				"Calendar/N36.md",
+				"Calendar/N10.md",
+				"Calendar/N20.md",
+				"Calendar/N30.md",
+				"Calendar/N40.md"
+			],
+			"entries": [
+				{
+					"path": "Calendar/N01.md",
+					"title": "N01",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N02.md",
+					"title": "N02",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N03.md",
+					"title": "N03",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N04.md",
+					"title": "N04",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N05.md",
+					"title": "N05",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N06.md",
+					"title": "N06",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N07.md",
+					"title": "N07",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N08.md",
+					"title": "N08",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N09.md",
+					"title": "N09",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N10.md",
+					"title": "N10",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N11.md",
+					"title": "N11",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N12.md",
+					"title": "N12",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N13.md",
+					"title": "N13",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N14.md",
+					"title": "N14",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N15.md",
+					"title": "N15",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N16.md",
+					"title": "N16",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N17.md",
+					"title": "N17",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N18.md",
+					"title": "N18",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N19.md",
+					"title": "N19",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N20.md",
+					"title": "N20",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N21.md",
+					"title": "N21",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N22.md",
+					"title": "N22",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N23.md",
+					"title": "N23",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N24.md",
+					"title": "N24",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N25.md",
+					"title": "N25",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N26.md",
+					"title": "N26",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N27.md",
+					"title": "N27",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N28.md",
+					"title": "N28",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N29.md",
+					"title": "N29",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N30.md",
+					"title": "N30",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N31.md",
+					"title": "N31",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N32.md",
+					"title": "N32",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N33.md",
+					"title": "N33",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N34.md",
+					"title": "N34",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N35.md",
+					"title": "N35",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N36.md",
+					"title": "N36",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N37.md",
+					"title": "N37",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N38.md",
+					"title": "N38",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N39.md",
+					"title": "N39",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/N40.md",
+					"title": "N40",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				}
+			]
+		},
+		{
+			"name": "sort by formulas as the server sends them (0.1.36+): a number as a number, so 2.25 comes before 2.5 (as text it would not); a date formula is the local text the server sends; a note without the value last",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Scored",
+						"sort": [
+							{
+								"property": "formula.score",
+								"direction": "ASC"
+							},
+							{
+								"property": "formula.due",
+								"direction": "DESC"
+							}
+						]
+					}
+				]
+			},
+			"view": "Scored",
+			"mode": "month",
+			"notes": [
+				{
+					"path": "Calendar/A.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-20",
+						"formula.score": 2.5
+					}
+				},
+				{
+					"path": "Calendar/B.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-03",
+						"formula.score": 2.25
+					}
+				},
+				{
+					"path": "Calendar/C.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-01",
+						"formula.score": 10
+					}
+				},
+				{
+					"path": "Calendar/D.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-09",
+						"formula.score": -1
+					}
+				},
+				{
+					"path": "Calendar/E.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-31",
+						"formula.score": 2.5
+					}
+				},
+				{
+					"path": "Calendar/F.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-10"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"subscription": {
+				"formulas": [
+					"formula.score",
+					"formula.due"
+				],
+				"unsupported": []
+			},
+			"sorted": [
+				"Calendar/D.md",
+				"Calendar/B.md",
+				"Calendar/E.md",
+				"Calendar/A.md",
+				"Calendar/C.md",
+				"Calendar/F.md"
+			],
+			"entries": [
+				{
+					"path": "Calendar/A.md",
+					"title": "A",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/B.md",
+					"title": "B",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/C.md",
+					"title": "C",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/D.md",
+					"title": "D",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/E.md",
+					"title": "E",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/F.md",
+					"title": "F",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				}
 			]
 		}
 	],

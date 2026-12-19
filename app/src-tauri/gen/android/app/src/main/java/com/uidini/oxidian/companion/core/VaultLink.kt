@@ -39,6 +39,9 @@ import org.json.JSONObject
 	  of (a placeholder, a deletion, an edit in Obsidian here), and any of those reads as `Changed`, which fetches
 	  the subscription whole again. An event's text then stands by its body and time (`hasBody`,
 	  `vaultCopyIsCurrent`), and an edit to it made elsewhere shows once Obsidian on this phone has synced it.
+	→ GOTCHA: a fetch of a note's text is tried once per fingerprint (`TEXT_TRIED_KEY`). The server sends no text
+	  past 64 K characters (256 K for an Ink note) yet fingerprints up to a million, and the phone reads no vault
+	  file past 512 KB, so "fetch until it matches" would never end: each fetch would ask for the next.
 */
 
 /**
@@ -59,6 +62,15 @@ const val IN_VAULT_KEY = "inVault"
 
 /** The state key saying whether the server sends text fingerprints (`hashesAnswered`); absent: not known yet. */
 const val TEXT_HASHES_KEY = "textHashes"
+
+/**
+ * The item key holding the fingerprint (`TEXT_HASH_KEY`, or `IN_VAULT_KEY` from an older server) for which a fetch
+ * of the note's text was tried and didn't bring it: the server sends no text that long (64 K characters, 256 K for an Ink
+ * note, while it fingerprints up to a million), refused the fetch, or the vault's file is too big to read
+ * here. Not tried again for that fingerprint: otherwise each fetch would ask for the next, endlessly (`storedText`).
+ * The server's next version of the note comes without it, so a change is tried once more.
+ */
+const val TEXT_TRIED_KEY = "textTried"
 
 /** Whether the linked folder can be read for texts now (contract `VaultLink.state`). */
 enum class LinkState(
@@ -173,15 +185,45 @@ fun hashesAnswered(items: JSONArray): Boolean? {
 }
 
 /**
- * @description The paths of the items (server fingerprints) whose text the vault doesn't hold as the server does, and
- * that hold none of their own: the server's texts to fetch and keep (`withServerTexts`).
+ * @description The paths of the items (server fingerprints) whose text the vault doesn't hold as the server does, that
+ * hold none of their own, and whose fingerprint no fetch has been tried for (`TEXT_TRIED_KEY`): the server's texts to
+ * fetch and keep (`withServerTexts`).
  * @param items - an Ink or Note widget subscription's items
  * @param vault - the fingerprint of the vault's copy of each path read (missing: the vault lacks it)
  */
 fun textsToFetch(items: JSONArray, vault: Map<String, String>): List<String> =
     (0 until items.length()).mapNotNull { items.optJSONObject(it) }
-        .filter { it.str("text") == null && it.str(TEXT_HASH_KEY) != null && vault[it.str("path")] != it.str(TEXT_HASH_KEY) }
+        .filter { it.str("text") == null && it.str(TEXT_HASH_KEY) != null && vault[it.str("path")] != it.str(TEXT_HASH_KEY) && !wasTried(it) }
         .mapNotNull { it.str("path") }.distinct()
+
+/**
+ * @description Items with each one at `paths` that reads its text from the vault marked as tried for its fingerprint
+ * (`TEXT_TRIED_KEY`): a fetch of its text was made and didn't bring it, so none is asked again until the fingerprint
+ * changes.
+ * @param paths - the paths a fetch was tried for and brought no text
+ * @returns new items, and whether any changed
+ */
+fun markTried(items: JSONArray, paths: Collection<String>): Pair<JSONArray, Boolean> {
+    val out = JSONArray()
+    var changed = false
+    for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        val fingerprint = vaultFingerprint(item)
+        if (fingerprint != null && item.str("path") in paths && item.str(TEXT_TRIED_KEY) != fingerprint) {
+            out.put(item.copy().put(TEXT_TRIED_KEY, fingerprint))
+            changed = true
+        } else {
+            out.put(item)
+        }
+    }
+    return out to changed
+}
+
+/** @description The fingerprint an item without a text of its own is read from the vault by; null for none. */
+private fun vaultFingerprint(item: JSONObject): String? = if (item.has("text")) null else item.str(TEXT_HASH_KEY) ?: item.str(IN_VAULT_KEY)
+
+/** @description Whether a fetch of an item's text was already tried for its current fingerprint (`markTried`). */
+private fun wasTried(item: JSONObject): Boolean = item.str(TEXT_TRIED_KEY)?.let { it == vaultFingerprint(item) } == true
 
 /**
  * @description Items given the server's texts where they hold none and the vault doesn't hold the server's version
@@ -196,7 +238,7 @@ fun withServerTexts(items: JSONArray, texts: Map<String, String>): Pair<JSONArra
         val item = items.optJSONObject(i) ?: continue
         val text = item.str("path")?.let(texts::get)
         if (text != null && item.str("text") == null && item.has(TEXT_HASH_KEY)) {
-            out.put(item.copy().put("text", text))
+            out.put(item.copy().put("text", text).apply { remove(TEXT_TRIED_KEY) })
             changed = true
         } else {
             out.put(item)
@@ -219,6 +261,47 @@ fun markDeduped(record: JSONObject): JSONObject {
     val any = (0 until items.length()).any { items.optJSONObject(it)?.has(IN_VAULT_KEY) == true }
     if (any) record.put(DEDUPED_KEY, true) else record.remove(DEDUPED_KEY)
     return record
+}
+
+/** A stored item's text as a widget shows it, and whether to ask for a fetch that would bring it. */
+data class StoredText(
+    /** The text: the item's own, or the vault's copy while it is the server's version; null for none. */
+    val text: String?,
+    /** No text, and none was tried for the item's fingerprint yet (`TEXT_TRIED_KEY`): a fetch may bring it. */
+    val fetch: Boolean,
+)
+
+/**
+ * @description A stored Ink or Note widget item's text: its own, else the vault's copy while it is the server's version
+ * (`inVault`). When it isn't, there is no text, and a fetch is asked for only if none was tried for this fingerprint.
+ * @param copy - reads the vault's file at the item's path (only for an item reading its text from there); null when
+ *   the vault lacks it or can't be read
+ */
+fun storedText(item: JSONObject, copy: () -> VaultText?): StoredText {
+    item.str("text")?.let { return StoredText(it, fetch = false) }
+    if (vaultFingerprint(item) == null) return StoredText(null, fetch = false)
+    return when (val held = inVault(item, copy())) {
+        is InVault.Same -> StoredText(held.text, fetch = false)
+        InVault.Changed -> StoredText(null, fetch = !wasTried(item))
+        InVault.NotMarked -> StoredText(null, fetch = false)
+    }
+}
+
+/**
+ * @description Whether a subscription's texts are kept only where the vault on this phone doesn't hold them: the Ink
+ * notes' and Note widgets' while it is linked. The calendar's and views' come without texts then.
+ */
+fun dedupesTexts(subId: String, linked: Boolean): Boolean = linked && (subId == INK_SUB || subId.startsWith(NOTE_SUB_PREFIX))
+
+/**
+ * @description A fetched answer's items as they are stored: for a subscription that dedupes (`dedupesTexts`), each text
+ * the vault holds exactly left out (`dedupedItems`); otherwise as they came.
+ * @param vaultTexts - the vault's text of each of these paths it holds (a path left out: it doesn't)
+ */
+fun itemsToStore(subId: String, linked: Boolean, items: JSONArray, vaultTexts: (List<String>) -> Map<String, String>): JSONArray {
+    if (!dedupesTexts(subId, linked)) return items
+    val copies = vaultTexts(pathsWithText(items))
+    return if (copies.isEmpty()) items else dedupedItems(items, copies)
 }
 
 /** What the vault's file says about a stored item, for its text. */
@@ -279,13 +362,16 @@ fun vaultCopyIsCurrent(vaultModified: Long, serverMtime: Long?): Boolean = serve
 
 /**
  * @description Whether a note has anything after its properties: a placeholder ("On demand", not downloaded here) has
- * only its frontmatter, as does a note that is only properties; only the server can tell them apart.
+ * only its frontmatter, as does a note that is only properties; only the server can tell them apart. Frontmatter as
+ * Obsidian finds it (NoteLines.kt `noteLines`, packages/metadata): only when the first line is exactly `---` (one
+ * BOM dropped), closed by the first later line that STARTS with `---`, whose rest is body; `...` never closes it,
+ * and with no closing line the whole note is body.
  */
 fun hasBody(text: String): Boolean {
     val lines = text.split('\n')
-    if (lines.firstOrNull()?.removeSuffix("\r") != "---") return text.isNotBlank()
-    val end = (1 until lines.size).firstOrNull { lines[it].removeSuffix("\r").let { l -> l == "---" || l == "..." } } ?: return true
-    return lines.drop(end + 1).any { it.isNotBlank() }
+    if (lines.firstOrNull()?.removeSuffix("\r")?.removePrefix("\uFEFF") != "---") return text.isNotBlank()
+    val end = (1 until lines.size).firstOrNull { lines[it].startsWith("---") } ?: return true
+    return lines[end].removePrefix("---").isNotBlank() || lines.drop(end + 1).any { it.isNotBlank() }
 }
 
 /**

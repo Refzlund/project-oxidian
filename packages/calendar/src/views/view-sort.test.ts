@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readCalendarSettings } from '../calendars'
 import { readViewSetup, viewEntries, type ViewNote } from './view-entries'
-import { compareEntrySort, compareSorted, limitResults, naturalCompare, readLimit, readSort, sortValuesOf, type SortKey } from './view-sort'
+import { compareEntrySort, compareSorted, compareValues, limitResults, naturalCompare, readLimit, readSort, sortValuesOf, type SortKey } from './view-sort'
 
 /** A note as the phone has it: its path and its properties as JSON, the path as its handle. */
 const note = (path: string, properties: Record<string, unknown> | null): ViewNote<string> => ({ file: path, path, properties })
@@ -125,5 +125,35 @@ describe('a Limit keeps the first results in the Sort’s order', () => {
 		expect(entries).toHaveLength(1)
 		expect(entries[0].sort).toBeUndefined()
 		expect(entries[0].propertyRows).toBeUndefined()
+	})
+})
+
+describe('the comparison is an order, whatever kinds a property mixes', () => {
+	/** Values of every kind, with the pairs Obsidian's own comparison gets wrong (true against 5 and "abc"). */
+	const values = [true, false, 0, 5, -3, 2.5, -0, 'abc', 'Abc', 'Room 9', 'Room 10', '5', '007', 'café', 'cafe']
+	// `|| 0`: -0 and 0 are the same answer to a sort, not to toEqual.
+	const sign = (a: (typeof values)[number], b: (typeof values)[number]) => Math.sign(compareValues(a, b)) || 0
+
+	test('each pair compares the opposite way round, and every chain of three agrees', () => {
+		for (const a of values) {
+			for (const b of values) {
+				expect([a, b, sign(a, b) + sign(b, a)]).toEqual([a, b, 0])
+				for (const c of values) {
+					if (sign(a, b) <= 0 && sign(b, c) <= 0) expect([a, b, c, sign(a, c) <= 0]).toEqual([a, b, c, true])
+					if (sign(a, b) === 0 && sign(b, c) === 0) expect([a, b, c, sign(a, c)]).toEqual([a, b, c, 0])
+				}
+			}
+		}
+	})
+
+	test('kinds come first: true/false, then numbers, then texts; within a kind as Obsidian compares', () => {
+		expect(sign(false, true)).toBe(-1)
+		expect(sign(true, -3)).toBe(-1)
+		expect(sign(5, 'abc')).toBe(-1)
+		expect(sign(5, '5')).toBe(-1)
+		expect(sign(-3, 2.5)).toBe(-1)
+		expect(sign('Room 9', 'Room 10')).toBe(-1)
+		expect(sign('abc', 'Abc')).toBe(0)
+		expect(sign(0, -0)).toBe(0)
 	})
 })

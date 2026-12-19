@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { inkPoint, type StrokeElement } from '@oxidian/drawing'
-import { boardFit, cellAt, dayShape, fromBoard, inkCommands, layoutCells, strokeHit, strokeInLasso, toBoard, type BoardStroke } from './board'
+import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke } from './board'
 import { strokeFrom } from './stroke'
 
 const stroke = (id: string, x: number, y: number): StrokeElement => strokeFrom([inkPoint(x, y, 0.5), inkPoint(x + 10, y + 5, 0.5), inkPoint(x + 20, y, 0.5)], { id, size: 2, stroke: 'default', pressure: false })
@@ -72,6 +72,31 @@ describe('what Save sends', () => {
 			{ t: 'ink', day: '2026-12-10', remove: ['b'] },
 			{ t: 'ink', day: '2026-12-12', height: 120, add: [b] }
 		])
+	})
+})
+
+describe('an Ink note that came without its text (the vault on the phone is behind)', () => {
+	const entry = (fileId: string, day: string, ink: boolean, text?: string) => ({ event: { ink, start: day }, item: text === undefined ? { fileId } : { fileId, text } })
+
+	test('is waiting; an Ink note with its text, or another note, is not', () => {
+		const entries = [entry('w', '2026-12-10', true), entry('t', '2026-12-11', true, 'x'), entry('e', '2026-12-12', false)]
+		expect(inkWaiting(entries)).toEqual([{ fileId: 'w', day: '2026-12-10' }])
+	})
+
+	test('once loaded, its writing is part of every step, so Save sends nothing for it and undo never takes it away', () => {
+		const a = stroke('a', 0, 0)
+		const original = new Map<string, BoardStroke>([['a', { day: '2026-12-10', el: a }]])
+		const drawn = new Map(original).set('n', { day: '2026-12-11', el: stroke('n', 5, 5) })
+		const loaded = [stroke('old', 1, 1)]
+		const next = withDayLoaded({ original, strokes: drawn, undo: [original], redo: [] }, '2026-12-12', loaded)
+		expect(next.strokes.get('old')).toEqual({ day: '2026-12-12', el: loaded[0] })
+		// Only the new stroke is sent: the loaded day's writing was there all along.
+		expect(inkCommands(next.original, next.strokes, () => 160, () => true)).toEqual([{ t: 'ink', day: '2026-12-11', add: [drawn.get('n')!.el] }])
+		// Undoing back to the start is the original itself: nothing to save.
+		expect(next.undo[0]).toBe(next.original)
+		expect(inkCommands(next.original, next.undo[0], () => 160, () => true)).toEqual([])
+		// What was given isn't changed.
+		expect(original.has('old')).toBe(false)
 	})
 })
 
