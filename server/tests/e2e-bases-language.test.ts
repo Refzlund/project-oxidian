@@ -182,9 +182,6 @@ test("one person's subscriptions share their work on each edit, however many the
 	const subs = world.server.core(arthur.info.vault).subs;
 	const leaf = '"a".repeat(3000).split("").length > 0';
 	const filter = { and: ['file.inFolder("Calendar")', leaf] };
-	// Her earlier subscription reads Lunch's For, a link: that reads the note's text (5 000 units). Out of the way,
-	// so these two are all the work her subscriptions do on Lunch's edit.
-	await subscribe({ id: 'zed-born', filter: 'file.inFolder("Nowhere")', lenient: true }, basia);
 	await subscribe({ id: 'share-1', filter, lenient: true }, basia);
 	await subscribe({ id: 'share-2', filter, lenient: true }, basia);
 	const before = subs.touchWork;
@@ -200,16 +197,16 @@ test("one person's subscriptions share their work on each edit, however many the
 	expect(skipped.filter((s) => s.includes(leaf)).length).toBe(1);
 });
 
-test("a note's text is loaded once in a batch, however many of a person's subscriptions read its link property", async () => {
+test("a note's text is loaded once in a batch, however many of a person's subscriptions read its links", async () => {
 	const subs = world.server.core(arthur.info.vault).subs;
 	// Her earlier subscriptions out of the way, so these two are all the work hers do on Lunch's edit.
 	for (const id of ['share-1', 'share-2']) await subscribe({ id, filter: 'file.inFolder("Nowhere")', lenient: true }, basia);
-	const leaf = 'For == link("Someone Else")';
+	const leaf = '!file.links.isEmpty()';
 	const filter = { and: ['file.inFolder("Calendar")', leaf] };
 	await subscribe({ id: 'link-1', filter, lenient: true }, basia);
 	await subscribe({ id: 'link-2', filter, lenient: true }, basia);
 	const before = subs.touchWork;
-	// Reading Lunch's For loads its text (5 000 units, to check its quotes): room for that once, not twice.
+	// Reading Lunch's links loads its text (5 000 units, to check they read alike): room for that once, not twice.
 	subs.touchWork = 8000;
 	try {
 		arthur.fs.put('Calendar/Lunch.md', note({ Title: 'Lunch', For: '"[[Someone Else]]"', Start: '2026-12-21T12:00', Room: 'C' }));
@@ -219,23 +216,28 @@ test("a note's text is loaded once in a batch, however many of a person's subscr
 	}
 	for (const id of ['link-1', 'link-2']) {
 		const a = (await call(basia, `subscriptions/${id}`)) as Answer;
-		expect({ id, items: paths(a), skipped: a.skipped }).toEqual({ id, items: ['Calendar/Lunch.md'], skipped: [] });
+		expect({ id, items: paths(a).sort(), skipped: a.skipped }).toEqual({ id, items: ['Calendar/Dinner.md', 'Calendar/Lunch.md'], skipped: [] });
 	}
 });
 
-test('a link property written without quotes, as the server reads it: YAML reads a list in a list, so skipped', async () => {
-	// The server's parser keeps an unquoted `[[x]]` as the text `[[x]]`, a link to it; Obsidian's YAML, a list.
+test('a link property written without quotes: a list in a list to both readers, compared as Obsidian compares it', async () => {
+	// YAML reads `For: [[Zed Person]]` as a list holding a list holding the text `Zed Person`, as Obsidian does.
 	arthur.fs.put('Plain/Unquoted.md', note({ For: '[[Zed Person]]' }));
 	arthur.fs.put('Plain/Quoted.md', note({ For: '"[[Zed Person]]"' }));
 	await world.settle();
-	const leaf = 'For == link("Zed Person")';
-	const a = await subscribe({ id: 'unquoted', filter: { and: ['file.inFolder("Plain")', leaf] }, lenient: true });
-	expect({ items: paths(a).sort(), skipped: a.skipped }).toEqual({ items: ['Plain/Quoted.md', 'Plain/Unquoted.md'], skipped: [leaf] });
-	const links = await subscribe({ id: 'unquoted-links', filter: { and: ['file.inFolder("Plain")', 'file.hasLink("Zed Person")'] }, lenient: true });
-	expect({ items: paths(links).sort(), skipped: links.skipped }).toEqual({ items: ['Plain/Quoted.md', 'Plain/Unquoted.md'], skipped: ['file.hasLink("Zed Person")'] });
-	// Quoted alone, both are answered.
-	arthur.fs.put('Plain/Unquoted.md', note({ For: '"[[Someone Else]]"' }));
+	const run = async (id: string, leaf: string) => {
+		const a = await subscribe({ id, filter: { and: ['file.inFolder("Plain")', leaf] }, lenient: true });
+		return { items: paths(a).sort(), skipped: a.skipped };
+	};
+	// A one-item list compares its item, twice down: the text `Zed Person` equals a link written `Zed Person`.
+	expect(await run('unquoted', 'For == link("Zed Person")')).toEqual({ items: ['Plain/Quoted.md', 'Plain/Unquoted.md'], skipped: [] });
+	// A text and a link compare by what the link is written as; two links by the file they lead to.
+	expect(await run('unquoted-path', 'For == link("People/Zed Person")')).toEqual({ items: ['Plain/Quoted.md'], skipped: [] });
+	// No text in the list is one whole `[[…]]`: no link, for either reader.
+	expect(await run('unquoted-links', 'file.hasLink("Zed Person")')).toEqual({ items: ['Plain/Quoted.md'], skipped: [] });
+	// An edit is read afresh: what one batch read of a file isn't kept for the next.
+	expect(await run('plain-linked', '!file.links.isEmpty()')).toEqual({ items: ['Plain/Quoted.md'], skipped: [] });
+	arthur.fs.put('Plain/Quoted.md', note({ For: 'Zed' }));
 	await world.settle();
-	const after = await subscribe({ id: 'unquoted', filter: { and: ['file.inFolder("Plain")', leaf] }, lenient: true });
-	expect({ items: paths(after), skipped: after.skipped }).toEqual({ items: ['Plain/Quoted.md'], skipped: [] });
+	expect(paths((await call(arthur, 'subscriptions/plain-linked')) as Answer)).toEqual([]);
 });

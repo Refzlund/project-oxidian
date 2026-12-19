@@ -573,50 +573,19 @@ describe('the filter that started this: For != link("Malte Arthur Refslund", "Ar
 	test('Malte deleted: both links lead nowhere, and their texts are alike, so it is left out', () => {
 		expect(shown('[[Malte Arthur Refslund]]', vaultOf([BARBARA]))).toEqual({ value: false, thrown: [] });
 	});
-	test('a list holding [[x]] without quotes is in doubt as a whole: joined, copied or compared raw too', () => {
-		const props = { For: ['[[Malte Arthur Refslund]]'], Also: ['[[Malte Arthur Refslund]]'], Title: 'Tea' };
-		const text = '---\nFor:\n  - [[Malte Arthur Refslund]]\nAlso: ["[[Malte Arthur Refslund]]"]\nTitle: Tea\n---\n';
-		const at = file('Calendar/Event.md', { properties: props }, { text: () => text });
-		const sources = [
-			'note.For.join(",") != "[[Malte Arthur Refslund]]"',
-			'note.For.toString() != "[[Malte Arthur Refslund]]"',
-			'note.For.flat().contains("Malte Arthur Refslund")',
-			'note.For.slice(0)[0] != "[[Malte Arthur Refslund]]"',
-			'note.For != note.Also',
-			'note.toString().length > 0',
-			// `values()` gives the values raw, as Obsidian's does: checked all the same.
-			'note.values().join(",") != "[[Malte Arthur Refslund]]"',
-			'file.properties.values()[0] != "[[Malte Arthur Refslund]]"'
-		];
-		for (const source of sources) expect({ source, got: value(source, { at }) }).toEqual({ source, got: 'unsure' });
-		// Inside a map in a list too, which a copy (`slice`) would otherwise type plainly.
-		const inMap = file('Calendar/Event.md', { properties: { For: [{ who: '[[Barbara]]' }] } }, { text: () => '---\nFor:\n  - who: [[Barbara]]\n---\n' });
-		expect(value('note.For.slice(0)[0].toString()', { at: inMap })).toBe('unsure');
-		// A property without `[[` in it is answered, and every value of a note whose `[[` are in quotes.
-		expect(value('note.Title', { at })).toBe('String:Tea');
-		expect(value('note.values().length', { at: DINNER })).toBe('Number:18');
-		const ctx = { now: NOW, zoneOffset: 60, vault: VAULT, formulas: { joined: 'note.For.join(", ")' }, this: FAMILY_BASE };
-		expect(formulaValues(['joined'], at, ctx)).toEqual({ values: { joined: null }, unsure: ['joined'] });
-		// Quoted, but in a frontmatter the two find apart (`...` closes it for the server only): unsure as well.
-		const apart = file('Calendar/Event.md', { properties: { For: ['[[Malte Arthur Refslund]]'] } }, { text: () => '---\nFor: ["[[Malte Arthur Refslund]]"]\n...\n' });
-		expect(value('note.For.length != 1', { at: apart })).toBe('unsure');
-		// Two BOMs: the server's parser skips both, Obsidian one, and then finds no frontmatter.
-		const boms = file('Calendar/Event.md', { properties: { For: '[[Malte Arthur Refslund]]' } }, { text: () => '\uFEFF\uFEFF---\nFor: "[[Malte Arthur Refslund]]"\n---\n' });
-		expect(value('note.For', { at: boms })).toBe('unsure');
-	});
-	test("For written without quotes: a list in a list to YAML, a link to the server's parser, so unsure", () => {
-		// The facts as the server's parser reads each text (packages/metadata keeps an unquoted `[[x]]` as text).
-		const written = (fm: string, For: unknown) => file('Calendar/Event.md', { properties: { For } }, { text: () => `---\n${fm}\n---\n` });
-		const run = (at: FilterFile) => matchesLenient(ast.value, at, { now: NOW, zoneOffset: 60, vault: VAULT });
-		expect(run(written('For: [[Malte Arthur Refslund]]', '[[Malte Arthur Refslund]]'))).toEqual({ value: true, thrown: [leaf] });
-		expect(run(written('For:\n  - [[Malte Arthur Refslund]]', ['[[Malte Arthur Refslund]]']))).toEqual({ value: true, thrown: [leaf] });
-		expect(run(written('For: [ [[Barbara]] ]', ['[[Barbara]]']))).toEqual({ value: true, thrown: [leaf] });
-		// In quotes, single or double, it is text to both, and answered.
-		expect(run(written("For: '[[Malte Arthur Refslund]]'", '[[Malte Arthur Refslund]]'))).toEqual({ value: false, thrown: [] });
-		expect(run(written('For: ["[[Barbara]]"]', ['[[Barbara]]']))).toEqual({ value: true, thrown: [] });
-		// Only a link is in doubt: another property beside an unquoted one is answered.
-		const beside = file('Calendar/Event.md', { properties: { For: 'Mum', Also: '[[Barbara]]' } }, { text: () => '---\nFor: Mum\nAlso: [[Barbara]]\n---\n' });
-		expect(run(beside)).toEqual({ value: true, thrown: [] });
+	test("For written without quotes: a list in a list to both readers, compared as Obsidian compares it", () => {
+		// The facts the server reads from `For: [[Malte Arthur Refslund]]` (packages/metadata reads YAML as Obsidian does).
+		const unquoted = file('Calendar/Event.md', { properties: { For: [['Malte Arthur Refslund']] } }, { text: () => '---\nFor: [[Malte Arthur Refslund]]\n---\n' });
+		// A one-item list compares its item, twice down, to the text `Malte Arthur Refslund`; a text and a link are loosely
+		// equal when the text is what the link is written as (a link is a kind of text): the same, so it is left out.
+		expect(matchesLenient(ast.value, unquoted, { now: NOW, zoneOffset: 60, vault: VAULT })).toEqual({ value: false, thrown: [] });
+		expect(value('note.For == link("Malte Arthur Refslund")', { at: unquoted })).toBe('Boolean:true');
+		// What the link is written as, not the file it leads to: another text, so not equal.
+		expect(value('note.For == link("Info/People/Malte Arthur Refslund")', { at: unquoted })).toBe('Boolean:false');
+		// No text in it is one whole `[[…]]`: no link, for either reader.
+		expect(value('file.hasLink("Malte Arthur Refslund")', { at: unquoted })).toBe('Boolean:false');
+		expect(value('note.For.flat().contains("Malte Arthur Refslund")', { at: unquoted })).toBe('Boolean:true');
+		expect(value('note.For.join(",")', { at: unquoted })).toBe('String:Malte Arthur Refslund');
 	});
 });
 
@@ -760,62 +729,56 @@ describe("a note's links, answered only where both parsers read them alike", () 
 		expect(matchesLenient(ast.value, plan, { ...ctx, work: new WorkBudget(1000) })).toEqual({ value: true, thrown: [] });
 		expect(reads).toBe(1);
 	});
-	test('a `[[` in the frontmatter not just after a quote: YAML reads a list in a list there, so unsure', () => {
-		const who = { properties: { Who: '[[Barbara]]' }, links: ['Barbara'] };
-		expect(links('---\nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('Boolean:true');
-		expect(links('---\nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
-		expect(links('---\nWho:\n- [[Barbara]]\n---\n', who).barbara).toBe('unsure');
-		// After the closing line it is the body's: an ordinary link. An empty frontmatter closes at once.
-		expect(links('---\nWho: "[[Barbara]]"\n---\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
+	test("a note's body links are checked from just past its frontmatter, which both readers find alike", () => {
+		// A frontmatter link both read alike, written as the body's grammar refuses (a target like a scheme).
+		const re = { properties: { Related: '[[Re: Budget]]' }, links: ['Re: Budget'] };
+		expect(links('---\nRelated: "[[Re: Budget]]"\n---\nNo links.', re).empty).toBe('Boolean:false');
+		expect(links('---\nA: 1\n---\nFollow-up from [[Re: Budget]].').empty).toBe('unsure');
+		// A markdown link to a note, too: read alike in the frontmatter, refused in the body.
+		const md = { properties: { Who: '[B](Info/People/Barbara.md)' }, links: ['Info/People/Barbara.md'] };
+		expect(links('---\nWho: "[B](Info/People/Barbara.md)"\n---\n', md).barbara).toBe('Boolean:true');
+		expect(links('---\nA: 1\n---\n[B](Info/People/Barbara.md)', md).barbara).toBe('unsure');
+		// One BOM, CRLF, a frontmatter closed at once: the same frontmatter for both.
+		expect(links('\uFEFF---\nRelated: "[[Re: Budget]]"\n---\n', re).empty).toBe('Boolean:false');
+		expect(links('---\r\nRelated: "[[Re: Budget]]"\r\n---\r\n', re).empty).toBe('Boolean:false');
 		expect(links('---\n---\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
-		expect(links('---\r\nWho: "[[Barbara]]"\r\n---\r\nSee [[Barbara]].', who).barbara).toBe('Boolean:true');
-		// Both skip a BOM, and take a lone `\r` for a line break (and a lone `\r` is refused in the body anyway).
-		expect(links('\uFEFF---\nWho: [[Barbara]]\n---\n', who).barbara).toBe('unsure');
-		expect(links('\uFEFF---\nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('Boolean:true');
-		expect(links('---\rWho: [[Barbara]]\r---\r', who).barbara).toBe('unsure');
+		// Any line starting `---` closes it, and the rest is body.
+		expect(links('---\nRelated: "[[Re: Budget]]"\n----\nNo links.', re).empty).toBe('Boolean:false');
+		expect(links('---\nA: 1\n----\nFollow-up from [[Re: Budget]].').empty).toBe('unsure');
+		// Never closed, or opened by more than `---` alone: no frontmatter, so all of it is body.
+		expect(links('---\nA: [[Re: Budget]]\n').empty).toBe('unsure');
+		expect(links('--- \nA: [[Re: Budget]]\n---\n').empty).toBe('unsure');
+		// A lone `\r`, anywhere, is refused as before.
 		expect(links('See\r[[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
-		const lone = file('Calendar/Plan.md', who, { text: () => '---\rWho: "[[Barbara]]"\r---\r' });
-		expect(value('note.Who == link("Barbara")', { at: lone })).toBe('Boolean:true');
-		const loneUnquoted = file('Calendar/Plan.md', who, { text: () => '---\rWho: [[Barbara]]\r---\r' });
-		expect(value('note.Who == link("Barbara")', { at: loneUnquoted })).toBe('unsure');
-		// Spaces after the closing dashes close it for both.
-		expect(links('---\nA: 1\n--- \nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
-		// Where they close it apart, or only one opens one, or it never closes: unsure.
-		expect(links('---\nA: 1\n----\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
-		expect(links('---\nA: 1\n...\nSee [[Barbara]].', { links: ['Barbara'] }).barbara).toBe('unsure');
-		expect(links('--- \nWho: "[[Barbara]]"\n---\n', who).barbara).toBe('unsure');
-		expect(links('---\nWho: "[[Barbara]]"\n', who).barbara).toBe('unsure');
-		// No frontmatter: a `---` line further down is no opening.
-		expect(links('See [[Barbara]].\n---\n', { links: ['Barbara'] }).barbara).toBe('Boolean:true');
 	});
-	test('tags written as `[[…]]`: the server keeps a tag, YAML without quotes reads a list in a list', () => {
-		const tagged = (text: string, tags: unknown) => file('Calendar/Plan.md', { properties: { tags }, tags: ['[[x]]'] }, { text: () => text });
-		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags: [[x]]\n---\n', '[[x]]') })).toBe('unsure');
-		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags:\n  - [[x]]\n---\n', ['[[x]]']) })).toBe('unsure');
-		expect(value('note.tags.isEmpty()', { at: tagged('---\ntags: "[[x]]"\n---\n', '[[x]]') })).toBe('Boolean:false');
-		expect(value('file.hasTag("x")', { at: tagged('---\ntags: [[x]]\n---\n', '[[x]]') })).toBe('unsure');
+	test('tags written as [[x]] without quotes: a list in a list, no tag for either reader', () => {
+		const tagged = file('Calendar/Plan.md', { properties: { tags: [['x']] }, tags: [] }, { text: () => '---\ntags: [[x]]\n---\n' });
+		expect(value('file.hasTag("x")', { at: tagged })).toBe('Boolean:false');
+		expect(value('note.tags.flat().contains("x")', { at: tagged })).toBe('Boolean:true');
 	});
 	test('a markdown destination the two decode differently', () => {
 		expect(links('[r](Info/People/Barbara%2Emd)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
 		expect(links('[r](<Info/People/Barbara.md>)', { links: ['Info/People/Barbara.md'] }).barbara).toBe('unsure');
 	});
-	test('frontmatter: alike only for a value that is one whole link, outside any map', () => {
+	test('frontmatter links: as Obsidian reads them, but one whose target is empty, which only Obsidian keeps', () => {
 		const fm = (properties: Record<string, unknown>, links: string[]) => value('file.hasLink("Barbara")', { at: at('', { properties, links }) });
 		expect(fm({ Who: '[[Barbara]]' }, ['Barbara'])).toBe('Boolean:true');
 		expect(fm({ Who: ['[[Barbara]]', 'x'] }, ['Barbara'])).toBe('Boolean:true');
-		// Obsidian reads no link out of text around one; the server does.
-		expect(fm({ Who: 'with [[Barbara]]' }, ['Barbara'])).toBe('unsure');
-		// Obsidian reads a link in a map; the server doesn't.
-		expect(fm({ Meta: { who: '[[Barbara]]' } }, [])).toBe('unsure');
-		// Obsidian reads a markdown link; the server doesn't.
-		expect(fm({ Who: '[Barbara](Info/People/Barbara.md)' }, [])).toBe('unsure');
-		// The server drops a link to a "scheme" or to nothing; Obsidian keeps both.
-		expect(fm({ Related: '[[Re: Budget]]' }, [])).toBe('unsure');
-		expect(fm({ Related: '[[#Plan]]' }, [])).toBe('unsure');
-		// Below 32 lists, the server reads no link.
+		// In a map, as a markdown link, at any depth: read by both. Text around one: a link for neither.
+		expect(fm({ Meta: { who: '[[Barbara]]' } }, ['Barbara'])).toBe('Boolean:true');
+		expect(fm({ Who: '[Barbara](Info/People/Barbara.md)' }, ['Info/People/Barbara.md'])).toBe('Boolean:true');
+		expect(fm({ Who: 'with [[Barbara]]' }, [])).toBe('Boolean:false');
 		let deep: unknown = '[[Barbara]]';
-		for (let i = 0; i < 33; i++) deep = [deep];
-		expect(fm({ Deep: deep }, [])).toBe('unsure');
+		for (let i = 0; i < 40; i++) deep = [deep];
+		expect(fm({ Deep: deep }, ['Barbara'])).toBe('Boolean:true');
+		// A target empty once its `#heading` is cut: Obsidian keeps a link to the note itself, the server none.
+		const empties = ['[[#Plan]]', '[[ ]]', '[[\u00A0]]', '[[ \\|x]]', '[x](#plan)', '[x]( #plan)', '[x](<#plan>)', '[x]( <#plan>)', '[x]()', '[x](<>)', '[x](%20)'];
+		for (const empty of empties) expect({ empty, got: fm({ Who: empty }, []) }).toEqual({ empty, got: 'unsure' });
+		// In a map or a list too.
+		expect(fm({ Meta: { who: '[[#Plan]]' } }, [])).toBe('unsure');
+		expect(fm({ Who: ['x', '[[#Plan]]'] }, [])).toBe('unsure');
+		// A `|` first is no alias to Obsidian: the target is `|x`, as the server reads it too.
+		expect(fm({ Who: '[[|x]]' }, ['|x'])).toBe('Boolean:false');
 	});
 	test('a file that is not a note has no links, with or without its text; a canvas is unsure', () => {
 		expect(value('file.links.isEmpty()', { at: FAMILY_BASE })).toBe('Boolean:true');
@@ -951,7 +914,7 @@ describe('every step of work is charged, by what it costs', () => {
 		['split by text, the pieces made', `"a,".repeat(${N}).split(",")`, `"a,".repeat(${N})`, N + N / 16],
 		['map, each step', `"a".repeat(${N}).split("").map(1)`, `"a".repeat(${N}).split("")`, 3.5 * N],
 		['filter, each step', `"a".repeat(${N}).split("").filter(true)`, `"a".repeat(${N}).split("")`, 3.5 * N],
-		["an object's map, each step", 'file.properties.map(1)', 'file.properties', 5.5 * N, at],
+		["an object's map, each step", 'file.properties.map(1)', 'file.properties', 3.5 * N, at],
 		["an object's keys", 'file.properties.keys()', 'file.properties', 1.8 * N, at],
 		['a call, each argument', `max(${'1, '.repeat(2000)}1)`, '1', 2 * 2000, {}],
 		['two lists compared', `"a".repeat(${N}).split("") == "a".repeat(${N}).split("")`, `"a".repeat(${N}).split("").length == "a".repeat(${N}).split("").length`, 0.9 * N],
@@ -984,16 +947,6 @@ describe('every step of work is charged, by what it costs', () => {
 	for (const [step, source, without, least, o] of rows) {
 		test(step, () => expect(unitsOf(source, o) - unitsOf(without, o)).toBeGreaterThanOrEqual(least));
 	}
-	test("a link property: the note's text loaded, and its frontmatter read for quotes", () => {
-		const head = 'x'.repeat(256 * 1000);
-		const at = { at: file('Calendar/Big.md', { properties: { Who: '[[Barbara]]', Other: 'x' } }, { text: () => `---\nWho: "[[Barbara]]"\nOther: ${head}\n---\n` }) };
-		expect(unitsOf('note.Who', at) - unitsOf('note.Other', at)).toBeGreaterThanOrEqual(5000 + (256 * 1000) / 256);
-	});
-	test('a property looked through for a [[, every list and item in it', () => {
-		const nested = Array.from({ length: 1000 }, () => Array.from({ length: 20 }, () => 'x'));
-		const at = { at: file('Calendar/Big.md', { properties: { Nested: nested, Other: 'x' } }) };
-		expect(unitsOf('note.Nested', at) - unitsOf('note.Other', at)).toBeGreaterThanOrEqual(1000 * 21);
-	});
 	test("a property's text read as a link, an address and a date before it's text", () => {
 		const big = file('Calendar/Big.md', { properties: { Big: 'x'.repeat(256 * 1000) } });
 		expect(unitsOf('note.Big', { at: big })).toBeGreaterThanOrEqual((256 * 1000) / 16 + 500);

@@ -334,27 +334,24 @@ describe('read as Obsidian 1.15.1 does', () => {
 		['file.ext == "md"', props('Notes/Meeting.MD'), true, false],
 		['file.name == "Meeting"', props('Notes/Meeting.MD'), true, false],
 		['file.ext == "base"', props('Calendar/Old.BASE'), true, false],
-		// Frontmatter tags: where the server read them unlike Obsidian (a `tag` key, a comma or space, an
-		// all-digit tag), every tag question is skipped; where they agree, it's answered.
+		// Frontmatter tags: the server reads them as Obsidian's parseFrontMatterTags does (@oxidian/metadata
+		// frontmatterTags: the first `tags` key, texts only, none with a space, one `#` dropped), so a tag question
+		// is answered from its facts. Each here with the tags that reader gives.
 		['file.hasTag("a")', fmTags('a.md', { tags: ['a', '#b'] }, ['a', 'b']), true, true],
-		['file.hasTag("a")', fmTags('a.md', { tag: 'a' }, ['a']), 'skipped', true],
-		['!file.hasTag("b")', fmTags('a.md', { tags: 'a, b' }, ['a', 'b']), 'skipped', false],
-		['file.tags.contains("x")', fmTags('a.md', { tags: ['x y'] }, ['x', 'y']), 'skipped', true],
-		['file.hasTag("a")', fmTags('a.md', { tags: ['a,b'] }, ['a', 'b']), 'skipped', true],
-		['file.hasTag("123")', fmTags('a.md', { tags: ['123'] }, []), 'skipped', false],
-		['file.hasTag("x")', fmTags('a.md', { tags: [7, 'x'] }, ['x']), 'skipped', true],
-		// Obsidian reads only the first `tags` key in any case; the server reads both.
-		['!file.hasTag("b")', fmTags('a.md', { tags: 'a', Tags: 'b' }, ['a', 'b']), 'skipped', false],
-		// Obsidian keeps `##a` as it is (no match for "a"); the server strips it to `a`.
-		['!file.hasTag("a")', fmTags('a.md', { tags: ['##a'] }, ['a']), 'skipped', false],
-		// Obsidian keeps `#123`; the server drops an all-digit tag even after its `#`.
-		['file.hasTag("123")', fmTags('a.md', { tags: ['#123'] }, []), 'skipped', false],
+		['file.hasTag("a")', fmTags('a.md', { tag: 'a' }, []), false, false],
+		['!file.hasTag("b")', fmTags('a.md', { tags: 'a, b' }, []), true, true],
+		['file.tags.contains("x")', fmTags('a.md', { tags: ['x y'] }, []), false, false],
+		['file.hasTag("a")', fmTags('a.md', { tags: ['a,b'] }, ['a,b']), false, false],
+		['file.hasTag("123")', fmTags('a.md', { tags: ['123'] }, ['123']), true, true],
+		['file.hasTag("x")', fmTags('a.md', { tags: [7, 'x'] }, ['x']), true, true],
+		['!file.hasTag("b")', fmTags('a.md', { tags: 'a', Tags: 'b' }, ['a']), true, true],
+		// `##a` is the tag `##a` to Obsidian (one `#` its own): no match for "a". Strict reads the facts as before.
+		['!file.hasTag("a")', fmTags('a.md', { tags: ['##a'] }, ['#a']), true, false],
+		['file.hasTag("123")', fmTags('a.md', { tags: ['#123'] }, ['123']), true, true],
 		// A bare `note` is the note's properties: an object, true when it has any.
 		['note', props('a.md', { x: 1 }), true, false],
 		// A link, a URL, a date-time with a zone, an object: typed as Obsidian types them, and answered.
-		['note.Mum == "x"', { ...props('a.md', { Mum: '[[Mum]]' }), text: () => '---\nMum: "[[Mum]]"\n---\n' }, false, false],
-		// Unquoted, YAML (and Obsidian) reads `[[Mum]]` as a list in a list; the server's parser as a link's text.
-		['note.Mum == "x"', { ...props('a.md', { Mum: '[[Mum]]' }), text: () => '---\nMum: [[Mum]]\n---\n' }, 'skipped', false],
+		['note.Mum == "x"', props('a.md', { Mum: '[[Mum]]' }), false, false],
 		['note.Site == "x"', props('a.md', { Site: 'https://x.dk' }), false, false],
 		// 09:00 UTC against local midnight (23:00 UTC the day before).
 		['note.At > today()', props('a.md', { At: '2026-12-09T10:00+01:00' }), true, true],

@@ -2,7 +2,7 @@ import type { FileFacts } from '@oxidian/protocol';
 import type { FilterFile } from '../evaluate';
 import { addDuration, DAY, parseDateText, parseDuration, printDate, printTime, toInstant, toWall, unsure, type DurationParts, type OffsetAt } from './dates';
 import { resolveLinkpath, withoutSubpath, type FilterVault } from './links';
-import { frontmatterLinksAlike, frontmatterTagsAsObsidian, linksAsObsidian } from './note-facts';
+import { linksAsObsidian } from './note-facts';
 import type { PatternShape } from './regex';
 import { building, charge, chars, MAX_SIZE, reading } from './work';
 
@@ -270,14 +270,7 @@ export class LinkValue extends TextValue {
 }
 
 /** How a list or object types a raw item the first time it's read: by its key (a property name) and value. */
-/**
- * Types a raw value read at `key` (a property, an item, a field). `checkRaw`: what must hold before a raw value
- * is used as it is, untyped (`values()`); it throws where the typer itself would refuse the value.
- */
-export interface Typer {
-	(key: string | number, raw: unknown): BValue;
-	checkRaw?: (raw: unknown) => void;
-}
+export type Typer = (key: string | number, raw: unknown) => BValue;
 
 /** A raw value as Obsidian types a value with no property behind it (its plain conversion). */
 export function plainValue(raw: unknown): BValue {
@@ -309,18 +302,9 @@ function isUrlText(text: string): boolean {
  * How Obsidian types a note's property values (and the items and fields inside them): a `tags` key's text or
  * texts are tags; other text is a link (`[[x]]`), a web address, a date, or text, in that order.
  * @param sourcePath - the note's path: its links resolve from there
- * @param frontmatterAlike - whether text starting `[[` in the note's frontmatter is that text to Obsidian too
- *   (FileValue.frontmatterAlike): the server's parser keeps `[[x]]` written without quotes as text, where YAML
- *   reads a list in a list
  */
-export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterAlike: () => boolean): Typer {
-	const checkRaw = (raw: unknown) => {
-		if (holdsLinkText(raw) && !frontmatterAlike()) unsure('a property YAML may read as a list (`[[…]]` not in quotes)');
-	};
+export function frontmatterTyper(sourcePath: string, env: BasesEnv): Typer {
 	const typer: Typer = (key, raw) => {
-		// Before any of it is read as anything (a tag, a list's items joined, copied or compared raw): every list,
-		// map and item in a property's value passes here whole, as the property's, before its parts.
-		checkRaw(raw);
 		if (typeof key === 'string' && key.toLowerCase() === 'tags') {
 			if (Array.isArray(raw) && raw.every((t) => t === null || t === undefined || typeof t === 'string')) {
 				// Obsidian fails on an empty item while making the tags; whether it throws or skips is the device's.
@@ -342,25 +326,7 @@ export function frontmatterTyper(sourcePath: string, env: BasesEnv, frontmatterA
 		if (value instanceof ListValue || value instanceof ObjectValue) value.typer = typer;
 		return value;
 	};
-	typer.checkRaw = checkRaw;
 	return typer;
-}
-
-/**
- * Whether a frontmatter value holds a text starting `[[` anywhere in it, in any list or map: what the server's
- * parser may have kept from `[[x]]` written without quotes. Each part looked at is charged (work.ts).
- */
-function holdsLinkText(raw: unknown): boolean {
-	const left = [raw];
-	let found = false;
-	while (left.length && !found) {
-		const part = left.pop();
-		charge(1);
-		if (typeof part === 'string') found = part.startsWith('[[');
-		else if (Array.isArray(part)) for (const item of part) left.push(item);
-		else if (part && typeof part === 'object' && !(part instanceof BValue)) for (const item of Object.values(part)) left.push(item);
-	}
-	return found;
 }
 
 /**
@@ -483,15 +449,6 @@ export class ObjectValue extends BValue {
 		const typed = this.typer(key, raw);
 		this.data[key] = typed;
 		return typed;
-	}
-	/**
-	 * The values as stored, raw ones untyped, as Obsidian's `values()` gives them (a property's date text stays
-	 * text), each raw one passing its typer's `checkRaw` first.
-	 */
-	rawValues(): unknown[] {
-		const values = Object.values(this.data);
-		for (const raw of values) if (!(raw instanceof BValue)) this.typer.checkRaw?.(raw);
-		return values;
 	}
 	/** The value at `key` as written, else at the first key equal to it in any letter case. */
 	getInsensitive(key: string): BValue {
@@ -693,8 +650,6 @@ export class FileValue extends BValue {
 	private embeds?: ListValue;
 	private tags?: TagListValue;
 	private props?: ObjectValue;
-	/** The note's text, once read in this evaluation (`noteText`). */
-	private textRead?: string;
 	constructor(
 		readonly file: FilterFile,
 		readonly env: BasesEnv
@@ -724,31 +679,15 @@ export class FileValue extends BValue {
 		if (this.ext() === 'canvas') unsure("a canvas's links");
 		if (!this.isNote()) return null;
 		const facts = this.facts();
-		const verdicts = verdictsOf(this.file);
-		verdicts.links ??= linksAsObsidian(this.noteText("a note's links"), facts.properties);
-		if (!verdicts.links) unsure('a note whose links Obsidian reads differently');
+		let alike = LINKS_ALIKE.get(this.file);
+		if (alike === undefined) {
+			const text = this.file.text ?? unsure("a note's links without its text");
+			charge(TEXT_READ);
+			alike = linksAsObsidian(text(), facts.properties);
+			LINKS_ALIKE.set(this.file, alike);
+		}
+		if (!alike) unsure('a note whose links Obsidian reads differently');
 		return facts;
-	}
-
-	/**
-	 * A note's text, charged as loading it (TEXT_READ) the first time.
-	 * @param what - what it's read for, named when the server doesn't have it
-	 * @throws FilterEvalError when the server doesn't have it (`FilterFile.text`)
-	 */
-	private noteText(what: string): string {
-		if (this.textRead !== undefined) return this.textRead;
-		const text = this.file.text ?? unsure(`${what} without the note's text`);
-		charge(TEXT_READ);
-		return (this.textRead = text());
-	}
-
-	/**
-	 * Whether a property the server's parser read as text starting `[[` is that text to Obsidian too
-	 * (note-facts.ts, frontmatterLinksAlike). Asked only for such a property, since it reads the note.
-	 * @throws FilterEvalError when the server doesn't have the note's text
-	 */
-	frontmatterAlike(): boolean {
-		return (verdictsOf(this.file).frontmatter ??= frontmatterLinksAlike(this.noteText('a link property')));
 	}
 
 	/** Its links, embeds included: `stripped` links in an `unordered` list (see the section's GOTCHA). */
@@ -776,14 +715,14 @@ export class FileValue extends BValue {
 	getTags(): TagListValue {
 		if (this.tags) return this.tags;
 		const facts = this.isNote() ? this.facts() : null;
-		if (facts && !frontmatterTagsAsObsidian(facts.properties)) unsure('a note whose tags Obsidian reads differently');
-		this.tags = new TagListValue(facts?.tags ?? [], true);
+		// The facts keep a tag without its `#`, so one written `##a` is kept as `#a`: its own `#` goes back first.
+		this.tags = new TagListValue((facts?.tags ?? []).map((t) => '#' + t), true);
 		return this.tags;
 	}
 	getProps(): ObjectValue {
 		if (this.props) return this.props;
 		const properties = this.isNote() ? this.facts().properties : {};
-		this.props = new ObjectValue({ ...properties }, frontmatterTyper(this.file.path, this.env, () => this.frontmatterAlike()));
+		this.props = new ObjectValue({ ...properties }, frontmatterTyper(this.file.path, this.env));
 		return this.props;
 	}
 
@@ -847,27 +786,14 @@ export class FileValue extends BValue {
 
 const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-/** What a note's text told about it (note-facts.ts), once read: whether its links, and its frontmatter, read alike. */
-interface TextVerdicts {
-	links?: boolean;
-	frontmatter?: boolean;
-}
-
 /**
- * Each file's TextVerdicts, by the FilterFile object: a caller passing one FilterFile to several evaluations (the
- * server, every subscription that reads a note in a batch) loads and reads its text once. Only the verdicts are
- * kept, never the text.
+ * Whether a note's links read alike (note-facts.ts, linksAsObsidian), by the FilterFile object, once its text was
+ * read: a caller passing one FilterFile to several evaluations (the server, every subscription that reads a note in
+ * a batch) loads and reads its text once. Only the verdict is kept, never the text.
  *
  * → GOTCHA: so a FilterFile stands for the note as it was: once the note may have changed, pass a new one.
  */
-const VERDICTS = new WeakMap<FilterFile, TextVerdicts>();
-
-/** A file's TextVerdicts so far (see VERDICTS), to fill in. */
-function verdictsOf(file: FilterFile): TextVerdicts {
-	let verdicts = VERDICTS.get(file);
-	if (!verdicts) VERDICTS.set(file, (verdicts = {}));
-	return verdicts;
-}
+const LINKS_ALIKE = new WeakMap<FilterFile, boolean>();
 
 /**
  * What reading a note's text costs (work.ts): the server may load the note from storage to read it. A review

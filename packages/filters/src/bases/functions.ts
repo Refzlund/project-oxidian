@@ -470,8 +470,8 @@ method(ListValue, 'reduce', listOp((l) => l, one(ANY), one(ANY)));
 method(ObjectValue, 'isEmpty', { params: [one(is(ObjectValue))], apply: (_env, [self]) => bool(!self!.isTruthy()) });
 method(ObjectValue, 'keys', { params: [one(is(ObjectValue))], apply: (_env, [self]) => new ListValue((self as ObjectValue).keys()) });
 // The values as stored, raw ones untyped: a property's date text is text here.
-method(ObjectValue, 'values', { params: [one(is(ObjectValue))], apply: (_env, [self]) => new ListValue((self as ObjectValue).rawValues()) });
-method(ObjectValue, 'map', { params: [one(is(ObjectValue)), one(ANY)], apply: (_env, [self]) => new ListValue((self as ObjectValue).rawValues()) });
+method(ObjectValue, 'values', { params: [one(is(ObjectValue))], apply: (_env, [self]) => new ListValue(Object.values((self as ObjectValue).data)) });
+method(ObjectValue, 'map', { params: [one(is(ObjectValue)), one(ANY)], apply: (_env, [self]) => new ListValue(Object.values((self as ObjectValue).data)) });
 method(ObjectValue, 'filter', { params: [one(is(ObjectValue)), one(is(BooleanValue))], apply: (_env, [self]) => self! });
 
 // ── Regular expressions, dates, files, links, tags ──

@@ -247,11 +247,10 @@ const ANY = TRUE | FALSE | THROWS;
  *   the server can't be sure it reads as Obsidian does), and an unknown or skipped part is counted every way it
  *   could go. The answer holds every file Obsidian would show, and only those where nothing was unknown.
  *   → NOTE: the rules were read from Obsidian 1.15.1's code, and a later Obsidian may change them. Where the
- *     server knows its reading of a note differs from Obsidian's (frontmatter tags, a link's `#heading`), it
- *     answers what can't differ or is unsure; a difference it doesn't know of can still drop a file Obsidian shows.
- *   → GOTCHA: a note whose facts the server could not read at all (its frontmatter parser refuses some YAML
- *     Obsidian reads, such as a nested map) is left out of every subscription, lenient ones too, and is not
- *     listed in `skipped`.
+ *     server knows its reading of a note differs from Obsidian's (some links: bases/note-facts.ts), it answers
+ *     what can't differ or is unsure; a difference it doesn't know of can still drop a file Obsidian shows.
+ *   → GOTCHA: a note whose facts the server could not read at all (a frontmatter too large or too deeply nested
+ *     to read) is left out of every subscription, lenient ones too, and is not listed in `skipped`.
  * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base), `offsetAt`,
  *   and `work` (a batch's shared budget)
  * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call)
