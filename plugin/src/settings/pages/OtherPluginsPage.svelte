@@ -26,3 +26,17 @@
 		}}
 	/>
 </SettingItem>
+
+<SettingItem
+	name="Bases: cssclasses"
+	description="A base can have cssclasses, as a note can, so a CSS snippet can style that one base. Write them at the top of the .base file to style every view, or in one view to style only that view. They apply in the base's own tab and wherever it is embedded. This hooks into Obsidian's internals, so an Obsidian update may stop it working."
+>
+	<Toggle
+		label="Bases: cssclasses"
+		checked={integrations.basesCssClasses}
+		onchange={(v) => {
+			settings.data.integrations.basesCssClasses = v
+			settings.changed()
+		}}
+	/>
+</SettingItem>

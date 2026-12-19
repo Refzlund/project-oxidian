@@ -9,6 +9,7 @@
 	  every feature's module code as Obsidian loads the plugin, before the version check.
 */
 import { registerAutoScroll } from './features/auto-scroll'
+import { registerBasesCssClasses } from './features/bases-css-classes'
 import { registerCalendar } from './features/calendar'
 import { registerCharts } from './features/charts'
 import { registerComments } from './features/comments'
@@ -72,6 +73,7 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerPdfComments(plugin)
 	registerPdf(plugin, variables)
 	registerAutoScroll(plugin)
+	registerBasesCssClasses(plugin)
 	startSync(plugin, registerSync)
 	plugin.comments = registerComments(plugin)
 	registerNoteComments(plugin)
