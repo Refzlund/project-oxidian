@@ -619,11 +619,11 @@ export class Sharing {
 		//   compares every byte) or read into JavaScript, never with those.
 		// Only notes end `.md` (paths.ts classifyPath), and one kept as a whole file is still a note.
 		if (target.endsWith('.md')) return [];
+		// A shared file's key: a person's own files are never shared, so pointing at one would change nothing.
 		const exact = this.sql.all<{ file_id: string }>(
-			"SELECT file_id FROM files WHERE deleted = 0 AND owner = ? AND path_key IN (?, ?)",
+			"SELECT file_id FROM files WHERE deleted = 0 AND owner = ? AND path_key = ?",
 			owner,
-			'\u0000' + target,
-			`${owner}\u0000`.toLowerCase() + target
+			'\u0000' + target
 		);
 		if (exact.length || target.includes('/')) return exact.map((r) => r.file_id);
 		// Narrowed on `path` (no NUL in it) by the end of the name (`asciiTail`), then matched exactly.

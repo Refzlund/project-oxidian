@@ -60,6 +60,14 @@ test('a bare name points at the one file of that name, not at one whose name onl
 	expect(sentText(world, basia)).not.toContain('zzsecret-bytes');
 });
 
+test("a bare name naming someone else's file points at none: hers still opens by her rules", async () => {
+	basia.fs.put('Hers/zzpic.png', 'PNG zzhers-bytes');
+	arthur.fs.put('Mine.md', 'mine ![[zzpic.png]]\n');
+	await world.settle();
+	expect(embeddedEver('Hers/zzpic.png')).toBe(0);
+	expect(arthur.fs.text('Hers/zzpic.png')).toBe('PNG zzhers-bytes');
+});
+
 test('a bare name found through a capital that lower-cases to ASCII (the Kelvin sign) still points at its file', async () => {
 	// `\u212Aey.png` lower-cases to `key.png` in JavaScript, but SQLite's lower leaves the sign as it is.
 	arthur.fs.put('Private/\u212Aey.png', 'PNG zzkelvin-bytes');
