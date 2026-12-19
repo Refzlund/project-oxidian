@@ -166,6 +166,40 @@ class CalendarViewsTest {
         assertEquals(emptyList<Pair<String, String>>(), lines())
     }
 
+    /**
+     * A server before `unread` listed every property of a note it couldn't read yet in `skipped`: those say nothing
+     * (a line per property otherwise). The count it sends instead is one line per view; none when 0 or absent.
+     */
+    @Test
+    fun theNotesTheServerCouldntReadYetAreOneLinePerViewAndPropertyNamesInSkippedSayNothing() {
+        val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)
+        val (own, birthdays) = plan.shown!!.sources
+        val note = JSONObject().put("fileId", "a").put("path", "Calendar/A.md").put("props", JSONObject().put("Start", "2026-12-18"))
+        // As registered: `Start` is both a filter part and a property asked for; `Title` and `Group` only properties.
+        val spec = JSONObject()
+            .put("filter", JSONObject().put("and", JSONArray(listOf(JSONObject().put("and", JSONArray(listOf("file.inFolder(\"Calendar\")"))), "Start"))))
+            .put("props", JSONArray(listOf("Start", "Title", "Group")))
+        val ownRecord = record(note, skipped = listOf("Title", "Group", "Start", "file.fullname == \"Ada.md\"", "formula.age")).put("spec", spec).put(UNREAD_KEY, 3)
+        assertEquals(listOf("Start", "file.fullname == \"Ada.md\"", "formula.age"), CalendarViews.skippedParts(ownRecord))
+        val lines = CalendarViews.resolve(plan, mapOf(own.subId to ownRecord, birthdays.subId to record().put(UNREAD_KEY, 1))::get)
+            .warnings.filter { it.kind != "missing" }.map { it.kind to it.text }
+        assertEquals(
+            listOf(
+                "skipped" to "The phone can't apply «Start»; it may show more.",
+                "skipped" to "The phone can't apply «file.fullname == \"Ada.md\"»; it may show more.",
+                "skipped" to "The phone can't apply «formula.age»; it may show more.",
+                "skipped" to "3 notes couldn't be read yet; the phone may show more.",
+                "skipped" to "1 note in Family couldn't be read yet; the phone may show more.",
+            ),
+            lines,
+        )
+        // None: 0, or no count at all (a server before it).
+        for (stored in listOf(record(note).put(UNREAD_KEY, 0), record(note))) {
+            val quiet = CalendarViews.resolve(plan, mapOf(own.subId to stored, birthdays.subId to record())::get).warnings.filter { it.kind != "missing" }
+            assertEquals(emptyList<ViewWarning>(), quiet)
+        }
+    }
+
     @Test
     fun theViewIsShownOnlyOnceItsNotesAreStoredAndNotRefused() {
         val plan = CalendarViews.plan(CalendarPref.Auto, bases, settings)

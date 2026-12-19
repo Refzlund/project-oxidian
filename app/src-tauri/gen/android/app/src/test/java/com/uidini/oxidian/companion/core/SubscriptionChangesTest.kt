@@ -3,6 +3,7 @@ package com.uidini.oxidian.companion.core
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -70,5 +71,22 @@ class SubscriptionChangesTest {
         val shown = SubscriptionChanges.wholeRecord(spec, 7, JSONArray().put(item("a", "A")), now, queueEmpty = true).put("overlay", true)
         assertNull(SubscriptionChanges.base(SubscriptionChanges.applyChanges(shown, spec, changes, now, queueEmpty = true), queueEmpty = true, now = now))
         assertNull("an edit still waits", SubscriptionChanges.base(SubscriptionChanges.applyChanges(SubscriptionChanges.wholeRecord(spec, 7, JSONArray(), now, queueEmpty = true), spec, changes, now, queueEmpty = false), queueEmpty = true, now = now))
+    }
+
+    @Test
+    fun `an answer's skipped parts are kept until another says otherwise, its unread notes only as it says`() {
+        val stored = record()
+        SubscriptionChanges.withAnswerNotes(stored, JSONObject().put(SKIPPED_KEY, JSONArray(listOf("a(b)"))).put(UNREAD_KEY, 3))
+        assertEquals(listOf("a(b)"), stored.strings(SKIPPED_KEY))
+        assertEquals(3, stored.getInt(UNREAD_KEY))
+        // A changes answer that doesn't repeat `skipped` keeps it; its own count replaces the old one.
+        SubscriptionChanges.withAnswerNotes(stored, JSONObject().put(UNREAD_KEY, 1))
+        assertEquals(listOf("a(b)"), stored.strings(SKIPPED_KEY))
+        assertEquals(1, stored.getInt(UNREAD_KEY))
+        // Recomputed on every answer: 0, or none at all (a server before it), clears it.
+        SubscriptionChanges.withAnswerNotes(stored, JSONObject().put(UNREAD_KEY, 0))
+        assertFalse(stored.has(UNREAD_KEY))
+        SubscriptionChanges.withAnswerNotes(stored.put(UNREAD_KEY, 2), JSONObject())
+        assertFalse(stored.has(UNREAD_KEY))
     }
 }

@@ -21,6 +21,9 @@ import org.junit.Test
 class VaultLinkTest {
     private val pairing = Pairing("https://sync.example.com", "home", "Family", "d1", "p1", "Basia", "Pixel")
 
+    /** The time the guards are asked at, ms. */
+    private val now = 1_797_000_000_000L
+
     private fun marker(server: String = "https://sync.example.com", vault: String = "home", person: String? = "p1") =
         JSONObject().put("server", server).put("vault", vault).also { if (person != null) it.put("person", person) }.toString()
 
@@ -227,41 +230,41 @@ class VaultLinkTest {
         var reads = 0
         fun vault(text: String?) = { reads++; text?.let { VaultText(it, 1) } }
         // Its own text: the vault isn't read.
-        assertEquals(StoredText("own", fetch = false), storedText(item("a", "A.md", "own"), vault("other")))
+        assertEquals(StoredText("own", fetch = false), storedText(item("a", "A.md", "own"), now, vault("other")))
         assertEquals(0, reads)
         // No fingerprint to read the vault by: nothing, and nothing to ask.
-        assertEquals(StoredText(null, fetch = false), storedText(item("b", "B.md"), vault("b")))
+        assertEquals(StoredText(null, fetch = false), storedText(item("b", "B.md"), now, vault("b")))
         assertEquals(0, reads)
 
         val hashed = hashed("c", "C.md", "server's")
-        assertEquals(StoredText("server's", fetch = false), storedText(hashed, vault("server's")))
+        assertEquals(StoredText("server's", fetch = false), storedText(hashed, now, vault("server's")))
         // The vault's copy isn't the server's version: no text (never the vault's other copy), and a fetch asked.
-        assertEquals(StoredText(null, fetch = true), storedText(hashed, vault("older")))
-        assertEquals(StoredText(null, fetch = true), storedText(hashed, vault(null)))
+        assertEquals(StoredText(null, fetch = true), storedText(hashed, now, vault("older")))
+        assertEquals(StoredText(null, fetch = true), storedText(hashed, now, vault(null)))
         // Tried for this fingerprint already: not asked again, endlessly.
         val tried = markTried(JSONArray().put(hashed), listOf("C.md")).first.getJSONObject(0)
         assertEquals(textHash("server's"), tried.getString(TEXT_TRIED_KEY))
-        assertEquals(StoredText(null, fetch = false), storedText(tried, vault("older")))
+        assertEquals(StoredText(null, fetch = false), storedText(tried, now, vault("older")))
         // The server's next version is another fingerprint: tried once more.
         val next = tried.copy().put(TEXT_HASH_KEY, textHash("newer"))
-        assertEquals(StoredText(null, fetch = true), storedText(next, vault("older")))
+        assertEquals(StoredText(null, fetch = true), storedText(next, now, vault("older")))
         // A text dropped from an older server's answer is guarded the same way.
         val dropped = dedupedItems(JSONArray().put(item("d", "D.md", "kept")), mapOf("D.md" to "kept"))
-        assertEquals(StoredText(null, fetch = true), storedText(dropped.getJSONObject(0), vault("changed")))
-        assertEquals(StoredText(null, fetch = false), storedText(markTried(dropped, listOf("D.md")).first.getJSONObject(0), vault("changed")))
+        assertEquals(StoredText(null, fetch = true), storedText(dropped.getJSONObject(0), now, vault("changed")))
+        assertEquals(StoredText(null, fetch = false), storedText(markTried(dropped, listOf("D.md")).first.getJSONObject(0), now, vault("changed")))
     }
 
     @Test
     fun aTextTheServerCantSendIsntAskedForAgainUntilTheNoteChanges() {
         val items = JSONArray().put(hashed("big", "Big.md", "huge")).put(hashed("small", "Small.md", "small"))
         val vault = emptyMap<String, String>()
-        assertEquals(listOf("Big.md", "Small.md"), textsToFetch(items, vault))
+        assertEquals(listOf("Big.md", "Small.md"), textsToFetch(items, vault, now))
         // The fetch brought Small's text and none for Big.
         val (filled, got) = withServerTexts(items, mapOf("Small.md" to "small"))
         assertTrue(got)
         val (marked, triedAny) = markTried(filled, listOf("Big.md"))
         assertTrue(triedAny)
-        assertEquals(emptyList<String>(), textsToFetch(marked, vault))
+        assertEquals(emptyList<String>(), textsToFetch(marked, vault, now))
         // Marking again changes nothing; an item holding a text, or another path, isn't marked.
         assertFalse(markTried(marked, listOf("Big.md", "Small.md", "Other.md")).second)
         assertFalse(marked.getJSONObject(1).has(TEXT_TRIED_KEY))
@@ -270,7 +273,49 @@ class VaultLinkTest {
         assertEquals("huge", came.getString("text"))
         assertFalse(came.has(TEXT_TRIED_KEY))
         val dropped = dedupedItems(JSONArray().put(came), mapOf("Big.md" to "huge")).getJSONObject(0)
-        assertEquals(StoredText(null, fetch = true), storedText(dropped) { VaultText("placeholder", 1) })
+        assertEquals(StoredText(null, fetch = true), storedText(dropped, now) { VaultText("placeholder", 1) })
+    }
+
+    /**
+     * A fetch that FAILED (429, 5xx, a refusal) isn't the server saying it has no text: it is tried again, never back to
+     * back, after 15 minutes, then 30, and so on up to a day. Only an answer without the text marks it for good.
+     */
+    @Test
+    fun aFailedTextFetchIsTriedAgainLaterNeverBackToBack() {
+        val minute = 60_000L
+        val items = JSONArray().put(hashed("n", "N.md", "server's")).put(hashed("o", "O.md", "other"))
+        val vault = mapOf("N.md" to textHash("older"))
+        val copy = { VaultText("older", 1) }
+        assertEquals(listOf("N.md", "O.md"), textsToFetch(items, vault, now))
+
+        val (failed, changed) = afterTextFetch(items, listOf("N.md"), null, now)
+        assertTrue(changed)
+        val item = { at: JSONArray -> at.getJSONObject(0) }
+        // Not again at once, nor from a widget redrawn: no loop.
+        for (later in listOf(0L, 14 * minute)) {
+            assertEquals(listOf("O.md"), textsToFetch(failed, vault, now + later))
+            assertEquals(StoredText(null, fetch = false), storedText(item(failed), now + later, copy))
+        }
+        // After 15 minutes, once more; a second failure waits 30.
+        assertEquals(listOf("N.md", "O.md"), textsToFetch(failed, vault, now + 15 * minute))
+        assertEquals(StoredText(null, fetch = true), storedText(item(failed), now + 15 * minute, copy))
+        val again = afterTextFetch(failed, listOf("N.md"), null, now + 15 * minute).first
+        assertEquals(2, item(again).getJSONObject(TEXT_FAILED_KEY).getInt("tries"))
+        assertFalse(mayFetchText(item(again), now + 44 * minute))
+        assertTrue(mayFetchText(item(again), now + 45 * minute))
+        // The wait grows to a day and stays there.
+        assertEquals(listOf(15L, 30, 60, 120, 240, 480, 960, 1440, 1440, 1440), (1..10).map { textRetryDelay(it) / minute })
+
+        // An answer without the text: not asked again for this fingerprint, however long it waits.
+        val answered = afterTextFetch(again, listOf("N.md"), emptyMap(), now + 2 * 60 * minute).first
+        assertFalse(mayFetchText(item(answered), now + 30 * 24 * 60 * minute))
+        // A text that comes clears both marks.
+        val came = afterTextFetch(again, listOf("N.md"), mapOf("N.md" to "server's"), now + 45 * minute).first
+        assertEquals("server's", item(came).getString("text"))
+        assertFalse(item(came).has(TEXT_FAILED_KEY) || item(came).has(TEXT_TRIED_KEY))
+        // The note changed since: its new fingerprint is fetched at once, the old failure counts for nothing.
+        val changedNote = item(again).copy().put(TEXT_HASH_KEY, textHash("newer"))
+        assertTrue(mayFetchText(changedNote, now + minute))
     }
 
     @Test
@@ -338,7 +383,7 @@ class VaultLinkTest {
             .put(hashed("kept", "Lists/Kept.md", "kept", text = "kept"))
             .put(item("old", "Lists/Old.md"))
         val vault = mapOf("Lists/Groceries.md" to textHash("milk"), "Lists/Todo.md" to textHash("call?"))
-        assertEquals(listOf("Lists/Todo.md", "Lists/New.md"), textsToFetch(items, vault))
+        assertEquals(listOf("Lists/Todo.md", "Lists/New.md"), textsToFetch(items, vault, now))
 
         val (filled, changed) = withServerTexts(items, mapOf("Lists/Todo.md" to "call", "Lists/New.md" to "new", "Lists/Groceries.md" to "milk"))
         assertTrue(changed)

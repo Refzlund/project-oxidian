@@ -164,7 +164,7 @@ object PhoneVault {
      * @param subId - the subscription the item is stored in
      */
     private fun shownText(context: Context, subId: String, item: JSONObject): String? {
-        val read = storedText(item) { item.str("path")?.let { text(context, it) } }
+        val read = storedText(item, System.currentTimeMillis()) { item.str("path")?.let { text(context, it) } }
         if (read.fetch) refetch(context, subId, item)
         return read.text
     }

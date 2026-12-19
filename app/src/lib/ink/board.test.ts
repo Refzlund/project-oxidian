@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { inkPoint, type StrokeElement } from '@oxidian/drawing'
-import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke } from './board'
+import { boardFit, cellAt, dayShape, fromBoard, inkCommands, inkWaiting, layoutCells, lockedLanding, strokeHit, strokeInLasso, toBoard, withDayLoaded, type BoardStroke } from './board'
 import { strokeFrom } from './stroke'
 
 const stroke = (id: string, x: number, y: number): StrokeElement => strokeFrom([inkPoint(x, y, 0.5), inkPoint(x + 10, y + 5, 0.5), inkPoint(x + 20, y, 0.5)], { id, size: 2, stroke: 'default', pressure: false })
@@ -19,6 +19,17 @@ describe('the month board', () => {
 		expect(cellAt(cells, 51, 10).day).toBe('2026-11-30')
 		expect(cellAt(cells, -30, -30).day).toBe('2026-11-30')
 		expect(cellAt(cells, 9999, 9999).day).toBe('2027-01-03')
+	})
+
+	test('writing may not start on, or be moved onto, a day whose handwriting isn’t on the board yet', () => {
+		const locked = new Set(['2026-12-08'])
+		// A stroke starting in 12-08's cell, or in the gap beside it (nearest: 12-08), lands there.
+		expect(lockedLanding(cells, locked, [[60, 90]])).toBe('2026-12-08')
+		expect(lockedLanding(cells, locked, [[105, 90]])).toBe('2026-12-08')
+		// A moved selection is refused when any of its strokes would start there.
+		expect(lockedLanding(cells, locked, [[10, 10], [60, 90]])).toBe('2026-12-08')
+		expect(lockedLanding(cells, locked, [[10, 10], [200, 90]])).toBeNull()
+		expect(lockedLanding(cells, new Set(), [[60, 90]])).toBeNull()
 	})
 
 	test('a new day takes its cell’s shape, so writing is unscaled; a noted day keeps its own', () => {

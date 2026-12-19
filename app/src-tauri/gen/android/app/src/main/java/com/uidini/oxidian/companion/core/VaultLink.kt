@@ -39,9 +39,12 @@ import org.json.JSONObject
 	  of (a placeholder, a deletion, an edit in Obsidian here), and any of those reads as `Changed`, which fetches
 	  the subscription whole again. An event's text then stands by its body and time (`hasBody`,
 	  `vaultCopyIsCurrent`), and an edit to it made elsewhere shows once Obsidian on this phone has synced it.
-	→ GOTCHA: a fetch of a note's text is tried once per fingerprint (`TEXT_TRIED_KEY`). The server sends no text
-	  past 64 K characters (256 K for an Ink note) yet fingerprints up to a million, and the phone reads no vault
-	  file past 512 KB, so "fetch until it matches" would never end: each fetch would ask for the next.
+	→ GOTCHA: a fetch of a note's text is never asked for back to back. An answer without the text marks that
+	  fingerprint for good (`TEXT_TRIED_KEY`): the server sends no text past 64 K characters (256 K for an Ink
+	  note) yet fingerprints up to a million, and the phone reads no vault file past 512 KB, so "fetch until it
+	  matches" would never end. A fetch that failed (a refusal, 429, 5xx) is tried again after a wait that
+	  grows from 15 minutes to a day (`TEXT_FAILED_KEY`, `textRetryDelay`), so one bad answer doesn't leave a
+	  widget blank until the note changes.
 */
 
 /**
@@ -65,12 +68,33 @@ const val TEXT_HASHES_KEY = "textHashes"
 
 /**
  * The item key holding the fingerprint (`TEXT_HASH_KEY`, or `IN_VAULT_KEY` from an older server) for which a fetch
- * of the note's text was tried and didn't bring it: the server sends no text that long (64 K characters, 256 K for an Ink
- * note, while it fingerprints up to a million), refused the fetch, or the vault's file is too big to read
- * here. Not tried again for that fingerprint: otherwise each fetch would ask for the next, endlessly (`storedText`).
- * The server's next version of the note comes without it, so a change is tried once more.
+ * of the note's text was answered without it: the server sends no text that long (64 K characters, 256 K for an Ink
+ * note, while it fingerprints up to a million), or the vault's file is too big to read here. (From an older server:
+ * a whole fetch of its subscription was asked for, whose answer replaces the item, mark and all.) Not tried again for
+ * that fingerprint: otherwise each fetch would ask for the next, endlessly (`storedText`). The server's next version
+ * of the note comes without it, so a change is tried once more. A fetch that FAILED is `TEXT_FAILED_KEY`.
  */
 const val TEXT_TRIED_KEY = "textTried"
+
+/**
+ * The item key recording a fetch of the note's text that FAILED (refused, rate-limited, a server error):
+ * `{hash, at, tries}`, the fingerprint it was for, when (ms), and how many in a row. Not asked again for that
+ * fingerprint until `textRetryDelay(tries)` after `at`; a text that comes clears it.
+ */
+const val TEXT_FAILED_KEY = "textFailed"
+
+/** The first wait before a failed text fetch is tried again (`textRetryDelay`). */
+private const val RETRY_FIRST_MS = 15 * 60_000L
+
+/** The longest wait before a failed text fetch is tried again. */
+private const val RETRY_MOST_MS = 24 * 3_600_000L
+
+/**
+ * @description How long to wait after the `tries`th failed fetch of a text in a row before asking again: 15 minutes,
+ * doubling each time, at most a day.
+ * @example textRetryDelay(1) == 15 * 60_000L; textRetryDelay(3) == 60 * 60_000L
+ */
+fun textRetryDelay(tries: Int): Long = (RETRY_FIRST_MS shl (tries.coerceIn(1, 8) - 1)).coerceAtMost(RETRY_MOST_MS)
 
 /** Whether the linked folder can be read for texts now (contract `VaultLink.state`). */
 enum class LinkState(
@@ -186,14 +210,15 @@ fun hashesAnswered(items: JSONArray): Boolean? {
 
 /**
  * @description The paths of the items (server fingerprints) whose text the vault doesn't hold as the server does, that
- * hold none of their own, and whose fingerprint no fetch has been tried for (`TEXT_TRIED_KEY`): the server's texts to
- * fetch and keep (`withServerTexts`).
+ * hold none of their own, and that may be fetched now (`mayFetchText`): the server's texts to fetch and keep
+ * (`withServerTexts`).
  * @param items - an Ink or Note widget subscription's items
  * @param vault - the fingerprint of the vault's copy of each path read (missing: the vault lacks it)
+ * @param now - the time now, in ms
  */
-fun textsToFetch(items: JSONArray, vault: Map<String, String>): List<String> =
+fun textsToFetch(items: JSONArray, vault: Map<String, String>, now: Long): List<String> =
     (0 until items.length()).mapNotNull { items.optJSONObject(it) }
-        .filter { it.str("text") == null && it.str(TEXT_HASH_KEY) != null && vault[it.str("path")] != it.str(TEXT_HASH_KEY) && !wasTried(it) }
+        .filter { it.str("text") == null && it.str(TEXT_HASH_KEY) != null && vault[it.str("path")] != it.str(TEXT_HASH_KEY) && mayFetchText(it, now) }
         .mapNotNull { it.str("path") }.distinct()
 
 /**
@@ -222,8 +247,60 @@ fun markTried(items: JSONArray, paths: Collection<String>): Pair<JSONArray, Bool
 /** @description The fingerprint an item without a text of its own is read from the vault by; null for none. */
 private fun vaultFingerprint(item: JSONObject): String? = if (item.has("text")) null else item.str(TEXT_HASH_KEY) ?: item.str(IN_VAULT_KEY)
 
-/** @description Whether a fetch of an item's text was already tried for its current fingerprint (`markTried`). */
-private fun wasTried(item: JSONObject): Boolean = item.str(TEXT_TRIED_KEY)?.let { it == vaultFingerprint(item) } == true
+/**
+ * @description Items with each one at `paths` that reads its text from the vault marked as failed for its fingerprint
+ * now (`TEXT_FAILED_KEY`): a fetch of its text went wrong, so it is asked again only after `textRetryDelay`, longer
+ * each time in a row for the same fingerprint.
+ * @param paths - the paths a failed fetch was for
+ * @param now - the time now, in ms
+ * @returns new items, and whether any changed
+ */
+fun markFailed(items: JSONArray, paths: Collection<String>, now: Long): Pair<JSONArray, Boolean> {
+    val out = JSONArray()
+    var changed = false
+    for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        val fingerprint = vaultFingerprint(item)
+        if (fingerprint == null || item.str("path") !in paths) {
+            out.put(item)
+            continue
+        }
+        val before = item.optJSONObject(TEXT_FAILED_KEY)?.takeIf { it.str("hash") == fingerprint }
+        val tries = (before?.optInt("tries") ?: 0) + 1
+        out.put(item.copy().put(TEXT_FAILED_KEY, JSONObject().put("hash", fingerprint).put("at", now).put("tries", tries)))
+        changed = true
+    }
+    return out to changed
+}
+
+/**
+ * @description A subscription's items after a fetch of the server's texts for `wanted`: each text that came kept
+ * (`withServerTexts`); a note the ANSWER left without its text marked tried for good (`markTried`); and when the fetch
+ * itself failed (`texts` null), every wanted note marked failed, to be tried again later (`markFailed`).
+ * @param wanted - the paths of these items the fetch asked for
+ * @param texts - the server's text of each path it sent; null when the fetch failed
+ * @param now - the time now, in ms
+ * @returns new items, and whether any changed
+ */
+fun afterTextFetch(items: JSONArray, wanted: Collection<String>, texts: Map<String, String>?, now: Long): Pair<JSONArray, Boolean> {
+    if (texts == null) return markFailed(items, wanted, now)
+    val (filled, got) = withServerTexts(items, texts)
+    val (marked, tried) = markTried(filled, wanted.filter { it !in texts })
+    return marked to (got || tried)
+}
+
+/**
+ * @description Whether a fetch of an item's text may be asked for now: it reads its text from the vault, no answer has
+ * come without the text for its fingerprint (`TEXT_TRIED_KEY`), and the wait after a failed one is over
+ * (`TEXT_FAILED_KEY`). A mark for another fingerprint (the note changed since) doesn't count.
+ * @param now - the time now, in ms
+ */
+fun mayFetchText(item: JSONObject, now: Long): Boolean {
+    val fingerprint = vaultFingerprint(item) ?: return false
+    if (item.str(TEXT_TRIED_KEY) == fingerprint) return false
+    val failed = item.optJSONObject(TEXT_FAILED_KEY)?.takeIf { it.str("hash") == fingerprint } ?: return true
+    return now >= (failed.long("at") ?: 0L) + textRetryDelay(failed.optInt("tries", 1))
+}
 
 /**
  * @description Items given the server's texts where they hold none and the vault doesn't hold the server's version
@@ -238,7 +315,7 @@ fun withServerTexts(items: JSONArray, texts: Map<String, String>): Pair<JSONArra
         val item = items.optJSONObject(i) ?: continue
         val text = item.str("path")?.let(texts::get)
         if (text != null && item.str("text") == null && item.has(TEXT_HASH_KEY)) {
-            out.put(item.copy().put("text", text).apply { remove(TEXT_TRIED_KEY) })
+            out.put(item.copy().put("text", text).apply { remove(TEXT_TRIED_KEY); remove(TEXT_FAILED_KEY) })
             changed = true
         } else {
             out.put(item)
@@ -267,22 +344,23 @@ fun markDeduped(record: JSONObject): JSONObject {
 data class StoredText(
     /** The text: the item's own, or the vault's copy while it is the server's version; null for none. */
     val text: String?,
-    /** No text, and none was tried for the item's fingerprint yet (`TEXT_TRIED_KEY`): a fetch may bring it. */
+    /** No text, and a fetch may be asked for now (`mayFetchText`): it may bring it. */
     val fetch: Boolean,
 )
 
 /**
  * @description A stored Ink or Note widget item's text: its own, else the vault's copy while it is the server's version
- * (`inVault`). When it isn't, there is no text, and a fetch is asked for only if none was tried for this fingerprint.
+ * (`inVault`). When it isn't, there is no text, and a fetch is asked for only when one may be now (`mayFetchText`).
+ * @param now - the time now, in ms
  * @param copy - reads the vault's file at the item's path (only for an item reading its text from there); null when
  *   the vault lacks it or can't be read
  */
-fun storedText(item: JSONObject, copy: () -> VaultText?): StoredText {
+fun storedText(item: JSONObject, now: Long, copy: () -> VaultText?): StoredText {
     item.str("text")?.let { return StoredText(it, fetch = false) }
     if (vaultFingerprint(item) == null) return StoredText(null, fetch = false)
     return when (val held = inVault(item, copy())) {
         is InVault.Same -> StoredText(held.text, fetch = false)
-        InVault.Changed -> StoredText(null, fetch = !wasTried(item))
+        InVault.Changed -> StoredText(null, fetch = mayFetchText(item, now))
         InVault.NotMarked -> StoredText(null, fetch = false)
     }
 }

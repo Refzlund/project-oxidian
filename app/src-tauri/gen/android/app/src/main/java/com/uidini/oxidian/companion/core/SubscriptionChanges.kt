@@ -100,4 +100,20 @@ object SubscriptionChanges {
         .put("items", merge(record.optJSONArray("items") ?: JSONArray(), changes))
         .put("fetched", now)
         .put("overlay", record.optBoolean("overlay", true) || !queueEmpty)
+
+    /**
+     * @description Keeps on a stored record (changing it) what a lenient subscription's answer says about how far it
+     * could be trusted, for the view's warning lines (CalendarViews.kt): the filter parts the server skipped (an answer
+     * without `skipped`, from an older server or a changes answer that doesn't repeat it, keeps what the record had),
+     * and how many matched notes it couldn't read yet (`UNREAD_KEY`, recomputed on every answer, so an answer without
+     * it, or with 0, clears it).
+     * @param answer - the server's answer, whole or changes
+     * @returns the record
+     */
+    fun withAnswerNotes(record: JSONObject, answer: JSONObject): JSONObject {
+        answer.optJSONArray(SKIPPED_KEY)?.let { record.put(SKIPPED_KEY, it) }
+        val unread = (answer.opt(UNREAD_KEY) as? Number)?.toInt() ?: 0
+        if (unread > 0) record.put(UNREAD_KEY, unread) else record.remove(UNREAD_KEY)
+        return record
+    }
 }
