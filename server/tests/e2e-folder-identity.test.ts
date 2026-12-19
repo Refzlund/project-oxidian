@@ -8,6 +8,7 @@ import {
 	MemoryStore,
 	StoreOfAnotherDevice,
 	SyncEngine,
+	type Clock,
 	type DeviceInfo,
 	type SocketLike
 } from '@oxidian/sync-client';
@@ -382,6 +383,77 @@ describe('starting over keeps what the folder proves', () => {
 		expect(copies).toHaveLength(1);
 		for (const side of [here, server]) expect(side).toContain('EDIT1');
 		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+	});
+
+	test('an engine stopped with an edit not sent sends nothing after: the start over keeps the edit once, as its copy', async () => {
+		const path = 'Notes/Eve.md';
+		laptop.fs.put(path, 'one\ntwo\nthree\n');
+		await laptop.engine.syncNow();
+		world.server.advance(31_000);
+		const d = await newDevice('Eve');
+		const fs = new MemoryFs(undefined, true);
+		const net = { offline: false };
+		const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (net.offline) throw new TypeError('fetch failed (offline)');
+			return fetch(input, init);
+		}) as typeof fetch;
+		// The engine that goes offline: its requests once stopped, and its timers, which fire only when the test says,
+		// so their moment is fixed rather than a race with the next engine.
+		const afterStop: string[] = [];
+		let stopped = false;
+		const watched = ((input: string | URL | Request, init?: RequestInit) => {
+			if (stopped) afterStop.push(`${init?.method ?? 'GET'} ${String(input).replace(world.server.url, '')}`);
+			return fetcher(input, init);
+		}) as typeof fetch;
+		const armed = new Set<() => void>();
+		const heldClock: Clock = {
+			now: () => Date.now(),
+			after(_ms, fn) {
+				armed.add(fn);
+				return () => armed.delete(fn);
+			}
+		};
+		const make = (held = false) =>
+			new SyncEngine({
+				fs,
+				store: d.store,
+				keys: d.keys,
+				device: d.device,
+				fetch: held ? watched : fetcher,
+				clock: held ? heldClock : undefined,
+				socket: (url) => new WebSocket(url) as unknown as SocketLike,
+				presence: { name: 'x', color: '#000' }
+			});
+		const first = make();
+		await first.start();
+		await settle(first);
+		await first.stop();
+
+		net.offline = true;
+		const offline = make(true);
+		await offline.start();
+		fs.put(path, 'one\nEDIT1\ntwo\nthree\n');
+		offline.fileChanged(path);
+		await offline.idle();
+		await offline.stop();
+		stopped = true;
+		expect([...armed]).toEqual([]);
+
+		// The folder starts over, online, while the stopped engine's timers (had it any) come due.
+		fs.put(FOLDER_ID_FILE, 'OtherEveFolder1234');
+		net.offline = false;
+		const next = make();
+		await next.start();
+		await settle(next);
+		for (const fire of [...armed]) fire();
+		await offline.idle();
+		await settle(next);
+		await next.stop();
+
+		expect(afterStop).toEqual([]);
+		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
+		const copies = [...laptop.fs.files.keys()].filter((p) => p.startsWith('Notes/Eve (conflict'));
+		expect(copies.map((p) => laptop.fs.text(p))).toEqual(['one\nEDIT1\ntwo\nthree\n']);
 	});
 
 	test('nor when the note is edited again after the start over: both edits are kept', async () => {

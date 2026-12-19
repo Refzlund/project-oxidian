@@ -158,6 +158,7 @@ export class NoteDocs {
 
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
 	async load(): Promise<void> {
+		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
 	}
@@ -177,10 +178,27 @@ export class NoteDocs {
 		return this.made;
 	}
 
+	/**
+	 * A new attachment was just committed: the server holds it from other people until this device's next mark
+	 * (so the embed a note gets a moment after a paste arrives first, and makes it private if the note is), so the
+	 * mark goes out now, even with no edit since the last.
+	 */
+	markAfterCommit(): void {
+		this.markWanted = true;
+		this.markAgain = true;
+		this.sendMark();
+	}
+
+	/** A mark is owed even if no edit was made since the last (see `markAfterCommit`). */
+	private markAgain = false;
+	/** A mark went into the socket since its welcome, whose count the welcome would have confirmed (`disconnected`). */
+	private markOnSocket = false;
+
 	/** The server's count from the welcome: the device's own count is never below it. */
 	welcomed(mark: number): void {
 		this.made = Math.max(this.made, mark);
 		this.markSent = mark;
+		this.markOnSocket = false;
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
@@ -272,6 +290,11 @@ export class NoteDocs {
 	}
 
 	private queueOut(fileId: string, key: string, update: Uint8Array): void {
+		// Stopped: the edit is in the document and listed as not sent; the next start's catch-up sends it.
+		if (this.stopped) {
+			this.dirty.add(fileId);
+			return;
+		}
 		const queue = this.outgoing.get(fileId);
 		if (queue) {
 			queue.push([key, update]);
@@ -591,7 +614,7 @@ export class NoteDocs {
 	 * check that fails is reported unless the server is just out of reach or refused (`layoutCheckFailed`).
 	 */
 	private checkLayoutSoon(fileId: string): void {
-		if (this.layoutChecks.has(fileId)) return;
+		if (this.stopped || this.layoutChecks.has(fileId)) return;
 		this.layoutChecks.set(
 			fileId,
 			this.clock.after(1000, () => {
@@ -788,7 +811,8 @@ export class NoteDocs {
 			},
 			onClosed: (fn) => listen(entry.closed, fn),
 			onLevel: (fn) => listen(entry.levelChanged, fn),
-			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`).
+			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`). Neither
+			// says the person left the note (a tab switched to another note hasn't): that's `left`.
 			close: end,
 			release: end
 		} as LiveNote;
@@ -914,8 +938,47 @@ export class NoteDocs {
 		}
 	}
 
+	/**
+	 * @description The person left the note: the editor tab that showed it closed, and none here has it open. The
+	 *   server ends a new note's typing hold on it (when none of the person's other devices has it open either).
+	 *   Not said while this device has the note open. While edits of it wait to be caught up over HTTP (a note just
+	 *   closed is caught up once, `end`), it's said once they're in, so it never overtakes them.
+	 * @param fileId - the note
+	 */
+	left(fileId: string): void {
+		if (this.live.has(fileId)) return;
+		this.leaving.add(fileId);
+		this.sayLeft();
+	}
+
+	/** Notes left whose edits are still to be caught up: `left` is said once they are (`sayLeft`). */
+	private readonly leaving = new Set<string>();
+
+	/** Says `left` for each note in `leaving` with nothing of it still to send; the rest wait for the next flush. */
+	private sayLeft(): void {
+		for (const fileId of [...this.leaving]) {
+			if (this.live.has(fileId)) {
+				this.leaving.delete(fileId);
+				continue;
+			}
+			if (this.dirty.has(fileId) || this.outgoing.has(fileId)) {
+				this.scheduleFlush();
+				continue;
+			}
+			this.leaving.delete(fileId);
+			this.conn.send(JSON.stringify({ t: 'close', file: fileId, left: true }));
+		}
+	}
+
 	disconnected(): void {
 		for (const live of this.live.values()) live.opened = false;
+		// A mark that went into this socket may never have arrived: one owed (a new attachment waits for it, see
+		// `markAfterCommit`) goes again after the next welcome, edit or not.
+		if (this.markOnSocket) {
+			this.markWanted = true;
+			this.markAgain = true;
+			this.markOnSocket = false;
+		}
 		// What went into the socket may not have arrived: those notes catch up over HTTP before any mark.
 		for (const [id, n] of this.edited) if (n > this.markSent) this.dirty.add(id);
 		if (this.dirty.size) this.scheduleFlush();
@@ -1094,8 +1157,9 @@ export class NoteDocs {
 		await this.store.delete(`layout:${fileId}`);
 	}
 
-	/** Sends every pending change that couldn't go over the socket. */
+	/** Sends every pending change that couldn't go over the socket (nothing once stopped: see `stop`). */
 	async flush(): Promise<void> {
+		if (this.stopped) return;
 		if (this.flushing) return this.flushing;
 		this.flushing = (async () => {
 			for (const fileId of [...this.dirty]) {
@@ -1114,6 +1178,7 @@ export class NoteDocs {
 		})().finally(() => {
 			this.flushing = null;
 			this.scheduleMark();
+			if (!this.stopped) this.sayLeft();
 		});
 		return this.flushing;
 	}
@@ -1131,6 +1196,35 @@ export class NoteDocs {
 	}
 
 	/**
+	 * Set by `stop` until the next `load`: nothing is scheduled or sent. What wasn't sent stays in its document, dirty
+	 * and listed as not sent (`EDITED_NOTES`), for the next start to send, or for a start over to keep as a copy.
+	 */
+	private stopped = false;
+
+	/**
+	 * @description Ends this session's sending: cancels every timer the notes armed (edits gathered for the socket,
+	 *   the HTTP catch-up, the mark, layout checks) and waits for a catch-up, mark or store write already under way.
+	 *   Call after the last `idle` of the session. `load` (the next start) undoes it.
+	 *   → GOTCHA: a timer left armed outlives its engine. Before this, the catch-up an offline edit armed fired 300 ms
+	 *     later in the stopped engine and sent the edit, while the next engine, having started over, kept the same
+	 *     edit as a conflict copy: the edit twice, once in the note and once in its copy.
+	 */
+	async stop(): Promise<void> {
+		this.stopped = true;
+		for (const cancel of [this.cancelFlush, this.cancelMark, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
+		this.cancelFlush = null;
+		this.cancelMark = null;
+		this.sendTimers.clear();
+		this.layoutChecks.clear();
+		// Gathered for a socket that is gone: the next start's catch-up sends them.
+		for (const fileId of this.outgoing.keys()) this.dirty.add(fileId);
+		this.outgoing.clear();
+		await this.flushing;
+		await this.markingHttp;
+		await this.saving;
+	}
+
+	/**
 	 * Whether this note has edits the server hasn't taken yet: waiting to go over HTTP, gathered for the socket,
 	 * or sent but not yet counted by the server.
 	 */
@@ -1143,7 +1237,7 @@ export class NoteDocs {
 	 * every open note has had its catch-up after (re)connecting, so the edits travelled on this socket, ahead of it.
 	 */
 	private scheduleMark(): void {
-		if (this.cancelMark) return;
+		if (this.stopped || this.cancelMark) return;
 		// Each mark is a write on the server: while typing, one every `markEveryMs`, unless a new file waits for it.
 		const wait = this.markWanted ? 200 : Math.max(200, this.markAt + this.markEveryMs - this.clock.now());
 		this.cancelMark = this.clock.after(wait, () => {
@@ -1159,9 +1253,10 @@ export class NoteDocs {
 	markEveryMs: number = LIMITS.markEveryMs;
 
 	private sendMark(): void {
+		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
-		if (this.made <= this.markSent || this.dirty.size || this.flushing || this.outgoing.size) return;
+		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.flushing || this.outgoing.size) return;
 		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
 			this.scheduleMark();
 			return;
@@ -1170,8 +1265,10 @@ export class NoteDocs {
 			// No socket: every edit went over HTTP and was answered (or was marked to, on disconnecting).
 			const n = this.made;
 			if (this.markingHttp) return;
+			const { markWanted: wanted, markAgain: again } = this;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
+			this.markAgain = false;
 			this.markingHttp = this.api
 				.mark(n)
 				.then(() => {
@@ -1180,16 +1277,24 @@ export class NoteDocs {
 					for (const [id, made] of this.edited) if (made <= n) this.edited.delete(id);
 					this.saveEdited();
 				})
-				.catch((e: unknown) => this.markFailed(e))
+				.catch((e: unknown) => {
+					// Still owed: a new attachment waits on the server for this mark (`markAfterCommit`), so the next
+					// chance (a reconnect, a catch-up, the engine's next pass) sends it, edit or not.
+					this.markWanted ||= wanted;
+					this.markAgain ||= again;
+					this.markFailed(e);
+				})
 				.finally(() => (this.markingHttp = null));
 			return;
 		}
 		// (A presence alone carries no edits, and an older server never answers one: it holds up no mark.)
 		for (const live of this.live.values()) if (!live.opened && !live.presenceOnly) return;
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
+			this.markOnSocket = true;
 			this.markSent = this.made;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
+			this.markAgain = false;
 		}
 	}
 
@@ -1221,7 +1326,7 @@ export class NoteDocs {
 	}
 
 	private scheduleFlush(): void {
-		if (this.cancelFlush) return;
+		if (this.stopped || this.cancelFlush) return;
 		this.cancelFlush = this.clock.after(300, () => {
 			this.cancelFlush = null;
 			void this.flush();

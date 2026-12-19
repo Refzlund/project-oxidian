@@ -731,6 +731,22 @@ export class VaultCore {
 	}
 
 	/**
+	 * How long the caller's new empty notes are held from others while they type, in ms (`LIMITS.noteHoldChoices`):
+	 * their own choice, or the default. It counts for notes made from now on.
+	 */
+	noteHold(p: Principal): number {
+		const person = this.people.authorize(p).person;
+		return this.sql.all<{ h: number | null }>('SELECT note_hold AS h FROM people WHERE person_id = ?', person)[0]?.h ?? LIMITS.holdMs;
+	}
+
+	/** Sets `noteHold` for the caller. @throws SyncError('bad-request') for a length that isn't one of the choices. */
+	setNoteHold(p: Principal, ms: number): void {
+		const person = this.people.authorize(p).person;
+		if (!(LIMITS.noteHoldChoices as readonly number[]).includes(ms)) throw new SyncError('bad-request');
+		this.sql.run('UPDATE people SET note_hold = ? WHERE person_id = ?', ms, person);
+	}
+
+	/**
 	 * @description How many devices sync a file, and how many of them are on an older build than `min` (or never
 	 *   said). The devices are those of everyone who may read the file now or once a sharing wait ends, so someone
 	 *   about to get it counts too. A device that keeps the file on demand, or one that hasn't connected in a long
@@ -1309,9 +1325,17 @@ export class VaultCore {
 	}
 
 	/** `facts`: what the Worker read from whole-file notes and bases, one entry per op (null for the rest). */
-	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], marker = 0): CommitResult[] {
+	/**
+	 * `marker`: the device's live-edit count when it committed new files (null: none given, as the server's own files
+	 * and older devices' commits with nothing typed yet). Its new files wait for those edits (see `Files.holdNew`).
+	 * `markAfter`: the device sends a mark once this commit is answered, which its new attachments wait for.
+	 * `fromDevice`: a device's own commit (the router's), not a file the server makes itself (a widget's): its new
+	 * files are held as its build allows (see `Files.holdNew`).
+	 */
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], marker: number | null = null, markAfter = false, fromDevice = false): CommitResult[] {
 		const reader = this.people.authorize(p);
-		const hold = marker > this.appliedMark(p.device) ? { device: p.device, mark: marker } : null;
+		const hold =
+			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
 		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.
 		const deleting = new Map<string, string>();
 		for (const op of ops) {
@@ -1541,6 +1565,11 @@ export class VaultCore {
 		if (msg.t === 'close') {
 			conn.open.delete(msg.file);
 			conn.save();
+			// A new note of theirs that they left (its editor closed, not let go in Reading view or as sync stopped),
+			// open on none of their other devices: its hold ends now (see `Sharing.closed`).
+			const person = conn.principal.person;
+			const openElsewhere = [...this.options.conns()].some((c) => c !== conn && c.principal.person === person && c.open.has(msg.file));
+			if (msg.left === true && !openElsewhere && this.sharing.closed(msg.file, person)) this.tick();
 			return;
 		}
 		if (msg.t === 'mark') {
@@ -1691,6 +1720,8 @@ export class VaultCore {
 					this.history.changedBy(fileId, source);
 				}
 				if (facts) this.noteFactsChanged(reader.person, row, facts);
+				// Typed into while new: its first hold starts again (see `Sharing.typed`).
+				this.sharing.typed(row, reader.person);
 				// Near the hard cap, the server splits the segment itself, from its own current text.
 				for (const [key] of changed) {
 					const near = this.segments.splitIfNear(key, row.path, false);
@@ -1728,10 +1759,17 @@ export class VaultCore {
 	 * Logs a live note's change, unless it was logged less than `noteLogMs` ago: then once that time is up (by
 	 * `tick`), so typing doesn't make every other device fetch the log each second. Subscriptions hear at once.
 	 * Returns whether it was logged now.
+	 *
+	 * → KEY: a note's first change after it was made waits only `noteFirstLogMs` from its making. Obsidian makes a
+	 *   new note empty and the first text follows; at the full wait, every other device showed the new note empty
+	 *   for up to 30 s. Typing after that first entry is gathered as before.
 	 */
 	private logNote(fileId: string, path: string): boolean {
-		const wait = this.options.noteLogMs ?? LIMITS.noteLogMs;
+		const gather = this.options.noteLogMs ?? LIMITS.noteLogMs;
 		const last = this.sql.all<{ at: number }>("SELECT at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL ORDER BY seq DESC LIMIT 1", fileId)[0]?.at;
+		// The entry logged is still the note's making (a note's later entries replace it: see `Files.log`).
+		const made = this.sql.all<{ created: number }>('SELECT created FROM files WHERE file_id = ?', fileId)[0]?.created;
+		const wait = last !== undefined && made !== undefined && last <= made ? Math.min(gather, LIMITS.noteFirstLogMs) : gather;
 		if (wait <= 0 || last === undefined || this.now() - last >= wait) {
 			this.files.log(fileId, 'note', path);
 			if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);

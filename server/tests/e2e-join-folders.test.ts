@@ -98,7 +98,7 @@ describe('the folders a joiner can choose about', () => {
 		expect((await claim(forBasia, "Basia's desktop")).personId).toBe(basia.info.personId);
 	});
 
-	test("a file in its first 30 seconds isn't named yet; an answer is kept for a minute per code", async () => {
+	test("a file in its first hold isn't named yet; an answer is kept for a minute per code", async () => {
 		arthur.fs.put('Fresh/new.md', 'just made\n');
 		await world.settle(2, false);
 		const code = await arthur.engine.api.invite('person');
@@ -278,7 +278,7 @@ describe('the folder tree (`?nested=1`): every depth, under the same rules', () 
 		for (const his of ['Diary', 'Secret', 'Work', 'Tree/OnlyPrivate', 'Tree/NoBasia']) expect(byBasia).not.toContain(his);
 	});
 
-	test("a subfolder in its first 30 seconds isn't named yet; the tree is kept for a minute per code, then worked out again", async () => {
+	test("a subfolder in its first hold isn't named yet; the tree is kept for a minute per code, then worked out again", async () => {
 		arthur.fs.put('Tree/Fresh/new.md', 'just made\n');
 		await world.settle(2, false);
 		const code = await arthur.engine.api.invite('person');

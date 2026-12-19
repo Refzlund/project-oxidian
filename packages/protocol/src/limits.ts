@@ -15,6 +15,33 @@ export const LIMITS = {
 	 * at most this often; devices with it open get every edit at once anyway.
 	 */
 	noteLogMs: 30_000,
+	/**
+	 * A new note's first logged change waits at most this long after its creation, not `noteLogMs`: Obsidian makes a
+	 * note empty and its first text follows, which a device without the note open learns of only from the log.
+	 * → NOTE: one log entry more per new note; typing after it is gathered by `noteLogMs` as before.
+	 */
+	noteFirstLogMs: 2_000,
+	/**
+	 * While a device's socket is down, it reads the server's log this often (log only, no disk scan), so a change made
+	 * elsewhere doesn't wait for the next full pass (a minute): 360 reads an hour while disconnected, none once the
+	 * device is removed or its Oxidian too old to connect. The socket is tried again only when a read gets through
+	 * after reads that didn't, and keeps its backoff, so a socket blocked where HTTP works costs no extra tickets.
+	 */
+	offlinePollMs: 10_000,
+	/**
+	 * Files synced at once, per device kind: the requests of a small file are latency, not bandwidth, so a few in
+	 * flight go nearly that many times faster. Leaves room in a browser's 6 connections per host for live notes and
+	 * the rest; a phone holds whole files in memory while reading them, so it runs fewer.
+	 */
+	transfersDesktop: 4,
+	transfersMobile: 2,
+	/**
+	 * Most file bytes held at once across the files syncing together, so large files never stack up in memory (a
+	 * chunk is up to `chunkMax`; the Worker holds each one whole, in an isolate of 128 MB). A file counts as its size,
+	 * at most one chunk where files stream from disk (its chunks go one at a time), its whole size where they're read
+	 * whole (a phone: `VaultFs.readsWhole`); one larger than this runs alone.
+	 */
+	transferBytes: 32 * 1024 * 1024,
 	/** FastCDC chunk sizes, in bytes. */
 	chunkMin: 512 * 1024,
 	chunkAvg: 2 * 1024 * 1024,
@@ -31,8 +58,25 @@ export const LIMITS = {
 	sessionMs: 10 * 60_000,
 	/** How far a device's signed time may be from the server's. */
 	clockSkewMs: 5 * 60_000,
-	/** How long a new file is held before others see it. */
+	/**
+	 * How long a new note made EMPTY is held from other people after its owner's last edit to it, by default
+	 * (`noteHoldChoices`): Obsidian makes a new note empty and its name and first words are typed after, so there is
+	 * time to add `Private: true` before they leave. Also how long a new attachment from a device before it marked
+	 * after its commits is held (see `Files.holdNew` on the server).
+	 */
 	holdMs: 30_000,
+	/**
+	 * The lengths a person may choose for that hold of their own new empty notes ("Hold my new notes from others
+	 * while I type their name"): 30 s (the default), 5 s, or none.
+	 */
+	noteHoldChoices: [30_000, 5_000, 0],
+	/**
+	 * How long any other new file is held from other people: a note made with its text (its `Private` is read from
+	 * that first upload), or an attachment, counted from its device's first mark after its commit (which brings the
+	 * embed typed with it). Only for a device that says it sends that mark (`markAfter`); an older one's new files are
+	 * held `holdMs`, as every new file was (see `Files.holdNew` on the server).
+	 */
+	newFileHoldMs: 1_000,
 	/** How long an owner's loosening waits for a quiet file. */
 	loosenQuietMs: 30_000,
 	/** Conflict copies per file per day, and per sync pass. */

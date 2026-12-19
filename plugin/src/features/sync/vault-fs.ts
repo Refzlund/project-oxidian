@@ -18,8 +18,22 @@ export const syncRenames = new Set<string>()
 export class ObsidianVaultFs implements VaultFs {
 	private readonly adapter: DataAdapter
 
-	constructor(private readonly app: App) {
+	/**
+	 * @param desktop - Obsidian's desktop app (`Platform.isDesktopApp`): files are streamed from disk with Node's fs.
+	 *   Elsewhere (a phone) `read` holds the whole file.
+	 * → GOTCHA: not worked out from the adapter: a phone's adapter has `getFullPath` too (public since Obsidian
+	 *   1.7.2), and taking it for the desktop's called `window.require('fs')`, which a phone hasn't got.
+	 */
+	constructor(
+		private readonly app: App,
+		private readonly desktop: boolean
+	) {
 		this.adapter = app.vault.adapter
+	}
+
+	/** Off the desktop (a phone), `read` holds the whole file: no stream from disk there (see `VaultFs.readsWhole`). */
+	get readsWhole(): boolean {
+		return !this.desktop
 	}
 
 	private repos: string[] = []
@@ -62,8 +76,7 @@ export class ObsidianVaultFs implements VaultFs {
 
 	async *read(path: string): AsyncIterable<Uint8Array> {
 		const adapter = this.adapter
-		// Duck-typed rather than instanceof, so this module needs nothing from Obsidian at runtime.
-		if ('getFullPath' in adapter && typeof (adapter as FileSystemAdapter).getFullPath === 'function') {
+		if (this.desktop) {
 			// Electron: a real stream from disk, so a file of any size is held one piece at a time.
 			const fs = (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
 			const stream = fs.createReadStream((adapter as FileSystemAdapter).getFullPath(path), { highWaterMark: PIECE })

@@ -49,7 +49,8 @@ interface AccessRow {
  * Who may see what, stored per file and person in `access` and worked out with the `access` package:
  * - stricter applies at once; looser waits 30 quiet seconds (`loosen_at`, restarted by each edit), and is worked
  *   out again when the wait ends;
- * - a new file is hidden from others for its first 30 seconds;
+ * - a new file is hidden from others for its first hold (`hold_ms`: a note made empty while it's typed, others
+ *   about a second, see `Files.holdNew`);
  * - only the owner's own changes (edits, rules, renames) can open a file up. Someone else's edit that would loosen
  *   it leaves it as strict, `held`, until the owner shares it again or their own edit brings it back;
  * - attachments are no more visible than the notes of their owner that embed them.
@@ -304,6 +305,11 @@ export class Sharing {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		if (created) this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+		// Its owner's change (a rename, a move into a folder) to a new file still in its first hold: the hold starts
+		// again, as for typing (`typed`), so typing after it still restarts it.
+		// → GOTCHA: pushing `loosen_at` alone (below) left `created` behind: the next edit found the hold over and
+		//   didn't restart it, and the note went out mid-typing.
+		else if (editor !== null && editor === row.owner) this.typed(row, editor);
 		const tightened: string[] = [];
 		for (const person of this.people.others(row.owner)) {
 			const prev = this.row(fileId, person);
@@ -315,10 +321,10 @@ export class Sharing {
 					this.write(fileId, person, 'hidden', null, null, 1);
 					continue;
 				}
-				if (created) this.write(fileId, person, 'hidden', target === 'hidden' ? null : target, target === 'hidden' ? null : this.now() + LIMITS.holdMs, 0);
+				if (created) this.write(fileId, person, 'hidden', target === 'hidden' ? null : target, target === 'hidden' ? null : this.now() + this.holdOf(row), 0);
 				else if (target !== 'hidden' && this.waiting(fileId)) {
 					// Still waiting for its device's live edits: held like everyone else, until `marked`.
-					this.write(fileId, person, 'hidden', target, this.now() + LIMITS.holdMs, 0);
+					this.write(fileId, person, 'hidden', target, this.now() + this.holdOf(row), 0);
 				} else {
 					this.write(fileId, person, target, null, null, 0);
 					if (target !== 'hidden') {
@@ -341,7 +347,9 @@ export class Sharing {
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
 			} else if (editor === row.owner || editor === null) {
-				this.write(fileId, person, prev.level, target, this.now() + LIMITS.loosenQuietMs, 0);
+				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
+				// opening up by its owner, 30 quiet seconds.
+				this.write(fileId, person, prev.level, target, this.now() + (this.newFileHeld(row) ? this.holdOf(row) : LIMITS.loosenQuietMs), 0);
 			} else if (prev.pending) {
 				// Someone else's change (or a reread) during the owner's wait: the wait stands, and it never ends
 				// looser than the owner's own change asked for (see tick).
@@ -355,7 +363,7 @@ export class Sharing {
 	}
 
 	/**
-	 * Works out a newly invited person's access to every file at once. Files still in their first 30 seconds are
+	 * Works out a newly invited person's access to every file at once. Files still in their first hold are
 	 * held from the newcomer too, until the same moment.
 	 */
 	addPerson(person: string): void {
@@ -371,8 +379,8 @@ export class Sharing {
 				continue;
 			}
 			const target = this.target(person, row, null);
-			const holdEnds = row.created + LIMITS.holdMs;
-			// In its first 30 seconds, or still waiting for its device's live edits (then `write` leaves the timer to
+			const holdEnds = row.created + this.holdOf(row);
+			// In its first hold, or still waiting for its device's live edits (then `write` leaves the timer to
 			// `marked`): held from the newcomer too.
 			if (this.newFileHeld(row) && target !== 'hidden') this.write(row.file_id, person, 'hidden', target, Math.max(holdEnds, now + 1), 0);
 			else this.write(row.file_id, person, target, null, null, 0);
@@ -440,15 +448,53 @@ export class Sharing {
 	}
 
 	/**
-	 * A device's live edits up to `mark` have arrived: its new files waiting for them start their 30-second hold
-	 * now (worked out again when it ends, so the embeds that just arrived count).
+	 * A device's live edits up to `mark` have arrived: its new files waiting for them (an attachment, for any mark
+	 * after its commit) start their hold now (worked out again when it ends, so the embeds that just arrived count).
 	 */
 	marked(device: string, mark: number): void {
 		const now = this.now();
-		for (const { file_id } of this.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE wait_device = ? AND wait_mark <= ?', device, mark)) {
-			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, created = ? WHERE file_id = ?', now, file_id);
-			this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + LIMITS.holdMs, file_id);
+		for (const row of this.sql.all<Pick<FileRow, 'file_id' | 'hold_ms'>>('SELECT file_id, hold_ms FROM files WHERE wait_device = ? AND wait_mark <= ?', device, mark)) {
+			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, created = ? WHERE file_id = ?', now, row.file_id);
+			this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + this.holdOf(row), row.file_id);
 		}
+	}
+
+	/**
+	 * An editor of `person`'s closed a note: a new note of theirs in its first hold is shared now (worked out again
+	 * as it is). Never before its device's edits up to its marker have arrived. Returns whether one was.
+	 */
+	closed(fileId: string, person: string): boolean {
+		const row = getFile(this.sql, fileId);
+		// Still waiting for its device's edits: those may be its own typing, so a close never skips that wait.
+		// → NOTE: the one guard for it here. Rows waiting have no `loosen_at` yet (`write`), but the queries below
+		//   don't lean on that: a second guard over one hazard would leave neither one testable.
+		if (!row || row.deleted || row.owner !== person || row.wait_device || !this.newFileHeld(row)) return false;
+		const waiting = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM access WHERE file_id = ? AND pending IS NOT NULL', fileId)[0].n;
+		if (!waiting) return false;
+		const now = this.now();
+		// Its first hold is over, as if made that long ago (someone invited now isn't held from it either).
+		this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', now - this.holdOf(row), fileId);
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL', now, fileId);
+		return true;
+	}
+
+	/**
+	 * Its owner edited a new file still in its first hold: the hold starts again from now, so a note made empty is
+	 * held while it's typed, whatever the typing changes (its facts may stay as they were). Who may then see it is
+	 * worked out again when the hold ends (`tick`). One still waiting for its device's edits starts its hold when
+	 * they arrive (`marked`).
+	 */
+	typed(row: Pick<FileRow, 'file_id' | 'owner' | 'scope' | 'created' | 'wait_device' | 'hold_ms'>, person: string): void {
+		if (row.owner !== person || row.scope !== 'vault' || row.wait_device || !this.newFileHeld(row)) return;
+		const now = this.now();
+		const ends = now + this.holdOf(row);
+		this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', now, row.file_id);
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NOT NULL AND loosen_at < ?', ends, row.file_id, ends);
+	}
+
+	/** How long a new file is held from others after its owner's last edit (see `Files.holdNew`). */
+	private holdOf(row: Pick<FileRow, 'hold_ms'>): number {
+		return row.hold_ms ?? LIMITS.holdMs;
 	}
 
 	/**
@@ -477,11 +523,11 @@ export class Sharing {
 	}
 
 	/**
-	 * Whether a new file is still in its first wait: its first 30 seconds, or waiting for its device's live edits.
+	 * Whether a new file is still in its first wait: its first hold (`hold_ms`), or waiting for its device's live edits.
 	 * Nobody but its owner sees it yet, and someone joining now wouldn't either.
 	 */
-	newFileHeld(row: Pick<FileRow, 'created' | 'wait_device'>): boolean {
-		return row.created + LIMITS.holdMs > this.now() || !!row.wait_device;
+	newFileHeld(row: Pick<FileRow, 'created' | 'wait_device' | 'hold_ms'>): boolean {
+		return row.created + this.holdOf(row) > this.now() || !!row.wait_device;
 	}
 
 	/** Whether someone else's change to this file is held back (until its owner shares it). */

@@ -11,12 +11,20 @@ export interface ConnectionHandlers {
 /** The device's one WebSocket: a fresh 60-second ticket per connect, pings, and reconnecting with backoff. */
 export class Connection {
 	private socket: SocketLike | null = null;
-	private stopped = true;
+	private halted = true;
 	private backoff = 500;
 	private cancelPing: (() => void) | null = null;
 	private cancelRetry: (() => void) | null = null;
 	private cancelPongWait: (() => void) | null = null;
 	connected = false;
+
+	/**
+	 * Whether this connection won't connect again by itself: not started, stopped, or closed by the server for good
+	 * (this device removed, or its Oxidian too old). Nothing else should try to reach the server for it then.
+	 */
+	get stopped(): boolean {
+		return this.halted;
+	}
 
 	constructor(
 		private readonly api: Api,
@@ -26,18 +34,37 @@ export class Connection {
 	) {}
 
 	start(): void {
-		if (!this.stopped) return;
-		this.stopped = false;
+		if (!this.halted) return;
+		this.halted = false;
 		void this.connect();
 	}
 
 	stop(): void {
-		this.stopped = true;
+		this.halted = true;
 		this.cancelRetry?.();
 		this.cancelPing?.();
 		this.socket?.close(1000, 'stopped');
 		this.socket = null;
 		this.setConnected(false);
+	}
+
+	/**
+	 * @description The network came back, or the app is in front again: a socket that's down reconnects now, and one
+	 *   that looks open is pinged, so a socket that died while asleep is found within the 10-second pong wait rather
+	 *   than up to 35 s on. A connect already under way (a ticket asked for, a socket not yet welcomed) is left to
+	 *   finish.
+	 * @param fresh - the backoff starts over (it may have grown to 30 s while the network was gone). False when the
+	 *   network is only known to carry HTTP: a socket blocked there (a proxy) then still backs off, rather than being
+	 *   retried each time a request gets through.
+	 */
+	nudge(fresh = true): void {
+		if (this.halted) return;
+		if (this.connected && this.socket) return this.ping(this.socket);
+		if (this.connecting || this.socket) return;
+		this.cancelRetry?.();
+		this.cancelRetry = null;
+		if (fresh) this.backoff = 500;
+		void this.connect();
 	}
 
 	send(data: string | Uint8Array): boolean {
@@ -46,16 +73,23 @@ export class Connection {
 		return true;
 	}
 
+	/** A ticket is being asked for (see `nudge`). */
+	private connecting = false;
+
 	private async connect(): Promise<void> {
-		if (this.stopped) return;
+		if (this.halted) return;
+		this.cancelRetry = null;
 		let ticket: string;
+		this.connecting = true;
 		try {
 			ticket = await this.api.ticket();
 		} catch {
 			this.retry();
 			return;
+		} finally {
+			this.connecting = false;
 		}
-		if (this.stopped) return;
+		if (this.halted) return;
 		const ws = this.open(this.api.socketUrl(ticket));
 		ws.binaryType = 'arraybuffer';
 		this.socket = ws;
@@ -96,7 +130,7 @@ export class Connection {
 			this.setConnected(false);
 			// Removed devices and outdated clients don't retry.
 			if (ev.code === 4003 || ev.code === 4026 || ev.code === 4001) {
-				this.stopped = true;
+				this.halted = true;
 				return;
 			}
 			this.retry();
@@ -105,7 +139,7 @@ export class Connection {
 	}
 
 	private retry(): void {
-		if (this.stopped) return;
+		if (this.halted) return;
 		const wait = this.backoff;
 		this.backoff = Math.min(this.backoff * 2, 30_000);
 		this.cancelRetry = this.clock.after(wait, () => void this.connect());
@@ -115,19 +149,21 @@ export class Connection {
 		this.cancelPing?.();
 		this.cancelPing = this.clock.after(25_000, () => {
 			const ws = this.socket;
-			if (this.connected && ws) {
-				ws.send(PING);
-				// No answer in 10 seconds: the socket is dead even if it looks open. Drop it and reconnect.
-				this.cancelPongWait ??= this.clock.after(10_000, () => {
-					this.cancelPongWait = null;
-					if (this.socket !== ws) return;
-					this.socket = null;
-					this.setConnected(false);
-					ws.close(4000, 'no pong');
-					this.retry();
-				});
-			}
+			if (this.connected && ws) this.ping(ws);
 			this.schedulePing();
+		});
+	}
+
+	/** Pings `ws`: no answer in 10 seconds, and the socket is dead even if it looks open. Dropped, and reconnected. */
+	private ping(ws: SocketLike): void {
+		ws.send(PING);
+		this.cancelPongWait ??= this.clock.after(10_000, () => {
+			this.cancelPongWait = null;
+			if (this.socket !== ws) return;
+			this.socket = null;
+			this.setConnected(false);
+			ws.close(4000, 'no pong');
+			this.retry();
 		});
 	}
 

@@ -12,7 +12,7 @@ import {
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
-import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
+import { joinUrl, LIMITS, olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
 import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
@@ -102,7 +102,8 @@ export class SyncController {
 		const { app } = plugin
 		plugin.registerEditorExtension(this.bindings.extension())
 		const changed = (file: TAbstractFile) => file instanceof TFile && this.engine?.fileChanged(file.path)
-		plugin.registerEvent(app.vault.on('create', changed))
+		// Its size as made: a note Obsidian makes empty ("New note") is held from others while it's typed.
+		plugin.registerEvent(app.vault.on('create', (file) => file instanceof TFile && this.engine?.fileCreated(file.path, file.stat.size)))
 		plugin.registerEvent(app.vault.on('modify', changed))
 		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path)))
 		plugin.registerEvent(
@@ -154,6 +155,14 @@ export class SyncController {
 			})
 		)
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
+		// Back on the network, or back in front (a phone unlocked, a laptop woken): reconnect and catch up now, rather
+		// than at the end of the socket's backoff (up to 30 s) or at the next rescan.
+		plugin.registerDomEvent(window, 'online', () => this.engine?.nudge())
+		// (The main window's document: the app is in front when it is.)
+		const doc = window.document
+		plugin.registerDomEvent(doc, 'visibilitychange', () => {
+			if (doc.visibilityState === 'visible') this.engine?.nudge()
+		})
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
 		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
@@ -229,13 +238,17 @@ export class SyncController {
 		const shared = takeFrom ? this.databases.open(takeFrom) : null
 		const engine = new SyncEngine({
 			...engineOptions(state, settings, app.vault.configDir),
-			fs: new ObsidianVaultFs(app),
+			fs: new ObsidianVaultFs(app, Platform.isDesktopApp),
 			store: this.store,
 			keys: keysFrom(state.keys),
 			fetch: (input, init) => fetch(input, init),
 			socket: (url) => new WebSocket(url) as unknown as SocketLike,
 			build: this.plugin.manifest.version,
 			merges: this.merges,
+			transfers: Platform.isMobile ? LIMITS.transfersMobile : LIMITS.transfersDesktop,
+			// Timings of each file operation (vault event, commit sent and answered, push heard, entry applied), for
+			// finding where a slow one waited: in the developer console at its Verbose level.
+			trace: (event, fields) => console.debug(`Oxidian sync: ${event} ${new Date(fields.at).toISOString().slice(11, 23)}`, fields),
 			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine

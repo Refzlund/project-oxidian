@@ -85,6 +85,22 @@ async function* pieces(...parts: string[]) {
 }
 
 describe('ObsidianVaultFs', () => {
+	test("on a phone, whose adapter has getFullPath too, a file is read whole through the adapter, never Node's fs", async () => {
+		const { app } = fakeApp({ 'Pics/a.bin': 'phone bytes' })
+		// As Obsidian's CapacitorAdapter (1.7.2+): a public getFullPath, and no Node to stream with.
+		Object.assign((app as unknown as { vault: { adapter: object } }).vault.adapter, { getFullPath: (p: string) => `capacitor://localhost/_capacitor_file_/vault/${p}` })
+		const fs = new ObsidianVaultFs(app, false)
+		const parts: Uint8Array[] = []
+		for await (const piece of fs.read('Pics/a.bin')) parts.push(piece)
+		expect(new TextDecoder().decode(Buffer.concat(parts))).toBe('phone bytes')
+		expect(fs.readsWhole).toBe(true)
+	})
+
+	test('on the desktop, files stream from disk, so a file is never held whole', () => {
+		const { app } = fakeApp({})
+		expect(new ObsidianVaultFs(app, true).readsWhole).toBe(false)
+	})
+
 	test('lists hidden folders, but nothing inside git repositories or node_modules', async () => {
 		const { app } = fakeApp({
 			'a.md': 'a',
@@ -93,14 +109,14 @@ describe('ObsidianVaultFs', () => {
 			'Code/repo/src/x.ts': 'x',
 			'web/node_modules/y/i.js': 'y'
 		})
-		const fs = new ObsidianVaultFs(app)
+		const fs = new ObsidianVaultFs(app, false)
 		expect((await fs.list()).map((e) => e.path).sort()).toEqual(['.obsidian/app.json', 'a.md'])
 		expect(fs.gitRepos()).toEqual(['Code/repo'])
 	})
 
 	test('writes go to a temporary file in pieces, then replace the file', async () => {
 		const { app, store, calls } = fakeApp({ 'Pics/a.bin': 'old' })
-		const fs = new ObsidianVaultFs(app)
+		const fs = new ObsidianVaultFs(app, false)
 		await fs.write('Pics/a.bin', pieces('he', 'llo'))
 		expect(new TextDecoder().decode(store.get('Pics/a.bin'))).toBe('hello')
 		expect(store.has('Pics/a.bin.oxidian-part')).toBe(false)
@@ -114,7 +130,7 @@ describe('ObsidianVaultFs', () => {
 
 	test('a normal delete goes to the trash; losing access removes the file directly', async () => {
 		const { app, calls } = fakeApp({ 'a.md': 'a', 'b.md': 'b' })
-		const fs = new ObsidianVaultFs(app)
+		const fs = new ObsidianVaultFs(app, false)
 		await fs.remove('a.md', true)
 		await fs.remove('b.md', false)
 		expect(calls).toEqual(['trash a.md', 'remove b.md'])

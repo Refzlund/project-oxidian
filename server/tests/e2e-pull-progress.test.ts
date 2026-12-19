@@ -33,6 +33,11 @@ const choices = { folders: [{ path: 'Archive', mode: 'skip' as const }, { path: 
 const OWN_NOTES = 60;
 /** The catch-up tests' new files: three, one more after a note's edit, a batch of more than a page, one more page. */
 const NEW = 3;
+/**
+ * The devices that bring files down here sync one file at a time: these tests read the count at each file written,
+ * in order, which files synced several at once reach in no fixed order (the totals are the same either way).
+ */
+const ONE_AT_A_TIME = 1;
 const LATE = 1;
 const BATCH = LIMITS.changesPage + 10;
 const EXTRA = LIMITS.changesPage;
@@ -131,7 +136,7 @@ test("a device's own uploads never count as coming down", async () => {
 }, 120_000);
 
 test('a first sync counts every file it will bring down from the start, per file, and none it leaves out', async () => {
-	const desktop = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Desktop', undefined, { joinChoices: choices });
+	const desktop = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Desktop', undefined, { joinChoices: choices, transfers: ONE_AT_A_TIME });
 	expect(desktop.engine.progress.pull).toBeNull();
 
 	const { seen, atFile } = await watch(desktop, async () => {
@@ -162,7 +167,7 @@ test('a first sync counts every file it will bring down from the start, per file
 }, 120_000);
 
 test('catching up counts only files whose content comes down; a move counts none', async () => {
-	phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone', undefined, { joinChoices: choices });
+	phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Phone', undefined, { joinChoices: choices, transfers: ONE_AT_A_TIME });
 	await online(phone);
 	await world.settle(2);
 	expect(phone.engine.progress.pull).toBeNull();
@@ -276,7 +281,7 @@ test('a first sync a restart cut short counts what is left from the server list 
 	for (let i = 0; i < EXTRA; i++) laptop.fs.put(`Extra/${i}.png`, randomBytes(150, 7000 + i));
 	await sent();
 	const all = COUNTED + NEW + LATE + BATCH + EXTRA;
-	const tablet = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Tablet', undefined, { joinChoices: choices });
+	const tablet = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Tablet', undefined, { joinChoices: choices, transfers: ONE_AT_A_TIME });
 	// Its first file can't be written: set aside, retried each pass, and no part of the restart's read.
 	let broken = '';
 	const allow = refuseWrites(tablet, (path) => (broken ||= path) === path);
@@ -311,7 +316,7 @@ test('a first sync a restart cut short counts what is left from the server list 
 }, 120_000);
 
 test("a first sync's read the server stops is taken up again with the same total, the list asked for once", async () => {
-	const pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Second desktop', undefined, { joinChoices: choices });
+	const pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Second desktop', undefined, { joinChoices: choices, transfers: ONE_AT_A_TIME });
 	const api = pc.engine.api;
 	const list = api.snapshot;
 	let lists = 0;
@@ -339,7 +344,7 @@ test("a first sync's read the server stops is taken up again with the same total
 }, 120_000);
 
 test("a first sync whose list of files can't be had counts page by page instead", async () => {
-	const pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Third desktop', undefined, { joinChoices: choices });
+	const pc = await world.join(await laptop.engine.api.invite('device'), 'Arthur', 'Third desktop', undefined, { joinChoices: choices, transfers: ONE_AT_A_TIME });
 	let lists = 0;
 	pc.engine.api.snapshot = () => (lists++, Promise.reject(new SyncError('server-error')));
 	const { seen } = await watch(pc, async () => {

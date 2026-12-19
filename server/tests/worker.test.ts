@@ -121,7 +121,7 @@ describe('the Worker on workerd', () => {
 		const basia = await signIn(joined.deviceId, basiaKeys);
 		await post('commit', { ops: [{ op: 'note', path: 'Secret.md', update: toBase64(freshDocument('---\nPrivate: true\n---\nzanzibar\n')), mtime: 1 }] }, token);
 		const seen = (await (await get('changes?since=0', basia)).json()) as { entries: { file: { path: string } }[] };
-		// Nothing yet: new files are held from others for 30 seconds (the end-to-end tests move the clock on).
+		// Nothing yet: new files are held from others for a moment (the end-to-end tests move the clock on).
 		expect(seen.entries.map((e) => e.file.path)).toEqual([]);
 		expect((await post('people/remove', { personId: joined.personId }, token)).status).toBe(200);
 		expect((await get('changes?since=0', basia)).status).toBe(403);

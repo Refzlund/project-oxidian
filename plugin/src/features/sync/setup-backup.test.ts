@@ -107,6 +107,7 @@ function obsidianPlugin() {
 		addStatusBarItem: () => statusEl,
 		registerEditorExtension: () => {},
 		registerEvent: () => {},
+		registerDomEvent: () => {},
 		addCommand: () => {},
 		// Each interval is stopped at once: the test needs none of them.
 		registerInterval: (id: number) => clearInterval(id),

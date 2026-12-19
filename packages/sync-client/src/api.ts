@@ -163,6 +163,12 @@ export class Api {
 	/** Sets the caller's own sync colour (`#rrggbb`), which everyone then sees with their name (servers 0.1.32+). */
 	setColor = (color: string) => this.authed('people/color', { method: 'POST', body: JSON.stringify({ color }) });
 
+	/** How long the caller's new empty notes are held from others while typed, in ms (servers 0.1.35+). */
+	noteHold = () => this.authed<{ ms: number }>('people/note-hold').then((r) => r.ms);
+
+	/** Sets `noteHold`: one of `LIMITS.noteHoldChoices` (servers 0.1.35+). */
+	setNoteHold = (ms: number) => this.authed('people/note-hold', { method: 'POST', body: JSON.stringify({ ms }) });
+
 	/**
 	 * How many devices sync a file and how many of them are on a build older than `min` (servers 0.1.32+).
 	 * `companion`: the oldest companion app build that qualifies, to count the phone apps that see the file too.
@@ -246,9 +252,19 @@ export class Api {
 	/** Admins: what someone invited now would see of the vault's shared files (counts). */
 	invitePreview = () => this.authed<{ files: number; edit: number; read: number; hidden: number }>('invites/preview');
 
+	/** Where `commit` reports each request sent and answered (`Ports.trace`); the engine sets it. */
+	trace: (event: 'send' | 'ack', fields: Record<string, unknown>) => void = () => {};
+
 	/** `marker`: this device's live note edits made so far (new files wait on the server until it has them). */
-	commit = (ops: CommitOp[], marker?: number) =>
-		this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(marker ? { ops, marker } : { ops }) }).then((r) => r.results);
+	commit = async (ops: CommitOp[], marker?: number): Promise<CommitResult[]> => {
+		this.trace('send', { ops: ops.length, first: opLabel(ops[0]) });
+		// Sent whenever given, 0 too, with `markAfter`: every commit with a marker is followed by a mark once its new
+		// attachments are in (`NoteDocs.markAfterCommit`), which servers 0.1.35+ hold them for rather than 30 seconds.
+		const body = marker !== undefined ? { ops, marker, markAfter: true } : { ops };
+		const { results } = await this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(body) });
+		this.trace('ack', { ops: ops.length, ok: results.filter((r) => r.ok).length, first: opLabel(ops[0]) });
+		return results;
+	};
 
 	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean }>(`changes?since=${since}`);
 
@@ -328,4 +344,13 @@ export interface FileVersion {
 	replaced: number | null;
 	current: boolean;
 	chunks: { hash: string; size: number }[];
+}
+
+/** One op, briefly, for a debug line: what it does and to which path or file. */
+function opLabel(op: CommitOp | undefined): string {
+	if (!op) return '';
+	if ('path' in op && typeof op.path === 'string') return `${op.op} ${op.path}`;
+	if (op.op === 'rename') return `rename ${op.fileId} → ${op.to}`;
+	if (op.op === 'folder') return `folder ${op.from} → ${op.to}`;
+	return 'fileId' in op ? `${op.op} ${op.fileId}` : op.op;
 }

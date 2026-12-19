@@ -137,20 +137,33 @@ afterEach(() => made.splice(0).forEach((bindings) => bindings.unbindAll()))
 /** Tabs, each showing a path with an editor text; the files on "disk"; the bindings over them. */
 function tabs(files: Record<string, string>, shown: [path: string, editorText: string][], timings?: BindingTimings) {
 	const disk = new Map(Object.entries(files))
+	const leaves = new WeakMap<object, { view: unknown }>()
+	/** A tab's leaf: the same object while the tab is open, whatever its view. */
+	const leafOf = (ed: { view: unknown }) => {
+		let leaf = leaves.get(ed)
+		if (!leaf) leaves.set(ed, (leaf = { get view() { return ed.view } }))
+		return leaf
+	}
 	const eds = shown.map(([path, text]) => {
 		const ed = editor(text)
 		const view = markdownView(path, ed.cm)
 		return { ...ed, view }
 	})
 	const opened: { path: string; answer: (live: LiveNote | null) => void }[] = []
+	/** Notes the person was said to have left (`SyncEngine.noteLeft`), by file id. */
+	const left: string[] = []
 	let reads = 0
 	const engine = {
 		openNote: (p: string) => new Promise<LiveNote | null>((answer) => opened.push({ path: p, answer })),
 		mayOnlyRead: () => false,
-		checkLevel: async () => {}
+		checkLevel: async () => {},
+		noteLeft: (fileId: string) => void left.push(fileId),
+		// The notes here are made by `liveNote` with their path's name as their id (`N` for `N.md`).
+		pathOfFile: (fileId: string) => `${fileId}.md`
 	} as unknown as SyncEngine
 	const app = {
-		workspace: { getLeavesOfType: () => eds.map(({ view }) => ({ view })) },
+		// One leaf per tab for its life, showing whatever view the tab has now (a test swaps it for a PDF's).
+		workspace: { getLeavesOfType: () => eds.map(leafOf), iterateAllLeaves: (fn: (leaf: unknown) => void) => eds.forEach((ed) => fn(leafOf(ed))) },
 		vault: {
 			adapter: {
 				read: async (p: string) => {
@@ -175,7 +188,7 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 		}
 		return release
 	}
-	return { eds, disk, opened, bindings, holdRead, reads: () => reads }
+	return { eds, disk, opened, left, bindings, holdRead, reads: () => reads }
 }
 
 /** One tab showing `path` with `editorText`, its file holding `diskText`. */
@@ -505,6 +518,84 @@ describe('binding an editor to its note', () => {
 		await t.bindings.refresh()
 		expect(n.closed).toEqual(['N'])
 		expect(n.released).toEqual([])
+	})
+})
+
+describe('leaving a note', () => {
+	test("a tab switched to another note hasn't left the first; closing the tab has", async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		// Following a link: the same tab shows B.
+		t.disk.set('B.md', 'b\n')
+		t.view.file = { path: 'B.md' } as MarkdownView['file']
+		t.ed.cm.set('b\n')
+		void t.bindings.refresh()
+		await settle()
+		expect(a.closed).toEqual(['A'])
+		expect(t.left).toEqual([])
+		const b = liveNote('B', 'b\n')
+		t.opened.at(-1)!.answer(b.live)
+		await settle()
+
+		// The tab closes: both notes it showed are left.
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left.sort()).toEqual(['A', 'B'])
+	})
+
+	test('a tab switched to a PDF (a file the note embeds) is still open: the note is left only when the tab closes', async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		// The same tab shows a PDF now: no Markdown editor in it, the tab itself still there.
+		;(t.eds[0] as { view: unknown }).view = { file: { path: 'Paper.pdf' }, getViewType: () => 'pdf' }
+		await t.bindings.refresh()
+		expect(a.closed).toEqual(['A'])
+		expect(t.left).toEqual([])
+
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual(['A'])
+	})
+
+	test('a closed tab leaves no note another tab still shows, bound or not (Reading view)', async () => {
+		const t = tabs({ 'A.md': 'a\n' }, [['A.md', 'a\n'], ['A.md', 'a\n']])
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		for (const o of t.opened.slice(1)) o.answer(liveNote('A', '', a.doc).live)
+		await settle()
+		// The second tab switches to Reading view: it still shows A, unbound.
+		;(t.eds[1].view as MarkdownView & { mode: string }).mode = 'preview'
+		await t.bindings.refresh()
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual([])
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual(['A'])
+	})
+
+	test('sync stopping leaves no note', async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		t.opened[0].answer(liveNote('A', 'a\n').live)
+		await settle()
+		t.bindings.unbindAll()
+		t.bindings.resume()
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual([])
 	})
 })
 
@@ -1129,7 +1220,8 @@ describe("the note's level", () => {
 			mode: 'source' | 'preview'
 		}
 		view.getMode = () => view.mode
-		const app = { workspace: { getLeavesOfType: () => [{ view }] }, vault: { adapter: { read: async () => text } } }
+		const leaf = { view }
+		const app = { workspace: { getLeavesOfType: () => [leaf], iterateAllLeaves: (fn: (l: unknown) => void) => fn(leaf) }, vault: { adapter: { read: async () => text } } }
 		const bindings = new EditorBindings(app as never, () => engine as never)
 		made.push(bindings)
 		const cm = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindings.extension()] }), parent: window.document.body as unknown as HTMLElement })
@@ -1225,8 +1317,9 @@ describe("a reader's editor that isn't bound", () => {
 			view.getMode = () => view.mode
 			return view
 		})
+		const leaves = views.map((view) => ({ view }))
 		const app = {
-			workspace: { getLeavesOfType: () => views.map((view) => ({ view })) },
+			workspace: { getLeavesOfType: () => leaves, iterateAllLeaves: (fn: (l: unknown) => void) => leaves.forEach(fn) },
 			vault: { adapter: { read: async (p: string) => disk.get(p) ?? Promise.reject(new Error('missing')) } }
 		}
 		const bindings = new EditorBindings(app as never, () => engine as never, timings)

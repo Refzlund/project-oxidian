@@ -262,7 +262,14 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	`
 	CREATE TABLE IF NOT EXISTS retired_segments (seg_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, retired INTEGER NOT NULL, readers TEXT NOT NULL);
 	CREATE INDEX IF NOT EXISTS retired_segments_at ON retired_segments (retired)
-	`
+	`,
+	// 26: new files held by what they are. `hold_ms`: how long this new file is held from others after its owner's
+	// last edit (null: `LIMITS.holdMs`, as every file before). `note_hold`: how long a person holds their new empty
+	// notes (null: the default).
+	(sql) => {
+		addColumn(sql, 'files', 'hold_ms', 'INTEGER');
+		addColumn(sql, 'people', 'note_hold', 'INTEGER');
+	}
 ];
 
 function addColumn(sql: Sql, table: string, column: string, type: string): void {

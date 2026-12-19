@@ -1,0 +1,200 @@
+import { syncs } from '@oxidian/paths';
+import { LIMITS, SyncError, type CommitOp, type CommitResult } from '@oxidian/protocol';
+import { keepBase } from './blob-sync';
+import { classify, type Ctx } from './context';
+import { newNote, noteCreated, type NewNote } from './note-sync';
+import type { KeyedPool } from './pool';
+import type { Uploaded } from './transfers';
+
+/**
+ * New files a pass finds, sent in batches. Sent one by one, a small file costs about three requests (which of its
+ * chunks the server lacks, the chunk, the commit) and a new note one; here a batch asks about every file's chunks in
+ * one request (`LIMITS.missingBatch` hashes at a time), sends the missing chunks several files at once (the pass's
+ * pool), and commits up to `LIMITS.commitBatch` files in one request. The server runs each op of a commit on its own,
+ * so one file refused doesn't hold back the others.
+ *
+ * → KEY: only plain new files go this way: a note or small file with no record, outside the settings folder, that
+ *   the caller has checked isn't a placeholder moved here. Everything the one-by-one path decides with care (a
+ *   refusal, a path someone else holds, a change while it went up) is handed back to it: such a file is looked at on
+ *   its own afterwards, at the cost of a request or two, never decided here.
+ */
+
+/** Largest file sent this way: a file up to one chunk, so the batch's two reads of it stay cheap. */
+const SMALL = LIMITS.chunkMax;
+/** Most note text one commit carries, in UTF-16 code units, so a commit's body stays far under the Worker's limit. */
+const COMMIT_TEXT = 4 * 1024 * 1024;
+
+/** One file of a batch, with what it was when read. */
+interface Item {
+	path: string;
+	size: number;
+	mtime: number;
+}
+
+/**
+ * @description Whether a file found by a pass may go up in a batch: new here (no record), a note or a file small
+ *   enough, outside the settings folder (whose files a joining device and plugin staging decide on one by one), and
+ *   not one the server refused before.
+ */
+export function batchable(ctx: Ctx, e: Item): boolean {
+	if (ctx.tree.get(e.path) || ctx.adoptConfig || ctx.refused.has(e.path) || ctx.staging?.has(e.path)) return false;
+	if (e.path.startsWith(ctx.configDir + '/')) return false;
+	const cls = classify(ctx, e.path);
+	if (cls === 'note') return e.size <= LIMITS.segmentSplitAt;
+	return syncs(cls) && e.size <= SMALL;
+}
+
+/**
+ * @description Sends `files` (each `batchable`) up in batches. Each file is recorded as synced once the server has it.
+ * @param pool - runs the chunk uploads several files at once (never two on one path)
+ * @param between - the pass's read of the log a push asked for (run between two files), whether to go on, and its
+ *   progress
+ * @returns `left`: the files left for the one-by-one path (refused, changed while they went up, or in a batch whose
+ *   request failed: that path reports the failure against each file); `limited`: the server's request limit stopped
+ *   it, at this file (its batch and every file after it are in `left`, none of them tried one by one). Stopped
+ *   (`going`), the files not started are in `left` too.
+ */
+export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, between: Between): Promise<{ left: string[]; limited: { path: string; error: SyncError } | null }> {
+	const left: string[] = [];
+	for (let i = 0; i < files.length; ) {
+		const start = i;
+		if (!between.going()) return { left: [...left, ...files.slice(start).map((f) => f.path)], limited: null };
+		const batch: Item[] = [];
+		let text = 0;
+		for (; i < files.length && batch.length < LIMITS.commitBatch; i++) {
+			const isNote = classify(ctx, files[i].path) === 'note';
+			if (isNote && batch.length && text + files[i].size > COMMIT_TEXT) break;
+			if (isNote) text += files[i].size;
+			batch.push(files[i]);
+		}
+		if (between.wanted()) await between.run();
+		try {
+			const back = new Set(await sendBatch(ctx, batch, pool, between));
+			left.push(...back);
+			between.done(batch.filter((f) => !back.has(f.path)).map((f) => f.path));
+		} catch (e) {
+			// Over the server's request limit: the rest would only use up more of it (the pass stops, as for one file).
+			if (e instanceof SyncError && e.code === 'rate-limited') return { left: [...left, ...files.slice(start).map((f) => f.path)], limited: { path: batch[0].path, error: e } };
+			// RECOVER: offline, or a refusal of the whole request: each file of this batch is looked at on its own,
+			// where a failure is reported against its path as before.
+			left.push(...batch.map((f) => f.path));
+		}
+	}
+	return { left, limited: null };
+}
+
+/** What the pass sending the files gives `uploadNewFiles`. */
+export interface Between {
+	/** Whether a read of the log a push asked for is waiting: then `run` runs it, with nothing of the batch running. */
+	wanted(): boolean;
+	run(): Promise<void>;
+	/** Whether to go on: false once the engine stops (the batch under way finishes, no further one starts). */
+	going(): boolean;
+	/** Hears each batch's files sent, as it's done, for the pass's progress. */
+	done(paths: string[]): void;
+}
+
+/** One file ready to commit: its op, and how to record it once the server answers. */
+interface Ready {
+	path: string;
+	op: CommitOp;
+	done(result: CommitResult): Promise<boolean>;
+}
+
+/** One batch: hashed, asked about, uploaded, committed. Returns the paths it hands back. */
+async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Between): Promise<string[]> {
+	const left: string[] = [];
+	const notes: { item: Item; made: NewNote }[] = [];
+	const blobs: { item: Item; hashes: string[] }[] = [];
+	for (const item of batch) {
+		// Recorded meanwhile (a read of the log between batches brought a file there): the one-by-one path decides.
+		if (ctx.tree.get(item.path)) {
+			left.push(item.path);
+			continue;
+		}
+		const stat = await ctx.fs.stat(item.path);
+		if (!stat) {
+			left.push(item.path);
+			continue;
+		}
+		if (classify(ctx, item.path) === 'note') {
+			const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
+			if (made && made.read.size === stat.size && made.read.mtime === stat.mtime) notes.push({ item, made });
+			else left.push(item.path);
+		} else blobs.push({ item: { ...item, ...stat }, hashes: (await ctx.transfers.hashFile(item.path)).chunks.map((c) => c.hash) });
+	}
+
+	const hashes = new Set(blobs.flatMap((b) => b.hashes));
+	const known = { hashes, missing: await ctx.transfers.missing([...hashes]) };
+	const ready: Ready[] = notes.map(({ item, made }) => ({ path: item.path, op: made.op, done: (r) => noteDone(ctx, item.path, made, r) }));
+	// → NOTE: a read of the log may run between two uploads: a file it brings to one of these paths makes that file's
+	//   commit refused (the path is taken), and the one-by-one path then sorts it out.
+	let limited: SyncError | null = null;
+	for (const { item } of blobs) {
+		await pool.vacancy();
+		if (limited) break;
+		if (between.wanted()) {
+			await pool.idle();
+			await between.run();
+		}
+		void pool.run([item.path], item.size, async () => {
+			let up: Uploaded;
+			let after: Awaited<ReturnType<typeof ctx.fs.stat>>;
+			// → GOTCHA: everything that can throw stays in here: this task's promise isn't awaited by anyone (the pool
+			//   runs it), so a failure outside would be an unhandled rejection, and the file neither sent nor handed back.
+			try {
+				up = await ctx.transfers.upload(item.path, known);
+				after = await ctx.fs.stat(item.path);
+			} catch (e) {
+				// Looked at again on its own, which reports what went wrong; past the server's limit, after the next pass.
+				if (e instanceof SyncError && e.code === 'rate-limited') limited ??= e;
+				left.push(item.path);
+				return;
+			}
+			if (!after || after.mtime !== item.mtime || after.size !== up.size) return void left.push(item.path);
+			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks };
+			ready.push({ path: item.path, op, done: (r) => blobDone(ctx, item.path, up, after.mtime, r) });
+		});
+	}
+	await pool.idle();
+	if (limited) throw limited;
+	// Stopped meanwhile (Obsidian closing): nothing more is sent. The chunks sent stay on the server, so the next pass
+	// doesn't send them again.
+	if (!between.going()) {
+		for (const { made } of notes) made.docs.forEach((d) => d.destroy());
+		return [...left, ...ready.map((r) => r.path)];
+	}
+	if (!ready.length) return left;
+	const results = await ctx.api.commit(
+		ready.map((r) => r.op),
+		ctx.notes.markerForCommit()
+	);
+	for (const [i, r] of ready.entries()) {
+		const result = results[i];
+		if (!result || !(await r.done(result))) left.push(r.path);
+	}
+	// The attachments are held from others until this device's next mark (see `upload` in blob-sync).
+	if (ready.some((r, i) => r.op.op === 'put' && results[i]?.ok)) ctx.notes.markAfterCommit();
+	return left;
+}
+
+/** A new note's answer: taken, recorded as `noteCreated` does; anything else is left for the one-by-one path. */
+async function noteDone(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<boolean> {
+	if (!result.ok) {
+		made.docs.forEach((d) => d.destroy());
+		return false;
+	}
+	await noteCreated(ctx, path, made, result);
+	return true;
+}
+
+/** A new file's answer: taken, it's recorded at the time it had when uploaded (edited since: looked at again). */
+async function blobDone(ctx: Ctx, path: string, up: Uploaded, mtime: number, result: CommitResult): Promise<boolean> {
+	if (!result.ok) return false;
+	const now = await ctx.fs.stat(path);
+	await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: now && now.mtime === mtime && now.size === up.size ? mtime : -1 });
+	if (now?.mtime !== mtime || now.size !== up.size) ctx.again(path);
+	else await keepBase(ctx, path, result.fileId);
+	ctx.progress.uploaded.files++;
+	return true;
+}

@@ -80,6 +80,9 @@ export const SessionRequest = v.object({
 /** The caller's own sync colour, as their "Cursor colour" setting holds it (0.1.32+). */
 export const ColorRequest = v.object({ color: v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/)) });
 
+/** How long the caller's new empty notes are held from others while typed: one of `LIMITS.noteHoldChoices` (0.1.35+). */
+export const NoteHoldRequest = v.object({ ms: v.picklist(LIMITS.noteHoldChoices) });
+
 export const MissingRequest = v.object({
 	hashes: v.pipe(v.array(hash), v.maxLength(LIMITS.missingBatch))
 });
@@ -95,8 +98,19 @@ export const CommitOpSchema = v.variant('op', [
 		mtime: count,
 		chunks: v.array(ChunkRefSchema)
 	}),
-	/** A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one. */
-	v.object({ op: v.literal('note'), path, update: b64, mtime: count, segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))) }),
+	/**
+	 * A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one.
+	 * `madeEmpty`: Obsidian made it empty (its "New note"), so it's held from others while it's typed, whatever it
+	 * holds by its first upload (servers 0.1.35+).
+	 */
+	v.object({
+		op: v.literal('note'),
+		path,
+		update: b64,
+		mtime: count,
+		segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))),
+		madeEmpty: v.optional(v.boolean())
+	}),
 	v.object({ op: v.literal('delete'), fileId: id, base: count }),
 	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count }),
 	/** The caller renamed a folder: their folder settings move with it, before the renames in the same commit (0.1.23+). */
@@ -109,7 +123,12 @@ export const CommitRequest = v.object({
 	 * How many live note edits this device had made when it committed. New files are held from others until the
 	 * server has this device's edits up to here (an embed typed into an open note may still be on its way).
 	 */
-	marker: v.optional(count)
+	marker: v.optional(count),
+	/**
+	 * This device sends a mark once the commit is answered: its new attachments wait for that mark rather than the
+	 * long hold (an embed typed while the commit was on its way comes with it).
+	 */
+	markAfter: v.optional(v.boolean())
 });
 
 export const NoteUpdateRequest = v.object({ update: b64 });
@@ -305,7 +324,12 @@ export const ClientMessage = v.variant('t', [
 	 * released before this ignores it and refuses the file unless it's a note.
 	 */
 	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)), presence: v.optional(v.literal(true)) }),
-	v.object({ t: v.literal('close'), file: id }),
+	/**
+	 * The device stopped having the note open. `left`: because its editor was closed (the person left the note), not
+	 * let go while it stays on screen (Reading view, sync stopping): only that ends a new note's typing hold
+	 * (servers 0.1.35+; a close without it never does).
+	 */
+	v.object({ t: v.literal('close'), file: id, left: v.optional(v.boolean()) }),
 	/** Every live note edit this device made, up to the n-th, has been sent before this message. */
 	v.object({ t: v.literal('mark'), n: count }),
 	v.object({ t: v.literal('subscribe'), sub: SubscriptionSchema }),

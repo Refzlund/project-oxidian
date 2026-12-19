@@ -29,6 +29,8 @@ export interface FileRow {
 	/** A base's facts (base-facts.ts), JSON, read from the content whose hash is `base_hash`; null when never read. */
 	base_facts?: string | null;
 	base_hash?: string | null;
+	/** How long this new file is held from others after its owner's last edit (null: `LIMITS.holdMs`). */
+	hold_ms?: number | null;
 }
 
 /** Everyone a file was handed over from, oldest first (a removed admin may have taken over someone else's files). */

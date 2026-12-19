@@ -1,6 +1,6 @@
 import { Compartment, EditorState, Prec, Transaction, type Extension } from '@codemirror/state'
 import { keymap, type EditorView } from '@codemirror/view'
-import { MarkdownView, Notice, type App } from 'obsidian'
+import { MarkdownView, Notice, type App, type WorkspaceLeaf } from 'obsidian'
 import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import * as Y from 'yjs'
 import { changeBetween, joinTexts } from '@oxidian/notes'
@@ -119,6 +119,16 @@ export class EditorBindings {
 	/** Editors the guard was put on, for sync stopping to let go of (each one's state says whether it still is). */
 	private readonly guarded = new Set<EditorView>()
 	private readonly bound = new Map<EditorView, Binding>()
+	/**
+	 * The notes each tab has had bound (by file id), until the tab itself closes: then the person has left those
+	 * still open nowhere (`SyncEngine.noteLeft`). A tab switched to another note, or to a PDF, image or canvas,
+	 * hasn't left the first one.
+	 * → GOTCHA: keyed by the tab (its leaf), never by the editor: a tab showing a PDF has no Markdown editor, so by
+	 *   editor it read as closed, and a note being typed went out the moment someone clicked a file it embeds.
+	 */
+	private readonly shown = new Map<WorkspaceLeaf, Set<string>>()
+	/** The tab each editor is in, as the last refresh found it (for `shown`). */
+	private readonly leafOf = new WeakMap<EditorView, WorkspaceLeaf>()
 	private readonly pending = new Set<EditorView>()
 	private readonly retries = new Map<string, number>()
 	/** Notes whose editor holds typing not saved yet: bound at their next save (`fileSaved`). */
@@ -164,12 +174,16 @@ export class EditorBindings {
 		if (this.stopped) return
 		const generation = this.generation
 		const seen = new Set<EditorView>()
+		/** Every note a tab shows now, bound or not (Reading view, waiting to bind). */
+		const showing = new Set<string>()
 		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
 			const view = leaf.view
 			if (!(view instanceof MarkdownView) || !view.file) continue
 			const cm = (view.editor as unknown as { cm?: EditorView }).cm
 			if (!cm) continue
 			seen.add(cm)
+			showing.add(view.file.path)
+			this.leafOf.set(cm, leaf)
 			const current = this.bound.get(cm)
 			// Reading mode: the editor stays on the note, hidden (see the class banner).
 			if (view.getMode() === 'preview') {
@@ -192,6 +206,28 @@ export class EditorBindings {
 		}
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
 		for (const cm of [...this.guarded]) if (!seen.has(cm)) this.guarded.delete(cm)
+		this.tabsClosed(showing)
+	}
+
+	/**
+	 * Tabs gone (closed, whatever they last showed): the person has left each note one showed, unless a tab still
+	 * shows it, here or bound (`showing`, `bound`). Said to the engine, which tells the server (a new note's typing
+	 * hold ends).
+	 */
+	private tabsClosed(showing: Set<string>): void {
+		if (!this.shown.size) return
+		const engine = this.engine()
+		const open = new Set<WorkspaceLeaf>()
+		this.app.workspace.iterateAllLeaves((leaf) => void open.add(leaf))
+		for (const [leaf, files] of [...this.shown]) {
+			if (open.has(leaf)) continue
+			this.shown.delete(leaf)
+			for (const fileId of files) {
+				const path = engine?.pathOfFile(fileId)
+				const stillShown = (path && showing.has(path)) || [...this.bound.values()].some((b) => b.live.fileId === fileId)
+				if (!stillShown) engine?.noteLeft(fileId)
+			}
+		}
 	}
 
 	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
@@ -301,6 +337,8 @@ export class EditorBindings {
 			this.watchLineBreaks(cm, binding)
 			this.retries.delete(path)
 			this.bound.set(cm, binding)
+			const tab = this.leafOf.get(cm)
+			if (tab) this.shown.set(tab, (this.shown.get(tab) ?? new Set()).add(live.fileId))
 			// Split or joined (by this device, another, or the server): bind to the new segments.
 			live.onLayout(() => {
 				if (this.bound.get(cm) !== binding) return
@@ -434,6 +472,8 @@ export class EditorBindings {
 		this.generation++
 		for (const cm of [...this.bound.keys()]) this.unbind(cm, false)
 		for (const cm of [...this.guarded]) this.guard(cm, false)
+		// Sync stopping leaves no note: a tab that closes now tells nobody (the holds run out as usual).
+		this.shown.clear()
 		if (this.timer) window.clearTimeout(this.timer.id)
 		this.timer = null
 		this.soon = new WeakMap()

@@ -11,7 +11,7 @@ export async function diskState(ctx: Ctx, path: string, rec: TreeRecord | undefi
 	if (!stat) return { exists: false };
 	if (rec && rec.kind === 'blob' && unchanged(rec, stat)) return { exists: true, hash: rec.hash, ...stat };
 	const hashed = await ctx.transfers.hashFile(path);
-	return { exists: true, hash: hashed.hash, size: hashed.size, mtime: stat.mtime };
+	return { exists: true, hash: hashed.hash, size: hashed.size, mtime: stat.mtime, chunks: hashed.chunks.map((c) => c.hash) };
 }
 
 /** The server's current state of a file this device knows, or null when it's gone or hidden. */
@@ -23,6 +23,25 @@ export async function remoteOf(ctx: Ctx, rec: TreeRecord | undefined): Promise<F
 		if (e instanceof SyncError && e.code === 'not-found') return null;
 		throw e;
 	}
+}
+
+/**
+ * @description Whether a file kept whole is exactly as this device last recorded it, read again only because it was
+ *   recorded within seconds of its own time (`unchanged`: a write in the same clock tick would look the same), as
+ *   every file sync has just written is. Its time and size must be the record's, and its content the recorded
+ *   content. Then it's recorded again, so once old enough its time and size are trusted without reading it.
+ * → NOTE: this says nothing about the server's side, which comes through its log. A file touched since (a new time,
+ *   the same bytes) is not this case: a server change put off by that touch (`Ctx.again`) must still be asked for.
+ */
+export async function sameAsSynced(ctx: Ctx, path: string): Promise<boolean> {
+	const rec = ctx.tree.get(path);
+	if (rec?.kind !== 'blob' || rec.placeholder) return false;
+	const stat = await ctx.fs.stat(path);
+	if (!stat || stat.mtime !== rec.mtime || stat.size !== rec.size) return false;
+	const disk = await diskState(ctx, path, rec);
+	if (!disk.exists || disk.hash !== rec.hash) return false;
+	await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
+	return true;
 }
 
 export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null | undefined, depth = 0): Promise<void> {
@@ -57,7 +76,7 @@ async function execute(
 			return;
 		case 'upload':
 		case 'upload-new':
-			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth);
+			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth, disk);
 		case 'download':
 			return download(ctx, path, remote!, disk);
 		case 'record':
@@ -71,6 +90,10 @@ async function execute(
 			ctx.events.emit('remote-file', { path, deleted: true });
 			return;
 		case 'delete-remote': {
+			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
+			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
+			// The move decides. Notes have the same guard (`syncNoteLocal`).
+			if (ctx.movingFrom(path)) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
 			else if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
@@ -81,7 +104,11 @@ async function execute(
 	}
 }
 
-async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth: number): Promise<void> {
+/**
+ * Uploads the file at `path` and commits it. `disk`: what the plan read of it, whose chunk hashes (if it was read)
+ * stand for the first of the upload's two reads (see `Transfers.upload`).
+ */
+async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth: number, disk?: DiskState): Promise<void> {
 	const before = await ctx.fs.stat(path);
 	if (!before) return;
 	// The vault's version waits in staging to replace it: nothing to send.
@@ -95,8 +122,10 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		return;
 	}
 	const refused = ctx.refused.get(path);
-	if (refused && refused === (await ctx.transfers.hashFile(path)).hash) return;
-	const up = await ctx.transfers.upload(path);
+	const read = disk?.exists && disk.chunks ? disk : null;
+	if (refused && refused === (read?.hash ?? (await ctx.transfers.hashFile(path)).hash)) return;
+	const known = read?.chunks ? { hashes: new Set(read.chunks), missing: await ctx.transfers.missing(read.chunks) } : undefined;
+	const up = await ctx.transfers.upload(path, known);
 	const after = await ctx.fs.stat(path);
 	// Changed while uploading: look again rather than commit a half-old state.
 	if (!after || after.mtime !== before.mtime || after.size !== before.size) {
@@ -115,6 +144,8 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 	};
 	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
 	if (result.ok) {
+		// A new attachment is held from others until this device's next mark, which brings the embed typed with it.
+		if (!rec) ctx.notes.markAfterCommit();
 		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
 		await keepBase(ctx, path, result.fileId);
 		ctx.progress.uploaded.files++;
@@ -204,6 +235,8 @@ export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[
 		await keepBase(ctx, r.path, result.fileId);
 		ctx.progress.uploaded.files++;
 	}
+	// New files among them are held until this device's next mark (see `upload`).
+	if (ready.some((r, i) => !r.rec && results[i]?.ok)) ctx.notes.markAfterCommit();
 	return rest;
 }
 
@@ -220,6 +253,11 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
 	const now = await ctx.fs.stat(path);
 	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) {
+		// The record is now behind the server, and the log is read past this change: it must never pass as synced
+		// (`unchanged`, `sameAsSynced`), even if this look is lost (the app closed) and the disk is put back to the
+		// recorded time and bytes (a backup restore). A time no file has makes the next look read it and ask the server.
+		const stale = ctx.tree.get(path);
+		if (stale) await ctx.tree.set({ ...stale, mtime: -1 });
 		ctx.again(path);
 		return;
 	}

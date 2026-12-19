@@ -8,6 +8,7 @@ import {
 	setupVault,
 	SyncEngine,
 	type DeviceInfo,
+	type Clock,
 	type Ports,
 	type SocketLike
 } from '@oxidian/sync-client';
@@ -40,6 +41,15 @@ export interface JoinOptions {
 	fetch?: typeof fetch;
 	/** Features' merges for notes no editor holds (as the plugin's sync feature gives every engine). */
 	merges?: NoteMerges;
+	/** Its timers (default: real ones), for a test that runs the engine's waits faster than real time. */
+	clock?: Clock;
+	/** Its sockets (default: real WebSockets to the server), for a test that cuts the device off the push. */
+	socket?: (url: string) => SocketLike;
+	/** What it writes to its debug log (`Ports.trace`), for a test that reads the timings. */
+	trace?: Ports['trace'];
+	/** Files it syncs at once, and the chunk bytes they may hold (`Ports.transfers`, `Ports.transferBytes`). */
+	transfers?: number;
+	transferBytes?: number;
 }
 
 export class World {
@@ -79,7 +89,11 @@ export class World {
 			keys,
 			device: info,
 			fetch: options.fetch ?? fetch,
-			socket: (url) => new WebSocket(url) as unknown as SocketLike,
+			socket: options.socket ?? ((url) => new WebSocket(url) as unknown as SocketLike),
+			clock: options.clock,
+			trace: options.trace,
+			transfers: options.transfers,
+			transferBytes: options.transferBytes,
 			presence: { name, color: '#f00' },
 			chunking: SMALL_CHUNKS,
 			deviceFiles: this.deviceFiles,
@@ -97,10 +111,10 @@ export class World {
 		return device;
 	}
 
-	async setup(name: string): Promise<TestDevice> {
+	async setup(name: string, options?: JoinOptions): Promise<TestDevice> {
 		const keys = keysFrom(await generateKeys());
 		const info = await setupVault(fetch, this.server.url, this.vault, { setupKey: 'setup-key', personName: name, deviceName: `${name}'s laptop` }, keys);
-		return this.boot(name, info, keys);
+		return this.boot(name, info, keys, false, options);
 	}
 
 	/**

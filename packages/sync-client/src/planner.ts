@@ -1,7 +1,11 @@
 import type { FileMeta } from '@oxidian/protocol';
 import type { TreeRecord } from './tree';
 
-export type DiskState = { exists: false } | { exists: true; hash: string; size: number; mtime: number };
+/**
+ * The disk's side of one file. `chunks`: the chunk hashes, when the file was read to work out `hash` (so an upload
+ * that follows needn't read it a further time to ask which chunks the server lacks).
+ */
+export type DiskState = { exists: false } | { exists: true; hash: string; size: number; mtime: number; chunks?: string[] };
 
 /**
  * What to do with one file, from three facts: the last agreed state, the disk now, and the server now.

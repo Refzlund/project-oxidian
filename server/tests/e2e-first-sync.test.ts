@@ -9,11 +9,27 @@ import { online, randomBytes, snapshot, until, World } from './harness';
 const world = new World();
 afterAll(() => world.stop());
 
-const NOTES = 120;
+// More new files than one batch takes (`LIMITS.commitBatch`), so stopping part-way can come between two batches.
+const NOTES = 320;
 const PICTURES = 30;
 
 test('the first sync uploads every file, reports progress, and resumes after a stop', async () => {
-	const laptop = await world.setup('Arthur');
+	// The second batch's first request waits until the test has stopped the engine, so the stop lands part-way
+	// whatever the machine's speed.
+	let commits = 0;
+	let holding = false;
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	const held = (async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		if (url.endsWith('/commit')) commits++;
+		else if (url.endsWith('/chunks/missing') && commits > 0 && !holding) {
+			holding = true;
+			await gate;
+		}
+		return fetch(input, init);
+	}) as typeof fetch;
+	const laptop = await world.setup('Arthur', { fetch: held });
 	for (let i = 0; i < NOTES; i++) laptop.fs.put(`Notes/${i}.md`, `note ${i}\n`);
 	for (let i = 0; i < PICTURES; i++) laptop.fs.put(`Pics/${i}.png`, randomBytes(40_000, i));
 
@@ -32,7 +48,9 @@ test('the first sync uploads every file, reports progress, and resumes after a s
 	expect(during.scan!.bytesTotal).toBeGreaterThan(PICTURES * 40_000);
 	expect(during.scan!.bytesDone).toBeLessThan(during.scan!.bytesTotal);
 	const stopping = Date.now();
-	await laptop.engine.stop();
+	const stopped = laptop.engine.stop();
+	release();
+	await stopped;
 	expect(Date.now() - stopping).toBeLessThan(2000);
 	const firstRun = laptop.engine.progress.uploaded.files;
 	expect(firstRun).toBeLessThan(NOTES + PICTURES);

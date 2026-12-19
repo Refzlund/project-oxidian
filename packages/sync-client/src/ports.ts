@@ -28,6 +28,11 @@ export interface VaultFs {
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
 	remove(path: string, trash: boolean): Promise<void>;
+	/**
+	 * `read` holds the whole file in memory before its first piece (a phone's file system has no stream): a file then
+	 * costs its whole size in memory while it's read, not one chunk, and the engine counts it so (`transferBytes`).
+	 */
+	readonly readsWhole?: boolean;
 	/** Removes the folder and folders in it that hold no files (after this device stops keeping them). Optional. */
 	removeEmptyFolders?(path: string): Promise<void>;
 }
@@ -93,6 +98,19 @@ export interface DeviceInfo {
 	deviceId: string;
 }
 
+/**
+ * A step of a file operation, for timing one from a vault event on one device to the file on another:
+ * - `local`: the vault reported a change here (`fileChanged`, `fileDeleted`, `fileRenamed`, `folderRenamed`);
+ * - `send` / `ack`: a commit went to the server / was answered;
+ * - `head`: the server's push said its log moved; `pull`: a read of the log began (`reason` why);
+ * - `applied`: one log entry was applied here;
+ * - `nudge`: the network came back or the app is in front again; `poll`: the socket is down, so the log is read.
+ */
+export type TraceEvent = 'local' | 'send' | 'ack' | 'head' | 'pull' | 'applied' | 'nudge' | 'poll';
+
+/** Receives the engine's debug lines (`Ports.trace`): `at` is the engine clock's time, in ms. */
+export type Trace = (event: TraceEvent, fields: { at: number } & Record<string, unknown>) => void;
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface Ports {
@@ -140,4 +158,13 @@ export interface Ports {
 	build?: string;
 	/** For tests: chunk sizes. */
 	chunking?: { min: number; avg: number; max: number };
+	/**
+	 * Files synced at once by a pass or a read of the log (default `LIMITS.transfersDesktop`; a phone passes
+	 * `LIMITS.transfersMobile`). 1: one after another, as before.
+	 */
+	transfers?: number;
+	/** Most chunk bytes in flight at once across those files (default `LIMITS.transferBytes`). */
+	transferBytes?: number;
+	/** Debug lines with timings (see `TraceEvent`); none: nothing is traced. */
+	trace?: Trace;
 }
