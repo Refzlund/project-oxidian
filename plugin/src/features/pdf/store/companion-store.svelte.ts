@@ -994,8 +994,7 @@ export class CompanionStore {
 		// (The other notes as they are now: a part this device or file sync put here is where a trimmed note's pages went.)
 		const others = new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, note.companion]))
 		const had = this.#notes.get(key)?.companion ?? emptyCompanion()
-		// A join elsewhere moving annotations this device has changed in a part since: those changes stay, and are saved;
-		// one changed on both sides takes the moved copy, and the save lines the part up with it (`layoutInPlace`).
+		// A join elsewhere moving annotations this device has changed in a part since: those changes stay (and are saved).
 		const moved =
 			key === mainPart
 				? keepEditsOverMoves(withNoteChange(base, key, had, theirs, others), had, theirs, new Map([...this.#notes].filter(([other]) => other !== key).map(([other, note]) => [other, { held: note.companion, agreed: note.agreed }])))
@@ -1278,10 +1277,7 @@ export class CompanionStore {
 		const stale = new Set([...this.#staleParts].flatMap((key) => [...idsOf(this.#notes.get(key)?.companion)]))
 		const cuts = [...idsOf(main.companion)].some((id) => shown.has(id) && !keeps.has(id) && stale.has(id))
 		if (!cuts) return layout
-		if (Date.now() - this.#mainArrivedAt < disagreeSettleMs) {
-			const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
-			return layoutInPlace(companion, held, new Map([...this.#notes].map(([key, note]) => [key, note.agreed])))
-		}
+		if (Date.now() - this.#mainArrivedAt < disagreeSettleMs) return layoutInPlace(companion, new Map([...this.#notes].map(([key, note]) => [key, note.companion])))
 		// The removal isn't coming. Sized without the stale parts, the companion joins: the main note keeps what it
 		// holds and takes what they alone held (the join's deletions, back), and they empty into it.
 		const fresh = [...this.#notes].filter(([key]) => !this.#staleParts.has(key))

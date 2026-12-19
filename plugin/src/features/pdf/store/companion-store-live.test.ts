@@ -1133,32 +1133,108 @@ describe('a companion in parts, and live binding', () => {
 		await b.store.close(big)
 	})
 
-	for (const order of ['the joined main note reaches B first', 'B’s changed part reaches A first', 'both cross'] as const) {
-		test(`an annotation edited on both sides before a join ends as the joined main note has it, on both devices (${order}); B’s part write changes that copy only`, async () => {
-			const { net, a, b, changedParts } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
-			const partBefore = readCompanionNote(b.vault.text(changedParts[0])!).companion.annotations.map((x) => x.id)
-			if (order === 'B’s changed part reaches A first') {
-				carry(b, a, changedParts)
-				await settled(a, b)
-				await net.quiet()
-				carry(a, b, [notePath])
-			} else if (order === 'both cross') {
-				carry(b, a, changedParts)
-				carry(a, b, [notePath])
-			} else carry(a, b, [notePath])
-			await settled(a, b)
-			await b.store.flush()
-			await settled(a, b)
-			// B lined its part up with the main note's copy: the same annotations, `s68` as A has it.
-			const part = readCompanionNote(b.vault.text(changedParts[0])!).companion.annotations
-			expect(part.map((x) => x.id)).toEqual(partBefore)
-			expect(part.find((x) => x.id === 's68')).toMatchObject({ color: '#0000aa' })
-			await settleChangedParts(net, a, b, changedParts)
-			for (const side of [a, b]) expect(byId(side).get('s68')).toMatchObject({ color: '#0000aa' })
-			await a.store.close(big)
-			await b.store.close(big)
-		})
+	/**
+	 * B splits; B edits `s68` in its part (`B1`) and that change syncs to A before A's join (A's joined main note
+	 * carries it), A editing `s68` again first if `aEdits` (`A1`). The joined main note then reaches B.
+	 */
+	async function joinAfterSyncedEdit(aEdits: boolean) {
+		const { net, a, b } = await (async () => {
+			const text = textbook()
+			const net = twoDevices(text, delayMs)
+			const a = await device(net.a, { [notePath]: text })
+			const b = await device(net.b, { [notePath]: text })
+			return { net, a, b }
+		})()
+		b.store.add(inked('new', 70))
+		await b.store.flush()
+		await settled(a, b)
+		await net.quiet()
+		carry(b, a, partPaths)
+		await settled(a, b)
+		carry(b, a, [notePath])
+		await settled(a, b)
+		b.store.change(recolour('s68', '#00ff00'))
+		await b.store.flush()
+		await settled(b)
+		// B's change syncs: A takes its part as B wrote it.
+		carry(b, a, [partPaths[0]])
+		await settled(a, b)
+		expect(byId(a).get('s68')).toMatchObject({ color: '#00ff00' })
+		if (aEdits) a.store.change(recolour('s68', '#0000aa'))
+		const kept = idsOf(a).filter((id) => id === 'new' || Number(id.slice(1)) % 4 === 0)
+		a.store.change((c) => ({ ...c, annotations: c.annotations.filter((x) => kept.includes(x.id)) }))
+		await a.store.flush()
+		a.store.add(inked('after', 120))
+		await a.store.flush()
+		await settled(a)
+		expect(partPaths.map((path) => a.vault.text(path))).toEqual([null, null])
+		await net.quiet()
+		const want = [...kept, 'after'].sort()
+		const wroteBefore = b.vault.writes.length
+		carry(a, b, [notePath])
+		await settled(a, b)
+		await b.store.flush()
+		await settled(a, b)
+		return { net, a, b, want, wroteBefore }
 	}
+
+	/**
+	 * What sync does with B's parts: a part B wrote after the join arrived goes up again as new (the join's deletions
+	 * on its pages with it); one it didn't write is removed. Then the main note's round trip.
+	 */
+	async function partsSettle(net: ReturnType<typeof twoDevices>, a: Device, b: Device, wroteBefore: number) {
+		const written = partPaths.filter((path) => b.vault.writes.slice(wroteBefore).includes(path))
+		carry(b, a, written)
+		carry(a, b, partPaths.filter((path) => !written.includes(path)))
+		await settled(a, b)
+		await net.quiet()
+		await syncAll(net, a, b)
+		return written
+	}
+
+	test('T1: an edit already synced, then a join, then B edits it again: no part is written, no join deletion comes back', async () => {
+		const { net, a, b, want, wroteBefore } = await joinAfterSyncedEdit(false)
+		b.store.change(recolour('s68', '#ff00ff'))
+		await b.store.flush()
+		await settled(a, b)
+		expect(await partsSettle(net, a, b, wroteBefore)).toEqual([])
+		for (const side of [a, b]) expect(idsOf(side)).toEqual(want)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('T2: an edit already synced, then the joiner edits it too and joins: on arrival no part is written, no join deletion comes back, both end on the joiner’s edit', async () => {
+		const { net, a, b, want, wroteBefore } = await joinAfterSyncedEdit(true)
+		expect(await partsSettle(net, a, b, wroteBefore)).toEqual([])
+		for (const side of [a, b]) {
+			expect(idsOf(side)).toEqual(want)
+			expect(byId(side).get('s68')).toMatchObject({ color: '#0000aa' })
+		}
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('T3: B’s latest edit, made after a join that carried its earlier one, survives on both devices', async () => {
+		const { net, a, b, wroteBefore } = await joinAfterSyncedEdit(false)
+		b.store.change(recolour('s68', '#ff00ff'))
+		await b.store.flush()
+		await settled(a, b)
+		await partsSettle(net, a, b, wroteBefore)
+		for (const side of [a, b]) expect(byId(side).get('s68')).toMatchObject({ color: '#ff00ff' })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('an annotation edited on both sides before a join: on its arrival the joiner’s edit, moved into the joined main note, stands as ever', async () => {
+		const { a, b } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
+		expect(byId(b).get('s68')).toMatchObject({ color: '#00ff00' })
+		carry(a, b, [notePath])
+		await settled(a, b)
+		// The moved copy isn't the one B's part was agreed with: the joiner changed it, and it stands.
+		expect(byId(b).get('s68')).toMatchObject({ color: '#0000aa' })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
 
 	test('a stale part made new elsewhere within the 2 minutes (the joiner split again) isn’t stale: an edit held in both reaches it, and survives the trimmed main note', async () => {
 		const { net, a, b } = await joinedOnA()
