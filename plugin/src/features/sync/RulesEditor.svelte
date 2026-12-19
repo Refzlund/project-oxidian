@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
-	import { olderVersion, type PathSetting, type Person } from '@oxidian/protocol'
+	import { onMount } from 'svelte'
+	import { LIMITS, olderVersion, type PathSetting, type Person } from '@oxidian/protocol'
 	import { SHARING_SERVER } from './sharing/modal'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
@@ -27,6 +28,40 @@
 	const errors = $derived((drafts ?? []).map(checkRule))
 	const dirty = $derived(drafts !== null && JSON.stringify(drafts.map(toInput)) !== saved)
 	let newcomer = $state<string | null>(null)
+	/**
+	 * How long this person's new empty notes are held from others while they type (ms, one of
+	 * `LIMITS.noteHoldChoices`), as a string for the dropdown; null for a server before it (0.1.35).
+	 */
+	let noteHold = $state<string | null>(null)
+	const NOTE_HOLD_SERVER = '0.1.35'
+	const NOTE_HOLD_OPTIONS = LIMITS.noteHoldChoices.map((ms) => ({ value: String(ms), label: ms ? `${ms / 1000} seconds` : 'Off' }))
+
+	/** Reads the person's choice, shown without waiting for the rules (null: a server before it, or unreachable). */
+	async function loadNoteHold() {
+		const engine = sync.engine
+		if (!engine) return
+		const version = engine.serverVersion
+		if (version && olderVersion(version, NOTE_HOLD_SERVER)) return
+		try {
+			noteHold = String(await engine.api.noteHold())
+		} catch (e) {
+			// REPORT: the setting stays hidden; the rest of the section works without it.
+			console.error('Oxidian: reading how long new notes are held from others failed', e)
+		}
+	}
+	onMount(() => void loadNoteHold())
+
+	/** Saves the person's choice; the dropdown goes back to what it was if the server refuses. */
+	async function setNoteHold(value: string) {
+		const before = noteHold
+		noteHold = value
+		try {
+			await sync.engine!.api.setNoteHold(Number(value))
+		} catch (e) {
+			noteHold = before
+			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
+		}
+	}
 	async function loadPreview() {
 		try {
 			newcomer = describeInvitePreview(await sync.engine!.api.invitePreview())
@@ -96,6 +131,15 @@
 	<button onclick={() => sync.sharing?.open(null)}>Open the Sharing view</button>
 	<button disabled={busy} onclick={load}>{drafts ? 'Reload' : 'Show'}</button>
 </SettingItem>
+
+{#if noteHold !== null}
+	<SettingItem
+		name="Hold my new notes from others while I type their name"
+		description="A note you make empty is kept from others this long after your last edit to it, or until you close it, so there's time to add Private: true. Notes made with text, and attachments, are shared after about a second."
+	>
+		<Dropdown label="Hold my new notes" value={noteHold} options={NOTE_HOLD_OPTIONS} onchange={setNoteHold} />
+	</SettingItem>
+{/if}
 
 {#if drafts}
 	{#each drafts as draft, i (i)}
