@@ -211,6 +211,51 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
 	}
 }
 
+/**
+ * The layout a save writes while a join elsewhere has reached this device one note at a time (the main note joined,
+ * its parts not yet removed): nothing is moved, trimmed or emptied.
+ * - The main note holds what it holds, as the companion has it now (changed, or dropped if gone), and every
+ *   annotation the notes don't hold yet: neither a split nor a join removes the main note.
+ * - A part keeps, as it was, every annotation the main note holds too: the part is the stale side, and a part this
+ *   device doesn't change has nothing for sync to keep when the join's removal of it arrives. What it alone holds
+ *   changes there.
+ * → NOTE: laid out by size instead, a device whose parts a join had made stale split again and cut everyone's main
+ *   note, or wrote the stale parts back and so undid the join's deletions.
+ * @param companion - what's shown
+ * @param held - what each note holds now, by key
+ */
+export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, Companion>): Map<PartKey, Companion> {
+	const current = new Map(allOf(companion).map((annotation) => [annotation.id, annotation]))
+	const inMain = new Set(allOf(held.get(mainPart) ?? emptyCompanion()).map((annotation) => annotation.id))
+	const placed = new Set<string>()
+	const heldLines = new Set<string>()
+	const layout = new Map<PartKey, Companion>()
+	for (const [key, note] of held) {
+		const kept = allOf(note).flatMap((annotation) => {
+			if (key !== mainPart && inMain.has(annotation.id)) return [annotation]
+			const now = current.get(annotation.id)
+			if (!now) return []
+			placed.add(annotation.id)
+			return [now]
+		})
+		for (const line of note.broken) heldLines.add(line)
+		const header = key === mainPart ? companion.header : note.header
+		const broken = note.broken.filter((line) => companion.broken.includes(line))
+		layout.set(key, { ...note, header, annotations: kept.filter((a) => !a.unplaced), unplaced: kept.filter((a) => a.unplaced), broken })
+	}
+	const fresh = allOf(companion).filter((annotation) => !placed.has(annotation.id))
+	const freshLines = companion.broken.filter((line) => !heldLines.has(line))
+	if (!fresh.length && !freshLines.length) return layout
+	const main = layout.get(mainPart) ?? { ...emptyCompanion(), header: companion.header }
+	layout.set(mainPart, {
+		...main,
+		annotations: [...main.annotations, ...fresh.filter((a) => !a.unplaced)],
+		unplaced: [...(main.unplaced ?? []), ...fresh.filter((a) => a.unplaced)],
+		broken: [...main.broken, ...freshLines]
+	})
+	return layout
+}
+
 /** One write of a save: a note, and the companion it is written with. */
 export interface NoteWrite {
 	key: PartKey

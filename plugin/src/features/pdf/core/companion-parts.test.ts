@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { annotationLine, pdfPathForCompanion } from './companion'
-import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, mainPart, notesBytes, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
+import { joinBelow, joinCompanion, keepsSplit, layoutCompanion, layoutInPlace, mainPart, notesBytes, noteWrites, partOfPage, partOfPath, partPath, sameNote, splitAbove, withNoteChange } from './companion-parts'
 import type { Annotation, Companion } from './types'
 
 const stroke = (id: string, page: number): Annotation => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]] }) as Annotation
@@ -211,5 +211,50 @@ describe('the size of a companion’s notes (notesBytes)', () => {
 		]
 		expect(notesBytes(notes)).toBe(1600 - annotationLine(shared).length - 1)
 		expect(notesBytes([notes[0], { ...notes[1], companion: companion([stroke('c', 80)]) }])).toBe(1600)
+	})
+})
+
+describe('writing in place while a join reaches this device one note at a time (layoutInPlace)', () => {
+	const partHeader: Companion['header'] = { version: 1, pageMap: 2, remaps: [], part: '51-100' }
+	/** The main note joined elsewhere (pages 1–100), and the part not yet removed: `x` in both, `d` in the part alone. */
+	const held = () =>
+		new Map([
+			[mainPart, companion([stroke('a', 3), stroke('x', 70)])],
+			['51-100', companion([stroke('x', 70), stroke('d', 80)], { header: partHeader })]
+		])
+	const ids = (c: Companion | undefined) => allIds(c!).split(' ').filter(Boolean)
+
+	test('moves, trims and empties nothing: every note keeps what it holds', () => {
+		const notes = held()
+		const layout = layoutInPlace(joinCompanion(notes), notes)
+		expect([...layout.keys()]).toEqual([mainPart, '51-100'])
+		expect(ids(layout.get(mainPart))).toEqual(['a', 'x'])
+		expect(ids(layout.get('51-100'))).toEqual(['x', 'd'])
+	})
+
+	test('a change to what the main note holds goes to the main note only; the part’s copy is left as it was', () => {
+		const notes = held()
+		const shown = joinCompanion(notes)
+		const recoloured = { ...shown, annotations: shown.annotations.map((a) => (a.id === 'x' ? ({ ...a, color: '#ff0000' } as Annotation) : a)) }
+		const layout = layoutInPlace(recoloured, notes)
+		expect(layout.get(mainPart)!.annotations.find((a) => a.id === 'x')).toMatchObject({ color: '#ff0000' })
+		expect(layout.get('51-100')).toEqual(notes.get('51-100'))
+	})
+
+	test('what a part alone holds changes there; a new annotation goes in the main note, whatever its page', () => {
+		const notes = held()
+		const shown = joinCompanion(notes)
+		const changed = { ...shown, annotations: [...shown.annotations.filter((a) => a.id !== 'd'), stroke('n', 90)] }
+		const layout = layoutInPlace(changed, notes)
+		expect(ids(layout.get('51-100'))).toEqual(['x'])
+		expect(ids(layout.get(mainPart))).toEqual(['a', 'x', 'n'])
+	})
+
+	test('an annotation deleted here leaves the main note; the part’s copy, about to go with the part, is left', () => {
+		const notes = held()
+		const shown = joinCompanion(notes)
+		const layout = layoutInPlace({ ...shown, annotations: shown.annotations.filter((a) => a.id !== 'x') }, notes)
+		expect(ids(layout.get(mainPart))).toEqual(['a'])
+		expect(ids(layout.get('51-100'))).toEqual(['x', 'd'])
 	})
 })

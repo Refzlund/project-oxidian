@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepsSplit, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
+import { isEmptyCompanion, joinCompanion, keepsSplit, layoutInPlace, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import { withPageLabels } from '../own/labels'
 import type { Annotation, Companion, CompanionHeader } from '../core/types'
@@ -90,6 +90,16 @@ const maxRetryDelay = 60_000
 
 /** Saves wait this long after the last change (ms), as drawing embeds do. */
 export const saveDelay = 1500
+
+/**
+ * A main note joined elsewhere, its parts' removal not here yet, is saved in place (`#layout`) for this long after
+ * it changed (ms). The removal (file sync takes up to 30 s) has arrived by then, or isn't coming: the parts are kept
+ * (sync kept them), and saves lay out by size again.
+ * → GOTCHA: a device that keeps such a state past this (offline after the main note arrived, before the removal)
+ *   lays out by size on its next save, and so cuts the main note; where the parts are gone, that loses what was
+ *   past page 50, unless sync keeps the parts this device then writes.
+ */
+export const disagreeSettleMs = 120_000
 
 /**
  * What the store is doing: reading the note and checking the PDF (`loading`), editable (`ready`), or showing
@@ -219,6 +229,8 @@ export class CompanionStore {
 	 * an edit made elsewhere (a save of it coming back late, or the file before it followed the document).
 	 */
 	#liveTexts: string[] = []
+	/** When the main note last changed elsewhere (taken in: from disk or live), for `disagreeSettleMs`. */
+	#mainHeardAt = 0
 	/**
 	 * A save of a bound companion in one note is under way (`#write`): if it splits it, `liveFile` waits for its end
 	 * to say it can't be bound.
@@ -954,6 +966,7 @@ export class CompanionStore {
 		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs, others)
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
+		if (key === mainPart) this.#mainHeardAt = Date.now()
 		this.exists = this.#notes.has(mainPart)
 		this.#takeOutside(result)
 		this.#announceText()
@@ -1042,8 +1055,7 @@ export class CompanionStore {
 		}
 		// (Which side of two renumberings goes with this PDF is decided by its SHA-256.)
 		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
-		const split = keepsSplit(notesBytes(this.#notes.values()), this.#isSplit())
-		const layout = layoutCompanion(companion, split)
+		const layout = this.#layout(companion)
 		const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
 		for (const { key, companion: note } of noteWrites(held, layout)) {
 			const known = this.#notes.get(key) ?? this.#arrived(key)
@@ -1061,7 +1073,7 @@ export class CompanionStore {
 			}
 			this.#take(key, known.file, theirs, held)
 			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
-			if (!this.#pending && this.#behind(split)) this.#pending = true
+			if (!this.#pending && this.#behind()) this.#pending = true
 			return this.#pending
 		}
 		await this.#emptyParts(layout, linkpath)
@@ -1069,7 +1081,7 @@ export class CompanionStore {
 		// Changes made while the write was under way are still unsaved (and have their own save coming).
 		this.#pending = this.companion !== companion
 		// A part kept because it changed elsewhere meanwhile: emptied by the next save, once its change is merged.
-		if (!this.#pending && this.#behind(split)) {
+		if (!this.#pending && this.#behind()) {
 			this.#pending = true
 			this.#schedule()
 		}
@@ -1170,11 +1182,31 @@ export class CompanionStore {
 	}
 
 	/**
-	 * Whether a note on disk holds other annotations than the companion shown would write to it.
-	 * @param split - the layout the save used (not whether parts exist: a join leaves them until it empties them)
+	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), or in place (`layoutInPlace`)
+	 * while that would cut annotations out of a main note that changed elsewhere lately (`disagreeSettleMs`), was
+	 * written after the parts that hold them too, and so is a join elsewhere whose parts' removal hasn't arrived.
+	 * → GOTCHA: the other way round (the parts written after the main note: a split reaching this device) the main
+	 *   note is trimmed as ever. Kept in place there, an edit this device made to an annotation it held in both went
+	 *   to the main note only, and the trimmed main note arriving after left the part's older copy.
+	 * → GOTCHA: this device's own join or split lays out as ever (its main note didn't change elsewhere), and so does
+	 *   a main note changed elsewhere that holds nothing a part holds too (live edits to a companion in one note).
 	 */
-	#behind(split: boolean): boolean {
-		const layout = layoutCompanion(this.companion, split)
+	#layout(companion: Companion): Map<PartKey, Companion> {
+		const layout = layoutCompanion(companion, keepsSplit(notesBytes(this.#notes.values()), this.#isSplit()))
+		const main = this.#notes.get(mainPart)
+		if (!main || Date.now() - this.#mainHeardAt >= disagreeSettleMs) return layout
+		const idsOf = (note: Companion | undefined) => new Set([...(note?.annotations ?? []), ...(note?.unplaced ?? [])].map((a) => a.id))
+		const shown = idsOf(companion)
+		const keeps = idsOf(layout.get(mainPart))
+		const cut = [...idsOf(main.companion)].filter((id) => shown.has(id) && !keeps.has(id))
+		const sharing = [...this.#notes].filter(([key, note]) => key !== mainPart && cut.some((id) => idsOf(note.companion).has(id)))
+		if (!sharing.length || sharing.some(([, note]) => note.file.stat.mtime >= main.file.stat.mtime)) return layout
+		return layoutInPlace(companion, new Map([...this.#notes].map(([key, note]) => [key, note.companion])))
+	}
+
+	/** Whether a note on disk holds other annotations than the companion shown would write to it (`#layout`). */
+	#behind(): boolean {
+		const layout = this.#layout(this.companion)
 		for (const [key, note] of layout) {
 			const known = this.#notes.get(key)
 			if (known ? !sameNote(known.companion, note) : !isEmptyCompanion(note)) return true

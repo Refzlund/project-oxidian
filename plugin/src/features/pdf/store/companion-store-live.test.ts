@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { LiveText, type LiveTextView } from '@oxidian/sync-client'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { readCompanionNote, writeCompanionNote, emptyCompanion } from '../core/companion'
-import type { Annotation } from '../core/types'
+import { splitAbove } from '../core/companion-parts'
+import type { Annotation, Companion } from '../core/types'
 import { fakeVault } from '../testing/fake-vault'
 import { twoDevices, type DeviceNote } from '../testing/two-devices'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
@@ -23,12 +24,18 @@ const delayMs = 40
 
 let runes: CompiledRunes
 let CompanionStore: typeof Store
+let disagreeSettleMs: number
 
 beforeAll(async () => {
 	runes = await compileRunes(import.meta.dir, ['companion-store'])
-	;({ CompanionStore } = await runes.load<{ CompanionStore: typeof Store }>('companion-store'))
+	;({ CompanionStore, disagreeSettleMs } = await runes.load<{ CompanionStore: typeof Store; disagreeSettleMs: number }>('companion-store'))
 })
 afterAll(() => runes.remove())
+// (A test that moves the clock past `disagreeSettleMs` puts it back.)
+afterEach(() => setSystemTime())
+
+/** The clock moves past `disagreeSettleMs`: no note changed elsewhere lately, as far as the store can tell. */
+const settleTimePasses = () => setSystemTime(new Date(Date.now() + disagreeSettleMs + 1_000))
 
 /** One device: its vault (with the note as both devices have it), its store, and the store bound through `LiveText`. */
 async function device(text: string, side: DeviceNote) {
@@ -498,6 +505,69 @@ describe('a companion in parts, and live binding', () => {
 		})
 	}
 
+	/** Each device's annotations by id, as shown. */
+	const byId = (d: Device) => new Map(d.store.companion.annotations.map((x) => [x.id, x]))
+	const recolour = (id: string, color: string) => (c: Companion): Companion => ({ ...c, annotations: c.annotations.map((x) => (x.id === id ? ({ ...x, color } as Annotation) : x)) })
+
+	for (const settlement of ['the parts’ removal reaches it', 'its parts survive (sync keeps them)'] as const) {
+		test(`P1: the joined main note arrives first and the other device saves edits before the parts are gone; ${settlement}`, async () => {
+			const { net, a, b, want } = await joinedOnA()
+			carry(a, b, [notePath])
+			await settled(a, b)
+			const stale = new Set(partPaths.flatMap((path) => readCompanionNote(b.vault.text(path)!).companion.annotations.map((x) => x.id)))
+			// B still has its parts: it edits one annotation on page 1 and one on page 53 (in the joined main note and in
+			// a part), and saves. It writes in place: its main note, and no part.
+			const wroteBefore = b.vault.writes.length
+			b.store.change((c) => recolour('s52', '#00ff00')(recolour('s0', '#ff0000')(c)))
+			await b.store.flush()
+			await settled(a, b)
+			expect(b.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
+			expect(readCompanionNote(b.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
+			carry(b, a, [notePath])
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+			if (settlement === 'the parts’ removal reaches it') carry(a, b, partPaths)
+			else carry(b, a, partPaths)
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+			carry(b, a, [notePath])
+			carry(a, b, [notePath])
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+			if (settlement === 'its parts survive (sync keeps them)') {
+				// Both hold the joined main note and the parts now, some annotations in two notes on disk. Nothing ever
+				// removes the parts: once the main note has been quiet for the settle time, A's next save lays out again.
+				expect(onDisk(a.vault).doubled).toBeGreaterThan(0)
+				settleTimePasses()
+				a.store.change(recolour('s4', '#0000ff'))
+				await a.store.flush()
+				await settled(a)
+				carry(a, b, [notePath, ...partPaths])
+				await settled(a, b)
+				await net.quiet()
+				await settled(a, b)
+			}
+			for (const side of [a, b]) {
+				const held = byId(side)
+				// Nothing A kept is lost, and both edits are there.
+				expect(want.filter((id) => !held.has(id))).toEqual([])
+				expect(held.get('s0')).toMatchObject({ color: '#ff0000' })
+				expect(held.get('s52')).toMatchObject({ color: '#00ff00' })
+				const extra = [...held.keys()].filter((id) => !want.includes(id))
+				if (settlement === 'the parts’ removal reaches it') expect(extra).toEqual([])
+				// Kept by sync, the parts bring back what the join deleted on their pages (a known limit): only that.
+				else expect(extra.every((id) => stale.has(id))).toBe(true)
+				expect(onDisk(side.vault).doubled).toBe(0)
+			}
+			if (settlement === 'the parts’ removal reaches it') joinedOnBoth(want, a, b)
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
+
 	/** Both devices hold all 701 (700 and the one that split it), each once, in memory and on disk, the same main note. */
 	const allThere = (...devices: Device[]) => {
 		const want = [...Array.from({ length: 700 }, (_, i) => `s${i}`), 'new'].sort()
@@ -576,6 +646,154 @@ describe('a companion in parts, and live binding', () => {
 		carry(a, b, [notePath])
 		await settled(a, b)
 		allThere(a, b)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('split order, the other way: a device that took edits to its whole main note live gets the new parts first and saves edits; the trimmed main note arrives after: nothing lost or doubled on either', async () => {
+		const text = textbook()
+		// (A slow network: file sync is quicker than the live change.)
+		const net = twoDevices(text, 400)
+		const a = await device(net.a, { [notePath]: text })
+		const b = await device(net.b, { [notePath]: text })
+		// A changes the whole main note while both are bound: B takes it in live (its main note changed elsewhere).
+		a.store.change(recolour('s1', '#123456'))
+		await a.store.flush()
+		await net.quiet()
+		await settled(a, b)
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		carry(a, b, partPaths)
+		await settled(b)
+		expect(b.state.bound).toBe(false)
+		// B, holding its whole main note and the new parts, edits one annotation on page 1 and one on page 61 (held in
+		// both), and saves.
+		const wroteBefore = b.vault.writes.length
+		b.store.change((c) => recolour('s60', '#00ff00')(recolour('s0', '#ff0000')(c)))
+		await b.store.flush()
+		await settled(b)
+		await net.quiet()
+		carry(b, a, [notePath, ...partPaths.filter((path) => b.vault.writes.slice(wroteBefore).includes(path))])
+		// (Each carry hands on a device's copy of the server's document: it waits for the network to bring it up to date.)
+		await settled(a, b)
+		await net.quiet()
+		carry(a, b, [notePath, ...partPaths])
+		await settled(a, b)
+		await net.quiet()
+		carry(b, a, [notePath, ...partPaths])
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		for (const side of [a, b]) {
+			const held = byId(side)
+			expect(held.size).toBe(701)
+			expect(held.get('s1')).toMatchObject({ color: '#123456' })
+			expect(held.get('s0')).toMatchObject({ color: '#ff0000' })
+			expect(held.get('s60')).toMatchObject({ color: '#00ff00' })
+			expect(onDisk(side.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: 701 })
+		}
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('a join whose parts’ removal never reaches this device: saved in place until the settle time passes, then laid out by size again; the notes agree, and nothing is lost where the parts are kept', async () => {
+		const { net, a, b, want } = await joinedOnA()
+		carry(a, b, [notePath])
+		await settled(a, b)
+		const stale = new Set(partPaths.flatMap((path) => readCompanionNote(b.vault.text(path)!).companion.annotations.map((x) => x.id)))
+		b.store.change(recolour('s0', '#ff0000'))
+		await b.store.flush()
+		await settled(b)
+		// In place: the main note as joined (and edited), the parts as they were, some annotations in two notes.
+		expect(readCompanionNote(b.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
+		expect(onDisk(b.vault).doubled).toBeGreaterThan(0)
+		settleTimePasses()
+		b.store.change(recolour('s4', '#0000ff'))
+		await b.store.flush()
+		await settled(b)
+		// Laid out by size: still in parts (what only the stale parts held counts), each annotation in one note.
+		expect(onDisk(b.vault)).toMatchObject({ mainOnlyEarlyPages: true, doubled: 0 })
+		// Sync keeps the parts B wrote (the removal never came): A takes them in, loses nothing, and what the join
+		// deleted that only those parts held is back (the known limit).
+		carry(b, a, [notePath, ...partPaths])
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		// (A let go of its main note on taking the parts in: the server's main note reaches its disk by file sync.)
+		carry(b, a, [notePath])
+		carry(a, b, [notePath])
+		await settled(a, b)
+		await net.quiet()
+		await settled(a, b)
+		for (const side of [a, b]) {
+			const held = byId(side)
+			expect(want.filter((id) => !held.has(id))).toEqual([])
+			expect([...held.keys()].filter((id) => !want.includes(id)).every((id) => stale.has(id))).toBe(true)
+			expect(held.get('s0')).toMatchObject({ color: '#ff0000' })
+			expect(held.get('s4')).toMatchObject({ color: '#0000ff' })
+			expect(onDisk(side.vault).doubled).toBe(0)
+		}
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	test('a split reaching this device whose main note had just changed elsewhere: an edit to an annotation held in both goes to its part, and the trimmed main note arriving after keeps it', async () => {
+		const text = textbook()
+		// A's split, made on its own device.
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		a.store.add(inked('new', 70))
+		await a.store.flush()
+		await settled(a)
+		// B has the PDF open, not bound. File sync brings a change to its whole main note made elsewhere, then the
+		// split's parts; B edits an annotation on page 1 and one on page 61 (held in both) and saves.
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(notePath, text)
+		const b = CompanionStore.open(vault.app as never, pdf as never, big)
+		await b.ready
+		vault.put(notePath, writeCompanionNote(text, recolour('s1', '#123456')(readCompanionNote(text).companion), 'Paper.pdf'))
+		await Bun.sleep(20)
+		for (const path of partPaths) vault.put(path, a.vault.text(path)!)
+		await Bun.sleep(20)
+		b.change((c) => recolour('s60', '#00ff00')(recolour('s0', '#ff0000')(c)))
+		await b.flush()
+		// Then the server's main note: A's trimmed one, merged with B's edit on page 1 and the change from elsewhere
+		// (page 61 is past the trim: not in it).
+		const trimmed = readCompanionNote(a.vault.text(notePath)!)
+		vault.put(notePath, writeCompanionNote(a.vault.text(notePath)!, recolour('s1', '#123456')(recolour('s0', '#ff0000')(trimmed.companion)), 'Paper.pdf'))
+		await Bun.sleep(20)
+		await b.flush()
+		const held = new Map(b.companion.annotations.map((x) => [x.id, x]))
+		expect(held.size).toBe(701)
+		expect(held.get('s0')).toMatchObject({ color: '#ff0000' })
+		expect(held.get('s60')).toMatchObject({ color: '#00ff00' })
+		expect(onDisk(vault).doubled).toBe(0)
+		await a.store.close(big)
+		await b.close(big)
+	})
+
+	test('a bound device that just took a live edit from the other splits its companion as ever when it grows past the line', async () => {
+		// Just under the line: one more stroke takes it over.
+		let count = 500
+		const note = (n: number) => writeCompanionNote(null, { ...emptyCompanion(), annotations: Array.from({ length: n }, (_, i) => inked(`s${i}`, 1 + (i % 140))) }, 'Paper.pdf')
+		while (note(count + 1).length <= splitAbove) count++
+		const text = note(count)
+		const net = twoDevices(text, delayMs)
+		const a = await device(net.a, { [notePath]: text })
+		const b = await device(net.b, { [notePath]: text })
+		b.store.change(recolour('s1', '#123456'))
+		await b.store.flush()
+		await net.quiet()
+		await settled(a, b)
+		expect([byId(a).get('s1')?.color, b.state.letGo]).toEqual(['#123456', 0])
+		a.store.add(inked('new', 70))
+		a.store.add(inked('new2', 71))
+		await a.store.flush()
+		await settled(a)
+		expect(a.state.letGo).toBe(1)
+		expect(onDisk(a.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: count + 2 })
 		await a.store.close(big)
 		await b.store.close(big)
 	})
