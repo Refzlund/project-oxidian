@@ -29,7 +29,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { arrivedCells, arrivedThrough, withArrivedCells } from './arrived-cells'
+import { arrivedCells, arrivedThrough, takenOutThrough, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -154,6 +154,12 @@ interface Snapshot {
 	 * change of their own (`#travel`).
 	 */
 	op?: LineOp
+	/**
+	 * The cells that arrived from elsewhere (`SheetSession.#arrived`) that the change from this step took out with the
+	 * lines it deleted, by `cellKey` as this step has them: noted among those arrived again when this step is gone back
+	 * to, as it shows them again, so a step further back still puts them in. Only on a step to undo.
+	 */
+	arrivedOut?: ReadonlyMap<string, { cell: CellData | null; at: number }>
 }
 
 /** A press on the page, in the window's coordinates, as a mouse or touch event gives them (`clientX`, `clientY`). */
@@ -300,7 +306,15 @@ export class SheetSession {
 	readonly history = new History<Snapshot>()
 	/** Changes from other devices taken in while there was history to keep, counted (`Snapshot.arrivals`). */
 	#arrivals = 0
-	/** The cells those changes touched, by `cellKey`, each as it is now and the count when it last changed. */
+	/**
+	 * The cells those changes touched, by `cellKey` in the spreadsheet shown now, each as it is now and the count when it
+	 * last changed.
+	 * → GOTCHA: by address, so every change made here that moves lines takes them through its op: a command (`apply`),
+	 *   an undo or a redo (`#travel`). Left where they arrived as a command moved lines, the command's own undo read them
+	 *   one command out of date: one standing where a column went in read as in the column its undo takes away, and was
+	 *   dropped from what had arrived, then lost by an undo of an older step (arm F seed 718, QUIET=1); one beyond it was
+	 *   taken through that deletion from the column before its own, its formula's references rewritten for it.
+	 */
 	#arrived = new Map<string, { cell: CellData | null; at: number }>()
 
 	/**
@@ -536,7 +550,10 @@ export class SheetSession {
 			const { gone } = cellThreadsMoved(before, next)
 			if (gone.length) comments.anchorsTaken(gone)
 		}
-		this.history.push({ ...this.#snapshot(), op: lineOpBetween(before, next) ?? undefined })
+		const op = lineOpBetween(before, next) ?? undefined
+		const arrivedOut = op ? takenOutThrough(this.#arrived, before, op) : undefined
+		this.history.push({ ...this.#snapshot(), op, ...(arrivedOut?.size ? { arrivedOut } : {}) })
+		if (op) this.#arrived = arrivedThrough(this.#arrived, before, op)
 		this.historyVersion++
 		this.#setSpreadsheet(next, false)
 		if (later) this.#followInto(before, next)
@@ -604,9 +621,15 @@ export class SheetSession {
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
 		current.op = stepped.op
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
+		// (Cells that arrived before this step that its change takes out with the lines it deletes: an undo shows them again
+		// as the step has them, so they are noted again for the steps further back; a redo takes them out again, noted on
+		// the step it leaves, for that step's undo. As a command's are: `apply`, `Snapshot.arrivedOut`.)
+		const takenOut = !back && op ? new Map([...takenOutThrough(this.#arrived, this.spreadsheet, op)].filter(([, { at }]) => at <= stepped.arrivals)) : null
+		if (takenOut?.size) current.arrivedOut = takenOut
 		// Cells changed elsewhere since this step was recorded, as they are now (`arrived-cells.ts`): through a
 		// structural step, where their records go.
-		const arrived = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
+		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
+		const arrived = back && stepped.arrivedOut ? new Map([...through, ...stepped.arrivedOut]) : through
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)
 		const spreadsheet = withArrivedCells(stepped.spreadsheet, since, this.spreadsheet)
