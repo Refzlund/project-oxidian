@@ -213,12 +213,13 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
 
 /**
  * The layout a save writes while a join elsewhere has reached this device one note at a time (the main note joined,
- * its parts not yet removed): nothing is moved, trimmed or emptied.
+ * its parts not yet removed): nothing is moved, trimmed or emptied, and no part is written.
  * - The main note holds what it holds, as the companion has it now (changed, or dropped if gone), and every
- *   annotation the notes don't hold yet: neither a split nor a join removes the main note.
- * - A part keeps, as it was, every annotation the main note holds too: the part is the stale side, and a part this
- *   device doesn't change has nothing for sync to keep when the join's removal of it arrives. What it alone holds
- *   changes there.
+ *   annotation no part holds as the companion has it: one new here, or changed here though only a part held it.
+ * - Every part stays exactly as it is. A part the join is removing that this device never writes has nothing for
+ *   sync to keep, so the removal wins; an edit written into it would have gone with it, or, kept by sync, brought
+ *   back everything the join deleted from it. What the part holds that the companion no longer has stays there too
+ *   (it goes with the part).
  * → NOTE: laid out by size instead, a device whose parts a join had made stale split again and cut everyone's main
  *   note, or wrote the stale parts back and so undid the join's deletions.
  * @param companion - what's shown
@@ -226,33 +227,23 @@ export function withNoteChange(whole: Companion, key: PartKey, before: Companion
  */
 export function layoutInPlace(companion: Companion, held: ReadonlyMap<PartKey, Companion>): Map<PartKey, Companion> {
 	const current = new Map(allOf(companion).map((annotation) => [annotation.id, annotation]))
-	const inMain = new Set(allOf(held.get(mainPart) ?? emptyCompanion()).map((annotation) => annotation.id))
-	const placed = new Set<string>()
-	const heldLines = new Set<string>()
-	const layout = new Map<PartKey, Companion>()
-	for (const [key, note] of held) {
-		const kept = allOf(note).flatMap((annotation) => {
-			if (key !== mainPart && inMain.has(annotation.id)) return [annotation]
-			const now = current.get(annotation.id)
-			if (!now) return []
-			placed.add(annotation.id)
-			return [now]
-		})
-		for (const line of note.broken) heldLines.add(line)
-		const header = key === mainPart ? companion.header : note.header
-		const broken = note.broken.filter((line) => companion.broken.includes(line))
-		layout.set(key, { ...note, header, annotations: kept.filter((a) => !a.unplaced), unplaced: kept.filter((a) => a.unplaced), broken })
-	}
-	const fresh = allOf(companion).filter((annotation) => !placed.has(annotation.id))
-	const freshLines = companion.broken.filter((line) => !heldLines.has(line))
-	if (!fresh.length && !freshLines.length) return layout
-	const main = layout.get(mainPart) ?? { ...emptyCompanion(), header: companion.header }
-	layout.set(mainPart, {
-		...main,
-		annotations: [...main.annotations, ...fresh.filter((a) => !a.unplaced)],
-		unplaced: [...(main.unplaced ?? []), ...fresh.filter((a) => a.unplaced)],
-		broken: [...main.broken, ...freshLines]
-	})
+	const main = held.get(mainPart) ?? { ...emptyCompanion(), header: companion.header }
+	const inMain = new Set(allOf(main).map((annotation) => annotation.id))
+	// (Held by a part exactly as shown: it stays there alone.)
+	const inParts = new Set(
+		[...held]
+			.filter(([key]) => key !== mainPart)
+			.flatMap(([, note]) => allOf(note).filter((annotation) => current.has(annotation.id) && sameJson(annotation, current.get(annotation.id))))
+			.map((annotation) => annotation.id)
+	)
+	const kept = [
+		...allOf(main).flatMap((annotation) => (current.has(annotation.id) ? [current.get(annotation.id)!] : [])),
+		...allOf(companion).filter((annotation) => !inMain.has(annotation.id) && !inParts.has(annotation.id))
+	]
+	const heldLines = new Set([...held.values()].flatMap((note) => note.broken))
+	const broken = [...main.broken.filter((line) => companion.broken.includes(line)), ...companion.broken.filter((line) => !heldLines.has(line))]
+	const layout = new Map(held)
+	layout.set(mainPart, { ...main, header: companion.header, annotations: kept.filter((a) => !a.unplaced), unplaced: kept.filter((a) => a.unplaced), broken })
 	return layout
 }
 

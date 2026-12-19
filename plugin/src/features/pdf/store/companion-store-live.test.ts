@@ -3,6 +3,7 @@ import { LiveText, type LiveTextView } from '@oxidian/sync-client'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { readCompanionNote, writeCompanionNote, emptyCompanion } from '../core/companion'
 import { splitAbove } from '../core/companion-parts'
+import { companionNoteMerge } from '../core/note-merge'
 import type { Annotation, Companion } from '../core/types'
 import { fakeVault } from '../testing/fake-vault'
 import { twoDevices, type DeviceNote } from '../testing/two-devices'
@@ -263,6 +264,21 @@ describe('a companion in parts, and live binding', () => {
 	}
 
 	/**
+	 * A save of the main note the server hasn't had (the disk off what it last agreed) goes into the document, merged
+	 * with what the server has as sync merges a note no editor holds (`companionNoteMerge`), and the merge is written
+	 * to the device's disk, as sync writes it.
+	 */
+	const sendSave = (side: DeviceNote, vault: ReturnType<typeof fakeVault>, state: { agreed: string | null }) => {
+		const disk = vault.text(notePath)
+		if (disk === null || disk === state.agreed) return
+		const doc = side.doc.getText('content').toString()
+		const merged = state.agreed === null ? disk : (companionNoteMerge(state.agreed, disk, doc) ?? disk)
+		serverTakes(side, merged)
+		if (merged !== disk) vault.put(notePath, merged)
+		state.agreed = merged
+	}
+
+	/**
 	 * One device with the PDF open, bound as sync binds it: while `liveFile` names the note, and let go when it stops
 	 * (`ViewBindings.unbind`: the last send, then the live document written over the file, as `close` does). Opening
 	 * merges a save of the main note the server hasn't had (the disk off what it last agreed, `agreed`) into the
@@ -278,11 +294,7 @@ describe('a companion in parts, and live binding', () => {
 		let link: LiveLink | null = null
 		const state = { bound: false, binds: 0, letGo: 0, agreed: files[notePath] ?? null, docAtLetGo: null as string | null, fileAtLetGo: null as string | null }
 		const bind = () => {
-			const disk = vault.text(notePath)
-			if (disk !== null && disk !== state.agreed) {
-				serverTakes(side, disk)
-				state.agreed = disk
-			}
+			sendSave(side, vault, state)
 			const own: LiveLink = { changed: () => live?.changed(), awareness: side.awareness, readOnly: false }
 			link = own
 			store.attachLive(own)
@@ -313,18 +325,14 @@ describe('a companion in parts, and live binding', () => {
 	type Device = Awaited<ReturnType<typeof device>>
 
 	/**
-	 * File sync from one device to the other. A part is copied (or, gone there, removed here). The main note: a save
-	 * the server hasn't had goes into its document first, and the server's text reaches the other device's disk
-	 * unless that device holds the note bound (it arrives live then).
+	 * File sync from one device to the other. A part is copied (or, gone there, removed here): no merge, the last
+	 * copy wins. The main note: a save the server hasn't had is merged into its document first (`sendSave`), and the
+	 * server's text reaches the other device's disk unless that device holds the note bound (it arrives live then).
 	 */
 	const carry = (from: Device, to: Device, paths: readonly string[]) => {
 		for (const path of paths) {
 			if (path === notePath) {
-				const disk = from.vault.text(notePath)
-				if (!from.state.bound && disk !== null && disk !== from.state.agreed) {
-					serverTakes(from.side, disk)
-					from.state.agreed = disk
-				}
+				if (!from.state.bound) sendSave(from.side, from.vault, from.state)
 				const server = from.side.doc.getText('content').toString()
 				if (!to.state.bound && to.vault.text(notePath) !== server) {
 					to.vault.put(notePath, server)
@@ -794,6 +802,107 @@ describe('a companion in parts, and live binding', () => {
 		await settled(a)
 		expect(a.state.letGo).toBe(1)
 		expect(onDisk(a.vault)).toEqual({ mainOnlyEarlyPages: true, doubled: 0, count: count + 2 })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	/** After a join: the joined main note's round trip and the parts' removal, both ways, until all is quiet. */
+	async function syncAll(net: ReturnType<typeof twoDevices>, a: Device, b: Device) {
+		for (let i = 0; i < 2; i++) {
+			carry(b, a, [notePath])
+			await settled(a, b)
+			await net.quiet()
+			carry(a, b, [notePath, ...partPaths])
+			await settled(a, b)
+			await net.quiet()
+			await settled(a, b)
+		}
+	}
+
+	/** Both devices: what A kept, `plus`, each once, in memory and in the one main note, with the edits given. */
+	const exactly = (want: string[], plus: string[], edits: Record<string, string>, ...devices: Device[]) => {
+		const all = [...want, ...plus].sort()
+		for (const side of devices) {
+			expect(idsOf(side)).toEqual(all)
+			expect(partPaths.map((path) => side.vault.text(path))).toEqual([null, null])
+			expect(readCompanionNote(side.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(all)
+			for (const [id, color] of Object.entries(edits)) expect(byId(side).get(id)).toMatchObject({ color })
+		}
+	}
+
+	test('PARTEDIT: in place, an edit to an annotation only a stale part holds goes to the main note; no part is written, the main note isn’t cut', async () => {
+		const { net, a, b, want } = await joinedOnA()
+		carry(a, b, [notePath])
+		await settled(a, b)
+		// `s51` (page 52) is one A's join deleted; B's stale part 51–100 still holds it.
+		expect([want.includes('s51'), byId(b).has('s51')]).toEqual([false, true])
+		const wroteBefore = b.vault.writes.length
+		b.store.change((c) => recolour('s51', '#00ff00')(recolour('s0', '#ff0000')(c)))
+		await b.store.flush()
+		await settled(a, b)
+		expect(b.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
+		expect(readCompanionNote(b.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual([...want, 's51'].sort())
+		await syncAll(net, a, b)
+		// The edit outlives the join's deletion of it; nothing else the join deleted comes back.
+		exactly(want, ['s51'], { s0: '#ff0000', s51: '#00ff00' }, a, b)
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
+	for (const order of ['the joined main note first', 'the parts’ removal first'] as const) {
+		test(`QA5-LEFT: a join reaching a device with a save pending (${order}): the pending change is kept, nothing the join deleted comes back`, async () => {
+			const { net, a, b, want } = await joinedOnA()
+			if (order === 'the joined main note first') {
+				carry(a, b, [notePath])
+				await settled(a, b)
+			}
+			// B changes an annotation on page 1; before its save (1.5 s later, unbound), the parts' removal arrives.
+			b.store.change(recolour('s0', '#ff0000'))
+			carry(a, b, partPaths)
+			await Bun.sleep(20)
+			expect(partPaths.map((path) => b.vault.text(path))).toEqual([null, null])
+			await b.store.flush()
+			await settled(a, b)
+			await syncAll(net, a, b)
+			exactly(want, [], { s0: '#ff0000' }, a, b)
+			await a.store.close(big)
+			await b.store.close(big)
+		})
+	}
+
+	test('a PDF opened with a joined main note beside its old parts is saved in place too', async () => {
+		const { net, a, b, want } = await joinedOnA()
+		await b.store.close(big)
+		// B's PDF is closed when the joined main note arrives; it opens it, edits, and saves before the removal.
+		// (The old parts were written before the joined main note reached B: they go on its disk first.)
+		const disk = { ...Object.fromEntries(partPaths.map((path) => [path, b.vault.text(path)!])), [notePath]: a.vault.text(notePath)! }
+		const reopened = await device(net.b, disk)
+		expect(reopened.state.bound).toBe(false)
+		const wroteBefore = reopened.vault.writes.length
+		reopened.store.change(recolour('s0', '#ff0000'))
+		await reopened.store.flush()
+		await settled(a, reopened)
+		expect(reopened.vault.writes.slice(wroteBefore).filter((path) => partPaths.includes(path))).toEqual([])
+		expect(readCompanionNote(reopened.vault.text(notePath)!).companion.annotations.map((x) => x.id).sort()).toEqual(want)
+		await syncAll(net, a, reopened)
+		exactly(want, [], { s0: '#ff0000' }, a, reopened)
+		await a.store.close(big)
+		await reopened.store.close(big)
+	})
+
+	test('a stale part changed elsewhere after the settle time doesn’t make the main note newly arrived: the next save lays out', async () => {
+		const { a, b } = await joinedOnA()
+		carry(a, b, [notePath])
+		await settled(a, b)
+		settleTimePasses()
+		// Someone changes the stale part 101–150 elsewhere; it reaches B. Then B saves.
+		const part = readCompanionNote(b.vault.text(partPaths[1])!)
+		b.vault.put(partPaths[1], writeCompanionNote(b.vault.text(partPaths[1])!, recolour(part.companion.annotations[0].id, '#abcdef')(part.companion), 'Paper.pdf'))
+		await settled(b)
+		b.store.change(recolour('s0', '#ff0000'))
+		await b.store.flush()
+		await settled(b)
+		expect(onDisk(b.vault).doubled).toBe(0)
 		await a.store.close(big)
 		await b.store.close(big)
 	})

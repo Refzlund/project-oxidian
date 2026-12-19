@@ -241,12 +241,20 @@ describe('writing in place while a join reaches this device one note at a time (
 		expect(layout.get('51-100')).toEqual(notes.get('51-100'))
 	})
 
-	test('what a part alone holds changes there; a new annotation goes in the main note, whatever its page', () => {
+	test('no part is written: an edit to what a part alone holds goes in the main note, the part keeps its copy', () => {
 		const notes = held()
 		const shown = joinCompanion(notes)
-		const changed = { ...shown, annotations: [...shown.annotations.filter((a) => a.id !== 'd'), stroke('n', 90)] }
-		const layout = layoutInPlace(changed, notes)
-		expect(ids(layout.get('51-100'))).toEqual(['x'])
+		const recoloured = { ...shown, annotations: shown.annotations.map((a) => (a.id === 'd' ? ({ ...a, color: '#ff0000' } as Annotation) : a)) }
+		const layout = layoutInPlace(recoloured, notes)
+		expect(layout.get('51-100')).toBe(notes.get('51-100'))
+		expect(layout.get(mainPart)!.annotations.find((a) => a.id === 'd')).toMatchObject({ color: '#ff0000' })
+	})
+
+	test('a new annotation goes in the main note, whatever its page; one deleted that a part alone holds stays there, going with the part', () => {
+		const notes = held()
+		const shown = joinCompanion(notes)
+		const layout = layoutInPlace({ ...shown, annotations: [...shown.annotations.filter((a) => a.id !== 'd'), stroke('n', 90)] }, notes)
+		expect(layout.get('51-100')).toBe(notes.get('51-100'))
 		expect(ids(layout.get(mainPart))).toEqual(['a', 'x', 'n'])
 	})
 

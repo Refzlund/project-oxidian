@@ -229,8 +229,16 @@ export class CompanionStore {
 	 * an edit made elsewhere (a save of it coming back late, or the file before it followed the document).
 	 */
 	#liveTexts: string[] = []
-	/** When the main note last changed elsewhere (taken in: from disk or live), for `disagreeSettleMs`. */
-	#mainHeardAt = 0
+	/**
+	 * The parts that were here, holding copies of what the main note holds, when that main note last arrived from
+	 * elsewhere (or, on opening, older than it): a join elsewhere has left them behind. A part that changes
+	 * elsewhere after it, or leaves, stops being one; nothing this device writes changes it. (`#layout`)
+	 * → GOTCHA: not read off the notes' modification times. This device's own writes move those: a part written in
+	 *   place looked newer than the main note, and the next pass cut the main note.
+	 */
+	#staleParts = new Set<PartKey>()
+	/** When the main note last arrived from elsewhere (or the PDF was opened with stale parts), for `disagreeSettleMs`. */
+	#mainArrivedAt = 0
 	/**
 	 * A save of a bound companion in one note is under way (`#write`): if it splits it, `liveFile` waits for its end
 	 * to say it can't be bound.
@@ -754,6 +762,9 @@ export class CompanionStore {
 			this.exists = this.#notes.has(mainPart)
 			this.#set(this.#base(), null)
 		}
+		// (Opened with a join elsewhere half here: nothing this session has written yet, so the times on disk tell.)
+		const main = this.#notes.get(mainPart)
+		if (main) this.#mainArrived((note) => note.file.stat.mtime < main.file.stat.mtime)
 		this.#announceText()
 		await this.#checkVersion()
 		for (const [key, file] of unsure) this.#notHere(key, file)
@@ -966,7 +977,8 @@ export class CompanionStore {
 		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs, others)
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
-		if (key === mainPart) this.#mainHeardAt = Date.now()
+		if (key === mainPart) this.#mainArrived()
+		else this.#staleParts.delete(key)
 		this.exists = this.#notes.has(mainPart)
 		this.#takeOutside(result)
 		this.#announceText()
@@ -990,13 +1002,35 @@ export class CompanionStore {
 	/** A note was deleted, or renamed to something that isn't a companion note's name: it has left the PDF. */
 	#left(key: PartKey): void {
 		if (this.#closed) return
+		const before = this.#base()
 		this.#missing.delete(key)
 		this.#notes.delete(key)
+		this.#staleParts.delete(key)
 		this.exists = this.#notes.has(mainPart)
 		this.#announceText()
-		// Unsaved changes make a new note; without any, its annotations went with it. The header stays, so new
-		// annotations keep the page numbering and the PDF version it records.
-		if (!this.#pending) this.#set({ ...this.#base(), header: this.companion.header }, null)
+		// Its annotations went with it, but for what unsaved changes here touched: those are kept and saved (merged as
+		// any change elsewhere is). The header stays, so new annotations keep the page numbering and the PDF version.
+		// → GOTCHA: keeping everything shown while a save was pending brought back every annotation a join elsewhere
+		//   had deleted from the parts it then removed.
+		const theirs = { ...this.#base(), header: this.companion.header }
+		this.#takeOutside(outsideChange(before, this.companion, theirs, this.#pending, this.#sha))
+	}
+
+	/**
+	 * The main note arrived from elsewhere: the parts here holding copies of what it holds are left behind by it
+	 * (`#staleParts`).
+	 * @param older - which of those parts count (on opening: only those written before the main note)
+	 */
+	#mainArrived(older: (note: { file: TFile }) => boolean = () => true): void {
+		const main = this.#notes.get(mainPart)
+		if (!main) return
+		const inMain = new Set([...main.companion.annotations, ...(main.companion.unplaced ?? [])].map((a) => a.id))
+		this.#staleParts = new Set(
+			[...this.#notes]
+				.filter(([key, note]) => key !== mainPart && older(note) && [...note.companion.annotations, ...(note.companion.unplaced ?? [])].some((a) => inMain.has(a.id)))
+				.map(([key]) => key)
+		)
+		if (this.#staleParts.size) this.#mainArrivedAt = Date.now()
 	}
 
 	/* ── Writing ─────────────────────────────────────────────────────────── */
@@ -1182,25 +1216,25 @@ export class CompanionStore {
 	}
 
 	/**
-	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), or in place (`layoutInPlace`)
-	 * while that would cut annotations out of a main note that changed elsewhere lately (`disagreeSettleMs`), was
-	 * written after the parts that hold them too, and so is a join elsewhere whose parts' removal hasn't arrived.
-	 * → GOTCHA: the other way round (the parts written after the main note: a split reaching this device) the main
-	 *   note is trimmed as ever. Kept in place there, an edit this device made to an annotation it held in both went
-	 *   to the main note only, and the trimmed main note arriving after left the part's older copy.
-	 * → GOTCHA: this device's own join or split lays out as ever (its main note didn't change elsewhere), and so does
-	 *   a main note changed elsewhere that holds nothing a part holds too (live edits to a companion in one note).
+	 * What each note is to hold for `companion`: laid out by size (`keepsSplit`), or in place (`layoutInPlace`) while
+	 * that would cut annotations out of the main note that a stale part (`#staleParts`) holds too, within
+	 * `disagreeSettleMs` of the main note's arrival: a join elsewhere whose parts' removal hasn't arrived.
+	 * → GOTCHA: parts that arrived after the main note (a split reaching this device) aren't stale, and the main note
+	 *   is trimmed as ever. Kept in place there, an edit this device made to an annotation it held in both went to the
+	 *   main note only, and the trimmed main note arriving after left the part's older copy.
+	 * → GOTCHA: this device's own join or split lays out as ever, and so do live edits to a companion in one note: no
+	 *   part is stale then.
 	 */
 	#layout(companion: Companion): Map<PartKey, Companion> {
 		const layout = layoutCompanion(companion, keepsSplit(notesBytes(this.#notes.values()), this.#isSplit()))
 		const main = this.#notes.get(mainPart)
-		if (!main || Date.now() - this.#mainHeardAt >= disagreeSettleMs) return layout
+		if (!main || !this.#staleParts.size || Date.now() - this.#mainArrivedAt >= disagreeSettleMs) return layout
 		const idsOf = (note: Companion | undefined) => new Set([...(note?.annotations ?? []), ...(note?.unplaced ?? [])].map((a) => a.id))
 		const shown = idsOf(companion)
 		const keeps = idsOf(layout.get(mainPart))
-		const cut = [...idsOf(main.companion)].filter((id) => shown.has(id) && !keeps.has(id))
-		const sharing = [...this.#notes].filter(([key, note]) => key !== mainPart && cut.some((id) => idsOf(note.companion).has(id)))
-		if (!sharing.length || sharing.some(([, note]) => note.file.stat.mtime >= main.file.stat.mtime)) return layout
+		const stale = new Set([...this.#staleParts].flatMap((key) => [...idsOf(this.#notes.get(key)?.companion)]))
+		const cuts = [...idsOf(main.companion)].some((id) => shown.has(id) && !keeps.has(id) && stale.has(id))
+		if (!cuts) return layout
 		return layoutInPlace(companion, new Map([...this.#notes].map(([key, note]) => [key, note.companion])))
 	}
 
