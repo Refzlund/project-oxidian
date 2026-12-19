@@ -11,7 +11,7 @@
 	  of this; they can move onto it when next touched.
 */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { compile, compileModule } from 'svelte/compiler'
@@ -153,6 +153,13 @@ function linkTo(specifier: string, from: string): string {
 }
 
 /**
+ * An import's (or re-export's) specifier in compiled code, the statement ending its line.
+ * → GOTCHA: the line's end is what keeps it out of strings: `label: 'Data from ',` in `ChartEditor.svelte`
+ *   otherwise matched as `from '` up to the next quote, lines further on.
+ */
+const importSpecifier = /(from\s*|import\s+)["']([^"'\n]+)["'](?=\s*;?\s*$)/gm
+
+/**
  * @description Compiles one component (`name`, as `MathCellEditor` for `MathCellEditor.svelte`) from the
  * folder `here` for bun, its imports resolved as a browser does (`browserPath`); its `<style>` is left out.
  * The components it imports by a relative path (`./Pin.svelte`) are compiled with it, the same way.
@@ -169,12 +176,17 @@ export async function compileComponent<Props extends Record<string, unknown>>(he
 		const out = join(folder, `${written.size}-${basename(path)}.js`)
 		written.set(path, out)
 		const from = dirname(path)
-		const code = compile(await Bun.file(path).text(), { filename: basename(path), generate: 'client', css: 'external' }).js.code
+		// (`./x.svelte` may name a rune module, `x.svelte.ts`, as `Chart.svelte`'s `./chart-view.svelte` does: it is
+		// compiled as one, on the same runtime as the components.)
+		const rune = !existsSync(path) && existsSync(`${path}.ts`)
+		const code = rune
+			? compileModule(new Bun.Transpiler({ loader: 'ts' }).transformSync(await Bun.file(`${path}.ts`).text()), { filename: `${basename(path)}.js`, generate: 'client' }).js.code
+			: compile(await Bun.file(path).text(), { filename: basename(path), generate: 'client', css: 'external' }).js.code
 		const children = new Map<string, string>()
-		for (const [, , specifier] of code.matchAll(/(from\s*|import\s+)["']([^"']+)["']/g)) {
+		for (const [, , specifier] of code.matchAll(importSpecifier)) {
 			if (specifier.startsWith('.') && specifier.endsWith('.svelte')) children.set(specifier, await write(join(from, specifier)))
 		}
-		const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(children.get(specifier) ?? linkTo(specifier, from))}`)
+		const linked = code.replace(importSpecifier, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(children.get(specifier) ?? linkTo(specifier, from))}`)
 		await Bun.write(out, linked)
 		return out
 	}
