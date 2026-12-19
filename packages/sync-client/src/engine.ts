@@ -614,6 +614,8 @@ export class SyncEngine {
 		await this.ready?.catch(() => undefined);
 		this.conn.stop();
 		await this.idle();
+		// After the last catch-up: nothing the notes armed may fire once this engine is stopped (`NoteDocs.stop`).
+		await this.notes.stop();
 	}
 
 	/** Subscribes over the socket; the answer and later changes arrive as 'subscription' events. */

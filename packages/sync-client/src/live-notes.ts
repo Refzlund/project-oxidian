@@ -135,6 +135,7 @@ export class NoteDocs {
 
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
 	async load(): Promise<void> {
+		this.stopped = false;
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) this.edited.set(id, n);
 	}
@@ -249,6 +250,11 @@ export class NoteDocs {
 	}
 
 	private queueOut(fileId: string, key: string, update: Uint8Array): void {
+		// Stopped: the edit is in the document and listed as not sent; the next start's catch-up sends it.
+		if (this.stopped) {
+			this.dirty.add(fileId);
+			return;
+		}
 		const queue = this.outgoing.get(fileId);
 		if (queue) {
 			queue.push([key, update]);
@@ -568,7 +574,7 @@ export class NoteDocs {
 	 * check that fails is reported unless the server is just out of reach or refused (`layoutCheckFailed`).
 	 */
 	private checkLayoutSoon(fileId: string): void {
-		if (this.layoutChecks.has(fileId)) return;
+		if (this.stopped || this.layoutChecks.has(fileId)) return;
 		this.layoutChecks.set(
 			fileId,
 			this.clock.after(1000, () => {
@@ -1009,8 +1015,9 @@ export class NoteDocs {
 		await this.store.delete(`layout:${fileId}`);
 	}
 
-	/** Sends every pending change that couldn't go over the socket. */
+	/** Sends every pending change that couldn't go over the socket (nothing once stopped: see `stop`). */
 	async flush(): Promise<void> {
+		if (this.stopped) return;
 		if (this.flushing) return this.flushing;
 		this.flushing = (async () => {
 			for (const fileId of [...this.dirty]) {
@@ -1046,6 +1053,35 @@ export class NoteDocs {
 	}
 
 	/**
+	 * Set by `stop` until the next `load`: nothing is scheduled or sent. What wasn't sent stays in its document, dirty
+	 * and listed as not sent (`EDITED_NOTES`), for the next start to send, or for a start over to keep as a copy.
+	 */
+	private stopped = false;
+
+	/**
+	 * @description Ends this session's sending: cancels every timer the notes armed (edits gathered for the socket,
+	 *   the HTTP catch-up, the mark, layout checks) and waits for a catch-up, mark or store write already under way.
+	 *   Call after the last `idle` of the session. `load` (the next start) undoes it.
+	 *   → GOTCHA: a timer left armed outlives its engine. Before this, the catch-up an offline edit armed fired 300 ms
+	 *     later in the stopped engine and sent the edit, while the next engine, having started over, kept the same
+	 *     edit as a conflict copy: the edit twice, once in the note and once in its copy.
+	 */
+	async stop(): Promise<void> {
+		this.stopped = true;
+		for (const cancel of [this.cancelFlush, this.cancelMark, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
+		this.cancelFlush = null;
+		this.cancelMark = null;
+		this.sendTimers.clear();
+		this.layoutChecks.clear();
+		// Gathered for a socket that is gone: the next start's catch-up sends them.
+		for (const fileId of this.outgoing.keys()) this.dirty.add(fileId);
+		this.outgoing.clear();
+		await this.flushing;
+		await this.markingHttp;
+		await this.saving;
+	}
+
+	/**
 	 * Whether this note has edits the server hasn't taken yet: waiting to go over HTTP, gathered for the socket,
 	 * or sent but not yet counted by the server.
 	 */
@@ -1058,7 +1094,7 @@ export class NoteDocs {
 	 * every open note has had its catch-up after (re)connecting, so the edits travelled on this socket, ahead of it.
 	 */
 	private scheduleMark(): void {
-		if (this.cancelMark) return;
+		if (this.stopped || this.cancelMark) return;
 		// Each mark is a write on the server: while typing, one every `markEveryMs`, unless a new file waits for it.
 		const wait = this.markWanted ? 200 : Math.max(200, this.markAt + this.markEveryMs - this.clock.now());
 		this.cancelMark = this.clock.after(wait, () => {
@@ -1074,6 +1110,7 @@ export class NoteDocs {
 	markEveryMs: number = LIMITS.markEveryMs;
 
 	private sendMark(): void {
+		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
 		if (this.made <= this.markSent || this.dirty.size || this.flushing || this.outgoing.size) return;
@@ -1131,7 +1168,7 @@ export class NoteDocs {
 	}
 
 	private scheduleFlush(): void {
-		if (this.cancelFlush) return;
+		if (this.stopped || this.cancelFlush) return;
 		this.cancelFlush = this.clock.after(300, () => {
 			this.cancelFlush = null;
 			void this.flush();
