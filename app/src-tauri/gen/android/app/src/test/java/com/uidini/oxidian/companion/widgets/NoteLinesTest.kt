@@ -32,6 +32,15 @@ class NoteLinesTest {
         assertEquals(listOf(0, 1), todos.map { it.n })
     }
 
+    /** Obsidian's frontmatter edges: `...` never closes it, `---x` closes with `x` as body, no closer = all body. */
+    @Test
+    fun findsTheFrontmatterAsObsidianDoes() {
+        assertEquals(listOf(NoteLine.Text("Body")), noteLines("---\na: 1\n...\nb: 2\n---\nBody"))
+        assertEquals(listOf(NoteLine.Text("tail"), NoteLine.Text("Body")), noteLines("---\na: 1\n---tail\nBody"))
+        assertEquals(listOf(NoteLine.Text("Body")), noteLines("﻿---\na: 1\n---\nBody"))
+        assertEquals(NoteLine.Text("---"), noteLines("---\na: 1\nno closer").first())
+    }
+
     @Test
     fun inlineLinksBecomeTheirText() {
         assertEquals("Note and alias", inline("[[Folder/Note]] and [[x|alias]]"))

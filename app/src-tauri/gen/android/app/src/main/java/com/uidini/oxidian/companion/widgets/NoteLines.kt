@@ -42,11 +42,17 @@ private val FENCE = Regex("^[ \\t]*(`{3,}|~{3,})")
  */
 fun noteLines(text: String, limit: Int = 300): List<NoteLine> {
     val out = ArrayList<NoteLine>()
-    val lines = text.split('\n')
+    val lines = text.split('\n').toMutableList()
     var start = 0
-    if (lines.firstOrNull()?.removeSuffix("\r") == "---") {
-        val end = (1 until lines.size).firstOrNull { lines[it].removeSuffix("\r").let { l -> l == "---" || l == "..." } }
-        if (end != null) start = end + 1
+    // Obsidian's rule (packages/metadata reads it the same way): frontmatter opens only on exactly `---` as the
+    // first line (one BOM dropped), closes at the first later line that STARTS with `---`, and the rest of that
+    // line is body. `...` never closes it, and with no closing line there is no frontmatter.
+    if (lines.firstOrNull()?.removeSuffix("\r")?.removePrefix("﻿") == "---") {
+        val end = (1 until lines.size).firstOrNull { lines[it].startsWith("---") }
+        if (end != null) {
+            val rest = lines[end].removeSuffix("\r").removePrefix("---")
+            if (rest.isEmpty()) start = end + 1 else { lines[end] = rest; start = end }
+        }
     }
     // To-dos are counted over every line, as the server counts them; only lines after the frontmatter show.
     var fence: Char? = null
