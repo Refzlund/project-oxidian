@@ -204,7 +204,7 @@ export const SubscriptionSchema = v.object({
 	 * does. A note the server couldn't read (a frontmatter too large to read, say) is still matched by its path.
 	 * Built so the answer holds every note the view shows in Obsidian 1.15.1, and maybe more; a difference between
 	 * the server's reading of a note and Obsidian's that the server doesn't know of can still leave one out. The
-	 * answer lists what it couldn't answer (`skipped`).
+	 * answer lists what it couldn't answer (`skipped`), and counts the notes it couldn't read (`unread`).
 	 * Absent or false: strict, as before, where such a filter is refused. Older servers drop the key and stay strict.
 	 */
 	lenient: v.optional(v.boolean()),
@@ -325,8 +325,8 @@ export type ServerMessage =
 	| { t: 'notice'; notice: PersonNotice }
 	| { t: 'head'; head: number }
 	/** A subscription's first answer, after "subscribe". */
-	/** `cursor`: more items follow; fetch them with `GET subscriptions/<id>?cursor=<cursor>`. `skipped`: as in SubscriptionAnswer. */
-	| { t: 'sub-answer'; id: string; version: number; items: SubscriptionItem[]; cursor?: string; skipped?: string[] }
+	/** `cursor`: more items follow; fetch them with `GET subscriptions/<id>?cursor=<cursor>`. `skipped`, `unread`: as in SubscriptionAnswer. */
+	| { t: 'sub-answer'; id: string; version: number; items: SubscriptionItem[]; cursor?: string; skipped?: string[]; unread?: number }
 	/** What changed in one of this device's subscriptions. */
 	| { t: 'sub'; id: string; version: number; added: SubscriptionItem[]; changed: SubscriptionItem[]; removed: string[] }
 	/**

@@ -98,6 +98,11 @@ export interface SubscriptionAnswer {
 	removed?: string[];
 	/** A lenient subscription's skipped leaves (always present for one, maybe empty; never for a strict one). */
 	skipped?: string[];
+	/**
+	 * A lenient subscription's count of the notes in its whole answer whose facts the server can't trust
+	 * (`unreadIn`), as of this answer (always present for one, maybe 0; never for a strict one).
+	 */
+	unread?: number;
 }
 
 /** What changed in a subscription's answer, for a device listening on its socket. */
@@ -263,7 +268,10 @@ export class Subscriptions {
 		}
 		const answer: SubscriptionAnswer = { id: subId, version: sub.row.version, items };
 		if (at < all.length) answer.cursor = `${sub.row.version}.${at}`;
-		if (sub.lenient) answer.skipped = [...sub.skipped];
+		if (sub.lenient) {
+			answer.skipped = [...sub.skipped];
+			answer.unread = this.unreadIn(sub, sub.spec.limit ? new Set(all.map((x) => x.item.fileId)) : null);
+		}
 		return answer;
 	}
 
@@ -279,7 +287,11 @@ export class Subscriptions {
 		// An older server bumped it without recording what changed (a rollback, then this one again).
 		if (row.stamped !== row.version) return null;
 		const answer: SubscriptionAnswer = { id: row.sub_id, version: row.version, since, items: [], removed: [] };
-		if (sub.lenient) answer.skipped = [...sub.skipped];
+		if (sub.lenient) {
+			answer.skipped = [...sub.skipped];
+			// Of the whole answer, not of what changed: a note read again may change no item, and the count still moves.
+			answer.unread = this.unreadIn(sub, null);
+		}
 		if (since === row.version) return answer;
 		let bytes = 0;
 		for (const r of this.sql.all<{ item: string }>('SELECT item FROM sub_items WHERE device_id = ? AND sub_id = ? AND ver > ?', row.device_id, row.sub_id, since)) {
@@ -516,14 +528,13 @@ export class Subscriptions {
 		const file: FilterFile = lenient ? this.lenientFileOf(row, path, lenient) : { path, facts, size: row.size, mtime: row.mtime };
 		if (!this.matchFor(sub, file, ctx)) return null;
 		const formulas = formulaProps(sub.spec);
-		const named = (sub.spec.props ?? []).filter((p) => !formulas.includes(p));
 		const props: Record<string, unknown> = {};
-		for (const p of named) {
+		// An unread note's (none, or an older reader's) may not be Obsidian's: the answer counts it (`unreadIn`).
+		for (const p of sub.spec.props ?? []) {
+			if (formulas.includes(p)) continue;
 			const found = propertyKey(facts.properties, p);
 			if (found !== undefined) props[p] = facts.properties[found];
 		}
-		// What an unread note has (nothing, or what an older reader read) may not be what Obsidian shows.
-		if (file.unread) this.noteSkipped(sub, named);
 		if (formulas.length) {
 			const { values, unsure } = formulaValues(formulas.map((p) => p.slice(FORMULA.length)), file, ctx);
 			for (const p of formulas) props[p] = values[p.slice(FORMULA.length)];
@@ -570,8 +581,10 @@ export class Subscriptions {
 	 * A note's text fingerprint (text-hash.ts) as of its latest log entry: worked out when the note is logged, not
 	 * at each live edit in between (vault.ts `logNote`), so typing changes it at most once per `noteLogMs`; looked up
 	 * once per batch however many subscriptions ask. Null for a text over `textHashMax` bytes of UTF-8.
-	 * → GOTCHA: between two logs it's the logged text's hash, behind the text a device opening the note gets. And
-	 *   one worked out first after the server started is of the text then, live edits not yet logged included.
+	 * → GOTCHA: it's the hash of the text when it was first asked for after the note's last log, which is the
+	 *   logged text when a subscription asking for it matches the note as it's logged (the log's own request asks),
+	 *   and otherwise may include live edits not yet logged: one registered later, or the first after a restart. Between
+	 *   two logs it can be behind the text a device opening the note gets.
 	 * @param text - the note's text, read only when the note was logged since its hash was worked out
 	 */
 	private hashOf(fileId: string, text: () => string): string | null {
@@ -692,6 +705,21 @@ export class Subscriptions {
 			signature(item),
 			JSON.stringify(item)
 		);
+	}
+
+	/**
+	 * How many notes in a lenient subscription's whole answer (every page) the server couldn't read, or read with an
+	 * older facts reader (filter-vault.ts `lenientFactsOf`): matched by their path alone, without their properties.
+	 * Worked out afresh from the files as they are now, so a note read again since leaves the count at once.
+	 * @param shown - the file ids a limited answer shows (`window`); null for one that shows every file it matches
+	 */
+	private unreadIn(sub: Compiled, shown: ReadonlySet<string> | null): number {
+		const rows = this.sql.all<FileRow>(
+			'SELECT f.* FROM sub_items s JOIN files f ON f.file_id = s.file_id WHERE s.device_id = ? AND s.sub_id = ?',
+			sub.row.device_id,
+			sub.row.sub_id
+		);
+		return rows.filter((row) => (!shown || shown.has(row.file_id)) && lenientFactsOf(row).unread).length;
 	}
 
 	/** The visible part of the answer: every match, sorted, then limited; `size`: an item's JSON length, for pages. */

@@ -18,10 +18,9 @@ export const SubscriptionItemSchema = v.object({
 	/**
 	 * The properties the subscription named, as read from the note (the name as written, else in any capitals),
 	 * when the note has them. On a lenient subscription, a note the server couldn't read has none of them (or, read
-	 * by an older version of the server and not yet read again, those it read then), and their names are in the
-	 * answer's `skipped`. On a lenient subscription that names its `base` (server 0.1.36+), a name
-	 * `formula.X` is the base's formula X
-	 * worked out for this file, always present: text, a number, yes/no, a list of those, or null (a date as its
+	 * by an older version of the server and not yet read again, those it read then), and is counted in the answer's
+	 * `unread`. On a lenient subscription that names its `base` (server 0.1.36+), a name `formula.X` is the base's
+	 * formula X worked out for this file, always present: text, a number, yes/no, a list of those, or null (a date as its
 	 * text, `2026-12-09` or `2026-12-09T18:30:00` in the subscriber's time; a link as its `[[…]]` text). Null
 	 * too where the server can't give it as Obsidian would, and then `formula.X` is in the answer's `skipped`,
 	 * as when one file's formula values would make more than 64 KB of JSON. Worked out when this file changes, the
@@ -33,9 +32,9 @@ export const SubscriptionItemSchema = v.object({
 	/**
 	 * A note's text fingerprint, when the subscription asks for `textHash` and not `text` (server 0.1.36+):
 	 * SHA-256 of its text as UTF-8, in lower-case hex, the hash a device's sync engine keeps for a note. A change
-	 * to it alone is a change to the item. Of the text as last logged: while a note is typed in, the hash changes
-	 * at most every 30 seconds (`noteLogMs`) and can lag that far behind its text. Absent for any other file, a
-	 * note of more than a million bytes as UTF-8, and from older servers.
+	 * to it alone is a change to the item. Worked out again only after the note is logged: while a note is typed
+	 * in, the hash changes at most every 30 seconds (`noteLogMs`) and can lag behind its text. Absent for any other
+	 * file, a note of more than a million bytes as UTF-8, and from older servers.
 	 */
 	textHash: v.optional(v.string()),
 	/**
@@ -60,11 +59,21 @@ export const SubscriptionAnswerSchema = v.object({
 	 * A lenient subscription's (`lenient: true`, server 0.1.35+) skipped parts, each once: the source of each leaf
 	 * it couldn't parse as Obsidian does (an expression as sent, or the JSON of a group that isn't one), then each
 	 * leaf it couldn't answer as Obsidian would for some file since the subscription was registered (one that
-	 * reads `formula.…` without a `base`, say), and each property it couldn't give for some file: `formula.X`, and
-	 * those of a note it couldn't read (see the item's `props`). Always present, maybe empty, on
-	 * every answer to a lenient subscription; absent for a strict one, and from servers that don't know `lenient`.
+	 * reads `formula.…` without a `base`, say), and each `formula.X` property it couldn't (see the item's
+	 * `props`). Always present, maybe empty, on every answer to a lenient subscription; absent for a strict one,
+	 * and from servers that don't know `lenient`.
 	 */
-	skipped: v.optional(v.array(v.string()))
+	skipped: v.optional(v.array(v.string())),
+	/**
+	 * A lenient subscription's count (server 0.1.36+) of the notes in its whole answer (every page; those shown, for
+	 * one with a `limit`) whose facts the server couldn't read: one with a frontmatter too large to read or a tag
+	 * or link too long, say, or one read by an older version of the server and not yet read again. Such a note is
+	 * matched by its path alone, so the answer may hold notes Obsidian doesn't show, and comes without its
+	 * properties. Worked out afresh for every answer, a changes-since one included, from the notes as they are
+	 * then. Always present, maybe 0, on every answer to a lenient subscription; absent for a strict one (which
+	 * leaves such a note out), and from older servers.
+	 */
+	unread: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)))
 });
 
 /** What a widget command answers: `{ fileId }` (toggle-task, add-task, set-properties, delete-note). */
