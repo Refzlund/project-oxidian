@@ -22,13 +22,20 @@ import type { Sql } from './sql';
 	→ NOTE: a note whose read fails keeps the facts it had and is listed (`failed`), and the pass goes on. The next
 	  object to start reads the listed ones once more, as bases that failed to read are (vault.ts `basesToRead`);
 	  one that fails again is left as it is (`failedTwice`) until it is edited, or the reader changes again.
-	→ GOTCHA: a step's cost is bounded by NOTES_PER_STEP and CHARS_PER_STEP, plus one note however long. The place
-	  is kept only when a step ends, so a note whose reading stopped the object outright (its memory or time, not
-	  a throw) would be read again by the next object, at its first request.
+	→ GOTCHA: NOTES_PER_STEP and CHARS_PER_STEP bound the READING a step does (plus one note however long), not
+	  all its work: a note whose facts changed in what they say also has sharing worked out again, which costs with
+	  the people in the vault and the attachments the note embeds. Facts new only in their reader version
+	  (`reader`) skip that (the vault's `rereadFacts`); measured, a step of 20 such notes among 200 attachments
+	  ran about 100 statements (e2e-facts-reread-cost.test.ts). The place is kept only when a step ends, so a step
+	  that stopped the object outright (its memory or time, not a throw) would run again at its next request.
 	→ NOTE: notes kept as whole files (their text in storage, their facts read by the Worker) aren't read again
 	  here: they are at their next upload.
 	→ GOTCHA: rolled back to a server from before this pass and then forward again, the notes edited meanwhile
-	  keep the older reader's facts until they're next edited: the pass for this reader is done by then.
+	  keep that server's facts, without a reader version, until they're next edited: the pass for this reader is
+	  done by then. Views read such facts as unread (filter-vault.ts); sharing reads them as that server did.
+	→ NOTE: until the pass reaches a long note, an edit to one of its later segments reads only from that segment
+	  on (segments.ts `readFrom`): the note's facts are stamped with this reader while its first segment's, and so
+	  its properties, are still the older reader's, until the pass reads every segment.
 */
 
 /** Notes read per step: each loads its note's text, which a request's or an alarm's time has to fit. */
@@ -40,7 +47,7 @@ const FAILED_MAX = 100;
 
 /** One note read again (the vault's `rereadFacts`): whether its facts changed, and how many characters it read. */
 export interface NoteReread {
-	/** Its stored facts changed, so sharing and subscriptions were told. */
+	/** Its facts changed in what they say, not only in their reader version: sharing was worked out again. */
 	changed: boolean;
 	/** The length of its text: what reading it cost. */
 	chars: number;

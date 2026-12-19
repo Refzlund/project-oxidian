@@ -1414,8 +1414,10 @@ export class VaultCore {
 	/**
 	 * @description Reads a stored note's facts again (facts-reread.ts), and when they changed, takes them as after
 	 *   an edit nobody made (REREAD): stored, sharing worked out again (stricter at once, looser held until the
-	 *   owner shares it as it is now), subscriptions told. Its text is only read. One transaction: a note that fails
-	 *   keeps what it had.
+	 *   owner shares it as it is now), subscriptions told. Facts new only in their reader version (`reader`) are
+	 *   stored and subscriptions told, but sharing isn't worked out again: nothing it reads changed, and that work
+	 *   costs every attachment the note embeds, for every person. Its text is only read. One transaction: a note
+	 *   that fails keeps what it had.
 	 * @param fileId - a file the pass lists as a live note; one gone or no longer live reads as unchanged
 	 */
 	private rereadFacts(fileId: string): NoteReread {
@@ -1424,6 +1426,12 @@ export class VaultCore {
 			if (!row || row.deleted || row.kind !== 'note') return { changed: false, chars: 0 };
 			const read = this.segments.reread(fileId, row.path);
 			if (read.facts.facts === row.facts) return { changed: false, chars: read.chars };
+			if (sameButReader(row.facts, read.facts.facts)) {
+				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', read.facts.facts, fileId);
+				// A view reads facts from an older reader as unread (filter-vault.ts): these now read as current.
+				this.subs.touched(fileId);
+				return { changed: false, chars: read.chars };
+			}
 			this.noteFactsChanged(REREAD, row, read.facts);
 			this.subs.touched(fileId);
 			return { changed: true, chars: read.chars };
@@ -1779,4 +1787,23 @@ function safeJson(text: string): unknown {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * @description Whether two facts texts say the same but for the reader version they carry (`reader`, @oxidian/
+ *   metadata `stamp`), as facts kept before the stamp and the same facts read again do. Anything else, an
+ *   unreadable text included, reads as a real change (`rereadFacts` then works sharing out again).
+ * @param kept - a note's stored facts (null: none)
+ * @param read - its facts read again
+ */
+function sameButReader(kept: string | null, read: string): boolean {
+	const unstamped = (text: string): string | null => {
+		const facts = safeJson(text);
+		if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return null;
+		const { reader: _reader, ...rest } = facts as Record<string, unknown>;
+		return JSON.stringify(rest);
+	};
+	if (kept === null) return false;
+	const a = unstamped(kept);
+	return a !== null && a === unstamped(read);
 }
