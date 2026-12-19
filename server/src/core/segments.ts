@@ -172,6 +172,23 @@ export class NoteSegments {
 		return { layout, facts: keys.length === 1 && keys[0] === fileId ? factsOf(path, this.notes.text(fileId), wasPrivate) : this.readFrom(fileId, path, at, wasPrivate) };
 	}
 
+	/**
+	 * @description Reads a note's facts again from its stored text, every segment (none of the facts kept from an
+	 *   earlier read trusted), as after the reader changed (facts-reread.ts). Keeps the segments' new facts; the
+	 *   text is only read.
+	 * @param fileId - a live note
+	 * @param path - its path, which its facts name
+	 * @returns its facts, and its length in characters (what reading it cost)
+	 */
+	reread(fileId: string, path: string): { facts: NoteFacts; chars: number } {
+		if (!this.segmented(fileId)) {
+			const text = this.notes.text(fileId);
+			return { facts: factsOf(path, text, false), chars: text.length };
+		}
+		const facts = this.readFrom(fileId, path, 0, false, true);
+		return { facts, chars: this.layout(fileId).keys.reduce((n, k) => n + this.notes.text(k).length, 0) };
+	}
+
 	/** Forgets every loaded segment of a note (deleted, or hidden from everyone loaded). */
 	forget(fileId: string): void {
 		for (const k of this.layout(fileId).keys) this.notes.forget(k);
@@ -179,9 +196,10 @@ export class NoteSegments {
 
 	/**
 	 * Reads segment facts from segment \`from\` on, each starting from the end state of the one before, and stops
-	 * once a segment's start state is what it was (the rest can't have changed). Returns the note's facts.
+	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\`: then every
+	 * segment is read, as after the reader itself changed. Returns the note's facts.
 	 */
-	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean): NoteFacts {
+	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean, whole = false): NoteFacts {
 		const keys = this.layout(fileId).keys;
 		const stored = new Map(
 			this.sql
@@ -191,7 +209,7 @@ export class NoteSegments {
 		let start: ParserState = from === 0 ? START : (stored.get(keys[from - 1])?.end ?? START);
 		for (let i = from; i < keys.length; i++) {
 			const before = stored.get(keys[i]);
-			if (i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
+			if (!whole && i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
 			const reader = createFactsReader(path, start);
 			reader.push(this.notes.text(keys[i]));
 			const { facts, endState } = reader.end(i === keys.length - 1);

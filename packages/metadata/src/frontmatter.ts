@@ -35,17 +35,47 @@ const ANCHORS_MAX = 200;
 /** Deepest nesting read: far past any hand-made frontmatter, and short of any runtime's stack. */
 const DEPTH_MAX = 256;
 
+/** Why YAML gave no value: it isn't valid YAML (`message`: the parser's first line), or it is `too-large` to read. */
+type YamlRefused = { ok: false; error: 'invalid'; message: string } | { ok: false; error: 'too-large' };
+
+/** YAML read into a value (`readYaml`), or why not. */
+export type YamlRead = { ok: true; value: unknown } | YamlRefused;
+
 /**
  * A frontmatter's properties, or why there are none: `invalid` YAML, or YAML that isn't a mapping (Obsidian shows
  * none for either), or `too-large` to read.
  */
-export type PropertiesRead =
-	| { ok: true; properties: Record<string, unknown> }
-	| { ok: false; error: 'invalid'; message: string }
-	| { ok: false; error: 'too-large' };
+export type PropertiesRead = { ok: true; properties: Record<string, unknown> } | YamlRefused;
 
-const TOO_LARGE: PropertiesRead = { ok: false, error: 'too-large' };
-const invalid = (message: string): PropertiesRead => ({ ok: false, error: 'invalid', message: message.split('\n')[0]! });
+const TOO_LARGE = { ok: false, error: 'too-large' } as const;
+const invalid = (message: string): YamlRefused => ({ ok: false, error: 'invalid', message: message.split('\n')[0]! });
+
+/**
+ * @description Reads YAML as Obsidian 1.15.1 reads a frontmatter (yaml's `parse` with its defaults), with the
+ *   guards in the banner, so that it costs time in step with its length. The server reads a base with it too
+ *   (server base-facts.ts), so a base and a note's frontmatter read alike.
+ * @param text - one YAML document
+ * @returns its value (null for empty YAML; it holds a cycle where an alias sits inside what it names), or why
+ *   there is none
+ * @example readYaml('views: []') // { ok: true, value: { views: [] } }
+ * @example readYaml('a: 1\na: 2') // { ok: false, error: 'invalid', message: 'Map keys must be unique' }
+ */
+export function readYaml(text: string): YamlRead {
+	const doc = parseDocument(text, YAML_OPTIONS);
+	const error = doc.errors[0];
+	if (error) return invalid(error.message);
+	const shape = shapeOf(doc.contents);
+	if (shape === 'duplicate-key') return invalid('Map keys must be unique');
+	if (shape === 'too-large') return TOO_LARGE;
+
+	try {
+		return { ok: true, value: doc.toJS() };
+	} catch (e) {
+		// What `parse` throws past composing: an alias with no anchor before it, or more alias uses than it allows.
+		if (e instanceof ReferenceError || e instanceof YAMLError) return invalid(e.message);
+		throw e;
+	}
+}
 
 /**
  * @description Reads a frontmatter's YAML into properties as Obsidian 1.15.1 does (see the banner).
@@ -57,21 +87,10 @@ const invalid = (message: string): PropertiesRead => ({ ok: false, error: 'inval
  */
 export function readProperties(text: string): PropertiesRead {
 	if (text.length > FM_SIZE_MAX) return TOO_LARGE;
-	const doc = parseDocument(text, YAML_OPTIONS);
-	const error = doc.errors[0];
-	if (error) return invalid(error.message);
-	const shape = shapeOf(doc.contents);
-	if (shape === 'duplicate-key') return invalid('Map keys must be unique');
-	if (shape === 'too-large') return TOO_LARGE;
+	const read = readYaml(text);
+	if (!read.ok) return read;
 
-	let value: unknown;
-	try {
-		value = doc.toJS();
-	} catch (e) {
-		// What `parse` throws past composing: an alias with no anchor before it, or more alias uses than it allows.
-		if (e instanceof ReferenceError || e instanceof YAMLError) return invalid(e.message);
-		throw e;
-	}
+	const value = read.value;
 	if (value === null) return { ok: true, properties: {} };
 	// A text or a list (`private:true` with no space is one text): Obsidian shows no properties, as for invalid YAML,
 	// and like invalid YAML it says nothing a reader may take as "no `private`".

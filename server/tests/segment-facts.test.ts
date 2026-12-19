@@ -44,3 +44,28 @@ test('the server cuts a first segment after its frontmatter, found where the rea
 	expect(splitPoint(text, true)).toBe(fm.length + 'line\n'.length);
 	expect(splitPoint('\uFEFF' + text, true)).toBe(1 + fm.length + 'line\n'.length);
 });
+
+test('reading a note again reads every segment, trusting none of the facts kept from before', () => {
+	const sql = bunSql();
+	migrate(sql);
+	const segments = new NoteSegments(sql, new NoteHost(sql));
+	const parts = ['---\nmeta:\n  source: x\n---\n#first\n', 'middle [[Link]]\n', 'end #last\n'];
+	segments.create('n', parts.map((p) => freshDocument(p)), 'Again.md');
+	// Facts kept from an older reader for the last segment, its start state as it is now: a read that stops at
+	// the first unchanged start state would keep them.
+	const keys = segments.layout('n').keys;
+	sql.run('UPDATE seg_facts SET facts = ? WHERE seg_key = ?', JSON.stringify({ properties: {}, tags: [], links: [], embeds: [], hasCode: false }), keys[2]!);
+	const read = segments.reread('n', 'Again.md');
+	expect(read.facts).toEqual(factsOf('Again.md', parts.join(''), false));
+	expect(JSON.parse(read.facts.facts).tags).toEqual(['first', 'last']);
+	expect(read.chars).toBe(parts.join('').length);
+});
+
+test('reading a note of one segment again reads its text whole', () => {
+	const sql = bunSql();
+	migrate(sql);
+	const segments = new NoteSegments(sql, new NoteHost(sql));
+	const text = '---\nmeta: {a: 1}\n---\n#t\n';
+	segments.create('one', [freshDocument(text)], 'One.md');
+	expect(segments.reread('one', 'One.md')).toEqual({ facts: factsOf('One.md', text, false), chars: text.length });
+});

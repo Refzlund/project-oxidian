@@ -1,4 +1,4 @@
-import { parse, YAMLError } from 'yaml';
+import { jsonWithin, readYaml } from '@oxidian/metadata';
 import { extensionOf } from '@oxidian/paths';
 import { EMPTY_FACTS, type FileFacts } from '@oxidian/protocol';
 
@@ -32,20 +32,17 @@ export const isBasePath = (path: string): boolean => extensionOf(path) === 'base
  * @description Reads a base's YAML into facts: its BASE_KEYS as properties (only those it has), no tags, links or
  *   embeds. An empty base reads as one with none of them, as Obsidian opens it.
  * @param text - the base's whole text
- * @returns the facts, or `{ error }` when the text isn't YAML, or its top level isn't a mapping
+ * @returns the facts, or `{ error }` when the text isn't YAML, or its top level isn't a mapping, or it has more
+ *   anchors and aliases, or deeper nesting, than a note's frontmatter may (`too-large`)
  * @example readBaseFacts('views:\n  - type: table\n    name: All\n') // { properties: { views: [{ type: 'table', name: 'All' }] }, … }
  */
 export function readBaseFacts(text: string): FileFacts | { error: string } {
-	let doc: unknown;
-	try {
-		doc = parse(text, { schema: 'core' });
-	} catch (e) {
-		// A base is the owner's own text and may be mid-edit or broken: that's a value (`error`), never a failed
-		// upload. Only the parser's refusals: its own errors, and its guards against alias bombs (ReferenceError)
-		// and nesting too deep to walk (RangeError).
-		if (e instanceof YAMLError || e instanceof ReferenceError || e instanceof RangeError) return { error: `not YAML: ${e.message.split('\n')[0]}` };
-		throw e;
-	}
+	// Read as a note's frontmatter is (@oxidian/metadata), so the two agree and a 256 KB base costs time in step
+	// with its length: yaml's own unique-key check takes time growing with the square of the keys. A base is the
+	// owner's own text and may be mid-edit or broken: that's a value (`error`), never a failed upload.
+	const read = readYaml(text);
+	if (!read.ok) return { error: read.error === 'invalid' ? `not YAML: ${read.message}` : 'too-large' };
+	const doc = read.value;
 	if (doc === null || doc === undefined) return EMPTY_FACTS;
 	if (typeof doc !== 'object' || Array.isArray(doc)) return { error: 'not a YAML mapping' };
 	const properties: Record<string, unknown> = {};
@@ -64,28 +61,12 @@ export function baseFactsText(text: string): string {
 }
 
 /**
- * @description A value as JSON, or null when that's over `max` characters. Two checks: an estimate while
- *   writing (each key's and text's length plus a little), which stops a huge value early so it costs about `max`
- *   to refuse, and the exact length after, which the estimate misses when escapes lengthen the text.
- * @param max - the most characters the JSON may have
+ * A value as JSON, or null when that's over `max` characters or can't be JSON (a cycle: an alias inside what it
+ * names), from @oxidian/metadata: an estimate while writing stops a huge value early, so it costs about `max` to
+ * refuse, and the exact length after catches what the estimate misses when escapes lengthen the text.
  */
-export function jsonWithin(value: unknown, max: number): string | null {
-	let estimate = 0;
-	try {
-		const json = JSON.stringify(value, (key, item: unknown) => {
-			estimate += key.length + (typeof item === 'string' ? item.length : 0) + 4;
-			if (estimate > max) throw new TooLarge();
-			return item;
-		});
-		return json.length > max ? null : json;
-	} catch (e) {
-		if (e instanceof TooLarge) return null;
-		throw e;
-	}
-}
+export { jsonWithin };
 
-/** Thrown out of JSON.stringify to stop it once its estimate passes the limit (`jsonWithin`). */
-class TooLarge extends Error {}
 /** What `files.base_facts` stores for a base too large to read, or whose facts would be. */
 export const TOO_LARGE = JSON.stringify({ error: 'too-large' });
 

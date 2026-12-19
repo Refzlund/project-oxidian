@@ -16,4 +16,6 @@ export function isPrivate(properties: Record<string, unknown>): boolean {
 }
 export { frontmatterBlock } from './head';
 export type { StoredFacts } from './stored';
-export { storedFacts, viewFacts } from './stored';
+export { FACTS_READER, storedFacts, viewFacts } from './stored';
+export type { YamlRead } from './frontmatter';
+export { jsonWithin, readYaml } from './frontmatter';

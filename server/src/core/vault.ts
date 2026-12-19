@@ -47,6 +47,7 @@ import { mayWritePath, type Reader } from './access';
 import { Files } from './files';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
+import { FactsReread, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { inFolders, People, type Joined } from './people';
@@ -140,6 +141,8 @@ export class VaultCore {
 	readonly history: NoteHistory;
 	readonly sharing: Sharing;
 	readonly subs: Subscriptions;
+	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
+	private readonly factsReread: FactsReread;
 	private readonly configDir: string;
 	private readonly now: () => number;
 
@@ -191,11 +194,19 @@ export class VaultCore {
 			}
 		});
 		this.files.onLog = (fileId) => this.subs.touched(fileId);
+		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId));
 	}
 
-	/** Opens up files whose wait is over and tells everyone the log moved. Called before every request and by the alarm. */
+	/**
+	 * Opens up files whose wait is over, reads a batch of stored notes' facts again while that is due
+	 * (facts-reread.ts), and tells everyone the log moved. Called before every request and by the alarm.
+	 */
 	tick(): void {
 		if (this.sharing.tick() > 0) {
+			this.enforceOpen();
+			this.announceHead();
+		}
+		if (this.factsReread.step() > 0) {
 			this.enforceOpen();
 			this.announceHead();
 		}
@@ -217,7 +228,8 @@ export class VaultCore {
 	nextDue(): number | null {
 		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
 		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
-		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue].filter((t): t is number => t !== null);
+		const reread = this.factsReread.pending() ? this.now() : null;
+		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread].filter((t): t is number => t !== null);
 		return due.length ? Math.min(...due) : null;
 	}
 
@@ -284,7 +296,7 @@ export class VaultCore {
 		const row = getFile(this.sql, fileId)!;
 		const layout = this.sql.tx(() => {
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
-			this.noteFactsChanged(reader, row, r.facts);
+			this.noteFactsChanged(reader.person, row, r.facts);
 			this.files.log(fileId, 'note', row.path);
 			return r.layout;
 		});
@@ -1277,7 +1289,7 @@ export class VaultCore {
 		const row = getFile(this.sql, fileId)!;
 		const result = this.sql.tx(() => {
 			const r = this.segments.propose(fileId, base, replace, svs.map(fromBase64), updates.map(fromBase64), row.path, !!row.private);
-			this.noteFactsChanged(reader, row, r.facts);
+			this.noteFactsChanged(reader.person, row, r.facts);
 			this.files.log(fileId, 'note', row.path);
 			return r.layout;
 		});
@@ -1293,15 +1305,36 @@ export class VaultCore {
 		for (const c of this.fullConns()) if (c.open.has(fileId) && this.levelOf(c, row) !== 'hidden') c.send(msg);
 	}
 
-	/** After a note's facts were read again: stored, access worked out, embeds updated. */
-	private noteFactsChanged(reader: Reader, row: FileRow, facts: { facts: string }): void {
+	/**
+	 * After a note's facts were read again: stored, access worked out, embeds updated. `editor`: who changed the
+	 * note (null: the system, as when the reader changed), which decides whether looser access waits (sharing.ts).
+	 */
+	private noteFactsChanged(editor: string | null, row: FileRow, facts: { facts: string }): void {
 		// Typing that leaves the properties, tasks and embeds as they were changes nothing here.
 		if (facts.facts === row.facts) return;
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
 		const embedsBefore = embedsOf(row.facts ?? '{}');
-		this.sharing.recompute(row.file_id, reader.person);
+		this.sharing.recompute(row.file_id, editor);
 		const embeds = embedsOf(facts.facts);
-		if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, reader.person);
+		if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);
+	}
+
+	/**
+	 * @description Reads a stored note's facts again (facts-reread.ts), and when they changed, takes them as after
+	 *   an edit by the system: stored, sharing worked out again (stricter at once, looser after the usual wait),
+	 *   subscriptions told. Its text is only read. One transaction: a note that fails keeps what it had.
+	 * @param fileId - a file the pass lists as a live note; one gone or no longer live reads as unchanged
+	 */
+	private rereadFacts(fileId: string): NoteReread {
+		return this.sql.tx(() => {
+			const row = getFile(this.sql, fileId);
+			if (!row || row.deleted || row.kind !== 'note') return { changed: false, chars: 0 };
+			const read = this.segments.reread(fileId, row.path);
+			if (read.facts.facts === row.facts) return { changed: false, chars: read.chars };
+			this.noteFactsChanged(null, row, read.facts);
+			this.subs.touched(fileId);
+			return { changed: true, chars: read.chars };
+		});
 	}
 
 	// ── Sockets ─────────────────────────────────────────────────────────
@@ -1506,12 +1539,12 @@ export class VaultCore {
 					}
 					this.history.changedBy(fileId, source);
 				}
-				if (facts) this.noteFactsChanged(reader, row, facts);
+				if (facts) this.noteFactsChanged(reader.person, row, facts);
 				// Near the hard cap, the server splits the segment itself, from its own current text.
 				for (const [key] of changed) {
 					const near = this.segments.splitIfNear(key, row.path, false);
 					if (near) {
-						this.noteFactsChanged(reader, getFile(this.sql, fileId)!, near.facts);
+						this.noteFactsChanged(reader.person, getFile(this.sql, fileId)!, near.facts);
 						split = near.layout;
 						break;
 					}

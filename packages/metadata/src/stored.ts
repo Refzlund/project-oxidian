@@ -10,6 +10,13 @@ import type { FileFacts, ParseError, Result } from './state';
 export type StoredFacts = FileFacts | { error: string } | (FileFacts & { error: 'frontmatter' });
 
 /**
+ * The version of what this package reads from a note's text: raised whenever some text reads differently, which
+ * makes facts kept from an older version stale, so the server reads every stored note again (server
+ * facts-reread.ts). 2: frontmatter read as Obsidian 1.15.1 reads it, as YAML.
+ */
+export const FACTS_READER = 2;
+
+/**
  * @description The facts to keep for a read (see StoredFacts).
  * @param read - what a facts reader found
  * @example storedFacts(readFacts('a.md', '---\na: [\n---\n#t')) // { error: 'frontmatter', properties: {}, tags: ['t'], … }
