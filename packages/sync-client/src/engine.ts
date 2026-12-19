@@ -2494,6 +2494,68 @@ export class SyncEngine {
 	 *   what was started finishes, and the position stays where it was, so the page is read again
 	 */
 	private async applyPage(entries: LogEntry[], count: PullCount): Promise<void> {
+		const staged = await this.stageCrossingMoves(entries);
+		try {
+			await this.applyEntries(entries, count);
+		} finally {
+			await this.unstage(staged);
+		}
+	}
+
+	/**
+	 * @description Moves out of the way, to a free name beside them, the files of a page that another of the page's
+	 *   moves needs the path of, while their own entry moves them elsewhere: a swap (a↔b through a temporary name),
+	 *   or a chain (x→y, then z→x). Each entry carries its file as it is when the page is read, so applied one by
+	 *   one the first would find its new path still held by the other and make a conflict copy. Staged first, every
+	 *   move of the page finds its path free, in whatever order the page runs them.
+	 * @returns each file staged, with where it was, for `unstage`
+	 */
+	private async stageCrossingMoves(entries: LogEntry[]): Promise<{ fileId: string; from: string; at: string }[]> {
+		// Where the page leaves each file: its last entry's path (null: deleted or hidden there).
+		const target = new Map<string, string | null>();
+		for (const entry of entries) {
+			if (entry.action === 'hidden') target.set(entry.fileId, null);
+			else target.set(entry.file.fileId, entry.file.deleted ? null : entry.file.path);
+		}
+		// Files this page moves from where this device has them, as `apply` would (not a move of this device's own
+		// still to go up, which wins).
+		const movers = new Map<string, TreeRecord>();
+		for (const [fileId, to] of target) {
+			const rec = this.tree.byFile(fileId);
+			if (!rec || to === null || rec.path === to || rec.path.toLowerCase() === to.toLowerCase()) continue;
+			if (await this.moveWaiting(fileId)) continue;
+			movers.set(fileId, rec);
+		}
+		const staged: { fileId: string; from: string; at: string }[] = [];
+		for (const [fileId, rec] of movers) {
+			// Staged only when another mover needs its path.
+			const needed = [...movers.keys()].some((other) => other !== fileId && target.get(other)?.toLowerCase() === rec.path.toLowerCase());
+			if (!needed || !(await this.ports.fs.stat(rec.path))) continue;
+			const at = await freePath(this.ctx, stagingName(rec.path, fileId));
+			await this.ports.fs.rename(rec.path, at);
+			await this.tree.set({ ...rec, path: at });
+			staged.push({ fileId, from: rec.path, at });
+		}
+		return staged;
+	}
+
+	/**
+	 * Puts back a staged file its entry didn't move after all (`stageCrossingMoves`): at its old path when that's
+	 * still free, else beside it, looked at again.
+	 */
+	private async unstage(staged: { fileId: string; from: string; at: string }[]): Promise<void> {
+		for (const { fileId, from, at } of staged) {
+			const rec = this.tree.byFile(fileId);
+			if (rec?.path !== at || !(await this.ports.fs.stat(at))) continue;
+			const back = (await this.ports.fs.stat(from)) || this.tree.get(from) ? await freePath(this.ctx, from) : from;
+			await this.ports.fs.rename(at, back);
+			await this.tree.set({ ...rec, path: back });
+			if (back !== from) this.ctx.again(back);
+		}
+	}
+
+	/** The page's entries, several at once (see `applyPage`). */
+	private async applyEntries(entries: LogEntry[], count: PullCount): Promise<void> {
 		const pool = new KeyedPool(this.pool.size, this.pool.budget);
 		let stopped: unknown = null;
 		// → GOTCHA: a page is applied whole even if the engine stops meanwhile: the position moves past all of it once
@@ -3048,4 +3110,12 @@ export class SyncEngine {
 function transient(e: unknown): boolean {
 	if (!(e instanceof SyncError)) return false;
 	return e.code === 'network' || e.code === 'rate-limited' || e.code === 'server-error' || e.code === 'unauthorized';
+}
+
+/** A free-looking name beside `path` for a file moved out of the way for a moment (`stageCrossingMoves`). */
+function stagingName(path: string, fileId: string): string {
+	const slash = path.lastIndexOf('/');
+	const dot = path.lastIndexOf('.');
+	const ext = dot > slash ? path.slice(dot) : '';
+	return `${path.slice(0, path.length - ext.length)} (moving ${fileId.slice(0, 8)})${ext}`;
 }

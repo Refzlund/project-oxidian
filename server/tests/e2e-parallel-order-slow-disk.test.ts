@@ -107,9 +107,10 @@ test("two files renamed into each other's names: swapped on the phone, each keep
 		expect(d.fs.files.has('tmp.md')).toBe(false);
 		expect(d.fs.files.has('tmp.csv')).toBe(false);
 		expect([d.engine.fileIdOf('b.md'), d.engine.fileIdOf('a.md'), d.engine.fileIdOf('q.csv'), d.engine.fileIdOf('p.csv')]).toEqual([ids.a, ids.b, ids.p, ids.q]);
-		// → NOTE: no "no conflicts" here, unlike the other orders. Each entry of a page carries its file as it is when
-		//   the page is read, so the phone meets "a is now at b.md" while b still sits there, and makes a conflict
-		//   copy, one page apart or not, on a plain disk too (`e2e-parallel-order` makes the same copies, unasserted).
+		// Each entry of a page carries its file as it is when the page is read, so the phone meets "a is now at b.md"
+		// while b still sits there: the page's crossing moves go through a free name first (`stageCrossingMoves`).
+		expect([...d.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([]);
+		expect(conflicts(d)).toEqual([]);
 	}
 	expect(most()).toBeGreaterThan(1);
 }, 60_000);

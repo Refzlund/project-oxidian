@@ -162,10 +162,13 @@ test("two files renamed into each other's names: swapped on the phone, nothing l
 		expect(d.fs.files.has('tmp.md')).toBe(false);
 		expect(d.fs.files.has('tmp.csv')).toBe(false);
 	}
-	// The same notes, not copies: each kept its id (its history and sharing), now at the other's name.
+	// The same notes, not copies: each kept its id (its history and sharing), now at the other's name, and no
+	// conflict copy of either on any device.
 	for (const d of [laptop, phone]) {
 		expect(d.engine.fileIdOf('b.md')).toBe(ids.a);
 		expect(d.engine.fileIdOf('a.md')).toBe(ids.b);
+		expect([...d.fs.files.keys()].filter((p) => p.includes('(conflict'))).toEqual([]);
+		expect(d.events.filter((e) => e.type === 'conflict')).toEqual([]);
 	}
 }, 60_000);
 
@@ -291,3 +294,55 @@ test('where files are read whole (a phone), large files go one at a time: never 
 	expect(net.puts()).toBeGreaterThan(4);
 	expect(net.most.PUT).toBe(1);
 }, 120_000);
+
+test("a swap whose move into b the phone's disk refuses (a locked file): put back beside its old path, moved once unlocked, no copy left", async () => {
+	world = new World();
+	const laptop = await world.setup('Arthur');
+	laptop.fs.put('a.csv', 'I was a\n');
+	laptop.fs.put('b.csv', 'I was b\n');
+	await online(laptop);
+	/** The phone's disk refuses to move anything into `b.csv` while `locked` (as a file another program holds). */
+	class Locked extends MemoryFs {
+		locked = false;
+		refused = 0;
+		override async rename(from: string, to: string): Promise<void> {
+			if (to === 'b.csv' && this.locked) {
+				this.refused++;
+				throw new Error('EBUSY: resource busy or locked');
+			}
+			return super.rename(from, to);
+		}
+	}
+	const disk = new Locked();
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fs: disk });
+	await online(phone);
+	await world.settle();
+	await offline(phone);
+	for (const [from, to] of [
+		['a.csv', 'tmp.csv'],
+		['b.csv', 'a.csv'],
+		['tmp.csv', 'b.csv']
+	]) {
+		await laptop.fs.rename(from, to);
+		laptop.engine.fileRenamed(from, to);
+	}
+	await laptop.engine.idle();
+	disk.locked = true;
+	await online(phone);
+	await phone.engine.syncNow();
+	// Premise: the move into b.csv was refused.
+	expect(disk.refused).toBeGreaterThan(0);
+	// Its page done, nothing is left at a staged name: the file it couldn't move is back beside its old path, and
+	// the other one moved.
+	expect([...phone.fs.files.keys()].filter((p) => p.includes('(moving'))).toEqual([]);
+	expect(phone.fs.text('a.csv')).toBe('I was b\n');
+	expect([...phone.fs.files.values()].filter((f) => new TextDecoder().decode(f.bytes) === 'I was a\n')).toHaveLength(1);
+
+	disk.locked = false;
+	await world.settle(3);
+	for (const d of [laptop, phone]) {
+		expect(d.fs.text('a.csv')).toBe('I was b\n');
+		expect(d.fs.text('b.csv')).toBe('I was a\n');
+		expect([...d.fs.files.keys()].filter((p) => p.includes('(conflict') || p.includes('(moving'))).toEqual([]);
+	}
+}, 60_000);
