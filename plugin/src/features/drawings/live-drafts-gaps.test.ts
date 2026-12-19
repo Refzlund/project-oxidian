@@ -28,6 +28,25 @@ describe('what another’s preview may load', () => {
 		const resized = previewOf(frame(draft(elementsDraft('resize', doc, [{ ...part, w: 300 }])!)), null, [], doc)!
 		expect(withPreviews(doc, [resized], new Set())!.elements[0]).toMatchObject({ type: 'pdf', link: '[[A.pdf#page=1]]', w: 300 })
 	})
+
+	test('a chart in another’s draft, its data another note’s, is a placeholder: it reads nothing', () => {
+		const budget = { type: 'column', title: 'Spending', data: { range: '{{Budget:Sheet1!A1:B4}}' } }
+		const secret = { type: 'column', title: 'Spending', data: { range: '{{Secret:Sheet1!A1:B4}}' } }
+		const chart = (id: string, definition: unknown, over: Partial<BoxElement> = {}) => ({ ...rect(id, over), type: 'chart', chart: definition }) as DrawingElement
+		const doc = [chart('c', budget)]
+		// A new chart, and the note's chart pointed at another note: neither keeps its definition, so neither is read.
+		const p = previewOf(frame(draft({ g: 'resize', put: [chart('n', secret, { x: 300 }), chart('c', secret, { w: 300 })], gone: [] })), null, [], doc)!
+		const shown = withPreviews(doc, [p], new Set())!.elements
+		expect(shown.map((el) => [el.id, el.type])).toEqual([
+			['c', 'rectangle'],
+			['n', 'rectangle']
+		])
+		expect(shown.find((el) => el.id === 'c')).toMatchObject({ w: 300, strokeStyle: 'dashed' })
+		expect(JSON.stringify(shown)).not.toContain('Secret')
+		// (The note's chart resized, its definition the note's own, is drawn as itself: what it reads is already shown.)
+		const resized = previewOf(frame(draft(elementsDraft('resize', doc, [chart('c', { ...budget }, { w: 300 })])!)), null, [], doc)!
+		expect(withPreviews(doc, [resized], new Set())!.elements[0]).toMatchObject({ type: 'chart', chart: budget, w: 300 })
+	})
 })
 
 describe('another device’s element, checked before it’s drawn', () => {
