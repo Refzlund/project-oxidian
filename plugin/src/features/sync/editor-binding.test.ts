@@ -184,8 +184,19 @@ function tab(path: string, editorText: string, diskText = editorText) {
 	return { ...t, ed: t.eds[0], view: t.eds[0].view }
 }
 
-/** Lets the bindings' awaits run (a file read, an answer). */
-const settle = () => Bun.sleep(4)
+/**
+ * Lets the bindings' awaits run (a file read, an answer). With the timers in the test's hands (`handTimers`), by
+ * turns of the event loop rather than wall time: each read waits one turn (see `tabs`), and a refresh over a few
+ * panes takes a handful, so 50 cover any of these tests whatever the machine's load or the runtime's timer order.
+ * Otherwise 4 ms, which also lets the bindings' own short timers (2 ms) run.
+ * → GOTCHA: 4 ms of wall time was the only bound in the hand-timer tests too, and on a loaded machine a refresh's
+ *   reads could still be waiting when the test looked.
+ */
+let handed = false
+const settle = async () => {
+	if (!handed) return Bun.sleep(4)
+	for (let i = 0; i < 50; i++) await Bun.sleep(0)
+}
 
 /** Waits for `ok` (2 s at most): for what a timer does "moments later", whatever the machine's load. */
 async function eventually(ok: () => boolean) {
@@ -609,31 +620,41 @@ describe('a note in two panes', () => {
 	})
 
 	test('a pane due a look soon is not held up by a note waiting longer to be tried again', async () => {
-		const t = tabs({ 'Q.md': 'q\n', 'N.md': 'one\n' }, [['Q.md', 'q\n'], ['N.md', 'one\n']], { ...quick, openMs: 60_000 })
-		void t.bindings.refresh()
-		await settle()
-		// Q isn't synced yet: tried again in a minute.
-		t.opened[0].answer(null)
-		await settle()
-		const a = liveNote('N', 'one\nfrom elsewhere\n')
-		t.opened[1].answer(a.live)
-		await settle()
-		const second = editor('one\nfrom')
-		const view = markdownView('N.md', second.cm)
-		t.eds.push({ ...second, view })
-		void t.bindings.refresh()
-		await settle()
-		// Q is looked at too, and not synced yet still.
-		t.opened.at(-1)!.answer(null)
-		await settle()
-		const opens = t.opened.length
-		second.cm.set('one\nfrom elsewhere\n')
-		// Q, looked at again with every refresh, stays not synced.
-		const bound = await eventually(() => {
-			for (const o of t.opened.slice(opens)) if (o.path === 'Q.md') o.answer(null)
-			return t.opened.slice(opens).some((o) => o.path === 'N.md')
-		})
-		expect(bound).toBe(true)
+		// → GOTCHA: on wall time this raced: the pane's 2 ms look could open Q again before the test took its count of
+		//   opens, so that open was never answered and the look never reached N (bun 1.5 ran it first most times).
+		const timers = handTimers()
+		try {
+			const t = tabs({ 'Q.md': 'q\n', 'N.md': 'one\n' }, [['Q.md', 'q\n'], ['N.md', 'one\n']], { ...quick, openMs: 60_000 })
+			void t.bindings.refresh()
+			await settle()
+			// Q isn't synced yet: tried again in a minute.
+			t.opened[0].answer(null)
+			await settle()
+			expect(timers.delays()).toEqual([60_000])
+			const a = liveNote('N', 'one\nfrom elsewhere\n')
+			t.opened[1].answer(a.live)
+			await settle()
+			const second = editor('one\nfrom')
+			const view = markdownView('N.md', second.cm)
+			t.eds.push({ ...second, view })
+			void t.bindings.refresh()
+			await settle()
+			// Q is looked at too, and not synced yet still.
+			t.opened.at(-1)!.answer(null)
+			await settle()
+			// The second pane doesn't show N's text yet: looked at again soon, not when Q is next due.
+			expect(timers.delays()).toEqual([quick.soonMs])
+			second.cm.set('one\nfrom elsewhere\n')
+			const opens = t.opened.length
+			expect(await timers.fire()).toBe(true)
+			// The look tries Q first, still not synced, then the pane, which binds.
+			expect(t.opened.slice(opens).map((o) => o.path)).toEqual(['Q.md'])
+			t.opened.at(-1)!.answer(null)
+			await settle()
+			expect(t.opened.slice(opens).map((o) => o.path)).toEqual(['Q.md', 'N.md'])
+		} finally {
+			timers.restore()
+		}
 	})
 
 	test("a pane's tries start over once it has bound", async () => {
@@ -755,8 +776,11 @@ function handTimers() {
 		return next++
 	}) as unknown as typeof window.setTimeout
 	window.clearTimeout = ((id: number) => void timers.delete(id)) as unknown as typeof window.clearTimeout
+	handed = true
 	return {
 		pending: () => timers.size,
+		/** The delays (ms) of the timers waiting, soonest first. */
+		delays: () => [...timers.values()].map((t) => t.at).sort((a, b) => a - b),
 		set: () => set,
 		async fire() {
 			const soonest = [...timers].sort(([, a], [, b]) => a.at - b.at)[0]
@@ -769,6 +793,7 @@ function handTimers() {
 		restore() {
 			window.setTimeout = setTimeout
 			window.clearTimeout = clearTimeout
+			handed = false
 		}
 	}
 }
