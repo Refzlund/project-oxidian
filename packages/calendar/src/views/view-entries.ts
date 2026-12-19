@@ -42,6 +42,12 @@ export interface ViewNote<F> {
 	 * Absent: `answeredValue` (a formula from the properties as the server answered them, the path's file properties).
 	 */
 	throughBases?: (id: string) => string | null
+	/**
+	 * Bases' value of a file property or formula for the Sort, as a plain value of its kind: a number as a number, a
+	 * true/false as one, a date as its local ISO text, anything else as its text; null for none. So 2.25 sorts before
+	 * 2.5, as Obsidian sorts it. Absent: `throughBases`'s text, else `answeredSortValue` (the phone).
+	 */
+	sortThroughBases?: (id: string) => unknown
 }
 
 /**
@@ -255,8 +261,8 @@ export function eventColor(settings: Pick<CalendarSettings, 'defaultColor'>, ent
  */
 export function viewEntries<F>(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: string | null): ViewEntry<F>[] {
 	const throughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => answeredValue(note.properties ?? {}, note.path, id))
-	// A Sort reads a formula as the server sent it, a number as a number (`answeredSortValue`).
-	const sortedThroughBasesOf = (note: ViewNote<F>) => note.throughBases ?? ((id: string) => answeredSortValue(note.properties ?? {}, note.path, id))
+	// A Sort reads a value of its kind, a number as a number: Bases' (`sortThroughBases`), or the server's answer.
+	const sortedThroughBasesOf = (note: ViewNote<F>) => note.sortThroughBases ?? note.throughBases ?? ((id: string) => answeredSortValue(note.properties ?? {}, note.path, id))
 	const sortKeys = setup.sort ?? []
 	const limit = setup.limit ?? null
 	const kept = limit ? limitResults([...notes], sortKeys, limit, (note, keys) => sortValuesOf(keys, note.properties ?? {}, sortedThroughBasesOf(note))) : notes
