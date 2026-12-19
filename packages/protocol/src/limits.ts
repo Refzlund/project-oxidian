@@ -72,7 +72,9 @@ export const LIMITS = {
 	noteHoldChoices: [30_000, 5_000, 0],
 	/**
 	 * How long any other new file is held from other people: a note made with its text (its `Private` is read from
-	 * that first upload), or an attachment, once the edits its device made around it (the embed) have arrived.
+	 * that first upload), or an attachment, counted from its device's first mark after its commit (which brings the
+	 * embed typed with it). Only for a device that says it sends that mark (`markAfter`); an older one's new files are
+	 * held `holdMs`, as every new file was (see `Files.holdNew` on the server).
 	 */
 	newFileHoldMs: 1_000,
 	/** How long an owner's loosening waits for a quiet file. */

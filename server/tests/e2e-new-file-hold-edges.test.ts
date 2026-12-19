@@ -89,6 +89,22 @@ test('letting a new note go while it stays on screen (Reading view, sync stoppin
 	expect(basia.fs.text('Edges/Reading.md')).toBe('Typed, then Reading view\n');
 });
 
+test('an editor letting go of a new note because its tab switched to another note keeps its hold', async () => {
+	arthurMakesEmpty('Edges/Switched.md');
+	await syncStill();
+	const live = (await arthur.engine.openNote('Edges/Switched.md'))!;
+	live.text.insert(0, 'followed a link away\n');
+	await Bun.sleep(300);
+	// The editor shows another note now: the live session ends, but the person hasn't left it (no `noteLeft`).
+	live.close();
+	await Bun.sleep(1500);
+	await syncStill();
+	expect(basia.fs.files.has('Edges/Switched.md')).toBe(false);
+	// The tab closes: now they have.
+	arthur.engine.noteLeft(live.fileId);
+	await until(() => basia.fs.files.has('Edges/Switched.md'), LIMITS.holdMs / 2);
+});
+
 test("closing a new note on one of the owner's devices while another still has it open keeps its hold", async () => {
 	arthurMakesEmpty('Edges/Two devices.md');
 	await syncStill();
@@ -99,12 +115,14 @@ test("closing a new note on one of the owner's devices while another still has i
 	const there = (await phone.engine.openNote('Edges/Two devices.md'))!;
 	await Bun.sleep(300);
 	there.close();
+	phone.engine.noteLeft(there.fileId);
 	await Bun.sleep(1500);
 	await syncStill();
 	expect(basia.fs.files.has('Edges/Two devices.md')).toBe(false);
 
 	// The last one open closes: now it's shared.
 	here.close();
+	arthur.engine.noteLeft(here.fileId);
 	await until(() => basia.fs.files.has('Edges/Two devices.md'), LIMITS.holdMs / 2);
 	expect(basia.fs.text('Edges/Two devices.md')).toBe('still typing here\n');
 });
@@ -121,6 +139,7 @@ test("an older device's close (with no `left`) keeps a new note's hold", async (
 		live.text.insert(0, 'closed by an older build\n');
 		await Bun.sleep(300);
 		live.close();
+		arthur.engine.noteLeft(live.fileId);
 		await Bun.sleep(1500);
 		await syncStill();
 		expect(basia.fs.files.has('Edges/Older close.md')).toBe(false);
@@ -149,6 +168,7 @@ test("a close from another of the owner's devices never shares a new note still 
 		const there = (await phone.engine.openNote('Edges/Waiting.md'))!;
 		await Bun.sleep(300);
 		there.close();
+		phone.engine.noteLeft(there.fileId);
 		await Bun.sleep(1500);
 		await phone.engine.syncNow();
 		await basia.engine.syncNow();
@@ -285,6 +305,46 @@ test('a mark after a commit that failed is sent again at the next chance, with n
 		api.commit = commit;
 		api.mark = mark;
 		await engine.stop();
+	}
+});
+
+test('a mark lost with a socket that died is sent again after the next welcome, and the attachment goes out', async () => {
+	const conn = (arthur.engine as unknown as { conn: { send(d: string | Uint8Array): boolean; socket: { close(): void } | null } }).conn;
+	const send = conn.send.bind(conn);
+	const api = arthur.engine.api;
+	const commit = api.commit;
+	let dropNextMark = false;
+	let dropped = 0;
+	api.commit = async (ops, marker) => {
+		const results = await commit(ops, marker);
+		if (ops.some((op) => op.op === 'put' && op.path === 'Edges/lost mark.png')) dropNextMark = true;
+		return results;
+	};
+	// The mark after its commit goes into a socket that dies before it's delivered.
+	conn.send = (data) => {
+		if (dropNextMark && typeof data === 'string' && data.startsWith('{"t":"mark"')) {
+			dropNextMark = false;
+			dropped++;
+			return true;
+		}
+		return send(data);
+	};
+	try {
+		arthurWrites('Edges/lost mark.png', randomBytes(20_000, 91));
+		await arthur.engine.idle();
+		await world.settle(1, false);
+		// Premise: that mark was lost, and the picture waits for one.
+		expect(dropped).toBe(1);
+		expect(serverRow('Edges/lost mark.png').wait_device).not.toBeNull();
+
+		conn.socket?.close();
+		await until(() => !arthur.engine.connected, 5000);
+		await until(() => arthur.engine.connected, 15_000);
+		await until(() => serverRow('Edges/lost mark.png').wait_device === null, 5000);
+		await until(() => basia.fs.files.has('Edges/lost mark.png'), LIMITS.holdMs / 2);
+	} finally {
+		api.commit = commit;
+		conn.send = send;
 	}
 });
 

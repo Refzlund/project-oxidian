@@ -119,6 +119,11 @@ export class EditorBindings {
 	/** Editors the guard was put on, for sync stopping to let go of (each one's state says whether it still is). */
 	private readonly guarded = new Set<EditorView>()
 	private readonly bound = new Map<EditorView, Binding>()
+	/**
+	 * The notes each editor has been bound to (by file id), until its tab closes: then the person has left those
+	 * still open nowhere (`SyncEngine.noteLeft`). A tab switched to another note hasn't left the first one.
+	 */
+	private readonly shown = new Map<EditorView, Set<string>>()
 	private readonly pending = new Set<EditorView>()
 	private readonly retries = new Map<string, number>()
 	/** Notes whose editor holds typing not saved yet: bound at their next save (`fileSaved`). */
@@ -164,12 +169,15 @@ export class EditorBindings {
 		if (this.stopped) return
 		const generation = this.generation
 		const seen = new Set<EditorView>()
+		/** Every note a tab shows now, bound or not (Reading view, waiting to bind). */
+		const showing = new Set<string>()
 		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
 			const view = leaf.view
 			if (!(view instanceof MarkdownView) || !view.file) continue
 			const cm = (view.editor as unknown as { cm?: EditorView }).cm
 			if (!cm) continue
 			seen.add(cm)
+			showing.add(view.file.path)
 			const current = this.bound.get(cm)
 			// Reading mode: the editor stays on the note, hidden (see the class banner).
 			if (view.getMode() === 'preview') {
@@ -192,6 +200,24 @@ export class EditorBindings {
 		}
 		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm, true)
 		for (const cm of [...this.guarded]) if (!seen.has(cm)) this.guarded.delete(cm)
+		this.tabsClosed(seen, showing)
+	}
+
+	/**
+	 * Editors gone (their tabs closed): the person has left each note one showed, unless a tab still shows it, here
+	 * or bound (`showing`, `bound`). Said to the engine, which tells the server (a new note's typing hold ends).
+	 */
+	private tabsClosed(seen: Set<EditorView>, showing: Set<string>): void {
+		const engine = this.engine()
+		for (const [cm, files] of [...this.shown]) {
+			if (seen.has(cm)) continue
+			this.shown.delete(cm)
+			for (const fileId of files) {
+				const path = engine?.pathOfFile(fileId)
+				const open = (path && showing.has(path)) || [...this.bound.values()].some((b) => b.live.fileId === fileId)
+				if (!open) engine?.noteLeft(fileId)
+			}
+		}
 	}
 
 	/** A note's file was saved (Obsidian's `modify`): an editor waiting for its typing to be saved binds now. */
@@ -301,6 +327,7 @@ export class EditorBindings {
 			this.watchLineBreaks(cm, binding)
 			this.retries.delete(path)
 			this.bound.set(cm, binding)
+			this.shown.set(cm, (this.shown.get(cm) ?? new Set()).add(live.fileId))
 			// Split or joined (by this device, another, or the server): bind to the new segments.
 			live.onLayout(() => {
 				if (this.bound.get(cm) !== binding) return
@@ -434,6 +461,8 @@ export class EditorBindings {
 		this.generation++
 		for (const cm of [...this.bound.keys()]) this.unbind(cm, false)
 		for (const cm of [...this.guarded]) this.guard(cm, false)
+		// Sync stopping leaves no note: a tab that closes now tells nobody (the holds run out as usual).
+		this.shown.clear()
 		if (this.timer) window.clearTimeout(this.timer.id)
 		this.timer = null
 		this.soon = new WeakMap()

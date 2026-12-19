@@ -136,7 +136,7 @@
 {#if noteHold !== null}
 	<SettingItem
 		name="Hold my new notes from others while I type their name"
-		description="A note you make empty is kept from others this long after you last type in it or rename it (typing its title renames it), or until you close it, so there's time to add Private: true. Switching it to Reading view doesn't end the wait. Notes made with text, and attachments, are shared after about a second."
+		description="A note you make empty is kept from others this long after you last type in it or rename it (a title you type counts once you press Enter or leave the title), or until you close its tab, so there's time to add Private: true. Switching it to Reading view, or opening another note in the same tab, doesn't end the wait. Notes made with text, and attachments, are shared after about a second."
 	>
 		<Dropdown label="Hold my new notes" value={noteHold} options={NOTE_HOLD_OPTIONS} onchange={setNoteHold} />
 	</SettingItem>

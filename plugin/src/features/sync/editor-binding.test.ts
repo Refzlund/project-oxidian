@@ -143,11 +143,16 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 		return { ...ed, view }
 	})
 	const opened: { path: string; answer: (live: LiveNote | null) => void }[] = []
+	/** Notes the person was said to have left (`SyncEngine.noteLeft`), by file id. */
+	const left: string[] = []
 	let reads = 0
 	const engine = {
 		openNote: (p: string) => new Promise<LiveNote | null>((answer) => opened.push({ path: p, answer })),
 		mayOnlyRead: () => false,
-		checkLevel: async () => {}
+		checkLevel: async () => {},
+		noteLeft: (fileId: string) => void left.push(fileId),
+		// The notes here are made by `liveNote` with their path's name as their id (`N` for `N.md`).
+		pathOfFile: (fileId: string) => `${fileId}.md`
 	} as unknown as SyncEngine
 	const app = {
 		workspace: { getLeavesOfType: () => eds.map(({ view }) => ({ view })) },
@@ -175,7 +180,7 @@ function tabs(files: Record<string, string>, shown: [path: string, editorText: s
 		}
 		return release
 	}
-	return { eds, disk, opened, bindings, holdRead, reads: () => reads }
+	return { eds, disk, opened, left, bindings, holdRead, reads: () => reads }
 }
 
 /** One tab showing `path` with `editorText`, its file holding `diskText`. */
@@ -505,6 +510,66 @@ describe('binding an editor to its note', () => {
 		await t.bindings.refresh()
 		expect(n.closed).toEqual(['N'])
 		expect(n.released).toEqual([])
+	})
+})
+
+describe('leaving a note', () => {
+	test("a tab switched to another note hasn't left the first; closing the tab has", async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		// Following a link: the same tab shows B.
+		t.disk.set('B.md', 'b\n')
+		t.view.file = { path: 'B.md' } as MarkdownView['file']
+		t.ed.cm.set('b\n')
+		void t.bindings.refresh()
+		await settle()
+		expect(a.closed).toEqual(['A'])
+		expect(t.left).toEqual([])
+		const b = liveNote('B', 'b\n')
+		t.opened.at(-1)!.answer(b.live)
+		await settle()
+
+		// The tab closes: both notes it showed are left.
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left.sort()).toEqual(['A', 'B'])
+	})
+
+	test('a closed tab leaves no note another tab still shows, bound or not (Reading view)', async () => {
+		const t = tabs({ 'A.md': 'a\n' }, [['A.md', 'a\n'], ['A.md', 'a\n']])
+		void t.bindings.refresh()
+		await settle()
+		const a = liveNote('A', 'a\n')
+		t.opened[0].answer(a.live)
+		await settle()
+		for (const o of t.opened.slice(1)) o.answer(liveNote('A', '', a.doc).live)
+		await settle()
+		// The second tab switches to Reading view: it still shows A, unbound.
+		;(t.eds[1].view as MarkdownView & { mode: string }).mode = 'preview'
+		await t.bindings.refresh()
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual([])
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual(['A'])
+	})
+
+	test('sync stopping leaves no note', async () => {
+		const t = tab('A.md', 'a\n')
+		void t.bindings.refresh()
+		await settle()
+		t.opened[0].answer(liveNote('A', 'a\n').live)
+		await settle()
+		t.bindings.unbindAll()
+		t.bindings.resume()
+		t.eds.splice(0, 1)
+		await t.bindings.refresh()
+		expect(t.left).toEqual([])
 	})
 })
 

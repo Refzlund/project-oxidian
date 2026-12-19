@@ -201,7 +201,9 @@ test('closing a new note ends its hold: it reaches someone else in about a secon
 	expect(basia.fs.files.has('Typed/Closed.md')).toBe(false);
 
 	const at = Date.now();
+	// Its tab closed: the editor lets go of the note, and the person has left it (as the plugin says, see `noteLeft`).
 	live.close();
+	arthur.engine.noteLeft(live.fileId);
 	const took = await reachesBasia('Typed/Closed.md', at);
 	console.log(`a new note closed reached Basia in ${took} ms`);
 	expect(took).toBeLessThan(NOT_THE_LONG_HOLD);
@@ -215,6 +217,7 @@ test('closing a private new note shares nothing', async () => {
 	live.text.insert(0, '---\nPrivate: true\n---\nnot for Basia\n');
 	await Bun.sleep(300);
 	live.close();
+	arthur.engine.noteLeft(live.fileId);
 	await Bun.sleep(1500);
 	await world.settle(4);
 	expect(basia.fs.files.has('Typed/Closed private.md')).toBe(false);

@@ -2208,6 +2208,15 @@ export class SyncEngine {
 		return true;
 	}
 
+	/**
+	 * The person left a note: the editor tab that showed it closed, and none still shows it (a tab switched to another
+	 * note hasn't left it). A new note's typing hold ends then (see `NoteDocs.left`). Nothing once stopped.
+	 * @param fileId - the note, as its `LiveNote.fileId`
+	 */
+	noteLeft(fileId: string): void {
+		if (this.started) this.notes.left(fileId);
+	}
+
 	/** Opens a note for live editing. The editor then owns the disk file until `close()`. */
 	async openNote(path: string): Promise<LiveNote | null> {
 		// Only the tree must be loaded: waiting for the queue (uploads, the network) would hold up the editor.

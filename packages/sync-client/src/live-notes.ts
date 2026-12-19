@@ -168,11 +168,14 @@ export class NoteDocs {
 
 	/** A mark is owed even if no edit was made since the last (see `markAfterCommit`). */
 	private markAgain = false;
+	/** A mark went into the socket since its welcome, whose count the welcome would have confirmed (`disconnected`). */
+	private markOnSocket = false;
 
 	/** The server's count from the welcome: the device's own count is never below it. */
 	welcomed(mark: number): void {
 		this.made = Math.max(this.made, mark);
 		this.markSent = mark;
+		this.markOnSocket = false;
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
 		// caught up over HTTP first; only then does the mark go out.
 		for (const [id, n] of this.edited) {
@@ -808,8 +811,7 @@ export class NoteDocs {
 				if (at >= 0) list.splice(at, 1);
 			});
 		};
-		/** `left`: the editor was closed, not let go (see `close` in the protocol's `ClientMessage`). */
-		const end = (left: boolean) => {
+		const end = () => {
 			if (closed) return;
 			closed = true;
 			for (const off of offs) off();
@@ -821,7 +823,7 @@ export class NoteDocs {
 			entry.awareness.destroy();
 			entry.presence.destroy();
 			this.live.delete(fileId);
-			this.conn.send(JSON.stringify(left ? { t: 'close', file: fileId, left: true } : { t: 'close', file: fileId }));
+			this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
 			this.dirty.add(fileId);
 			this.scheduleFlush();
 		};
@@ -846,10 +848,10 @@ export class NoteDocs {
 			},
 			onClosed: (fn) => listen(entry.closed, fn),
 			onLevel: (fn) => listen(entry.levelChanged, fn),
-			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`). Only a
-			// close tells the server the person left the note: a new note's typing hold ends then, never on a release.
-			close: () => end(true),
-			release: () => end(false)
+			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`). Neither
+			// says the person left the note (a tab switched to another note hasn't): that's `left`.
+			close: end,
+			release: end
 		} as LiveNote;
 	}
 
@@ -861,8 +863,47 @@ export class NoteDocs {
 		}
 	}
 
+	/**
+	 * @description The person left the note: the editor tab that showed it closed, and none here has it open. The
+	 *   server ends a new note's typing hold on it (when none of the person's other devices has it open either).
+	 *   Not said while this device has the note open. While edits of it wait to be caught up over HTTP (a note just
+	 *   closed is caught up once, `end`), it's said once they're in, so it never overtakes them.
+	 * @param fileId - the note
+	 */
+	left(fileId: string): void {
+		if (this.live.has(fileId)) return;
+		this.leaving.add(fileId);
+		this.sayLeft();
+	}
+
+	/** Notes left whose edits are still to be caught up: `left` is said once they are (`sayLeft`). */
+	private readonly leaving = new Set<string>();
+
+	/** Says `left` for each note in `leaving` with nothing of it still to send; the rest wait for the next flush. */
+	private sayLeft(): void {
+		for (const fileId of [...this.leaving]) {
+			if (this.live.has(fileId)) {
+				this.leaving.delete(fileId);
+				continue;
+			}
+			if (this.dirty.has(fileId) || this.outgoing.has(fileId)) {
+				this.scheduleFlush();
+				continue;
+			}
+			this.leaving.delete(fileId);
+			this.conn.send(JSON.stringify({ t: 'close', file: fileId, left: true }));
+		}
+	}
+
 	disconnected(): void {
 		for (const live of this.live.values()) live.opened = false;
+		// A mark that went into this socket may never have arrived: one owed (a new attachment waits for it, see
+		// `markAfterCommit`) goes again after the next welcome, edit or not.
+		if (this.markOnSocket) {
+			this.markWanted = true;
+			this.markAgain = true;
+			this.markOnSocket = false;
+		}
 		// What went into the socket may not have arrived: those notes catch up over HTTP before any mark.
 		for (const [id, n] of this.edited) if (n > this.markSent) this.dirty.add(id);
 		if (this.dirty.size) this.scheduleFlush();
@@ -1052,6 +1093,7 @@ export class NoteDocs {
 		})().finally(() => {
 			this.flushing = null;
 			this.scheduleMark();
+			if (!this.stopped) this.sayLeft();
 		});
 		return this.flushing;
 	}
@@ -1162,6 +1204,7 @@ export class NoteDocs {
 		}
 		for (const live of this.live.values()) if (!live.opened) return;
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
+			this.markOnSocket = true;
 			this.markSent = this.made;
 			this.markAt = this.clock.now();
 			this.markWanted = false;
