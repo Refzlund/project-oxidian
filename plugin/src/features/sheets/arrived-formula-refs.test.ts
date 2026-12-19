@@ -247,6 +247,20 @@ describe('a formula typed elsewhere reads the same cells through an undo or redo
 		expect(valueAt(arthur, 'D2')).toBe(20)
 	})
 
+	// (One that arrived before the command, outside its columns, still reads its rows as it did before the command once it
+	// is undone: the step has it so, and nothing scatters what it reads. Taken for one that arrived since, its rows
+	// scattered by the undo, it was refused.)
+	test("guard: Remove duplicates undone with a formula beside the table that arrived before it: made, the formula as it was", () => {
+		const [arthur, basia] = [device(withDuplicate), device(withDuplicate)]
+		basia.session.apply((s) => setInput(s, 's1', parseCell('E2')!, '=SUM(B2:B3)'))
+		receive(arthur, basia.text, withDuplicate)
+		removesDuplicates(arthur)
+		expect([shown(arthur).E2, valueAt(arthur, 'E2')]).toEqual(['=SUM(B2:B3)', 9])
+		arthur.session.undo()
+		expect([shown(arthur).E2, arthur.notices, arthur.session.history.canUndo]).toEqual(['=SUM(B2:B3)', [], false])
+		expect(valueAt(arthur, 'E2')).toBe(12)
+	})
+
 	// (Which cells follow is decided by when the command was first made, not by the step an undo or redo goes to: an undo
 	// and a redo record their steps afresh. Read by the step's own count, the redo of the sort took Basia's formula, which
 	// its undo had followed, through the sort as copied; the redo of Arthur's typing then put that in, reading b's qty.)
