@@ -16,7 +16,7 @@
 
 import { serializeSheet } from './format'
 import { withoutEmptyComments, type CellData, type Spreadsheet } from './model'
-import { movedCell } from './op-replay'
+import { followedCell, movedCell, readsApart } from './op-replay'
 import type { LineOp } from './sheet-ops'
 
 /** A cell's key across versions: `sheet!A1`. */
@@ -66,19 +66,38 @@ export function arrivedCells(before: Spreadsheet, after: Spreadsheet): Map<strin
 
 /**
  * @description Cells changed elsewhere (`SheetSession`'s, by `cellKey`), each where a structural change done
- * now (an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on a line the
- * change deletes is left out, as the change leaves it out.
+ * now (a command, or an undo or redo of one) takes it: its key, and the cell itself with its formula rewritten. One on
+ * a line the change deletes is left out, as the change leaves it out.
+ * → KEY: a cell the change's command moved as it was made has its formula rewritten as the command did it (a sort's
+ *   shifted as when copied); one that arrived after the command was first made (`follows`) never went through it, and
+ *   its references follow the cells they read (`followedCell`). One of those whose references have nowhere to follow
+ *   to is left out too: the caller doesn't make the change (`apartThrough`).
  * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
  * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
  * @param op - the change
+ * @param follows - whether a cell arrived after the change's command was first made; none did for the command itself
  */
-export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp): Map<string, T> {
+export function arrivedThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean = () => false): Map<string, T> {
 	const through = new Map<string, T>()
 	for (const [key, entry] of arrived) {
-		const moved = entryThrough(key, entry, sheets, op)
-		if (moved) through.set(cellKey(moved), { ...entry, cell: entry.cell ? moved : null })
+		const moved = entryThrough(key, entry, sheets, op, follows(entry))
+		if (moved && moved !== readsApart) through.set(cellKey(moved), { ...entry, cell: entry.cell ? moved : null })
 	}
 	return through
+}
+
+/**
+ * @description The cells that arrived from elsewhere (`SheetSession`'s, by `cellKey`) after the command of `op` was
+ * first made whose formulas `op`, done now by an undo or redo, leaves nowhere to read the cells they read
+ * (`followedCell`): the ones `arrivedThrough` leaves out though `op` keeps their places. Each by its key now, as it is
+ * shown, its formula as typed.
+ * @param arrived - by `cellKey`, each with what it holds now (null: nothing) and anything else kept beside it
+ * @param sheets - the spreadsheet the change is done on (its sheets' ids and names)
+ * @param op - the change
+ * @param follows - whether a cell arrived after the change's command was first made (`arrivedThrough`)
+ */
+export function apartThrough<T extends { cell: CellData | null }>(arrived: ReadonlyMap<string, T>, sheets: Spreadsheet, op: LineOp, follows: (entry: T) => boolean): Map<string, T> {
+	return new Map([...arrived].filter(([key, entry]) => follows(entry) && entryThrough(key, entry, sheets, op, true) === readsApart))
 }
 
 /**
@@ -88,11 +107,30 @@ export function arrivedThrough<T extends { cell: CellData | null }>(arrived: Rea
  * @param entry - what arrived there
  * @param sheets - the spreadsheet the change is done on
  * @param op - the change
+ * @param follows - its references follow the cells they read (`followedCell`), else are rewritten as the command did
+ * @returns `readsApart` where a reference has nowhere to follow to
  */
-function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp): CellData | null {
+function entryThrough(key: string, entry: { cell: CellData | null }, sheets: Spreadsheet, op: LineOp, follows = false): CellData | null | typeof readsApart {
 	const sheet = key.slice(0, key.lastIndexOf('!'))
 	const address = key.slice(key.lastIndexOf('!') + 1)
-	return movedCell(sheets, entry.cell ?? { sheet, cell: address }, op)
+	const cell = entry.cell ?? { sheet, cell: address }
+	return follows ? followedCell(sheets, cell, op) : movedCell(sheets, cell, op)
+}
+
+/**
+ * @description What the person whose undo or redo wasn't made because it would leave formulas reading other cells
+ * (`apartThrough`) is told: which formulas, where each is, and what to do. Format v1 holds nothing aside, so the step
+ * isn't made: shown after it, each would read other cells than it read, and rewritten it would read other cells too.
+ * → GOTCHA: never where the formulas came from: what arrived since the step is anything changed elsewhere, a formula
+ *   another device's sort moved in as well as one typed there. Never "at the same moment": nothing raced.
+ * @param back - an undo (else a redo)
+ * @param formulas - each formula, as typed, and where it is shown (`Sheet 1!D3`)
+ */
+export function readsApartNotice(back: boolean, formulas: readonly { value: string; at: string }[]): string {
+	const step = back ? 'undo' : 'redo'
+	const one = formulas.length === 1
+	const which = formulas.map(({ value, at }) => `${value} at ${at}`).join('; ')
+	return `your ${step} wasn't made: it would move or take away cells ${one ? 'a formula reads' : `${formulas.length} formulas read`}, so ${one ? 'it' : 'they'} could no longer read the same ones: ${which}. Change or clear ${one ? 'that formula' : 'them'}, then ${step} again.`
 }
 
 /**

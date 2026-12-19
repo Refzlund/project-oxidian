@@ -29,7 +29,7 @@ import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, keepSelection, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
-import { arrivedCells, arrivedThrough, withArrivedCells } from './arrived-cells'
+import { apartThrough, arrivedCells, arrivedThrough, readsApartNotice, withArrivedCells } from './arrived-cells'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -154,6 +154,17 @@ interface Snapshot {
 	 * change of their own (`#travel`).
 	 */
 	op?: LineOp
+	/**
+	 * How many changes from other devices had arrived (`arrivals`) when the structural change between this step and the
+	 * next one (`op`) was first made, as a command; absent on the step a command records, whose own count it is. Kept
+	 * on every step an undo or redo of it records afresh at its own count (`#travel`): a cell that arrived after the
+	 * command never went through it, and its references follow the cells they read through every undo and redo of it
+	 * (`arrivedThrough`); one from before has them rewritten as the command did.
+	 * → GOTCHA: not the step's own count. A cell typed elsewhere between the command and its undo is older than the
+	 *   redo's step, and read so, the redo shifted its formula, which the undo had followed, as copied: a later step
+	 *   redone then put it in reading another row (`arrived-formula-refs.test.ts`).
+	 */
+	opArrivals?: number
 	/**
 	 * The cells that arrived from elsewhere (`SheetSession.#arrived`), all of them, as they were when the structural
 	 * change from this step was made (or redone), by `cellKey` as this step has them: when this step is gone back to,
@@ -627,11 +638,27 @@ export class SheetSession {
 			return false
 		}
 		if (!stepped) return false
-		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead.)
-		if (!held) this.editing = null
 		// (Pushed onto the other stack: the change between the two, whichever way it is gone.)
+		const opArrivals = stepped.opArrivals ?? stepped.arrivals
 		current.op = stepped.op
+		current.opArrivals = opArrivals
 		const op = stepped.op && (back ? inverseOp(stepped.op) : stepped.op)
+		// (A cell that arrived after the step's command was first made never went through it: its references follow the
+		// cells they read, never shifted as the command shifted those it moved. `Snapshot.opArrivals`.)
+		const follows = ({ at }: { at: number }) => at > opArrivals
+		// (One arrived since whose formula it would leave nowhere to read the same cells: format v1 holds nothing aside, and
+		// shown, it read other cells, so the step isn't made, said. A range over rows the step scatters, or a cell it takes
+		// away.)
+		const apart = op ? [...apartThrough(this.#arrived, this.spreadsheet, op, follows)].filter(([, { at }]) => at > stepped.arrivals) : []
+		if (apart.length) {
+			this.#putBack(back, stepped)
+			const sheetName = (id: string) => this.spreadsheet.sheets.find((sheet) => sheet.sheet === id)?.name ?? id
+			this.host.notify(readsApartNotice(back, apart.map(([, { cell }]) => ({ value: cell!.input ?? '', at: `${sheetName(cell!.sheet)}!${cell!.cell}` }))))
+			return false
+		}
+		// (Pressed now, it ends the edit, as it always did; gone later, what was typed meanwhile follows instead. Not when it
+		// isn't made: what is being typed stays.)
+		if (!held) this.editing = null
 		// (A redo keeps on the step it leaves what had arrived, whole, as it was before its op, for that step's undo, as a
 		// command does: `apply`, `Snapshot.arrivedOut`.)
 		// → GOTCHA: whole, those that arrived since the undo it redoes included. Left out, one typed elsewhere between that
@@ -643,7 +670,7 @@ export class SheetSession {
 		// structural step, where their records go. An undo of one takes those that arrived before the step as the step
 		// kept them, not through its inverse op: one taken out by the lines it deleted is noted again, and a reference
 		// its op rewrote to #REF! reads its line again, for the steps further back.
-		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op) : this.#arrived
+		const through = op ? arrivedThrough(this.#arrived, this.spreadsheet, op, follows) : this.#arrived
 		const arrived = back && op ? new Map([...(stepped.arrivedOut ?? []), ...[...through].filter(([, { at }]) => at > stepped.arrivals)]) : through
 		const since = new Map<string, CellData | null>()
 		for (const [key, { cell, at }] of arrived) if (at > stepped.arrivals) since.set(key, cell)

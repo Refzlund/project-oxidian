@@ -162,6 +162,76 @@ function adjustReference(ref: ReferenceText, change: StructureChange): Reference
 	return withAxis(ref, field, start, end)
 }
 
+/** Rows moved within some columns of one sheet, as a sort or "Remove duplicates" moves them (`reorderRows`). */
+export interface RowsReordered {
+	/** The name of the sheet whose rows moved. */
+	sheet: string
+	/** The first row moved, 0-based. */
+	first: number
+	/** The first and last column the rows moved within, inclusive. */
+	cols: readonly [number, number]
+	/** Row `first + i` went to row `order[i]`, or was deleted where that is -1. */
+	order: readonly number[]
+}
+
+/**
+ * @description A formula after rows moved within some columns (a sort or "Remove duplicates", `reorderRows`), each of
+ * its references following the cells it reads, as an insertion or deletion of lines takes them (`adjustForStructure`),
+ * never shifted with the formula's own row as when copied (`shiftFormula`, which the move itself does to the formulas
+ * it moves). For a formula that never went through the move as it was made: one typed elsewhere afterwards, taken
+ * through an undo or redo of it (`followedCell`, op-replay.ts). A reference names the same cells after as before, `$`
+ * parts and all (the cells themselves moved); one to another sheet, or to cells the move left where they were, stays as
+ * written.
+ * → KEY: a reference follows only where every cell it covers moved by the same number of rows, none deleted: one cell,
+ *   or a range whose cells landed as a range, in their order. Anything else (a range whose rows the move scattered or
+ *   put in another order, one split by the move's columns, a cell the move deleted) has nowhere to follow to, and the
+ *   formula is returned as null: read where it stands it would show another value, and rewritten it would read other
+ *   cells, so the caller holds it aside instead. (Kept to whole shifts, every rewrite is undone exactly by the move's
+ *   inverse, so an undo and a redo of it give the formula back as it was typed. A range that kept its cells as a set,
+ *   in another order, is held too: INDEX, MATCH or LOOKUP over it would read another cell.)
+ * @param formulaSheet - the name of the sheet the formula is on (for references without a sheet)
+ * @returns the formula rewritten; unchanged when it isn't one or nothing it reads moved; null when a reference has
+ *   nowhere to follow to
+ * @example followedFormula('=B2*10', 'Sheet 1', { sheet: 'Sheet 1', first: 1, cols: [0, 3], order: [3, 2, 1] }) // → '=B4*10'
+ */
+export function followedFormula(input: string, formulaSheet: string, moved: RowsReordered): string | null {
+	const tokens = formulaTokens(input)
+	if (!tokens) return input
+	const target = moved.sheet.toLowerCase()
+	let apart = false
+	const followed = rewrite(input, tokens, (token) => {
+		if (token.kind !== 'reference' || (token.ref.sheet ?? formulaSheet).toLowerCase() !== target) return null
+		const shift = rowsShift(token.ref, moved)
+		if (shift === null) apart = true
+		if (!shift) return null
+		return formatReference(withAxis(token.ref, 'row', rowShifted(token.ref.start.row, shift), token.ref.end && rowShifted(token.ref.end.row, shift)))
+	})
+	return apart ? null : followed
+}
+
+/**
+ * @description How many rows every cell a reference covers moved by (`followedFormula`): 0 when none moved, null when
+ * they didn't all move by one number (or one was deleted, or the range is open-ended and moved).
+ */
+function rowsShift(ref: ReferenceText, moved: RowsReordered): number | null {
+	const covered = referenceRange(ref)
+	const last = moved.first + moved.order.length - 1
+	const [low, high] = [Math.max(covered.start.row, moved.first), Math.min(covered.end.row, last)]
+	if (low > high || covered.end.col < moved.cols[0] || covered.start.col > moved.cols[1]) return 0
+	// (A range reaching past the moved rows or columns covers cells that stayed: every cell it covers must stay too.)
+	const within = covered.start.row >= moved.first && covered.end.row <= last && covered.start.col >= moved.cols[0] && covered.end.col <= moved.cols[1]
+	const shift = moved.order[low - moved.first] - low
+	for (let row = low; row <= high; row++) {
+		const to = moved.order[row - moved.first]
+		if (to < 0 || to - row !== shift) return null
+	}
+	if (shift !== 0 && (!within || ref.start.row === undefined || (ref.end && ref.end.row === undefined))) return null
+	return shift
+}
+
+/** A written row moved by `shift` rows; a part with no row keeps none. */
+const rowShifted = (row: number | undefined, shift: number) => (row === undefined ? undefined : row + shift)
+
 /** A reference with one axis of its start and end parts replaced; the same object when nothing moved. */
 function withAxis(ref: ReferenceText, field: 'row' | 'col', start: number | undefined, end: number | undefined): ReferenceText {
 	if (ref.start[field] === start && ref.end?.[field] === end) return ref
