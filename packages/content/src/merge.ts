@@ -222,8 +222,170 @@ export function merge3(base: string, ours: string, theirs: string): { text: stri
 	const unended = [base, ours, theirs].some((text) => !endsLine(text));
 	const ended = unended ? mergeLines(withLineEnd(base), withLineEnd(ours), withLineEnd(theirs)) : null;
 	if (!ended?.commentRule) return { conflict: true };
+	return { text: endedLike(ended.text, base, ours, theirs) };
+}
 
+/**
+ * @description A merge made with a line ending added to every text, with its final line ending merged like a line:
+ *   kept when both sides agree on it, otherwise as the side that changed it from the base has it.
+ * @param ended - the merged text, ending with a line ending
+ */
+function endedLike(ended: string, base: string, ours: string, theirs: string): string {
 	const oursEnds = endsLine(ours);
 	const keepsEnd = oursEnds === endsLine(theirs) ? oursEnds : oursEnds === endsLine(base) ? endsLine(theirs) : oursEnds;
-	return { text: keepsEnd ? ended.text : ended.text.replace(/\n$/, '') };
+	return keepsEnd ? ended : ended.replace(/\n$/, '');
+}
+
+/*
+	──────────────────────────────
+	   Moving one side's edits
+	──────────────────────────────
+	`rebaseLines` carries one side's edits onto the other side's newer text, where `merge3` reconciles two equal
+	sides: a device's edits the server never got, moved onto segments the server rebuilt from text meanwhile. It
+	clashes only where both sides changed the same lines, as Yjs would have mixed letters there.
+
+	→ KEY: `merge3` (diff3) also clashes when the two sides changed NEIGHBOURING lines, since no unchanged line
+	  separates the changes. Two people typing in one paragraph do exactly that, and the rebase used to turn it
+	  into a conflict copy every time. Here each side's changes are runs of base lines, and two runs clash only
+	  when they share a line.
+*/
+
+/** A run of base lines `[from, to)` that one side replaced with `lines` (an insertion when `from === to`). */
+interface LineRun {
+	from: number;
+	to: number;
+	lines: string[];
+}
+
+/**
+ * @description One side's changes to the base, as runs of base lines replaced, in order. Two runs of one side are
+ *   always separated by at least one base line the side kept.
+ * @param base - the base's lines
+ * @param side - the side's lines
+ * @param matched - for each base line, its line in `side` (`matchLines`), or -1
+ */
+function runsOf(base: readonly string[], side: readonly string[], matched: Int32Array): LineRun[] {
+	const runs: LineRun[] = [];
+	let i = 0;
+	let j = 0;
+	while (i < base.length || j < side.length) {
+		if (i < base.length && matched[i] === j) {
+			i++;
+			j++;
+			continue;
+		}
+		let to = i;
+		while (to < base.length && matched[to] === -1) to++;
+		const end = to < base.length ? matched[to] : side.length;
+		runs.push({ from: i, to, lines: side.slice(j, end) });
+		i = to;
+		j = end;
+	}
+	return runs;
+}
+
+/**
+ * Whether run `a` lies wholly before run `b` in the base. Runs that only touch (one ends where the other starts) are
+ * apart; two insertions at one place are not (which goes first is for `resolveClash`).
+ */
+const isBefore = (a: LineRun, b: LineRun) => a.to < b.from || (a.to === b.from && !(a.from === a.to && b.from === b.to));
+
+/** A stretch of base lines `[from, to)` with each side's runs inside it applied: that side's version of the stretch. */
+function applyRuns(base: readonly string[], from: number, to: number, runs: readonly LineRun[]): string[] {
+	const out: string[] = [];
+	let at = from;
+	for (const run of runs) {
+		out.push(...base.slice(at, run.from), ...run.lines);
+		at = run.to;
+	}
+	out.push(...base.slice(at, to));
+	return out;
+}
+
+/**
+ * @description What a stretch where both sides changed the base becomes, or null when it's a real clash: the same
+ *   change on both sides is taken once; two different insertions at one place are both kept (theirs first, comment
+ *   lines last, as `keepBothInsertions`); comment lines beside the other side's change are kept around it.
+ */
+function resolveClash(base: string[], ours: string[], theirs: string[]): string[] | null {
+	if (same(ours, theirs)) return ours;
+	if (base.length === 0) return keepBothInsertions(ours, theirs) ?? [...theirs, ...ours];
+	return keepCommentsAround(base, ours, theirs) ?? keepCommentsAround(base, theirs, ours) ?? keepBothCommentChanges(base, ours, theirs);
+}
+
+/** `rebaseLines` over whole lines: the merged text, or null on a clash (or texts too different to diff cheaply). */
+function rebaseRuns(base: string, ours: string, theirs: string): string | null {
+	const o = splitLines(base);
+	const a = splitLines(ours);
+	const b = splitLines(theirs);
+	const ma = matchLines(o, a);
+	const mb = matchLines(o, b);
+	if (!ma || !mb) return null;
+	const mine = runsOf(o, a, ma);
+	const others = runsOf(o, b, mb);
+
+	const out: string[] = [];
+	let at = 0;
+	const put = (from: number, to: number, lines: readonly string[]) => {
+		out.push(...o.slice(at, from), ...lines);
+		at = to;
+	};
+	let x = 0;
+	let y = 0;
+	while (x < mine.length || y < others.length) {
+		const m = mine[x];
+		const t = others[y];
+		if (!m || (t && isBefore(t, m))) {
+			put(t.from, t.to, t.lines);
+			y++;
+			continue;
+		}
+		if (!t || isBefore(m, t)) {
+			put(m.from, m.to, m.lines);
+			x++;
+			continue;
+		}
+		// Both sides changed this stretch: gather every run of either side that reaches into it.
+		const stretch: LineRun = { from: Math.min(m.from, t.from), to: Math.max(m.to, t.to), lines: [] };
+		const ours = [m];
+		const theirsRuns = [t];
+		x++;
+		y++;
+		const reaches = (run: LineRun | undefined) => !!run && !isBefore(stretch, run) && !isBefore(run, stretch);
+		for (;;) {
+			if (reaches(mine[x])) ours.push(mine[x++]);
+			else if (reaches(others[y])) theirsRuns.push(others[y++]);
+			else break;
+			stretch.to = Math.max(stretch.to, ours[ours.length - 1].to, theirsRuns[theirsRuns.length - 1].to);
+		}
+		const lines = resolveClash(o.slice(stretch.from, stretch.to), applyRuns(o, stretch.from, stretch.to, ours), applyRuns(o, stretch.from, stretch.to, theirsRuns));
+		if (!lines) return null;
+		put(stretch.from, stretch.to, lines);
+	}
+	out.push(...o.slice(at));
+	return out.join('');
+}
+
+/**
+ * Moves `ours`' changes to `base` onto `theirs` (`base` with the other side's changes), line by line: changes to
+ * different lines never clash, neighbouring lines included, and two insertions at one place are both kept. Only
+ * both sides changing one line differently is a conflict, which the caller keeps as a copy. Comment lines follow
+ * `merge3`'s comments rule. See the section note above.
+ *
+ * → GOTCHA: a last line without a line ending that one side appends to is, line by line, a change to that line. As
+ *   in `merge3`, a clash is retried with a line ending on every text, and the result's final line ending merged like
+ *   a line; here that retry is taken whenever it merges.
+ * @example rebaseLines('a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n') // { text: 'a\nB\nC\n' }, where merge3 clashes
+ */
+export function rebaseLines(base: string, ours: string, theirs: string): { text: string } | { conflict: true } {
+	if (ours === theirs) return { text: ours };
+	if (base === ours) return { text: theirs };
+	if (base === theirs) return { text: ours };
+
+	const merged = rebaseRuns(base, ours, theirs);
+	if (merged !== null) return { text: merged };
+
+	const unended = [base, ours, theirs].some((text) => !endsLine(text));
+	const ended = unended ? rebaseRuns(withLineEnd(base), withLineEnd(ours), withLineEnd(theirs)) : null;
+	return ended === null ? { conflict: true } : { text: endedLike(ended, base, ours, theirs) };
 }

@@ -150,6 +150,13 @@ describe('a spreadsheet into a styled table', () => {
 		expect(rules(tableNote(sheetWith({ color: 'red', underline: true, valign: 'middle' })))).toEqual(['o-1: red; underline; valign middle'])
 	})
 
+	// Mutants killed: a `#hex` colour's opacity dropped on the way out, or on the way back in.
+	test('a `#hex` fill and text colour with opacities go into the rule, and come back into the sheet the same', () => {
+		const note = tableNote(sheetWith({ fill: '#ef4444/40', color: '#3b82f6/60', border: { bottom: { style: 'thin', color: '#14b8a6/80' } } }))
+		expect(rules(note)).toEqual(['o-1: #3b82f6/60; fill #ef4444/40; border bottom thin #14b8a6/80'])
+		expect(cell(importedSheet(note), 'B2')?.style).toEqual({ fill: '#ef4444/40', color: '#3b82f6/60', border: { bottom: { style: 'thin', color: '#14b8a6/80' } } })
+	})
+
 	// Mutant killed: `withColumnAlignment` left out (every cell of an aligned column would get a mark).
 	test('a column aligned alike goes on the alignment row; its header, left as it was, keeps a mark', () => {
 		const s = setStyle(spreadsheetWith({ A1: 'n', A2: '1', A3: '2' }), 's1', [parseRange('A2:A3')!], { align: 'right' })

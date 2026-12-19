@@ -293,7 +293,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 
 /** Known keys of each line kind, in the order they are written; other keys follow in their own order. */
 const headerKeys = ['type', 'version']
-const sheetKeys = ['sheet', 'name', 'order', 'color', 'cols', 'rows', 'frozenRows', 'frozenCols', 'hiddenRows', 'hiddenCols', 'merges', 'filter']
+const sheetKeys = ['sheet', 'name', 'order', 'color', 'cols', 'rows', 'frozenRows', 'frozenCols', 'hiddenRows', 'hiddenCols', 'merges', 'filter', 'gridlines', 'headings']
 const nameKeys = ['name', 'range']
 const chartKeys = ['chart', 'name', 'sheet', 'anchor', 'definition']
 const plotKeys = ['plot', 'name', 'on', 'anchor', 'source']

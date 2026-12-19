@@ -2,6 +2,7 @@ import { afterAll, describe, expect, mock, test } from 'bun:test'
 import type { App } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { doc } from '../../testing/obsidian-dom'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 import { installFunction, mathjsEvaluate } from '../math/job-function'
 import type { Answer, Evaluation } from '../variables/evaluate'
 import { scan } from '../variables/scan'
@@ -19,6 +20,7 @@ import type { DrawingValues } from './values'
 let draw = (markdown: string, p: HTMLElement) => void (p.textContent = markdown)
 
 mock.module('obsidian', () => ({
+	...obsidianStandIns,
 	Component: class {
 		load() {}
 		unload() {}

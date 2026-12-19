@@ -94,6 +94,7 @@
       "name": "@oxidian/notes",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/metadata": "workspace:*",
         "@oxidian/protocol": "workspace:*",

@@ -163,6 +163,13 @@ async function blockInOpenNote(readOnly = false, closed = false, { live: isLive 
 
 const thread = { type: 'thread' as const, id: 't0000001', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
 
+// Mutant killed: the block's editor given no colour host (its colour menus would lose their tabs and My Palette).
+test("a drawing block's colour menus keep My Palette in the plugin's settings", async () => {
+	const { session } = await blockInOpenNote()
+	const colors = (session.host as { colors?: { palette(): readonly string[] } }).colors
+	expect(colors?.palette()).toBe(defaultSettings.colors.palette)
+})
+
 describe('a drawing block’s comments with its note open in an editor (mutant: written as an ordinary edit)', () => {
 	test('go into the editor outside its undo; the note on disk is left to the editor’s own save', async () => {
 		const { disk, onDisk, cm, comments } = await blockInOpenNote()

@@ -39,6 +39,7 @@ import { rangeCellLink } from './resolve-data'
 import type { PointInfo } from './interaction'
 import { changedRange, lineOffset } from '../drawings/format'
 import { onValuesArrived } from '../../shared/values-arrived'
+import { pluginColorHost } from '../../shared/color-host'
 
 /** The parts of a chart that take their own pointer gestures; a double-click elsewhere edits the block. */
 const chartGestures = '.oxidian-chart-surface.can-zoom, .oxidian-chart-legend-item, .oxidian-chart-reset'
@@ -102,7 +103,8 @@ export class ChartBlock extends MarkdownRenderChild {
 				onChange: (next: ChartDefinition) => (this.#state.draft = next),
 				onDone: () => void this.done(),
 				onCancel: () => this.cancel(),
-				onPoint: (info: PointInfo, newTab: boolean) => this.#openPoint(info, newTab)
+				onPoint: (info: PointInfo, newTab: boolean) => this.#openPoint(info, newTab),
+				colors: pluginColorHost(this.plugin)
 			}
 		})
 		flushSync()

@@ -38,6 +38,7 @@ export const RPC_METHODS = [
 	'noteState',
 	'noteUpdate',
 	'noteLayout',
+	'noteRetired',
 	'proposeLayout',
 	'rules',
 	'setRules',

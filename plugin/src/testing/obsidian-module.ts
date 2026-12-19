@@ -3,71 +3,19 @@
 	  Obsidian's module, in tests
 	──────────────────────────────
 	Loaded before every test file (`bunfig.toml` `preload`). The `obsidian` package has no code to
-	run, so test files stand in for it with `mock.module('obsidian', …)`. Bun runs all test files in
-	one module registry and fixes a module's export NAMES the first time it is imported: a later
-	file's stand-in can then only change the values of names an earlier file's had, and a module
-	importing any other name fails with "Export named … not found". This first stand-in lists every
-	name a test file's stand-in uses, with harmless values; each file still sets the values it needs.
+	run, so test files stand in for it with `mock.module('obsidian', …)`. This first stand-in gives
+	every name a test file's stand-in uses a harmless value (`obsidian-stand-ins.ts`), for the files
+	that make none of their own; a file whose own leaves names out spreads the same names first, as
+	bun ≥ 1.5 reads a file's stand-in as the whole module (see that file).
 
-	→ GOTCHA: a new name in a test file's `mock.module('obsidian', …)` must be added here too, or that
-	  file fails whenever it doesn't run first.
+	→ GOTCHA: a new name in a test file's `mock.module('obsidian', …)` must be added to
+	  `obsidianStandIns` too. On bun 1.4.5 a file that doesn't run first otherwise fails with "Export
+	  named … not found": it fixed a module's export NAMES the first time it was imported.
 */
 
 import { mock } from 'bun:test'
+import { obsidianStandIns } from './obsidian-stand-ins'
 
-/** A class that does nothing, for Obsidian classes a test doesn't reach. */
-class Inert {}
-
-/** Obsidian's `EditorSuggest`: just its fields; a test supplies `trigger` the way Obsidian runs it. */
-class EditorSuggestStandIn {
-	context: unknown = null
-	limit = 0
-	constructor(public app: unknown) {}
-	close() {
-		this.context = null
-	}
-}
-
-mock.module('obsidian', () => ({
-	AbstractInputSuggest: Inert,
-	Component: Inert,
-	debounce: (fn: () => void) => Object.assign(fn, { cancel() {}, run() {} }),
-	EditorSuggest: EditorSuggestStandIn,
-	editorInfoField: {},
-	editorLivePreviewField: {},
-	finishRenderMath: async () => {},
-	FuzzySuggestModal: Inert,
-	getFrontMatterInfo: () => ({ exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }),
-	getIcon: () => null,
-	getIconIds: () => [],
-	getLinkpath: (linktext: string) => linktext,
-	ItemView: Inert,
-	Keymap: { isModEvent: () => false },
-	loadMathJax: async () => {},
-	MarkdownRenderChild: Inert,
-	MarkdownRenderer: {},
-	MarkdownView: Inert,
-	Menu: Inert,
-	Modal: Inert,
-	normalizePath: (path: string) => path,
-	Notice: Inert,
-	parseYaml: () => ({}),
-	// MathJax's drawing stands in as a `.math` span holding the LaTeX, where the test page's helpers exist.
-	renderMath: (source: string, display: boolean) =>
-		(globalThis as { createSpan?: (options: { cls: string[]; text: string }) => HTMLElement }).createSpan?.({ cls: ['math', display ? 'math-block' : 'math-inline'], text: source }),
-	Platform: {},
-	requestUrl: async () => ({ status: 404, json: null, text: '' }),
-	requireApiVersion: () => false,
-	Scope: Inert,
-	Setting: Inert,
-	setIcon: () => {},
-	stringifyYaml: (value: unknown) => JSON.stringify(value),
-	SuggestModal: Inert,
-	TextFileView: Inert,
-	TFile: Inert,
-	TFolder: Inert,
-	FileView: Inert,
-	loadPdfJs: async () => null,
-	WorkspaceLeaf: Inert
-}))
+// (A copy: a test writing to the module it imported changes the object the factory returned.)
+mock.module('obsidian', () => ({ ...obsidianStandIns }))
 await import('obsidian')

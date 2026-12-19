@@ -10,6 +10,7 @@
 	    bun src/features/sheets/live-ops.mutants.ts                  every mutant
 	    bun src/features/sheets/live-ops.mutants.ts --only <words>   those whose name holds <words>
 	    bun src/features/sheets/live-ops.mutants.ts --check          only that each still finds its line, once
+	    bun src/features/sheets/live-ops.mutants.ts --from <n>       from the nth on (0 the first): a run cut short, resumed
 
 	→ GOTCHA: it rewrites source files while it runs, restoring each from the copy read before (never from git)
 	  and checking the restore. Don't run tests or edit these files meanwhile.
@@ -33,6 +34,7 @@ const tests = {
 	barrier: { cwd: 'plugin', file: 'src/features/sheets/barrier.test.ts' },
 	session: { cwd: 'plugin', file: 'src/features/sheets/session.test.ts' },
 	binding: { cwd: 'plugin', file: 'src/features/sync/view-binding.test.ts' },
+	around: { cwd: 'plugin', file: 'src/features/sheets/around-sheet.test.ts' },
 	notes: { cwd: 'packages/sync-client', file: 'src/live-notes.test.ts' }
 } as const
 
@@ -60,6 +62,7 @@ const barrier = 'plugin/src/features/sheets/barrier.ts'
 const session = 'plugin/src/features/sheets/session.svelte.ts'
 const binding = 'plugin/src/features/sync/view-binding.ts'
 const liveNotes = 'packages/sync-client/src/live-notes.ts'
+const around = 'plugin/src/features/sheets/around-sheet.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
@@ -177,17 +180,18 @@ const mutants: Mutant[] = [
 	{ name: 'barrier: an answer not sent yet binds nothing', file: barrier, find: 'return this.#holding.size > 0 || this.#answering.size > 0', replace: 'return this.#holding.size > 0', test: 'barrier' },
 	{ name: 'barrier: one that left still waited for', file: barrier, find: 'if (!present.includes(client)) mine.waiting.delete(client)', replace: 'void present', test: 'barrier' },
 	{ name: 'barrier: a reader taken to race unknowingly', file: barrier, find: 'if (live?.barrier === 1) {', replace: 'if (live?.barrier === 1 && live.writes) {', test: 'barrier' },
-	{ name: 'barrier: intents left for later never answered', file: barrier, find: "for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client)", replace: 'this.#deferred.splice(0)', test: 'barrier' },
+	{ name: 'barrier: intents left for later never answered', file: barrier, find: "for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client, false)", replace: 'this.#deferred.splice(0)', test: 'barrier' },
 	{ name: 'view: a change asked for while holding for another (three can wait in a ring)', file: view, find: 'if (!barrier.answered) this.#ask()', replace: 'this.#ask()', test: 'view' },
 	{ name: 'view: a change waiting to be asked never asked once released', file: view, find: 'if (step?.released) this.#proceed()', replace: 'if (false) this.#proceed()', test: 'view' },
-	{ name: 'view: the agreed change made while holding for another', file: view, find: 'else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()', replace: 'else if (step?.ready) this.#makeAgreed()', test: 'view' },
+	{ name: 'view: the agreed change made while holding for another', file: view, find: 'else if (step?.ready && !this.#barrier?.answered) this.#makeAgreed()', replace: 'else if (step?.ready) this.#makeAgreed()', test: 'view' },
+	{ name: 'view: the agreed change made while answering another that goes first (one pane of a device answered, another asked)', file: view, find: 'else if (step?.ready && !this.#barrier?.answered) this.#makeAgreed()', replace: 'else if (step?.ready && !this.#barrier?.holding) this.#makeAgreed()', test: 'view' },
 	{ name: 'view: holding, its text still sent', file: view, find: `${T2}if (this.#barrier?.holding) return this.#agreed\n`, replace: '', test: 'view' },
 	{ name: 'view: an entries-only send while holding marks edits sent', file: view, find: 'const carried = !this.#barrier?.holding', replace: 'const carried = true', test: 'view' },
 	{ name: 'view: a send that held the text back clears what is pending', file: view, find: 'this.#pending = this.#dirty || this.data !== text', replace: 'this.#pending = this.#dirty', test: 'view' },
 	{ name: 'view: an answer waits for the next send', file: view, find: ' || !!this.#barrier?.outgoing', replace: '', test: 'view' },
 	{ name: 'view: one of an earlier version present not refused', file: view, find: 'if (!peers.unable.length) return false', replace: 'return false', test: 'view' },
 	{ name: "view: one that doesn't answer in time waited for forever", file: view, find: `${T3}waiting.timer = setTimeout(() => this.#timedOut(), intentWait)\n`, replace: '', test: 'view' },
-	{ name: "view: a change refused when one doesn't answer in time", file: view, find: `${T2}if (!barrier.holding) this.#makeAgreed()\n`, replace: `${T2}barrier.end(false)\n`, test: 'view' },
+	{ name: "view: a change refused when one doesn't answer in time", file: view, find: `${T2}if (!barrier.answered) this.#makeAgreed()\n`, replace: `${T2}barrier.end(false)\n`, test: 'view' },
 	{ name: 'barrier: one that went quiet waited for again', file: barrier, find: 'for (const client of quiet) this.#silent.add(client)', replace: 'void quiet', test: 'barrier' },
 	{ name: 'barrier: one that went quiet never waited for again', file: barrier, find: `${T3}if (entry.kind === 'intent' || entry.kind === 'ack') this.#silent.delete(entry.client)\n`, replace: '', test: 'barrier' },
 	{ name: 'view: a second change refused, not queued', file: view, find: 'else this.#asked.push({ op, retry, travel, landed: [], timer: null })', replace: "else new Notice('Oxidian: still waiting')", test: 'view' },
@@ -197,7 +201,7 @@ const mutants: Mutant[] = [
 	{ name: 'view: closed with its own change waiting, the others left holding', file: view, find: `${T2}if (barrier.mine) barrier.end(false)\n`, replace: '', test: 'view' },
 	{ name: 'view: a pane closed while holding let go before the change came', file: view, find: `${T2}await this.#agreedBeforeLeaving()\n`, replace: '', test: 'view' },
 	{ name: 'view: a closed pane waits on after the change came', file: view, find: `${T2}this.#settled()\n${T2}// (An answer, or a change made once agreed, goes out at once.)`, replace: `${T2}// (An answer, or a change made once agreed, goes out at once.)`, test: 'view' },
-	{ name: 'view: a closed pane whose wait ran out waits on', file: view, find: `${T2}this.#live?.changed()\n${T2}this.#settled()\n`, replace: `${T2}this.#live?.changed()\n`, test: 'view' },
+	{ name: 'view: a closed pane whose wait ran out waits on', file: view, find: `${T2}this.#settled()\n${T2}this.#proceed()\n`, replace: `${T2}this.#proceed()\n`, test: 'view' },
 	{ name: 'view: a closed pane let go under it (sync stopping) waits on', file: view, find: `${T2}this.#joinAgreement(link)\n${T2}this.#settled()\n`, replace: `${T2}this.#joinAgreement(link)\n`, test: 'view' },
 	{ name: 'view: a closed pane waits though it holds for nothing', file: view, find: 'if (!this.#settling && this.#holds()) {', replace: 'if (!this.#settling && this.#live) {', test: 'view' },
 	{ name: 'view: a pane let go twice waits on the second time only', file: view, find: 'if (!this.#settling && this.#holds()) {', replace: 'if (this.#holds()) {', test: 'view' },
@@ -217,6 +221,48 @@ const mutants: Mutant[] = [
 	{ name: 'view: cells saved while holding not forgotten once the hold ends here', file: view, find: `${T2}this.#forgetHeldAtSave()\n`, replace: '', test: 'view' },
 	{ name: 'view: nothing on disk before the wait (a pane closed, then Obsidian quitting, loses it)', file: view, find: `${T3}await this.save()\n`, replace: '', test: 'view' },
 	{ name: 'barrier: one letting go answers the intents it deferred once its own change ends', file: barrier, find: `${T2}if (this.#leaving) return\n`, replace: '', test: 'barrier' },
+	// ── one device's panes of a note (one awareness): what the device answered, kept for all of them ──
+	{ name: 'barrier: a pane made later never takes on what the device answered', file: barrier, find: `${T2}for (const [id, client] of this.#device) this.#holding.set(id, client)\n`, replace: '', test: 'barrier' },
+	{ name: 'barrier: a pane made later never takes on what the device answered (view)', file: barrier, find: `${T2}for (const [id, client] of this.#device) this.#holding.set(id, client)\n`, replace: '', test: 'view' },
+	{ name: 'barrier: every pane answers for the device (two ACKs, one holding nothing)', file: barrier, find: 'if (shared && this.#device.has(id)) {', replace: 'if (false) {', test: 'barrier' },
+	{ name: 'barrier: every pane answers for the device (view)', file: barrier, find: 'if (shared && this.#device.has(id)) {', replace: 'if (false) {', test: 'view' },
+	{ name: "barrier: another pane's own change taken on for the device", file: barrier, find: 'const shared = client !== this.client', replace: 'const shared = true', test: 'barrier' },
+	{ name: 'barrier: a change that arrived still kept for the device', file: barrier, find: `${T4}this.#device.delete(entry.to)\n`, replace: '', test: 'barrier' },
+	{ name: 'barrier: a change that arrived still kept for the device (view)', file: barrier, find: `${T4}this.#device.delete(entry.to)\n`, replace: '', test: 'view' },
+	{ name: 'barrier: a hold given up still taken on by a pane made later', file: barrier, find: 'for (const id of [...this.#holding.keys(), ...this.#answering.keys()]) this.#device.delete(id)', replace: 'void this.#device', test: 'barrier' },
+	{ name: 'barrier: a hold given up still taken on by a pane made later (view)', file: barrier, find: 'for (const id of [...this.#holding.keys(), ...this.#answering.keys()]) this.#device.delete(id)', replace: 'void this.#device', test: 'view' },
+	{ name: "barrier: a pane taking on another pane's hold isn't told so (no wait of its own)", file: barrier, find: `${T3}this.#held ||= holdNow\n`, replace: '', test: 'view' },
+	{ name: 'barrier: its change made, a pane holds for what another pane answered before that change goes', file: barrier, find: 'this.#answer(deferred.id, deferred.client, false)', replace: 'this.#answer(deferred.id, deferred.client, true)', test: 'barrier' },
+	{ name: "barrier: its change made, a pane holds for what another pane answered before that change goes (view)", file: barrier, find: 'this.#answer(deferred.id, deferred.client, false)', replace: 'this.#answer(deferred.id, deferred.client, true)', test: 'view' },
+	{ name: 'view: panes of one note answer each for itself', file: view, find: 'new Barrier(link.awareness.clientID, deviceAnswers(link.awareness))', replace: 'new Barrier(link.awareness.clientID)', test: 'view' },
+	{ name: 'view: a pane made while another holds gets no wait of its own', file: view, find: 'if (barrier.adopt()) this.#startHoldTimer()', replace: 'barrier.adopt()', test: 'view' },
+	{ name: 'view: a pane bound while another holds holds for nothing', file: view, find: 'if (barrier.adopt()) this.#startHoldTimer()', replace: 'void barrier', test: 'view' },
+	{ name: "view: a pane taking on another's hold as it arrives gets no wait of its own", file: view, find: `${T2}else if (step?.held) this.#startHoldTimer()\n`, replace: '', test: 'view' },
+	{ name: 'view: a pane letting go lets go though another pane answered meanwhile', file: view, find: 'if (this.#settling || !this.#live || !this.#barrier?.adopt()) continue', replace: 'continue', test: 'view' },
+	{ name: 'view: a pane letting go and taking on a hold gets no wait of its own', file: view, find: `${T3}this.#startHoldTimer()\n${T3}this.#settling = waitToSettle()\n`, replace: `${T3}this.#settling = waitToSettle()\n`, test: 'view' },
+	{ name: 'view: what changed here around the sheet, not sent yet, dropped when a text arrives', file: view, find: 'this.data = around.text', replace: 'this.data = text', test: 'view' },
+	{ name: 'around: the values section merged with the rest (they clash)', file: around, find: ".replace(valuesWithGap, '')", replace: '', test: 'around' },
+	{ name: 'around: the gap before the values section taken as LF only (a CRLF note gains a stray line)', file: around, find: '(?:\\\\r?\\\\n)*${valuesSectionPattern.source}', replace: '\\\\n*${valuesSectionPattern.source}', test: 'around' },
+	{ name: 'around: the gap before the values section taken as LF only (view)', file: around, find: '(?:\\\\r?\\\\n)*${valuesSectionPattern.source}', replace: '\\\\n*${valuesSectionPattern.source}', test: 'view' },
+	{ name: 'around: a clash of ours not named', file: around, find: "(lost.push(key ? `property ${key.replace(/#\\d+$/, '')}` : 'the lines before the first property'), t)", replace: 't', test: 'around' },
+	{ name: 'around: a line we deleted kept where they changed nothing of it', file: around, find: 'if (i < o.length && ma[i] >= 0 && mb[i] >= 0) out.push(o[i])', replace: 'if (i < o.length && mb[i] >= 0) out.push(o[i])', test: 'around' },
+	{ name: 'around: a line we add beside a line they edited taken as a clash', file: around, find: 'else if (!theirs.length || mine.pure.has(i) || other.pure.has(i)) out.push(', replace: 'else if (!theirs.length) out.push(', test: 'around' },
+	{ name: 'around: lines both replaced differently both kept (no clash)', file: around, find: `${T3}out.push(...theirs)\n${T3}// (Lost by count`, replace: `${T3}out.push(...theirs, ...ours)\n${T3}// (Lost by count`, test: 'around' },
+	{ name: 'around: a line of ours they wrote at the same place too named lost', file: around, find: 'const at = written.indexOf(line)', replace: 'const at = -1', test: 'around' },
+	{ name: 'around: a clashing line of ours not named where its text stands elsewhere in the result', file: around, find: "else if (line && line !== sheetMark) lost.push(line)", replace: "else if (line && line !== sheetMark && !out.some((kept) => kept.trim() === line)) lost.push(line)", test: 'around' },
+	{ name: 'around: a line we removed that they changed not named', file: around, find: '.length) overruled.push(o[j].trim())', replace: '.length) void overruled', test: 'around' },
+	{ name: 'view: a line we removed that they changed, kept unsaid', file: view, find: 'if (around.overruled.length) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
+	{ name: 'view: one change on disk told of twice taken in twice', file: view, find: `${T2}if (text === this.#diskText) return\n`, replace: '', test: 'view' },
+	{ name: 'around: an emptied frontmatter left behind', file: around, find: 'const dropped = !body.length && (!mine.front || !other.front)', replace: 'const dropped = false', test: 'around' },
+	{ name: "view: another pane's save of the note taken in as an outside edit", file: view, find: `${T}diskSeen.set(awareness, { latest: text, from: text })\n`, replace: `${T}diskSeen.delete(awareness)\n`, test: 'view' },
+	{ name: "view: a pane's saves never noted for the others", file: view, find: `${T2}if (this.#live) savedHere(this.#live.awareness, written)\n`, replace: '', test: 'view' },
+	{ name: 'view: a save still passed over after the file changed from it (an outside edit back to it undone)', file: view, find: `${T}diskSeen.set(awareness, { latest: text, from })\n`, replace: `${T}if (!seen) diskSeen.set(awareness, { latest: text, from })\n`, test: 'view' },
+	{ name: "view: an outside edit merged against the pane's own old disk text, not what the file changed from", file: view, find: 'const from = seen?.latest ?? fallback', replace: 'const from = fallback', test: 'view' },
+	{ name: 'view: a clash around the sheet unsaid', file: view, find: 'if (around.lost.length) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
+	{ name: "around: ours's new properties put before theirs", file: around, find: 'new Set([...other.keys(), ...mine.keys()])', replace: 'new Set([...mine.keys(), ...other.keys()])', test: 'around' },
+	{ name: 'around: an arriving text with an unclosed block taken as a clash (ours dropped, a false notice)', file: around, find: `${T}const block = findSheetBlocks(theirs)[0]\n`, replace: `${T}const block = findSheetBlocks(theirs)[0]\n${T}if (!block?.closed) return { text: theirs, lost: ['what you wrote around the sheet'] }\n`, test: 'around' },
+	{ name: 'view: a closing pane whose hold ran out sends before taking on what another pane answered', file: view, find: `${T2}this.#settled()\n${T2}this.#proceed()\n${T2}this.#live?.changed()\n`, replace: `${T2}this.#proceed()\n${T2}this.#live?.changed()\n${T2}this.#settled()\n`, test: 'view' },
+	{ name: 'view: a pane letting go still asks for its own change', file: view, find: ' || barrier.mine || barrier.leaving) return', replace: ' || barrier.mine) return', test: 'view' },
 	{ name: "bindings: a view let go before its note (its awareness ahead of its last text)", file: binding, find: `${T3}if (left) bound.live.close()\n${T3}else bound.live.release(base)\n${T2}} finally {\n${T3}host.liveAttach(null)\n`, replace: `${T3}host.liveAttach(null)\n${T2}} finally {\n${T3}if (left) bound.live.close()\n${T3}else bound.live.release(base)\n`, test: 'binding' },
 	{ name: "notes: another opening of the note kept, the closing one's last edits wait behind the device's awareness", file: liveNotes, find: `${T3}this.sendNow(fileId);\n${T3}if (--entry.refs > 0) return;\n`, replace: `${T3}if (--entry.refs > 0) return;\n${T3}this.sendNow(fileId);\n`, test: 'notes' },
 	{ name: 'bindings: another pane of the note left out of the agreement when one lets go', file: binding, find: `${T3}for (const other of this.bound.values()) if (other.awareness === bound.awareness) other.relink()\n`, replace: '', test: 'binding' },
@@ -302,7 +348,8 @@ async function grade(mutant: Mutant): Promise<{ outcome: Outcome; failed: string
 
 const args = Bun.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
-const chosen = mutants.filter((m) => !only || m.name.toLowerCase().includes(only.toLowerCase()))
+const from = args.includes('--from') ? Number(args[args.indexOf('--from') + 1]) : 0
+const chosen = mutants.filter((m) => !only || m.name.toLowerCase().includes(only.toLowerCase())).slice(from)
 const counts = new Map<Outcome, number>()
 for (const mutant of chosen) {
 	const { outcome, failed } = await grade(mutant)

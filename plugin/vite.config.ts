@@ -1,11 +1,11 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte'
-import { builtinModules } from 'node:module'
 import { join, resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import manifest from './manifest.json' with { type: 'json' }
 import { mathWorker } from './scripts/math-worker'
 import { mathliveCss } from './scripts/mathlive-css'
 import { installIntoVault, vaultAbove } from './scripts/install-into-vault'
+import { runtimeModules } from './scripts/runtime-modules'
 import { thirdPartyNotices } from './scripts/third-party-notices'
 
 /** The vault this project lives in: the nearest folder above the plugin holding a vault, unless OXIDIAN_VAULT names one. */
@@ -31,8 +31,8 @@ export default defineConfig(({ mode }) => {
 			minify: !dev,
 			sourcemap: dev ? 'inline' : false,
 			rollupOptions: {
-				// Provided by Obsidian at runtime.
-				external: ['obsidian', 'electron', /^@codemirror\//, /^@lezer\//, ...builtinModules],
+				// Provided by Obsidian at runtime (`runtime-modules.ts`: a build requiring anything else isn't installed).
+				external: runtimeModules,
 				// A dynamic import() is inlined, never written as a second file Obsidian wouldn't install.
 				// The licence notices of code ported into the source, which minifying would drop (`third-party-notices.ts`).
 				output: { exports: 'default', codeSplitting: false, postBanner: thirdPartyNotices }

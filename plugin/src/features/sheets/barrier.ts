@@ -27,6 +27,12 @@
 	  from sooner is there but slow: the change is refused, with a notice, rather than made racing what it sends.
 	→ KEY: a device whose pane closes, or switches to another note, while holding stays bound until the change came
 	  (or was withdrawn, or `holdWait` ran out), takes it in, then lets go (the view's `#agreedBeforeLeaving`).
+	→ KEY: the others count answers by DEVICE (the note's awareness client), and every pane of a note on one device
+	  shares that awareness. So what the device answered is kept for all its panes (`deviceAnswers`, one per
+	  awareness): the first pane to answer an intent sends the device's one ACK, and every other pane, bound then or
+	  later (a split opened while one holds: `adopt`), holds for that change too, from then on. A pane letting go while
+	  it holds answers nothing itself (`leave`), but takes on what another pane answered meanwhile before it lets go
+	  (the view's `#agreedBeforeLeaving`): its last send would race that change.
 	→ GOTCHA: one that lets go at once while holding (sync stopping: the plugin unloading; the note closed under it)
 	  sends what it typed meanwhile with its last send (the view's `liveLeaving`), racing the change it held for. If
 	  that change lands first, an edit of a line it moved arrives at the line's old place, and its author is gone to
@@ -101,6 +107,22 @@ export function peersOf(awareness: Awareness): Peers {
 	return { capable, unable }
 }
 
+/**
+ * Others' changes one device answered on one note (its ACK sent, or going with a pane's next send) that haven't arrived
+ * or been given up: their author's client, by id. Shared by every pane of the note there (see the section note).
+ */
+export type DeviceAnswers = Map<string, number>
+
+/** What each note's panes on this device answered, by the note's awareness (one per device and note). */
+const answersByNote = new WeakMap<Awareness, DeviceAnswers>()
+
+/** What this device answered on the note whose awareness `awareness` is: the same map for every pane of the note. */
+export function deviceAnswers(awareness: Awareness): DeviceAnswers {
+	let answers = answersByNote.get(awareness)
+	if (!answers) answersByNote.set(awareness, (answers = new Map()))
+	return answers
+}
+
 /** This device's own change waiting for answers. */
 interface Mine {
 	id: string
@@ -117,15 +139,20 @@ export interface BarrierStep {
 	ready: boolean
 	/** The last change this device was holding its sends for arrived (or was withdrawn): it may send again. */
 	released: boolean
+	/**
+	 * This pane holds for a change another pane of the device answered first, from now on (no answer of its own goes
+	 * out): its wait for that one starts now.
+	 */
+	held: boolean
 }
 
-/** One device's side of the agreement (see the section note): pure, the view keeps the timers. */
+/** One pane's side of the agreement (see the section note): pure, the view keeps the timers. */
 export class Barrier {
 	#mine: Mine | null = null
 	#outbox: BarrierEntry[] = []
-	/** Intents answered whose answer went out with a send, by id: their author's client. */
+	/** Intents answered whose answer went out with a send (or another pane's), by id: their author's client. */
 	#holding = new Map<string, number>()
-	/** Intents answered, their answer not sent yet. */
+	/** Intents answered, their answer (or this pane's change, when another pane answered) not sent yet. */
 	#answering = new Map<string, number>()
 	/** Others' intents this device answers once its own change is made (its own goes first). */
 	#deferred: BarrierEntry[] = []
@@ -133,9 +160,34 @@ export class Barrier {
 	#leaving = false
 	/** Others that didn't answer an intent of this device's in time (`silence`): not waited for until they answer or ask. */
 	#silent = new Set<number>()
+	/** What the device answered, shared by its panes (see the section note). */
+	readonly #device: DeviceAnswers
+	/** During `arrived`: this pane took on a hold another pane of the device answered for (`BarrierStep.held`). */
+	#held = false
 
-	/** @param client - this device's client id in the note's awareness (orders two intents made at once) */
-	constructor(readonly client: number) {}
+	/**
+	 * @param client - this device's client id in the note's awareness (orders two intents made at once)
+	 * @param device - what the device answered, shared by every pane of the note there (`deviceAnswers`); a pane's own
+	 *   by default
+	 */
+	constructor(
+		readonly client: number,
+		device: DeviceAnswers = new Map()
+	) {
+		this.#device = device
+	}
+
+	/**
+	 * Takes on every change another pane of this device answered that this one doesn't hold for yet (bound while it
+	 * holds, or letting go while it answered one: see the section note): it holds for them from now on, its wait for
+	 * them starting now (the view keeps it).
+	 * @returns whether it took any on
+	 */
+	adopt(): boolean {
+		const before = this.#holding.size
+		for (const [id, client] of this.#device) this.#holding.set(id, client)
+		return this.#holding.size > before
+	}
 
 	/** This device's own change waiting for answers, or null. */
 	get mine(): { id: string; sheet: string; ready: boolean } | null {
@@ -188,6 +240,7 @@ export class Barrier {
 	/** Other devices' entries arrived (anything else among them is passed over). */
 	arrived(values: readonly unknown[]): BarrierStep {
 		const wasHolding = this.answered
+		this.#held = false
 		for (const entry of values.filter(isBarrierEntry)) {
 			if (entry.kind === 'intent' || entry.kind === 'ack') this.#silent.delete(entry.client)
 			if (entry.kind === 'intent') this.#intent(entry)
@@ -196,12 +249,13 @@ export class Barrier {
 			} else {
 				this.#holding.delete(entry.to)
 				this.#answering.delete(entry.to)
+				this.#device.delete(entry.to)
 				this.#deferred = this.#deferred.filter((deferred) => deferred.kind !== 'intent' || deferred.id !== entry.to)
 			}
 		}
 		const mine = this.#mine
 		if (mine && !mine.ready && mine.waiting.size === 0) mine.ready = true
-		return { ready: !!mine?.ready, released: wasHolding && !this.answered }
+		return { ready: !!mine?.ready, released: wasHolding && !this.answered, held: this.#held }
 	}
 
 	/** Another device's intent: answered now, or once this device's own change went first (the lower id, or answered first). */
@@ -212,10 +266,23 @@ export class Barrier {
 			this.#deferred.push(entry)
 			return
 		}
-		this.#answer(entry.id, entry.client)
+		this.#answer(entry.id, entry.client, true)
 	}
 
-	#answer(id: string, client: number): void {
+	/**
+	 * Answers an intent for this device: its one ACK, unless another pane of it answered already. This pane then holds
+	 * for it as that one does: from now on (`holdNow`), or from its next send, which goes first (its change made: `end`).
+	 */
+	#answer(id: string, client: number, holdNow: boolean): void {
+		// (Another pane's of this device: each pane answers it on its own, as before, and none takes it on for the device.
+		// Taken on, the pane that asked would hold for its own change, whose DONE never comes back to it.)
+		const shared = client !== this.client
+		if (shared && this.#device.has(id)) {
+			;(holdNow ? this.#holding : this.#answering).set(id, client)
+			this.#held ||= holdNow
+			return
+		}
+		if (shared) this.#device.set(id, client)
 		this.#answering.set(id, client)
 		this.#outbox.push({ kind: 'ack', to: id, client: this.client })
 	}
@@ -257,27 +324,37 @@ export class Barrier {
 		if (!mine) return
 		this.#mine = null
 		this.#outbox.push(made ? { kind: 'done', to: mine.id } : { kind: 'withdraw', to: mine.id })
-		// (Letting go, it answers none: see `leave`.)
+		// (Letting go, it answers none: see `leave`. Its change goes out first, then its hold for those begins.)
 		if (this.#leaving) return
-		for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client)
+		for (const deferred of this.#deferred.splice(0)) if (deferred.kind === 'intent') this.#answer(deferred.id, deferred.client, false)
 	}
 
 	/** The changes this device held its sends for never came (their author went away): it sends again. */
 	stopHolding(): void {
+		// (Given up for the device: a pane bound later doesn't take them on. Each pane holding gives up at its own wait.)
+		for (const id of [...this.#holding.keys(), ...this.#answering.keys()]) this.#device.delete(id)
 		this.#holding.clear()
 		this.#answering.clear()
 	}
 
+	/** Whether this pane is letting the note go (`leave`): it asks for no change of its own either. */
+	get leaving(): boolean {
+		return this.#leaving
+	}
+
 	/**
-	 * This device is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out.
+	 * This pane is letting the note go: it answers no intent from now on, so it takes on no hold it must wait out.
 	 * Its asker waits for it as for any other: until it is gone from the note's awareness (after its last text:
-	 * `ViewBindings.unbind`), or `intentWait` runs out.
+	 * `ViewBindings.unbind`), or another pane of the device that was bound when the intent arrived answers it (this
+	 * one then takes that hold on: `adopt`), or `intentWait` runs out. A pane bound after the intent arrived never
+	 * sees it (it was history at binding), so with only such panes left the asker waits out `intentWait` and is
+	 * refused, with a notice.
 	 */
 	leave(): void {
 		this.#leaving = true
 	}
 
-	/** Bound afresh, or let go: nothing is pending. */
+	/** Bound afresh, or let go: nothing is pending (what the device answered stays, for its other panes). */
 	reset(): void {
 		this.#leaving = false
 		this.#mine = null

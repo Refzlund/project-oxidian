@@ -128,7 +128,7 @@ export class NoteHost {
 		return Y.encodeStateVector(this.load(key).doc);
 	}
 
-	/** Drops a segment that a layout change replaced: its stored updates too. */
+	/** Drops a segment that a layout change replaced, once its kept copy is collected: its stored updates too. */
 	remove(key: string): void {
 		this.forget(key);
 		this.sql.run('DELETE FROM note_parts WHERE file_id = ?', key);

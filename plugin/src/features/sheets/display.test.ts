@@ -92,6 +92,20 @@ describe('alignment, errors, Markdown and looks', () => {
 		expect(cellCss({ border: { bottom: { style: 'thick', color: 'accent' } } })).toBe('border-bottom: 3px solid var(--interactive-accent)')
 		expect(cellCss(undefined)).toBe('')
 	})
+
+	// Mutants killed: no text colour on a solid fill (the theme's light text on bright yellow in a dark theme);
+	// one on a theme colour's tint or a faint fill; one over the cell's own colour; the short hex not read; a
+	// see-through fill's text the same in both themes; the highlight's mark left off (or put on a cell whose
+	// text colour is its own).
+	test('a solid `#hex` fill gets black or white text, whichever reads on it; a tint, a faint fill and a cell’s own colour keep theirs', () => {
+		expect(cellCss({ fill: '#facc15' })).toBe('color: #000000; --oxidian-fill-ink: 1; background-image: linear-gradient(#facc15, #facc15)')
+		expect(cellCss({ fill: '#1e3a8a' })).toContain('color: #ffffff')
+		// Orange at 60% is light over a white page and dark over a dark one: the theme decides.
+		expect(cellCss({ fill: '#F80/60' })).toContain('color: color-mix(in srgb, #ffffff calc(var(--oxidian-dark, 0) * 100%), #000000)')
+		expect(cellCss({ fill: '#1e3a8a/40' })).not.toContain('color:')
+		expect(cellCss({ fill: 'blue' })).not.toContain('color:')
+		expect(cellCss({ fill: '#1e3a8a', color: 'red' })).toBe('color: var(--color-red); background-image: linear-gradient(#1e3a8a, #1e3a8a)')
+	})
 })
 
 describe('positions along an axis', () => {

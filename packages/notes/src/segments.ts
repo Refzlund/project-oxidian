@@ -186,10 +186,13 @@ const MAX_LINE_EDITS = 1000;
  *
  * → KEY: a whole-file writer that changed two distant places must not replace everything between them, or a
  *   concurrent edit by another device in that stretch is lost or duplicated when the updates meet.
+ * @param wholeLines - widen every change to whole lines (`toWholeLines`), or only those this test picks (say, the
+ *   ones that touch a record line: `recordLinesOf`)
  */
-export function changesBetween(from: string, to: string, wholeLines = false): TextChange[] {
+export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false): TextChange[] {
 	const changes = lineChanges(from, to);
-	return wholeLines ? changes.map((c) => toWholeLines(from, c)) : changes;
+	if (!wholeLines) return changes;
+	return changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
 }
 
 /**
@@ -256,9 +259,9 @@ function lineChanges(from: string, to: string): TextChange[] {
 /**
  * Applies a whole-text change (from the disk, say) to a note's segments as small edits: one per changed run of
  * lines, all in one transaction per segment document, with `origin`. With `wholeLines`, each changed line is
- * replaced whole (see `toWholeLines`).
+ * replaced whole (see `toWholeLines`); given a test, only in the changes it picks (`changesBetween`).
  */
-export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines = false): void {
+export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines: boolean | ((change: TextChange) => boolean) = false): void {
 	const changes = changesBetween(joinTexts(texts), to, wholeLines);
 	if (!changes.length) return;
 	// Last first, so each change's offsets still hold when it applies.

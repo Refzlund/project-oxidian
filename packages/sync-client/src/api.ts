@@ -285,6 +285,16 @@ export class Api {
 	noteState = (fileId: string, sv: string) =>
 		this.authed<{ update: string; sv: string }>(`notes/${fileId}?sv=${encodeURIComponent(sv)}`);
 
+	/**
+	 * What the server last had of a segment a layout change replaced, as `noteState` answers for a live one. Throws
+	 * with status 404 from a server that keeps no such copies (an unknown route), and once the copy was collected
+	 * (after about 30 days, `not-found`).
+	 * @param key - the replaced segment's key
+	 * @param sv - this device's state vector of its copy, base64 (an empty one: the whole state)
+	 */
+	noteRetired = (key: string, sv: string) =>
+		this.authed<{ update: string; sv: string }>(`notes/${key}/retired?sv=${encodeURIComponent(sv)}`);
+
 	noteUpdate = (fileId: string, update: string) =>
 		this.authed(`notes/${fileId}`, { method: 'POST', body: JSON.stringify({ update }) });
 }

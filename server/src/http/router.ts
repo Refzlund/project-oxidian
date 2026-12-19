@@ -416,6 +416,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const req = await body<{ base: number; replace: string[]; svs: string[]; segments: string[] }>(LayoutRequest);
 		return json(await call('proposeLayout', p, layout[1], req.base, req.replace, req.svs, req.segments));
 	}
+	const retired = /^notes\/([A-Za-z0-9_-]+(?:~\d{1,9})?)\/retired$/.exec(rest);
+	if (retired && method === 'GET') return json(await call('noteRetired', p, retired[1], url.searchParams.get('sv') ?? ''));
 	const note = /^notes\/([A-Za-z0-9_-]+(?:~\d{1,9})?)$/.exec(rest);
 	if (note && method === 'GET') return json(await call('noteState', p, note[1], url.searchParams.get('sv') ?? ''));
 	if (note && method === 'POST') {

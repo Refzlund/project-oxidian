@@ -12,6 +12,7 @@
 	},
 	"dependencies": {
 		"@oxidian/protocol": "workspace:*",
+		"@oxidian/comments": "workspace:*",
 		"@oxidian/content": "workspace:*",
 		"@oxidian/metadata": "workspace:*",
 		"yjs": "^13.6.33"
