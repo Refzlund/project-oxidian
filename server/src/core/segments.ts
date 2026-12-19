@@ -1,4 +1,4 @@
-import { createFactsReader, isPrivate, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
+import { createFactsReader, frontmatterBlock, isPrivate, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
 import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
@@ -213,8 +213,9 @@ export class NoteSegments {
 }
 
 /**
- * Properties from the first segment; tags, links and embeds from all; unknown if any segment is (failing closed).
- * A frontmatter that isn't valid YAML keeps the note's facts beside its error, as one read whole would (`storedFacts`).
+ * Properties from the segment where the frontmatter closed; tags, links and embeds from all; unknown if any segment
+ * is (failing closed). A frontmatter that gives no properties keeps the note's facts beside its error, as one read
+ * whole would (`storedFacts`).
  */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
 	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread' });
@@ -223,9 +224,12 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 	if (bad) return { private: wasPrivate, facts: JSON.stringify({ error: bad.error }) };
 	const ok = read as FileFacts[];
 	const unread = all.find((f): f is FileFacts & { error: string } => 'error' in f);
+	// Usually the first segment; a cut can fall inside the frontmatter (a device's older layout, or a frontmatter
+	// longer than a segment), and then only the segment it closes in has read it.
+	const closed = segs.findIndex((s) => s && !s.end.start && !s.end.fm && !s.end.probe);
 	const uniq = (xs: string[]) => [...new Set(xs)];
 	const facts: FileFacts = {
-		properties: ok[0].properties,
+		properties: closed < 0 ? {} : ok[closed].properties,
 		tags: uniq(ok.flatMap((f) => f.tags)),
 		links: uniq(ok.flatMap((f) => f.links)),
 		embeds: uniq(ok.flatMap((f) => f.embeds)),
@@ -254,13 +258,8 @@ function freshUpdate(text: string): Uint8Array {
 /** Where the server cuts a segment in two: a line start near the middle (after the frontmatter in the first). */
 function splitPoint(text: string, first: boolean): number {
 	const mid = Math.floor(text.length / 2);
-	let fm = 0;
-	if (first && text.startsWith('---')) {
-		const m = /\r?\n---[ \t]*(\r?\n|$)/g;
-		m.lastIndex = 3;
-		const r = m.exec(text);
-		fm = r ? r.index + r[0].length : 0;
-	}
+	// Where the facts reader finds the frontmatter's end (none when it never closes).
+	const fm = first ? frontmatterBlock(text).length : 0;
 	const after = text.indexOf('\n', Math.max(mid, fm));
 	if (after !== -1 && after + 1 < text.length) return after + 1;
 	const before = text.lastIndexOf('\n', mid);

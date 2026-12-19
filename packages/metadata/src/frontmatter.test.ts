@@ -243,12 +243,23 @@ describe('guards against a note made to cost minutes', () => {
 		expect(jsonWithin({ a: [1, 'b'] }, 100)).toBe('{"a":[1,"b"]}');
 	});
 
-	test('a markdown-link text with many `](` is no link, and costs nothing', () => {
-		const text = '[' + '](< '.repeat(100000) + ')';
+	test('a markdown-link text Obsidian\'s pattern takes minutes over is read at once, as the pattern reads it', () => {
 		const t = performance.now();
-		expect(frontmatterLink(text)).toBeNull();
-		expect(performance.now() - t).toBeLessThan(100);
+		expect(frontmatterLink('[' + '](< '.repeat(100000) + ')')).toBe('<');
+		expect(frontmatterLink('[a](b' + '\t'.repeat(100000) + ' "t")')).toBe('b');
+		expect(performance.now() - t).toBeLessThan(1000);
 		expect(frontmatterLink('[a](b](c)')).toBe('b](c');
+	});
+
+	test('a megabyte of short frontmatter lines is collected in one pass, closed or not', () => {
+		// Built a character at a time, a text tested on every line took time growing with its square (6.8 s in bun,
+		// 20 s in V8, at 640 KB); one pass is about 0.1 s.
+		const lines = 'abc\n'.repeat(160_000);
+		for (const note of ['---\n' + lines, '---\n' + lines + '---\n#t']) {
+			const t = performance.now();
+			readFacts('n.md', note);
+			expect(performance.now() - t).toBeLessThan(2000);
+		}
 	});
 
 	test('a frontmatter over FM_SIZE_MAX fails, nothing read', () => {

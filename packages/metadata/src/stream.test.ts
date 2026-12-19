@@ -15,7 +15,10 @@ function norm(r: Result<FileFacts, ParseError>): Norm {
 	return r.ok ? facts : { error: r.error.error, ...facts };
 }
 
-/** Two pieces' facts as one note's, as the server joins a note's segments: an error with nothing read wins. */
+/**
+ * Two pieces' facts as one note's, as the server joins a note's segments: an error with nothing read wins, and the
+ * properties are the piece's the frontmatter closed in (the only one with any).
+ */
 function union(a: Norm, b: Norm): Norm {
 	if (!('tags' in a)) return a;
 	if (!('tags' in b)) return b;

@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { matchLines, splitLines } from '@oxidian/content';
+import { frontmatterBlock } from '@oxidian/metadata';
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
@@ -26,13 +27,15 @@ export interface SegmentSizes {
 	hardCap: number;
 }
 
-/** Where frontmatter ends (the offset after its closing line), or 0 when the note has none. Null: never closed. */
+/**
+ * Where frontmatter ends (the offset after its closing line), or 0 when the note has none. Null: it opens and never
+ * closes (to Obsidian, then, there is none). Found where the facts reader finds it (`frontmatterBlock`), so a cut
+ * after it never splits the frontmatter the reader reads.
+ */
 export function frontmatterEnd(text: string): number | null {
-	if (!/^---\r?\n/.test(text)) return 0;
-	const close = /\r?\n---[ \t]*(\r?\n|$)/g;
-	close.lastIndex = 3;
-	const m = close.exec(text);
-	return m ? m.index + m[0].length : null;
+	const block = frontmatterBlock(text);
+	if (block) return block.length;
+	return /^\uFEFF?---(?:\r\n|\r|\n)/.test(text) ? null : 0;
 }
 
 /** A position never inside a two-unit character or between `\r` and `\n`. */

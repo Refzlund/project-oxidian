@@ -83,7 +83,8 @@ const SPECIAL_WORD = /^(?:true|false|null|~)$/i;
 
 /**
  * @description Works out the text changes that apply `edits` to a note's frontmatter.
- * @param text - the note's first segment (its frontmatter is always wholly in it)
+ * @param text - the note's first segment, which devices and the server lay out to hold the whole frontmatter (one an
+ *   older device cut across segments never closes here, and is refused)
  * @param edits - what to change
  * @returns the changes, last first (apply them in this order and each `at` stays right), or `'unreadable'`
  *   when the note opens a frontmatter that never closes, its frontmatter breaks lines on a lone `\r`, or the
@@ -160,7 +161,8 @@ export function editProperties(text: string, edits: PropertyEdits): Edit[] | 'un
 /**
  * @description Whether changes do what a command asks, read back as every device reads the note: the frontmatter
  *   after is valid YAML; every property the command doesn't name is as it was; each it sets holds the value set; each
- *   it adds to holds the items; each it drops from holds none of the dropped (but those it adds again).
+ *   it adds to holds the items; each it drops from holds none of the dropped (but those it adds again); each it
+ *   removes (and doesn't set or add to) is gone.
  * @param text - the note's first segment before
  * @param changes - the changes, last first
  * @param edits - the command
@@ -186,6 +188,11 @@ export function editsHold(text: string, changes: Edit[], edits: PropertyEdits): 
 		return v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).map(itemText);
 	};
 	const listed = (record: Record<string, unknown> | undefined, name: string) => Object.keys(record ?? {}).some((n) => n.toLowerCase() === name.toLowerCase());
+	// A property the line editor didn't find (written in YAML it doesn't read, `? key`) would stay, silently.
+	for (const name of edits.remove ?? []) {
+		if (listed(edits.set, name) || listed(edits.add, name)) continue;
+		if (Object.keys(now).some((k) => k.toLowerCase() === name.toLowerCase())) return false;
+	}
 	for (const [name, value] of Object.entries(edits.set ?? {})) {
 		if (listed(edits.add, name) || listed(edits.drop, name)) continue;
 		if (JSON.stringify(valueOf(name) ?? null) !== JSON.stringify(value)) return false;

@@ -1,4 +1,5 @@
 import { isAlias, isCollection, isMap, isPair, isScalar, isSeq, parseDocument, YAMLError, type DocumentOptions, type ParseOptions, type SchemaOptions } from 'yaml';
+import { markdownLinkAddress } from './markdown-link';
 import { FM_SIZE_MAX } from './state';
 
 /*
@@ -20,8 +21,8 @@ import { FM_SIZE_MAX } from './state';
 	  checked here in one pass, YAML 1.1 tags (`!!set`, `!!omap`, `!!pairs`, `!!binary`, `!!timestamp`, `!!merge`)
 	  are read as if untagged (which also keeps every value JSON), and YAML with more than ANCHORS_MAX anchors and
 	  aliases, or nested deeper than DEPTH_MAX, isn't read (too large, as a frontmatter past FM_SIZE_MAX).
-	→ NOTE: a fourth guard, for links: a text with more than MD_LINK_OPENS_MAX `](` is no markdown link here, since
-	  Obsidian's pattern for one takes time growing with the square of their count.
+	→ NOTE: a fourth, for links: Obsidian's markdown-link pattern is matched in one pass (markdown-link.ts), since
+	  the pattern itself can take minutes over one short text.
 	→ NOTE: properties are JSON values, Obsidian's after JSON.stringify: `.inf` and `.nan` read as null.
 	→ NOTE: YAML that is a text or a list (`private:true`, no space, is a text) gives no properties, as in Obsidian,
 	  but reads as `invalid` rather than as a note with none: nothing in it may be taken for "no `private`".
@@ -33,8 +34,6 @@ const YAML_OPTIONS: ParseOptions & DocumentOptions & SchemaOptions = { logLevel:
 const ANCHORS_MAX = 200;
 /** Deepest nesting read: far past any hand-made frontmatter, and short of any runtime's stack. */
 const DEPTH_MAX = 256;
-/** Most `](` in one text read as a markdown link: Obsidian's pattern takes time growing with their count. */
-const MD_LINK_OPENS_MAX = 16;
 
 /**
  * A frontmatter's properties, or why there are none: `invalid` YAML, or YAML that isn't a mapping (Obsidian shows
@@ -156,9 +155,6 @@ export function frontmatterTags(properties: Record<string, unknown>): string[] {
 		.map((t) => (t.startsWith('#') ? t.slice(1) : t));
 }
 
-/** Obsidian's markdown link: `[text](address "title")`; the address is group 5. */
-const MD_LINK = /^(!?\[)(.*?)(]\(\s*)((<[^>]*?>|[^ "]+?)(\s+([^ ]+|"[^"]+"|'[^']+'|\([^']+\)))?)?(\s*\))$/;
-
 /** A link target as Obsidian writes one: no-break spaces made spaces, trimmed, letters composed (NFC). */
 const linkText = (s: string): string => s.replace(/\u00A0/g, ' ').trim().normalize('NFC');
 
@@ -176,8 +172,8 @@ export function frontmatterLink(text: string): string | null {
 		const bar = inner.indexOf('|');
 		target = (bar > 0 ? inner.slice(0, bar) : inner).trim();
 		if (target.endsWith('\\')) target = target.slice(0, -1);
-	} else if (text.startsWith('[') && text.endsWith(')') && opensAtMost(text, MD_LINK_OPENS_MAX)) {
-		let address = MD_LINK.exec(text)?.[5];
+	} else if (text.startsWith('[') && text.endsWith(')')) {
+		let address = markdownLinkAddress(text);
 		// `[text]()`: Obsidian's reader fails on it (it reads the missing address); here it is no link.
 		if (address === undefined) return null;
 		if (address.startsWith('<') && address.endsWith('>')) address = address.slice(1, -1).trim();
@@ -187,13 +183,6 @@ export function frontmatterLink(text: string): string | null {
 	const path = linkText(target);
 	const hash = path.indexOf('#');
 	return (hash < 0 ? path : path.slice(0, hash)) || null;
-}
-
-/** Whether `](` occurs at most `max` times in a text. */
-function opensAtMost(text: string, max: number): boolean {
-	let count = 0;
-	for (let at = text.indexOf(']('); at !== -1; at = text.indexOf('](', at + 2)) if (++count > max) return false;
-	return true;
 }
 
 /** `decodeURI`, or the text as it is when it isn't valid percent-encoding (as Obsidian). */

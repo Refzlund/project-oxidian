@@ -71,6 +71,21 @@ describe('sharing', () => {
 		}
 	});
 
+	test('a note whose frontmatter stops being YAML opens up no picture it embeds', async () => {
+		laptop.fs.put('pics/plum.png', 'PNG plum-bytes');
+		laptop.fs.put('Private album.md', '---\nprivate: true\n---\n![[pics/plum.png]]\n');
+		laptop.fs.put('Shared page.md', '---\nstatus: open\n---\nfor Basia\n');
+		await world.settle();
+		expect(basia.fs.text('Shared page.md')).toContain('for Basia');
+		expect(basia.fs.files.has('pics/plum.png')).toBe(false);
+		// The shared note keeps its access, unread; it must not share the picture now embedded in it.
+		laptop.fs.put('Shared page.md', '---\nstatus: open\nstatus: open\n---\nfor Basia ![[pics/plum.png]]\n');
+		await world.settle();
+		expect(basia.fs.text('Shared page.md')).toContain('![[pics/plum.png]]');
+		expect(basia.fs.files.has('pics/plum.png')).toBe(false);
+		expect(sentText(world, basia)).not.toContain('plum-bytes');
+	});
+
 	test('a private note stays private when its frontmatter stops being YAML, and when it never was', async () => {
 		laptop.fs.put('Private.md', '---\nprivate: true\n---\nthe word is medlar\n');
 		laptop.fs.put('Broken private.md', '---\nprivate: true\nprivate: true\n---\nthe word is sloe\n');

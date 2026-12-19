@@ -142,7 +142,7 @@ export class MdRun {
 		}
 		if (st.fm) {
 			// Never closed: as for Obsidian, there is no frontmatter, and its lines are the note's first lines.
-			const text = st.fm.text;
+			const text = st.fm.text + st.fm.line;
 			st.fm = null;
 			this.replay('-', 3);
 			this.body('\n');
@@ -191,7 +191,7 @@ export class MdRun {
 		}
 		st.probe = null;
 		if (p.n === 3 && c === '\n') {
-			st.fm = { text: '', lineStart: 0 };
+			st.fm = { text: '', line: '' };
 			return;
 		}
 		this.replay('-', p.n);
@@ -202,13 +202,17 @@ export class MdRun {
 	private fmChar(c: string): void {
 		const st = this.st;
 		const fm = st.fm!;
-		fm.text += c;
-		if (fm.text.length > FM_SIZE_MAX) {
+		if (fm.text.length + fm.line.length + c.length > FM_SIZE_MAX) {
 			st.failed = 'frontmatter';
 			return;
 		}
-		if (c === '\n') fm.lineStart = fm.text.length;
-		else if (fm.text.length - fm.lineStart === 3 && fm.text.startsWith('---', fm.lineStart)) this.closeFm();
+		if (c === '\n') {
+			fm.text += fm.line + c;
+			fm.line = '';
+			return;
+		}
+		fm.line += c;
+		if (fm.line.length === 3 && fm.line === '---') this.closeFm();
 	}
 
 	/**
@@ -221,7 +225,7 @@ export class MdRun {
 		st.fm = null;
 		st.line = newLine();
 		// Up to the line break before the closing line (none when it closes at once).
-		const read = readProperties(fm.text.slice(0, Math.max(0, fm.lineStart - 1)));
+		const read = readProperties(fm.text.slice(0, -1));
 		if (!read.ok) {
 			if (read.error === 'too-large') st.failed = 'frontmatter';
 			else this.acc.badFrontmatter = read.message;

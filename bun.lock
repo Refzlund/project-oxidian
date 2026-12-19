@@ -94,6 +94,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@oxidian/content": "workspace:*",
+        "@oxidian/metadata": "workspace:*",
         "@oxidian/protocol": "workspace:*",
         "yjs": "^13.6.33",
       },

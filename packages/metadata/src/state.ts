@@ -108,10 +108,13 @@ export interface FenceState {
  * since YAML can't be read a line at a time; FM_SIZE_MAX bounds what is held.
  */
 export interface FmState {
-	/** The text read so far, line breaks as `\n`, the current line included. */
+	/** The whole lines read so far, each with its line break as `\n`. */
 	text: string;
-	/** Where the current line starts in `text`: a line starting `---` closes the frontmatter. */
-	lineStart: number;
+	/**
+	 * The current line so far: a line starting `---` closes the frontmatter. Held apart so that test reads three
+	 * characters, never the whole text (a string built a character at a time is flattened by every read of it).
+	 */
+	line: string;
 }
 
 /**

@@ -1576,8 +1576,11 @@ export class SyncEngine {
 		}
 		const placed = earlier?.placed ?? (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
 		const server = joinTexts(await this.notes.texts(rec.fileId));
-		const body = server.slice(frontmatterBlock(server).length);
-		const head = frontmatterBlock(disk);
+		// The head as the placeholder holds it: a release finding frontmatter by other rules may have cut it elsewhere
+		// than frontmatterBlock does now. While both texts still start with it, it is where they split.
+		const held = disk.startsWith(placed) && server.startsWith(placed);
+		const body = server.slice(held ? placed.length : frontmatterBlock(server).length);
+		const head = held ? placed : frontmatterBlock(disk);
 		const added = disk.slice(head.length);
 		// A line added after a body without a final line break starts a line of its own, not glued onto the last
 		// (the agreed text keeps the server's body as it is, so the merge reads the break as the person's).

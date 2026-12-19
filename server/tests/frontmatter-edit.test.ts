@@ -169,6 +169,9 @@ test('every result is read back: an edit that would break the YAML or change wha
 	// A frontmatter that isn't YAML, or isn't a mapping, is never edited.
 	expect(editProperties('---\na: 1\na: 2\n---\n', { set: { b: 'x' } })).toBe('unreadable');
 	expect(editProperties('---\njust text\n---\n', { set: { b: 'x' } })).toBe('unreadable');
+	// A property in YAML the line editor doesn't read (an explicit key) can't be removed by it: refused, not ignored.
+	expect(editProperties('---\n? Start\n: 1\nEnd: 2\n---\n', { remove: ['Start'] })).toBe('unreadable');
+	expect(agrees('---\n? Start\n: 1\nEnd: 2\n---\n', { remove: ['End'] })).toBe('---\n? Start\n: 1\n---\n');
 });
 
 test('the frontmatter is where Obsidian finds it', () => {
