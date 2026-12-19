@@ -1122,6 +1122,17 @@ describe('a companion in parts, and live binding', () => {
 		})
 	}
 
+	test('an edit kept over a join is saved at once: B’s main note on disk carries it, with no save asked of B', async () => {
+		const { a, b } = await joinOfBsSplit(['s68'])
+		carry(a, b, [notePath])
+		await settled(a, b)
+		await b.store.flush()
+		const s68 = readCompanionNote(b.vault.text(notePath)!).companion.annotations.find((x) => x.id === 's68')
+		expect(s68).toMatchObject({ color: '#00ff00' })
+		await a.store.close(big)
+		await b.store.close(big)
+	})
+
 	test('an annotation edited on both sides before a join: on its arrival the joiner’s edit, moved into the joined main note, stands as ever', async () => {
 		const { a, b } = await joinOfBsSplit(['s68'], { aEdits: ['s68'] })
 		expect(byId(b).get('s68')).toMatchObject({ color: '#00ff00' })
