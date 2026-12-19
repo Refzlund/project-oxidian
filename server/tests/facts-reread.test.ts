@@ -137,7 +137,8 @@ describe('the pass', () => {
 	});
 
 	test('a failure outside any one note stops the pass for this object, never the request it runs in', () => {
-		const sql = vaultWith(3);
+		// More notes than one step reads, so the pass isn't done when its place can't be kept.
+		const sql = vaultWith(25);
 		const run = sql.run.bind(sql);
 		spyOn(sql, 'run').mockImplementation((query: string, ...params) => {
 			if (query.includes('facts_read')) throw new Error('storage refused the write');
@@ -145,11 +146,12 @@ describe('the pass', () => {
 		});
 		const { pass, seen } = reading(sql, () => ({ changed: true, chars: 1 }));
 		// Notes changed before it stopped are still counted, so the vault tells devices of them.
-		expect(pass.step()).toBe(3);
-		expect(seen).toEqual(['n0', 'n1', 'n2']);
+		expect(pass.step()).toBe(20);
+		expect(seen.length).toBe(20);
 		expect(pass.pending()).toBe(false);
 		expect(errors).toHaveBeenCalledTimes(1);
 		expect(pass.step()).toBe(0);
+		expect(seen.length).toBe(20);
 	});
 });
 
