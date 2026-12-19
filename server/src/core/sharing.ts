@@ -605,37 +605,25 @@ export class Sharing {
 
 	/**
 	 * Which of an owner's attachments an embed points at: an exact path, or a bare name when exactly one live file
-	 * in the vault has that name. An ambiguous name points at none, so it can't open up the wrong file. Never a note
-	 * (`.md`, kept live or whole): a note embedding a note is no attachment, and would make `recompute` go round.
-	 * @param target - an embed as `embeds` keeps it (normaliseTarget: lower-cased by JavaScript)
+	 * in the vault has that name. An ambiguous name points at none, so it can't open up the wrong file.
 	 */
 	private resolve(target: string, owner: string): string[] {
-		// Matched on `path_key` (lower-cased by JavaScript, as `target` is), never `lower(path)`: SQLite folds only
-		// ASCII, so `Pas Ødegaard.png` would match nothing, and a picture embedded only in a private note would count
-		// as never embedded, and be shared. A key is the path after a NUL (and, for a person's own files, their id
-		// before it).
-		// → GOTCHA: SQLite's LIKE, GLOB, instr, substr and length all stop at a NUL, so `LIKE '%' || NUL || path` was
-		//   `LIKE '%'`: every embed pointed at every attachment its owner has. Keys are compared here with `=` (which
-		//   compares every byte) or read into JavaScript, never with those.
-		// Only notes end `.md` (paths.ts classifyPath), and one kept as a whole file is still a note.
-		if (target.endsWith('.md')) return [];
-		// A shared file's key: a person's own files are never shared, so pointing at one would change nothing.
+		// On `path_key` (lower-cased by JavaScript, as `target` is), never `lower(path)`: SQLite folds only ASCII, so
+		// `Pas Ødegaard.png` would match nothing and a picture embedded only in a private note would count as never
+		// embedded, and be shared. A key is the path after a NUL (and, for a person's own files, their id before it).
+		const escaped = target.replace(/[%_\\]/g, (c) => '\\' + c);
 		const exact = this.sql.all<{ file_id: string }>(
-			"SELECT file_id FROM files WHERE deleted = 0 AND owner = ? AND path_key = ?",
+			"SELECT file_id FROM files WHERE deleted = 0 AND kind = 'blob' AND owner = ? AND path_key LIKE ? ESCAPE '\\' AND path_key NOT LIKE '%.md'",
 			owner,
-			'\u0000' + target
+			'%\u0000' + escaped
 		);
 		if (exact.length || target.includes('/')) return exact.map((r) => r.file_id);
-		// Narrowed on `path` (no NUL in it) by the end of the name (`asciiTail`), then matched exactly.
-		const tail = asciiTail(target).replace(/[%_\\]/g, (c) => '\\' + c);
-		const named = this.sql
-			.all<{ file_id: string; owner: string; path_key: string }>(
-				"SELECT file_id, owner, path_key FROM files WHERE deleted = 0 AND lower(path) LIKE ? ESCAPE '\\'",
-				'%' + tail
-			)
-			.filter((f) => keyName(f.path_key) === target);
-		const only = named.length === 1 ? named[0]! : null;
-		return only && only.owner === owner ? [only.file_id] : [];
+		const named = this.sql.all<{ file_id: string; owner: string }>(
+			"SELECT file_id, owner FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
+			'%\u0000' + escaped,
+			'%/' + escaped
+		);
+		return named.length === 1 && named[0].owner === owner ? [named[0].file_id] : [];
 	}
 
 	private row(fileId: string, person: string): AccessRow | null {
@@ -660,27 +648,6 @@ export class Sharing {
 }
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-
-/** A `path_key`'s file name: what follows its NUL (`pathKey`), from its last `/` on. */
-const keyName = (key: string) => baseName(key.slice(key.indexOf('\u0000') + 1));
-
-/**
- * @description The longest end of a JavaScript-lower-cased name made of characters that only themselves and their
- *   ASCII capitals lower-case to: ASCII but `k` (the Kelvin sign lower-cases to it) and `i` (`İ` lower-cases to it
- *   and a combining dot). A path whose JavaScript lower case ends with the name ends with this in some ASCII case,
- *   so `lower(path) LIKE '%' || tail` finds every such path (and maybe more), never touching a key's NUL.
- * @example asciiTail('pas ødegaard.png') // 'degaard.png'
- * @example asciiTail('kitten.png') // 'tten.png'
- */
-export function asciiTail(name: string): string {
-	let at = name.length;
-	while (at > 0) {
-		const c = name.charCodeAt(at - 1);
-		if (c > 0x7f || c === 0x6b || c === 0x69) break;
-		at--;
-	}
-	return name.slice(at);
-}
 
 function factsOf(row: FileRow): FileFacts | { error: string } {
 	if (!row.facts) return row.kind === 'note' ? { error: 'unread' } : EMPTY_FACTS;
