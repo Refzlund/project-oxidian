@@ -82,7 +82,7 @@
 		top: -1px;
 		display: flex;
 		align-items: flex-start;
-		/* (No transition to smooth the 50 ms steps: it would also trail behind the canvas while this person pans.) */
+		/* (No transition: the pointer is already played back smoothly, every frame, in drawing coordinates (`shared/live-presence.ts`), and a transition would trail behind the canvas while this person pans.) */
 		will-change: transform;
 	}
 

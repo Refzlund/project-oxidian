@@ -4,6 +4,8 @@ import {
 	decodeFrame,
 	decodeUpdates,
 	encodeFrame,
+	IN_HAND_FIELDS,
+	withoutFields,
 	FRAME,
 	fromBase64,
 	parse,
@@ -1604,10 +1606,13 @@ export class VaultCore {
 			}
 			return;
 		}
-		// Cursors: passed on to everyone else who has the note open and may read it.
-		this.readable(reader, fileId);
+		// Cursors: passed on to everyone else who has the note open and may read it. From someone who may only read
+		// it, without what they'd have in hand (`IN_HAND_FIELDS`): they change nothing, so they preview nothing.
+		const level = this.readable(reader, fileId);
+		const payload = level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
+		if (!payload) return;
 		const row = getFile(this.sql, fileId)!;
-		const out = encodeFrame(frame);
+		const out = encodeFrame(payload === frame.payload ? frame : { ...frame, payload });
 		for (const other of this.fullConns()) {
 			if (other === conn || !other.open.has(fileId)) continue;
 			if (this.levelOf(other, row) !== 'hidden') other.send(out);

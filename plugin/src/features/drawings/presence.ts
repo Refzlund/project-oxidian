@@ -9,12 +9,14 @@
 
 	→ KEY: a place is read from another device, so it's checked before it's drawn (`drawingPlaceOf`): anything
 	  that isn't a drawing's place, or has a pointer that isn't a pair of finite numbers, draws nothing.
-	→ NOTE: sync sends the awareness at most every 50 ms; `placePublisher` also skips a place that hasn't changed and
-	  sends a pointer that only moved at most every `pointerInterval` (a changed selection goes at once).
+	→ NOTE: the pointer goes out as motion samples, about 60 a second packed into a message every 100 ms, and is
+	  played back smoothly through this person's own camera (`shared/live-presence.ts`, `playedPeers`); the
+	  place still carries its latest point, for someone joining and for older clients. What others have in hand
+	  (a stroke, a drag, a text being typed) is `live-drafts.ts`.
 */
 
-import type { Awareness } from 'y-protocols/awareness'
-import { PLACE_FIELD, peersOf, type Peer, type Place } from '../../shared/live-view'
+import type { PeerFrame } from '../../shared/live-presence'
+import type { Peer, Place } from '../../shared/live-view'
 import { boundsOf, type Point } from './geometry'
 import { isPath, type DrawingElement } from './model'
 import type { DrawingCamera } from './session.svelte'
@@ -49,6 +51,57 @@ export function drawingPlaceOf(place: Place | null): DrawingPlace | null {
 	// (Each id once: the outlines are keyed by id, and a repeated one would break that.)
 	const selected = Array.isArray(place.selected) ? [...new Set(place.selected.filter((id): id is string => typeof id === 'string'))].slice(0, maxOutlined) : []
 	return { kind: 'drawing', x: on ? place.x : null, y: on ? place.y : null, selected }
+}
+
+/**
+ * How a drawing's places travel: the drawing's own world coordinates (`worldSpace`), or a host's own space where
+ * world coordinates differ from device to device (a PDF's pages, laid out by each device's own settings: each
+ * point then travels as a page and a spot on it). A host gives its space as `DrawingHost.shared`.
+ * → NOTE: in a host's space a move travels as the elements moved (absolute), never as an offset: an offset in one
+ *   device's layout means nothing in another's.
+ */
+export interface SharedSpace {
+	/** The kind of place and draft sent (`Place['kind']`, `Draft.kind`): only this kind is read back. */
+	kind: string
+	/** A world point as sent (a drawing: `[x, y]`), or null where it can't be shared (off every page). */
+	pointOut(p: Point): number[] | null
+	/** A point as received, in this device's world; null where it isn't shown here. */
+	pointIn(values: readonly number[]): Point | null
+	/** Elements in hand (world), as sent. */
+	elementsOut(elements: readonly DrawingElement[]): unknown
+	/** Elements as received, in this device's world (checked after: `isElement` and the caps); null when unreadable. */
+	elementsIn(sent: unknown): DrawingElement[] | null
+}
+
+/** A drawing's own space: world coordinates as they are, a move as an offset. */
+export const worldSpace: SharedSpace = {
+	kind: 'drawing',
+	pointOut: (p) => [p.x, p.y],
+	pointIn: (values) => (values.length >= 2 ? { x: values[0], y: values[1] } : null),
+	elementsOut: (elements) => elements,
+	elementsIn: (sent) => (Array.isArray(sent) ? (sent as DrawingElement[]) : null)
+}
+
+/**
+ * @description This person's place as sent through `space`: a drawing's is `drawingPlace`; a host's space sends its
+ *   own kind, the pointer as the space has it (`at`), and the selection.
+ */
+export function placeOut(space: SharedSpace, pointer: Point | null, selected: Iterable<string>): Place | Record<string, unknown> {
+	if (space === worldSpace) return drawingPlace(pointer, selected)
+	return { kind: space.kind, at: pointer ? space.pointOut(pointer) : null, selected: [...selected].sort() }
+}
+
+/**
+ * @description Another person's place as this editor draws it, read through `space` (a drawing's as
+ *   `drawingPlaceOf`): null for another kind; the pointer null where it isn't shown here.
+ */
+export function placeIn(place: unknown, space: SharedSpace): DrawingPlace | null {
+	if (space === worldSpace) return drawingPlaceOf(place as Place | null)
+	if (!place || typeof place !== 'object' || (place as { kind?: unknown }).kind !== space.kind) return null
+	const { at, selected } = place as { at?: unknown; selected?: unknown }
+	const values = Array.isArray(at) && at.length <= 8 && at.every((n) => typeof n === 'number' && Number.isFinite(n)) ? space.pointIn(at) : null
+	const ok = values && Number.isFinite(values.x) && Number.isFinite(values.y)
+	return drawingPlaceOf({ kind: 'drawing', x: ok ? values.x : null, y: ok ? values.y : null, selected: Array.isArray(selected) ? selected : [] } as Place)
 }
 
 /** A world point on screen (editor pixels): `world * zoom + camera`. */
@@ -125,115 +178,23 @@ export function peerMarks(peers: readonly Peer[], camera: DrawingCamera, element
 	return marks
 }
 
+/**
+ * @description The others as played back now (`PeerPlayback`): each one's pointer where their motion, interpolated,
+ *   has it (their place's pointer until motion comes, and none while their place says it's off the canvas).
+ */
+export function playedPeers(frames: readonly PeerFrame[], space: SharedSpace = worldSpace): Peer[] {
+	return frames.map(({ peer, point }) => {
+		const place = placeIn(peer.place, space)
+		if (!place) return { ...peer, place: null }
+		const at = place.x !== null && point ? space.pointIn(point) : null
+		return { ...peer, place: at ? { ...place, x: at.x, y: at.y } : place }
+	})
+}
+
 /** Who is in the drawing, for a screen reader: "Basia is here", "Basia and Tom are here"; empty when no one. */
 export function hereText(marks: readonly PeerMark[]): string {
 	const names = [...new Set(marks.map((m) => m.name))]
 	if (!names.length) return ''
 	if (names.length === 1) return `${names[0]} is here`
 	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are here`
-}
-
-/** Sends this person's place to the others in the note. */
-export interface PlacePublisher {
-	/** Shares `place`, unless it's the place last shared. */
-	publish(place: DrawingPlace): void
-	/** Takes this person's place away (the drawing closed, or let go of the note). */
-	leave(): void
-}
-
-/**
- * The least time between two places sent when only the pointer moved, in ms. Sync sends the awareness at most
- * every 50 ms, so a pointer moving over the drawing would go out 20 times a second: about 3,600 of the server's
- * billed requests an hour (socket messages count 1/20) with nothing typed, over the 3,500 an hour a person's
- * live editing is budgeted (`server/tests/e2e-budget.test.ts`). At 120 ms it's about 8 a second, ≈1,500 an hour,
- * still smooth enough to follow. A changed selection isn't held back: it's what others act on.
- */
-export const pointerInterval = 120
-
-/** The clock a publisher is timed by: the real one, or a test's. */
-export interface PublishClock {
-	/** Now, in ms. */
-	now(): number
-	/** Calls `fn` in `ms`; returns a function that stops it. */
-	later(fn: () => void, ms: number): () => void
-}
-
-/** The real clock. */
-const realClock: PublishClock = {
-	now: () => Date.now(),
-	later(fn, ms) {
-		const timer = setTimeout(fn, ms)
-		return () => clearTimeout(timer)
-	}
-}
-
-/**
- * @description A publisher of this person's place into `awareness` (`PLACE_FIELD`). A place that only moves the
- *   pointer is sent at most every `pointerInterval`: one arriving sooner waits, and only the latest waiting one
- *   goes when the time is up, so the last place always arrives. Any other change (the selection, the first
- *   place) goes at once, and takes the waiting one's place.
- * @param clock - what it's timed by (tests pass their own)
- */
-export function placePublisher(awareness: Awareness, clock: PublishClock = realClock): PlacePublisher {
-	/** The place last sent, and when. */
-	let last: DrawingPlace | null = null
-	let sentAt = 0
-	/** A pointer move waiting for `pointerInterval` to pass, and the timer that sends it. */
-	let waiting: DrawingPlace | null = null
-	let stopTimer: (() => void) | null = null
-
-	const send = (place: DrawingPlace) => {
-		stopTimer?.()
-		stopTimer = null
-		waiting = null
-		last = place
-		sentAt = clock.now()
-		awareness.setLocalStateField(PLACE_FIELD, place)
-	}
-	const pointerOnly = (place: DrawingPlace) => !!last && samePlace(last, { ...place, x: last.x, y: last.y })
-
-	return {
-		publish(place) {
-			if (samePlace(last, place)) {
-				// (Back where it was sent from: nothing waits to go.)
-				stopTimer?.()
-				stopTimer = null
-				waiting = null
-				return
-			}
-			const wait = sentAt + pointerInterval - clock.now()
-			if (!pointerOnly(place) || wait <= 0) {
-				send(place)
-				return
-			}
-			waiting = place
-			stopTimer ??= clock.later(() => {
-				stopTimer = null
-				if (waiting) send(waiting)
-			}, wait)
-		},
-		leave() {
-			stopTimer?.()
-			stopTimer = null
-			waiting = null
-			last = null
-			// (The awareness may already be gone with the link: then there's nothing to take back.)
-			if (awareness.getLocalState()) awareness.setLocalStateField(PLACE_FIELD, null)
-		}
-	}
-}
-
-/**
- * @description Follows the others in the note: `changed` with everyone else (`peersOf`) at once, and again
- *   whenever someone else joins, moves or leaves (this person's own place going out doesn't count).
- * @returns stops following
- */
-export function watchPeers(awareness: Awareness, changed: (peers: Peer[]) => void): () => void {
-	const onChange = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
-		if ([...added, ...updated, ...removed].every((id) => id === awareness.clientID)) return
-		changed(peersOf(awareness))
-	}
-	awareness.on('change', onChange)
-	changed(peersOf(awareness))
-	return () => awareness.off('change', onChange)
 }

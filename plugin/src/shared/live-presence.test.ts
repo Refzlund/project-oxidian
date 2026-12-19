@@ -1,0 +1,540 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import * as Y from 'yjs'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
+import { DRAFT_FIELD, draftOf, maxSamples, MOTION_FIELD, motionOf, peersOf, PLACE_FIELD, type Draft, type Motion } from './live-view'
+import {
+	draftTimeoutMs,
+	dropClearMs,
+	dropLingerMs,
+	heartbeatMs,
+	lerpValues,
+	packetMs,
+	PeerPlayback,
+	PeerTimeline,
+	playoutMs,
+	presencePublisher,
+	type PlaybackClock,
+	type PresenceClock
+} from './live-presence'
+
+/*
+	The shared presence: what one person's publisher puts into a real y-protocols awareness (one update per
+	packet, every field together), and how another's timeline plays it back, on clocks the tests move by hand.
+*/
+
+const made: Awareness[] = []
+const awareness = () => {
+	const a = new Awareness(new Y.Doc())
+	made.push(a)
+	return a
+}
+afterEach(() => {
+	for (const a of made.splice(0)) a.destroy()
+})
+
+/** A clock a test moves by hand, running timers and frames as their time comes (frames every 16 ms). */
+function handClock(): PresenceClock & PlaybackClock & { advance(ms: number): void; set(ms: number): void } {
+	let now = 0
+	const timers: { at: number; fn: () => void; live: boolean }[] = []
+	const add = (fn: () => void, ms: number) => {
+		const timer = { at: now + ms, fn, live: true }
+		timers.push(timer)
+		return () => (timer.live = false)
+	}
+	return {
+		now: () => now,
+		later: add,
+		frame: (fn) => add(fn, 16),
+		advance(ms) {
+			const end = now + ms
+			for (;;) {
+				const due = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0]
+				if (!due) break
+				now = due.at
+				due.live = false
+				due.fn()
+			}
+			now = end
+		},
+		set(ms) {
+			this.advance(ms - now)
+		}
+	}
+}
+
+/** A publisher on a hand clock, its source, and every state it put into the awareness. */
+function publishing() {
+	const own = awareness()
+	own.setLocalStateField('user', { name: 'Arthur', color: '#3949ab' })
+	const sent: Record<string, unknown>[] = []
+	own.on('update', () => sent.push({ ...own.getLocalState() }))
+	const clock = handClock()
+	const source = { pointer: null as number[] | null, selected: [] as string[], body: null as unknown }
+	const publisher = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: source.pointer, selected: source.selected }), draft: () => source.body }, clock)
+	/** The pointer moved to `values` (as a view does: its place follows, then the sample). */
+	const move = (values: number[]) => {
+		source.pointer = values.slice(0, 2)
+		publisher.point(values)
+	}
+	return { own, sent, clock, source, publisher, move }
+}
+
+const motions = (sent: Record<string, unknown>[]) => sent.map((s) => s[MOTION_FIELD] as Motion | null).filter((m): m is Motion => !!m)
+const drafts = (sent: Record<string, unknown>[]) => sent.map((s) => s[DRAFT_FIELD] as Draft | null)
+
+describe('sending: pointer motion', () => {
+	test('a second of a pointer moving at 60 Hz goes in about 10 packets, every sample in them', () => {
+		const { sent, clock, move } = publishing()
+		for (let frame = 0; frame < 60; frame++) {
+			move([frame, frame * 2])
+			clock.advance(1000 / 60)
+		}
+		clock.advance(packetMs)
+		expect(sent.length).toBeGreaterThanOrEqual(9)
+		expect(sent.length).toBeLessThanOrEqual(11)
+		const times = new Set(motions(sent).flatMap((m) => m.samples.map((s) => s[0])))
+		// (Sampled at most every 16 ms, the latest always kept: about 60 a second, none lost.)
+		expect(times.size).toBeGreaterThanOrEqual(55)
+		const last = motions(sent).at(-1)!.samples.at(-1)!
+		expect(last.slice(1)).toEqual([59, 118])
+		expect(sent.at(-1)![PLACE_FIELD]).toEqual({ kind: 'test', at: [59, 118], selected: [] })
+	})
+
+	test('the first sample after a pause goes at once, the next with the packet after', () => {
+		const { sent, clock, move } = publishing()
+		move([1, 1])
+		expect(sent).toHaveLength(1)
+		clock.advance(20)
+		move([2, 2])
+		expect(sent).toHaveLength(1)
+		clock.advance(packetMs)
+		expect(sent).toHaveLength(2)
+	})
+
+	test('each packet repeats the two samples sent before it, so one lost costs nothing', () => {
+		const { sent, clock, move } = publishing()
+		for (let i = 0; i < 20; i++) {
+			move([i, 0])
+			clock.advance(20)
+		}
+		clock.advance(packetMs)
+		const packets = motions(sent)
+		for (let i = 1; i < packets.length; i++) {
+			const before = packets[i - 1].samples.slice(-2).map((s) => s[0])
+			expect(packets[i].samples.slice(0, before.length).map((s) => s[0])).toEqual(before)
+		}
+	})
+
+	test('a still pointer sends nothing; the field is cleared with the next send', () => {
+		const { sent, clock, move, publisher, source } = publishing()
+		move([1, 1])
+		clock.advance(5000)
+		expect(sent).toHaveLength(1)
+		source.selected = ['a']
+		publisher.changed()
+		expect(sent).toHaveLength(2)
+		expect(sent[1][MOTION_FIELD]).toBeNull()
+	})
+
+	test('a changed selection goes at once, with the samples waiting', () => {
+		const { sent, clock, move, publisher, source } = publishing()
+		move([0, 0])
+		clock.advance(30)
+		move([5, 5])
+		source.selected = ['a']
+		publisher.changed()
+		expect(sent).toHaveLength(2)
+		expect(sent[1][PLACE_FIELD]).toEqual({ kind: 'test', at: [5, 5], selected: ['a'] })
+		expect(motions(sent)[1].samples.at(-1)!.slice(1)).toEqual([5, 5])
+	})
+
+	test('leaving the view goes at once; coming back starts a new run of motion', () => {
+		const { sent, clock, move, publisher, source } = publishing()
+		move([0, 0])
+		clock.advance(30)
+		source.pointer = null
+		publisher.point(null)
+		expect(sent.at(-1)![PLACE_FIELD]).toMatchObject({ at: null })
+		clock.advance(1000)
+		move([3, 3])
+		expect(motions(sent).at(-1)!.seq).toBe(motions(sent)[0].seq + 1)
+	})
+
+	test('a new run without leaving: what was waiting goes first, and the new samples are a run of their own', () => {
+		const { sent, clock, publisher, source } = publishing()
+		source.pointer = [0, 0]
+		publisher.point([0, 1, 1])
+		clock.advance(30)
+		publisher.point([0, 5, 5])
+		publisher.point([1, 5, 5], { newRun: true })
+		const packets = motions(sent)
+		expect(packets.at(-1)!.samples.map((s) => s.slice(1))).toEqual([
+			[0, 1, 1],
+			[0, 5, 5]
+		])
+		clock.advance(packetMs)
+		const next = motions(sent).at(-1)!
+		expect(next.seq).toBe(packets[0].seq + 1)
+		expect(next.samples.map((s) => s.slice(1))).toEqual([[1, 5, 5]])
+	})
+
+	test('values are rounded to hundredths', () => {
+		const { sent, move } = publishing()
+		move([1.23456, -9.87654])
+		expect(motions(sent)[0].samples[0].slice(1)).toEqual([1.23, -9.88])
+	})
+})
+
+describe('sending: drafts', () => {
+	test('a draft goes at once when it comes into hand, its changes with the packets', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { text: 'H' }
+		publisher.nudge()
+		expect(drafts(sent)).toHaveLength(1)
+		expect(drafts(sent)[0]).toMatchObject({ kind: 'test', state: 'held', body: { text: 'H' } })
+		source.body = { text: 'He' }
+		clock.advance(10)
+		source.body = { text: 'Hel' }
+		expect(sent).toHaveLength(1)
+		clock.advance(packetMs)
+		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: { text: 'Hel' } })
+		expect(drafts(sent).at(-1)!.seq).toBe(drafts(sent)[0]!.seq)
+	})
+
+	test('a draft held and unchanged is sent again every heartbeat, its `at` moving on', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { text: 'x' }
+		publisher.nudge()
+		clock.advance(heartbeatMs * 4 + 10)
+		const held = drafts(sent)
+		expect(held.length).toBeGreaterThanOrEqual(4)
+		expect(held.length).toBeLessThanOrEqual(6)
+		for (let i = 1; i < held.length; i++) expect(held[i]!.at).toBeGreaterThan(held[i - 1]!.at)
+		// (Its content's time doesn't move: nothing changed.)
+		expect(new Set(held.map((d) => d!.t)).size).toBe(1)
+	})
+
+	test('dropped: goes at once, then is taken out of the state', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { at: 1 }
+		publisher.nudge()
+		clock.advance(40)
+		source.body = null
+		publisher.drop({ at: 2 })
+		expect(drafts(sent).at(-1)).toMatchObject({ state: 'dropped', body: { at: 2 } })
+		clock.advance(dropClearMs + packetMs)
+		expect(drafts(sent).at(-1)).toBeNull()
+		const sends = sent.length
+		clock.advance(5000)
+		expect(sent).toHaveLength(sends)
+	})
+
+	test('a new gesture straight after a drop is a new draft at once', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { stroke: 1 }
+		publisher.nudge()
+		source.body = null
+		publisher.drop({ stroke: 1 })
+		clock.advance(30)
+		source.body = { stroke: 2 }
+		publisher.nudge()
+		const last = drafts(sent).at(-1)!
+		expect(last).toMatchObject({ state: 'held', body: { stroke: 2 } })
+		expect(last.seq).toBe(drafts(sent)[0]!.seq + 1)
+	})
+
+	test('cancelled: cleared at once', () => {
+		const { sent, source, publisher } = publishing()
+		source.body = { x: 1 }
+		publisher.nudge()
+		source.body = null
+		publisher.cancel()
+		expect(drafts(sent).at(-1)).toBeNull()
+	})
+
+	test('leaving takes the place, motion and draft away in one update, keeping the rest of the state', () => {
+		const { own, sent, source, publisher, move } = publishing()
+		move([1, 1])
+		source.body = { x: 1 }
+		publisher.nudge()
+		const before = sent.length
+		publisher.leave()
+		expect(sent).toHaveLength(before + 1)
+		expect(own.getLocalState()).toMatchObject({ [PLACE_FIELD]: null, [MOTION_FIELD]: null, [DRAFT_FIELD]: null, user: { name: 'Arthur' } })
+	})
+})
+
+describe('checking what arrives', () => {
+	test('a draft must have a kind, a number, times, a state and a body', () => {
+		const good = { kind: 'drawing', seq: 1, t: 5, at: 6, state: 'held', body: { g: 'x' } }
+		expect(draftOf(good)).toEqual(good as Draft)
+		for (const bad of [null, 'x', [], { ...good, kind: '' }, { ...good, seq: 'a' }, { ...good, t: Infinity }, { ...good, state: 'gone' }, { ...good, body: undefined }, { ...good, kind: 'k'.repeat(40) }])
+			expect(draftOf(bad)).toBeNull()
+	})
+
+	test('motion keeps only samples of finite numbers, in time order, each time once, the latest at most', () => {
+		const m = motionOf({ seq: 1, at: 10, samples: [[3, 1, 1], [1, 0, 0], ['x', 1], [2, NaN, 1], [1, 9, 9], [4], [5, ...Array(9).fill(0)]] })
+		expect(m!.samples).toEqual([
+			[1, 9, 9],
+			[3, 1, 1]
+		])
+		const many = motionOf({ seq: 1, at: 10, samples: Array.from({ length: 100 }, (_, i) => [i, i, i]) })
+		expect(many!.samples).toHaveLength(maxSamples)
+		expect(many!.samples[0][0]).toBe(100 - maxSamples)
+		expect(motionOf({ seq: 1, samples: [] })).toBeNull()
+	})
+
+	test('a peer carries its draft and motion only when they check out (an older client sends neither)', () => {
+		const own = awareness()
+		const other = awareness()
+		other.setLocalState({ user: { name: 'Basia', color: '#ff0000' }, [PLACE_FIELD]: { kind: 'drawing' }, [DRAFT_FIELD]: { broken: true } })
+		applyAwarenessUpdate(own, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+		const [peer] = peersOf(own)
+		expect(peer).toEqual({ id: other.clientID, name: 'Basia', color: '#ff0000', place: { kind: 'drawing' } } as never)
+	})
+})
+
+/** A draft snapshot for a timeline. */
+const snapshot = (seq: number, t: number, at: number, state: Draft['state'] = 'held', body: unknown = { t }): Draft => ({ kind: 'test', seq, t, at, state, body })
+
+describe('playing back: the pointer', () => {
+	test('interpolated between samples, `playoutMs` behind the sender as mapped onto this clock', () => {
+		const tl = new PeerTimeline()
+		// Their clock is 10,000 ms ahead of this one; the trip takes 30 ms.
+		tl.take(30, { motion: { seq: 1, at: 10_000, samples: [[9_900, 0, 0], [9_950, 50, 100], [10_000, 100, 200]] } })
+		// At 30 here it's 10,000 there (less the trip): the moment shown is 9,850, before the first sample.
+		expect(tl.pointAt(30)).toEqual([0, 0])
+		// 9,925: halfway between the first two.
+		expect(tl.pointAt(30 + 75)).toEqual([25, 50])
+		// Past the last: held there, never guessed beyond.
+		expect(tl.pointAt(30 + playoutMs + 500)).toEqual([100, 200])
+	})
+
+	test('an uneven network moves nothing: the quickest trip sets the map', () => {
+		const tl = new PeerTimeline()
+		tl.take(30, { motion: { seq: 1, at: 100, samples: [[100, 0]] } })
+		// This packet took 90 ms instead of 30: the map stays as the quickest says (their 100 is this side's 30).
+		tl.take(290, { motion: { seq: 1, at: 200, samples: [[150, 50], [200, 100]] } })
+		// Their 125, shown `playoutMs` later: halfway between the first two samples.
+		expect(tl.pointAt(30 + 25 + playoutMs)).toEqual([25])
+	})
+
+	test('a new run of motion, or a long rest, jumps rather than sliding across the gap', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { motion: { seq: 1, at: 0, samples: [[0, 0]] } })
+		tl.take(1000, { motion: { seq: 2, at: 1000, samples: [[1000, 100]] } })
+		expect(tl.pointAt(500 + playoutMs)).toEqual([0])
+		expect(tl.pointAt(1000 + playoutMs)).toEqual([100])
+		const rest = new PeerTimeline()
+		rest.take(0, { motion: { seq: 1, at: 0, samples: [[0, 0], [700, 70]] } })
+		expect(rest.pointAt(350 + playoutMs)).toEqual([0])
+	})
+
+	test('values past the shorter sample come from whichever has them', () => {
+		expect(lerpValues([0, 0], [10, 10, 4, 6], 0.5)).toEqual([5, 5, 4, 6])
+		expect(lerpValues([0, 0, 4, 6], [10, 10], 0.5)).toEqual([5, 5, 4, 6])
+	})
+
+	test('busy while there are samples still to play, then still', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { motion: { seq: 1, at: 100, samples: [[0, 0], [100, 1]] } })
+		expect(tl.busy(0)).toBe(true)
+		expect(tl.busy(playoutMs + 1)).toBe(false)
+	})
+})
+
+describe('playing back: drafts', () => {
+	test('a held draft is shown in step with the pointer, tweened between its snapshots', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		tl.take(100, { draft: snapshot(1, 100, 100) })
+		expect(tl.draftsAt(100)[0].draft).toBeNull()
+		const [mid] = tl.draftsAt(50 + playoutMs)
+		expect(mid.draft!.t).toBe(0)
+		expect(mid.next!.t).toBe(100)
+		expect(mid.f).toBeCloseTo(0.5)
+		expect(tl.draftsAt(200 + playoutMs)[0]).toMatchObject({ draft: { t: 100 }, next: null, lingering: false })
+	})
+
+	test('a held draft not heard of in `draftTimeoutMs` is hidden (its sender went away); heartbeats keep it', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		for (let at = heartbeatMs; at <= 3000; at += heartbeatMs) tl.take(at, { draft: snapshot(1, 0, at) })
+		expect(tl.draftsAt(3000 + draftTimeoutMs - 10)).toHaveLength(1)
+		expect(tl.quietUntil(3000)).toBe(3000 + draftTimeoutMs)
+		expect(tl.draftsAt(3000 + draftTimeoutMs + 10)).toHaveLength(0)
+		// Timed out: nothing more to wait for (no timer spins on it).
+		expect(tl.quietUntil(3000 + draftTimeoutMs + 10)).toBeNull()
+	})
+
+	test('given up (the field cleared): gone at once', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		tl.take(50, {})
+		expect(tl.draftsAt(50 + playoutMs)).toHaveLength(0)
+	})
+
+	test('dropped: kept, lingering, until its change is seen (`settle`), however the field changes after', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		tl.take(100, { draft: snapshot(1, 100, 100, 'dropped') })
+		tl.take(400, {})
+		const [frame] = tl.draftsAt(400 + playoutMs)
+		expect(frame).toMatchObject({ seq: 1, lingering: true, draft: { state: 'dropped' }, newest: { state: 'dropped' } })
+		tl.settle(1)
+		expect(tl.draftsAt(500)).toHaveLength(0)
+		// Re-sent by its sender before it cleared it: not taken in again.
+		tl.take(600, { draft: snapshot(1, 100, 600, 'dropped') })
+		expect(tl.draftsAt(600)).toHaveLength(0)
+	})
+
+	test('dropped and never settled: gone after `dropLingerMs`', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0, 'dropped') })
+		expect(tl.draftsAt(dropLingerMs - 10)).toHaveLength(1)
+		expect(tl.draftsAt(dropLingerMs + 10)).toHaveLength(0)
+	})
+
+	test('a new draft while the last still lingers: both shown, each on its own', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0, 'dropped') })
+		tl.take(50, { draft: snapshot(2, 50, 50) })
+		expect(tl.draftsAt(50 + playoutMs).map((f) => [f.seq, f.lingering])).toEqual([
+			[1, true],
+			[2, false]
+		])
+	})
+
+	test('a new draft with no word of how the last ended: the last is kept as dropped', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		tl.take(50, { draft: snapshot(2, 50, 50) })
+		expect(tl.draftsAt(50 + playoutMs).map((f) => [f.seq, f.lingering])).toEqual([
+			[1, true],
+			[2, false]
+		])
+	})
+
+	test('their clock going back a long way (a reload) starts afresh', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(5, 100_000, 100_000, 'dropped') })
+		tl.settle(5)
+		tl.take(10, { draft: snapshot(5, 20, 20) })
+		expect(tl.draftsAt(10 + playoutMs)).toHaveLength(1)
+	})
+})
+
+describe('playing back everyone in a note', () => {
+	test('frames come on every frame while something moves, and stop when all is still', () => {
+		const own = awareness()
+		const other = awareness()
+		const clock = handClock()
+		const frames: number[][] = []
+		const playback = new PeerPlayback(own, (all) => frames.push(all.map((f) => f.point?.[0] ?? -1)), clock)
+		const arrive = () => applyAwarenessUpdate(own, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+		other.setLocalState({ user: { name: 'Basia', color: '#00ff00' }, [MOTION_FIELD]: { seq: 1, at: 0, samples: [[0, 0], [100, 100]] } })
+		arrive()
+		const before = frames.length
+		clock.advance(playoutMs + 200)
+		const played = frames.slice(before).map((f) => f[0])
+		// About a frame each 16 ms, rising smoothly to the last sample, then nothing.
+		expect(played.length).toBeGreaterThan(10)
+		expect(played.at(-1)).toBe(100)
+		for (let i = 1; i < played.length; i++) expect(played[i]).toBeGreaterThanOrEqual(played[i - 1])
+		const settled = frames.length
+		clock.advance(2000)
+		expect(frames).toHaveLength(settled)
+		playback.stop()
+	})
+
+	test('a peer gone mid-gesture: a frame comes when its draft times out, without it', () => {
+		const own = awareness()
+		const other = awareness()
+		const clock = handClock()
+		let last: number[] = []
+		const playback = new PeerPlayback(own, (all) => (last = all.flatMap((f) => f.drafts.map((d) => d.seq))), clock)
+		other.setLocalState({ user: { name: 'Basia', color: '#00ff00' }, [DRAFT_FIELD]: snapshot(3, 0, 0) })
+		applyAwarenessUpdate(own, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+		clock.advance(playoutMs + 50)
+		expect(last).toEqual([3])
+		clock.advance(draftTimeoutMs)
+		expect(last).toEqual([])
+		playback.stop()
+	})
+})
+
+describe('the review’s findings, fixed', () => {
+	test('a second publisher on the same awareness (another pane, a rebind, a level change): its drafts show after the first’s finished', () => {
+		const own = awareness()
+		const clock = handClock()
+		const states: Draft[] = []
+		own.on('update', () => {
+			const d = own.getLocalState()?.[DRAFT_FIELD] as Draft | null
+			if (d) states.push(d)
+		})
+		const body = { value: null as unknown }
+		const source = { kind: 'test', place: () => null, draft: () => body.value }
+		const first = presencePublisher(own, source, clock)
+		body.value = { n: 1 }
+		first.nudge()
+		body.value = null
+		first.drop({ n: 1 })
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: states.at(-1)! })
+		tl.settle(states.at(-1)!.seq)
+		first.leave()
+		const second = presencePublisher(own, source, clock)
+		body.value = { n: 2 }
+		second.nudge()
+		tl.take(10, { draft: states.at(-1)! })
+		expect(tl.draftsAt(10 + playoutMs + 50).map((f) => f.newest.body)).toEqual([{ n: 2 }])
+		second.leave()
+	})
+
+	test('a held draft hidden by a network stall shows again when its sender is heard from again', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		expect(tl.draftsAt(draftTimeoutMs + 100)).toHaveLength(0)
+		tl.take(draftTimeoutMs + 200, { draft: snapshot(1, draftTimeoutMs + 200, draftTimeoutMs + 200) })
+		expect(tl.draftsAt(draftTimeoutMs + 200 + playoutMs + 10)).toHaveLength(1)
+	})
+
+	test('a draft timed out and then replaced by a new one is not kept as dropped (no ghost from the stall)', () => {
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: snapshot(1, 0, 0) })
+		expect(tl.draftsAt(draftTimeoutMs + 100)).toHaveLength(0)
+		tl.take(draftTimeoutMs + 200, { draft: snapshot(2, draftTimeoutMs + 200, draftTimeoutMs + 200) })
+		expect(tl.draftsAt(draftTimeoutMs + 200 + playoutMs + 10).map((f) => f.seq)).toEqual([2])
+	})
+
+	test('one peer whose state throws when read freezes no one else’s playback', () => {
+		const own = awareness()
+		const good = awareness()
+		const bad = awareness()
+		const clock = handClock()
+		let last: number[] = []
+		const playback = new PeerPlayback(
+			own,
+			(frames) => {
+				for (const f of frames) if (f.peer.name === 'Bad' && f.drafts.length) throw new Error('a view choked on a body')
+				last = frames.filter((f) => f.point).map((f) => f.point![0])
+			},
+			clock
+		)
+		const errors: unknown[] = []
+		const log = console.error
+		console.error = (...args: unknown[]) => errors.push(args)
+		try {
+			bad.setLocalState({ user: { name: 'Bad', color: '#000000' }, [DRAFT_FIELD]: snapshot(1, 0, 0) })
+			applyAwarenessUpdate(own, encodeAwarenessUpdate(bad, [bad.clientID]), 'remote')
+			good.setLocalState({ user: { name: 'Good', color: '#00ff00' }, [MOTION_FIELD]: { seq: 1, at: 0, samples: [[0, 0], [100, 100]] } })
+			applyAwarenessUpdate(own, encodeAwarenessUpdate(good, [good.clientID]), 'remote')
+			clock.advance(playoutMs + 200)
+		} finally {
+			console.error = log
+		}
+		expect(errors.length).toBeGreaterThan(0)
+		expect(last).toEqual([100])
+		playback.stop()
+	})
+})

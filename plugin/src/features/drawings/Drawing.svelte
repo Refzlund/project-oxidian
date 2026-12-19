@@ -66,7 +66,9 @@
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
 	import { takeRemote } from './remote-rebase'
-	import { drawingPlace, placePublisher, watchPeers, type PlacePublisher } from './presence'
+	import { worldSpace } from './presence'
+	import { DrawingPresence } from './drawing-presence'
+	import { elementsDraft, heldDraft, moveDraft, withPreviews, type DrawingDraftBody, type Preview } from './live-drafts'
 	import DrawingPeers from './DrawingPeers.svelte'
 	import type { Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
@@ -888,19 +890,43 @@
 
 	// What's shown: settings driven by values worked out. Never comment pins (`canvasElements`): this is what
 	// is drawn, picked, fitted, exported and snapped to, and what the marquee and arrows reach.
-	const shown: DrawingElement[] = $derived.by(() => {
+	const shown: DrawingElement[] = $derived.by(() => drawnFrom(elements))
+
+	/**
+	 * `list` as shown (`shown` is the elements'; `drawn` is theirs with others' previews over them).
+	 * @param moving - what others are dragging: a mind map's layout leaves it where they have it, as `mindHeld`
+	 */
+	function drawnFrom(list: readonly DrawingElement[], moving?: ReadonlySet<string>): DrawingElement[] {
 		void session.valuesVersion
 		const values = session.values
-		return drawnElements(elements, {
+		const held = moving?.size ? new Set([...mindHeld, ...moving]) : mindHeld
+		return drawnElements(list, {
 			bind: values ? (el) => applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : undefined,
 			// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
-			layout: (out) => layoutMindMaps(out, mindHeld),
+			layout: (out) => layoutMindMaps(out, held),
 			// Nor what the host hides (a PDF's ink turned off): drawn, picked, boxed by a marquee, all go by `shown`.
 			hides: hostHides,
 			// Arrows follow their shapes as shown, including shapes moved by values.
 			route: reroute
 		})
+	}
+
+	/** What the others in the note have in hand, as previews to lay over the drawing (`live-drafts.ts`). */
+	let previews: Preview[] = $state.raw([])
+	/**
+	 * The elements with the others' previews over them, for DRAWING only: `shown` stays what's picked, snapped to,
+	 * fitted and exported, and nothing here goes into `elements`, the undo history or the note. What this person
+	 * has in hand themselves shows as they have it.
+	 */
+	const previewed = $derived.by(() => {
+		if (!previews.length) return null
+		const mine = heldByGesture()
+		if (editing) mine.add(editing)
+		if (renaming) mine.add(renaming)
+		return withPreviews(elements, previews, mine)
 	})
+	/** What's drawn: `shown`, or (while others have something in hand) `shown` with their previews. */
+	const drawn: DrawingElement[] = $derived(previewed ? drawnFrom(previewed.elements, previewed.moving) : shown)
 	/** What a press can pick, a marquee box or a lasso select: `shown` without locked elements (the same array when none are). */
 	const pickable: DrawingElement[] = $derived(shown.some((el) => el.locked) ? shown.filter((el) => !el.locked) : shown)
 	const bindErrors = $derived.by(() => {
@@ -912,10 +938,14 @@
 		return errors
 	})
 	const shownById = $derived(new Map(shown.map((el) => [el.id, el])))
+	const drawnById = $derived(previewed ? new Map(drawn.map((el) => [el.id, el])) : shownById)
 	/** Mind maps' branches, from their ideas as shown. */
 	const branches: Branch[] = $derived(mindBranches(shown))
 	/** Mind map ideas drawn without their outline (on the line, or just text): their line width is their branch's. */
 	const borderless = $derived(borderlessIdeas(shown))
+	/** Branches and borderless ideas as drawn (others' previews included). */
+	const drawnBranches: Branch[] = $derived(previewed ? mindBranches(drawn) : branches)
+	const drawnBorderless = $derived(previewed ? borderlessIdeas(drawn) : borderless)
 
 	// Pictures: the box shown, around everything or around one frame.
 	const frameElement = $derived(frame ? frameNamed(shown, frame) : null)
@@ -1141,30 +1171,141 @@
 
 	// ── Others in the drawing (`presence.ts`), while the note is bound live ─────────────────────────
 
-	/** Where this person's pointer is over the canvas (world), followed only while bound live; null off it. */
-	let pointerAt: Point | null = $state.raw(null)
-	/** Everyone else in the note, and where they are. */
+	/** Where the pointer last was over the canvas (client pixels), while bound live: the camera moving moves it in the drawing. */
+	let pointerClient: { x: number; y: number } | null = null
+	/** How far the move in hand has moved, snapped (`onPointerMove`): what its draft and samples carry. */
+	let moveShift = { dx: 0, dy: 0 }
+	/** Everyone else in the note, and where they are, as played back now (`drawing-presence.ts`). */
 	let peers: Peer[] = $state.raw([])
-	/** Sends this person's place, while bound live. */
-	let publisher: PlacePublisher | null = $state.raw(null)
+	/** This person's presence (pointer, selection, what's in hand) and the others', while bound live. */
+	let presence: DrawingPresence | null = $state.raw(null)
 	$effect(() => {
 		const live = session.live
 		if (mode !== 'edit' || !live) return
-		const own = placePublisher(live.awareness)
-		publisher = own
-		const stop = watchPeers(live.awareness, (next) => (peers = next))
+		const own = untrack(
+			() =>
+				new DrawingPresence(
+					live.awareness,
+					{ selected: () => selected, inHand, elements: () => elements },
+					(nextPeers, nextPreviews) => {
+						peers = nextPeers
+						// (Nothing to lay over and nothing was: the drawing isn't worked out again for it.)
+						if (nextPreviews.length || previews.length) previews = nextPreviews
+					},
+					host.shared
+				)
+		)
+		presence = own
 		return () => {
-			stop()
 			own.leave()
-			if (publisher === own) publisher = null
+			if (presence === own) presence = null
 			peers = []
-			pointerAt = null
+			previews = []
+			pointerClient = null
 		}
 	})
-	// This person's pointer and selection, as they change.
+	// This person's place as bound (the others see them here), and the selection as it changes: at once.
 	$effect(() => {
-		publisher?.publish(drawingPlace(pointerAt, selected))
+		const own = presence
+		void selected
+		untrack(() => own?.changed())
 	})
+	// The camera moving under a pointer held still (the wheel, a pinch): the pointer moves in the drawing.
+	$effect(() => {
+		void camera
+		untrack(() => {
+			if (presence && pointerClient) presence.point(toWorld(pointerClient.x, pointerClient.y), shiftInHand())
+		})
+	})
+	// A text (or a frame's name) being typed: in hand from when it opens; when it closes, committed or not.
+	$effect(() => {
+		const id = editing ?? renaming
+		const own = presence
+		if (!id || !own) return
+		const saved = untrack(() => lastSaved)
+		untrack(() => own.nudge())
+		return () =>
+			untrack(() => {
+				// (Nothing saved: left as it was, or a box placed and left empty. The others' preview goes at once.)
+				if (lastSaved === saved) return own.cancel()
+				// → GOTCHA: as saved, from `lastSaved` (a plain variable), never `elements`: a teardown sees state as it was
+				//   before the writes that ended it, so `elements` here is the text before finishing (typed text gone).
+				const el = lastSaved.elements.find((x) => x.id === id)
+				own.drop(heldDraft('text', el ? [el] : [], el ? [] : [id]))
+			})
+	})
+
+	/** The move in hand's offset, once it has moved: it rides the pointer's samples. */
+	function shiftInHand(): { dx: number; dy: number } | null {
+		return gesture?.kind === 'move' && gesture.moved ? moveShift : null
+	}
+
+	/**
+	 * What this person has in hand and hasn't committed, as the others are shown it (`live-drafts.ts`): the gesture's
+	 * elements as they are now, the stroke being drawn, the text being typed. Null when nothing (or read only).
+	 */
+	function inHand(): DrawingDraftBody | null {
+		if (readOnly) return null
+		const g = gesture
+		if (g) {
+			switch (g.kind) {
+				case 'move':
+					if (!g.moved) return null
+					// (In a host's space, as a PDF's, an offset means nothing on another device: the elements as moved.)
+					return presence?.space === worldSpace || !presence ? moveDraft(g.before, g.ids, moveShift.dx, moveShift.dy) : elementsDraft('move', g.before, elements)
+				case 'stroke':
+					return liveStroke.length > 1 ? heldDraft('stroke', [liveStrokeElement()]) : null
+				case 'resize':
+				case 'rotate':
+				case 'create':
+				case 'path':
+				case 'point':
+				case 'label':
+				case 'arc':
+				case 'crop':
+				case 'erase':
+					return elementsDraft(g.kind, g.before, elements)
+				default:
+					return null
+			}
+		}
+		if (editing) {
+			const el = elements.find((x) => x.id === editing)
+			return el ? heldDraft('text', [withTypedSize({ ...el, text: editText })]) : null
+		}
+		if (renaming) {
+			const el = elements.find((x) => x.id === renaming)
+			return el && isBox(el) ? heldDraft('rename', [{ ...el, name: renameText.trim() || el.name }]) : null
+		}
+		return null
+	}
+
+	/** A press on the canvas: anything it took into hand goes to the others at once. */
+	function pressed(e: PointerEvent) {
+		onPointerDown(e)
+		presence?.nudge()
+	}
+
+	/** The pointer moving over the canvas: sampled for the others, with the offset of a move in hand. */
+	function pointerMoved(e: PointerEvent) {
+		onPointerMove(e)
+		if (!presence || mode !== 'edit') return
+		pointerClient = { x: e.clientX, y: e.clientY }
+		presence.point(toWorld(e.clientX, e.clientY), shiftInHand())
+	}
+
+	/**
+	 * A press ending: what it had in hand, if it was committed, goes to the others as dropped (they keep it until the
+	 * change itself arrives); if nothing was committed (a line too short to keep), it's given up.
+	 */
+	function released(e: PointerEvent) {
+		const final = presence && gesture ? inHand() : null
+		const saved = lastSaved
+		onPointerUp(e)
+		if (!final || !presence) return
+		if (lastSaved !== saved) presence.drop(final)
+		else presence.cancel()
+	}
 
 	// ── The host's background (`DrawingHost.background`): a PDF's pages, under the elements ──────────
 
@@ -1282,6 +1423,8 @@
 		if (gesture?.kind === 'zoom') releaseZoomCursor()
 		if (gesture && 'before' in gesture) elements = gesture.before
 		const hostPress = gesture?.kind === 'host' ? gesture.tool : null
+		// (What it had in hand, the others are shown no more.)
+		if (gesture) presence?.cancel()
 		gesture = null
 		liveStroke = []
 		liveShape = null
@@ -1714,8 +1857,6 @@
 
 	function onPointerMove(e: PointerEvent) {
 		if (mode !== 'edit') return
-		// (Only while others can see it: otherwise every move would be a change for nothing.)
-		if (publisher) pointerAt = toWorld(e.clientX, e.clientY)
 		trackEraser(e)
 		if (tool === 'icon' && placingIcon && e.pointerType !== 'touch') iconHover = snapPoint(toWorld(e.clientX, e.clientY), e)
 		const pointer = pointers.get(e.pointerId)
@@ -1773,6 +1914,7 @@
 						}
 					}
 				}
+				moveShift = { dx, dy }
 				const before = gesture.before
 				const moved = moveBy(before, gesture.ids, dx, dy)
 				elements = moved.map((el, i) => (gesture!.kind === 'move' && gesture!.ids.has(el.id) ? keepBound(before[i], el) : el))
@@ -2050,23 +2192,10 @@
 					liveStroke = [liveStroke[0], [x + 0.1, y + 0.1, p]]
 					liveTimes = [liveTimes[0], liveTimes[0]]
 				}
-				const shaped = !!liveShape
-				const points = inkedLive()
+				const stroke = liveStrokeElement()
 				liveStroke = []
 				liveShape = null
 				heldShape = null
-				const highlighter = tool === 'highlighter'
-				const stroke = strokeFrom(points, {
-					size: livePenSize(),
-					stroke: highlighter ? highlighterInk(style.stroke) : style.stroke,
-					pressure: livePressure,
-					highlighter,
-					id: liveId,
-					widthBy: shaped ? shapeWidthBy() : style.widthBy,
-					brush: liveBrush(),
-					// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
-					tolerance: 0.05 / camera.zoom
-				})
 				commit([...elements, hostCreated(host.drawn ? host.drawn(stroke) : stroke)])
 				return
 			}
@@ -2120,6 +2249,25 @@
 	/** Highlighters stay clean, flat ink. */
 	const liveBrush = (): Brush => (tool === 'highlighter' ? 'clean' : style.brush)
 	const livePenSize = () => (tool === 'highlighter' ? style.penSize * 4 : style.penSize)
+
+	/**
+	 * The stroke being drawn as the element it's saved as (before the host's `drawn` and `created`): what the pen's
+	 * lift commits, and what the others are shown while it's drawn (`inHand`), under the id it will keep.
+	 */
+	function liveStrokeElement(): StrokeElement {
+		const highlighter = tool === 'highlighter'
+		return strokeFrom(inkedLive(), {
+			size: livePenSize(),
+			stroke: highlighter ? highlighterInk(style.stroke) : style.stroke,
+			pressure: livePressure,
+			highlighter,
+			id: liveId,
+			widthBy: liveShape ? shapeWidthBy() : style.widthBy,
+			brush: liveBrush(),
+			// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
+			tolerance: 0.05 / camera.zoom
+		})
+	}
 
 	/** The stroke being drawn, as it will be saved: its shape, or its points with widths and corners. */
 	function inkedLive(): InkPoint[] {
@@ -2899,6 +3047,8 @@
 			frame = requestAnimationFrame(resize)
 		})
 		const resize = () => {
+			// (Shown as someone else has it, typing or dragging: its size here is theirs, not this side's to keep.)
+			if (previewed?.previewed.has(current)) return
 			const element = elements.find((x) => x.id === current)
 			// Nothing to measure while hidden (a background tab), or before the text is rendered.
 			if (!element || element.type !== 'text' || !el.isConnected || el.offsetHeight === 0 || !el.textContent?.trim()) return
@@ -5266,11 +5416,31 @@
 		return map
 	})
 	/** Paths of lines that hop over the lines they cross, by line (only lines with hops). */
-	const jumps = $derived.by(() => {
-		if (!shown.some((el) => isPath(el) && el.jump)) return new Map<string, string>()
-		const lines = shown.filter(isPath).map((el) => ({ id: el.id, points: routes.get(el.id)?.points ?? absolutePoints(scaledPath(el)), jump: !!el.jump, width: el.strokeWidth ?? 2 }))
+	const jumps = $derived(jumpsOf(shown, routes))
+	/** @description The hop paths of the lines in `list` that hop, routed as `routed` has them. */
+	function jumpsOf(list: readonly DrawingElement[], routed: ReadonlyMap<string, RoutedLine>): Map<string, string> {
+		if (!list.some((el) => isPath(el) && el.jump)) return new Map<string, string>()
+		const lines = list.filter(isPath).map((el) => ({ id: el.id, points: routed.get(el.id)?.points ?? absolutePoints(scaledPath(el)), jump: !!el.jump, width: el.strokeWidth ?? 2 }))
 		return jumpPaths(lines)
+	}
+	/**
+	 * Routes as drawn: `routes`, with the lines others' previews move routed again (never into `routeCache`, which
+	 * is the note's own lines').
+	 */
+	const drawnRoutes: ReadonlyMap<string, RoutedLine> = $derived.by(() => {
+		if (!previewed) return routes
+		const map = new Map(routes)
+		const targets = attachTargets()
+		const byId = (id: string) => drawnById.get(id) ?? targets?.(id)
+		for (const el of drawn) {
+			if (!isPath(el) || !isRouted(el) || shownById.get(el.id) === el) continue
+			const key = routeKey(el, drawn, byId)
+			const cached = routeCache.get(el.id)
+			map.set(el.id, cached?.key === key ? cached.line : routeLine(el, drawn, byId))
+		}
+		return map
 	})
+	const drawnJumps = $derived(previewed ? jumpsOf(drawn, drawnRoutes) : jumps)
 	/** Routes worked out before, by line, with what they depended on: only lines whose inputs changed are routed again. */
 	const routeCache = new Map<string, { key: string; line: RoutedLine }>()
 	/**
@@ -6545,7 +6715,7 @@
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
 			{@const corner = Math.min(Number(el.radius ?? 0), Math.max(0, el.w) / 2, Math.max(0, el.h) / 2)}
-			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={borderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
+			<rect x={el.x} y={el.y} width={Math.max(0, el.w)} height={Math.max(0, el.h)} rx={corner} ry={corner} fill={fillCss(el.fill)} stroke={strokeCss(el.stroke)} stroke-width={drawnBorderless.has(el.id) ? 0 : (el.strokeWidth ?? 2)} stroke-dasharray={dash(el)} class={{ 'oxidian-flow': !!flow(el) }} style={flow(el)} stroke-linecap="round" transform={transformOf(el)} />
 			{@render labelBox(el)}
 		{:else if el.type === 'ellipse' && isArc(el)}
 			<!-- A slice of the ellipse: a wedge through its centre, or (open) only its curve (`ellipse-arc.ts`). -->
@@ -6625,9 +6795,9 @@
 			{/if}
 		{:else if isPath(el)}
 			{@const p = scaledPath(el)}
-			{@const r = routes.get(el.id)}
+			{@const r = drawnRoutes.get(el.id)}
 			{@const line = r?.points ?? absolutePoints(p)}
-			{@const hopped = jumps.get(el.id)}
+			{@const hopped = drawnJumps.get(el.id)}
 			{@const label = labelLayout(el, line)}
 			{@const labelStyle = el.labelStyle ?? defaultLabelStyle}
 			{@const cut = label && labelStyle === 'cutout' ? `${uid}-cut-${el.id}` : undefined}
@@ -6828,14 +6998,15 @@
 			class:is-erasing={!!eraserAt}
 			style:cursor={hostTool && !hostTool.passThrough ? hostTool.cursor : undefined}
 			role="presentation"
-			onpointerdown={onPointerDown}
-			onpointermove={onPointerMove}
-			onpointerup={onPointerUp}
+			onpointerdown={pressed}
+			onpointermove={pointerMoved}
+			onpointerup={released}
 			onpointercancel={onPointerCancel}
 			onpointerleave={() => {
 				iconHover = null
 				eraserAt = null
-				pointerAt = null
+				pointerClient = null
+				presence?.point(null)
 			}}
 			onwheel={onWheel}
 			ondblclick={onDoubleClick}
@@ -6853,8 +7024,8 @@
 				<rect width="100%" height="100%" fill="url(#oxidian-grid)" />
 			{/if}
 			<g transform={`translate(${camera.x} ${camera.y}) scale(${camera.zoom})`}>
-				{@render mindBranchesOf(branches)}
-				{#each shown as el (el.id)}
+				{@render mindBranchesOf(drawnBranches)}
+				{#each drawn as el (el.id)}
 					{@render shownElement(el)}
 				{/each}
 				{@render foldButtonsOf(foldButtons)}
@@ -7033,9 +7204,9 @@
 				</g>
 			{/each}
 		</svg>
-		{#if publisher}
+		{#if presence}
 			<!-- The others in the note: their pointers and what they've selected, through this person's camera. -->
-			<DrawingPeers {peers} {camera} elements={shownById} />
+			<DrawingPeers {peers} {camera} elements={drawnById} />
 		{/if}
 		{#if overlay}
 			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->

@@ -17,6 +17,7 @@ import { withAlpha } from '../../shared/colors'
 import type { SavedBrush } from './brushes'
 import type { ColorHost } from '../../shared/color-tabs'
 import type { PaperArea } from './paper-split'
+import type { SharedSpace } from './presence'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
@@ -184,6 +185,13 @@ export interface DrawingHost {
 	 * were copied with.
 	 */
 	drawn?(stroke: StrokeElement): StrokeElement
+	/**
+	 * How places and drafts travel to the others in the note while it's bound live (`SharedSpace`, `presence.ts`):
+	 * missing for a drawing (world coordinates, which every device shares). A host whose world differs from device
+	 * to device (a PDF, laid out by each device's own settings) gives its own space: points and elements then
+	 * travel in it, and a move as the elements moved rather than an offset.
+	 */
+	shared?: SharedSpace
 	/**
 	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
 	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever
