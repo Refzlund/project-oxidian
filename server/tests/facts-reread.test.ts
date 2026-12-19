@@ -157,6 +157,18 @@ describe('a note that fails', () => {
 		expect(next.seen).toEqual(['n1', 'n2']);
 	});
 
+	test('is read once more over as many steps as that takes, and not again by the same object when it fails again', () => {
+		const sql = vaultWith(25);
+		const broken = () => {
+			throw new Error('broken note');
+		};
+		finish(reading(sql, broken).pass);
+		const next = reading(sql, broken);
+		expect(finish(next.pass)).toBe(2);
+		expect(next.seen.length).toBe(25);
+		expect(progressOf(sql).failed.length).toBe(25);
+	});
+
 	test('fails no more than 100 times into the list, however many fail', () => {
 		const sql = vaultWith(130);
 		finish(reading(sql, () => {
