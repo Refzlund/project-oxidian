@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Draft } from '../../shared/live-view'
 import type { DraftFrame } from '../../shared/live-presence'
-import { drawingDraftOf, elementsDraft, previewOf, withPreviews } from './live-drafts'
+import { drawingDraftOf, elementsDraft, previewOf, withPreviews, type Preview } from './live-drafts'
 import type { BoxElement, DrawingElement, StrokeElement } from './model'
 
 /*
@@ -45,5 +45,17 @@ describe('another device’s element, checked before it’s drawn', () => {
 		expect(drawingDraftOf({ g: 'resize', put: [idea, chart], gone: [] })).not.toBeNull()
 		for (const bad of [{ mind: null }, { mind: 'x' }, { mind: [] }, { chart: [] }, { chart: 3 }, { chart: null }])
 			expect({ bad, read: drawingDraftOf({ g: 'resize', put: [{ ...rect('a'), ...bad }], gone: [] }) }).toEqual({ bad, read: null })
+	})
+})
+
+describe('another’s move while this person drags', () => {
+	test('a move whose anchor is in hand here shows nothing, not the rest moved by a wrong offset (M42)', () => {
+		const doc = [rect('a', { x: 0, y: 0 }), rect('b', { x: 200, y: 0 })]
+		// They drag {a, b} by (30, 5), anchored on a; this person is dragging a themselves, to (500, 500) here.
+		const theirs: Preview = { kind: 'move', ids: new Set(['a', 'b']), anchor: 'a', x: 30, y: 5 }
+		const here = doc.map((el) => (el.id === 'a' ? { ...el, x: 500, y: 500 } : el))
+		expect(withPreviews(here, [theirs], new Set(['a']))).toBeNull()
+		// (The premise: with a not in hand, b moves by their offset.)
+		expect(withPreviews(doc, [theirs], new Set())!.elements.find((el) => el.id === 'b')).toMatchObject({ x: 230, y: 5 })
 	})
 })
