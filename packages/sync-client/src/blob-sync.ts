@@ -90,6 +90,10 @@ async function execute(
 			ctx.events.emit('remote-file', { path, deleted: true });
 			return;
 		case 'delete-remote': {
+			// Moved in the vault, with the move still queued behind this (renamed again before sync ran the rename
+			// before it): a delete now would make the move a new file, without the file's id, history and sharing.
+			// The move decides. Notes have the same guard (`syncNoteLocal`).
+			if (ctx.movingFrom(path)) return;
 			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
 			if (result.ok) await ctx.tree.delete(path);
 			else if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
