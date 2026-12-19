@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
+import type { SocketLike } from '@oxidian/sync-client';
 import { online, until, World, type TestDevice } from './harness';
 
 /**
@@ -178,12 +179,27 @@ describe('new files in batches', () => {
 	}, 60_000);
 });
 
+/** A socket that never opens: the device hears no push, and reads the log only by its poll (`offlinePollMs`). */
+function deadSocket(): SocketLike {
+	const socket: SocketLike = { binaryType: '', readyState: 3, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null };
+	setTimeout(() => socket.onclose?.({ code: 1006, reason: '' }), 0);
+	return socket;
+}
+
 describe('a new note edited while it goes up', () => {
-	test('rewritten by a writer that keeps file times (rsync -a, a backup restore), the edit still goes up', async () => {
+	/**
+	 * → NOTE: with its socket up, the phone reads its own new note back from the log at once, and that read compares
+	 *   the disk's TEXT with the record (`writeNote`), which finds the edit whatever the record says. Its socket down,
+	 *   that read waits for the poll; only the look the note's answer asked for (`again`) can find the edit sooner,
+	 *   and it trusts time and size (`unchanged`) unless the record was marked untrusted.
+	 */
+	test('rewritten by a writer that keeps file times (rsync -a), on a phone whose socket is down: read in at once, not at the next read of the log', async () => {
 		// The phone's network: while `edit` is set, the next commit's answer comes back only after it ran.
 		let edit: (() => void) | null = null;
 		let edited = 0;
+		let logReads = 0;
 		const net = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).includes('/changes?')) logReads++;
 			const res = await fetch(input, init);
 			if (edit && String(input).endsWith('/commit')) {
 				edit();
@@ -195,9 +211,10 @@ describe('a new note edited while it goes up', () => {
 		world = new World();
 		const laptop = await world.setup('Arthur');
 		await online(laptop);
-		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net });
+		const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: net, socket: deadSocket });
 		await online(phone);
 		await world.settle();
+		await phone.engine.idle();
 
 		// A note dated a minute ago: its time and size alone prove it unchanged (outside the racy window).
 		const path = 'Notes/new.md';
@@ -209,13 +226,16 @@ describe('a new note edited while it goes up', () => {
 			phone.fs.put(path, 'second text, longer\n');
 			phone.fs.files.get(path)!.mtime = old;
 		};
+		const readsBefore = logReads;
 		phone.engine.fileChanged(path);
 		await phone.engine.idle();
-		// Premise: the rewrite landed while the note went up.
+		// Premise: the rewrite landed while the note went up, and the phone has not read the log since.
 		expect(edited).toBe(1);
+		expect(logReads).toBe(readsBefore);
 
-		await phone.engine.syncNow();
-		await world.settle();
-		expect(laptop.fs.text(path)).toBe('second text, longer\n');
+		// The note's agreed text (what this device last read in from its disk) is the rewrite.
+		const fileId = phone.engine.fileIdOf(path);
+		expect(fileId).not.toBeNull();
+		expect(await phone.store.get(`text:${fileId}`)).toBe('second text, longer\n');
 	}, 60_000);
 });
