@@ -36,6 +36,20 @@ class ViewFormulasTest {
     }
 
     @Test
+    fun aSortReadsAFormulaAsTheServerSentIt() {
+        val props = mapOf("formula.score" to 2.25, "formula.due" to "2026-12-03", "formula.unsure" to null)
+        assertEquals(2.25, answeredSortValue(props, "People/Ada.md", "formula.score"))
+        assertEquals("2026-12-03", answeredSortValue(props, "People/Ada.md", "formula.due"))
+        assertNull(answeredSortValue(props, "People/Ada.md", "formula.unsure"))
+        assertNull(answeredSortValue(props, "People/Ada.md", "formula.missing"))
+        assertEquals("People", answeredSortValue(props, "People/Ada.md", "file.folder"))
+        // A number stays a number in the Sort, so 2.25 comes before 2.5 (as text "2.5" would come first).
+        val keys = listOf(SortKey("formula.score", "ASC"))
+        val read = { score: Double -> sortValuesOf(keys, emptyMap()) { id -> answeredSortValue(mapOf("formula.score" to score), "A.md", id) } }
+        assertEquals(-1, compareSorted(keys, read(2.25), read(2.5)))
+    }
+
+    @Test
     fun theFormulasAViewReadsAreAskedForEachOnce() {
         val view = mapOf(
             "type" to "oxidian-calendar",

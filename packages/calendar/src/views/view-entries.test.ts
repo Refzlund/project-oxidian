@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readCalendarSettings } from '../calendars'
-import { answeredValue, fileValue, formulaText, isFormulaId, readViewSetup, viewColorValue, viewEntries, withBroughtIn, type ViewNote } from './view-entries'
+import { answeredSortValue, answeredValue, fileValue, formulaText, isFormulaId, readViewSetup, viewColorValue, viewEntries, withBroughtIn, type ViewNote } from './view-entries'
 
 /** A note as the phone has it: its path and its properties as JSON, the path as its handle. */
 const note = (path: string, properties: Record<string, unknown> | null): ViewNote<string> => ({ file: path, path, properties })
@@ -106,6 +106,15 @@ describe("a formula as the server answers it (0.1.36+, in the note's properties)
 		expect(answeredValue(props, 'People/Ada.md', 'Start')).toBeNull()
 	})
 
+	test('a Sort reads it as the server sent it: a number stays a number, a date is its text', () => {
+		const props = { 'formula.score': 2.25, 'formula.due': '2026-12-03', 'formula.unsure': null }
+		expect(answeredSortValue(props, 'People/Ada.md', 'formula.score')).toBe(2.25)
+		expect(answeredSortValue(props, 'People/Ada.md', 'formula.due')).toBe('2026-12-03')
+		expect(answeredSortValue(props, 'People/Ada.md', 'formula.unsure')).toBeNull()
+		expect(answeredSortValue(props, 'People/Ada.md', 'formula.missing')).toBeNull()
+		expect(answeredSortValue(props, 'People/Ada.md', 'file.folder')).toBe('People')
+	})
+
 	test('only a lower-case formula id is a formula, as the server reads it', () => {
 		expect(isFormulaId('formula.age')).toBe(true)
 		expect(isFormulaId('formula.')).toBe(false)
@@ -131,8 +140,9 @@ describe("a formula as the server answers it (0.1.36+, in the note's properties)
 			settings.colorBy
 		)
 		const [a, b] = entries
-		expect(a!.sort?.values).toEqual(['2'])
-		expect(b!.sort?.values).toEqual(['10'])
+		// The Sort keeps the server's numbers as numbers; a rule and Colour by read the text Bases prints.
+		expect(a!.sort?.values).toEqual([2])
+		expect(b!.sort?.values).toEqual([10])
 		expect(a!.colorValue).toBe('late')
 		expect(b!.colorValue).toBeNull()
 		expect(a!.style?.icons).toEqual(['⏰'])

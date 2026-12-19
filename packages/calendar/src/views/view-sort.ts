@@ -21,8 +21,8 @@
 	  other empty value, as an order can't have it both ways.
 	→ A note property is read from the note itself; a file property or formula through Bases. The phone has
 	  no Bases: the path answers the file properties it says (`fileValue`), and a formula is the server's
-	  answer in the note's properties (`answeredValue`); from a server before 0.1.36 it has none, so a Sort by
-	  it sorts nothing there.
+	  answer in the note's properties as it sent it, a number as a number (`answeredSortValue`); from a server
+	  before 0.1.36 it has none, so a Sort by it sorts nothing there.
 	→ With no Sort, Obsidian orders by `file.name`, so a Limit keeps the first notes by name; the calendar
 	  then keeps its own order for entries at the same moment (by title).
 */
@@ -102,16 +102,17 @@ function sortValue(value: unknown): SortValue {
 
 /**
  * @description A note's value of each Sort key: a note property from the note's own properties, a file
- * property or formula through Bases (`throughBases`, which gives its text or null).
+ * property or formula through Bases (`throughBases`).
  * @param keys - the view's Sort
  * @param properties - the note's properties as written
- * @param throughBases - Bases' text for a file property or formula, or null for none
+ * @param throughBases - Bases' value of a file property or formula: its text, or (the phone, `answeredSortValue`)
+ *   a formula as the server sent it, so a number stays a number; null (or the text `null`) for none
  */
-export function sortValuesOf(keys: readonly SortKey[], properties: Record<string, unknown>, throughBases: (id: string) => string | null): SortValue[] {
+export function sortValuesOf(keys: readonly SortKey[], properties: Record<string, unknown>, throughBases: (id: string) => unknown): SortValue[] {
 	return keys.map(({ property }) => {
 		if (!/^(?:file|formula)\./i.test(property)) return sortValue(prop(properties, notePropertyOf(property) ?? property))
-		const text = throughBases(property)
-		return text === null || text === 'null' ? null : sortValue(text)
+		const value = throughBases(property)
+		return value === 'null' ? null : sortValue(value)
 	})
 }
 

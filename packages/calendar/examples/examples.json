@@ -4104,6 +4104,194 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "sort by formulas as the server sends them (0.1.36+): a number as a number, so 2.25 comes before 2.5 (as text it would not); a date formula is the local text the server sends; a note without the value last",
+			"zone": "Europe/Copenhagen",
+			"base": {
+				"views": [
+					{
+						"type": "oxidian-calendar",
+						"name": "Scored",
+						"sort": [
+							{
+								"property": "formula.score",
+								"direction": "ASC"
+							},
+							{
+								"property": "formula.due",
+								"direction": "DESC"
+							}
+						]
+					}
+				]
+			},
+			"view": "Scored",
+			"mode": "month",
+			"notes": [
+				{
+					"path": "Calendar/A.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-20",
+						"formula.score": 2.5
+					}
+				},
+				{
+					"path": "Calendar/B.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-03",
+						"formula.score": 2.25
+					}
+				},
+				{
+					"path": "Calendar/C.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-01",
+						"formula.score": 10
+					}
+				},
+				{
+					"path": "Calendar/D.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-09",
+						"formula.score": -1
+					}
+				},
+				{
+					"path": "Calendar/E.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-31",
+						"formula.score": 2.5
+					}
+				},
+				{
+					"path": "Calendar/F.md",
+					"properties": {
+						"Start": "2026-12-15T09:00",
+						"formula.due": "2026-12-10"
+					}
+				}
+			],
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"subscription": {
+				"formulas": [
+					"formula.score",
+					"formula.due"
+				],
+				"unsupported": []
+			},
+			"sorted": [
+				"Calendar/D.md",
+				"Calendar/B.md",
+				"Calendar/E.md",
+				"Calendar/A.md",
+				"Calendar/C.md",
+				"Calendar/F.md"
+			],
+			"entries": [
+				{
+					"path": "Calendar/A.md",
+					"title": "A",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/B.md",
+					"title": "B",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/C.md",
+					"title": "C",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/D.md",
+					"title": "D",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/E.md",
+					"title": "E",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				},
+				{
+					"path": "Calendar/F.md",
+					"title": "F",
+					"keys": {
+						"start": "Start"
+					},
+					"pattern": null,
+					"until": null,
+					"style": null,
+					"colorValue": null,
+					"color": "#4f6bed",
+					"ruleReminders": [],
+					"occurrences": [
+						"2026-12-15T09:00/2026-12-15T10:00"
+					]
+				}
+			]
 		}
 	],
 	"labels": [

@@ -644,8 +644,10 @@ private fun sortValue(value: Any?): Any? = when (value) {
 /**
  * @description A note's value of each Sort key: a note property from the note's own properties, a file property
  * or formula through [throughBases].
+ * @param throughBases - Bases' value of a file property or formula: its text, or (the phone, [answeredSortValue]) a
+ *   formula as the server sent it, so a number stays a number; null (or the text `null`) for none
  */
-fun sortValuesOf(keys: List<SortKey>, properties: Map<String, Any?>, throughBases: (String) -> String?): List<Any?> = keys.map { key ->
+fun sortValuesOf(keys: List<SortKey>, properties: Map<String, Any?>, throughBases: (String) -> Any?): List<Any?> = keys.map { key ->
     if (!FILE_OR_FORMULA.matches(key.property)) sortValue(Props.get(properties, notePropertyOf(key.property) ?: key.property))
     else throughBases(key.property)?.takeIf { it != "null" }?.let(::sortValue)
 }
@@ -897,6 +899,16 @@ fun answeredValue(properties: Map<String, Any?>, path: String, id: String): Stri
 }
 
 /**
+ * @description As [answeredValue], for a Sort: a formula keeps the kind the server sent it as (a number stays a number,
+ * so 2.25 sorts before 2.5 as Obsidian sorts it; a date is the local text the server sends), where [answeredValue]
+ * gives the text Bases prints.
+ */
+fun answeredSortValue(properties: Map<String, Any?>, path: String, id: String): Any? {
+    if (isFormulaId(id)) return properties[id]
+    return fileValue(path, id)
+}
+
+/**
  * @description The note's value of the property events are coloured by: the view's Colour by, else the
  * vault's. A note property is read from the note; anything else through [throughBases].
  * @param colorBy - the view's Colour by; null for the vault's
@@ -932,8 +944,10 @@ fun <F> eventColor(settings: CalendarSettings, entry: ViewEntry<F>): String =
  */
 fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy: String?): List<ViewEntry<F>> {
     val throughBasesOf = { note: ViewNote<F> -> note.throughBases ?: { id: String -> answeredValue(note.properties ?: emptyMap(), note.path, id) } }
+    // A Sort reads a formula as the server sent it, a number as a number ([answeredSortValue]).
+    val sortedThroughBasesOf: (ViewNote<F>) -> (String) -> Any? = { note -> note.throughBases ?: { id -> answeredSortValue(note.properties ?: emptyMap(), note.path, id) } }
     val limit = setup.limit
-    val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), throughBasesOf(note)) } else notes
+    val kept = if (limit != null) limitResults(notes.toList(), setup.sort, limit) { note, keys -> sortValuesOf(keys, note.properties ?: emptyMap(), sortedThroughBasesOf(note)) } else notes
     val entries = ArrayList<ViewEntry<F>>()
     for (note in kept) {
         val name = nameOf(note.path)
@@ -952,7 +966,7 @@ fun <F> viewEntries(notes: Iterable<ViewNote<F>>, setup: ViewSetup, vaultColorBy
             colorValue = viewColorValue(setup.colorBy, vaultColorBy, properties, throughBases),
             style = if (setup.styles.isNotEmpty()) styleFor(setup.styles, values) else null,
             ruleReminders = if (setup.reminderRules.isNotEmpty()) remindersFor(setup.reminderRules, values) else emptyList(),
-            sort = if (setup.sort.isNotEmpty()) EntrySort(setup.sort, sortValuesOf(setup.sort, properties, throughBases)) else null,
+            sort = if (setup.sort.isNotEmpty()) EntrySort(setup.sort, sortValuesOf(setup.sort, properties, sortedThroughBasesOf(note))) else null,
         )
         entries.add(withPattern(entry, setup.pattern, properties))
     }
