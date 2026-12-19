@@ -26,18 +26,12 @@ interface Seen {
 }
 
 /**
- * Whether stored facts say which facts reader read them (`reader`, @oxidian/metadata FACTS_READER), so a lenient
- * filter can tell facts from an older reader (`factsCurrent`).
- * → GOTCHA: on since @oxidian/metadata stamps `reader` on every facts it stores (FACTS_READER 3). Turned off,
- *   facts from an older reader would be read as current; turned on without the stamp, every note would read as
- *   unread. The router's `{"error":"missing"}` for a missing chunk is left unstamped on purpose: unread is right.
- */
-export const STAMPED_FACTS = true;
-
-/**
  * @description Whether a file's kept facts were read by the facts reader this server runs: stamped with its
- *   FACTS_READER. Facts from any other reader (an older one; a newer one, after a rollback) are stale until the
+ *   FACTS_READER as `reader`, which @oxidian/metadata puts on every facts it stores (from FACTS_READER 3). Facts
+ *   from any other reader (an older one, unstamped before 3; a newer one, after a rollback) are stale until the
  *   background pass reads the note again (facts-reread.ts), which a whole-file note waits for its next upload for.
+ *   → NOTE: the router's `{"error":"missing"}` for a whole-file note with a missing chunk is unstamped on purpose:
+ *     it reads as unread either way, as nothing was read.
  * @param stored - a file's kept facts, parsed from JSON
  * @example factsCurrent({ reader: FACTS_READER, properties: {}, … }) // true
  */
@@ -77,8 +71,7 @@ export interface LenientFacts {
 	facts: FileFacts;
 	/**
 	 * No facts could be read (factsOf's null: `{ error }` kept, as for a frontmatter too large to read; none kept
-	 * yet), or, once facts are stamped (STAMPED_FACTS), another reader read them: a filter is unsure of all but the
-	 * file's path.
+	 * yet), or another reader read them (`factsCurrent`): a filter is unsure of all but the file's path.
 	 */
 	unread: boolean;
 }
@@ -92,7 +85,7 @@ export function lenientFactsOf(row: FileRow): LenientFacts {
 	const facts = viewOf(row, kept);
 	if (!facts) return { facts: EMPTY_FACTS, unread: true };
 	// Only facts kept in `facts` are the reader's: a base's own (base-facts.ts) and a blob's none never go stale.
-	return { facts, unread: STAMPED_FACTS && !!row.facts && !factsCurrent(kept) };
+	return { facts, unread: !!row.facts && !factsCurrent(kept) };
 }
 
 /**

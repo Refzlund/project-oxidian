@@ -16,9 +16,8 @@ import { reading } from './work';
 	  lenient answer miss a file Obsidian shows (index.ts, matchesLenient).
 	→ GOTCHA: facts the server kept from an older reader are read again in the background (server
 	  facts-reread.ts), but only a live note's: a note kept as a whole file waits for its next upload, and one
-	  whose reading failed twice for its next edit. A lenient filter reads a note whose facts are an older
-	  reader's as unread (FilterFile.unread: server filter-vault.ts) once stored facts say which reader read them
-	  (STAMPED_FACTS there); until then, answers about such a note are the older reader's.
+	  whose reading failed twice for its next edit. Until then a lenient filter reads the note as unread
+	  (FilterFile.unread: server filter-vault.ts, factsCurrent).
 */
 
 /*

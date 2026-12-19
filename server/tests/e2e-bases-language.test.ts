@@ -11,7 +11,7 @@ let world: World;
 let arthur: TestDevice;
 let basia: TestDevice;
 
-type Answer = { id: string; version: number; items: SubscriptionItem[]; skipped?: string[] };
+type Answer = { id: string; version: number; items: SubscriptionItem[]; skipped?: string[]; unread?: number };
 const paths = (a: Answer) => a.items.map((i) => i.path);
 const note = (props: Record<string, string>) => `---\n${Object.entries(props).map(([k, v]) => `${k}: ${v}`).join('\n')}\n---\n`;
 
@@ -240,4 +240,15 @@ test('a link property written without quotes: a list in a list to both readers, 
 	arthur.fs.put('Plain/Quoted.md', note({ For: 'Zed' }));
 	await world.settle();
 	expect(paths((await call(arthur, 'subscriptions/plain-linked')) as Answer)).toEqual([]);
+});
+
+test("a note the server couldn't read, through the router: matched by its path, counted in `unread`, its properties never in `skipped`", async () => {
+	arthur.fs.put('Unread/Lost.md', note({ Start: '2026-12-20' }) + '#' + 'a'.repeat(5000) + '\n');
+	arthur.fs.put('Unread/Read.md', note({ Start: '2026-12-20' }));
+	await world.settle();
+	const lenient = await subscribe({ id: 'unread', filter: 'file.inFolder("Unread")', lenient: true, props: ['Start'] });
+	expect(lenient.items.map((i) => [i.path, i.props]).sort()).toEqual([['Unread/Lost.md', {}], ['Unread/Read.md', { Start: '2026-12-20' }]]);
+	expect([lenient.skipped, lenient.unread]).toEqual([[], 1]);
+	const strict = await subscribe({ id: 'unread-strict', filter: 'file.inFolder("Unread")', props: ['Start'] });
+	expect([paths(strict), strict.unread]).toEqual([['Unread/Read.md'], undefined]);
 });
